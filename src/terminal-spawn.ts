@@ -98,7 +98,10 @@ export const buildTerminalEnv = (
   }
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
-  if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = 'en_US.UTF-8';
+  const hasLocale = Object.keys(env).some(
+    (key) => (key === 'LANG' || key.startsWith('LC_')) && env[key] !== '',
+  );
+  if (!hasLocale) env.LANG = 'en_US.UTF-8';
   return env;
 };
 

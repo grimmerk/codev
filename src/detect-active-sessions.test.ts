@@ -339,6 +339,17 @@ describe('detectActiveSessions — a running session history does not list (#149
     expect(vscodeSessions).toEqual([]);
   });
 
+  it('a registration whose body names another pid than its file gives no row', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('mismatched');
+    register(PID_A, CHILD, { pid: PID_B });
+    alive.add(PID_B);
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.size).toBe(0);
+    expect(vscodeSessions).toEqual([]);
+  });
+
   it('a child transcript filed under another directory than the cwd is still found', async () => {
     // The process has moved since the branch: the registration's cwd follows
     // it, the transcript stays where the branch was made.

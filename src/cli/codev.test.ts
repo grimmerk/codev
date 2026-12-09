@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -79,6 +81,12 @@ describe('runCodev — session resume', () => {
     expect(r.err).toEqual([]);
   });
 
+  it('gives no hint for resume --help: it printed usage, not a command', () => {
+    for (const flag of ['--help', '-h']) {
+      expect(route(['session', 'resume', flag], { stdoutIsTTY: true }).err).toEqual([]);
+    }
+  });
+
   it('gives no hint for other session commands', () => {
     expect(route(['session', 'list'], { stdoutIsTTY: true }).err).toEqual([]);
   });
@@ -119,6 +127,17 @@ describe('fallbackAccounts — no CodeV registry', () => {
   it('does not list ~/.claude twice when CLAUDE_CONFIG_DIR points at it', () => {
     expect(fallbackAccounts(home, '/home/u/.claude')).toEqual([anchor]);
     expect(fallbackAccounts(home, '~/.claude/')).toEqual([anchor]);
+  });
+
+  it('does not list ~/.claude twice when CLAUDE_CONFIG_DIR is a symlink to it', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-fallback-'));
+    try {
+      fs.mkdirSync(path.join(tmp, '.claude'));
+      fs.symlinkSync(path.join(tmp, '.claude'), path.join(tmp, 'link-to-claude'));
+      expect(fallbackAccounts(tmp, path.join(tmp, 'link-to-claude'))).toHaveLength(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('never gives the extra account the anchor label', () => {

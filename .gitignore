@@ -99,7 +99,7 @@ src/build.json
 .claude/worktrees/
 resources/cli
 # Standalone CLI package (yarn build:cli)
-cli-dist/
+/cli-dist/
 
 # Rust sidecar build output
 native/codev-index/target/

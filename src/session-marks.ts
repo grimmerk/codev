@@ -233,9 +233,10 @@ export const pinsOf = (
 
 /**
  * Undo of `withoutPins`: put the removed pin records back as they were
- * (original `pinnedAt`, cwd, account). A session that was pinned again since
- * keeps its newer pin, and one that was hidden since stays hidden — both are
- * later decisions than the one being undone.
+ * (original `pinnedAt`, cwd, account). A session that is pinned now keeps
+ * its newer pin, and one that is hidden now stays hidden — both are later
+ * decisions than the one being undone. Only the store as it is now is
+ * checked: a pin made and removed again since is restored like the rest.
  */
 export const withRestoredPins = (
   marks: SessionMarks,

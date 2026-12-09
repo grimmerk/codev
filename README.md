@@ -86,7 +86,7 @@ Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the
 
 **Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
 
-**Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title, then to the tab's directory, and copies only when exactly one running session matches. When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
+**Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are not guessed between), then to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
 
 #### Live view and saved session lists
 
@@ -189,7 +189,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 
 **Running, and when it last did something.** In the JSON of `list`, `show` and `self`, every session carries `live` (with `pid` and `status` — `busy` or `idle` — when it is running), `lastActive`, `lastActivity` and `promptCount`; `self` is always `live: true`. `view` has none of these. A session counts as running when its registration's process is alive **and** started when the registration says, so a leftover file whose pid now belongs to another process does not count; in `list` and `show`, neither does a registration with no start time (written by an older Claude Code), since nothing ties it to the process holding its pid. `self` is the exception: run from inside the session, it can still prove such a registration when `CLAUDE_CODE_SESSION_ID` in its environment names the same session. `lastActive` is the session's **last prompt** (`history.jsonl` records only what the user types); `lastActivity` is the later of that and the last timestamped record in its transcript, so a session that has worked for two hours on one prompt shows when it last did something. In `--pretty` lists the `LIVE` column shows `busy` / `idle`, and `✗` means the transcript is gone and the session cannot be resumed — it says nothing about whether it is running.
 
-**Reaching a session from another one.** For a running session, the JSON of `list`, `show` and `self` also carries `messagingSocketPath` (from its `sessions/<pid>.json`) and `sendTo`, the address another Claude Code session passes to `SendMessage`: always `uds:<socket>`, never the title, because a title reaches only a session of the sender's own account and the socket works from either (both are `null` when the session is not running, or the path is not a socket now). For a session that is **not** running, `show` gives `oneTurnCommand`: `cd <project> && <account prefix> claude -p --output-format json --resume <id>` — append the prompt as one shell-quoted argument to run one more turn in that session and exit. It uses the session's own account, like `resumeCommand`.
+**Reaching a session from another one.** For a running session, the JSON of `list`, `show` and `self` also carries `messagingSocketPath` (from its `sessions/<pid>.json`) and `sendTo`, the address another Claude Code session passes to `SendMessage`: always `uds:<socket>`, never the title, because a title reaches only a session of the sender's own account and the socket works from either (both are `null` when the session is not running, or the path is not a socket now). For a session that is **not** running, `show` gives `oneTurnCommand`: `cd <project> && <account prefix> claude -p --output-format json --resume <id>` — append the prompt as one shell-quoted argument to run one more turn in that session and exit. It is `null` for a running session, and also when the session's transcript or project path cannot be found. It uses the session's own account, like `resumeCommand`.
 
 > **Add is just a mapping.** `add <name>` registers *name → config folder* (default `~/.claude-<name>` — that folder **is** the account's `CLAUDE_CONFIG_DIR`). Claude Code itself creates and fills the folder on first login (`claude <name>`). One folder = one account: registering an already-registered folder under a second name is rejected.
 >
@@ -252,7 +252,7 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 ### Install the CLI without the app
 
-The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer. It is built from the same source files the app ships, so it behaves the same. It is not on npm yet; build it from a checkout:
+The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer (on Linux only the filesystem commands have been run, in CI; `self` and `--live` read `ps` and have not been tried with live sessions there). It is built from the same source files the app ships, so its commands behave as the app's do; how it differs from the app's `codev()` function is under **Resuming** below and in [`docs/standalone-cli.md`](docs/standalone-cli.md) §3. It is not on npm yet; build it from a checkout:
 
 ```sh
 yarn install
@@ -276,7 +276,8 @@ Or add this function to `~/.zshrc` or `~/.bashrc`, which does the same as the on
 codev() {
   if [ "$1" = session ] && [ "$2" = resume ]; then
     local cmd; cmd=$(command codev "$@") || return $?
-    [ -n "$cmd" ] && eval "$cmd"
+    [ -n "$cmd" ] || return 0
+    eval "$cmd"
   else command codev "$@"; fi
 }
 ```
@@ -298,7 +299,7 @@ Design, threat model and limits: [docs/remote-access-design.md](docs/remote-acce
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
 
 - Pre-spawned on app start for instant access
-- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do, so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
+- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do (for zsh, bash, fish, sh, ksh and csh-family shells; any other shell starts without `-l`, so its login files are not read), so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
 - Default working directory: Settings → General → Working Dir (fallback to home)
 - Terminal state preserved when switching tabs
 - `⌘+K` clears screen, `Shift+Enter` for multi-line input (Claude Code compatible)

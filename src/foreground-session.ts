@@ -272,8 +272,16 @@ export const noticeFor = (outcome: Outcome): Notice => {
     case 'unresolved': {
       const r = outcome.resolution;
       const where = `the focused ${TERMINAL_NAMES[outcome.terminal]} tab`;
-      if (r.kind === 'none') {
+      if (r.kind === 'none' && r.tty) {
         return { title: 'Not a Claude Code session', body: `No Claude Code session is running in ${where}.` };
+      }
+      if (r.kind === 'none') {
+        // No tty: nothing proves the tab runs no session, only that its title
+        // and directory matched none.
+        return {
+          title: 'No session copied',
+          body: `${TERMINAL_NAMES[outcome.terminal]} did not give the tab's tty, and neither its title nor its directory matched a running session.`,
+        };
       }
       if (r.kind === 'unidentified') {
         return {
@@ -324,7 +332,8 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
     if (!deps.codevOnTermTab()) return { kind: 'codev-not-term' };
     terminal = 'codev';
     const pid = deps.codevShellPid();
-    const tty = pid ? normalizeTty(await deps.ttyOfPid(pid)) : null;
+    // A failed `ps` (the shell just exited) reads as no shell, not as its error.
+    const tty = pid ? normalizeTty(await deps.ttyOfPid(pid).catch(() => null)) : null;
     // The Term tab always has a tty; without one there is no shell to ask.
     if (!tty) return { kind: 'no-tab', terminal, error: 'the Term tab has no shell running' };
     tab = { tty, title: null, cwd: null };

@@ -59,6 +59,9 @@ describe('buildTerminalEnv', () => {
     expect(buildTerminalEnv({ ...LAUNCHD_ENV, LANG: 'zh_TW.UTF-8' }).LANG).toBe('zh_TW.UTF-8');
     expect(buildTerminalEnv({ ...LAUNCHD_ENV, LC_ALL: 'fr_FR.UTF-8' }).LANG).toBeUndefined();
     expect(buildTerminalEnv({ ...LAUNCHD_ENV, LC_CTYPE: 'UTF-8' }).LANG).toBeUndefined();
+    // Any locale category counts, not only the three that decide the charset.
+    expect(buildTerminalEnv({ ...LAUNCHD_ENV, LC_TIME: 'de_DE.UTF-8' }).LANG).toBeUndefined();
+    expect(buildTerminalEnv({ ...LAUNCHD_ENV, LC_MESSAGES: 'C' }).LANG).toBeUndefined();
   });
 
   it('drops undefined values and does not touch the input', () => {

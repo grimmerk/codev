@@ -234,7 +234,8 @@ export const fallbackAccounts = (
     const dir = path.resolve(
       raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw,
     );
-    if (dir !== anchor) {
+    // A symlink to ~/.claude is ~/.claude: listed twice, every session would be too.
+    if (realPathOrSelf(dir) !== realPathOrSelf(anchor)) {
       // ~/.claude-work → work, the name `codev account add` would give it.
       const base = path.basename(dir).replace(/^\.claude-/, '');
       list.push({

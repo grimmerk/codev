@@ -250,6 +250,19 @@ describe('resolveForegroundOutcome', () => {
       await resolveForegroundOutcome(deps({ liveSessions: async () => Promise.reject(new Error('ps returned no processes')) })),
     ).toEqual({ kind: 'no-live', terminal: 'ghostty', error: 'ps returned no processes' });
   });
+
+  it("treats a failed ps on the Term tab's shell as no shell", async () => {
+    expect(
+      await resolveForegroundOutcome(
+        deps({
+          codevFocused: () => true,
+          codevOnTermTab: () => true,
+          codevShellPid: () => 4242,
+          ttyOfPid: async () => Promise.reject(new Error('Command failed: ps -o tty= -p 4242')),
+        }),
+      ),
+    ).toEqual({ kind: 'no-tab', terminal: 'codev', error: 'the Term tab has no shell running' });
+  });
 });
 
 describe('noticeFor', () => {
@@ -264,6 +277,13 @@ describe('noticeFor', () => {
     expect(
       noticeFor({ kind: 'unresolved', terminal: 'terminal', resolution: { kind: 'none', tty: 'ttys001' } }),
     ).toEqual({ title: 'Not a Claude Code session', body: 'No Claude Code session is running in the focused Terminal tab.' });
+    // Without a tty, no match is not proof that the tab runs no session.
+    expect(
+      noticeFor({ kind: 'unresolved', terminal: 'ghostty', resolution: { kind: 'none', tty: null } }),
+    ).toEqual({
+      title: 'No session copied',
+      body: "Ghostty did not give the tab's tty, and neither its title nor its directory matched a running session.",
+    });
     expect(
       noticeFor({ kind: 'unresolved', terminal: 'ghostty', resolution: { kind: 'ambiguous', by: 'title', count: 2 } })
         .body,
