@@ -1451,8 +1451,11 @@ function SwitcherApp() {
   // 8GB — the reference machine was stuttering at 13–18GB); the plain
   // figures live in the live chip's tooltip so the row stays quiet otherwise.
   const memory = liveReport?.memory;
+  // Both swap figures are the whole machine's (`vm.swapusage` has no
+  // per-process view), and beside `● N live` they read as Claude Code's own
+  // (#156), so the scope is stated, not left to be inferred.
   const memorySummary = memory
-    ? `swap ${formatMb(memory.swapUsedMb * 1024)} of ${formatMb(memory.swapTotalMb * 1024)} · pressure ${memory.level >= 4 ? 'critical' : memory.level >= 2 ? 'warn' : 'normal'}`
+    ? `machine swap ${formatMb(memory.swapUsedMb * 1024)} in use by every app, not only Claude Code (swap file ${formatMb(memory.swapTotalMb * 1024)}, grows on demand, not a limit) · pressure ${memory.level >= 4 ? 'critical' : memory.level >= 2 ? 'warn' : 'normal'}`
     : '';
   const memoryWarning =
     memory && (memory.level >= 2 || memory.swapUsedMb > 8 * 1024)
@@ -3220,8 +3223,9 @@ function SwitcherApp() {
                 <span style={{ color: '#ddd' }}>#147</span>{'  '}
                 <span style={{ color: '#ddd' }}>pr:147</span>{'  '}
                 <span style={{ color: '#ddd' }}>owner/repo#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>https://github.com/…/pull/147</span>
-                {'  '}— any spelling finds the others, in prompts and in what the assistant said;
+                <span style={{ color: '#ddd' }}>https://github.com/…/pull/147</span>{'  '}
+                <span style={{ color: '#ddd' }}>…/issues/147</span>
+                {'  '}— a pull request or an issue; any spelling finds the others, in prompts and in what the assistant said;
                 #N is broad, pr:N and a repo are strict (badge or a mention naming the repo)
               </div>
               <div>

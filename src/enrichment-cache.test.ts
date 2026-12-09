@@ -208,6 +208,30 @@ describe('minePrRefs', () => {
     ).toEqual(['#151', 'o/r#152', 'o/r#153']);
   });
 
+  // #155: a tool input with a newline before `owner/repo#N`. The record
+  // line is built with JSON.stringify, as Claude Code writes it, so the
+  // newline is the two characters `\` `n` on disk. Re-stringifying the
+  // parsed input put that `n` in front of the owner (`nacme/…`).
+  it('mines a clean owner after a newline in a tool input, and never glues a letter onto an owner', () => {
+    const line = assistant([
+      {
+        type: 'tool_use',
+        name: 'Bash',
+        input: {
+          command: 'gh issue comment 1 --body "see\nacme/service#4242"',
+          nested: { list: ['x\nacme/other#7'] },
+        },
+      },
+    ]);
+    expect(line).toContain('\\nacme/service#4242');
+    expect(minePrRefs(line)).toEqual(['acme/service#4242', 'acme/other#7']);
+    // The left boundary (the matcher's): an owner never starts inside a
+    // longer name or path, so no tail of one is read as a reference.
+    expect(
+      minePrRefs(assistant('p/acme/z#8, x.acme/y#6, _acme/q#9, (acme/ok#5)')),
+    ).toEqual(['acme/ok#5']);
+  });
+
   it('assistantTextOfLine joins text and tool inputs, and rejects everything else', () => {
     expect(
       assistantTextOfLine(
@@ -217,7 +241,7 @@ describe('minePrRefs', () => {
           { type: 'thinking', thinking: 'c' },
         ]),
       ),
-    ).toBe('a\n{"command":"b"}');
+    ).toBe('a\nb');
     expect(assistantTextOfLine(assistant('plain'))).toBe('plain');
     expect(assistantTextOfLine(user('"type":"assistant"'))).toBeNull();
     expect(assistantTextOfLine('{"type":"assistant"')).toBeNull();

@@ -28,7 +28,9 @@ import { isImageMarkerHash } from './session-search';
 
 // 2: references mined under version 1 could carry a `#147` taken from
 // `#147abc`; a version bump re-mines everything on the next launch.
-export const ENRICHMENT_CACHE_VERSION = 2;
+// 3: references mined under version 2 could carry a junk owner (`nacme/x#1`)
+// glued on from a `\n` escape in a JSON-stringified tool input (#155).
+export const ENRICHMENT_CACHE_VERSION = 3;
 
 export interface CachedSessionEnrichment {
   mtimeMs: number;
@@ -191,11 +193,14 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
 //   of some other URL (`https://example.com/github.com/o/r/…`);
 // - an owner is alphanumerics and hyphens only, as on GitHub;
 // - the number must END there: `#147abc` is an identifier, not PR 147.
-// The two sides drifted once — the matcher had the suffix rule and the miner
-// did not, so `#147abc` was persisted as `#147` — which is why the cache
-// version above moved to 2.
+// - `owner/repo#N` starts where an owner can start — not inside a longer
+//   name or path — the same boundary as the matcher's `hash` pattern.
+// The two sides drifted twice — the matcher had the suffix rule and the miner
+// did not, so `#147abc` was persisted as `#147` (cache version 2); and the
+// miner's `owner/repo#N` had no left boundary, so `p/acme/x#1` was read as
+// `acme/x#1` (version 3, alongside the `stringLeaves` fix for #155).
 export const PR_REF_RE =
-  /(?<=^|:\/\/|[^a-z0-9_./-])(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/([1-9][0-9]*)(?![A-Za-z0-9_])|([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)(?![A-Za-z0-9_])|(?:^|[^A-Za-z0-9&#])#([1-9][0-9]*)(?![A-Za-z0-9_])/gi;
+  /(?<=^|:\/\/|[^a-z0-9_./-])(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/([1-9][0-9]*)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_./-])([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)(?![A-Za-z0-9_])|(?:^|[^A-Za-z0-9&#])#([1-9][0-9]*)(?![A-Za-z0-9_])/gi;
 
 /**
  * The words the assistant actually wrote in one JSONL record, or null when
@@ -235,12 +240,27 @@ export const assistantTextOfLine = (line: string): string | null => {
     const b = block as { type?: unknown; text?: unknown; input?: unknown };
     if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
     else if (b.type === 'tool_use' && b.input !== undefined) {
-      parts.push(
-        typeof b.input === 'string' ? b.input : JSON.stringify(b.input),
-      );
+      stringLeaves(b.input, parts, 0);
     }
   }
   return parts.join('\n');
+};
+
+/**
+ * Every string value inside a tool call's input, as written. Not
+ * `JSON.stringify(input)`: that re-escapes a newline as the two characters
+ * `\` `n`, so a scanner sees `…text\nacme/x#1` and reads the `n` as part of
+ * the owner (#155). Anything scanned after `JSON.stringify` sees escape
+ * sequences as literal letters, not whitespace.
+ */
+const stringLeaves = (value: unknown, out: string[], depth: number): void => {
+  if (typeof value === 'string') out.push(value);
+  else if (depth >= 8 || !value || typeof value !== 'object') return;
+  else if (Array.isArray(value))
+    for (const v of value) stringLeaves(v, out, depth + 1);
+  else
+    for (const v of Object.values(value as Record<string, unknown>))
+      stringLeaves(v, out, depth + 1);
 };
 
 /**
