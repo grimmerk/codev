@@ -244,6 +244,7 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
 
 - Pre-spawned on app start for instant access
+- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do, so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
 - Default working directory: Settings → General → Working Dir (fallback to home)
 - Terminal state preserved when switching tabs
 - `⌘+K` clears screen, `Shift+Enter` for multi-line input (Claude Code compatible)

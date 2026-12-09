@@ -90,6 +90,7 @@ import {
   SessionStatus,
 } from './session-status-hooks';
 import * as accountManager from './cli/account-manager';
+import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { invalidateAccountsCache } from './accounts';
 import {
@@ -2350,8 +2351,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
   ptyBuffer = [];
   try {
     const pty = require('node-pty');
-    const shell = process.env.SHELL || '/bin/zsh';
-    const homePath = require('os').homedir();
+    let accountShell: string | null = null;
+    try {
+      accountShell = os.userInfo().shell;
+    } catch {}
+    // A login shell, as Terminal.app and iTerm2 start: under launchd the app's
+    // PATH lacks /usr/local/bin and Homebrew, which only the login files add.
+    const spawnPlan = buildTerminalSpawn({ processEnv: process.env, accountShell });
+    const homePath = os.homedir();
     let cwd = options.cwd || homePath;
     // Try to read working folder from NestJS server
     if (!options.cwd) {
@@ -2361,12 +2368,12 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
         if (json?.workingFolder) cwd = json.workingFolder;
       } catch {}
     }
-    ptyProcess = pty.spawn(shell, [], {
+    ptyProcess = pty.spawn(spawnPlan.file, spawnPlan.args, {
       name: 'xterm-256color',
       cols: options.cols || 80,
       rows: options.rows || 24,
       cwd,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: spawnPlan.env,
     });
     ptyProcess.onData((data: string) => {
       if (ptyRendererReady) {
