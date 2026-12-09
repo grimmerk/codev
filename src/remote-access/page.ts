@@ -1,0 +1,345 @@
+/**
+ * The remote page: one HTML shell, one stylesheet, one script, served by
+ * server.ts behind the auth gate. Plain DOM, no framework, no inline script
+ * or style (the CSP allows only 'self'). Mobile first: it is read on a phone
+ * at least as often as on another computer.
+ *
+ * Every piece of session text is put on the page with `textContent`, never
+ * `innerHTML` — transcripts are arbitrary text, some of it HTML.
+ *
+ * The script is kept free of backticks and `${` so it can live in a
+ * template literal here.
+ */
+
+export const PAGE_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1e1e1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>CodeV</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header id="bar">
+  <button id="back" class="icon" hidden aria-label="Back to sessions">&#8592;</button>
+  <div id="heading">
+    <div id="title">CodeV sessions</div>
+    <div id="sub"></div>
+  </div>
+  <span id="conn" title="Last refresh"></span>
+</header>
+<main id="listView">
+  <div id="searchWrap"><input id="q" type="search" placeholder="Search title, prompt, project" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+  <section id="attention" hidden>
+    <h2>Needs attention</h2>
+    <ul class="rows" id="attentionRows"></ul>
+  </section>
+  <ul class="rows" id="rows"></ul>
+  <p id="empty" class="note" hidden></p>
+</main>
+<main id="detailView" hidden>
+  <button id="older" class="older" hidden>Load older messages</button>
+  <div id="msgs"></div>
+  <p id="detailNote" class="note" hidden></p>
+</main>
+<footer id="replyBar" hidden>
+  <form id="replyForm">
+    <textarea id="replyText" rows="1" placeholder="Reply to this session"></textarea>
+    <button id="replySend" type="submit">Send</button>
+  </form>
+  <div id="replyNote" class="note"></div>
+</footer>
+</body>
+</html>
+`;
+
+export const UNPAIRED_HTML = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CodeV — not paired</title></head>
+<body>
+<h1>CodeV remote access</h1>
+<p>This device is not paired. On the Mac, open CodeV → Settings → Remote, and open the pairing link shown there on this device.</p>
+<p>The link works only from your own tailnet account.</p>
+</body></html>
+`;
+
+export const PAGE_CSS = `
+:root { color-scheme: dark; --bg:#1e1e1e; --panel:#262626; --line:#333; --text:#e9e9e9; --dim:#a0a0a0;
+  --primary:#00bcd4; --working:#ff9800; --idle:#4caf50; --attn:#ff9800; --user:#0e3a40; }
+* { box-sizing: border-box; }
+[hidden] { display:none !important; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+body { display:flex; flex-direction:column; height:100dvh; }
+#bar { display:flex; align-items:center; gap:8px; padding:10px 12px; padding-top:max(10px, env(safe-area-inset-top));
+  border-bottom:1px solid var(--line); background:var(--panel); flex:0 0 auto; }
+#heading { flex:1; min-width:0; }
+#title { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#sub { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#conn { font-size:11px; color:var(--dim); flex:0 0 auto; }
+#conn.err { color:#e05252; }
+button { font:inherit; color:var(--text); background:#333; border:1px solid #555; border-radius:8px; padding:8px 12px; }
+button:disabled { opacity:.5; }
+.icon { font-size:20px; padding:4px 12px; }
+main { flex:1 1 auto; overflow-y:auto; -webkit-overflow-scrolling:touch; }
+#searchWrap { padding:10px 12px 4px; position:sticky; top:0; background:var(--bg); z-index:1; }
+#q { width:100%; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid #555; background:#2b2b2b; color:var(--text); }
+h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--attn); margin:10px 12px 4px; }
+.rows { list-style:none; margin:0; padding:0; }
+.row { display:flex; gap:10px; padding:12px; border-bottom:1px solid var(--line); cursor:pointer; }
+.row:active { background:#2c2c2c; }
+.row.attn { background:rgba(255,152,0,.10); }
+.dot { flex:0 0 10px; width:10px; height:10px; border-radius:50%; margin-top:6px; border:1px solid #555; }
+.dot.live { background:var(--primary); border-color:var(--primary); }
+.dot.working { background:var(--working); border-color:var(--working); animation:pulse 1.4s infinite; }
+.dot.idle { background:var(--idle); border-color:var(--idle); }
+.dot.needs-attention { background:var(--attn); border-color:var(--attn); animation:blink 1s infinite; }
+@keyframes pulse { 50% { opacity:.4; } }
+@keyframes blink { 50% { opacity:0; } }
+.body { flex:1; min-width:0; }
+.rtitle { font-weight:500; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+.rprompt { font-size:13px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
+.meta { font-size:12px; color:var(--dim); margin-top:3px; display:flex; flex-wrap:wrap; gap:4px 8px; }
+.chip { border:1px solid #555; border-radius:6px; padding:0 5px; }
+.st-working { color:var(--working); } .st-idle { color:var(--idle); } .st-needs-attention { color:var(--attn); font-weight:600; }
+.note { color:var(--dim); font-size:13px; padding:8px 12px; margin:0; }
+.older { display:block; margin:10px auto; }
+#msgs { padding:8px 10px 16px; display:flex; flex-direction:column; gap:8px; }
+.msg { max-width:92%; padding:8px 11px; border-radius:12px; white-space:pre-wrap; word-break:break-word; font-size:14px; }
+.msg.user { align-self:flex-end; background:var(--user); }
+.msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+.msg .when { display:block; font-size:11px; color:var(--dim); margin-top:4px; }
+.msg .cut { color:var(--dim); font-style:italic; }
+#replyBar { flex:0 0 auto; border-top:1px solid var(--line); background:var(--panel);
+  padding:8px 10px; padding-bottom:max(8px, env(safe-area-inset-bottom)); }
+#replyForm { display:flex; gap:8px; align-items:flex-end; }
+#replyText { flex:1; font:inherit; font-size:16px; resize:none; max-height:40vh; padding:8px 10px; border-radius:10px;
+  border:1px solid #555; background:#2b2b2b; color:var(--text); }
+#replySend { background:var(--primary); border-color:var(--primary); color:#000; font-weight:600; }
+#replyNote { padding:4px 2px 0; }
+#replyNote:empty { display:none; }
+@media (min-width: 760px) { body { max-width:900px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); } }
+`;
+
+export const PAGE_JS = `
+(function () {
+  'use strict';
+  var POLL_MS = 4000;
+  var PAGE = 30;
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
+    detailKey: '', busy: false, lastOk: 0, error: '' };
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { 'x-codev-remote': '1' };
+    if (opts.body) headers['content-type'] = 'application/json';
+    return fetch(path, { method: opts.method || 'GET', headers: headers, body: opts.body,
+      credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (r.status === 401) { location.reload(); }
+        return { status: r.status, data: data };
+      });
+    });
+  }
+
+  function ago(ms) {
+    if (!ms) return '';
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return s + 's ago';
+    var m = Math.round(s / 60); if (m < 60) return m + 'm ago';
+    var h = Math.round(m / 60); if (h < 48) return h + 'h ago';
+    return Math.round(h / 24) + 'd ago';
+  }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+
+  var STATUS_TEXT = { 'working': 'working', 'idle': 'idle', 'needs-attention': 'needs attention' };
+
+  function dotFor(row) {
+    var d = el('span', 'dot');
+    if (row.status) d.className += ' ' + row.status;
+    else if (row.live) d.className += ' live';
+    d.title = row.status ? STATUS_TEXT[row.status] : (row.live ? 'running' : 'not running');
+    return d;
+  }
+
+  function rowEl(row) {
+    var li = el('li', 'row' + (row.status === 'needs-attention' ? ' attn' : ''));
+    li.appendChild(dotFor(row));
+    var body = el('div', 'body');
+    body.appendChild(el('div', 'rtitle', row.title));
+    if (row.lastPrompt && row.lastPrompt !== row.title) body.appendChild(el('div', 'rprompt', row.lastPrompt));
+    var meta = el('div', 'meta');
+    if (row.status) meta.appendChild(el('span', 'st-' + row.status, STATUS_TEXT[row.status]));
+    else if (row.live) meta.appendChild(el('span', '', 'running'));
+    meta.appendChild(el('span', '', row.project));
+    if (row.account) meta.appendChild(el('span', 'chip', row.account));
+    meta.appendChild(el('span', '', ago(row.lastActivity)));
+    body.appendChild(meta);
+    li.appendChild(body);
+    li.addEventListener('click', function () { location.hash = 's=' + row.id; });
+    return li;
+  }
+
+  function renderList() {
+    var attn = state.rows.filter(function (r) { return r.status === 'needs-attention'; });
+    var rest = state.rows.filter(function (r) { return r.status !== 'needs-attention'; });
+    var a = $('attentionRows'); a.textContent = '';
+    attn.forEach(function (r) { a.appendChild(rowEl(r)); });
+    $('attention').hidden = attn.length === 0;
+    var list = $('rows'); list.textContent = '';
+    rest.forEach(function (r) { list.appendChild(rowEl(r)); });
+    var empty = $('empty');
+    empty.hidden = state.rows.length > 0;
+    empty.textContent = state.q ? 'No session matches.' : 'No sessions.';
+    var live = state.rows.filter(function (r) { return r.live; }).length;
+    $('sub').textContent = live + ' running' + (attn.length ? ' \\u00b7 ' + attn.length + ' need attention' : '');
+  }
+
+  function setConn() {
+    var c = $('conn');
+    if (state.error) { c.textContent = 'offline'; c.className = 'err'; c.title = state.error; }
+    else { c.textContent = state.lastOk ? new Date(state.lastOk).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''; c.className = ''; }
+  }
+
+  function loadList() {
+    var q = state.q;
+    return api('/api/sessions?q=' + encodeURIComponent(q)).then(function (r) {
+      if (q !== state.q || state.id) return;
+      if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
+      state.rows = r.data.rows || [];
+      state.replyAvailable = !!r.data.replyAvailable;
+      state.error = ''; state.lastOk = Date.now();
+      renderList();
+    }).catch(function (e) { state.error = String(e && e.message || e); }).then(setConn);
+  }
+
+  function nearBottom(m) { return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
+
+  function renderDetail(d, mode) {
+    var main = $('detailView');
+    var stick = mode === 'first' || nearBottom(main);
+    var prevHeight = main.scrollHeight, prevTop = main.scrollTop;
+    $('title').textContent = d.title || '(untitled)';
+    var bits = [];
+    if (d.status) bits.push(STATUS_TEXT[d.status]); else if (d.live) bits.push('running'); else if (d.live === false) bits.push('not running');
+    if (d.project) bits.push(d.project);
+    if (d.account) bits.push(d.account);
+    $('sub').textContent = bits.join(' \\u00b7 ');
+    var box = $('msgs'); box.textContent = '';
+    (d.messages || []).forEach(function (m) {
+      var b = el('div', 'msg ' + m.role, m.text);
+      if (m.truncated) b.appendChild(el('span', 'cut', '\\n[\\u2026 truncated]'));
+      if (m.timestamp) b.appendChild(el('span', 'when', new Date(m.timestamp).toLocaleString()));
+      box.appendChild(b);
+    });
+    $('older').hidden = !d.hasMore;
+    var note = $('detailNote');
+    note.hidden = (d.messages || []).length > 0;
+    note.textContent = 'No conversation text yet.';
+    if (mode === 'older') main.scrollTop = prevTop + (main.scrollHeight - prevHeight);
+    else if (stick) main.scrollTop = main.scrollHeight;
+    setReplyState();
+  }
+
+  function loadDetail(mode) {
+    var id = state.id;
+    if (!id) return Promise.resolve();
+    return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit).then(function (r) {
+      if (id !== state.id) return;
+      if (r.status === 404) { $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
+      if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
+      state.replyAvailable = !!r.data.replyAvailable;
+      state.error = ''; state.lastOk = Date.now();
+      var msgs = r.data.messages || [];
+      var last = msgs[msgs.length - 1];
+      var key = [msgs.length, last ? last.timestamp + last.text.length : '', r.data.status, r.data.live, r.data.hasMore].join('|');
+      if (mode === 'poll' && key === state.detailKey) return;
+      state.detailKey = key;
+      renderDetail(r.data, mode);
+    }).catch(function (e) { state.error = String(e && e.message || e); }).then(setConn);
+  }
+
+  function setReplyState() {
+    var on = state.replyAvailable;
+    $('replyText').disabled = !on;
+    $('replySend').disabled = !on || state.busy;
+    if (!on) $('replyNote').textContent = 'Replying is not available in this build (reply needs the session-reply module).';
+    else if ($('replyNote').dataset.kind !== 'result') $('replyNote').textContent = '';
+  }
+
+  function route() {
+    var m = /^#s=([0-9a-fA-F-]+)$/.exec(location.hash);
+    var id = m ? m[1] : null;
+    if (id === state.id) return;
+    state.id = id; state.limit = PAGE; state.detailKey = '';
+    $('listView').hidden = !!id;
+    $('detailView').hidden = !id;
+    $('replyBar').hidden = !id;
+    $('back').hidden = !id;
+    $('replyNote').textContent = ''; delete $('replyNote').dataset.kind;
+    if (id) {
+      $('msgs').textContent = ''; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      loadDetail('first');
+    } else {
+      $('title').textContent = 'CodeV sessions';
+      renderList(); loadList();
+    }
+  }
+
+  function autoGrow() {
+    var t = $('replyText'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + 'px';
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var timer = null;
+    $('q').addEventListener('input', function (e) {
+      clearTimeout(timer);
+      timer = setTimeout(function () { state.q = e.target.value.trim(); loadList(); }, 250);
+    });
+    $('back').addEventListener('click', function () {
+      if (history.length > 1) history.back(); else location.hash = '';
+    });
+    $('older').addEventListener('click', function () {
+      state.limit = Math.min(400, state.limit + PAGE);
+      loadDetail('older');
+    });
+    $('replyText').addEventListener('input', autoGrow);
+    $('replyForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var text = $('replyText').value;
+      if (!text.trim() || !state.id || state.busy) return;
+      state.busy = true; setReplyState();
+      var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
+      api('/api/reply', { method: 'POST', body: JSON.stringify({ id: state.id, text: text }) }).then(function (r) {
+        note.textContent = (r.data.ok ? 'Sent' : 'Not sent') + (r.data.via ? ' via ' + r.data.via : '') + (r.data.message || r.data.error ? ': ' + (r.data.message || r.data.error) : '');
+        if (r.data.ok) { $('replyText').value = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
+      }).catch(function (err) { note.textContent = 'Not sent: ' + (err && err.message || err); })
+        .then(function () { state.busy = false; setReplyState(); });
+    });
+    window.addEventListener('hashchange', route);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { if (state.id) loadDetail('poll'); else loadList(); }
+    });
+    setInterval(function () {
+      if (document.hidden) return;
+      if (state.id) loadDetail('poll'); else loadList();
+    }, POLL_MS);
+    setReplyState();
+    route();
+    if (!state.id) loadList();
+  });
+})();
+`;

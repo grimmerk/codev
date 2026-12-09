@@ -1,0 +1,176 @@
+/**
+ * Main-process glue for remote access: fills the server's data providers
+ * with the same producers the Sessions tab's IPC handlers call
+ * (`readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment`,
+ * `collectLiveSessions`, `readAllStatuses`, `getSessionIdentity`), and
+ * registers the Settings IPC. Kept out of main.ts so main.ts gains two lines.
+ */
+import { ipcMain } from 'electron';
+import settings from 'electron-settings';
+
+import {
+  getSessionIdentity,
+  getSessionsByIds,
+  loadSessionEnrichment,
+  readClaudeSessions,
+  searchClaudeSessions,
+} from '../claude-session-utility';
+import type { ClaudeSession } from '../claude-session-utility';
+import { readLastMessages } from '../cli/session-transcript';
+import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
+import { readAllStatuses } from '../session-status-hooks';
+import { createRemoteAccessController, EnableOptions } from './controller';
+import { deliverRemoteReply, REPLY_AVAILABLE } from './reply-adapter';
+import type { RemoteTranscript } from './server';
+import { buildRemoteRows, RemoteStatus } from './session-rows';
+
+const LIST_LIMIT = 60;
+const LIVE_TTL_MS = 4000;
+// Enrichment greps every changed transcript; a phone polling every few
+// seconds must not turn that into a constant scan of the live ones.
+const ENRICH_TTL_MS = 30_000;
+
+let live: { at: number; report: LiveSessionsReport | null; pending: Promise<void> | null } = {
+  at: 0,
+  report: null,
+  pending: null,
+};
+
+/** The `ps` join, shared by concurrent callers; the last good report survives a failure. */
+const liveReport = async (): Promise<LiveSessionsReport | null> => {
+  if (Date.now() - live.at < LIVE_TTL_MS) return live.report;
+  if (!live.pending) {
+    live.pending = collectLiveSessions()
+      .then((r) => {
+        live = { at: Date.now(), report: r, pending: null };
+      })
+      .catch((err) => {
+        console.error('[remote-access] live sessions failed:', err?.message || err);
+        live = { ...live, at: Date.now(), pending: null };
+      });
+  }
+  await live.pending;
+  return live.report;
+};
+
+let enrich: { at: number; titles: Map<string, string>; pending: Promise<void> | null } = {
+  at: 0,
+  titles: new Map(),
+  pending: null,
+};
+
+const titlesFor = async (sessions: ClaudeSession[]): Promise<Map<string, string>> => {
+  if (Date.now() - enrich.at >= ENRICH_TTL_MS && !enrich.pending) {
+    enrich.pending = loadSessionEnrichment(sessions)
+      .then((r) => {
+        enrich = { at: Date.now(), titles: r.titles, pending: null };
+      })
+      .catch(() => {
+        enrich = { ...enrich, at: Date.now(), pending: null };
+      });
+  }
+  // Wait only the first time; later calls use the (shared, accumulating) map.
+  if (enrich.titles.size === 0 && enrich.pending) await enrich.pending;
+  return enrich.titles;
+};
+
+const hooksEnabled = async (): Promise<boolean> =>
+  (await settings.get('session-status-hooks')) !== false;
+
+const liveIdsOf = (r: LiveSessionsReport | null): Set<string> | null =>
+  r ? new Set(r.live.map((l) => l.sessionId).filter((x): x is string => !!x)) : null;
+
+const listSessions = async (query: string) => {
+  const q = query.trim();
+  const base = q ? searchClaudeSessions(q, LIST_LIMIT).sessions : readClaudeSessions(LIST_LIMIT);
+  const report = await liveReport();
+  const liveIds = liveIdsOf(report);
+  let sessions = base;
+  if (!q && liveIds) {
+    // Every running session belongs on the remote list, even one older than the window.
+    const have = new Set(base.map((s) => s.sessionId));
+    const missing = [...liveIds].filter((id) => !have.has(id));
+    if (missing.length) sessions = [...base, ...getSessionsByIds(missing)];
+  }
+  const titles = await titlesFor(sessions);
+  const statuses = (await hooksEnabled()) ? readAllStatuses() : new Map();
+  return buildRemoteRows({ sessions, titles, liveIds, statuses });
+};
+
+const locate = async (id: string) => {
+  const known = getSessionsByIds([id])[0];
+  const report = await liveReport();
+  const proc: LiveSession | undefined = report?.live.find((l) => l.sessionId === id);
+  return { known, proc, report };
+};
+
+const readSession = async (id: string, limit: number): Promise<RemoteTranscript | null> => {
+  const { known, proc, report } = await locate(id);
+  const project = known?.project ?? proc?.cwd ?? '';
+  if (!project) return null;
+  const identity = await getSessionIdentity(
+    id,
+    project,
+    known?.accountLabel ?? proc?.accountLabel,
+    known?.firstUserMessage,
+  );
+  const msgs = identity.transcriptPath ? readLastMessages(identity.transcriptPath, limit + 1) : [];
+  const isLive = report ? !!proc : null;
+  let status: RemoteStatus = null;
+  if (isLive !== false && (await hooksEnabled())) {
+    const s = readAllStatuses().get(id)?.status;
+    status = s === 'working' || s === 'idle' || s === 'needs-attention' ? s : null;
+  }
+  return {
+    title: identity.title || known?.firstUserMessage || id,
+    project: known?.projectName || project,
+    account: known?.accountIsAnchor ? '' : known?.accountLabel || proc?.accountLabel || '',
+    live: isLive,
+    status,
+    messages: msgs.slice(-limit),
+    hasMore: msgs.length > limit,
+  };
+};
+
+const reply = async (id: string, text: string) => {
+  const { known, proc } = await locate(id);
+  return deliverRemoteReply(
+    {
+      sessionId: id,
+      project: known?.project ?? proc?.cwd ?? '',
+      accountLabel: known?.accountLabel ?? proc?.accountLabel,
+      pid: proc?.pid,
+      tty: proc?.tty,
+    },
+    text,
+  );
+};
+
+export const remoteAccess = createRemoteAccessController({
+  server: {
+    listSessions,
+    readSession,
+    reply,
+    replyAvailable: () => REPLY_AVAILABLE,
+  },
+});
+
+/** Register the Settings IPC and bring an enabled setup back up. Call once at startup. */
+export const initRemoteAccess = (): void => {
+  ipcMain.handle('remote-access-get-state', () => remoteAccess.getState());
+  ipcMain.handle('remote-access-enable', (_event, opts: unknown) => {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
+    const clean: EnableOptions = {};
+    if (typeof o.localPort === 'number') clean.localPort = o.localPort;
+    if (typeof o.httpsPort === 'number') clean.httpsPort = o.httpsPort;
+    if (Array.isArray(o.allowedLogins)) {
+      clean.allowedLogins = o.allowedLogins.filter((x): x is string => typeof x === 'string');
+    }
+    return remoteAccess.enable(clean);
+  });
+  ipcMain.handle('remote-access-disable', () => remoteAccess.disable());
+  ipcMain.handle('remote-access-rotate-token', () => remoteAccess.rotateToken());
+  remoteAccess.start().catch((err) => {
+    console.error('[remote-access] start failed:', err?.message || err);
+  });
+};

@@ -84,6 +84,7 @@ import {
 import * as accountManager from './cli/account-manager';
 import * as shareManager from './cli/share-manager';
 import { invalidateAccountsCache } from './accounts';
+import { initRemoteAccess } from './remote-access/main-wiring';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -1612,6 +1613,9 @@ const trayToggleEvtHandler = async () => {
 
   // Initialize session status hooks (install if enabled, start watching)
   initSessionStatusHooks();
+
+  // Remote access over Tailscale Serve (off by default; Settings → Remote)
+  initRemoteAccess();
 
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
