@@ -176,7 +176,40 @@ describe('remote server', () => {
     const { deps, port } = await setup();
     const r = await postReply(port, { id: ID, text: 'hello' });
     expect(r.status).toBe(200);
-    expect(deps.reply).toHaveBeenCalledWith(ID, 'hello');
+    expect(deps.reply).toHaveBeenCalledWith(ID, 'hello', {});
+  });
+
+  it('passes the second tap through: confirm busy or resume, and nothing else', async () => {
+    const { deps, port } = await setup();
+    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: true });
+    expect((await postReply(port, { id: ID, text: 'b', confirm: 'resume' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'b', { resume: true });
+    for (const confirm of ['yes', true, 1, ['busy'], { busy: true }, 'BUSY', '']) {
+      const r = await postReply(port, { id: ID, text: 'c', confirm });
+      expect([confirm, r.status]).toEqual([confirm, 400]);
+    }
+    expect(deps.reply).toHaveBeenCalledTimes(2);
+  });
+
+  it('a confirmation still needs the page header, like every POST', async () => {
+    const { deps, port } = await setup();
+    const r = await call(port, '/api/reply', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: ID, text: 'x', confirm: 'busy' }),
+    });
+    expect(r.status).toBe(403);
+    expect(deps.reply).not.toHaveBeenCalled();
+  });
+
+  it('a refusal that asks for confirmation is a 409 carrying its reason', async () => {
+    const { port } = await setup({
+      reply: vi.fn(async () => ({ ok: false, via: 'confirm-busy', message: 'The session is working right now. Send anyway?' })),
+    });
+    const r = await postReply(port, { id: ID, text: 'x' });
+    expect(r.status).toBe(409);
+    expect(JSON.parse(r.body)).toMatchObject({ ok: false, via: 'confirm-busy' });
   });
 
   it('rejects bad reply bodies before delivering', async () => {

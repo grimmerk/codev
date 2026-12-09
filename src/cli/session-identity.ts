@@ -699,6 +699,25 @@ export const formatResumeCommand = (
 };
 
 /**
+ * ONE more turn in a session that is not running, without keeping it alive:
+ * `claude -p --output-format json --resume <id>` under the session's own
+ * account — the same prefix as `formatResumeCommand`, which builds it (the
+ * flags ride in the slot after `claude`). The caller appends the prompt as
+ * one shell-quoted argument. `-p` appends the turn to the same transcript and
+ * exits when the turn ends (measured with Claude Code 2.1.336).
+ */
+export const formatOneTurnCommand = (
+  sessionId: string,
+  configDirEnv: string | null | undefined,
+  memoryArg = '',
+): string =>
+  formatResumeCommand(
+    sessionId,
+    configDirEnv,
+    `${memoryArg} -p --output-format json`,
+  );
+
+/**
  * The line a person pastes into ANY terminal: go to the project, then resume.
  * The path is single-quoted, so a space, `$`, a quote or a backtick in it
  * cannot change what the line does. No project → no `cd`.

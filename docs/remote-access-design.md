@@ -6,7 +6,7 @@ Status: shipped behind a Settings toggle, **off by default**. Code: `src/remote-
 
 1. [What it is](#1-what-it-is)
 2. [Architecture](#2-architecture) — diagram D1
-3. [What is exposed](#3-what-is-exposed)
+3. [What is exposed](#3-what-is-exposed) — and [replying](#replying), diagram D3
 4. [Threat model](#4-threat-model)
 5. [Authentication](#5-authentication) — diagram D2
 6. [Tailscale Serve handling](#6-tailscale-serve-handling)
@@ -17,10 +17,11 @@ Status: shipped behind a Settings toggle, **off by default**. Code: `src/remote-
 |---|---|---|
 | D1 Request path | Which processes a request from a phone crosses, and where each check runs | The whole system; D2 zooms into its last box |
 | D2 Auth order | The checks `authorize()` runs, in order, and what each refusal returns | The "authorize" step of D1 |
+| D3 Reply, two taps | What the page and CodeV do when a reply needs a confirmation | What happens after D2 allows a `POST /api/reply` |
 
 ## 1. What it is
 
-A way to look at CodeV's **Sessions** list from a phone or another computer, and to read and (once the session-reply module lands) answer a session — without sharing the Mac's screen. CodeV serves its own small web page; Tailscale (a private network between your own devices, "the tailnet") carries it to your other devices over HTTPS. Nothing is reachable from the public internet: CodeV uses **Tailscale Serve** (tailnet only) and never **Tailscale Funnel** (public).
+A way to look at CodeV's **Sessions** list from a phone or another computer, and to read and answer a session — without sharing the Mac's screen. CodeV serves its own small web page; Tailscale (a private network between your own devices, "the tailnet") carries it to your other devices over HTTPS. Nothing is reachable from the public internet: CodeV uses **Tailscale Serve** (tailnet only) and never **Tailscale Funnel** (public).
 
 The page is mobile first: a list with a live dot per session (working / idle / needs attention / running), the sessions that need attention pinned at the top, a search box, and a conversation view with "Load older messages" and a reply box. It refreshes every 4 seconds while it is visible.
 
@@ -57,7 +58,7 @@ Files:
 | `src/remote-access/controller.ts` | Turns it on/off: server, Serve entry, config |
 | `src/remote-access/tailscale.ts` | `tailscale` CLI calls and the pure decisions around them ([§6](#6-tailscale-serve-handling)) |
 | `src/remote-access/config.ts` | `~/.config/codev/remote-access.json`, mode 0600 |
-| `src/remote-access/reply-adapter.ts` | The one place the reply box calls ([§8](#8-limits-and-follow-ups)) |
+| `src/remote-access/reply-adapter.ts` | The one place the reply box calls: maps the request to `deliverReply` ([Replying](#replying)) |
 | `src/RemoteAccessSettings.tsx` | Settings → Remote |
 
 Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), `readAllStatuses` (the status hooks), `getSessionIdentity` and `readLastMessages` (the transcript reader of `codev session view`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
@@ -71,9 +72,40 @@ To an authenticated request only:
 | `GET /`, `/app.js`, `/app.css` | The page |
 | `GET /api/sessions?q=` | Up to 60 rows (plus every running session): title, last prompt (300 chars), project folder name, account label, running or not, hook status, last activity time |
 | `GET /api/session?id=&limit=` | The last `limit` (≤ 400) spoken messages of one session — user and assistant text only, no tool calls, tool results or thinking (the rules of `src/cli/session-transcript.ts`); each message clipped to 8,000 characters |
-| `POST /api/reply` | Hands `{id, text}` to the reply adapter; JSON only, 16 KB body, 8,000 characters, 10 per minute |
+| `POST /api/reply` | Hands `{id, text, confirm?}` to the reply adapter; `confirm` is absent, `"busy"` or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
-Not exposed: project paths, transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to start a process, switch terminals or change files.
+Not exposed: project paths, transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
+
+### Replying
+
+A reply from the page goes through `deliverReply(target, text)` in `src/session-reply.ts`, the same function and the same dependencies (installed by `main.ts`) as the reply box of the Sessions tab's conversation view. So the rules are the same: the terminal is found by the process's tty and nothing else, control characters are refused, the text goes in as a bracketed paste followed by Enter, and two cases need a second, explicit confirmation. The design and the per-terminal details are in [docs/session-detail-view-design.md](session-detail-view-design.md) § Replying.
+
+Diagram D3 — a reply that needs a confirmation. Each arrow is one request or one answer.
+
+```
+ page                                server / adapter                deliverReply (main process)
+  │ ① POST {id, text}                       │                                │
+  │────────────────────────────────────────▶│ ② confirm = {}                 │
+  │                                         │───────────────────────────────▶│ ③ status working / needs-attention /
+  │                                         │                                │   unknown → refuse confirm-busy;
+  │                                         │◀───────────────────────────────│   not running → refuse confirm-resume
+  │◀──── ④ 409 {via: confirm-…, message} ───│                                │   (nothing typed, nothing started)
+  │ ⑤ shows the message + one button
+  │   ("Send anyway" / "Resume with this message") and Cancel
+  │ ⑥ that button: POST {id, same text, confirm: busy | resume}
+  │────────────────────────────────────────▶│ ⑦ {busy: true} | {resume: true}│
+  │                                         │───────────────────────────────▶│ ⑧ status read AGAIN, then type it,
+  │◀──────────── ⑨ 200 / 409 ───────────────│◀───────────────────────────────│   or resume with the text
+```
+
+| Step | Rule |
+|---|---|
+| ① | The first tap never carries `confirm`: Enter or **Send** always starts here, even while a confirmation is showing |
+| ② | `confirm` must be exactly `"busy"` or `"resume"`; the adapter passes on only `true` (`toReplyTarget`). The project path is dropped when it carries a quote, backslash, `$`, backtick or line break (`isSafeLaunchPath`, as the Sessions tab's handler does), so such a session cannot be resumed from the page. The pid and tty of the list's `ps` join are not passed: `deliverReply` looks the process up itself, at the moment of sending |
+| ③ | `deliverReply`'s own rules — a confirmation of `busy` does not confirm a resume, and the reverse |
+| ⑤ | The message is `deliverReply`'s sentence that names the risk ("is waiting on you, maybe at a permission prompt — typed text could ANSWER that prompt"). Editing the text withdraws the button; Cancel withdraws it and says "Not sent."; leaving the session withdraws it |
+| ⑥ | The page sends the text it showed the warning for, and only if the box still holds exactly that text |
+| ⑧ | The state is read again, so a session that finished meanwhile is sent to as idle, and one that stopped meanwhile asks for the resume confirmation instead |
 
 ## 4. Threat model
 
@@ -149,7 +181,7 @@ For a development run against a separate config file: `CODEV_REMOTE_ACCESS_CONFI
 
 ## 8. Limits and follow-ups
 
-- **Reply** goes through `src/remote-access/reply-adapter.ts`, which waits for `deliverReply(target, text)` from `src/session-reply.ts` (a separate change). Until it is wired in, the reply box is disabled and `POST /api/reply` answers 409 "reply needs the session-reply module".
+- **Reply** has the limits of `deliverReply`: a session in VS Code, Claude Desktop, tmux or a terminal CodeV does not know cannot be typed into, and the page says why. What is already typed in the session's prompt box is sent with the reply. Not verified end to end from a phone against a real session; the delivery paths themselves were verified in the real terminal apps for the conversation view, and the page's two-tap flow by running the page script against a fake DOM (`page.test.ts`).
 - No QR code: no QR library is in the dependencies; Settings shows the link with a copy button.
 - Polling, not push: every 4 s while the page is visible, one request at a time. A backgrounded phone tab stops polling and refreshes when it comes back.
 - Running sessions that `history.jsonl` does not know yet (a fresh `/branch` copy) are not listed — the same rule as the Sessions tab.

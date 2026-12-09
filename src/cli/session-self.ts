@@ -50,6 +50,11 @@ export interface Registration {
   startedAt: number;
   /** Epoch ms of the registration's last write; 0 when the file has none. */
   updatedAt: number;
+  /**
+   * The Unix socket other sessions message this one through
+   * (`SendMessage` to `uds:<path>`); '' when the file has none.
+   */
+  messagingSocketPath: string;
   accountLabel: string;
   accountDir: string;
 }
@@ -205,6 +210,7 @@ export const registrationFrom = (
     kind: str(r.kind),
     startedAt: num(r.startedAt),
     updatedAt: num(r.updatedAt),
+    messagingSocketPath: str(r.messagingSocketPath),
     accountLabel: account.label,
     accountDir: account.dir,
   };

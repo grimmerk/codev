@@ -84,11 +84,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Session pin/hide marks
   getSessionMarks: () => ipcRenderer.invoke('get-session-marks'),
-  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string }) =>
+  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) =>
     ipcRenderer.invoke('pin-session', sessionId, info),
   unpinSession: (sessionId: string) => ipcRenderer.invoke('unpin-session', sessionId),
   unpinSessions: (sessionIds: string[]) => ipcRenderer.invoke('unpin-sessions', sessionIds),
   restorePins: (removed: Record<string, unknown>) => ipcRenderer.invoke('restore-pins', removed),
+  setPinGroup: (sessionIds: string[], group: string | null) =>
+    ipcRenderer.invoke('set-pin-group', sessionIds, group),
+  renamePinGroup: (from: string, to: string) => ipcRenderer.invoke('rename-pin-group', from, to),
+  deletePinGroup: (group: string) => ipcRenderer.invoke('delete-pin-group', group),
   hideSession: (sessionId: string) => ipcRenderer.invoke('hide-session', sessionId),
   unhideSession: (sessionId: string) => ipcRenderer.invoke('unhide-session', sessionId),
   onSessionMarksUpdated: (callback: any) => {
