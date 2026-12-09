@@ -217,7 +217,7 @@ flowchart TB
 ```
 
 - **Rows** come from every account's `history.jsonl`; enrichment reads each transcript later (title, branch, PR badge, recap, PR refs mined from the assistant's text) and is persisted in `~/.config/codev/enrichment-cache`. Hook status files (`session-status-hooks.ts`) colour the dot: working (orange pulse), idle (green), needs-attention (blink); a `working` untouched for 10 minutes shows idle (#110).
-- **Detection** trusts every registration whose process is alive: that pid is *exact*. A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
+- **Detection** trusts every registration whose process is alive and whose body names the pid its file is named after: that pid is *exact* — as far as the registration can say. Known limit: the start time (`procStart`) is not compared with the process table here, so the leftover file of a crashed session whose pid a new process now holds still reads as live (the same limit `readRegisteredStart` in `src/terminal-detect.ts` documents). A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
 - **The live view** joins the registrations with the process table, so it also shows processes that never registered, registrations whose process is gone, per-process tty / RSS / uptime, and the machine's swap and memory-pressure figures (`sysctl`); the swap chip appears past 8GB or at warn / critical.
 
 ### 2. Open — a row that is not running
@@ -374,7 +374,7 @@ Detection Flow:
 | Field | Description |
 |---|---|
 | `pid` | Process ID |
-| `sessionId` | Runtime session ID. Rewritten in place by `/branch` (to the child) and `/clear`; not in history.jsonl until that id's first prompt |
+| `sessionId` | Runtime session ID. Rewritten in place by `/branch` (to the child; measured on 2.1.329) and `/clear` (from commit `956b2bd`, not re-measured — see Known behaviors); not in history.jsonl until that id's first prompt |
 | `cwd` | Working directory |
 | `entrypoint` | `cli`, `claude-vscode`, or `claude-desktop` |
 | `name` | Session name from `-n` flag (optional) |

@@ -1376,6 +1376,13 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
           const cwd = data.cwd as string;
           const entrypoint = (data.entrypoint as string) || 'cli';
           if (!pid || !sessionId) continue;
+          // The file is named after its process. A body naming another pid
+          // is corrupt or not Claude Code's, and would hand that live process
+          // to this session (measured: all 50 real files on one machine match).
+          if (pid !== Number(file.slice(0, -'.json'.length))) {
+            console.log(`[detect-active] ${file} names pid ${pid}, skipping`);
+            continue;
+          }
 
           // Verify process is still alive
           try { process.kill(pid, 0); } catch {
