@@ -65,16 +65,19 @@ export class TermProgramStatus {
    * returns may have changed (the caller then pushes statuses again).
    */
   report(payload: string): Promise<boolean> {
-    const run = this.queue.then(() => this.apply(payload));
+    // The pty this report came from is the one current now, not when its
+    // turn in the queue comes.
+    const generation = this.generation;
+    const run = this.queue.then(() => this.apply(payload, generation));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async apply(payload: string): Promise<boolean> {
+  private async apply(payload: string, generation: number): Promise<boolean> {
+    if (generation !== this.generation) return false;
     const report = parseProgramStatus(payload);
     if (!report) return false;
     const before = this.record;
-    const generation = this.generation;
     const next = applyReport(before, report, this.deps.now());
     if (next === before) return false;
     if (next) await this.bind();
