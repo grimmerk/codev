@@ -1158,7 +1158,11 @@ const rowFromRegistration = async (
     lastTimestamp:
       Math.max(info?.lastTimestamp ?? 0, num(reg.updatedAt)) ||
       num(reg.startedAt),
-    messageCount: info?.messageCount ?? 0,
+    // The list's unit: prompts in history, which is none yet (the CLI says
+    // promptCount 0 too). The transcript's count of user records is another
+    // unit, 10x larger on a long transcript (tool results are user records),
+    // and a /branch child's whole-chain count is #142 C2.
+    messageCount: base.promptCount,
     isActive: true,
     activePid: reg.pid,
     entrypoint: reg.entrypoint,

@@ -235,7 +235,8 @@ describe('detectActiveSessions — a running session history does not list (#149
       // What the copied transcript holds: the conversation carried over.
       firstUserMessage: 'first prompt of the parent',
       lastUserMessage: 'second prompt of the parent',
-      messageCount: 2,
+      // Prompts in history — the list's unit — of which it has none yet.
+      messageCount: 0,
     });
     // The branch happened at the registration's last write, after the last
     // copied record — the row sorts by when the branch was made.
