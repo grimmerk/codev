@@ -33,6 +33,7 @@ const reg = (over: Partial<Registration> = {}): Registration => ({
   kind: 'interactive',
   startedAt: 1793527200000,
   updatedAt: 1793527500000,
+  messagingSocketPath: '/tmp/cc-socks/800.sock',
   accountLabel: 'main',
   accountDir: '/Users/dev/.claude',
   ...over,
@@ -190,6 +191,22 @@ describe('which registrations are running', () => {
         account,
       ),
     ).toMatchObject({ pid: 800, sessionId: ID_A, status: 'idle', startedAt: 5, updatedAt: 0, kind: '' });
+  });
+
+  it('registrationFrom: reads the messaging socket, and only a string counts', () => {
+    const account = { label: 'main', dir: '/Users/dev/.claude', configDirEnv: null, isAnchor: true };
+    // Field name and value shape as in a real sessions/<pid>.json (2.1.341).
+    expect(
+      registrationFrom(
+        { pid: 800, sessionId: ID_A, messagingSocketPath: '/tmp/cc-socks/800.sock' },
+        800,
+        account,
+      )?.messagingSocketPath,
+    ).toBe('/tmp/cc-socks/800.sock');
+    expect(
+      registrationFrom({ pid: 800, sessionId: ID_A, messagingSocketPath: 7 }, 800, account)
+        ?.messagingSocketPath,
+    ).toBe('');
   });
 
   it('readProcesses: one real ps call, and a pid that is not running is simply absent', () => {
