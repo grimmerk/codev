@@ -25,3 +25,17 @@ jobs:
         run: yarn install --frozen-lockfile
       - name: Run tests
         run: yarn test
+
+  # The Rust sidecar (native/codev-index): its own tests, including the
+  # extraction fixture the TypeScript tests also run. The Node job above never
+  # needs the binary — its one end-to-end test skips without a build.
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/codev-index
+      - name: cargo test
+        run: cargo test --release --locked --manifest-path native/codev-index/Cargo.toml

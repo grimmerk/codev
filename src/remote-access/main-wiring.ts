@@ -20,7 +20,7 @@ import { readLastMessages } from '../cli/session-transcript';
 import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
 import { readAllStatuses } from '../session-status-hooks';
 import { createRemoteAccessController, EnableOptions } from './controller';
-import { deliverRemoteReply, REPLY_AVAILABLE } from './reply-adapter';
+import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
 import type { RemoteTranscript } from './server';
 import { buildRemoteRows, RemoteStatus } from './session-rows';
 
@@ -148,7 +148,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   };
 };
 
-const reply = async (id: string, text: string) => {
+const reply = async (id: string, text: string, confirm: RemoteReplyConfirm) => {
   const { known, proc } = await locate(id);
   return deliverRemoteReply(
     {
@@ -159,6 +159,7 @@ const reply = async (id: string, text: string) => {
       tty: proc?.tty,
     },
     text,
+    confirm,
   );
 };
 

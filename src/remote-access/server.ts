@@ -12,7 +12,7 @@ import * as http from 'http';
 import { isSessionId } from '../cli/session-identity';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
-import type { RemoteReplyResult } from './reply-adapter';
+import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
 import type { RemoteSessionRow } from './session-rows';
 
 /** The only address this server ever binds. */
@@ -41,7 +41,11 @@ export interface RemoteServerDeps {
   listSessions: (query: string) => Promise<RemoteSessionRow[]>;
   /** The last `limit` messages, oldest first; null when the session is unknown. */
   readSession: (id: string, limit: number) => Promise<RemoteTranscript | null>;
-  reply: (id: string, text: string) => Promise<RemoteReplyResult>;
+  /**
+   * Deliver a reply. `confirm` is what the person confirmed with the page's
+   * second tap; empty on the first.
+   */
+  reply: (id: string, text: string, confirm: RemoteReplyConfirm) => Promise<RemoteReplyResult>;
   replyAvailable: () => boolean;
   now?: () => number;
   log?: (msg: string) => void;
@@ -53,6 +57,18 @@ export const MAX_MESSAGE_CHARS = 8000;
 export const DEFAULT_PAGE = 30;
 export const MAX_PAGE = 400;
 export const REPLY_LIMIT = { count: 10, windowMs: 60_000 };
+
+/**
+ * The `confirm` field of a reply body: absent (the first tap), `busy` or
+ * `resume` (the second). Anything else is a bad request, so a typo can never
+ * pass for a confirmation. Pure.
+ */
+export const parseReplyConfirm = (raw: unknown): RemoteReplyConfirm | null => {
+  if (raw === undefined || raw === null) return {};
+  if (raw === 'busy') return { busy: true };
+  if (raw === 'resume') return { resume: true };
+  return null;
+};
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
@@ -179,7 +195,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       }
       const body = await readBody(req, MAX_BODY_BYTES);
       if (body === null) return sendJson(res, 413, { error: 'body too large' });
-      let parsed: { id?: unknown; text?: unknown };
+      let parsed: { id?: unknown; text?: unknown; confirm?: unknown };
       try {
         parsed = JSON.parse(body);
       } catch {
@@ -190,10 +206,13 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       if (!isSessionId(id)) return sendJson(res, 400, { error: 'bad session id' });
       if (!text.trim()) return sendJson(res, 400, { error: 'empty reply' });
       if (text.length > MAX_REPLY_CHARS) return sendJson(res, 400, { error: 'reply too long' });
+      const confirm = parseReplyConfirm(parsed?.confirm);
+      if (!confirm) return sendJson(res, 400, { error: 'bad confirm' });
+      // A confirming second tap counts against the limit like any send.
       if (!allowReply(now())) {
         return sendJson(res, 429, { error: 'too many replies; wait a minute' });
       }
-      const result = await deps.reply(id, text);
+      const result = await deps.reply(id, text, confirm);
       return sendJson(res, result.ok ? 200 : 409, result);
     }
     return sendJson(res, 404, { error: 'not found' });

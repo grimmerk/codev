@@ -184,9 +184,10 @@ interface IElectronAPI {
     /** False when the store exists but could not be read — the pin set is unknown, not empty. */
     known: boolean;
   }>;
+  /** `group` pins straight into a pin group (item 18), in the same write. */
   pinSession: (
     sessionId: string,
-    info: { cwd?: string; accountLabel?: string },
+    info: { cwd?: string; accountLabel?: string; group?: string },
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unpinSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   /** Unpin exactly these ids ("unpin all"); `removed` holds their records, for `restorePins`. */
@@ -206,6 +207,15 @@ interface IElectronAPI {
       { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
     >,
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Move pinned sessions into a group; null or blank ungroups. Never pins or unpins. */
+  setPinGroup: (
+    sessionIds: string[],
+    group: string | null,
+  ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Rename a pin group (onto an existing name = merge). */
+  renamePinGroup: (from: string, to: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Delete a pin group: its pins become ungrouped, never unpinned. */
+  deletePinGroup: (group: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   hideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unhideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   onSessionMarksUpdated: (callback: IpcCallback) => () => void;
@@ -285,6 +295,17 @@ interface IElectronAPI {
         reasons: import('./session-search').MatchField[];
       }
     >;
+  }>;
+  /** `text:` queries — the full-text index's sessions, best first (docs/transcript-search-design.md). */
+  searchTranscripts: (
+    query: string,
+  ) => Promise<import('./claude-session-utility').TranscriptSearchResponse>;
+  getTranscriptIndexStatus: () => Promise<{
+    available: boolean;
+    binary: string | null;
+    indexDir: string;
+    updating: boolean;
+    lastUpdate: { at: number; ok: boolean; summary: string } | null;
   }>;
   detectActiveSessions: () => Promise<{
     activeMap: Record<string, number>;

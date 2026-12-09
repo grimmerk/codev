@@ -7,10 +7,12 @@ import { HoverButton } from './HoverButton';
 import PopupDefaultExample from './popup';
 import {
   identityTargetOf,
+  IdentityTarget,
+  MenuItem,
   sessionRowKey,
   useSessionIdentityUi,
 } from './session-identity-ui';
-import type { LiveRowInfo } from './session-list-view';
+import type { LiveRowInfo, PinSection } from './session-list-view';
 import type { SessionList, SessionListMember } from './session-lists';
 import {
   buildSessionListView,
@@ -20,16 +22,19 @@ import {
 import {
   compileQuery,
   emptyQuery,
+  hasFullText,
   highlightNeedles,
   isEmptyQuery,
   matchedInTitle,
   matchesSessionId,
   parseQuery,
+  rendererOnlyQuery,
   sessionRepos,
   titleMatchesFirst,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
+import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 import {
   asUserPrompt,
   DEFAULT_SESSION_PREVIEW,
@@ -40,12 +45,19 @@ import {
 } from './session-preview';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
+import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
 type SearchHit = Awaited<
   ReturnType<Window['electronAPI']['searchClaudeSessions']>
 >['snippets'][string];
+/** A `text:` search's answer, for the query that asked it. */
+type FullTextState = {
+  query: string;
+  pending: boolean;
+  response: Awaited<ReturnType<Window['electronAPI']['searchTranscripts']>> | null;
+};
 type ListsResponse = Awaited<ReturnType<Window['electronAPI']['getSessionLists']>>;
 /** Shape every list mutation returns (save / delete / rename). */
 type ListsWriteResult = {
@@ -165,6 +177,18 @@ const UNPIN_ALL_CONFIRM_STYLE = {
   border: '1px solid #e07a5f',
   color: '#e07a5f',
 } as const;
+
+// Sub-header of a named pin group inside the pinned zone (item 18): the
+// pinned header's colour, one step quieter and indented under it.
+const PIN_GROUP_HEADER_STYLE = {
+  ...PINNED_HEADER_STYLE,
+  padding: '4px 10px 1px 34px',
+  color: '#b0913a',
+  fontSize: '11px',
+} as const;
+
+// localStorage key: the names of the pin groups folded under their header.
+const PIN_GROUPS_COLLAPSED_KEY = 'codev-pin-groups-collapsed';
 
 // How long "Unpinned N sessions · Undo" stays up after an unpin-all.
 const UNPIN_ALL_UNDO_MS = 10_000;
@@ -798,6 +822,9 @@ function SwitcherApp() {
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
+  // `text:` mode (full-text index): a separate result set, best match first.
+  const [fullText, setFullText] = useState<FullTextState | null>(null);
+  const fullTextRef = useRef<FullTextState | null>(null);
   // The query those snippets answer: while a new query's search is in
   // flight they still belong to the previous one.
   const searchSnippetsQueryRef = useRef('');
@@ -840,7 +867,7 @@ function SwitcherApp() {
   const [activeDetectionReady, setActiveDetectionReady] = useState(false);
   // Pin/hide marks (PR-2), pushed from main via fs.watch on session-marks.json
   const [sessionMarks, setSessionMarks] = useState<{
-    pins: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string }>;
+    pins: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string; group?: string | null }>;
     hidden: string[];
   }>({ pins: {}, hidden: [] });
   // False until the first getSessionMarks() response lands. Before that an
@@ -865,6 +892,34 @@ function SwitcherApp() {
       return false;
     }
   });
+  // Named pin groups folded under their sub-header (item 18), by name.
+  // A name no pin carries any more is harmless here and simply never shown.
+  const [collapsedPinGroups, setCollapsedPinGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PIN_GROUPS_COLLAPSED_KEY) || '[]');
+      return new Set(Array.isArray(raw) ? raw.filter((x: unknown) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  });
+  // The "move to group" picker (⌘G, the row menu) and the group rename share
+  // one dialog. `active` is the highlighted option (-1 = the typed name).
+  const [groupPrompt, setGroupPrompt] = useState<
+    | {
+        mode: 'assign';
+        session: { sessionId: string; project?: string; accountLabel?: string };
+        pinned: boolean;
+        current: string | null;
+        name: string;
+        active: number;
+      }
+    | { mode: 'rename'; from: string; name: string; active: number }
+    | null
+  >(null);
+  // Group header actions armed by a first click (same two-step as unpin all).
+  const [confirmGroupAction, setConfirmGroupAction] = useState<
+    { group: string; action: 'ungroup' | 'unpin' } | null
+  >(null);
   // Pinned sessions living outside the loaded list (fetched by id)
   const [extraPinnedSessions, setExtraPinnedSessions] = useState<
     ListViewSession[]
@@ -989,9 +1044,14 @@ function SwitcherApp() {
     setModeBanner(msg);
     bannerTimeoutRef.current = setTimeout(() => setModeBanner(null), 3000);
   }, []);
+  // Pin-group items for the row menu. Through a ref: the hook runs here, above
+  // the pin state and handlers it needs, so it reads the latest assignment
+  // (made further down in this render) rather than closing over them.
+  const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
+    extraItems: (target) => pinGroupMenuItemsRef.current(target),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -1077,6 +1137,7 @@ function SwitcherApp() {
         repos: sessionRepos(prInfo?.prUrl),
         isLive: isRunning(s, liveIds),
         isPinned: id in sessionMarks.pins,
+        group: groupKeyOf(sessionMarks.pins[id]?.group) ?? undefined,
         lastTimestamp: s.lastTimestamp,
       });
     });
@@ -1086,12 +1147,41 @@ function SwitcherApp() {
   // results (issue #131). Deep matches outside the loaded list are appended,
   // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
+    // `text:` mode: the index decides which sessions and in what order; the
+    // main side already applied every other term but `is:`, which only this
+    // side can judge (docs/transcript-search-design.md). Until the first
+    // answer for a new query lands, the previous answer stays on screen.
+    const parsedQ = parseQuery(query);
+    if (hasFullText(parsedQ)) {
+      const res = fullTextRef.current?.response;
+      if (!res || res.ok === false) return [];
+      const loaded = new Map(allItems.map((s: any) => [s.sessionId, s]));
+      const liveIds = liveSessionIds();
+      const isMatcher =
+        parsedQ.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsedQ.is }) : null;
+      return res.sessions
+        .map((s: any) => ({
+          ...(loaded.get(s.sessionId) ?? s),
+          isActive: s.sessionId in activeStateRef.current,
+          activePid: activeStateRef.current[s.sessionId],
+        }))
+        .filter(
+          (s: any) =>
+            !isMatcher ||
+            isMatcher.test({
+              sessionId: s.sessionId,
+              text: '',
+              isLive: isRunning(s, liveIds),
+              isPinned: s.sessionId in sessionMarks.pins,
+            }),
+        );
+    }
     if (!query.trim()) return filterSessionsByQuery(allItems, query);
     // Title hits first, each group in the order below
     // produced (recency, or match time). A row counts as a title hit when
     // this side sees the query in its title, or the main side said so (it
     // knows titles of sessions this side has not enriched yet).
-    const parsed = parseQuery(query);
+    const parsed = parsedQ;
     return titleMatchesFirst(
       filterSessionsByQuery(allItems, query),
       (s: any) =>
@@ -1153,12 +1243,11 @@ function SwitcherApp() {
     const base = filterSessionsLocally(candidates, query);
     if (!query.trim() || deepMatchesRef.current.length === 0) return base;
     const seen = new Set(base.map((s: any) => s.sessionId));
-    // The main side judged every term it can see; `is:` it cannot (the ps
-    // join and the pin store live here), so a deep match still has to pass
-    // those before it is appended.
-    const parsed = parseQuery(query);
-    const isMatcher =
-      parsed.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsed.is }) : null;
+    // The main side judged every term it can see; `is:` and `group:` it
+    // cannot (the ps join and the pin store live here), so a deep match still
+    // has to pass those before it is appended.
+    const restQuery = rendererOnlyQuery(parseQuery(query));
+    const isMatcher = restQuery ? compileQuery(restQuery) : null;
     const liveIds = liveSessionIds();
     const extra = deepMatchesRef.current
       .filter((s: any) => !seen.has(s.sessionId))
@@ -1175,6 +1264,7 @@ function SwitcherApp() {
             text: '',
             isLive: isRunning(s, liveIds),
             isPinned: s.sessionId in sessionMarks.pins,
+            group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
           }),
       );
     // Base rows arrive in timeline order; only a merge or a match-time sort
@@ -1220,7 +1310,40 @@ function SwitcherApp() {
     const seq = ++deepSearchSeqRef.current;
     if (!query.trim()) {
       setSearchSnippets({});
+      fullTextRef.current = null;
+      setFullText(null);
       return;
+    }
+    if (hasFullText(parseQuery(query))) {
+      // Full-text mode: one index search per pause in typing. The main side
+      // kills a search still running when the next arrives, and the sequence
+      // check drops any answer that is no longer for the current query.
+      setSearchSnippets({});
+      searchSnippetsRef.current = {};
+      const pending = { query, pending: true, response: fullTextRef.current?.response ?? null };
+      fullTextRef.current = pending;
+      setFullText(pending);
+      deepSearchTimerRef.current = setTimeout(async () => {
+        const res = await window.electronAPI.searchTranscripts(query);
+        if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
+        if (res && res.ok === false && res.reason === 'cancelled') return;
+        const next = { query, pending: false, response: res ?? null };
+        fullTextRef.current = next;
+        setFullText(next);
+        setDeepSearchRev((r) => r + 1);
+        if (res?.ok) {
+          const loaded = new Set(allSessionsRef.current.map((s: any) => s.sessionId));
+          const appended = res.sessions.filter((s: any) => !loaded.has(s.sessionId));
+          if (appended.length > 0) {
+            window.electronAPI.loadSessionEnrichment(appended).then(applyEnrichment);
+          }
+        }
+      }, 250);
+      return;
+    }
+    if (fullTextRef.current) {
+      fullTextRef.current = null;
+      setFullText(null);
     }
     deepSearchTimerRef.current = setTimeout(async () => {
       const res = await window.electronAPI.searchClaudeSessions(query);
@@ -1299,6 +1422,9 @@ function SwitcherApp() {
   const isSearchingSessions = sessionSearchValue.trim().length > 0;
   // One parse per render for everything that highlights or annotates a row.
   const parsedSearch = parseQuery(sessionSearchValue);
+  const isFullTextSearch = hasFullText(parsedSearch);
+  const fullTextMatches =
+    fullText?.response && fullText.response.ok ? fullText.response.matches : {};
   const searchHighlightWords = highlightNeedles(parsedSearch);
   const searchWordsLower = searchHighlightWords.map((w) => w.toLowerCase());
   // One rule for every length-capped line in a row: while searching, the window
@@ -1416,6 +1542,7 @@ function SwitcherApp() {
   const {
     pinnedRows,
     visiblePinnedRows,
+    pinSections,
     minorSessions,
     displayedSessions,
     minorFoldHeaderIndex,
@@ -1441,6 +1568,7 @@ function SwitcherApp() {
     liveOnly,
     liveBySession,
     liveOrphans,
+    collapsedPinGroups,
     viewingList,
     extraListSessions: extraScopeSessions,
   });
@@ -1603,10 +1731,11 @@ function SwitcherApp() {
     error === 'marks store unreadable'
       ? `${what}: ~/.config/codev/session-marks.json cannot be read as-is — fix or remove it`
       : `${what}: ${error || 'unknown error'}`;
-  const unpinAll = async () => {
+  const unpinAll = () => unpinSessionIds(Object.keys(sessionMarks.pins));
+  // Shared by "unpin all" and a group's "unpin N": same write, same undo.
+  const unpinSessionIds = async (ids: string[]) => {
     setConfirmUnpinAll(false);
     if (unpinAllArmTimerRef.current) clearTimeout(unpinAllArmTimerRef.current);
-    const ids = Object.keys(sessionMarks.pins);
     if (ids.length === 0) return;
     const wasPinnedOnly = pinnedOnly;
     try {
@@ -1645,6 +1774,278 @@ function SwitcherApp() {
     } catch {
       showListsNotice('Restoring the pins failed');
     }
+  };
+
+  // --- Pin groups (item 18) ---
+  // A group is the name each pin carries (see session-marks.ts); these
+  // handlers rewrite names through three small IPC calls and never add or
+  // remove a pin, except "pin to group" on an unpinned row, which pins.
+  useEffect(() => {
+    try {
+      localStorage.setItem(PIN_GROUPS_COLLAPSED_KEY, JSON.stringify([...collapsedPinGroups]));
+    } catch {
+      // Best effort, same as the pinned toggles.
+    }
+  }, [collapsedPinGroups]);
+  const pinGroupNames = groupNamesOf(sessionMarks.pins);
+  const setPinGroupCollapsed = (group: string, collapsed: boolean) =>
+    setCollapsedPinGroups((prev) => {
+      if (prev.has(group) === collapsed) return prev;
+      const next = new Set(prev);
+      if (collapsed) next.add(group);
+      else next.delete(group);
+      return next;
+    });
+  const togglePinGroupCollapsed = (group: string) => {
+    suppressHoverSelection();
+    setPinGroupCollapsed(group, !collapsedPinGroups.has(group));
+    // Rows above the selection may have folded away; same snap as the
+    // pinned header's own toggle.
+    setSelectedSessionIndex(0);
+  };
+  const refocusSearch = () => setTimeout(() => sessionSearchRef.current?.focus(), 0);
+  const openGroupPicker = (session: {
+    sessionId: string;
+    project?: string;
+    accountLabel?: string;
+    __liveOrphan?: boolean;
+    __listMember?: { accountLabel?: string };
+  }) => {
+    if (!session?.sessionId || session.__liveOrphan) return;
+    const pin = sessionMarks.pins[session.sessionId];
+    setGroupPrompt({
+      mode: 'assign',
+      session: {
+        sessionId: session.sessionId,
+        project: session.project,
+        accountLabel: session.accountLabel ?? session.__listMember?.accountLabel,
+      },
+      pinned: !!pin,
+      current: groupKeyOf(pin?.group),
+      name: '',
+      active: -1,
+    });
+  };
+  const openRenamePinGroup = (group: string) =>
+    setGroupPrompt({ mode: 'rename', from: group, name: group, active: -1 });
+  // Closing unmounts the focused input; hand focus back to the search box
+  // (the save-list dialog lesson: otherwise the arrow keys go nowhere).
+  const closeGroupPrompt = () => {
+    setGroupPrompt(null);
+    refocusSearch();
+  };
+  /** The picker's choices: other groups matching what is typed, then "No group". */
+  const groupPromptOptions = (
+    p: NonNullable<typeof groupPrompt>,
+  ): { label: string; value: string | null }[] => {
+    if (p.mode !== 'assign') return [];
+    const typed = p.name.trim().toLowerCase();
+    const options: { label: string; value: string | null }[] = pinGroupNames
+      .filter((g) => g !== p.current && (!typed || g.toLowerCase().includes(typed)))
+      .map((g) => ({ label: g, value: g }));
+    if (p.current) options.push({ label: 'No group', value: null });
+    return options;
+  };
+  const groupChangeResult = (r: any, failure: string, reanchorId?: string): boolean => {
+    if (!r?.ok) {
+      showListsNotice(marksRefusal(failure, r?.error));
+      return false;
+    }
+    applyMarksResult(r, reanchorId);
+    return true;
+  };
+  /** Move one pin, unfolding the group it lands in so the row stays in view. */
+  const movePinToGroup = async (sessionId: string, group: string | null) => {
+    refocusSearch();
+    try {
+      const r = await window.electronAPI.setPinGroup([sessionId], group);
+      if (!groupChangeResult(r, 'Group not changed', sessionId)) return;
+      const landed = groupKeyOf(r.marks?.pins?.[sessionId]?.group);
+      if (landed) setPinGroupCollapsed(landed, false);
+    } catch {
+      showListsNotice('Changing the group failed');
+    }
+  };
+  const submitGroupPrompt = async (choice?: { value: string | null }) => {
+    const p = groupPrompt;
+    if (!p) return;
+    closeGroupPrompt();
+    try {
+      if (p.mode === 'rename') {
+        const to = cleanGroupName(p.name);
+        if (!to || to === p.from) return;
+        const r = await window.electronAPI.renamePinGroup(p.from, to);
+        if (!groupChangeResult(r, 'Group not renamed')) return;
+        // The fold follows the group to its new name (or the one it merged into).
+        const landed =
+          groupNamesOf(r.marks?.pins ?? {}).find((g) => g.toLowerCase() === to.toLowerCase()) ?? to;
+        if (collapsedPinGroups.has(p.from)) {
+          setPinGroupCollapsed(p.from, false);
+          setPinGroupCollapsed(landed, true);
+        }
+        return;
+      }
+      const options = groupPromptOptions(p);
+      const picked = choice ?? (p.active >= 0 ? options[p.active] : undefined);
+      const group = picked ? picked.value : cleanGroupName(p.name);
+      if (!p.pinned) {
+        // Pin straight into the group, in one write.
+        const r = await window.electronAPI.pinSession(p.session.sessionId, {
+          cwd: p.session.project,
+          accountLabel: p.session.accountLabel,
+          ...(group ? { group } : {}),
+        });
+        if (!groupChangeResult(r, 'Not pinned', p.session.sessionId)) return;
+        const landed = groupKeyOf(r.marks?.pins?.[p.session.sessionId]?.group);
+        if (landed) setPinGroupCollapsed(landed, false);
+        return;
+      }
+      if (group === p.current) return;
+      await movePinToGroup(p.session.sessionId, group);
+    } catch {
+      showListsNotice('Changing the group failed');
+    }
+  };
+  // A group header's "ungroup" and "unpin N": armed by a first click, fired by
+  // the second, disarmed by themselves after a few seconds (as unpin all).
+  const groupActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armGroupAction = (group: string, action: 'ungroup' | 'unpin') => {
+    setConfirmGroupAction({ group, action });
+    if (groupActionTimerRef.current) clearTimeout(groupActionTimerRef.current);
+    groupActionTimerRef.current = setTimeout(() => setConfirmGroupAction(null), 4000);
+  };
+  const runGroupAction = async (section: PinSection, action: 'ungroup' | 'unpin') => {
+    const group = section.group;
+    if (!group) return;
+    if (confirmGroupAction?.group !== group || confirmGroupAction.action !== action) {
+      armGroupAction(group, action);
+      return;
+    }
+    setConfirmGroupAction(null);
+    if (groupActionTimerRef.current) clearTimeout(groupActionTimerRef.current);
+    if (action === 'unpin') {
+      await unpinSessionIds(section.sessionIds);
+      return;
+    }
+    try {
+      // Deleting a group ungroups its pins; it never unpins them.
+      groupChangeResult(await window.electronAPI.deletePinGroup(group), 'Group not removed');
+    } catch {
+      showListsNotice('Removing the group failed');
+    }
+  };
+  pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const pin = sessionMarks.pins[target.sessionId];
+    const items: MenuItem[] = [
+      {
+        kind: 'action',
+        label: pin ? 'Move to group…' : 'Pin to group…',
+        hint: '⌘G',
+        run: () => openGroupPicker(target),
+      },
+    ];
+    if (!pin) return items;
+    const current = groupKeyOf(pin.group);
+    // A few one-click moves; the picker above has every group.
+    for (const g of pinGroupNames.filter((name) => name !== current).slice(0, 5)) {
+      items.push({
+        kind: 'action',
+        label: `Move to ${truncateMiddle(g, 36)}`,
+        run: () => movePinToGroup(target.sessionId, g),
+      });
+    }
+    if (current) {
+      items.push({
+        kind: 'action',
+        label: 'Remove from group',
+        preview: truncateMiddle(current, 30),
+        run: () => movePinToGroup(target.sessionId, null),
+      });
+    }
+    return items;
+  };
+  // One keyboard-reachable chip: Enter / Space act like a click, and a mouse
+  // press never takes focus from the search box. The click stops at the chip
+  // because `rename` opens a dialog: the document-level click handler would
+  // otherwise pull focus back to the search box (same as `save list…`).
+  const headerChip = (
+    label: string,
+    tip: string,
+    onActivate: () => void,
+    style: Record<string, string | number>,
+  ) => (
+    <span
+      role="button"
+      tabIndex={0}
+      data-tip={tip}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onActivate();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
+      style={style}
+    >
+      {label}
+    </span>
+  );
+  /** A named group's sub-header in the pinned zone: fold, rename, ungroup, unpin. */
+  const renderPinGroupHeader = (section: PinSection) => {
+    const group = section.group as string;
+    const n = section.sessionIds.length;
+    const armed = confirmGroupAction?.group === group ? confirmGroupAction.action : null;
+    return (
+      <div key={`pin-group:${group}`} style={PIN_GROUP_HEADER_STYLE}>
+        <span
+          role="button"
+          tabIndex={0}
+          aria-expanded={!section.collapsed}
+          data-tip={section.collapsed ? 'Show this group' : 'Fold this group'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePinGroupCollapsed(group)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              togglePinGroupCollapsed(group);
+            }
+          }}
+          style={{
+            cursor: 'pointer',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {section.collapsed ? '▸ ' : '▾ '}
+          {group} ({n})
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          {headerChip('rename', 'Rename this group (a name in use merges the two)', () => openRenamePinGroup(group), PINNED_ONLY_CHIP_STYLE)}
+          {headerChip(
+            armed === 'ungroup' ? 'ungroup?' : 'ungroup',
+            armed === 'ungroup'
+              ? `Click again: the ${n} pin${n === 1 ? '' : 's'} stay pinned, without a group`
+              : 'Remove the group — its sessions stay pinned (asks first)',
+            () => runGroupAction(section, 'ungroup'),
+            armed === 'ungroup' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
+          )}
+          {headerChip(
+            armed === 'unpin' ? `unpin ${n}?` : `unpin ${n}`,
+            armed === 'unpin'
+              ? `Click again to unpin the ${n} session${n === 1 ? '' : 's'} in this group — you can undo it for a few seconds`
+              : 'Unpin every session in this group (asks first)',
+            () => runGroupAction(section, 'unpin'),
+            armed === 'unpin' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
+          )}
+        </span>
+      </div>
+    );
   };
 
   // --- Live scope (issue #94) ---
@@ -2956,6 +3357,18 @@ function SwitcherApp() {
                     switchStamp('enter', displayedSessions.length),
                   );
                 }
+              } else if (
+                (e.metaKey || e.ctrlKey) &&
+                !e.shiftKey &&
+                !e.altKey &&
+                (e.key === 'g' || e.key === 'G')
+              ) {
+                // ⌘G: move the selected pin to a group — or pin an unpinned
+                // row straight into one. Same explicit-selection rule as ⌘D.
+                e.preventDefault();
+                if (selectedSessionIndex < 0) return;
+                const s = displayedSessions[selectedSessionIndex];
+                if (s && !s.__liveOrphan) openGroupPicker(s);
               } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
                 // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
                 // Requires an EXPLICIT selection (hover or arrow keys):
@@ -3191,6 +3604,7 @@ function SwitcherApp() {
                 <span style={{ color: '#ddd' }}>project:</span>x{'  '}
                 <span style={{ color: '#ddd' }}>account:</span>x{'  '}
                 <span style={{ color: '#ddd' }}>recap:</span>x{'  '}
+                <span style={{ color: '#ddd' }}>group:</span>x{'  '}
                 <span style={{ color: '#ddd' }}>"two words"</span>
               </div>
               <div>
@@ -3210,6 +3624,41 @@ function SwitcherApp() {
               <div>
                 bare words search everything; a session id matches by prefix (4+ hex chars); every term must hold
               </div>
+              <div>
+                <span style={{ color: '#ddd' }}>text:</span>x{'  '}
+                <span style={{ color: '#ddd' }}>text:"two words"</span>
+                {'  '}— full text: everything you and Claude SAID in every transcript (English, 中文, 日本語),
+                best match first; the other terms still filter
+              </div>
+            </div>
+          )}
+          {isFullTextSearch && (
+            <div style={{ margin: '4px 15px 0', color: '#999', fontSize: '11px' }}>
+              {(() => {
+                const res = fullText?.response;
+                if (!res) return 'full text · searching…';
+                if (res.ok === false) {
+                  return res.reason === 'unavailable' ? (
+                    <span style={{ color: '#e0b060' }}>
+                      ⚠ full-text search is not available in this build (codev-index is missing)
+                    </span>
+                  ) : (
+                    <span style={{ color: '#e0b060' }}>⚠ full-text search failed: {res.message}</span>
+                  );
+                }
+                const age = describeAge(indexAgeMs(res.indexCheckedAt, Date.now()));
+                return (
+                  <>
+                    full text · {res.sessions.length} session{res.sessions.length === 1 ? '' : 's'}
+                    {res.totalSessions > res.sessions.length && res.sessions.length === 100
+                      ? ` (best 100 of ${res.totalSessions})`
+                      : ''}
+                    {' '}· best match first · index {age}
+                    {res.indexComplete ? '' : ' (still building)'}
+                    {fullText?.pending ? ' · searching…' : ''}
+                  </>
+                );
+              })()}
             </div>
           )}
           {parsedSearch.ignored.length > 0 && (
@@ -3470,7 +3919,7 @@ function SwitcherApp() {
                   tabIndex={0}
                   data-tip={
                     canGroupPins
-                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⇧⌘D hide'
+                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G move to a group · ⇧⌘D hide'
                       : 'Grouping applies while browsing every session'
                   }
                   onMouseDown={(e) => e.preventDefault()}
@@ -3538,7 +3987,7 @@ function SwitcherApp() {
                 </span>
               </div>
             )}
-            {displayedSessions.length === 0 && minorSessions.length === 0 ? (
+            {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
                 {listViewActive
                   ? sessionSearchValue
@@ -3562,7 +4011,10 @@ function SwitcherApp() {
                 // share one sessionId (a resumed copy, a /branch parent and
                 // child), and duplicate keys leave stale rows on screen.
                 <Fragment key={sessionRowKey(session)}>
-                {visiblePinnedRows.length > 0 && index === visiblePinnedRows.length && (
+                {pinSections
+                  .filter((sec) => sec.group !== null && sec.headerIndex === index)
+                  .map(renderPinGroupHeader)}
+                {pinSections.length > 0 && index === visiblePinnedRows.length && (
                   <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
                 )}
                 {minorsExpanded &&
@@ -3963,6 +4415,36 @@ function SwitcherApp() {
                       </div>
                       );
                     })()}
+                    {/* Full-text (`text:`) hit: the best message's snippet, with
+                        who said it and how many messages in the session match. */}
+                    {isFullTextSearch && (() => {
+                      const ft = fullTextMatches[session.sessionId];
+                      const sn = ft?.snippets[0];
+                      if (!ft || !sn) return null;
+                      const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
+                      return (
+                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                          <span style={SNIPPET_LINE_STYLE}>
+                            <span
+                              style={SNIPPET_MARKER_STYLE}
+                              data-tip={`${ft.hits} matching message${ft.hits === 1 ? '' : 's'} in this session${Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : ''}`}
+                            >
+                              {sn.role === 'user' ? 'you said' : 'claude said'}
+                              {ft.hits > 1 ? ` · ${ft.hits}` : ''}
+                            </span>{' '}
+                            {snippetPieces(sn.text, sn.highlights).map((p, i) =>
+                              p.hit ? (
+                                <mark key={i} style={SEARCH_HIGHLIGHT_STYLE}>
+                                  {p.text}
+                                </mark>
+                              ) : (
+                                <span key={i}>{p.text}</span>
+                              ),
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {/* Matched-prompt snippet (main-side deep search) — shown when the
                         match isn't already visible in the first/last lines above */}
                     {(() => {
@@ -4228,6 +4710,10 @@ function SwitcherApp() {
                 {identityUi.inlineFor(identityTargetOf(session, customTitles))}
                 </Fragment>
               ))}
+              {/* A folded group last in the zone, with no row after it. */}
+              {pinSections
+                .filter((sec) => sec.group !== null && sec.headerIndex >= displayedSessions.length)
+                .map(renderPinGroupHeader)}
               {!isSearchingSessions && !minorsExpanded && minorSessions.length > 0 && (
                 <div
                   role="button"
@@ -4678,6 +5164,135 @@ function SwitcherApp() {
           </div>
         </div>
       )}
+      {/* Pin-group picker (⌘G, the row menu) and group rename (item 18).
+          Top level for the same reason as the save-list dialog above. */}
+      {groupPrompt && (() => {
+        const options = groupPromptOptions(groupPrompt);
+        const typedName = cleanGroupName(groupPrompt.name);
+        const title =
+          groupPrompt.mode === 'rename'
+            ? `Rename the group “${groupPrompt.from}” — a name in use merges the two (Enter · Esc)`
+            : groupPrompt.pinned
+              ? 'Move to a group — type a new name or pick one (↑↓ Enter · Esc)'
+              : 'Pin into a group — type a new name or pick one (↑↓ Enter · Esc)';
+        // What Enter will do, said before it is pressed.
+        const enterSays =
+          groupPrompt.mode === 'rename'
+            ? null
+            : groupPrompt.active >= 0
+              ? null
+              : typedName
+                ? pinGroupNames.some((g) => g.toLowerCase() === typedName.toLowerCase())
+                  ? `Enter: move to “${typedName}”`
+                  : `Enter: new group “${typedName}”`
+                : groupPrompt.pinned
+                  ? groupPrompt.current
+                    ? 'Enter with no name: take it out of its group'
+                    : null
+                  : 'Enter with no name: pin without a group';
+        return (
+          <div
+            data-settings-panel
+            onClick={closeGroupPrompt}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0, 0, 0, 0.45)',
+              zIndex: 1000,
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Escape') {
+                  closeGroupPrompt();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitGroupPrompt();
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (options.length === 0) return;
+                  const step = e.key === 'ArrowDown' ? 1 : -1;
+                  // -1 is the typed name; the options follow it.
+                  const next = Math.max(-1, Math.min(options.length - 1, groupPrompt.active + step));
+                  setGroupPrompt({ ...groupPrompt, active: next });
+                }
+              }}
+              style={{
+                marginTop: '120px',
+                minWidth: '360px',
+                maxWidth: '460px',
+                background: '#252526',
+                border: '1px solid #454545',
+                borderRadius: '8px',
+                padding: '10px',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
+              }}
+            >
+              <div style={{ fontSize: '11px', color: '#888', padding: '2px 4px 8px' }}>{title}</div>
+              <input
+                autoFocus
+                value={groupPrompt.name}
+                onChange={(e) => setGroupPrompt({ ...groupPrompt, name: e.target.value, active: -1 })}
+                onFocus={(e) => e.target.select()}
+                placeholder={
+                  groupPrompt.mode === 'rename'
+                    ? groupPrompt.from
+                    : groupPrompt.current
+                      ? `in “${groupPrompt.current}”`
+                      : 'group name'
+                }
+                maxLength={120}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  backgroundColor: '#2d2d2d',
+                  border: `1px solid ${groupPrompt.active < 0 ? '#007fd4' : '#444'}`,
+                  borderRadius: '4px',
+                  padding: '8px 10px',
+                  color: THEME.text.primary,
+                  fontSize: '13px',
+                  outline: 'none',
+                }}
+              />
+              {enterSays && (
+                <div style={{ fontSize: '11px', color: '#888', padding: '6px 4px 0' }}>{enterSays}</div>
+              )}
+              {options.length > 0 && (
+                <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                  {options.map((o, i) => (
+                    <div
+                      key={o.value === null ? 'none' : `group:${o.value}`}
+                      role="option"
+                      aria-selected={i === groupPrompt.active}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setGroupPrompt({ ...groupPrompt, active: i })}
+                      onClick={() => submitGroupPrompt({ value: o.value })}
+                      style={{
+                        padding: '4px 8px',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        color: o.value === null ? '#999' : '#e0c060',
+                        backgroundColor: i === groupPrompt.active ? '#094771' : 'transparent',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {o.value === null ? '✕ No group' : `📁 ${o.label}`}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -1,0 +1,23 @@
+[package]
+name = "codev-index"
+version = "0.1.0"
+edition = "2021"
+description = "Full-text index over Claude Code session transcripts, for CodeV"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "codev-index"
+path = "src/main.rs"
+
+[dependencies]
+memchr = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tantivy = "0.27"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
