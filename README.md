@@ -28,7 +28,7 @@ Bare words search everything; **operators aim the query** (the `?` chip beside t
 
 | Term | Matches |
 |---|---|
-| `title:x` `branch:x` `msg:x` `project:x` `account:x` `recap:x` | only that field (`msg:` = your prompts); `"two words"` keeps a phrase together, also after an operator |
+| `title:x` `branch:x` `msg:x` `project:x` `account:x` `recap:x` `group:x` | only that field (`msg:` = your prompts; `group:` = the pin group's name); `"two words"` keeps a phrase together, also after an operator |
 | `has:pr` `has:title` `has:branch` `has:recap` | sessions that carry the thing |
 | `is:live` `is:pinned` | sessions with a running process (by the `ps` join below) / pinned ones |
 | `after:7d` `after:2026-09-01` `after:today` `before:…` | by the session's last activity (`Nh` `Nd` `Nw`, a date, `today`, `yesterday`) |
@@ -74,7 +74,9 @@ The `📌 Pinned (N)` header carries two independent toggles:
 | the `▾ 📌 Pinned (N)` label | **Group / ungroup.** Ungrouped (`▸`), pinned sessions drop back into their normal chronological position with a ★ instead of sitting in a block at the top — use it when you want one list purely in time order. Nothing is ever hidden either way. |
 | the `only` chip on the right | **Pinned only.** The list — and the search box — is scoped to pinned sessions. Click again to leave. |
 
-Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the one with the blue left border — hovering selects), and require an explicit selection. `⌘D` = pin/unpin toggle; `⇧⌘D` = hide (on a pinned row this unpins *and* folds in one step — pin and hide are mutually exclusive). When the last pin is removed the header disappears entirely (that's normal, not a collapse). A pinned session is never folded away as a "minor session", whatever its message count.
+**Group your pins** — one group per project or topic. Press `⌘G` on the selected row (or right-click it → *Move to group…*), type a new name or pick an existing group, Enter. On a session that is not pinned yet, `⌘G` pins it straight into the group. Inside the pinned zone, pins without a group come first, then each group under its own `▾ name (N)` sub-header (groups in name order, newest activity first inside each). Click a group's header to fold it — folded groups stay folded across launches, and search still finds their sessions. Each header has `rename` (a name already in use merges the two groups), `ungroup` (the sessions stay pinned, just without a group) and `unpin N` (with the same Undo as `unpin all`). A group disappears when its last session leaves it. Search `group:work` to list the sessions of a group.
+
+Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the one with the blue left border — hovering selects), and require an explicit selection. `⌘D` = pin/unpin toggle; `⌘G` = move to a group (pins first if needed); `⇧⌘D` = hide (on a pinned row this unpins *and* folds in one step — pin and hide are mutually exclusive). When the last pin is removed the header disappears entirely (that's normal, not a collapse). A pinned session is never folded away as a "minor session", whatever its message count.
 
 **Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
 
