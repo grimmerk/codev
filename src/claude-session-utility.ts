@@ -249,8 +249,14 @@ export const searchClaudeSessions = (
   const allSessions = readClaudeSessions(Number.MAX_SAFE_INTEGER);
   const snippets: Record<string, SessionSearchMatch> = {};
 
-  // Every session is tested (the matcher is cheap); only the ones kept after
-  // ranking and the cap pay for the explanation and the prompt hits below.
+  // Until `limit` sessions have matched, every session is tested, newest
+  // first. Past that, only a session whose TITLE the query hits can still
+  // make the cut (every later non-title match is older than the ones already
+  // held), so the rest are skipped before their text is built — scanning
+  // everything in full took a common word from 53 to 187 ms over 889
+  // sessions; this way it went from 30 to 33 ms (medians, one machine).
+  // Only the sessions kept after ranking and the cap pay for the explanation
+  // and the prompt hits below.
   interface Matched {
     s: ClaudeSession;
     sessionPrompts: string[];
@@ -261,6 +267,7 @@ export const searchClaudeSessions = (
     refs?: string[];
     repos: string[];
     text: string;
+    inTitle: boolean;
   }
   const matched: Matched[] = [];
   for (const s of allSessions) {
@@ -272,6 +279,8 @@ export const searchClaudeSessions = (
     const recap = cachedRecaps?.get(id)?.text;
     const refs = cachedPRRefs?.get(id);
     const repos = sessionRepos(prLink?.prUrl, refs);
+    const inTitle = matchedInTitle(title, parsed, repos);
+    if (matched.length >= limit && !inTitle) continue;
     const text = [
       s.projectName,
       s.project,
@@ -301,12 +310,10 @@ export const searchClaudeSessions = (
     ) {
       continue;
     }
-    matched.push({ s, sessionPrompts, title, branch, prLink, recap, refs, repos, text });
+    matched.push({ s, sessionPrompts, title, branch, prLink, recap, refs, repos, text, inTitle });
   }
 
-  const kept = titleMatchesFirst(matched, (m) =>
-    matchedInTitle(m.title, parsed, m.repos),
-  ).slice(0, limit);
+  const kept = titleMatchesFirst(matched, (m) => m.inTitle).slice(0, limit);
   const sessions = kept.map((m) => m.s);
   for (const { s, sessionPrompts, title, branch, prLink, recap, refs, repos, text } of kept) {
     const id = s.sessionId;
