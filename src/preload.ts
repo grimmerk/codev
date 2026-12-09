@@ -164,6 +164,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  // Remote access over Tailscale Serve (Settings → Remote)
+  getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
+  enableRemoteAccess: (opts: {
+    localPort?: number;
+    httpsPort?: number;
+    allowedLogins?: string[];
+  }) => ipcRenderer.invoke('remote-access-enable', opts),
+  disableRemoteAccess: () => ipcRenderer.invoke('remote-access-disable'),
+  rotateRemoteAccessToken: () => ipcRenderer.invoke('remote-access-rotate-token'),
   loadSessionEnrichment: (sessions: any[]) => ipcRenderer.invoke('load-session-enrichment', sessions),
   loadLastAssistantResponses: (sessions: any[]) => ipcRenderer.invoke('load-last-assistant-responses', sessions),
   loadProjectBranches: (paths: string[]) => ipcRenderer.invoke('load-project-branches', paths),

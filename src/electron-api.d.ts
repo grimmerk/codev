@@ -330,6 +330,15 @@ interface IElectronAPI {
     fallbackTitle?: string,
   ) => Promise<import('./cli/session-identity-fields').SessionIdentity | null>;
   copyText: (text: string) => Promise<boolean>;
+  /** Remote access over Tailscale Serve (src/remote-access/). */
+  getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
+  enableRemoteAccess: (opts: {
+    localPort?: number;
+    httpsPort?: number;
+    allowedLogins?: string[];
+  }) => Promise<import('./remote-access/controller').RemoteAccessState>;
+  disableRemoteAccess: () => Promise<import('./remote-access/controller').RemoteAccessState>;
+  rotateRemoteAccessToken: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   loadSessionEnrichment: (sessions: any[]) => Promise<{
     titles: Record<string, string>;
     branches: Record<string, string>;

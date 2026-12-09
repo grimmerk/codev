@@ -8,6 +8,7 @@ import {
   SessionPreviewSettings,
   UserPromptPreview,
 } from './session-preview';
+import RemoteAccessSettings from './RemoteAccessSettings';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -87,7 +88,7 @@ const PopupDefaultExample = ({
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
   const [appModeState, setAppModeState] = useState('normal');
-  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
   const [shortcuts, setShortcuts] = useState({
     quickSwitcher: 'Command+Control+R',
@@ -712,7 +713,7 @@ const PopupDefaultExample = ({
 
           {/* Settings tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid #333', padding: '0 16px' }}>
-            {(['general', 'sessions', 'accounts', 'shortcuts'] as const).map((tab) => (
+            {(['general', 'sessions', 'accounts', 'shortcuts', 'remote'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => {
@@ -1466,6 +1467,9 @@ const PopupDefaultExample = ({
             </div>
           </div>
           )}
+
+          {/* Remote access tab */}
+          {settingsTab === 'remote' && <RemoteAccessSettings />}
 
           {/* Shortcuts tab */}
           {settingsTab === 'shortcuts' && (
