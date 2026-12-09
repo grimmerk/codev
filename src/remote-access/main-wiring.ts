@@ -25,10 +25,15 @@ import type { RemoteTranscript } from './server';
 import { buildRemoteRows, RemoteStatus } from './session-rows';
 
 const LIST_LIMIT = 60;
-const LIVE_TTL_MS = 4000;
+// Measured with 50 live sessions: one `ps` join is ~1 s, so a phone polling
+// every 4 s shares one join per 8 s.
+const LIVE_TTL_MS = 8000;
 // Enrichment greps every changed transcript; a phone polling every few
 // seconds must not turn that into a constant scan of the live ones.
 const ENRICH_TTL_MS = 30_000;
+// A cold scan took 18 s on the first request (measured); the list does not
+// wait that long — rows fall back to the first prompt until titles arrive.
+const ENRICH_FIRST_WAIT_MS = 1500;
 
 let live: { at: number; report: LiveSessionsReport | null; pending: Promise<void> | null } = {
   at: 0,
@@ -69,8 +74,14 @@ const titlesFor = async (sessions: ClaudeSession[]): Promise<Map<string, string>
         enrich = { ...enrich, at: Date.now(), pending: null };
       });
   }
-  // Wait only the first time; later calls use the (shared, accumulating) map.
-  if (enrich.titles.size === 0 && enrich.pending) await enrich.pending;
+  // Wait briefly, and only the first time; later calls use the (shared,
+  // accumulating) map the last scan returned.
+  if (enrich.titles.size === 0 && enrich.pending) {
+    await Promise.race([
+      enrich.pending,
+      new Promise((resolve) => setTimeout(resolve, ENRICH_FIRST_WAIT_MS)),
+    ]);
+  }
   return enrich.titles;
 };
 

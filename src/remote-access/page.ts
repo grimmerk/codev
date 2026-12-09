@@ -333,9 +333,12 @@ export const PAGE_JS = `
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) { if (state.id) loadDetail('poll'); else loadList(); }
     });
+    var inFlight = false;
     setInterval(function () {
-      if (document.hidden) return;
-      if (state.id) loadDetail('poll'); else loadList();
+      // One request at a time: a slow answer must not pile up behind the timer.
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      (state.id ? loadDetail('poll') : loadList()).then(function () { inFlight = false; });
     }, POLL_MS);
     setReplyState();
     route();
