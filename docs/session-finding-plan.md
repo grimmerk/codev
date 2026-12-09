@@ -182,8 +182,9 @@ proposal, which is kept below as the rejected-options record):
   in every account, in one store write (`unpinManyInFile`, through the same refuse-on-unreadable
   path as every other mark change), so a pin made in the meantime survives. An
   `Unpinned N sessions · Undo` line then stays for 10 s; Undo puts the same records back
-  (original `pinnedAt`), except a session pinned again or hidden since, and turns `only` back
-  on if it was on.
+  (original `pinnedAt`), except a session that is pinned or hidden when Undo is pressed (the
+  check is on the store as it is then, so a pin made and removed again inside the 10 s is
+  restored too), and turns `only` back on if it was on.
 - **Named pin groups** (item 18, "bookmark group"; added after 1.0.102). Detail below.
 
 **Pin groups — model and UI:**
