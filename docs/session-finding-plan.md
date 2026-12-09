@@ -547,6 +547,18 @@ no released build produces, and a real format change is a versioned migration's 
 
 ### 5.2 A2: FTS5 full-text index (full version, no rg stopgap)
 
+> **Built 2026-12-10, with a different engine — see `docs/transcript-search-design.md`.**
+> Open question 8 of issue #144 was answered *yes* (grimmer's request: full-text search over
+> what was said, in Rust). The shipped design keeps this section's extraction rules, CJK
+> bigrams, byte-offset increments and `forkedFrom` dedupe, and changes three things, each with
+> its reason in that document's §8: the engine is a Rust sidecar (`native/codev-index`,
+> tantivy) instead of better-sqlite3 + FTS5 — the corpus had grown from 894 MB to 7.2 GB of
+> top-level transcripts, and a separate process keeps the parse off Electron's main thread;
+> deleted transcripts are **removed** from the index rather than archived (privacy); and the
+> ranking is BM25 of the best message, without a recency factor yet. The query term is
+> `text:` — a separate result mode, because the index cannot be part of the one synchronous
+> matcher (§4.6). The bullets below are the original plan, kept for the reasoning.
+
 - Engine: **better-sqlite3 (already a dependency) + FTS5**. DB at `~/.config/codev/search-index.db`.
 - Schema sketch: `messages(session_id, account, project, role, ts, text)` + an FTS5 virtual
   table (external-content or contentless both fine); plus `files(path, mtime, bytes_indexed)`
@@ -632,4 +644,5 @@ no released build produces, and a real format change is a versioned migration's 
 - ~~`session-marks.json` single file vs. the handoff's `~/.claude/codev-status/pinned.json`~~ —
   **settled**: single cross-account file at `~/.config/codev/session-marks.json` (shipped).
 - Whether C4 v1 card and v2 pane ship together: judge by effort at the time.
-- Whether FTS indexes thinking blocks: v1 no (size/noise), keep a flag.
+- Whether FTS indexes thinking blocks: v1 no (size/noise), keep a flag. **Decided 2026-12-10: no** (not indexed;
+  `docs/transcript-search-design.md` §4 lists what is and is not, and why).

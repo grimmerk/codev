@@ -26,6 +26,7 @@ import {
   identityFieldValue,
   SessionIdentity,
 } from './cli/session-identity-fields';
+import { ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { truncateMiddle } from './session-search';
 
 /** What the row knows about its session — enough to ask main for the rest. */
@@ -250,7 +251,7 @@ const SessionDetailInline: FC<{
   >
     <SessionDetail identity={identity} onCopy={onCopy} />
     <div style={{ color: '#666', fontSize: '10px', padding: '2px 8px 0' }}>
-      click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access
+      click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access · ⌘O conversation
     </div>
   </div>
   );
@@ -494,14 +495,16 @@ export const useSessionIdentityUi = (opts: {
   } | null>(null);
   const [overlay, setOverlay] = useState<SessionIdentity | null>(null); // HOST B
   const [inline, setInline] = useState<{ rowKey: string; identity: SessionIdentity } | null>(null); // HOST C
+  // The conversation view (session-conversation-ui.tsx): a full-window layer.
+  const [conversation, setConversation] = useState<ConversationTarget | null>(null);
   const inlineRef = useRef(inline);
   inlineRef.current = inline;
   // The menu and the overlay take their own keys while they hold focus. They
   // can lose it without closing — the window is hidden and shown again, and
   // the app puts focus back in the search box — so the search box's handler
   // has to know they are open (see handleKey).
-  const layerOpenRef = useRef({ menu: false, overlay: false });
-  layerOpenRef.current = { menu: !!menu, overlay: !!overlay };
+  const layerOpenRef = useRef({ menu: false, overlay: false, conversation: false });
+  layerOpenRef.current = { menu: !!menu, overlay: !!overlay, conversation: !!conversation };
   // HOST C: is the expanded row actually on screen in THIS render? `inlineFor`
   // sets it while the rows are built. A panel whose row is gone — filtered
   // out by a search, folded, dropped by a refresh, another tab — must not
@@ -563,6 +566,22 @@ export const useSessionIdentityUi = (opts: {
     [fetchIdentity],
   );
 
+  const closeConversation = useCallback(() => {
+    setConversation(null);
+    restoreFocus();
+  }, [restoreFocus]);
+
+  const openConversation = useCallback((target: IdentityTarget) => {
+    setMenu(null);
+    setOverlay(null);
+    setConversation({
+      sessionId: target.sessionId,
+      project: target.project,
+      accountLabel: target.accountLabel,
+      title: target.fallbackTitle,
+    });
+  }, []);
+
   const openInline = useCallback( // HOST C
     async (target: IdentityTarget) => {
       const identity = await fetchIdentity(target);
@@ -589,6 +608,7 @@ export const useSessionIdentityUi = (opts: {
    * null when no row is explicitly selected.
    *   ⌘⇧C  copy the reference (title + full id)
    *   ⌘I   details overlay (HOST B)
+   *   ⌘O   the conversation, with a reply box (session-conversation-ui.tsx)
    *   ⌘→   details under the row (HOST C); ⌘← / Esc closes. ⌘↓ / ⌘↑ are
    *        the same keys under their first name (⌘↓ on the open row closes)
    */
@@ -619,6 +639,11 @@ export const useSessionIdentityUi = (opts: {
         if (layerOpenRef.current.overlay) { // HOST B
           e.preventDefault();
           closeOverlay();
+          return true;
+        }
+        if (layerOpenRef.current.conversation) {
+          e.preventDefault();
+          closeConversation();
           return true;
         }
       }
@@ -656,6 +681,7 @@ export const useSessionIdentityUi = (opts: {
       const ours =
         (e.shiftKey && key === 'c') ||
         (!e.shiftKey && key === 'i') ||
+        (!e.shiftKey && key === 'o') ||
         (!e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowRight'));
       if (!ours) return false;
       e.preventDefault();
@@ -669,6 +695,8 @@ export const useSessionIdentityUi = (opts: {
         });
       } else if (key === 'i') {
         openOverlay(target); // HOST B
+      } else if (key === 'o') {
+        openConversation(target);
       } else if (inlineRef.current?.rowKey === target.rowKey) {
         // HOST C: ⌘↓ again on the open row closes it; ⌘→ on an open row
         // leaves it open, as → does on an expanded Finder folder.
@@ -678,7 +706,7 @@ export const useSessionIdentityUi = (opts: {
       }
       return true;
     },
-    [closeMenu, closeOverlay, copy, fetchIdentity, notify, openInline, openOverlay],
+    [closeConversation, closeMenu, closeOverlay, copy, fetchIdentity, notify, openConversation, openInline, openOverlay],
   );
 
   /** HOST C: place right after a row; renders only under the expanded one. */
@@ -706,6 +734,12 @@ export const useSessionIdentityUi = (opts: {
     });
     items.push(
       { kind: 'separator' },
+      {
+        kind: 'action',
+        label: 'Show conversation',
+        hint: '⌘O',
+        run: () => openConversation(target),
+      },
       {
         kind: 'action',
         label: 'Show details', // HOST B
@@ -739,6 +773,14 @@ export const useSessionIdentityUi = (opts: {
       )}
       {overlay && ( // HOST B
         <SessionDetailOverlay identity={overlay} onCopy={copy} onClose={closeOverlay} />
+      )}
+      {conversation && (
+        <SessionConversation
+          // A new session is a new view: no state carries over.
+          key={conversation.sessionId}
+          target={conversation}
+          onClose={closeConversation}
+        />
       )}
     </>
   );

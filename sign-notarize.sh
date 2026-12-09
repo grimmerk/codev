@@ -77,7 +77,8 @@ for f in \
   "$APP_PATH/Contents/Resources/prisma/build/index.js" \
   "$APP_PATH/Contents/Resources/prisma/libquery_engine-darwin-arm64.dylib.node" \
   "$APP_PATH/Contents/Resources/app/.webpack/main/native_modules/client/libquery_engine-darwin-arm64.dylib.node" \
-  "$APP_PATH/Contents/Resources/app/.webpack/main/native_modules/build/Release/better_sqlite3.node"; do
+  "$APP_PATH/Contents/Resources/app/.webpack/main/native_modules/build/Release/better_sqlite3.node" \
+  "$APP_PATH/Contents/Resources/codev-index"; do
   if [ -f "$f" ]; then
     codesign -s "$SIGN_KEY" -f --options runtime --entitlements "$CHILD_ENTITLEMENTS" "$f"
   else
