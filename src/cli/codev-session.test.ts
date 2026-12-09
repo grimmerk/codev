@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -737,5 +738,123 @@ describe('codev session list', () => {
     expect(run('list', '--account', 'nope').code).toBe(2);
     expect(run('list', '--limit', '0').code).toBe(2);
     expect(run('frobnicate').code).toBe(2);
+  });
+});
+
+describe('reaching a session from another one: sendTo and oneTurnCommand', () => {
+  const START = 'Sun Nov  1 10:00:00 2026';
+  const servers: net.Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((srv) => new Promise((r) => srv.close(r))));
+  });
+  /** A real Unix socket, as Claude Code's messaging socket is. */
+  const listenOn = async (file: string): Promise<void> => {
+    const srv = net.createServer();
+    servers.push(srv);
+    await new Promise<void>((r) => srv.listen(file, () => r()));
+  };
+  // Key order of a real sessions/<pid>.json (2.1.341); values invented.
+  const register = (account: IdentityAccount, pid: number, sessionId: string, sock: string): void => {
+    fs.mkdirSync(path.join(account.dir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(account.dir, 'sessions', `${pid}.json`),
+      JSON.stringify({
+        pid,
+        sessionId,
+        cwd: app,
+        startedAt: 1793527200000,
+        procStart: START,
+        version: '2.1.341',
+        peerProtocol: 1,
+        kind: 'interactive',
+        entrypoint: 'cli',
+        name: 'billing fix',
+        status: 'idle',
+        messagingSocketPath: sock,
+      }),
+    );
+  };
+  const running = (...pids: number[]) => {
+    selfDeps = {
+      processes: () =>
+        new Map(pids.map((pid) => [pid, { pid, ppid: 1, startUtc: 'Sun Nov 1 10:00:00 2026', command: 'claude' }])),
+    };
+  };
+
+  it('a running session carries its socket and the uds: address, in list, show and self', async () => {
+    const sock = path.join(tmp, 'a.sock');
+    await listenOn(sock);
+    register(work, 702, ID_B, sock);
+    running(702);
+    const row = JSON.parse(run('list', '--live').stdout).sessions[0];
+    expect(row).toMatchObject({ sessionId: ID_B, live: true, messagingSocketPath: sock, sendTo: `uds:${sock}` });
+    const shown = JSON.parse(run('show', ID_B).stdout).sessions[0];
+    expect(shown).toMatchObject({ sendTo: `uds:${sock}`, oneTurnCommand: null });
+    expect(run('show', ID_B, '--pretty').stdout).toContain(`Message:        uds:${sock}`);
+
+    selfDeps = {
+      ...selfDeps,
+      ancestors: () => [{ pid: 702, ppid: 1, startUtc: 'Sun Nov 1 10:00:00 2026', command: 'claude' }],
+      env: () => ({}),
+    };
+    expect(JSON.parse(run('self').stdout)).toMatchObject({ sessionId: ID_B, sendTo: `uds:${sock}` });
+  });
+
+  it('no address when the registration names a path that is not a socket now', () => {
+    const notSock = path.join(tmp, 'plain-file.sock');
+    fs.writeFileSync(notSock, '');
+    register(main, 700, ID_A, notSock);
+    register(work, 702, ID_B, path.join(tmp, 'gone.sock'));
+    register(work, 703, ID_C, 'relative/path.sock');
+    running(700, 702, 703);
+    const rows = JSON.parse(run('list', '--live').stdout).sessions;
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect([r.messagingSocketPath, r.sendTo]).toEqual([null, null]);
+  });
+
+  it('a session that is not running gets the one-turn command under its own account, and no address', () => {
+    const [a, b] = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    expect([a.live, a.sendTo]).toEqual([false, null]);
+    expect(a.oneTurnCommand).toBe(
+      `cd '${app}' && env -u CLAUDE_CONFIG_DIR claude -p --output-format json --resume ${ID_A}`,
+    );
+    expect(b.oneTurnCommand).toBe(
+      `cd '${app}' && CLAUDE_CONFIG_DIR='${work.dir}' command claude -p --output-format json --resume ${ID_B}`,
+    );
+    // Transcript gone: nothing to add a turn to.
+    expect(JSON.parse(run('show', ID_D).stdout).sessions[0].oneTurnCommand).toBeNull();
+    expect(run('show', ID_A, '--pretty').stdout).toContain(`One turn:       ${a.oneTurnCommand} '<prompt>'`);
+  });
+
+  it('the one-turn command runs claude in the project, under the account, with the prompt as one argument', () => {
+    // A stub `claude` on PATH records where it ran, its account and its argv.
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(bin);
+    const log = path.join(tmp, 'claude-args.txt');
+    fs.writeFileSync(
+      path.join(bin, 'claude'),
+      `#!/bin/sh\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
+      { mode: 0o755 },
+    );
+    const prompt = `it's "done"? $(echo no) \`no\` ; next`;
+    const quoted = `'${prompt.replace(/'/g, "'\\''")}'`;
+    const [a, b] = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    const runIt = (cmd: string): string[] => {
+      execFileSync('/bin/sh', ['-c', `${cmd} ${quoted}`], {
+        env: { PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CONFIG_DIR: '/somewhere/else' },
+      });
+      return fs.readFileSync(log, 'utf-8').trim().split('\n');
+    };
+    expect(runIt(a.oneTurnCommand)).toEqual([
+      app,
+      'CCD=unset',
+      'ARG:-p',
+      'ARG:--output-format',
+      'ARG:json',
+      'ARG:--resume',
+      `ARG:${ID_A}`,
+      `ARG:${prompt}`,
+    ]);
+    expect(runIt(b.oneTurnCommand).slice(0, 2)).toEqual([app, `CCD=${work.dir}`]);
   });
 });

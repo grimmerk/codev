@@ -41,12 +41,16 @@ import {
 } from './session-self';
 import { readLastActivity, readLastMessages } from './session-transcript';
 import {
+  cdAndResume,
   createTranscriptIndex,
+  formatOneTurnCommand,
   HistorySession,
   IdentityAccount,
   isFullSessionId,
+  isSessionId,
   locateTranscript,
   matchSessions,
+  memoryArgFor,
   NO_TITLE,
   pickOne,
   readTranscriptTitles,
@@ -107,6 +111,15 @@ later of that and the last timestamped record in its transcript, so it moves
 while the session works on one prompt. null when unknown. In --pretty lists,
 ✗ means the transcript is gone and the session cannot be resumed — it says
 nothing about running.
+
+Reaching a session from another one (list, show and self):
+  sendTo = for a running session, the address another Claude Code session
+  passes to SendMessage: uds:<its messaging socket>. Always this form, never
+  the title — a title reaches only the sender's own account, and the socket
+  works from either. null when not running or when it has no socket.
+  oneTurnCommand (show only) = for a session that is NOT running, the line that
+  runs ONE more turn in it and exits: append the prompt as one shell-quoted
+  argument. It cd's to the project and uses the session's own account.
 
 Options: a value that starts with a dash is written --option=<value>.
 
@@ -389,6 +402,7 @@ const printIdentity = (
   id: SessionIdentity,
   s: CliSession,
   out: (line: string) => void,
+  oneTurnCommand: string | null = null,
 ): void => {
   out(`Title:          ${describeTitle(id)}`);
   out(`Session ID:     ${id.sessionId}`);
@@ -411,6 +425,10 @@ const printIdentity = (
       s.live ? `yes — pid ${s.live.pid} · ${s.live.status || 'status unknown'}` : 'no'
     }`,
   );
+  if (s.live) {
+    out(`Message:        ${messagingFields(s.live).sendTo ?? '(no messaging socket)'}`);
+  }
+  if (oneTurnCommand) out(`One turn:       ${oneTurnCommand} '<prompt>'`);
   out(
     `Last prompt:    ${
       s.promptCount > 0
@@ -468,12 +486,67 @@ const printRows = (
 const isoOrNull = (ms: number): string | null =>
   ms ? new Date(ms).toISOString() : null;
 
+/**
+ * How another session messages this running one: its registration's
+ * messaging socket, and the `SendMessage` address for it. Always the
+ * `uds:` form, never the title: a title reaches only a session of the
+ * SENDER's account, and this command cannot know which account its caller
+ * runs under (the shell may carry either CLAUDE_CONFIG_DIR). The socket
+ * works from either account. Null when not running, when the registration
+ * names no socket, or when that path is not a socket now.
+ */
+export const messagingFields = (
+  reg: Registration | null,
+): { messagingSocketPath: string | null; sendTo: string | null } => {
+  const p = reg?.messagingSocketPath;
+  let isSocket = false;
+  if (p && path.isAbsolute(p)) {
+    try {
+      isSocket = fs.statSync(p).isSocket();
+    } catch {
+      isSocket = false;
+    }
+  }
+  return isSocket
+    ? { messagingSocketPath: p as string, sendTo: `uds:${p}` }
+    : { messagingSocketPath: null, sendTo: null };
+};
+
 /** Whether the session is running now, as every JSON answer says it. */
 const liveFields = (s: CliSession) => ({
   live: s.live !== null,
   pid: s.live?.pid ?? null,
   status: s.live ? s.live.status || null : null,
+  ...messagingFields(s.live),
 });
+
+/**
+ * `cd <project> && <account prefix> claude -p --output-format json --resume <id>`
+ * — append one shell-quoted prompt to run ONE more turn in a session that is
+ * not running; the process exits when the turn ends. Null for a running
+ * session (message it instead: two processes writing one transcript is
+ * untested), one whose transcript is gone, or one with no project path.
+ * Like `resumeCommand`, building it may write the account's memory
+ * `--settings` file.
+ */
+const oneTurnCommandOf = (
+  s: CliSession,
+  accounts: IdentityAccount[],
+  anchorDir: string,
+): string | null => {
+  if (s.live || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
+    return null;
+  }
+  const account = accounts.find((a) => a.label === s.accountLabel);
+  return cdAndResume(
+    s.project,
+    formatOneTurnCommand(
+      s.sessionId,
+      account?.configDirEnv ?? null,
+      memoryArgFor(account, anchorDir, s.project),
+    ),
+  );
+};
 
 /** The compact row used by `list` and by an "ambiguous" error. */
 const summaryOf = (s: CliSession) => ({
@@ -701,6 +774,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
         if (cmd === 'show') {
           const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
+          const oneTurn = matches.map((s) => oneTurnCommandOf(s, accounts, deps.anchorDir()));
           emit(
             {
               sessions: ids.map((id, i) => ({
@@ -708,6 +782,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 lastActive: isoOrNull(matches[i].lastTimestamp),
                 lastActivity: isoOrNull(matches[i].lastActivityMs),
                 ...liveFields(matches[i]),
+                oneTurnCommand: oneTurn[i],
                 promptCount: matches[i].promptCount,
               })),
             },
@@ -718,7 +793,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               }
               ids.forEach((id, i) => {
                 if (i > 0) out('');
-                printIdentity(id, matches[i], out);
+                printIdentity(id, matches[i], out, oneTurn[i]);
               });
             },
           );
@@ -848,6 +923,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             // What Claude Code itself calls the session right now.
             name: reg.name,
             status: reg.status,
+            // Hand this to another session so it can message this one.
+            ...messagingFields(reg),
             cwd: reg.cwd,
             proof: found.proof,
             environmentAgrees: found.environmentAgrees,
