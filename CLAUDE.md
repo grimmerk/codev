@@ -39,6 +39,7 @@
 ## Build Commands
 
 - Electron: `yarn start` (dev), `yarn make` (build)
+- Standalone `codev` CLI package (no app, plain Node 20+): `yarn build:cli` → `cli-dist/`, then `node scripts/smoke-cli.js` — see `docs/standalone-cli.md`
 - Dev mode stale processes: if `yarn start` fails with `EADDRINUSE`, run `pkill -f "Electron.*codev"` first
 - Native modules (node-pty, better-sqlite3) are rebuilt automatically by `@electron/rebuild`
 
