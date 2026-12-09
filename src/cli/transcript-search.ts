@@ -25,46 +25,10 @@ export const TRANSCRIPT_INDEX_DIR = path.join(
 
 export const INDEX_BINARY = 'codev-index';
 
+export * from './full-text-view';
+
 /** An update older than this is refreshed before a CLI search. */
 export const STALE_AFTER_MS = 5 * 60 * 1000;
-
-export interface FullTextSnippet {
-  role: 'user' | 'assistant';
-  /** ISO time of the message, '' when the record had none. */
-  timestamp: string;
-  score: number;
-  /** One line (whitespace collapsed), `…` where it was cut. */
-  text: string;
-  /** [start, end) in UTF-16 code units — JavaScript string indices into `text`. */
-  highlights: [number, number][];
-}
-
-export interface FullTextSession {
-  sessionId: string;
-  account: string;
-  /** The transcript's working directory (`cwd`), '' when it never said. */
-  project: string;
-  /** Best message score (BM25). Sessions are ordered by it. */
-  score: number;
-  /** Messages in the session that match. */
-  hits: number;
-  firstHitAt: string | null;
-  lastHitAt: string | null;
-  snippets: FullTextSnippet[];
-}
-
-export interface FullTextResult {
-  query: string;
-  totalSessions: number;
-  totalHits: number;
-  sessions: FullTextSession[];
-  tookMs: number;
-  indexUpdatedAt: string | null;
-  /** The last update run, whether or not it found anything new. */
-  indexCheckedAt: string | null;
-  /** False while an interrupted first build still has files left. */
-  indexComplete: boolean;
-}
 
 export interface IndexStats {
   files: number;
@@ -149,46 +113,3 @@ export const searchArgs = (
 ];
 
 export const statsArgs = (indexDir: string): string[] => ['stats', '--index', indexDir];
-
-/** Milliseconds since the index was last checked; Infinity when never. Pure. */
-export const indexAgeMs = (checkedAt: string | null | undefined, now: number): number => {
-  const t = checkedAt ? Date.parse(checkedAt) : NaN;
-  return Number.isFinite(t) ? Math.max(0, now - t) : Infinity;
-};
-
-/** "3 min", "2 h", "5 d" — how stale, for a status line. Pure. */
-export const describeAge = (ms: number): string => {
-  if (!Number.isFinite(ms)) return 'never built';
-  const min = Math.round(ms / 60000);
-  if (min < 1) return 'just now';
-  if (min < 60) return `${min} min ago`;
-  const h = Math.round(min / 60);
-  if (h < 48) return `${h} h ago`;
-  return `${Math.round(h / 24)} d ago`;
-};
-
-/**
- * Split a snippet into plain and highlighted pieces, for a renderer. Ranges
- * that overlap, run backwards or fall outside the text are clamped or
- * dropped rather than trusted. Pure.
- */
-export const snippetPieces = (
-  text: string,
-  highlights: [number, number][],
-): { text: string; hit: boolean }[] => {
-  const ranges = highlights
-    .map(([a, b]) => [Math.max(0, a), Math.min(text.length, b)] as const)
-    .filter(([a, b]) => b > a)
-    .sort((x, y) => x[0] - y[0]);
-  const out: { text: string; hit: boolean }[] = [];
-  let at = 0;
-  for (const [a, b] of ranges) {
-    if (b <= at) continue;
-    const from = Math.max(a, at);
-    if (from > at) out.push({ text: text.slice(at, from), hit: false });
-    out.push({ text: text.slice(from, b), hit: true });
-    at = b;
-  }
-  if (at < text.length) out.push({ text: text.slice(at), hit: false });
-  return out;
-};
