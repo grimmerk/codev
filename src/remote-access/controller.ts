@@ -256,19 +256,17 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     return getState();
   };
 
-  /** At app start: bring an enabled setup back (server, and our Serve entry if it went missing). */
+  /**
+   * At app start: bring the local server back if remote access is on. The
+   * Serve entry is NOT re-created here — tailscaled keeps `--bg` entries
+   * across restarts, and changing tailnet config without a click would be a
+   * surprise. A missing entry shows in Settings with how to fix it.
+   */
   const start = async (): Promise<void> => {
     cfg = readRemoteAccessConfig(configPath);
     if (!cfg.enabled) return;
     try {
       await ensureServer(cfg.localPort);
-      const bin = findBin();
-      if (!bin) return;
-      const entry = await serveEntry(bin, cfg.httpsPort, cfg.localPort);
-      if (entry && planEnable(entry, cfg.httpsPort).action === 'apply') {
-        const r = await run(bin, enableArgs(cfg.httpsPort, cfg.localPort));
-        if (!r.ok) log(`could not restore serve entry: ${r.stderr.trim()}`);
-      }
     } catch (err: any) {
       lastError = err?.message || String(err);
       log(`start failed: ${lastError}`);

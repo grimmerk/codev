@@ -199,6 +199,24 @@ describe('remote access controller', () => {
     expect(await get(localPort, '/api/sessions', headers(c.config().token))).toBe(200);
   });
 
+  it('start brings the server back without touching tailscale', async () => {
+    const ts = fakeTailscale();
+    const localPort = await freePort();
+    await make(ts).enable({ localPort, httpsPort: 8443 });
+    await ctl!.stop();
+    delete ts.serve.TCP['8443'];
+    delete ts.serve.Web[`${DNS}:8443`];
+    const calls = ts.calls.length;
+    const c = make(ts);
+    await c.start();
+    expect(ts.calls.length).toBe(calls);
+    expect(await get(localPort, '/', { host: `127.0.0.1:${localPort}` })).toBe(401);
+    const st = await c.getState();
+    expect(st.listening).toBe(true);
+    expect(st.serve).toBe('absent');
+    expect(st.message).toMatch(/missing/);
+  });
+
   it('changing the https port moves the entry', async () => {
     const ts = fakeTailscale();
     const c = make(ts);

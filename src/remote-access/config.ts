@@ -34,7 +34,9 @@ export const defaultRemoteAccessConfig = (): RemoteAccessConfig => ({
   dnsName: '',
 });
 
+/** `CODEV_REMOTE_ACCESS_CONFIG` points a dev or test run at another file. */
 export const getRemoteAccessConfigPath = (): string =>
+  process.env.CODEV_REMOTE_ACCESS_CONFIG ||
   path.join(os.homedir(), '.config', 'codev', 'remote-access.json');
 
 export const newToken = (): string => randomBytes(32).toString('base64url');
@@ -67,7 +69,11 @@ export const readRemoteAccessConfig = (file = getRemoteAccessConfigPath()): Remo
   }
 };
 
-/** Atomic write; the file is created 0600 and re-chmodded in case it existed looser. */
+/**
+ * Atomic write. The temp file is created 0600 (chmodded too, in case a stale
+ * one existed) and renamed over the target, so the result is 0600 whatever
+ * mode an earlier file had.
+ */
 export const writeRemoteAccessConfig = (
   cfg: RemoteAccessConfig,
   file = getRemoteAccessConfigPath(),
@@ -77,7 +83,6 @@ export const writeRemoteAccessConfig = (
   fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, file);
-  fs.chmodSync(file, 0o600);
 };
 
 /** The names the server may be addressed by: the tailnet name and loopback. */
