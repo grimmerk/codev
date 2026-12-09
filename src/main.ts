@@ -58,9 +58,12 @@ import {
   unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
+  withoutGroup,
   withoutHidden,
   withoutPin,
   withPin,
+  withPinGroup,
+  withRenamedGroup,
 } from './session-marks';
 import {
   inspectSessionLists,
@@ -2913,20 +2916,25 @@ ipcMain.handle('get-session-marks', () => {
   return { ...read.marks, known: read.known };
 });
 
-ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string }) => {
+ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) => {
   if (!sessionId || typeof sessionId !== 'string') {
     return { ok: false, error: 'invalid sessionId' };
   }
-  const res = mutateSessionMarks((prev) =>
-    withPin(prev, sessionId, {
+  const res = mutateSessionMarks((prev) => {
+    const pinned = withPin(prev, sessionId, {
       pinnedAt: new Date().toISOString(),
       cwd: typeof info?.cwd === 'string' ? info.cwd : '',
       accountLabel:
         typeof info?.accountLabel === 'string'
           ? info.accountLabel
           : undefined,
-    }),
-  );
+    });
+    // Pin straight into a group (⌘G on an unpinned row): one write, so a
+    // refusal cannot leave the session pinned but ungrouped.
+    return info?.group === undefined
+      ? pinned
+      : withPinGroup(pinned, [sessionId], info.group);
+  });
   if (!res.known) {
     // The store exists but could not be read. Writing now would overwrite it
     // with an empty set plus this one change, erasing every other mark.
@@ -2988,6 +2996,49 @@ ipcMain.handle('restore-pins', (_event, removed: unknown) => {
   }
   console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
   return { ok: true, marks: res.marks };
+});
+
+// Pin groups (item 18). A group is the name each pin carries; these three
+// rewrite that name and never add or remove a pin.
+const groupResult = (what: string, res: { marks: { pins: Record<string, unknown> }; known: boolean }) => {
+  if (!res.known) {
+    console.warn(`[session-marks] ${what} refused: store unreadable`);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks]', what, 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
+};
+
+ipcMain.handle('set-pin-group', (_event, sessionIds: unknown, group: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0) ||
+    (group !== null && typeof group !== 'string')
+  ) {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'set-pin-group',
+    mutateSessionMarks((prev) => withPinGroup(prev, sessionIds as string[], group)),
+  );
+});
+
+ipcMain.handle('rename-pin-group', (_event, from: unknown, to: unknown) => {
+  if (typeof from !== 'string' || typeof to !== 'string') {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'rename-pin-group',
+    mutateSessionMarks((prev) => withRenamedGroup(prev, from, to)),
+  );
+});
+
+ipcMain.handle('delete-pin-group', (_event, group: unknown) => {
+  if (typeof group !== 'string') return { ok: false, error: 'invalid arguments' };
+  return groupResult(
+    'delete-pin-group',
+    mutateSessionMarks((prev) => withoutGroup(prev, group)),
+  );
 });
 
 ipcMain.handle('hide-session', (_event, sessionId: string) => {

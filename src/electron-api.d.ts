@@ -184,9 +184,10 @@ interface IElectronAPI {
     /** False when the store exists but could not be read — the pin set is unknown, not empty. */
     known: boolean;
   }>;
+  /** `group` pins straight into a pin group (item 18), in the same write. */
   pinSession: (
     sessionId: string,
-    info: { cwd?: string; accountLabel?: string },
+    info: { cwd?: string; accountLabel?: string; group?: string },
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unpinSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   /** Unpin exactly these ids ("unpin all"); `removed` holds their records, for `restorePins`. */
@@ -206,6 +207,15 @@ interface IElectronAPI {
       { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
     >,
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Move pinned sessions into a group; null or blank ungroups. Never pins or unpins. */
+  setPinGroup: (
+    sessionIds: string[],
+    group: string | null,
+  ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Rename a pin group (onto an existing name = merge). */
+  renamePinGroup: (from: string, to: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Delete a pin group: its pins become ungrouped, never unpinned. */
+  deletePinGroup: (group: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   hideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unhideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   onSessionMarksUpdated: (callback: IpcCallback) => () => void;
