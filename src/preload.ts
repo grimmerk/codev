@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('invoke-vscode', path, option),
 
   hideApp: () => ipcRenderer.send('hide-app'),
+  reportSwitcherMode: (mode: string) => ipcRenderer.send('switcher-mode', mode),
   openFolderSelector: () => ipcRenderer.send('open-folder-selector'),
   closeAppClick: () => ipcRenderer.send('close-app-click'),
   popupAlert: (alert: string) => ipcRenderer.send('pop-alert', alert),

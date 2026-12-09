@@ -500,6 +500,7 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 | Key | Action |
 |-----|--------|
 | `⌘⌃R` | Open Quick Switcher |
+| `⌘⌃I` | Copy the reference of the session in the front terminal tab (global, no window) |
 | `Tab` | Toggle Projects / Sessions |
 | `↑` / `↓` | Navigate session list |
 | `Page Up` / `Page Down` | Jump 5 items |
@@ -732,6 +733,37 @@ reference of the selected row), and a detail view shows the same fields (`⌘I` 
   default with `--pretty` for people — except `resume`, which prints the shell command
   that function then runs. `session-transcript.ts` reads the last messages,
   `session-self.ts` works out which session the caller is running in.
+
+### Copy the front tab's session (`⌃⌘I`)
+
+A global shortcut that copies the reference (`title (full id)`, the same text as `⌘⇧C`)
+of the session whose terminal tab is in front, with no window and no focus change:
+the case is "I am typing in session A and want A's name to paste into session B".
+`src/foreground-session.ts` holds the logic; `main.ts` only wires the OS calls.
+
+```
+ ① frontmost app  osascript: id of application (path to frontmost application)
+                  CodeV itself in front on its Term tab → the Term tab shell's tty (ps)
+ ② focused tab    one read-only AppleScript → tty, title, cwd
+                    iTerm2        current session of current window (cwd: session.path)
+                    Terminal.app  selected tab of front window (title: custom title)
+                    Ghostty       focused terminal of selected tab of front window
+                                  («class Gtty» inside try: tip builds only)
+ ③ which session  the live-sessions report (one ps + the registrations)
+                    tty known → the session process on it; none → "not a session"
+                    no tty    → the one session whose title the tab title contains,
+                                then the one live session in the tab's cwd
+ ④ identity       getSessionIdentity → reference → clipboard → Notification
+```
+
+- **It never guesses.** Two session processes on one tty, two sessions with the
+  winning title, or two live sessions in the tab's directory end in a notification
+  that says so, and the clipboard is not touched.
+- **A tty is exact, so title and cwd run only without one.** A tab that has a tty but
+  no Claude Code process on it is reported as "not a session" rather than matched by
+  a title it may still show.
+- **Cost:** two `osascript` runs and one `ps`; measured 0.37 s end to end in Ghostty
+  on a loaded machine. VS Code and Claude Desktop sessions are out of scope.
 
 ### Phase 3 (Future)
 

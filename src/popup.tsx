@@ -94,6 +94,7 @@ const PopupDefaultExample = ({
     aiInsight: 'Command+Control+E',
     aiChat: 'Command+Control+C',
     terminal: 'Command+Control+T',
+    copySession: 'Command+Control+I',
   });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
   const [shortcutError, setShortcutError] = useState('');
@@ -610,6 +611,7 @@ const PopupDefaultExample = ({
         aiInsight: defaults.aiInsight,
         aiChat: defaults.aiChat,
         terminal: defaults.terminal,
+        copySession: defaults.copySession,
       });
     }
     setEditingShortcut(null);
@@ -629,6 +631,7 @@ const PopupDefaultExample = ({
     { key: 'aiInsight', label: 'AI Insight' },
     { key: 'aiChat', label: 'AI Chat' },
     { key: 'terminal', label: 'Terminal' },
+    { key: 'copySession', label: "Copy Front Tab's Session" },
   ];
 
   return (

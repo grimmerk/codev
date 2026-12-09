@@ -7,6 +7,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Notification,
   screen,
 } from 'electron';
 import settings from 'electron-settings';
@@ -57,6 +58,13 @@ import {
   withRenamedList,
 } from './session-lists';
 import { collectLiveSessions } from './live-sessions';
+import {
+  execFileText,
+  FRONTMOST_APP_SCRIPT,
+  Notice,
+  noticeFor,
+  resolveForegroundOutcome,
+} from './foreground-session';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { detectTerminals } from './terminal-detect';
 import {
@@ -1773,6 +1781,7 @@ const trayToggleEvtHandler = async () => {
     aiInsight: 'Command+Control+E',
     aiChat: 'Command+Control+C',
     terminal: 'Command+Control+T',
+    copySession: 'Command+Control+I',
   };
 
   // Shortcut callback: Quick Switcher
@@ -2135,12 +2144,51 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
+  // Shortcut callback: copy the foreground terminal tab's session reference
+  // (Ctrl+Cmd+I). Shows no window and takes no focus: the answer is on the
+  // clipboard and in a notification. Design: src/foreground-session.ts.
+  let copySessionRunning = false;
+  const copySessionCallback = async () => {
+    if (copySessionRunning) return;
+    copySessionRunning = true;
+    let notice: Notice;
+    try {
+      const outcome = await resolveForegroundOutcome({
+        codevFocused: () => BrowserWindow.getFocusedWindow() !== null,
+        codevOnTermTab: () =>
+          !!switcherWindow &&
+          BrowserWindow.getFocusedWindow() === switcherWindow &&
+          switcherVisibleMode === 'terminal',
+        codevShellPid: () => ptyProcess?.pid ?? null,
+        ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+        frontmostBundleId: async () =>
+          (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
+        runScript: (source) => execFileText('osascript', ['-e', source], 5000),
+        liveSessions: async () => (await collectLiveSessions()).live,
+        titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+        referenceOf: async (s) =>
+          (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+      });
+      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      notice = noticeFor(outcome);
+    } catch (error) {
+      console.error('[copy-session]', error);
+      notice = { title: 'No session copied', body: String((error as Error)?.message || error) };
+    } finally {
+      copySessionRunning = false;
+    }
+    if (Notification.isSupported()) {
+      new Notification({ title: notice.title, body: notice.body, silent: true }).show();
+    }
+  };
+
   // Map shortcut keys to their callbacks
   const shortcutCallbacks: Record<string, () => void> = {
     quickSwitcher: quickSwitcherCallback,
     aiInsight: aiInsightCallback,
     aiChat: aiChatCallback,
     terminal: terminalCallback,
+    copySession: copySessionCallback,
   };
 
   // Register all shortcuts from settings (or defaults)
@@ -2163,6 +2211,7 @@ const trayToggleEvtHandler = async () => {
     aiInsight: ((await settings.get('shortcut-aiInsight')) as string) || DEFAULT_SHORTCUTS.aiInsight,
     aiChat: ((await settings.get('shortcut-aiChat')) as string) || DEFAULT_SHORTCUTS.aiChat,
     terminal: ((await settings.get('shortcut-terminal')) as string) || DEFAULT_SHORTCUTS.terminal,
+    copySession: ((await settings.get('shortcut-copySession')) as string) || DEFAULT_SHORTCUTS.copySession,
   });
 
   const syncTrayShortcuts = async () => {
@@ -2278,6 +2327,14 @@ ipcMain.on('install-update', () => {
 
 ipcMain.handle('get-update-status', () => {
   return lastUpdateStatus;
+});
+
+// Which tab the switcher shows ('projects' | 'sessions' | 'terminal'), as the
+// renderer reports it: the copy-session shortcut reads the Term tab's own
+// shell only when that tab is the one in front.
+let switcherVisibleMode: string | null = null;
+ipcMain.on('switcher-mode', (_event, mode: unknown) => {
+  if (typeof mode === 'string') switcherVisibleMode = mode;
 });
 
 // Terminal (node-pty) IPC handlers

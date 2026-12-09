@@ -756,6 +756,11 @@ function SwitcherApp() {
     return (m === 'sessions' || m === 'terminal') ? m : 'projects';
   })();
   const [mode, setMode] = useState<SwitcherMode>(initialMode);
+  // Main reads the Term tab's own shell for the copy-session shortcut only
+  // while Term is the tab on screen.
+  useEffect(() => {
+    window.electronAPI.reportSwitcherMode?.(mode);
+  }, [mode]);
   const [inputValue, setInputValue] = useState('');
   const [sessionSearchValue, setSessionSearchValue] = useState('');
   const [selectedOptions, setSelectedOptions] = useState([]);
