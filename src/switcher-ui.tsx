@@ -22,9 +22,11 @@ import {
   emptyQuery,
   highlightNeedles,
   isEmptyQuery,
+  matchedInTitle,
   matchesSessionId,
   parseQuery,
   sessionRepos,
+  titleMatchesFirst,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
@@ -992,6 +994,10 @@ function SwitcherApp() {
   // captured fields, and the two things only this side can judge — `is:live`
   // (the ps join) and `is:pinned` (the pin store). The session id is
   // searchable too, by the prefix rule in matchesSessionId (#142).
+  // The title a row is searched (and ranked) by: enrichment first, else what
+  // a saved list captured for a member whose session is gone.
+  const searchTitleOf = (s: any): string | undefined =>
+    customTitles[s.sessionId] || (s.__listMember as SessionListMember | undefined)?.title;
   const filterSessionsLocally = (allItems: any[], query: string) => {
     const parsed = parseQuery(query);
     if (isEmptyQuery(parsed)) return allItems;
@@ -1007,7 +1013,7 @@ function SwitcherApp() {
       // A saved-list member whose session is gone has only what was captured;
       // search those fields too, or a query on its captured title drops it.
       const captured = s.__listMember as SessionListMember | undefined;
-      const title = customTitles[id] || captured?.title;
+      const title = searchTitleOf(s);
       const branch = branches[id] || captured?.branch;
       const recap = recaps[id]?.text || captured?.recap?.text;
       const prompts = [s.firstUserMessage, s.lastUserMessage, captured?.lastUserMessage].filter(
@@ -1051,6 +1057,20 @@ function SwitcherApp() {
   // results (issue #131). Deep matches outside the loaded list are appended,
   // then everything re-sorts into the usual recency order.
   const applySearchFilter = (allItems: any[], query: string) => {
+    if (!query.trim()) return filterSessionsByQuery(allItems, query);
+    // Title hits first (grimmer's item 6), each group in the order below
+    // produced (recency, or match time). A row counts as a title hit when
+    // this side sees the query in its title, or the main side said so (it
+    // knows titles of sessions this side has not enriched yet).
+    const parsed = parseQuery(query);
+    return titleMatchesFirst(
+      filterSessionsByQuery(allItems, query),
+      (s: any) =>
+        matchedInTitle(searchTitleOf(s), parsed, sessionRepos(prLinks[s.sessionId]?.prUrl)) ||
+        !!searchSnippetsRef.current[s.sessionId]?.reasons?.includes('title'),
+    );
+  };
+  const filterSessionsByQuery = (allItems: any[], query: string) => {
     // Pins outside the loaded window are only in the by-id fetch, and their
     // title / branch / PR live in renderer enrichment the main-side prompt
     // search cannot see — without widening the candidate set here, searching
