@@ -23,8 +23,10 @@ import {
   locateTranscript,
   memoryArgFor as sharedMemoryArgFor,
   readTranscriptTitle,
+  RegisteredSession,
   resolveSessionIdentity,
   scanHistories,
+  sessionFromRegistration,
   SessionIdentity,
   titleFromRecords,
   TranscriptIndex,
@@ -82,11 +84,17 @@ export interface ClaudeSession {
   accountDir?: string; // that account's config dir (session data + enrichment root)
   accountConfigDirEnv?: string | null; // CLAUDE_CONFIG_DIR to set at resume (null = default)
   accountIsAnchor?: boolean; // anchor (~/.claude) account => no CLAUDE_CONFIG_DIR at launch
+  // A running CLI session history.jsonl does not list yet (#149: a /branch
+  // child, a /clear, nothing typed yet), listed from its registration and
+  // transcript. It lives only while its process does.
+  fromRegistration?: boolean;
 }
 
 export interface ActiveSessionResult {
   activeMap: Map<string, number>;      // sessionId -> pid (all active sessions)
-  vscodeSessions: ClaudeSession[];     // VS Code sessions not in history.jsonl
+  // Running sessions not in history.jsonl, as rows: VS Code / Claude Desktop
+  // (never in history), and CLI sessions with no prompt there yet (#149).
+  vscodeSessions: ClaudeSession[];
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
 }
 
@@ -104,11 +112,11 @@ let promptTimesBySession: Map<string, number[]> = new Map();
 
 // Cache for active session detection to avoid spawning processes on every keystroke
 let cachedActiveMap: Map<string, number> | null = null;
-// Pids the last detection attached to a row by GUESSING — a same-cwd match or
-// a terminal-tab title, for a process whose registration named a session the
-// history does not know (or, on old Claude Code, no registration at all).
-// Everything else in the map came from `~/.claude/sessions/<pid>.json` and
-// is exact. The switch scripts read this to pick their matching order.
+// Pids the last detection attached to a row by GUESSING — a same-cwd match,
+// which only the legacy path (old Claude Code, no `sessions/` registration at
+// all) still makes. Everything from `~/.claude/sessions/<pid>.json` is exact,
+// including a registration whose session history does not list yet (#149).
+// The switch scripts read this to pick their matching order.
 let cachedGuessedPids: Set<number> = new Set();
 
 /** Was this pid attached to its session row by a guess rather than a registration? */
@@ -1099,6 +1107,73 @@ export const scanClosedVSCodeSessions = async (
   return sessions.filter(s => !activeSessionIds.has(s.sessionId));
 };
 
+/**
+ * The row for a running CLI session that history.jsonl does not list (#149):
+ * its registration, plus whatever its transcript already holds. Measured on
+ * Claude Code 2.1.329: `/branch` rewrites `sessions/<pid>.json` in place to
+ * the child's id and writes the child a transcript (a copy of the parent's,
+ * with its own `custom-title`), but logs the `/branch` line under the PARENT
+ * — so the child has no history entry until its first prompt. `/clear` and a
+ * session nothing has been typed into look the same: a registered id with no
+ * history. Such a session used to be guessed onto a same-cwd row, which put
+ * the live dot on the parent (or on an unrelated session) and left the
+ * running process with no row of its own.
+ *
+ * The time is the later of the transcript's last record and the
+ * registration's last write: a /branch child's transcript ends with records
+ * copied from the parent, while the branch itself happened just now.
+ */
+const rowFromRegistration = async (
+  reg: RegisteredSession & {
+    pid: number;
+    entrypoint: string;
+    startedAt?: number;
+    updatedAt?: number;
+  },
+  account: CodevAccount,
+  execPromise: (cmd: string) => Promise<string>,
+): Promise<ClaudeSession> => {
+  const base = sessionFromRegistration(reg, account);
+  // The shared resolver (#171): the cwd's own slug first, then any slug.
+  const transcript = locateTranscript([account.dir], reg.cwd, reg.sessionId, {
+    scanAllSlugs: sharedTranscriptIndex(),
+  });
+  const info = transcript
+    ? await readVSCodeSessionFromJSONL(
+        reg.sessionId,
+        transcript.path,
+        execPromise,
+        true,
+      )
+    : null;
+  const num = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  return {
+    sessionId: base.sessionId,
+    project: base.project,
+    projectName: path.basename(base.project) || base.project,
+    firstUserMessage: info?.firstUserMessage ?? '',
+    lastUserMessage: info?.lastUserMessage ?? '',
+    lastAssistantMessage: info?.lastAssistantMessage ?? '',
+    lastTimestamp:
+      Math.max(info?.lastTimestamp ?? 0, num(reg.updatedAt)) ||
+      num(reg.startedAt),
+    // The list's unit: prompts in history, which is none yet (the CLI says
+    // promptCount 0 too). The transcript's count of user records is another
+    // unit, 10x larger on a long transcript (tool results are user records),
+    // and a /branch child's whole-chain count is #142 C2.
+    messageCount: base.promptCount,
+    isActive: true,
+    activePid: reg.pid,
+    entrypoint: reg.entrypoint,
+    accountLabel: base.accountLabel,
+    accountDir: base.accountDir,
+    accountConfigDirEnv: base.accountConfigDirEnv,
+    accountIsAnchor: base.accountIsAnchor,
+    fromRegistration: true,
+  };
+};
+
 export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   const now = Date.now();
   if (cachedActiveMap && (now - activeCacheTimestamp) < ACTIVE_CACHE_TTL_MS) {
@@ -1115,7 +1190,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   const entrypoints = new Map<string, string>();
   const vscodeSessions: ClaudeSession[] = [];
   const vscodeReadPromises: Promise<void>[] = [];
-  const needsCrossRef: { pid: number; cwd: string; candidates: ClaudeSession[] }[] = [];
+  // Ids already given a row from their registration: two processes can hold
+  // one id (a resumed copy), and two rows with one id collide as React keys.
+  const rowFromRegistrationIds = new Set<string>();
 
   const { exec } = require('child_process');
   const execPromise = (cmd: string): Promise<string> =>
@@ -1129,7 +1206,11 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     // Primary: read ~/.claude/sessions/<PID>.json for direct PID → sessionId mapping.
     // These files are created on session start and deleted on session exit.
     // Claude Code also runs concurrentSessionCleanup() to remove stale files.
-    const allSessions = readClaudeSessions(500);
+    // Every id history knows, not only the newest 500: a running session
+    // resumed from further back is still exact, not "unknown".
+    const historyIds = new Set(
+      readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => s.sessionId),
+    );
     // Multi-account: scan every configured account's sessions/ dir for PID files.
     let anySessionsDir = false;
     for (const account of getScannableAccounts()) {
@@ -1185,25 +1266,37 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
               })
             );
           } else {
-            // CLI sessions: match against history.jsonl
-            const knownSession = allSessions.find(s => s.sessionId === sessionId);
-            if (knownSession) {
+            // CLI sessions. The registration names the session exactly,
+            // whether or not history has a prompt for it yet.
+            if (historyIds.has(sessionId)) {
               activeMap.set(sessionId, pid);
               exactPids.add(pid);
-            } else if (cwd) {
-              // sessionId not in history — find session by cwd
-              console.log(`[detect-active] PID ${pid} sessionId ${sessionId} not in history.jsonl, trying cwd match (${cwd})`);
-              const cwdCandidates = allSessions.filter(s => s.project === cwd && !activeMap.has(s.sessionId));
-              if (cwdCandidates.length === 1) {
-                activeMap.set(cwdCandidates[0].sessionId, pid);
-              } else if (cwdCandidates.length > 1) {
-                // Multiple same-cwd candidates — queue for cross-reference
-                needsCrossRef.push({ pid, cwd, candidates: cwdCandidates });
-              } else {
-                console.log(`[detect-active] PID ${pid} sessionId ${sessionId}: no cwd match found`);
-              }
-            } else {
-              console.log(`[detect-active] PID ${pid} sessionId ${sessionId}: not in history and no cwd`);
+            } else if (!rowFromRegistrationIds.has(sessionId)) {
+              // Not in history (#149): a /branch child, a /clear, or nothing
+              // typed yet. It gets a row of its own, built from the
+              // registration and transcript, and its pid stays exact — the
+              // switch matches by tty first for an exact pid (#142 C0).
+              rowFromRegistrationIds.add(sessionId);
+              activeMap.set(sessionId, pid);
+              exactPids.add(pid);
+              vscodeReadPromises.push(
+                rowFromRegistration(
+                  {
+                    sessionId,
+                    cwd: cwd || '',
+                    accountLabel: account.label,
+                    accountDir: account.dir,
+                    pid,
+                    entrypoint,
+                    startedAt: data.startedAt,
+                    updatedAt: data.updatedAt,
+                  },
+                  account,
+                  execPromise,
+                ).then((row) => {
+                  vscodeSessions.push(row);
+                }),
+              );
             }
           }
         } catch (err) {
@@ -1217,12 +1310,6 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       await Promise.all(vscodeReadPromises);
     }
 
-    // Cross-reference for PIDs with same-cwd ambiguity.
-    // Group by terminal to avoid redundant pgrep/AppleScript/CLI calls.
-    if (needsCrossRef.length > 0) {
-      await crossRefDisambiguate(needsCrossRef, activeMap, execPromise);
-    }
-
     // Fallback: if no account had a sessions/ dir (old Claude Code versions)
     if (!anySessionsDir) {
       await detectActiveSessionsLegacy(activeMap, exactPids);
@@ -1232,9 +1319,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   }
 
   cachedActiveMap = activeMap;
-  // Whatever the cwd / title cross-reference or the legacy cwd scan attached
-  // is a guess by construction; only a registration whose session the history
-  // knows, or a `--resume <id>` on the command line, is exact.
+  // Whatever the legacy cwd scan attached is a guess by construction; a
+  // registration (in history or not), or a `--resume <id>` on the command
+  // line, is exact.
   cachedGuessedPids = new Set(
     [...activeMap.values()].filter((pid) => !exactPids.has(pid)),
   );

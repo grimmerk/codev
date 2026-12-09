@@ -52,6 +52,7 @@ import {
   readTranscriptTitles,
   resolveSessionIdentity,
   scanHistories,
+  sessionFromRegistration,
   TranscriptIndex,
   SessionIdentity,
   SessionTitle,
@@ -275,32 +276,6 @@ const accountDirsFor = (
   accounts: IdentityAccount[],
 ): string[] => [s.accountDir, ...accounts.map((a) => a.dir)];
 
-/**
- * A session history does not know, as its registration describes it: the
- * running session that has never been given a prompt. Its project is the
- * registration's cwd — where it is now, which is where it started unless it
- * has moved.
- */
-const sessionFromRegistration = (
-  reg: Registration,
-  accounts: IdentityAccount[],
-): HistorySession => {
-  const account = accounts.find((a) => a.label === reg.accountLabel);
-  return {
-    sessionId: reg.sessionId,
-    project: reg.cwd,
-    firstDisplay: '',
-    lastDisplay: '',
-    firstTimestamp: 0,
-    lastTimestamp: 0,
-    promptCount: 0,
-    accountLabel: reg.accountLabel,
-    accountDir: reg.accountDir,
-    accountConfigDirEnv: account?.configDirEnv ?? null,
-    accountIsAnchor: !!account?.isAnchor,
-  };
-};
-
 /** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed. */
 const sortTime = (s: CliSession): number =>
   s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || 0;
@@ -326,7 +301,13 @@ const loadSessions = (
   }
   const unprompted = [...liveById.values()]
     .filter((reg) => !scan.sessions.has(reg.sessionId))
-    .map((reg) => sessionFromRegistration(reg, accounts));
+    .map((reg) =>
+      // Shared with the app's Sessions tab (#149), so both list it alike.
+      sessionFromRegistration(
+        reg,
+        accounts.find((a) => a.label === reg.accountLabel),
+      ),
+    );
   return [...scan.sessions.values(), ...unprompted]
     .map((s) => ({
       ...s,
@@ -835,7 +816,10 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           (s) => s.sessionId === reg.sessionId,
         );
         const session: CliSession = known ?? {
-          ...sessionFromRegistration(reg, accounts),
+          ...sessionFromRegistration(
+            reg,
+            accounts.find((a) => a.label === reg.accountLabel),
+          ),
           title: '',
           titleKind: 'none',
           transcriptPath: null,
