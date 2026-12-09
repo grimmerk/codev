@@ -51,6 +51,13 @@ export const PAGE_HTML = `<!DOCTYPE html>
     <textarea id="replyText" rows="1" placeholder="Reply to this session"></textarea>
     <button id="replySend" type="submit">Send</button>
   </form>
+  <div id="replyConfirm" hidden>
+    <p id="replyRisk"></p>
+    <div class="confirmRow">
+      <button id="replyConfirmBtn" type="button"></button>
+      <button id="replyCancel" type="button">Cancel</button>
+    </div>
+  </div>
   <div id="replyNote" class="note"></div>
 </footer>
 </body>
@@ -122,6 +129,10 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 #replyText { flex:1; font:inherit; font-size:16px; resize:none; max-height:40vh; padding:8px 10px; border-radius:10px;
   border:1px solid #555; background:#2b2b2b; color:var(--text); }
 #replySend { background:var(--primary); border-color:var(--primary); color:#000; font-weight:600; }
+#replyConfirm { margin-top:8px; padding:8px 10px; border:1px solid var(--attn); border-radius:10px; background:rgba(255,152,0,.10); }
+#replyRisk { margin:0 0 8px; font-size:14px; }
+.confirmRow { display:flex; gap:8px; }
+#replyConfirmBtn { background:var(--attn); border-color:var(--attn); color:#000; font-weight:600; }
 #replyNote { padding:4px 2px 0; }
 #replyNote:empty { display:none; }
 @media (min-width: 760px) { body { max-width:900px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); } }
@@ -134,7 +145,11 @@ export const PAGE_JS = `
   var PAGE = 30;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '' };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null };
+  // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume' }.
+  // Only the confirm button sends it again, unchanged, to the same session.
+  var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume' };
+  var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message' };
 
   function api(path, opts) {
     opts = opts || {};
@@ -276,7 +291,8 @@ export const PAGE_JS = `
     var on = state.replyAvailable;
     $('replyText').disabled = !on;
     $('replySend').disabled = !on || state.busy;
-    if (!on) $('replyNote').textContent = 'Replying is not available in this build (reply needs the session-reply module).';
+    $('replyConfirmBtn').disabled = !on || state.busy;
+    if (!on) $('replyNote').textContent = 'Replying is not available in this build.';
     else if ($('replyNote').dataset.kind !== 'result') $('replyNote').textContent = '';
   }
 
@@ -290,6 +306,7 @@ export const PAGE_JS = `
     $('replyBar').hidden = !id;
     $('back').hidden = !id;
     $('replyNote').textContent = ''; delete $('replyNote').dataset.kind;
+    clearPending();
     if (id) {
       $('msgs').textContent = ''; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
@@ -297,6 +314,43 @@ export const PAGE_JS = `
       $('title').textContent = 'CodeV sessions';
       renderList(); loadList();
     }
+  }
+
+  function clearPending() {
+    state.pending = null;
+    $('replyConfirm').hidden = true;
+  }
+
+  function showPending(p, risk) {
+    state.pending = p;
+    $('replyRisk').textContent = risk;
+    $('replyConfirmBtn').textContent = CONFIRM_LABEL[p.confirm];
+    $('replyConfirm').hidden = false;
+  }
+
+  // One POST. confirm is undefined on the first tap, 'busy' or 'resume' on the second.
+  function sendReply(text, confirm) {
+    var id = state.id;
+    if (!text.trim() || !id || state.busy) return Promise.resolve();
+    state.busy = true; setReplyState();
+    var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
+    var body = { id: id, text: text };
+    if (confirm) body.confirm = confirm;
+    return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
+      if (id !== state.id) return;
+      var d = r.data || {};
+      var ask = !d.ok && CONFIRM_OF[d.via];
+      if (ask) {
+        // Not sent: CodeV wants a second, explicit tap. Say why, plainly.
+        note.textContent = 'Not sent yet.';
+        showPending({ id: id, text: text, confirm: ask }, d.message || '');
+        return;
+      }
+      clearPending();
+      note.textContent = (d.ok ? 'Sent' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
+      if (d.ok) { $('replyText').value = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
+    }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
+      .then(function () { state.busy = false; setReplyState(); });
   }
 
   function autoGrow() {
@@ -316,18 +370,26 @@ export const PAGE_JS = `
       state.limit = Math.min(400, state.limit + PAGE);
       loadDetail('older');
     });
-    $('replyText').addEventListener('input', autoGrow);
+    $('replyText').addEventListener('input', function () {
+      autoGrow();
+      // An edited text is a new reply: it needs its own first tap.
+      if (state.pending && $('replyText').value !== state.pending.text) {
+        clearPending(); $('replyNote').textContent = '';
+      }
+    });
     $('replyForm').addEventListener('submit', function (e) {
       e.preventDefault();
-      var text = $('replyText').value;
-      if (!text.trim() || !state.id || state.busy) return;
-      state.busy = true; setReplyState();
-      var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
-      api('/api/reply', { method: 'POST', body: JSON.stringify({ id: state.id, text: text }) }).then(function (r) {
-        note.textContent = (r.data.ok ? 'Sent' : 'Not sent') + (r.data.via ? ' via ' + r.data.via : '') + (r.data.message || r.data.error ? ': ' + (r.data.message || r.data.error) : '');
-        if (r.data.ok) { $('replyText').value = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
-      }).catch(function (err) { note.textContent = 'Not sent: ' + (err && err.message || err); })
-        .then(function () { state.busy = false; setReplyState(); });
+      // Enter or Send is always a FIRST tap, even with a confirmation showing.
+      clearPending();
+      sendReply($('replyText').value);
+    });
+    $('replyConfirmBtn').addEventListener('click', function () {
+      var p = state.pending;
+      if (!p || p.id !== state.id || p.text !== $('replyText').value) { clearPending(); return; }
+      sendReply(p.text, p.confirm);
+    });
+    $('replyCancel').addEventListener('click', function () {
+      clearPending(); $('replyNote').textContent = 'Not sent.';
     });
     window.addEventListener('hashchange', route);
     document.addEventListener('visibilitychange', function () {

@@ -253,7 +253,7 @@ Check on your Claude Code sessions from your phone or another computer — not a
 
 - Settings → **Remote** → turn on **Remote access** (off by default; needs Tailscale running and logged in, with MagicDNS and HTTPS on). CodeV adds one Serve entry on HTTPS port 8443 (configurable) to its own server on `127.0.0.1:55790`, and removes only that entry when you turn it off.
 - **Copy pairing link** and open it once on each device (it carries a secret — send it only to yourself). A device must be logged in to Tailscale as an allowed login (default: the Mac's own). **Rotate token** unpairs every device.
-- The reply box is disabled until the session-reply module is wired in.
+- **Reply** from the page: the same delivery as the conversation view's reply box. When the session is working, may be at a permission prompt, or has no status, the page shows the risk and sends only after a second tap on **Send anyway**; a session that is not running is resumed with the message only after a tap on **Resume with this message**.
 
 Design, threat model and limits: [docs/remote-access-design.md](docs/remote-access-design.md).
 

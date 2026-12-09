@@ -82,7 +82,7 @@ follows them only if it was already scrolled to the bottom. If the file got shor
 The box at the bottom sends with `Enter` (`⇧Enter` for a new line). Everything is
 decided in the main process by `deliverReply(target, text)` in
 `src/session-reply.ts`. It returns `{ ok, via, message }`, and the view prints
-`message` under the box. Other main-process code can import the same function.
+`message` under the box. Other main-process code can import the same function; the remote page does (`src/remote-access/reply-adapter.ts`, with the same two confirmations as a second tap on the page — [docs/remote-access-design.md](remote-access-design.md) § Replying).
 
 Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
 
