@@ -152,15 +152,18 @@ try {
   });
 
   check('--version is the package version', () => {
-    const pkg = path.join(path.dirname(bundle), 'package.json');
+    // The package's own package.json, else the app's: build-cli.js gives
+    // both the same version, and the check must never pass comparing nothing.
+    const besideBundle = path.join(path.dirname(bundle), 'package.json');
+    const pkg = fs.existsSync(besideBundle)
+      ? besideBundle
+      : path.join(ROOT, 'package.json');
     const r = run(['--version']);
     assert.strictEqual(r.code, 0, r.err);
-    if (fs.existsSync(pkg)) {
-      assert.strictEqual(
-        r.out.trim(),
-        JSON.parse(fs.readFileSync(pkg, 'utf-8')).version,
-      );
-    }
+    assert.strictEqual(
+      r.out.trim(),
+      JSON.parse(fs.readFileSync(pkg, 'utf-8')).version,
+    );
   });
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
