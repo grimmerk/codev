@@ -172,7 +172,9 @@ Could supplement with branch name, AI summary, and PR info in Phase 2.
 
 ### Data Retention
 
-The "30 days" in Claude Code's data-usage docs refers to **server-side** retention, not local. Local files are **not observed to be auto-deleted** — `history.jsonl` entries persist 5+ months, session JSONL files persist indefinitely. However, Claude Code could introduce local cleanup in a future version.
+The "30 days" in Claude Code's data-usage docs refers to **server-side** retention, not local. `history.jsonl` entries persist 5+ months. Transcripts do not: Claude Code deletes those older than `cleanupPeriodDays` (a setting in its `settings.json`), measured on one machine as history reaching further back than the oldest surviving transcript (~3 months; #135). (An earlier version of this section said transcripts persist indefinitely.)
+
+**Expired sessions (#135).** A session history still lists but whose transcript is gone cannot be resumed: `claude --resume <id>` reports that it no longer exists. The enrichment pass (`loadSessionEnrichment`) already stats each listed transcript; when that stat misses, it asks `locateTranscriptAnywhere` (`src/cli/session-identity.ts`: the project's own slugs in every account, then every slug directory through the shared index), which is the same check behind `codev session list`'s `✗`, so the tab and the CLI agree. It returns `expired: { id: boolean }` for the sessions of that call; the renderer keeps the marks (`src/session-expired.ts`), shows a gray `expired` chip on a row that is not running, and on click or Enter shows a hint instead of opening a terminal. The row stays searchable: its prompts come from history. A running session is never marked, since it may not have written its transcript yet. Saved lists' `▶ open N` keeps its own, stricter check (the project's own slug only, `findTranscriptPath`), because a transcript filed under another directory's slug is not found by a resume from this project either.
 
 ## Flow at a glance
 
@@ -248,6 +250,7 @@ flowchart TB
   CV --> CMD
 ```
 
+- A row marked `expired` (its transcript is gone, see "Data Retention") never reaches this flow: the renderer shows a hint instead.
 - The IPC layer refuses a project path that could end a shell or AppleScript string literal, drops an account label no configured account carries, and — for `▶ open N` — resumes only the members that are not running, 700 ms apart, reporting each failure.
 - The command is `cd "<project>" && CLAUDE_CONFIG_DIR='<dir>' command claude --resume <id>` when the session belongs to a non-anchor account (multi-account, PR #122), and `cd "<project>" && env -u CLAUDE_CONFIG_DIR claude --resume <id>` for the anchor account. Both skip the shell's `claude` dispatcher (`command` skips shell functions; `env` runs the binary from `PATH`). The anchor's form unsets the variable rather than leaving it to the shell: a shell started inside another account's Claude Code session has that account's `CLAUDE_CONFIG_DIR`, and with it Claude Code looks for the session in the wrong account (#172). It does not set `~/.claude` explicitly either — that is not the same login (multi-account design doc §3.4). VS Code opens the project (`open -b <ide>`) and fires the extension's URI handler once the IDE lock file says the extension is ready.
 
