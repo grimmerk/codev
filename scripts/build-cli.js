@@ -34,8 +34,8 @@ const config = {
   entry: './src/cli/codev.ts',
   output: {
     path: OUT,
+    // A bin, not a library: nothing is exported for require().
     filename: 'codev.js',
-    library: { type: 'commonjs2' },
   },
   // Stack traces in bug reports should name real functions.
   optimization: { minimize: false },
