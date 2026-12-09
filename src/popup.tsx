@@ -8,6 +8,7 @@ import {
   SessionPreviewSettings,
   UserPromptPreview,
 } from './session-preview';
+import RemoteAccessSettings from './RemoteAccessSettings';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -87,13 +88,14 @@ const PopupDefaultExample = ({
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
   const [appModeState, setAppModeState] = useState('normal');
-  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
   const [shortcuts, setShortcuts] = useState({
     quickSwitcher: 'Command+Control+R',
     aiInsight: 'Command+Control+E',
     aiChat: 'Command+Control+C',
     terminal: 'Command+Control+T',
+    copySession: 'Command+Control+I',
   });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
   const [shortcutError, setShortcutError] = useState('');
@@ -610,6 +612,7 @@ const PopupDefaultExample = ({
         aiInsight: defaults.aiInsight,
         aiChat: defaults.aiChat,
         terminal: defaults.terminal,
+        copySession: defaults.copySession,
       });
     }
     setEditingShortcut(null);
@@ -629,6 +632,7 @@ const PopupDefaultExample = ({
     { key: 'aiInsight', label: 'AI Insight' },
     { key: 'aiChat', label: 'AI Chat' },
     { key: 'terminal', label: 'Terminal' },
+    { key: 'copySession', label: "Copy Front Tab's Session" },
   ];
 
   return (
@@ -709,7 +713,7 @@ const PopupDefaultExample = ({
 
           {/* Settings tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid #333', padding: '0 16px' }}>
-            {(['general', 'sessions', 'accounts', 'shortcuts'] as const).map((tab) => (
+            {(['general', 'sessions', 'accounts', 'shortcuts', 'remote'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => {
@@ -1463,6 +1467,9 @@ const PopupDefaultExample = ({
             </div>
           </div>
           )}
+
+          {/* Remote access tab */}
+          {settingsTab === 'remote' && <RemoteAccessSettings />}
 
           {/* Shortcuts tab */}
           {settingsTab === 'shortcuts' && (

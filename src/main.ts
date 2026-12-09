@@ -7,9 +7,23 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Notification,
   screen,
+  systemPreferences,
 } from 'electron';
 import settings from 'electron-settings';
+import {
+  AI_MODEL_OPTIONS,
+  DEFAULT_AI_MODEL,
+} from './ai-assistant-models';
+import {
+  AI_OPTION_KEYS,
+  AIAssistantOptions,
+  normalizeAIOptions,
+  positionNearCursor,
+} from './ai-assistant-options';
+import { captureSelection, CaptureOutcome } from './selection-capture';
+import { createMacCaptureDeps } from './selection-capture-macos';
 import { existsSync, readdirSync } from 'fs';
 import { DBPathMigrationManager } from './DBPathMigrationManager';
 import { isMAS, ShortcutSettings, TrayGenerator } from './TrayGenerator';
@@ -41,6 +55,8 @@ import {
 import {
   mutateSessionMarks,
   readSessionMarksResult,
+  restoreSessionPins,
+  unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
   withoutHidden,
@@ -58,6 +74,13 @@ import {
   withRenamedList,
 } from './session-lists';
 import { collectLiveSessions } from './live-sessions';
+import {
+  execFileText,
+  FRONTMOST_APP_SCRIPT,
+  Notice,
+  noticeFor,
+  resolveForegroundOutcome,
+} from './foreground-session';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { detectTerminals } from './terminal-detect';
 import {
@@ -83,8 +106,10 @@ import {
   SessionStatus,
 } from './session-status-hooks';
 import * as accountManager from './cli/account-manager';
+import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
+import { initRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   searchTranscriptIndex,
@@ -286,8 +311,15 @@ const showSwitcherWindow = () => {
   else reveal();
 };
 
-const showAIAssistantWindow = () => {
-  const position = getWindowPosition();
+const showAIAssistantWindow = (nearCursor = false) => {
+  let position = getWindowPosition();
+  if (nearCursor) {
+    // Bob-style: open next to the pointer, on the display it is on.
+    const cursor = screen.getCursorScreenPoint();
+    const { workArea } = screen.getDisplayNearestPoint(cursor);
+    const [width, height] = aiAssistantWindow.getSize();
+    position = positionNearCursor(cursor, { width, height }, workArea);
+  }
   aiAssistantWindow.setPosition(position.x, position.y, false);
   aiAssistantWindow.show();
   // mainWindow.setVisibleOnAllWorkspaces(true);
@@ -1187,6 +1219,70 @@ ipcMain.handle('get-is-mas', () => {
   return isMAS();
 });
 
+// AI Assistant options kept in electron-settings (model, selection capture,
+// open near cursor). See ai-assistant-options.ts.
+const loadAIOptions = async (): Promise<AIAssistantOptions> => {
+  try {
+    return normalizeAIOptions({
+      model: await settings.get(AI_OPTION_KEYS.model),
+      captureSelection: await settings.get(AI_OPTION_KEYS.captureSelection),
+      openNearCursor: await settings.get(AI_OPTION_KEYS.openNearCursor),
+    });
+  } catch {
+    return normalizeAIOptions({});
+  }
+};
+
+const isAccessibilityTrusted = () =>
+  process.platform === 'darwin' &&
+  systemPreferences.isTrustedAccessibilityClient(false);
+
+ipcMain.handle('get-ai-assistant-options', async () => {
+  return {
+    options: await loadAIOptions(),
+    // The raw stored model: '' means "default", so the form can tell a
+    // free-text override from the default.
+    storedModel: ((await settings.get(AI_OPTION_KEYS.model)) as string) || '',
+    defaultModel: DEFAULT_AI_MODEL,
+    modelOptions: AI_MODEL_OPTIONS.map(({ id, label }) => ({ id, label })),
+    accessibilityTrusted: isAccessibilityTrusted(),
+    isMac: process.platform === 'darwin',
+  };
+});
+
+ipcMain.handle(
+  'set-ai-assistant-options',
+  async (
+    _event,
+    patch: { model?: string; captureSelection?: boolean; openNearCursor?: boolean },
+  ) => {
+    if (typeof patch?.model === 'string') {
+      await settings.set(AI_OPTION_KEYS.model, patch.model.trim());
+    }
+    if (typeof patch?.captureSelection === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.captureSelection, patch.captureSelection);
+    }
+    if (typeof patch?.openNearCursor === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.openNearCursor, patch.openNearCursor);
+    }
+    return loadAIOptions();
+  },
+);
+
+// Ask macOS for Accessibility access: shows the system prompt the first
+// time, and opens the Accessibility pane so the user can tick CodeV.
+ipcMain.handle('request-accessibility-access', () => {
+  if (process.platform !== 'darwin') return false;
+  const trusted = systemPreferences.isTrustedAccessibilityClient(true);
+  if (!trusted) {
+    const { shell } = require('electron');
+    shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+    );
+  }
+  return trusted;
+});
+
 ipcMain.handle('get-left-click-behavior', () => {
   return userSettings.leftClickBehavior;
 });
@@ -1633,6 +1729,9 @@ const trayToggleEvtHandler = async () => {
   // Initialize session status hooks (install if enabled, start watching)
   initSessionStatusHooks();
 
+  // Remote access over Tailscale Serve (off by default; Settings → Remote)
+  initRemoteAccess();
+
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
   // moves/renames; no-op for single-account users.
@@ -1793,6 +1892,7 @@ const trayToggleEvtHandler = async () => {
     aiInsight: 'Command+Control+E',
     aiChat: 'Command+Control+C',
     terminal: 'Command+Control+T',
+    copySession: 'Command+Control+I',
   };
 
   // Shortcut callback: Quick Switcher
@@ -1943,10 +2043,70 @@ const trayToggleEvtHandler = async () => {
     aiAssistantWindow.focus();
   };
 
+  // Capture the selection for ⌃⌘E (Accessibility, then a simulated ⌘C, then
+  // the clipboard as it is). Skipped when a CodeV window has focus: the
+  // selection would be our own, and pressing ⌃⌘E there means "toggle".
+  let captureInFlight = false;
+  const captureForInsight = async (
+    options: AIAssistantOptions,
+  ): Promise<CaptureOutcome> => {
+    const ownWindowFocused = BrowserWindow.getFocusedWindow() !== null;
+    try {
+      return await captureSelection(createMacCaptureDeps(), {
+        enabled:
+          options.captureSelection &&
+          process.platform === 'darwin' &&
+          !ownWindowFocused,
+      });
+    } catch (error) {
+      if (isDebug) console.error('Selection capture failed:', error);
+      return {
+        text: clipboard.readText().trim(),
+        source: 'clipboard',
+        permissionMissing: false,
+      };
+    }
+  };
+
+  // One-time hint when capture is on but Accessibility is not granted.
+  const maybeSendAccessibilityHint = async (outcome: CaptureOutcome) => {
+    if (!outcome.permissionMissing) return;
+    if (await settings.get(AI_OPTION_KEYS.captureHintShown)) return;
+    await settings.set(AI_OPTION_KEYS.captureHintShown, true);
+    const send = () =>
+      aiAssistantWindow?.webContents.send('ai-assistant-notice', {
+        kind: 'accessibility-hint',
+        text:
+          'Tip: CodeV can read the text you have selected, so you do not need to press ⌘C first. ' +
+          'Allow CodeV under System Settings → Privacy & Security → Accessibility, then press ⌃⌘E again. ' +
+          'Until then, ⌃⌘E uses what is on the clipboard.',
+      });
+    if (aiAssistantWindow?.webContents.isLoadingMainFrame()) {
+      aiAssistantWindow.webContents.once('did-finish-load', send);
+    } else {
+      send();
+    }
+  };
+
   // Shortcut callback: AI Insight (Ctrl+Cmd+E)
-  const aiInsightCallback = () => {
-    // Simplified approach: directly read clipboard content
-    const clipboardContent = clipboard.readText().trim();
+  const aiInsightCallback = async () => {
+    // A second press while a capture is running would snapshot the clipboard
+    // mid-copy and restore the wrong contents; ignore it.
+    if (captureInFlight) return;
+    captureInFlight = true;
+    let aiOptions: AIAssistantOptions;
+    let captured: CaptureOutcome;
+    try {
+      aiOptions = await loadAIOptions();
+      captured = await captureForInsight(aiOptions);
+    } finally {
+      captureInFlight = false;
+    }
+    if (isDebug) {
+      console.log(`AI Insight text source: ${captured.source}`);
+    }
+    // The captured selection (named for its original source, the clipboard)
+    const clipboardContent = captured.text;
 
     // Check if clipboard has content
     if (clipboardContent.length > 0) {
@@ -1975,7 +2135,7 @@ const trayToggleEvtHandler = async () => {
       const processCode = () => {
         // Show the window if not visible
         if (!aiAssistantWindow.isVisible()) {
-          showAIAssistantWindow();
+          showAIAssistantWindow(aiOptions.openNearCursor);
         }
 
         // First, try to load existing conversation with matching code content
@@ -2124,8 +2284,10 @@ const trayToggleEvtHandler = async () => {
       }
 
       // Show the window
-      showAIAssistantWindow();
+      showAIAssistantWindow(aiOptions.openNearCursor);
     }
+
+    void maybeSendAccessibilityHint(captured);
 
     // End of the new implementation
   };
@@ -2155,12 +2317,51 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
+  // Shortcut callback: copy the foreground terminal tab's session reference
+  // (Ctrl+Cmd+I). Shows no window and takes no focus: the answer is on the
+  // clipboard and in a notification. Design: src/foreground-session.ts.
+  let copySessionRunning = false;
+  const copySessionCallback = async () => {
+    if (copySessionRunning) return;
+    copySessionRunning = true;
+    let notice: Notice;
+    try {
+      const outcome = await resolveForegroundOutcome({
+        codevFocused: () => BrowserWindow.getFocusedWindow() !== null,
+        codevOnTermTab: () =>
+          !!switcherWindow &&
+          BrowserWindow.getFocusedWindow() === switcherWindow &&
+          switcherVisibleMode === 'terminal',
+        codevShellPid: () => ptyProcess?.pid ?? null,
+        ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+        frontmostBundleId: async () =>
+          (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
+        runScript: (source) => execFileText('osascript', ['-e', source], 5000),
+        liveSessions: async () => (await collectLiveSessions()).live,
+        titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+        referenceOf: async (s) =>
+          (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+      });
+      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      notice = noticeFor(outcome);
+    } catch (error) {
+      console.error('[copy-session]', error);
+      notice = { title: 'No session copied', body: String((error as Error)?.message || error) };
+    } finally {
+      copySessionRunning = false;
+    }
+    if (Notification.isSupported()) {
+      new Notification({ title: notice.title, body: notice.body, silent: true }).show();
+    }
+  };
+
   // Map shortcut keys to their callbacks
   const shortcutCallbacks: Record<string, () => void> = {
     quickSwitcher: quickSwitcherCallback,
     aiInsight: aiInsightCallback,
     aiChat: aiChatCallback,
     terminal: terminalCallback,
+    copySession: copySessionCallback,
   };
 
   // Register all shortcuts from settings (or defaults)
@@ -2183,6 +2384,7 @@ const trayToggleEvtHandler = async () => {
     aiInsight: ((await settings.get('shortcut-aiInsight')) as string) || DEFAULT_SHORTCUTS.aiInsight,
     aiChat: ((await settings.get('shortcut-aiChat')) as string) || DEFAULT_SHORTCUTS.aiChat,
     terminal: ((await settings.get('shortcut-terminal')) as string) || DEFAULT_SHORTCUTS.terminal,
+    copySession: ((await settings.get('shortcut-copySession')) as string) || DEFAULT_SHORTCUTS.copySession,
   });
 
   const syncTrayShortcuts = async () => {
@@ -2302,6 +2504,14 @@ ipcMain.handle('get-update-status', () => {
   return lastUpdateStatus;
 });
 
+// Which tab the switcher shows ('projects' | 'sessions' | 'terminal'), as the
+// renderer reports it: the copy-session shortcut reads the Term tab's own
+// shell only when that tab is the one in front.
+let switcherVisibleMode: string | null = null;
+ipcMain.on('switcher-mode', (_event, mode: unknown) => {
+  if (typeof mode === 'string') switcherVisibleMode = mode;
+});
+
 // Terminal (node-pty) IPC handlers
 let ptyProcess: any = null;
 let ptyBuffer: string[] = []; // Buffer output until renderer connects
@@ -2315,8 +2525,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
   ptyBuffer = [];
   try {
     const pty = require('node-pty');
-    const shell = process.env.SHELL || '/bin/zsh';
-    const homePath = require('os').homedir();
+    let accountShell: string | null = null;
+    try {
+      accountShell = os.userInfo().shell;
+    } catch {}
+    // A login shell, as Terminal.app and iTerm2 start: under launchd the app's
+    // PATH lacks /usr/local/bin and Homebrew, which only the login files add.
+    const spawnPlan = buildTerminalSpawn({ processEnv: process.env, accountShell });
+    const homePath = os.homedir();
     let cwd = options.cwd || homePath;
     // Try to read working folder from NestJS server
     if (!options.cwd) {
@@ -2326,12 +2542,12 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
         if (json?.workingFolder) cwd = json.workingFolder;
       } catch {}
     }
-    ptyProcess = pty.spawn(shell, [], {
+    ptyProcess = pty.spawn(spawnPlan.file, spawnPlan.args, {
       name: 'xterm-256color',
       cols: options.cols || 80,
       rows: options.rows || 24,
       cwd,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: spawnPlan.env,
     });
     ptyProcess.onData((data: string) => {
       if (ptyRendererReady) {
@@ -2770,6 +2986,41 @@ ipcMain.handle('unpin-session', (_event, sessionId: string) => {
   const marks = res.marks;
   console.log('[session-marks] unpin', sessionId, 'pins:', Object.keys(marks.pins).length);
   return { ok: true, marks };
+});
+
+// "Unpin all": the renderer sends the ids it showed when the user confirmed,
+// and gets back the removed records, which it holds for the undo.
+ipcMain.handle('unpin-sessions', (_event, sessionIds: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0)
+  ) {
+    return { ok: false, error: 'invalid sessionIds' };
+  }
+  const res = unpinManySessionMarks(sessionIds as string[]);
+  if (!res.known) {
+    console.warn('[session-marks] unpin-all refused: store unreadable', sessionIds.length);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log(
+    '[session-marks] unpin-all',
+    Object.keys(res.removed).length,
+    'of',
+    sessionIds.length,
+    'pins left:',
+    Object.keys(res.marks.pins).length,
+  );
+  return { ok: true, marks: res.marks, removed: res.removed };
+});
+
+ipcMain.handle('restore-pins', (_event, removed: unknown) => {
+  const res = restoreSessionPins(removed);
+  if (!res.known) {
+    console.warn('[session-marks] restore-pins refused: store unreadable');
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
 });
 
 ipcMain.handle('hide-session', (_event, sessionId: string) => {

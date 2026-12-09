@@ -120,6 +120,16 @@ Pure CSS in `switcher-ui.tsx`.
 - Perf: scanning 6.7MB of in-memory strings ≈ 5–20ms/query, imperceptible behind a debounce;
   **does not touch the list-refresh path** (that cost is issue #106's IPC/process-scan/
   enrichment — orthogonal).
+- **Order of the results (added after 1.0.102): title hits first.** A session whose title
+  the query hit (a bare word, a PR reference, or a `title:` term — `matchedInTitle` in
+  `session-search.ts`, read off `explainMatch`, the same per-field answer as the row's reason
+  marker) is listed before the sessions that matched only elsewhere; each group keeps the
+  order it had (recency, or match time with "sort by match"). Both paths apply it: the main
+  side ranks before its 100-result cap, so an old title hit is not cut off by newer
+  prompt-only hits (past the cap it tests only sessions whose title is hit, which kept a
+  common word at ~33 ms over 889 sessions instead of 187 ms for a full scan), and the
+  renderer ranks the union, counting a row as a title hit when either side saw it. A saved
+  list being viewed keeps its captured order.
 
 ### 4.3 C1: junk-session folding
 
@@ -167,6 +177,13 @@ proposal, which is kept below as the rejected-options record):
   (pinning is an explicit "keep this"); pins outside the loaded window are appended to the
   timeline when ungrouped, so no mode can drop them.
 - Unpin: click 📌 again, or `⌘D` on the selected row.
+- Unpin all (added after 1.0.102): the `unpin all` chip in the pinned header, clicked twice
+  (the first click arms it as `unpin all N?` for 4 s). It removes exactly the N pins on screen,
+  in every account, in one store write (`unpinManyInFile`, through the same refuse-on-unreadable
+  path as every other mark change), so a pin made in the meantime survives. An
+  `Unpinned N sessions · Undo` line then stays for 10 s; Undo puts the same records back
+  (original `pinnedAt`), except a session pinned again or hidden since, and turns `only` back
+  on if it was on.
 - Named groups are v2 (the schema already keeps a `group?` field).
 
 **Store (deviation from the handoff [REC], justified: multi-account era + hidden list too):**
@@ -469,6 +486,9 @@ first prompt) is invisible to `detectActiveSessions`, so a row for it reads as n
 a click *resumes* it — a second process for the same id. Saved-list members and pin
 placeholders now take their running state from the join as well, and viewing a list refreshes
 it. The general fix — feeding the join into active detection itself — is #142 C0 territory.
+**Update 2026-12-10 (#149):** `detectActiveSessions` now gives such a session a row of its own
+from its registration and transcript, with an exact pid, so a click switches to it instead of
+resuming a second copy.
 
 **What the row shows.** By default, nothing extra: the live scope is a "running sessions
 only" browse, and the one figure that says whether there is a problem — the total memory —
@@ -488,6 +508,15 @@ keep it that way for now: a synthetic main-list row would be nearly blank (`code
 dot`) until `forkedFrom` is read, and the honest presentation is the generation chain — the
 child under its parent's lineage, with the parent's title — which is #142 C2/C3. The precise
 repro and the interim option are in #149; the workaround today is the live scope.
+**Update 2026-12-10 (#149): the interim option is taken.** The main list now has a row for a
+running session with no history line — a `/branch` child before its first prompt, a session
+after `/clear`, a session nothing has been typed into — built from its registration and its
+transcript. It is not blank: a `/branch` child's transcript already holds its title
+(`custom-title`) and the prompts copied from the parent. It carries the live dot, which the
+parent (or, after `/clear`, the old session) no longer does; the row goes when the process
+exits or moves to another id. The `codev session` CLI already listed these from the same
+registration; both now build the base row with one function (`sessionFromRegistration` in
+`src/cli/session-identity.ts`). The lineage display (#142 C2/C3) is still open.
 
 **An untrusted store is reported, not repaired.** When the lists file exists but its
 normalization is not a no-op (hand-edited, or a hypothetical future format change), the UI

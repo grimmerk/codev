@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('invoke-vscode', path, option),
 
   hideApp: () => ipcRenderer.send('hide-app'),
+  reportSwitcherMode: (mode: string) => ipcRenderer.send('switcher-mode', mode),
   openFolderSelector: () => ipcRenderer.send('open-folder-selector'),
   closeAppClick: () => ipcRenderer.send('close-app-click'),
   popupAlert: (alert: string) => ipcRenderer.send('pop-alert', alert),
@@ -86,6 +87,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string }) =>
     ipcRenderer.invoke('pin-session', sessionId, info),
   unpinSession: (sessionId: string) => ipcRenderer.invoke('unpin-session', sessionId),
+  unpinSessions: (sessionIds: string[]) => ipcRenderer.invoke('unpin-sessions', sessionIds),
+  restorePins: (removed: Record<string, unknown>) => ipcRenderer.invoke('restore-pins', removed),
   hideSession: (sessionId: string) => ipcRenderer.invoke('hide-session', sessionId),
   unhideSession: (sessionId: string) => ipcRenderer.invoke('unhide-session', sessionId),
   onSessionMarksUpdated: (callback: any) => {
@@ -163,6 +166,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  // Remote access over Tailscale Serve (Settings → Remote)
+  getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
+  enableRemoteAccess: (opts: {
+    localPort?: number;
+    httpsPort?: number;
+    allowedLogins?: string[];
+  }) => ipcRenderer.invoke('remote-access-enable', opts),
+  disableRemoteAccess: () => ipcRenderer.invoke('remote-access-disable'),
+  rotateRemoteAccessToken: () => ipcRenderer.invoke('remote-access-rotate-token'),
   loadSessionEnrichment: (sessions: any[]) => ipcRenderer.invoke('load-session-enrichment', sessions),
   loadLastAssistantResponses: (sessions: any[]) => ipcRenderer.invoke('load-last-assistant-responses', sessions),
   loadProjectBranches: (paths: string[]) => ipcRenderer.invoke('load-project-branches', paths),
@@ -230,6 +242,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('chat-response-error', callback),
   onChatConversationSaved: (callback: any) =>
     ipcRenderer.on('chat-conversation-saved', callback),
+  onAIAssistantNotice: (callback: any) =>
+    ipcRenderer.on('ai-assistant-notice', callback),
+
+  // AI Assistant options (model, selection capture, open near cursor)
+  getAIAssistantOptions: () => ipcRenderer.invoke('get-ai-assistant-options'),
+  setAIAssistantOptions: (patch: any) =>
+    ipcRenderer.invoke('set-ai-assistant-options', patch),
+  requestAccessibilityAccess: () =>
+    ipcRenderer.invoke('request-accessibility-access'),
 
   // Settings windows events
   onOpenAIAssistantSettings: (callback: any) =>

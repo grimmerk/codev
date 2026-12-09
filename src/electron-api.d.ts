@@ -38,6 +38,16 @@ interface SessionListRecord {
   members: SessionListMemberRecord[];
 }
 
+interface AIAssistantOptionsInfo {
+  options: { model: string; captureSelection: boolean; openNearCursor: boolean };
+  /** '' when the user has not picked a model (the default applies). */
+  storedModel: string;
+  defaultModel: string;
+  modelOptions: { id: string; label: string }[];
+  accessibilityTrusted: boolean;
+  isMac: boolean;
+}
+
 interface IElectronAPI {
   // App actions
   getHomeDir: () => Promise<string>;
@@ -111,6 +121,8 @@ interface IElectronAPI {
   setBannerSeen: () => void;
   invokeVSCode: (path: string, option: string) => void;
   hideApp: () => void;
+  /** Tell main which switcher tab is showing (the copy-session shortcut reads it). */
+  reportSwitcherMode: (mode: string) => void;
   openFolderSelector: () => void;
   closeAppClick: () => void;
   popupAlert: (alert: string) => void;
@@ -177,6 +189,23 @@ interface IElectronAPI {
     info: { cwd?: string; accountLabel?: string },
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unpinSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Unpin exactly these ids ("unpin all"); `removed` holds their records, for `restorePins`. */
+  unpinSessions: (sessionIds: string[]) => Promise<{
+    ok: boolean;
+    error?: string;
+    marks?: any;
+    removed?: Record<
+      string,
+      { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
+    >;
+  }>;
+  /** Undo of `unpinSessions`: puts those records back, except ids pinned again or hidden since. */
+  restorePins: (
+    removed: Record<
+      string,
+      { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
+    >,
+  ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   hideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unhideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   onSessionMarksUpdated: (callback: IpcCallback) => () => void;
@@ -312,6 +341,15 @@ interface IElectronAPI {
     fallbackTitle?: string,
   ) => Promise<import('./cli/session-identity-fields').SessionIdentity | null>;
   copyText: (text: string) => Promise<boolean>;
+  /** Remote access over Tailscale Serve (src/remote-access/). */
+  getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
+  enableRemoteAccess: (opts: {
+    localPort?: number;
+    httpsPort?: number;
+    allowedLogins?: string[];
+  }) => Promise<import('./remote-access/controller').RemoteAccessState>;
+  disableRemoteAccess: () => Promise<import('./remote-access/controller').RemoteAccessState>;
+  rotateRemoteAccessToken: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   loadSessionEnrichment: (sessions: any[]) => Promise<{
     titles: Record<string, string>;
     branches: Record<string, string>;
@@ -367,6 +405,16 @@ interface IElectronAPI {
   onChatResponseComplete: (callback: IpcCallback) => void;
   onChatResponseError: (callback: IpcCallback) => void;
   onChatConversationSaved: (callback: IpcCallback) => void;
+  onAIAssistantNotice: (callback: IpcCallback) => void;
+
+  // AI Assistant options
+  getAIAssistantOptions: () => Promise<AIAssistantOptionsInfo>;
+  setAIAssistantOptions: (patch: {
+    model?: string;
+    captureSelection?: boolean;
+    openNearCursor?: boolean;
+  }) => Promise<AIAssistantOptionsInfo['options']>;
+  requestAccessibilityAccess: () => Promise<boolean>;
 
   // Settings windows
   onOpenAIAssistantSettings: (callback: IpcCallback) => void;
@@ -385,9 +433,9 @@ interface IElectronAPI {
   searchConversations: (searchTerm: string) => Promise<any>;
 
   // Keyboard shortcuts
-  getShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string }>;
+  getShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
   setShortcut: (key: string, accelerator: string) => Promise<{ success: boolean; error?: string }>;
-  resetShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string }>;
+  resetShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
   pauseShortcut: (key: string) => Promise<void>;
   resumeShortcut: (key: string) => Promise<void>;
 

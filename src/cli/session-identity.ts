@@ -169,6 +169,44 @@ export const scanHistories = (
   return scan;
 };
 
+/** What `sessionFromRegistration` needs from a `sessions/<pid>.json`. */
+export interface RegisteredSession {
+  sessionId: string;
+  cwd: string;
+  accountLabel: string;
+  accountDir: string;
+}
+
+/**
+ * A running session that history does not know, as a history session: one
+ * whose registration names an id with no prompt in `history.jsonl` yet.
+ * Measured on Claude Code 2.1.329 (#149): a `/branch` child — the `/branch`
+ * line itself is logged under the PARENT — a session after `/clear`, and a
+ * session nothing has been typed into. Its project is the registration's cwd
+ * (where the process is now, which is where a `/branch` child's transcript
+ * is written). No prompts, no times: the caller adds what it reads from the
+ * transcript or the registration.
+ *
+ * ONE implementation for the CodeV Sessions tab and the `codev session` CLI,
+ * so the two list such a session the same way.
+ */
+export const sessionFromRegistration = (
+  reg: RegisteredSession,
+  account: IdentityAccount | undefined,
+): HistorySession => ({
+  sessionId: reg.sessionId,
+  project: reg.cwd,
+  firstDisplay: '',
+  lastDisplay: '',
+  firstTimestamp: 0,
+  lastTimestamp: 0,
+  promptCount: 0,
+  accountLabel: reg.accountLabel,
+  accountDir: reg.accountDir,
+  accountConfigDirEnv: account?.configDirEnv ?? null,
+  accountIsAnchor: !!account?.isAnchor,
+});
+
 // ---------------------------------------------------------------------------
 // Transcript location
 // ---------------------------------------------------------------------------
@@ -358,28 +396,60 @@ const TITLE_SCAN_CHUNK = 4 * 1024 * 1024;
 // always holds the whole line.
 const TITLE_LINE_REACH = 8192;
 
+/**
+ * One read the title scan needs: `len` bytes at byte `pos`. The scan is
+ * written once, as a generator that yields these, and driven by a sync reader
+ * (the CLI) or an async one (CodeV's main process, which must never block its
+ * event loop on a 100 MB transcript) — so the two cannot drift.
+ */
+interface TitleRead {
+  pos: number;
+  len: number;
+}
+type TitleScan = Generator<TitleRead, SessionTitle, Buffer>;
+
 /** The whole line around byte `pos`, or null when it is longer than a title record can be. */
-const lineAround = (fd: number, size: number, pos: number): string | null => {
+function* lineAround(
+  size: number,
+  pos: number,
+): Generator<TitleRead, string | null, Buffer> {
   const from = Math.max(0, pos - TITLE_LINE_REACH);
   const to = Math.min(size, pos + TITLE_LINE_REACH);
-  const buf = Buffer.alloc(to - from);
-  // Cast: this repo's @types/node and TS lib disagree on Buffer vs Uint8Array.
-  fs.readSync(fd, buf as unknown as Uint8Array, 0, buf.length, from);
+  const buf: Buffer = yield { pos: from, len: to - from };
   const rel = pos - from;
   const start = buf.lastIndexOf(10, rel);
   const end = buf.indexOf(10, rel);
   if ((start < 0 && from > 0) || (end < 0 && to < size)) return null;
   return buf.toString('utf-8', start + 1, end < 0 ? buf.length : end);
-};
+}
+
+/** Last line in `view` (which starts at byte `viewStart`) that really is a record of this type. */
+function* lastRecord(
+  size: number,
+  view: Buffer,
+  viewStart: number,
+  marker: string,
+  type: string,
+): Generator<TitleRead, string | undefined, Buffer> {
+  let p = view.lastIndexOf(marker);
+  while (p >= 0) {
+    const line = yield* lineAround(size, viewStart + p);
+    if (line && parseJson(line).type === type) return line;
+    p = p > 0 ? view.lastIndexOf(marker, p - 1) : -1;
+  }
+  return undefined;
+}
 
 /**
- * A transcript's title, read by scanning BACK from the end of the file.
+ * The title scan itself, reading BACK from the end of a file of `size` bytes.
  *
  * Claude Code re-writes the `custom-title` record as a session goes on (one
  * 255 MB transcript carried 2,727 of them), so the last one is almost always
- * in the final chunk and the read stops there. Only a session that was never
- * renamed is read to its start, which is what proves there is no custom title
- * in front of a generated one.
+ * in the final chunk and the read stops there — measured 2026-12-10 on the 53
+ * transcripts of 30 MB or more on this machine: the last one sat at most
+ * 34 KB from the end of every one of them. Only a session that was never
+ * renamed is read to its start, which is what proves there is no custom
+ * title in front of a generated one.
  *
  * Why not `grep`: measured 2026-11-20, macOS's own `/usr/bin/grep` needs
  * ~1.5 s per 255 MB and 40 s for 200 transcripts, where this takes ~0.55 s
@@ -387,13 +457,45 @@ const lineAround = (fd: number, size: number, pos: number): string | null => {
  * parses as a record of that type — the marker also occurs, unescaped, inside
  * longer records that merely embed one.
  */
+function* titleScan(size: number, chunkBytes: number): TitleScan {
+  // Each chunk is read a little past its end, so a marker cut by the chunk
+  // boundary is still seen whole by the chunk in front of it.
+  const overlap = Math.max(CUSTOM_TITLE_MARKER.length, AI_TITLE_MARKER.length);
+  // The LAST record of each type decides, exactly as `titleFromRecords`
+  // says: an empty last custom title falls through to the generated one —
+  // an earlier, non-empty custom title does not come back.
+  let customLine: string | undefined;
+  let aiLine: string | undefined;
+  for (let end = size; end > 0; ) {
+    const start = Math.max(0, end - chunkBytes);
+    const view: Buffer = yield {
+      pos: start,
+      len: Math.min(size, end + overlap) - start,
+    };
+    customLine ??= yield* lastRecord(
+      size,
+      view,
+      start,
+      CUSTOM_TITLE_MARKER,
+      'custom-title',
+    );
+    if (customLine && titleFromRecords(customLine).kind === 'custom') break;
+    aiLine ??= yield* lastRecord(size, view, start, AI_TITLE_MARKER, 'ai-title');
+    if (customLine && aiLine) break;
+    end = start;
+  }
+  return titleFromRecords(customLine, aiLine);
+}
+
+/**
+ * A transcript's title, read by scanning back from the end of the file (see
+ * `titleScan`). Synchronous, for the CLI; a file that cannot be read has no
+ * title.
+ */
 export const readTranscriptTitle = (
   file: string,
   chunkBytes = TITLE_SCAN_CHUNK,
 ): SessionTitle => {
-  // Each chunk is read a little past its end, so a marker cut by the chunk
-  // boundary is still seen whole by the chunk in front of it.
-  const overlap = Math.max(CUSTOM_TITLE_MARKER.length, AI_TITLE_MARKER.length);
   let fd: number;
   try {
     fd = fs.openSync(file, 'r');
@@ -401,44 +503,53 @@ export const readTranscriptTitle = (
     return NO_TITLE;
   }
   try {
-    const size = fs.fstatSync(fd).size;
-    const buf = Buffer.allocUnsafe(chunkBytes + overlap);
-    /** Last line in `view` that really is a record of this type. */
-    const lastRecord = (
-      view: Buffer,
-      viewStart: number,
-      marker: string,
-      type: string,
-    ): string | undefined => {
-      let p = view.lastIndexOf(marker);
-      while (p >= 0) {
-        const line = lineAround(fd, size, viewStart + p);
-        if (line && parseJson(line).type === type) return line;
-        p = p > 0 ? view.lastIndexOf(marker, p - 1) : -1;
-      }
-      return undefined;
-    };
-    // The LAST record of each type decides, exactly as `titleFromRecords`
-    // says: an empty last custom title falls through to the generated one —
-    // an earlier, non-empty custom title does not come back.
-    let customLine: string | undefined;
-    let aiLine: string | undefined;
-    for (let end = size; end > 0; ) {
-      const start = Math.max(0, end - chunkBytes);
-      const len = Math.min(size, end + overlap) - start;
-      fs.readSync(fd, buf as unknown as Uint8Array, 0, len, start);
-      const view = buf.subarray(0, len);
-      customLine ??= lastRecord(view, start, CUSTOM_TITLE_MARKER, 'custom-title');
-      if (customLine && titleFromRecords(customLine).kind === 'custom') break;
-      aiLine ??= lastRecord(view, start, AI_TITLE_MARKER, 'ai-title');
-      if (customLine && aiLine) break;
-      end = start;
+    const scan = titleScan(fs.fstatSync(fd).size, chunkBytes);
+    let step = scan.next();
+    while (step.done !== true) {
+      // A fresh buffer per read: the chunk being searched must survive the
+      // smaller reads `lineAround` makes while it is still in use.
+      const buf = Buffer.allocUnsafe(step.value.len);
+      // Cast: this repo's @types/node and TS lib disagree on Buffer vs Uint8Array.
+      const n = fs.readSync(fd, buf as unknown as Uint8Array, 0, buf.length, step.value.pos);
+      step = scan.next(buf.subarray(0, n));
     }
-    return titleFromRecords(customLine, aiLine);
+    return step.value;
   } catch {
     return NO_TITLE;
   } finally {
     fs.closeSync(fd);
+  }
+};
+
+/**
+ * The same scan as `readTranscriptTitle`, with async reads, for CodeV's main
+ * process. Resolves null — not "no title" — when the file cannot be read, so
+ * a caller that caches results can retry it rather than record a miss.
+ */
+export const readTranscriptTitleAsync = async (
+  file: string,
+  chunkBytes = TITLE_SCAN_CHUNK,
+): Promise<SessionTitle | null> => {
+  let fh: fs.promises.FileHandle | null = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const scan = titleScan((await fh.stat()).size, chunkBytes);
+    let step = scan.next();
+    while (step.done !== true) {
+      const buf = Buffer.allocUnsafe(step.value.len);
+      const { bytesRead } = await fh.read(
+        buf as unknown as Uint8Array,
+        0,
+        buf.length,
+        step.value.pos,
+      );
+      step = scan.next(buf.subarray(0, bytesRead));
+    }
+    return step.value;
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
   }
 };
 
