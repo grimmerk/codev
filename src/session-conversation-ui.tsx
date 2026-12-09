@@ -19,6 +19,7 @@ import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import type { CommitDiff, MemoryChange, MemoryChangesResult } from './memsaga-changes';
 import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 
@@ -33,6 +34,8 @@ const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = '#888';
 const TEXT = '#e0e0e0';
 const POLL_MS = 1500;
+/** While new messages arrive, the memory list is asked for again at most this often. */
+const MEMORY_REFRESH_MS = 20_000;
 
 const formatTime = (iso: string): string => {
   const d = new Date(iso);
@@ -169,6 +172,148 @@ const ToolRow: FC<{
   </div>
 );
 
+const STATUS_COLOR: Record<string, string> = { A: '#66BB6A', M: '#e0a030', D: '#e57373' };
+
+const diffLineColor = (line: string): string => {
+  if (line.startsWith('+++') || line.startsWith('---')) return '#9a9a9a';
+  if (line.startsWith('+')) return '#8fd18f';
+  if (line.startsWith('-')) return '#f08c8c';
+  if (line.startsWith('@@')) return '#4fc1ff';
+  if (line.startsWith('diff --git')) return '#c8a2ff';
+  return '#bbb';
+};
+
+/** One commit's patch, as text: never Markdown, never HTML. */
+const DiffText: FC<{ diff: CommitDiff }> = ({ diff }) => (
+  <pre
+    style={{
+      fontFamily: MONO,
+      fontSize: '10.5px',
+      background: '#1b1b1b',
+      padding: '4px 6px',
+      margin: '4px 0 2px',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-all',
+      borderRadius: '3px',
+      maxHeight: '420px',
+      overflowY: 'auto',
+    }}
+  >
+    {diff.text
+      ? diff.text.split('\n').map((line, i) => (
+          <div key={i} style={{ color: diffLineColor(line), minHeight: '1em' }}>
+            {line}
+          </div>
+        ))
+      : '(no textual change)'}
+    {diff.truncated && (
+      <div style={{ color: '#e0a030', fontStyle: 'italic', marginTop: '4px' }}>
+        (diff cut at 256 KB)
+      </div>
+    )}
+  </pre>
+);
+
+const MemoryCommit: FC<{
+  change: MemoryChange;
+  open: boolean;
+  diff: CommitDiff | 'loading' | 'failed' | undefined;
+  onToggle: () => void;
+}> = ({ change, open, diff, onToggle }) => {
+  const count = change.files.length + change.moreFiles;
+  return (
+    <div style={{ margin: '4px 0', padding: '4px 8px', border: '1px solid #333', borderRadius: '4px' }}>
+      <div
+        role="button"
+        tabIndex={-1}
+        onClick={onToggle}
+        title={open ? 'Hide the diff' : 'Show the diff'}
+        style={{ display: 'flex', gap: '8px', cursor: 'pointer', fontSize: '11px', color: '#ccc' }}
+      >
+        <span style={{ width: '10px', flexShrink: 0 }}>{open ? '▾' : '▸'}</span>
+        <span>{formatTime(change.at)}</span>
+        <span style={{ color: DIM }}>
+          {count} file{count === 1 ? '' : 's'}
+          {change.event && change.event !== 'Stop' ? ` · ${change.event}` : ''}
+        </span>
+        <span style={{ flex: 1 }} />
+        <span style={{ fontFamily: MONO, color: '#666' }}>{change.sha.slice(0, 8)}</span>
+      </div>
+      <div style={{ paddingLeft: '18px', marginTop: '2px' }}>
+        {change.files.map((f) => (
+          <div
+            key={`${f.status}:${f.path}`}
+            style={{ fontFamily: MONO, fontSize: '10.5px', color: '#bbb', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            title={f.path}
+          >
+            <span style={{ color: STATUS_COLOR[f.status[0]] ?? '#bbb', display: 'inline-block', width: '16px' }}>{f.status}</span>
+            {f.path}
+          </div>
+        ))}
+        {change.moreFiles > 0 && (
+          <div style={{ fontSize: '10px', color: DIM }}>… and {change.moreFiles} more</div>
+        )}
+        {open &&
+          (diff === undefined || diff === 'loading' ? (
+            <div style={{ fontSize: '10px', color: DIM, margin: '4px 0' }}>Reading the diff…</div>
+          ) : diff === 'failed' ? (
+            <div style={{ fontSize: '10px', color: '#e57373', margin: '4px 0' }}>Could not read the diff.</div>
+          ) : (
+            <DiffText diff={diff} />
+          ))}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * The "Memory changes" tab: what memsaga recorded for this session — one
+ * commit per turn that changed a memory file, CLAUDE.md or a skill. Read-only.
+ */
+const MemoryChanges: FC<{
+  sessionId: string;
+  result: MemoryChangesResult;
+  refreshing: boolean;
+  onRefresh: () => void;
+}> = ({ sessionId, result, refreshing, onRefresh }) => {
+  const [openSha, setOpenSha] = useState<string | null>(null);
+  const [diffs, setDiffs] = useState<Record<string, CommitDiff | 'loading' | 'failed'>>({});
+  const toggle = async (sha: string) => {
+    if (openSha === sha) return setOpenSha(null);
+    setOpenSha(sha);
+    if (diffs[sha] && diffs[sha] !== 'failed') return;
+    setDiffs((d) => ({ ...d, [sha]: 'loading' }));
+    let got: CommitDiff | null = null;
+    try {
+      got = await window.electronAPI.memsagaDiff(sessionId, sha);
+    } catch {
+      got = null;
+    }
+    setDiffs((d) => ({ ...d, [sha]: got ?? 'failed' }));
+  };
+  const n = result.changes.length;
+  return (
+    <Fragment>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10.5px', color: DIM, margin: '2px 0 6px' }}>
+        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={result.repo}>
+          {n} commit{n === 1 ? '' : 's'}
+          {result.truncated ? ' (the newest; older ones not listed)' : ''} recorded by memsaga for this session · {result.repo}
+        </span>
+        <button onClick={onRefresh} disabled={refreshing} style={navButton} title="Read the list again">
+          {refreshing ? '…' : '↻'}
+        </button>
+      </div>
+      {result.error && (
+        <div style={{ fontSize: '11px', color: '#e57373', margin: '4px 0' }}>Could not read memsaga's history ({result.error}).</div>
+      )}
+      {!result.error && n === 0 && <div style={centerNote}>memsaga recorded no changes for this session.</div>}
+      {result.changes.map((c) => (
+        <MemoryCommit key={c.sha} change={c} open={openSha === c.sha} diff={diffs[c.sha]} onToggle={() => toggle(c.sha)} />
+      ))}
+    </Fragment>
+  );
+};
+
 export const SessionConversation: FC<{
   target: ConversationTarget;
   onClose: () => void;
@@ -186,6 +331,11 @@ export const SessionConversation: FC<{
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
+  const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
+  // null: memsaga's data repository is not there — the tab is hidden.
+  const [memory, setMemory] = useState<MemoryChangesResult | null>(null);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const memoryAskedAt = useRef(0);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
@@ -228,6 +378,22 @@ export const SessionConversation: FC<{
     load();
     setTimeout(() => replyRef.current?.focus(), 0);
   }, [load]);
+
+  const loadMemory = useCallback(async () => {
+    memoryAskedAt.current = Date.now();
+    setMemoryLoading(true);
+    try {
+      const got = await window.electronAPI.memsagaChanges(target.sessionId);
+      if (alive.current) setMemory(got);
+    } catch {
+      // keep what is shown; the next refresh tries again
+    } finally {
+      if (alive.current) setMemoryLoading(false);
+    }
+  }, [target.sessionId]);
+  useEffect(() => {
+    loadMemory();
+  }, [loadMemory]);
 
   const loadEarlier = useCallback(async () => {
     if (!path || atStart || busy.current) return;
@@ -280,6 +446,8 @@ export const SessionConversation: FC<{
             return [...cur, ...tail.items.filter((i) => !seen.has(i.id))];
           });
           if (stickToBottom.current) setTimeout(scrollToBottom, 0);
+          // A turn that ended may have changed memory: ask again, not too often.
+          if (Date.now() - memoryAskedAt.current > MEMORY_REFRESH_MS) loadMemory();
         }
       } catch {
         // the next tick tries again
@@ -288,7 +456,7 @@ export const SessionConversation: FC<{
       }
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [path, load]);
+  }, [path, load, loadMemory]);
 
   // Find: items whose text contains the query (loaded pages only).
   const matches = useMemo(() => {
@@ -349,6 +517,9 @@ export const SessionConversation: FC<{
     send(pending.via === 'confirm-busy' ? { confirmBusy: true } : { resumeIfNotRunning: true });
   };
 
+  // Hidden without memsaga, and for a session it recorded nothing for.
+  const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
+
   const rows = items.map((item) => {
     const current = item.id === currentMatch;
     if (item.kind === 'tool') {
@@ -389,6 +560,7 @@ export const SessionConversation: FC<{
           else onClose();
         } else if (e.metaKey && (e.key === 'f' || e.key === 'F')) {
           e.preventDefault();
+          setTab('conversation'); // find searches the conversation
           findRef.current?.focus();
           findRef.current?.select();
         } else if (e.metaKey && (e.key === 'o' || e.key === 'O')) {
@@ -441,32 +613,70 @@ export const SessionConversation: FC<{
         <button onClick={onClose} style={navButton} title="Close (Esc)">✕</button>
       </div>
 
-      {/* The conversation */}
-      <div
-        ref={listRef}
-        onScroll={(e) => {
-          if (e.currentTarget.scrollTop < 60) loadEarlier();
-        }}
-        style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}
-      >
-        {loadState === 'loading' && <div style={centerNote}>Reading the transcript…</div>}
-        {loadState === 'missing' && <div style={centerNote}>No transcript was found for this session.</div>}
-        {loadState === 'failed' && <div style={centerNote}>Could not read the transcript.</div>}
-        {loadState === 'ready' && (
-          <Fragment>
-            <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
-              {atStart ? (
-                <span style={{ fontSize: '10px', color: '#666' }}>Start of the session</span>
-              ) : (
-                <button onClick={loadEarlier} disabled={loadingEarlier} style={{ ...navButton, padding: '2px 10px' }}>
-                  {loadingEarlier ? 'Loading…' : 'Load earlier'}
-                </button>
-              )}
-            </div>
-            {items.length === 0 && <div style={centerNote}>No messages yet.</div>}
-            {rows}
-          </Fragment>
+      {/* Tabs: only when memsaga has something for this session */}
+      {showMemoryTab && (
+        <div style={{ display: 'flex', gap: '4px', padding: '4px 10px 0', borderBottom: '1px solid #333' }}>
+          {(['conversation', 'memory'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => {
+                setTab(t);
+                if (t === 'memory') loadMemory();
+              }}
+              style={{
+                ...navButton,
+                borderBottom: 'none',
+                borderRadius: '4px 4px 0 0',
+                background: tab === t ? '#1e1e1e' : '#2a2a2a',
+                color: tab === t ? TEXT : DIM,
+                padding: '3px 10px',
+                marginBottom: '-1px',
+                borderColor: tab === t ? '#333' : '#2a2a2a',
+              }}
+            >
+              {t === 'conversation'
+                ? 'Conversation'
+                : `Memory changes${memory?.error ? ' ⚠' : ` (${memory?.changes.length ?? 0}${memory?.truncated ? '+' : ''})`}`}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ flex: 1, position: 'relative', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {/* Memory changes: laid over the conversation, which keeps its place and scroll */}
+        {tab === 'memory' && memory && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 1, background: '#1e1e1e', overflowY: 'auto', padding: '6px 10px' }}>
+            <MemoryChanges sessionId={target.sessionId} result={memory} refreshing={memoryLoading} onRefresh={loadMemory} />
+          </div>
         )}
+
+        {/* The conversation */}
+        <div
+          ref={listRef}
+          onScroll={(e) => {
+            if (e.currentTarget.scrollTop < 60) loadEarlier();
+          }}
+          style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}
+        >
+          {loadState === 'loading' && <div style={centerNote}>Reading the transcript…</div>}
+          {loadState === 'missing' && <div style={centerNote}>No transcript was found for this session.</div>}
+          {loadState === 'failed' && <div style={centerNote}>Could not read the transcript.</div>}
+          {loadState === 'ready' && (
+            <Fragment>
+              <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
+                {atStart ? (
+                  <span style={{ fontSize: '10px', color: '#666' }}>Start of the session</span>
+                ) : (
+                  <button onClick={loadEarlier} disabled={loadingEarlier} style={{ ...navButton, padding: '2px 10px' }}>
+                    {loadingEarlier ? 'Loading…' : 'Load earlier'}
+                  </button>
+                )}
+              </div>
+              {items.length === 0 && <div style={centerNote}>No messages yet.</div>}
+              {rows}
+            </Fragment>
+          )}
+        </div>
       </div>
 
       {/* Reply */}

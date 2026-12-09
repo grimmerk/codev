@@ -181,6 +181,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcript-tail', file, after),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
+  memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),
+  memsagaDiff: (sessionId: string, sha: string) =>
+    ipcRenderer.invoke('memsaga-diff', sessionId, sha),
   // Remote access over Tailscale Serve (Settings → Remote)
   getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
   enableRemoteAccess: (opts: {

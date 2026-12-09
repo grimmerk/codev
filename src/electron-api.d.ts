@@ -381,6 +381,19 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /**
+   * Conversation view: the commits memsaga made for this session (its
+   * `Session:` line), newest first. Null: memsaga's data repository is not
+   * there (or the id is not a session id) — hide the tab.
+   */
+  memsagaChanges: (
+    sessionId: string,
+  ) => Promise<import('./memsaga-changes').MemoryChangesResult | null>;
+  /** One of this session's memsaga commits as a patch, capped; null when refused or failed. */
+  memsagaDiff: (
+    sessionId: string,
+    sha: string,
+  ) => Promise<import('./memsaga-changes').CommitDiff | null>;
   /** Remote access over Tailscale Serve (src/remote-access/). */
   getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   enableRemoteAccess: (opts: {

@@ -122,6 +122,7 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
+import { listSessionChanges, readSessionCommitDiff } from './memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
   isReadableTranscriptPath,
@@ -3576,6 +3577,29 @@ ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
     return readTranscriptTail(file, after);
   } catch (error) {
     console.error('[transcript-tail]', error);
+    return null;
+  }
+});
+
+// ── Conversation view: memory changes (memsaga) ──────────────────────────
+// The commits memsaga made for one session, and one commit's diff. Both are
+// scoped to the session id (validated as a UUID in memsaga-changes.ts), and
+// a diff is only of a commit of that session. Null hides the tab. Nothing
+// here is logged: these are the user's private memory files.
+ipcMain.handle('memsaga-changes', async (_event, sessionId: unknown) => {
+  if (typeof sessionId !== 'string') return null;
+  try {
+    return await listSessionChanges(sessionId);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) => {
+  if (typeof sessionId !== 'string' || typeof sha !== 'string') return null;
+  try {
+    return await readSessionCommitDiff(sessionId, sha);
+  } catch {
     return null;
   }
 });
