@@ -9,8 +9,21 @@ import {
   ipcMain,
   Notification,
   screen,
+  systemPreferences,
 } from 'electron';
 import settings from 'electron-settings';
+import {
+  AI_MODEL_OPTIONS,
+  DEFAULT_AI_MODEL,
+} from './ai-assistant-models';
+import {
+  AI_OPTION_KEYS,
+  AIAssistantOptions,
+  normalizeAIOptions,
+  positionNearCursor,
+} from './ai-assistant-options';
+import { captureSelection, CaptureOutcome } from './selection-capture';
+import { createMacCaptureDeps } from './selection-capture-macos';
 import { existsSync, readdirSync } from 'fs';
 import { DBPathMigrationManager } from './DBPathMigrationManager';
 import { isMAS, ShortcutSettings, TrayGenerator } from './TrayGenerator';
@@ -289,8 +302,15 @@ const showSwitcherWindow = () => {
   else reveal();
 };
 
-const showAIAssistantWindow = () => {
-  const position = getWindowPosition();
+const showAIAssistantWindow = (nearCursor = false) => {
+  let position = getWindowPosition();
+  if (nearCursor) {
+    // Bob-style: open next to the pointer, on the display it is on.
+    const cursor = screen.getCursorScreenPoint();
+    const { workArea } = screen.getDisplayNearestPoint(cursor);
+    const [width, height] = aiAssistantWindow.getSize();
+    position = positionNearCursor(cursor, { width, height }, workArea);
+  }
   aiAssistantWindow.setPosition(position.x, position.y, false);
   aiAssistantWindow.show();
   // mainWindow.setVisibleOnAllWorkspaces(true);
@@ -1190,6 +1210,70 @@ ipcMain.handle('get-is-mas', () => {
   return isMAS();
 });
 
+// AI Assistant options kept in electron-settings (model, selection capture,
+// open near cursor). See ai-assistant-options.ts.
+const loadAIOptions = async (): Promise<AIAssistantOptions> => {
+  try {
+    return normalizeAIOptions({
+      model: await settings.get(AI_OPTION_KEYS.model),
+      captureSelection: await settings.get(AI_OPTION_KEYS.captureSelection),
+      openNearCursor: await settings.get(AI_OPTION_KEYS.openNearCursor),
+    });
+  } catch {
+    return normalizeAIOptions({});
+  }
+};
+
+const isAccessibilityTrusted = () =>
+  process.platform === 'darwin' &&
+  systemPreferences.isTrustedAccessibilityClient(false);
+
+ipcMain.handle('get-ai-assistant-options', async () => {
+  return {
+    options: await loadAIOptions(),
+    // The raw stored model: '' means "default", so the form can tell a
+    // free-text override from the default.
+    storedModel: ((await settings.get(AI_OPTION_KEYS.model)) as string) || '',
+    defaultModel: DEFAULT_AI_MODEL,
+    modelOptions: AI_MODEL_OPTIONS.map(({ id, label }) => ({ id, label })),
+    accessibilityTrusted: isAccessibilityTrusted(),
+    isMac: process.platform === 'darwin',
+  };
+});
+
+ipcMain.handle(
+  'set-ai-assistant-options',
+  async (
+    _event,
+    patch: { model?: string; captureSelection?: boolean; openNearCursor?: boolean },
+  ) => {
+    if (typeof patch?.model === 'string') {
+      await settings.set(AI_OPTION_KEYS.model, patch.model.trim());
+    }
+    if (typeof patch?.captureSelection === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.captureSelection, patch.captureSelection);
+    }
+    if (typeof patch?.openNearCursor === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.openNearCursor, patch.openNearCursor);
+    }
+    return loadAIOptions();
+  },
+);
+
+// Ask macOS for Accessibility access: shows the system prompt the first
+// time, and opens the Accessibility pane so the user can tick CodeV.
+ipcMain.handle('request-accessibility-access', () => {
+  if (process.platform !== 'darwin') return false;
+  const trusted = systemPreferences.isTrustedAccessibilityClient(true);
+  if (!trusted) {
+    const { shell } = require('electron');
+    shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+    );
+  }
+  return trusted;
+});
+
 ipcMain.handle('get-left-click-behavior', () => {
   return userSettings.leftClickBehavior;
 });
@@ -1935,10 +2019,70 @@ const trayToggleEvtHandler = async () => {
     aiAssistantWindow.focus();
   };
 
+  // Capture the selection for ⌃⌘E (Accessibility, then a simulated ⌘C, then
+  // the clipboard as it is). Skipped when a CodeV window has focus: the
+  // selection would be our own, and pressing ⌃⌘E there means "toggle".
+  let captureInFlight = false;
+  const captureForInsight = async (
+    options: AIAssistantOptions,
+  ): Promise<CaptureOutcome> => {
+    const ownWindowFocused = BrowserWindow.getFocusedWindow() !== null;
+    try {
+      return await captureSelection(createMacCaptureDeps(), {
+        enabled:
+          options.captureSelection &&
+          process.platform === 'darwin' &&
+          !ownWindowFocused,
+      });
+    } catch (error) {
+      if (isDebug) console.error('Selection capture failed:', error);
+      return {
+        text: clipboard.readText().trim(),
+        source: 'clipboard',
+        permissionMissing: false,
+      };
+    }
+  };
+
+  // One-time hint when capture is on but Accessibility is not granted.
+  const maybeSendAccessibilityHint = async (outcome: CaptureOutcome) => {
+    if (!outcome.permissionMissing) return;
+    if (await settings.get(AI_OPTION_KEYS.captureHintShown)) return;
+    await settings.set(AI_OPTION_KEYS.captureHintShown, true);
+    const send = () =>
+      aiAssistantWindow?.webContents.send('ai-assistant-notice', {
+        kind: 'accessibility-hint',
+        text:
+          'Tip: CodeV can read the text you have selected, so you do not need to press ⌘C first. ' +
+          'Allow CodeV under System Settings → Privacy & Security → Accessibility, then press ⌃⌘E again. ' +
+          'Until then, ⌃⌘E uses what is on the clipboard.',
+      });
+    if (aiAssistantWindow?.webContents.isLoadingMainFrame()) {
+      aiAssistantWindow.webContents.once('did-finish-load', send);
+    } else {
+      send();
+    }
+  };
+
   // Shortcut callback: AI Insight (Ctrl+Cmd+E)
-  const aiInsightCallback = () => {
-    // Simplified approach: directly read clipboard content
-    const clipboardContent = clipboard.readText().trim();
+  const aiInsightCallback = async () => {
+    // A second press while a capture is running would snapshot the clipboard
+    // mid-copy and restore the wrong contents; ignore it.
+    if (captureInFlight) return;
+    captureInFlight = true;
+    let aiOptions: AIAssistantOptions;
+    let captured: CaptureOutcome;
+    try {
+      aiOptions = await loadAIOptions();
+      captured = await captureForInsight(aiOptions);
+    } finally {
+      captureInFlight = false;
+    }
+    if (isDebug) {
+      console.log(`AI Insight text source: ${captured.source}`);
+    }
+    // The captured selection (named for its original source, the clipboard)
+    const clipboardContent = captured.text;
 
     // Check if clipboard has content
     if (clipboardContent.length > 0) {
@@ -1967,7 +2111,7 @@ const trayToggleEvtHandler = async () => {
       const processCode = () => {
         // Show the window if not visible
         if (!aiAssistantWindow.isVisible()) {
-          showAIAssistantWindow();
+          showAIAssistantWindow(aiOptions.openNearCursor);
         }
 
         // First, try to load existing conversation with matching code content
@@ -2116,8 +2260,10 @@ const trayToggleEvtHandler = async () => {
       }
 
       // Show the window
-      showAIAssistantWindow();
+      showAIAssistantWindow(aiOptions.openNearCursor);
     }
+
+    void maybeSendAccessibilityHint(captured);
 
     // End of the new implementation
   };

@@ -231,6 +231,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('chat-response-error', callback),
   onChatConversationSaved: (callback: any) =>
     ipcRenderer.on('chat-conversation-saved', callback),
+  onAIAssistantNotice: (callback: any) =>
+    ipcRenderer.on('ai-assistant-notice', callback),
+
+  // AI Assistant options (model, selection capture, open near cursor)
+  getAIAssistantOptions: () => ipcRenderer.invoke('get-ai-assistant-options'),
+  setAIAssistantOptions: (patch: any) =>
+    ipcRenderer.invoke('set-ai-assistant-options', patch),
+  requestAccessibilityAccess: () =>
+    ipcRenderer.invoke('request-accessibility-access'),
 
   // Settings windows events
   onOpenAIAssistantSettings: (callback: any) =>
