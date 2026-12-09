@@ -99,7 +99,7 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
 
 ### Hook script (`~/.claude/codev-status-hook.sh`)
 
-Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh` on every app start (so a new CodeV version replaces it at its first launch). What it does:
+Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh` on every app start (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it only reads what the installed app's hook produces. What it does:
 
 1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id. Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
 2. For a VS Code session (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`), appends the session to `vscode-sessions.jsonl` once.
