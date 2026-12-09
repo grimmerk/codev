@@ -20,7 +20,9 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatResumeCommand,
+  isSessionId,
   locateTranscript,
+  locateTranscriptAnywhere,
   memoryArgFor as sharedMemoryArgFor,
   readTranscriptTitle,
   readTranscriptTitleAsync,
@@ -1734,6 +1736,13 @@ export interface SessionEnrichment {
   branches: Map<string, string>;
   prLinks: Map<string, PRLinkInfo>;
   recaps: Map<string, RecapInfo>;
+  /**
+   * For every session of THIS call: true when its transcript is gone from
+   * every account (#135) — Claude Code cleaned it up, so it cannot be
+   * resumed — false otherwise. Per call, not accumulated, so a later call
+   * can clear a mark.
+   */
+  expired: Map<string, boolean>;
 }
 
 // Cache for branches, PR links, recaps and mined PR references
@@ -1972,6 +1981,7 @@ export const loadSessionEnrichment = async (
     return lines[lines.length - 1] || '';
   };
 
+  const expired = new Map<string, boolean>();
   const scan = async () => {
     let changed = false;
     // Re-scan only transcripts that are new or changed since their last scan.
@@ -1992,8 +2002,24 @@ export const loadSessionEnrichment = async (
       try {
         stat = fs.statSync(jsonlPath);
       } catch {
+        // Not under the simple slug. Gone, or only elsewhere (another slug
+        // rule, a /branch child filed under the parent's directory)? The
+        // CLI's `✗` check, so the tab and `codev session list` agree.
+        expired.set(
+          session.sessionId,
+          isSessionId(session.sessionId) &&
+            !locateTranscriptAnywhere(
+              [session.accountDir, ...getScannableAccounts().map((a) => a.dir)].filter(
+                (d): d is string => !!d,
+              ),
+              session.project,
+              session.sessionId,
+              sharedTranscriptIndex(),
+            ),
+        );
         continue;
       }
+      expired.set(session.sessionId, false);
       const prev = enrichedFileState.get(session.sessionId);
       // A file whose miner pass failed has state but no offset; it is
       // re-read rather than skipped forever.
@@ -2114,7 +2140,7 @@ export const loadSessionEnrichment = async (
 
   enrichmentQueue = enrichmentQueue.then(scan, scan);
   await enrichmentQueue;
-  return { titles, branches, prLinks, recaps };
+  return { titles, branches, prLinks, recaps, expired };
 };
 
 /**

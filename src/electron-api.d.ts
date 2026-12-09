@@ -345,6 +345,8 @@ interface IElectronAPI {
     prLinks: Record<string, { prNumber: number; prUrl: string }>;
     /** The transcript's `away_summary` recap line, when the session has one. */
     recaps: Record<string, { text: string; at: string }>;
+    /** Per session of the call: true when its transcript is gone (#135). */
+    expired: Record<string, boolean>;
   }>;
   loadLastAssistantResponses: (sessions: any[]) => Promise<Record<string, string>>;
   loadProjectBranches: (paths: string[]) => Promise<Record<string, string>>;

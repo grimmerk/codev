@@ -3291,12 +3291,13 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
 });
 
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
-  const { titles, branches, prLinks, recaps } = await loadSessionEnrichment(sessions);
+  const { titles, branches, prLinks, recaps, expired } = await loadSessionEnrichment(sessions);
   return {
     titles: Object.fromEntries(titles),
     branches: Object.fromEntries(branches),
     prLinks: Object.fromEntries(prLinks),
     recaps: Object.fromEntries(recaps),
+    expired: Object.fromEntries(expired),
   };
 });
 

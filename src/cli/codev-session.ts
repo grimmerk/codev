@@ -45,7 +45,7 @@ import {
   HistorySession,
   IdentityAccount,
   isFullSessionId,
-  locateTranscript,
+  locateTranscriptAnywhere,
   matchSessions,
   NO_TITLE,
   pickOne,
@@ -317,9 +317,12 @@ const loadSessions = (
         // The project's own slug first; failing that, wherever a file with
         // this id is — through the shared index, so the directories are read
         // once and not once per session without a transcript.
-        locateTranscript(accountDirsFor(s, accounts), s.project, s.sessionId, {
-          scanAllSlugs: index,
-        })?.path ?? null,
+        locateTranscriptAnywhere(
+          accountDirsFor(s, accounts),
+          s.project,
+          s.sessionId,
+          index,
+        )?.path ?? null,
       live: liveById.get(s.sessionId) ?? null,
       lastActivityMs: 0,
     }))
