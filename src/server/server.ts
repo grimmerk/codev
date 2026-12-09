@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 
+import { serverPort } from '../instance';
 import { PrismaService } from './prisma.service';
 
 export async function bootstrap() {
@@ -10,5 +11,5 @@ export async function bootstrap() {
   await prismaService.enableShutdownHooks(app);
 
   app.enableCors();
-  await app.listen(55688);
+  await app.listen(serverPort(process.env));
 }

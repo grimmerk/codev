@@ -69,7 +69,8 @@ type ListsWriteResult = {
 
 type SwitcherMode = 'projects' | 'sessions' | 'terminal';
 // import { fetchVSCodeBasedOpenedWindows, SERVER_URL, deleteRecentProjectRecord } from "./vscode-based-ide-utility"
-export const SERVER_URL = 'http://localhost:55688';
+// The local server's URL, from main via the preload (src/instance.ts).
+export const SERVER_URL = window.electronAPI.serverUrl;
 
 // The matched-prompt line answers "why is this row here". It used to be #999
 // with a U+2315 marker unreadable at 11px (reported as "•" and then "ρ" by the

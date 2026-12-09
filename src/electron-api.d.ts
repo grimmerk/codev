@@ -49,6 +49,8 @@ interface AIAssistantOptionsInfo {
 }
 
 interface IElectronAPI {
+  /** The local NestJS server, e.g. http://localhost:55688 (src/instance.ts). */
+  serverUrl: string;
   // App actions
   getHomeDir: () => Promise<string>;
   // codev multi-account (Settings → Accounts)

@@ -13,6 +13,7 @@
  */
 import { ChildProcess, execFile } from 'child_process';
 import * as os from 'os';
+import * as path from 'path';
 
 import {
   findIndexBinary,
@@ -22,6 +23,7 @@ import {
   TRANSCRIPT_INDEX_DIR,
   updateArgs,
 } from './cli/transcript-search';
+import { currentConfigDir, isTestInstance } from './instance';
 
 const UPDATE_EVERY_MS = 10 * 60 * 1000;
 const FIRST_UPDATE_DELAY_MS = 20 * 1000;
@@ -53,6 +55,11 @@ export const initTranscriptIndex = (opts: {
     repoRoot: opts.isPackaged ? undefined : opts.appPath,
   });
   if (process.env.CODEV_INDEX_DIR) indexDir = process.env.CODEV_INDEX_DIR;
+  // A test instance (CODEV_INSTANCE) builds its own index in its own store
+  // dir: two processes updating one index would contend for its writer lock.
+  else if (isTestInstance()) {
+    indexDir = path.join(currentConfigDir(), path.basename(TRANSCRIPT_INDEX_DIR));
+  }
   binary = findIndexBinary(candidates);
   if (binary) {
     console.log(`[transcript-search] using ${binary}, index at ${indexDir}`);

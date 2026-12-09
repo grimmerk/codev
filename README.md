@@ -409,6 +409,7 @@ CodeV uses its own SQLite database (via Prisma) for storing user settings, AI as
 - **Development:** `./prisma/dev.db`
 - **Production (non-MAS):** `~/Library/Application\ Support/CodeV/dev.db`
 - **Production (MAS sandbox):** `~/Library/Containers/com.lifeoverflow.switchv/Data/Library/Application\ Support/CodeV/dev.db`
+- **Test instance (`CODEV_INSTANCE=<name>`, packaged build):** `~/Library/Application\ Support/CodeV-<name>/dev.db`, created empty on first start (see "Running a second CodeV beside the installed app" below)
 
 Note: paths with spaces require escaping with `\` in the terminal (e.g. `Application\ Support`).
 
@@ -421,6 +422,30 @@ Database models and their current usage:
 | Conversation | AI chat conversation history | Active |
 | Message | AI chat messages | Active |
 | VSWindow | Legacy — was used by the old VS Code extension to send window records via HTTP. No longer written to since migrating to reading VS Code/Cursor's `state.vscdb` directly. | Deprecated |
+
+### Running a second CodeV beside the installed app (test instance)
+
+Set `CODEV_INSTANCE=<name>` (1–32 characters of `a-z`, `0-9`, `-`) to start a test instance that runs next to the installed app without changing it:
+
+```sh
+CODEV_INSTANCE=test yarn start                                  # dev
+CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged test build
+```
+
+| | Installed app (no `CODEV_INSTANCE`) | Test instance `<name>` |
+|---|---|---|
+| Local server port | 55688 | 55700 + a hash of the name (55700–55799), or `CODEV_SERVER_PORT` |
+| `yarn start` dev-server ports | 3000 / 9000 | 3100 / 9100 + the same hash, or `CODEV_DEV_PORT` / `CODEV_DEV_LOGGER_PORT` |
+| Electron userData (settings, packaged DB) | `~/Library/Application Support/CodeV` | `~/Library/Application Support/CodeV-<name>` |
+| Session marks, saved lists, enrichment cache, switch-timing log, remote-access config, full-text `transcript-index/` | `~/.config/codev/` | `~/.config/codev-<name>/`; marks, lists and the cache are copied from `~/.config/codev/` the first time (never overwritten; delete the directory to copy again); the full-text index is built anew there (`CODEV_INDEX_DIR` still overrides it) |
+| Account registry `~/.config/codev/accounts.json` | read and written | read only — account changes in Settings are refused |
+| `~/.config/codev/accounts.sh` (the `codev` shell launcher) | rewritten at start | not written |
+| Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only |
+| Global shortcuts | `⌃⌘R/T/E/C/I` | the same with `⌥` added: `⌃⌥⌘R` … |
+| Tray and window titles | `CodeV` | `CodeV [<name>]` |
+| Auto-update (packaged build) | on | off, so a test build is never replaced by the release |
+
+Each instance (the installed app, and each name) allows one process: a second launch of the same one shows the first one's switcher and quits (issue #150). A test instance starts with Remote Access off. Turned on, it uses the same default local port (55790) and this Mac's Tailscale Serve, so turn it on in only one of the two (or give the test instance other ports in its Settings → Remote).
 
 ### Use VS Code Debugger
 

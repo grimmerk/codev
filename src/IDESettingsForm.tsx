@@ -83,7 +83,8 @@ interface IDESettingsFormProps {
   onClose: () => void;
 }
 
-const SERVER_URL = 'http://localhost:55688';
+// The local server's URL, from main via the preload (src/instance.ts).
+const SERVER_URL = window.electronAPI.serverUrl;
 
 const IDESettingsForm: React.FC<IDESettingsFormProps> = ({ onClose }) => {
   const [preferredIDE, setPreferredIDE] = useState<string>(IDEMode.VSCode);

@@ -14,6 +14,7 @@ import {
   resolveModelId,
 } from './ai-assistant-models';
 import { AI_OPTION_KEYS } from './ai-assistant-options';
+import { currentServerUrl } from './instance';
 import {
   DEFAULT_AI_ASSISTANT_PROMPT,
   processPromptTemplate,
@@ -31,7 +32,7 @@ export class AnthropicService {
   private apiKey: string;
   private customPrompt: string | null = null;
   private codeInsightCache: Map<string, InsightCacheItem> = new Map(); // Cache for insight with prompt used
-  private SERVER_URL = 'http://localhost:55688';
+  private SERVER_URL = currentServerUrl();
 
   constructor() {
     // Get API key from environment variable

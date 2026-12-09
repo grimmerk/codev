@@ -1,5 +1,6 @@
 import { BrowserWindow, Menu, Tray, app, nativeImage } from 'electron';
 import { DBPathMigrationManager, isUnPackaged } from './DBPathMigrationManager';
+import { currentInstanceName, instanceTitle } from './instance';
 const path = require('path');
 
 export function isMAS() {
@@ -162,11 +163,13 @@ export class TrayGenerator {
 
     const error = DBPathMigrationManager.migrateError;
     let info = '';
+    // "CodeV [test]" in a test instance, so the two tray icons can be told apart.
+    const label = instanceTitle('CodeV', currentInstanceName());
     if (!isMasStr) {
       info = `${isMasStr};db:${DBPathMigrationManager.databaseFilePath};schema:${DBPathMigrationManager.schemaPath};server:${DBPathMigrationManager.serverFolderPath};prismaPath:${DBPathMigrationManager.prismaPath};appPath:${appPath};info.${error}`;
-      info = `CodeV app.i:${info}`;
+      info = `${label} app.i:${info}`;
     } else {
-      info = 'CodeV';
+      info = label;
     }
 
     this.tray = new Tray(icon);

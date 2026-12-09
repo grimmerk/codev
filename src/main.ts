@@ -1,4 +1,5 @@
 import './epipe-fix'; // Must be first — wraps stdout/stderr before any module writes
+import './instance-setup'; // Second — test-instance userData before anything reads it
 
 import {
   app,
@@ -26,6 +27,12 @@ import { captureSelection, CaptureOutcome } from './selection-capture';
 import { createMacCaptureDeps } from './selection-capture-macos';
 import { existsSync, readdirSync } from 'fs';
 import { DBPathMigrationManager } from './DBPathMigrationManager';
+import {
+  currentInstanceName,
+  currentServerUrl,
+  instanceShortcuts,
+  instanceTitle,
+} from './instance';
 import { isMAS, ShortcutSettings, TrayGenerator } from './TrayGenerator';
 import { bootstrap } from './server/server';
 import { AIAssistantUIMode, isDebug } from './utility';
@@ -159,6 +166,28 @@ if (require('electron-squirrel-startup')) {
 
 let tray: TrayGenerator = null;
 let switcherWindow: BrowserWindow = null;
+
+// Test-instance mode (src/instance.ts): null for the normal app.
+const INSTANCE_NAME = currentInstanceName();
+
+// One process per instance (issue #150): two copies of the same instance
+// would overwrite each other's marks and lists stores. Electron keys the
+// lock on the userData directory, which instance-setup.ts already made
+// per-instance — so the installed app and each CODEV_INSTANCE name hold
+// separate locks, and a second launch of the same one shows the first.
+const gotInstanceLock = app.requestSingleInstanceLock();
+if (!gotInstanceLock) {
+  console.log(
+    `[instance] another CodeV${INSTANCE_NAME ? ` "${INSTANCE_NAME}"` : ''} is already running; ` +
+      'showing it and quitting. To run beside it, set CODEV_INSTANCE=<name>.',
+  );
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    // Before startup finishes there is no tray yet and nothing to show.
+    if (tray) showSwitcherWindow();
+  });
+}
 let lastUpdateStatus: Record<string, string> | null = null;
 let aiAssistantWindow: BrowserWindow = null; // Track the AI Assistant window
 let settingsWindow: BrowserWindow = null; // Track the settings window
@@ -508,6 +537,19 @@ const onFocus = (event: any) => {
   }
 };
 
+/**
+ * Test instance: append its name to the window title ("CodeV [test]"), which
+ * shows in Mission Control, the Window menu and screenshots. The page's
+ * <title> would otherwise replace the BrowserWindow title on every load.
+ */
+const tagInstanceTitle = (win: BrowserWindow): void => {
+  if (!INSTANCE_NAME) return;
+  win.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    win.setTitle(instanceTitle(title, INSTANCE_NAME));
+  });
+};
+
 const createAIAssistantWindow = (): BrowserWindow => {
   // If window already exists, just return it - visibility is handled by the caller
   if (aiAssistantWindow && !aiAssistantWindow.isDestroyed()) {
@@ -567,6 +609,7 @@ const createAIAssistantWindow = (): BrowserWindow => {
 
   /** TODO: add window.on('move', () => { */
 
+  tagInstanceTitle(aiAssistantWindow);
   return aiAssistantWindow;
 };
 
@@ -637,6 +680,7 @@ const createSettingsWindow = (
     settingsWindow = null;
   });
 
+  tagInstanceTitle(settingsWindow);
   return settingsWindow;
 };
 
@@ -728,6 +772,7 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
     showSwitcherWindow();
   });
 
+  tagInstanceTitle(window);
   return window;
 };
 
@@ -891,6 +936,16 @@ ipcMain.handle('get-home-dir', () => {
 });
 
 // --- codev multi-account management (Settings → Accounts, Batch 2b) ---
+
+/**
+ * A test instance reads the real account registry but never changes it:
+ * account changes rewrite accounts.sh, ~/.zshrc and other accounts' Claude
+ * Code config, all of which the installed app and the real shell use.
+ */
+const refuseInTestInstance = (what: string) => ({
+  ok: false as const,
+  error: `${what} are disabled in the test instance "${INSTANCE_NAME}" (CODEV_INSTANCE) — use the installed app`,
+});
 // Thin IPC wrappers over the shared manager (src/cli/account-manager.ts),
 // the same module the `codev account` CLI uses — one generator, no drift.
 
@@ -902,6 +957,12 @@ ipcMain.handle('get-home-dir', () => {
  * "Add account" while the app is already running.
  */
 const syncAccountsAppPath = () => {
+  if (INSTANCE_NAME) {
+    // accounts.sh is the real shell's `codev` launcher: a test instance must
+    // not point it at the test build.
+    console.log('[instance] test instance: not rewriting ~/.config/codev/accounts.sh');
+    return;
+  }
   try {
     if (
       !app.isPackaged ||
@@ -942,6 +1003,7 @@ ipcMain.handle('accounts-get', () => {
 });
 
 ipcMain.handle('accounts-add', (_event, label: string, anchorName?: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     const added = accountManager.addAccount(label, { anchorName });
     invalidateAccountsCache();
@@ -966,6 +1028,7 @@ ipcMain.handle('accounts-add', (_event, label: string, anchorName?: string) => {
 });
 
 ipcMain.handle('accounts-remove', (_event, label: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     accountManager.removeAccount(label);
     invalidateAccountsCache();
@@ -979,6 +1042,7 @@ ipcMain.handle('accounts-remove', (_event, label: string) => {
 ipcMain.handle(
   'accounts-rename',
   (_event, oldLabel: string, newLabel: string) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       accountManager.renameAccount(oldLabel, newLabel);
       invalidateAccountsCache();
@@ -991,6 +1055,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('accounts-set-default', (_event, label: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     accountManager.setDefault(label);
     invalidateAccountsCache();
@@ -1004,6 +1069,7 @@ ipcMain.handle('accounts-set-default', (_event, label: string) => {
 ipcMain.handle(
   'accounts-share-memory',
   (_event, label: string, on: boolean) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       accountManager.setShareMemory(label, on);
       invalidateAccountsCache();
@@ -1032,6 +1098,7 @@ ipcMain.handle('accounts-share-status', (_event, label: string) => {
 ipcMain.handle(
   'accounts-share',
   (_event, label: string, item: string, mode: 'link' | 'copy') => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       // A malformed payload must fail, not silently fork a copy.
       if (mode !== 'link' && mode !== 'copy') {
@@ -1057,6 +1124,7 @@ ipcMain.handle(
     item: string,
     opts: { restoreBackup?: boolean; keepCopy?: boolean },
   ) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       const r = shareManager.unshareFor(
         label,
@@ -1073,6 +1141,7 @@ ipcMain.handle(
 ipcMain.handle(
   'accounts-sync-settings',
   (_event, label: string, keys: string[]) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       if (!Array.isArray(keys)) {
         return { ok: false, error: 'keys must be an array' };
@@ -1088,6 +1157,7 @@ ipcMain.handle(
 ipcMain.handle(
   'accounts-shell-hook',
   (_event, action: 'install' | 'uninstall') => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       // Validate: a malformed payload must fail, not silently uninstall.
       if (action !== 'install' && action !== 'uninstall') {
@@ -1151,7 +1221,11 @@ import axios from 'axios';
 import anthropicService from './AnthropicService';
 
 // API URL for the local NestJS server
-const API_URL = 'http://localhost:55688';
+const API_URL = currentServerUrl();
+// The preload asks once, synchronously, for window.electronAPI.serverUrl.
+ipcMain.on('get-server-url', (event) => {
+  event.returnValue = API_URL;
+});
 
 // Import the function to update IDE mode and IDE enum
 import { IDEMode } from './ide-enum';
@@ -1211,7 +1285,7 @@ ipcMain.on('ide-preference-changed', async (_event, preferredIDE: string) => {
   updateCurrentIDEMode(preferredIDE);
   console.log('IDE preference updated to:', preferredIDE);
   try {
-    await fetch('http://localhost:55688/ai-assistant-settings', {
+    await fetch(`${API_URL}/ai-assistant-settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ preferredIDE }),
@@ -1302,7 +1376,7 @@ ipcMain.handle('get-left-click-behavior', () => {
 ipcMain.on('set-left-click-behavior', async (_event, behavior: string) => {
   userSettings.leftClickBehavior = behavior;
   try {
-    await fetch('http://localhost:55688/ai-assistant-settings', {
+    await fetch(`${API_URL}/ai-assistant-settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ leftClickBehavior: behavior }),
@@ -1389,7 +1463,7 @@ const loadUserSettings = async () => {
       const timeoutId = setTimeout(() => controller.abort(), 3000);
 
       const response = await fetch(
-        'http://localhost:55688/ai-assistant-settings',
+        `${API_URL}/ai-assistant-settings`,
         {
           signal: controller.signal,
         },
@@ -1593,6 +1667,7 @@ const trayToggleEvtHandler = async () => {
  * what is the difference between whenReady & .on('ready)???
  */
 (async () => {
+  if (!gotInstanceLock) return;
   await app.whenReady();
 
   // Load app mode setting early (before window creation)
@@ -1603,8 +1678,11 @@ const trayToggleEvtHandler = async () => {
   // LSUIElement=true in Info.plist starts as accessory (no dock icon).
   // 'regular' adds dock icon + running dot + App Switcher.
 
-  // Auto-update: check for updates via update.electronjs.org (non-MAS only)
-  if (!isMAS()) {
+  // Auto-update: check for updates via update.electronjs.org (non-MAS only).
+  // Not in a test instance: it would replace the test build with the release.
+  if (INSTANCE_NAME) {
+    console.log('[instance] test instance: auto-update is off');
+  } else if (!isMAS()) {
     try {
       const { updateElectronApp, UpdateSourceType } = require('update-electron-app');
       updateElectronApp({
@@ -1887,6 +1965,8 @@ const trayToggleEvtHandler = async () => {
       title = `${title}${'u.'}`;
     }
   }
+  // Two tray icons side by side: the test instance's carries its name.
+  if (INSTANCE_NAME) title = instanceTitle(title, INSTANCE_NAME).trim();
 
   tray = new TrayGenerator(switcherWindow, title, trayToggleEvtHandler);
   tray.getAppMode = () => appMode;
@@ -1898,14 +1978,18 @@ const trayToggleEvtHandler = async () => {
 
   // https://www.electronjs.org/docs/latest/tutorial/keyboard-shortcuts#global-shortcuts
 
-  // Default shortcut accelerators
-  const DEFAULT_SHORTCUTS: Record<string, string> = {
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-    copySession: 'Command+Control+I',
-  };
+  // Default shortcut accelerators. A test instance adds ⌥ to each
+  // (⌃⌥⌘R …) so the installed app keeps ⌃⌘R and both sets work.
+  const DEFAULT_SHORTCUTS: Record<string, string> = instanceShortcuts(
+    {
+      quickSwitcher: 'Command+Control+R',
+      aiInsight: 'Command+Control+E',
+      aiChat: 'Command+Control+C',
+      terminal: 'Command+Control+T',
+      copySession: 'Command+Control+I',
+    },
+    INSTANCE_NAME,
+  );
 
   // Shortcut callback: Quick Switcher
   const quickSwitcherCallback = async () => {
@@ -2469,7 +2553,7 @@ const trayToggleEvtHandler = async () => {
   });
 })();
 
-// use lsof -i:55688 to check server process
+// use lsof -i:55688 to check server process (a test instance logs its port)
 // ref:
 // 1. https://stackoverflow.com/questions/36031465/electron-kill-child-process-exec
 // 2. https://stackoverflow.com/questions/42141191/electron-and-node-on-windows-kill-a-spawned-process
@@ -2550,7 +2634,7 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     // Try to read working folder from NestJS server
     if (!options.cwd) {
       try {
-        const resp = await fetch('http://localhost:55688/user');
+        const resp = await fetch(`${API_URL}/user`);
         const json = await resp.json();
         if (json?.workingFolder) cwd = json.workingFolder;
       } catch {}
@@ -2683,11 +2767,26 @@ ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
     .catch((err) => console.error('[program-status]', err));
 });
 
+/**
+ * The hook script and its registration in every account's settings.json are
+ * shared with the installed app; a test instance only reads the status files
+ * they produce.
+ */
+const installStatusHooks = () => {
+  if (INSTANCE_NAME) {
+    console.log(
+      '[instance] test instance: not writing ~/.claude/codev-status-hook.sh or its settings.json registration',
+    );
+    return;
+  }
+  installHooks();
+};
+
 const initSessionStatusHooks = async () => {
   try {
     const enabled = (await settings.get('session-status-hooks')) !== false; // default: true
     if (enabled) {
-      installHooks();
+      installStatusHooks();
       // Start watching for status changes
       if (!statusWatcherCleanup) {
         statusWatcherCleanup = watchStatusDir((statuses) => {
@@ -2709,7 +2808,7 @@ ipcMain.handle('get-session-status-hooks-enabled', async () => {
 ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) => {
   await settings.set('session-status-hooks', enabled);
   if (enabled) {
-    installHooks();
+    installStatusHooks();
     if (!statusWatcherCleanup) {
       statusWatcherCleanup = watchStatusDir((statuses) => {
         const obj: Record<string, any> = {};
@@ -2718,7 +2817,11 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
       });
     }
   } else {
-    removeHooks();
+    if (INSTANCE_NAME) {
+      console.log('[instance] test instance: not removing the Claude Code status hook');
+    } else {
+      removeHooks();
+    }
     if (statusWatcherCleanup) {
       statusWatcherCleanup();
       statusWatcherCleanup = null;
@@ -2744,7 +2847,9 @@ ipcMain.handle('get-session-statuses', async () => {
       console.log('[session-status] activeMap keys:', Array.from(activeMap.keys()));
       console.log('[session-status] status files:', Object.keys(obj));
     }
-    cleanupStaleStatuses(new Set(activeMap.keys()));
+    // The status dir belongs to the installed app's hook; a test instance
+    // neither deletes from it nor writes to it (scanned statuses stay in memory).
+    if (!INSTANCE_NAME) cleanupStaleStatuses(new Set(activeMap.keys()));
     const allSessions = readClaudeSessions(500); // hoisted out of loop
     // Merge VS Code sessions for status scanning
     const allKnown = [...allSessions, ...vscodeSessions];
@@ -2780,7 +2885,7 @@ ipcMain.handle('get-session-statuses', async () => {
       scanned.forEach((v, k) => {
         obj[k] = { status: v, timestamp: Math.floor(Date.now() / 1000) };
         // Persist scanned status to file so fs.watch treats all statuses uniformly
-        writeStatusFile(k, v as string);
+        if (!INSTANCE_NAME) writeStatusFile(k, v as string);
       });
     }
   } catch (err) {

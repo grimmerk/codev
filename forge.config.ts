@@ -5,6 +5,7 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { WebpackPlugin } from '@electron-forge/plugin-webpack';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 
+import { devServerPorts } from './src/instance';
 import { mainConfig } from './webpack.main.config';
 import { preloadConfig } from './webpack.preload.config';
 import { rendererConfig } from './webpack.renderer.config';
@@ -95,6 +96,9 @@ const config: ForgeConfig = {
       devContentSecurityPolicy:
         "default-src * self blob: data: gap:; style-src * self 'unsafe-inline' blob: data: gap:; script-src * 'self' 'unsafe-eval' 'unsafe-inline' blob: data: gap:; object-src * 'self' blob: data: gap:; img-src * self 'unsafe-inline' blob: data: gap:; connect-src self * 'unsafe-inline' blob: data: gap:; frame-src * self blob: data: gap:;",
       mainConfig,
+      // 3000/9000 normally; per-name ports with CODEV_INSTANCE so a second
+      // `yarn start` can run beside another one (src/instance.ts).
+      ...devServerPorts(process.env),
       renderer: {
         config: rendererConfig,
         entryPoints: [

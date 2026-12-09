@@ -29,7 +29,6 @@
  * read stays a fixed point of itself.
  */
 
-import * as os from 'os';
 import * as path from 'path';
 
 import {
@@ -40,6 +39,7 @@ import {
   writeStoreFile,
 } from './atomic-json-store';
 import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
+import { currentConfigDir } from './instance';
 
 export interface PinInfo {
   pinnedAt: string; // ISO timestamp
@@ -312,7 +312,7 @@ export const writeMarksFile = (filePath: string, marks: SessionMarks): void =>
   writeStoreFile(filePath, marks);
 
 const defaultMarksPath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', MARKS_FILENAME);
+  path.join(currentConfigDir(), MARKS_FILENAME);
 
 export const readSessionMarks = (): SessionMarks =>
   readMarksFile(defaultMarksPath());

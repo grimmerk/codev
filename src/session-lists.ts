@@ -20,7 +20,6 @@
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 import {
@@ -30,6 +29,7 @@ import {
   watchStoreFile,
   writeStoreFile,
 } from './atomic-json-store';
+import { currentConfigDir } from './instance';
 
 /** Per-field caps. The recap is already capped at 400 by Claude Code. */
 export const LIST_TEXT_CAPS = {
@@ -304,7 +304,7 @@ export const inspectListsFile = (filePath: string): ListsInspection => {
 };
 
 const defaultListsPath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', LISTS_FILENAME);
+  path.join(currentConfigDir(), LISTS_FILENAME);
 
 export const inspectSessionLists = (): ListsInspection =>
   inspectListsFile(defaultListsPath());
