@@ -162,6 +162,17 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     expect(p.posts[1].body).toEqual({ id: SID, text: 'first, edited' });
   });
 
+  it('the button re-checks the text itself: a change that fired no input event is not confirmed', async () => {
+    const p = loadPage(() => BUSY);
+    await p.settle();
+    p.type('first');
+    await p.submit();
+    p.$('replyText').value = 'swapped'; // e.g. a script or autofill, no input event
+    await p.confirm();
+    expect(p.posts).toHaveLength(1);
+    expect(p.$('replyConfirm').hidden).toBe(true);
+  });
+
   it('Enter / Send while a confirmation shows is a first tap, never a confirmation', async () => {
     const p = loadPage(() => BUSY);
     await p.settle();
