@@ -1,5 +1,5 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
-import { FC, Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
 import Highlighter from 'react-highlight-words';
 import Select, { components, OptionProps } from 'react-select';
@@ -38,6 +38,7 @@ import {
   SessionPreviewSettings,
   userPromptLines,
 } from './session-preview';
+import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
@@ -2580,39 +2581,21 @@ function SwitcherApp() {
     };
   }, []);
 
-  const openPathSet = new Set();
-  const openPathArray = pathInfoArray.map((pathInfo) => {
-    const { path } = pathInfo;
-    openPathSet.add(path);
-    return {
-      value: path,
-      label: path,
-      everOpened: true,
-    };
-  });
-
-  const workingInfoArray: Array<{
-    value: string;
-    label: string;
-    everOpened: boolean;
-  }> = [];
-  workingPathInfoArray.forEach((path: string) => {
-    if (!openPathSet.has(path)) {
-      workingInfoArray.push({
-        value: path,
-        label: path,
-        everOpened: false,
-      });
-    }
-  });
-  // if (openPathArray?.length) {
-  const pathArray = openPathArray.concat(workingInfoArray);
-  // console.log('before set pathArray:', pathArray.length);
-  // console.log({
-  //   openPathArray: openPathArray.length,
-  //   workingPathInfoArray: workingPathInfoArray.length,
-  //   pathArray: pathArray.length,
-  // });
+  // Same option objects across refetches (#108): react-select keeps the
+  // highlighted row only while that object is still in `options`.
+  const projectOptionsRef = useRef<ProjectOption[] | null>(null);
+  const pathArray = buildProjectOptions(
+    pathInfoArray.map((p) => p.path),
+    workingPathInfoArray,
+    projectOptionsRef.current,
+  );
+  projectOptionsRef.current = pathArray;
+  // Running sessions per project row, from the live report the Sessions tab
+  // already loads (one `ps` per session refetch); no scan of its own.
+  const projectLiveCounts = useMemo(
+    () => liveCountsByProject(pathArray.map((o) => o.value), liveReport?.live ?? []),
+    [pathArray, liveReport],
+  );
 
   const onDeleteClick = useCallback(
     async (data: { everOpened: boolean; label: string; value: string }) => {
@@ -4407,6 +4390,7 @@ function SwitcherApp() {
           const branch = projectBranches[value];
           const folderName = value?.split('/').pop() || '';
           const isActiveInIDE = activeIDEFolders.has(folderName);
+          const liveCount = projectLiveCounts[value] ?? 0;
 
           const nameStyle: any = {
             fontWeight: '500',
@@ -4444,6 +4428,14 @@ function SwitcherApp() {
                   }}
                 />
               </div>
+              {liveCount > 0 && (
+                <span
+                  data-tip={`${liveCount} Claude Code session${liveCount > 1 ? 's' : ''} running in this folder${liveReport ? ` · as of ${formatRelativeTime(liveReport.measuredAt)}, when the Sessions tab last loaded` : ''}`}
+                  style={{ color: '#7cb87c', fontSize: '11px', flexShrink: 0, paddingRight: '8px' }}
+                >
+                  ● {liveCount}
+                </span>
+              )}
               {branch && (
                 <span style={{ color: '#888', fontSize: '13px', fontStyle: 'italic', flexShrink: 0, paddingRight: '10px' }}>
                   [<Highlighter
