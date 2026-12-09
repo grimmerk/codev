@@ -13,6 +13,7 @@ Press `⌃+⌘+R` or click the menu bar icon to launch the Quick Switcher. Searc
 - **Recent projects** (white items): your latest VS Code/Cursor folders, workspaces, and recently opened files — read directly from IDE data, no extension required
 - **Working folder items** (green items): first-level subfolders found by scanning a folder you choose (Settings → General → Working Dir)
 - **Git branch display**: shows the current branch for each recently opened project
+- **Running sessions**: a small green `● N` on a row says N Claude Code sessions are running in that folder or a folder under it (each session counts once, toward the most specific row), so you can see where to jump. It reuses the Sessions tab's running-process check, so it appears after the Sessions tab has loaded once and is as fresh as that tab's last load (the tooltip says when)
 - Multi-word search across project names, paths, and branch names
 - Supports VS Code and Cursor — switch between them in Settings → General → IDE
 - Remove items from the recent list by hovering and clicking "x"
