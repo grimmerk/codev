@@ -59,7 +59,7 @@ const addSession = (
   fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
 };
 
-let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes'> = {};
+let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes' | 'memoryChanges'> = {};
 
 const run = (...argv: string[]) => {
   const out: string[] = [];
@@ -316,6 +316,28 @@ describe('codev session show', () => {
     expect(text).toContain(`Session ID:     ${ID_D}`);
     expect(text).toContain('Title:          (none)');
     expect(text).toContain('Transcript:     (not found');
+  });
+
+  it('adds memoryChanges from ONE lookup for every match, and leaves it out without memsaga', () => {
+    expect(JSON.parse(run('show', 'billing fix').stdout).sessions[0]).not.toHaveProperty('memoryChanges');
+
+    const calls: string[][] = [];
+    selfDeps = {
+      memoryChanges: (ids: string[]) => {
+        calls.push(ids);
+        return { [ID_A]: 3 }; // ID_B has none
+      },
+    };
+    const got = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    expect(calls).toEqual([[ID_A, ID_B]]);
+    expect(got.map((g: { memoryChanges: number }) => g.memoryChanges)).toEqual([3, 0]);
+    expect(run('show', ID_A, '--pretty').stdout).toContain('Memory changes: 3 memsaga commits');
+
+    selfDeps = { memoryChanges: () => null }; // git failed
+    expect(JSON.parse(run('show', ID_A).stdout).sessions[0].memoryChanges).toBeNull();
+    selfDeps = { memoryChanges: () => undefined }; // no data repository
+    expect(JSON.parse(run('show', ID_A).stdout).sessions[0]).not.toHaveProperty('memoryChanges');
+    expect(run('show', ID_A, '--pretty').stdout).not.toContain('Memory changes');
   });
 
   it('keeps stdout empty on failure and puts a JSON error on stderr', () => {

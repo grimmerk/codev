@@ -122,7 +122,7 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
-import { listSessionChanges, readSessionCommitDiff } from './memsaga-changes';
+import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
   isReadableTranscriptPath,

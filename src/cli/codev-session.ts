@@ -32,6 +32,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
+import { countSessionChangesSync } from './memsaga-changes';
 import {
   liveRegistrations,
   ProcessInfo,
@@ -143,6 +144,10 @@ Reaching a session from another one (list, show and self):
   runs ONE more turn in it and exits: append the prompt as one shell-quoted
   argument. It cd's to the project and uses the session's own account.
 
+memoryChanges (show only, when memsaga is set up): how many commits memsaga
+  made for the session in its data repository (memory files, CLAUDE.md,
+  skills). null when its history could not be read; absent without memsaga.
+
 Options: a value that starts with a dash is written --option=<value>.
 
 Exit status: 0 found · 1 nothing matched or not available · 2 ambiguous or bad usage`;
@@ -163,6 +168,12 @@ export interface CliDeps extends CliIo {
   processes?: (pids: number[]) => Map<number, ProcessInfo>;
   /** `search`: the full-text index. Absent, or no binary: not available. */
   fullText?: FullTextDeps;
+  /**
+   * `show`: how many memsaga commits each session has (memsaga-changes.ts),
+   * one git call for all of them. Undefined (or this dep absent): memsaga's
+   * data repository is not there, and the field is left out. Null: git failed.
+   */
+  memoryChanges?: (sessionIds: string[]) => Record<string, number> | null | undefined;
 }
 
 export interface FullTextDeps {
@@ -489,6 +500,7 @@ const printIdentity = (
   s: CliSession,
   out: (line: string) => void,
   oneTurnCommand: string | null = null,
+  memoryChanges?: number | null,
 ): void => {
   out(`Title:          ${describeTitle(id)}`);
   out(`Session ID:     ${id.sessionId}`);
@@ -523,6 +535,15 @@ const printIdentity = (
     }`,
   );
   out(`Last activity:  ${localTime(s.lastActivityMs)}`);
+  if (memoryChanges !== undefined) {
+    out(
+      `Memory changes: ${
+        memoryChanges === null
+          ? "(could not read memsaga's history)"
+          : `${memoryChanges} memsaga commit${memoryChanges === 1 ? '' : 's'}`
+      }`,
+    );
+  }
 };
 
 const listRow = (s: CliSession, accountPad: number, fullId: boolean): string => {
@@ -861,6 +882,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         if (cmd === 'show') {
           const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
           const oneTurn = matches.map((s) => oneTurnCommandOf(s, accounts, deps.anchorDir()));
+          const memory = deps.memoryChanges?.(matches.map((s) => s.sessionId));
+          const memoryOf = (i: number): number | null | undefined =>
+            memory === undefined ? undefined : memory === null ? null : (memory[matches[i].sessionId] ?? 0);
           emit(
             {
               sessions: ids.map((id, i) => ({
@@ -870,6 +894,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 ...liveFields(matches[i]),
                 oneTurnCommand: oneTurn[i],
                 promptCount: matches[i].promptCount,
+                ...(memory === undefined ? {} : { memoryChanges: memoryOf(i) }),
               })),
             },
             () => {
@@ -879,7 +904,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               }
               ids.forEach((id, i) => {
                 if (i > 0) out('');
-                printIdentity(id, matches[i], out, oneTurn[i]);
+                printIdentity(id, matches[i], out, oneTurn[i], memoryOf(i));
               });
             },
           );
@@ -1227,6 +1252,7 @@ export const runSessionMain = (argv: string[]): number => {
       anchorDir: registryAnchorDir,
       cwd: () => process.cwd(),
       fullText: defaultFullText(),
+      memoryChanges: (ids) => countSessionChangesSync(ids),
     });
   } catch (e) {
     process.stderr.write(`✗ ${(e as Error).message}\n`);

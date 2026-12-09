@@ -19,7 +19,7 @@ import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import type { CommitDiff, MemoryChange, MemoryChangesResult } from './memsaga-changes';
+import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 

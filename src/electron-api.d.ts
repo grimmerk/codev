@@ -388,12 +388,12 @@ interface IElectronAPI {
    */
   memsagaChanges: (
     sessionId: string,
-  ) => Promise<import('./memsaga-changes').MemoryChangesResult | null>;
+  ) => Promise<import('./cli/memsaga-changes').MemoryChangesResult | null>;
   /** One of this session's memsaga commits as a patch, capped; null when refused or failed. */
   memsagaDiff: (
     sessionId: string,
     sha: string,
-  ) => Promise<import('./memsaga-changes').CommitDiff | null>;
+  ) => Promise<import('./cli/memsaga-changes').CommitDiff | null>;
   /** Remote access over Tailscale Serve (src/remote-access/). */
   getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   enableRemoteAccess: (opts: {
