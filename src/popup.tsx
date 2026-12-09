@@ -1554,6 +1554,7 @@ const PopupDefaultExample = ({
               {[
                 { keys: '\u2318+\u2192 / \u2190', label: 'Details Under Row / Close' },
                 { keys: '\u2318+I', label: 'Details Overlay' },
+                { keys: '\u2318+O', label: 'Conversation + Reply' },
                 { keys: '\u2318+\u21E7+C', label: 'Copy Reference (title + id)' },
                 { keys: 'Right-click', label: 'Copy Menu' },
               ].map((row) => (
