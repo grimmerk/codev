@@ -176,7 +176,10 @@ So `text:` is a **separate result mode**:
    order with their snippets.
 3. The renderer applies `is:` (only it knows what is live and pinned), keeps the index's order,
    and shows a status line: how many sessions, how fresh the index is, or why the search is
-   unavailable.
+   unavailable. The plain search's "title hits first" ordering does not apply here: a
+   full-text result is ordered by how well a message matched, which is the point of the mode.
+   A `text:` query typed before the first background build has finished starts that build and
+   says so.
 
 ## 8. Where this differs from the plan §5.2, and why
 

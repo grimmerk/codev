@@ -37,6 +37,7 @@ let updating: ChildProcess | null = null;
 let searching: ChildProcess | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let lastUpdate: { at: number; ok: boolean; summary: string } | null = null;
+let accountsForUpdate: (() => { label: string; dir: string }[]) | null = null;
 
 export const transcriptIndexAvailable = (): boolean => binary !== null;
 
@@ -110,6 +111,7 @@ export const startTranscriptIndexer = (
   accounts: () => { label: string; dir: string }[],
 ): void => {
   if (!binary || timer) return;
+  accountsForUpdate = accounts;
   setTimeout(() => void runTranscriptIndexUpdate(accounts()), FIRST_UPDATE_DELAY_MS);
   timer = setInterval(() => void runTranscriptIndexUpdate(accounts()), UPDATE_EVERY_MS);
 };
@@ -162,6 +164,12 @@ export const searchTranscriptIndex = (
             message = JSON.parse(message.split('\n').pop() ?? '').error ?? message;
           } catch {
             // keep the raw text
+          }
+          if (/no index yet/.test(message)) {
+            // Searched before the first background build (it starts 20 s
+            // after launch): start it now rather than leave the user waiting.
+            if (accountsForUpdate) void runTranscriptIndexUpdate(accountsForUpdate());
+            message = 'the index is being built for the first time — try again in a few seconds';
           }
           resolve({ ok: false, reason: 'error', message });
           return;
