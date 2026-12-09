@@ -39,6 +39,7 @@
 ## Build Commands
 
 - Electron: `yarn start` (dev), `yarn make` (build)
+- Standalone `codev` CLI package (no app, plain Node 20+): `yarn build:cli` → `cli-dist/`, then `node scripts/smoke-cli.js` — see `docs/standalone-cli.md`
 - Dev mode stale processes: if `yarn start` fails with `EADDRINUSE`, run `pkill -f "Electron.*codev"` first
 - Native modules (node-pty, better-sqlite3) are rebuilt automatically by `@electron/rebuild`
 - Full-text search sidecar: `cargo build --release --manifest-path native/codev-index/Cargo.toml` (prebuild.sh does it when cargo exists; without it the app runs and `text:` search says it is unavailable). Tests: `cargo test --manifest-path native/codev-index/Cargo.toml`

@@ -247,6 +247,39 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
 
+### Install the CLI without the app
+
+The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer. It is built from the same source files the app ships, so it behaves the same. It is not on npm yet; build it from a checkout:
+
+```sh
+yarn install
+yarn build:cli                      # → cli-dist/ (the package)
+npm pack ./cli-dist                 # → codev-cli-<version>.tgz
+npm install -g ./codev-cli-*.tgz    # or add --prefix <dir> to keep it out of your global Node
+codev session list --pretty
+```
+
+**Accounts.** It reads the same registry the app writes (`~/.config/codev/accounts.json`). With no registry — you never ran the app, or never added a second account — it uses `~/.claude`, plus the directory in `CLAUDE_CONFIG_DIR` when that is set to another account. `codev account add` creates a registry, as it does with the app.
+
+**Resuming.** `codev session resume` prints the command that resumes the session (it changes directory and starts `claude` under the session's account); a program cannot run that in your shell for you. Run it with `eval`:
+
+```sh
+eval "$(codev session resume "<title or id>")"
+```
+
+Or add this function to `~/.zshrc` or `~/.bashrc`, which does the same as the one CodeV's `accounts.sh` defines:
+
+```sh
+codev() {
+  if [ "$1" = session ] && [ "$2" = resume ]; then
+    local cmd; cmd=$(command codev "$@") || return $?
+    [ -n "$cmd" ] && eval "$cmd"
+  else command codev "$@"; fi
+}
+```
+
+If you also use the app with more than one account, its `accounts.sh` already defines `codev()`, which runs the app's copy; you do not need the package. Design and release notes: [`docs/standalone-cli.md`](docs/standalone-cli.md).
+
 ### Remote Access over Tailscale
 
 Check on your Claude Code sessions from your phone or another computer — not a screen share, but a small CodeV page in the browser: the Sessions list with live status (sessions that need attention at the top), search, and each session's recent conversation. It reaches only your own tailnet through **Tailscale Serve**, never the public internet.

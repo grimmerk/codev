@@ -25,6 +25,20 @@ jobs:
         run: yarn install --frozen-lockfile
       - name: Run tests
         run: yarn test
+      # The standalone codev CLI package (docs/standalone-cli.md): bundle it,
+      # then run it on plain Node with a temporary HOME and synthetic data.
+      - name: Build the standalone CLI
+        run: yarn build:cli
+      - name: Smoke-test the standalone CLI
+        run: |
+          node cli-dist/codev.js session help
+          node scripts/smoke-cli.js cli-dist/codev.js
+      # package.json engines promises Node 20: run the same bundle there too.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Smoke-test the standalone CLI on Node 20
+        run: node scripts/smoke-cli.js cli-dist/codev.js
 
   # The Rust sidecar (native/codev-index): its own tests, including the
   # extraction fixture the TypeScript tests also run. The Node job above never
