@@ -155,6 +155,17 @@ const PINNED_ONLY_CHIP_STYLE = {
   backgroundColor: 'transparent',
 } as const;
 
+// "unpin all" once armed: the same chip in the destructive colour the
+// saved-list delete uses, so the second click reads as the dangerous one.
+const UNPIN_ALL_CONFIRM_STYLE = {
+  ...PINNED_ONLY_CHIP_STYLE,
+  border: '1px solid #e07a5f',
+  color: '#e07a5f',
+} as const;
+
+// How long "Unpinned N sessions · Undo" stays up after an unpin-all.
+const UNPIN_ALL_UNDO_MS = 10_000;
+
 const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
   ...PINNED_ONLY_CHIP_STYLE,
   border: '1px solid #c9a227',
@@ -895,6 +906,15 @@ function SwitcherApp() {
   // process is still staggering the launches.
   const [confirmOpenListId, setConfirmOpenListId] = useState<string | null>(null);
   const [openingList, setOpeningList] = useState(false);
+  // "Unpin all" in the pinned header: armed by a first click (disarms by
+  // itself after a few seconds), fired by the second. Then an Undo line holds
+  // the removed pin records for a short while.
+  const [confirmUnpinAll, setConfirmUnpinAll] = useState(false);
+  const [pinsUndo, setPinsUndo] = useState<{
+    removed: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }>;
+    count: number;
+    wasPinnedOnly: boolean;
+  } | null>(null);
   // The query-language cheat sheet under the search box (issue #140).
   const [searchHelpOpen, setSearchHelpOpen] = useState(false);
   // Width of the sessions list, for width-aware line caps (issue #148).
@@ -1542,6 +1562,63 @@ function SwitcherApp() {
   const togglePinnedOnly = () => {
     setPinnedOnly((prev) => !prev);
     setSelectedSessionIndex(0);
+  };
+  // Unpin every pinned session, every account, in one write — undoable for
+  // UNPIN_ALL_UNDO_MS. The ids sent are the ones on screen when the user
+  // confirmed; the store removes exactly those (a pin made meanwhile stays).
+  const unpinAllArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pinsUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armUnpinAll = () => {
+    setConfirmUnpinAll(true);
+    if (unpinAllArmTimerRef.current) clearTimeout(unpinAllArmTimerRef.current);
+    unpinAllArmTimerRef.current = setTimeout(() => setConfirmUnpinAll(false), 4000);
+  };
+  const marksRefusal = (what: string, error?: string) =>
+    error === 'marks store unreadable'
+      ? `${what}: ~/.config/codev/session-marks.json cannot be read as-is — fix or remove it`
+      : `${what}: ${error || 'unknown error'}`;
+  const unpinAll = async () => {
+    setConfirmUnpinAll(false);
+    if (unpinAllArmTimerRef.current) clearTimeout(unpinAllArmTimerRef.current);
+    const ids = Object.keys(sessionMarks.pins);
+    if (ids.length === 0) return;
+    const wasPinnedOnly = pinnedOnly;
+    try {
+      const r = await window.electronAPI.unpinSessions(ids);
+      if (!r?.ok) {
+        showListsNotice(marksRefusal('Not unpinned', r?.error));
+        return;
+      }
+      applyMarksResult(r);
+      setSelectedSessionIndex(0);
+      const removed = r.removed ?? {};
+      const count = Object.keys(removed).length;
+      if (pinsUndoTimerRef.current) clearTimeout(pinsUndoTimerRef.current);
+      if (count === 0) return;
+      setPinsUndo({ removed, count, wasPinnedOnly });
+      pinsUndoTimerRef.current = setTimeout(() => setPinsUndo(null), UNPIN_ALL_UNDO_MS);
+    } catch {
+      showListsNotice('Unpin all failed');
+    }
+  };
+  const undoUnpinAll = async () => {
+    const undo = pinsUndo;
+    if (!undo) return;
+    setPinsUndo(null);
+    if (pinsUndoTimerRef.current) clearTimeout(pinsUndoTimerRef.current);
+    try {
+      const r = await window.electronAPI.restorePins(undo.removed);
+      if (!r?.ok) {
+        showListsNotice(marksRefusal('Pins not restored', r?.error));
+        return;
+      }
+      applyMarksResult(r);
+      // Emptying the pin set switched pinned-only off (see the effect
+      // above); the undo puts that back too.
+      if (undo.wasPinnedOnly) setPinnedOnly(true);
+    } catch {
+      showListsNotice('Restoring the pins failed');
+    }
   };
 
   // --- Live scope (issue #94) ---
@@ -3149,6 +3226,27 @@ function SwitcherApp() {
               ⚠ {listsNotice}
             </div>
           )}
+          {pinsUndo && (
+            <div style={{ margin: '4px 15px 0', color: '#c9a227', fontSize: '11px' }}>
+              📌 Unpinned {pinsUndo.count} session{pinsUndo.count === 1 ? '' : 's'} ·{' '}
+              <span
+                role="button"
+                tabIndex={0}
+                data-tip="Pin them again, as they were"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={undoUnpinAll}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    undoUnpinAll();
+                  }
+                }}
+                style={{ textDecoration: 'underline', cursor: 'pointer' }}
+              >
+                Undo
+              </span>
+            </div>
+          )}
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', padding: '0 12px 8px' }}>
             {/* A list being viewed: its header replaces every other zone. */}
             {listViewActive && viewingList && (
@@ -3382,30 +3480,53 @@ function SwitcherApp() {
                 >
                   {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned ({pinnedRows.length})
                 </span>
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={pinnedOnlyActive}
-                  data-tip={
-                    pinnedOnlyActive
-                      ? 'Show every session again'
-                      : 'Show — and search — pinned sessions only'
-                  }
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={togglePinnedOnly}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      togglePinnedOnly();
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    data-tip={
+                      confirmUnpinAll
+                        ? `Click again to unpin all ${pinnedRows.length} — you can undo it for a few seconds`
+                        : 'Unpin every pinned session (asks first)'
                     }
-                  }}
-                  style={
-                    pinnedOnlyActive
-                      ? PINNED_ONLY_CHIP_ACTIVE_STYLE
-                      : PINNED_ONLY_CHIP_STYLE
-                  }
-                >
-                  only
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={confirmUnpinAll ? unpinAll : armUnpinAll}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (confirmUnpinAll) unpinAll();
+                        else armUnpinAll();
+                      }
+                    }}
+                    style={confirmUnpinAll ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE}
+                  >
+                    {confirmUnpinAll ? `unpin all ${pinnedRows.length}?` : 'unpin all'}
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={pinnedOnlyActive}
+                    data-tip={
+                      pinnedOnlyActive
+                        ? 'Show every session again'
+                        : 'Show — and search — pinned sessions only'
+                    }
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={togglePinnedOnly}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        togglePinnedOnly();
+                      }
+                    }}
+                    style={
+                      pinnedOnlyActive
+                        ? PINNED_ONLY_CHIP_ACTIVE_STYLE
+                        : PINNED_ONLY_CHIP_STYLE
+                    }
+                  >
+                    only
+                  </span>
                 </span>
               </div>
             )}

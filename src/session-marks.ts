@@ -110,6 +110,51 @@ export const withoutPin = (
   return { version: 1, pins, hidden: [...marks.hidden] };
 };
 
+/**
+ * Unpin several sessions at once ("unpin all"). Removes exactly the ids
+ * given — the pins the user saw when confirming — not whatever the file holds
+ * at write time, so a pin added meanwhile (another window, another account's
+ * session) survives. Ids that are not pinned are ignored.
+ */
+export const withoutPins = (
+  marks: SessionMarks,
+  sessionIds: readonly string[],
+): SessionMarks => {
+  const pins = { ...marks.pins };
+  for (const id of sessionIds) delete pins[id];
+  return { version: 1, pins, hidden: [...marks.hidden] };
+};
+
+/** The pin records of these ids that are currently pinned — what an undo puts back. */
+export const pinsOf = (
+  marks: SessionMarks,
+  sessionIds: readonly string[],
+): Record<string, PinInfo> => {
+  const out: Record<string, PinInfo> = {};
+  for (const id of sessionIds) {
+    if (marks.pins[id]) out[id] = { ...marks.pins[id] };
+  }
+  return out;
+};
+
+/**
+ * Undo of `withoutPins`: put the removed pin records back as they were
+ * (original `pinnedAt`, cwd, account). A session that was pinned again since
+ * keeps its newer pin, and one that was hidden since stays hidden — both are
+ * later decisions than the one being undone.
+ */
+export const withRestoredPins = (
+  marks: SessionMarks,
+  removed: Record<string, PinInfo>,
+): SessionMarks => {
+  const pins = { ...marks.pins };
+  for (const [id, info] of Object.entries(removed)) {
+    if (pins[id] || marks.hidden.includes(id)) continue;
+    pins[id] = { ...info };
+  }
+  return { version: 1, pins, hidden: [...marks.hidden] };
+};
+
 export const withHidden = (
   marks: SessionMarks,
   sessionId: string,
@@ -196,9 +241,47 @@ export const mutateMarksFile = (
   return { marks: read.value, known: read.known };
 };
 
+/** `mutateMarksFile` for "unpin all", plus the records it removed (empty when refused). */
+export interface UnpinManyResult extends MarksRead {
+  removed: Record<string, PinInfo>;
+}
+
+export const unpinManyInFile = (
+  filePath: string,
+  sessionIds: readonly string[],
+): UnpinManyResult => {
+  // Captured from the same read the write is based on, so the undo restores
+  // exactly what this write took away.
+  let removed: Record<string, PinInfo> = {};
+  const read = mutateMarksFile(filePath, (prev) => {
+    removed = pinsOf(prev, sessionIds);
+    return withoutPins(prev, sessionIds);
+  });
+  return { ...read, removed: read.known ? removed : {} };
+};
+
+/**
+ * Undo of `unpinManyInFile`. `removed` comes back from the renderer, so it is
+ * coerced through the store's own normalizer before it is written.
+ */
+export const restorePinsInFile = (
+  filePath: string,
+  removed: unknown,
+): MarksRead => {
+  const pins = normalizeMarks({ pins: removed }).pins;
+  return mutateMarksFile(filePath, (prev) => withRestoredPins(prev, pins));
+};
+
 export const mutateSessionMarks = (
   mutate: (marks: SessionMarks) => SessionMarks,
 ): MarksRead => mutateMarksFile(defaultMarksPath(), mutate);
+
+export const unpinManySessionMarks = (
+  sessionIds: readonly string[],
+): UnpinManyResult => unpinManyInFile(defaultMarksPath(), sessionIds);
+
+export const restoreSessionPins = (removed: unknown): MarksRead =>
+  restorePinsInFile(defaultMarksPath(), removed);
 
 export const writeSessionMarks = (marks: SessionMarks): void =>
   writeMarksFile(defaultMarksPath(), marks);

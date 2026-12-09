@@ -167,6 +167,13 @@ proposal, which is kept below as the rejected-options record):
   (pinning is an explicit "keep this"); pins outside the loaded window are appended to the
   timeline when ungrouped, so no mode can drop them.
 - Unpin: click 📌 again, or `⌘D` on the selected row.
+- Unpin all (added after 1.0.102): the `unpin all` chip in the pinned header, clicked twice
+  (the first click arms it as `unpin all N?` for 4 s). It removes exactly the N pins on screen,
+  in every account, in one store write (`unpinManyInFile`, through the same refuse-on-unreadable
+  path as every other mark change), so a pin made in the meantime survives. An
+  `Unpinned N sessions · Undo` line then stays for 10 s; Undo puts the same records back
+  (original `pinnedAt`), except a session pinned again or hidden since, and turns `only` back
+  on if it was on.
 - Named groups are v2 (the schema already keeps a `group?` field).
 
 **Store (deviation from the handoff [REC], justified: multi-account era + hidden list too):**

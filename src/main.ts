@@ -41,6 +41,8 @@ import {
 import {
   mutateSessionMarks,
   readSessionMarksResult,
+  restoreSessionPins,
+  unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
   withoutHidden,
@@ -2801,6 +2803,41 @@ ipcMain.handle('unpin-session', (_event, sessionId: string) => {
   const marks = res.marks;
   console.log('[session-marks] unpin', sessionId, 'pins:', Object.keys(marks.pins).length);
   return { ok: true, marks };
+});
+
+// "Unpin all": the renderer sends the ids it showed when the user confirmed,
+// and gets back the removed records, which it holds for the undo.
+ipcMain.handle('unpin-sessions', (_event, sessionIds: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0)
+  ) {
+    return { ok: false, error: 'invalid sessionIds' };
+  }
+  const res = unpinManySessionMarks(sessionIds as string[]);
+  if (!res.known) {
+    console.warn('[session-marks] unpin-all refused: store unreadable', sessionIds.length);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log(
+    '[session-marks] unpin-all',
+    Object.keys(res.removed).length,
+    'of',
+    sessionIds.length,
+    'pins left:',
+    Object.keys(res.marks.pins).length,
+  );
+  return { ok: true, marks: res.marks, removed: res.removed };
+});
+
+ipcMain.handle('restore-pins', (_event, removed: unknown) => {
+  const res = restoreSessionPins(removed);
+  if (!res.known) {
+    console.warn('[session-marks] restore-pins refused: store unreadable');
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
 });
 
 ipcMain.handle('hide-session', (_event, sessionId: string) => {
