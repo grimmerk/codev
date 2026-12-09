@@ -50,7 +50,6 @@ import {
   IdentityAccount,
   isFullSessionId,
   isSessionId,
-  locateTranscript,
   locateTranscriptAnywhere,
   matchSessions,
   memoryArgFor,
