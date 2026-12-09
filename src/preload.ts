@@ -4,6 +4,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  // The local NestJS server's URL. Asked once, synchronously, so renderer
+  // modules can keep a plain constant; main owns the port (src/instance.ts).
+  serverUrl: ipcRenderer.sendSync('get-server-url') as string,
   getHomeDir: () => ipcRenderer.invoke('get-home-dir'),
   // codev multi-account (Settings → Accounts)
   getAccounts: () => ipcRenderer.invoke('accounts-get'),

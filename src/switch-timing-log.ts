@@ -28,6 +28,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { currentConfigDir } from './instance';
 import { parseMemoryPressure } from './live-sessions';
 import { getListingStats } from './terminal-detect';
 import {
@@ -51,7 +52,7 @@ import {
 export const SWITCH_LOG_FILENAME = 'switch-timing.jsonl';
 
 export const defaultSwitchLogPath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', SWITCH_LOG_FILENAME);
+  path.join(currentConfigDir(), SWITCH_LOG_FILENAME);
 
 // --- the running-process count the app already has ---
 

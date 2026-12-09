@@ -6,8 +6,9 @@
  */
 import { randomBytes } from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
+
+import { currentConfigDir } from '../instance';
 
 import type { AuthConfig } from './auth';
 
@@ -37,7 +38,7 @@ export const defaultRemoteAccessConfig = (): RemoteAccessConfig => ({
 /** `CODEV_REMOTE_ACCESS_CONFIG` points a dev or test run at another file. */
 export const getRemoteAccessConfigPath = (): string =>
   process.env.CODEV_REMOTE_ACCESS_CONFIG ||
-  path.join(os.homedir(), '.config', 'codev', 'remote-access.json');
+  path.join(currentConfigDir(), 'remote-access.json');
 
 export const newToken = (): string => randomBytes(32).toString('base64url');
 

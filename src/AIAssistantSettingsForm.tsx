@@ -101,7 +101,8 @@ interface AIAssistantSettingsFormProps {
   onClose: () => void;
 }
 
-const SERVER_URL = 'http://localhost:55688';
+// The local server's URL, from main via the preload (src/instance.ts).
+const SERVER_URL = window.electronAPI.serverUrl;
 const CUSTOM_MODEL = '__custom__';
 
 const AIAssistantSettingsForm: React.FC<AIAssistantSettingsFormProps> = ({

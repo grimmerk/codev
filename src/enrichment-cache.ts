@@ -20,10 +20,10 @@
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 import { writeStoreFile } from './atomic-json-store';
+import { currentConfigDir } from './instance';
 import { isImageMarkerHash } from './session-search';
 
 // 2: references mined under version 1 could carry a `#147` taken from
@@ -284,7 +284,7 @@ export const minePrRefs = (
 const CACHE_FILENAME = 'enrichment-cache.json';
 
 export const getEnrichmentCachePath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', CACHE_FILENAME);
+  path.join(currentConfigDir(), CACHE_FILENAME);
 
 /** Read the cache; any failure is a cold start, never an error. */
 export const readEnrichmentCacheFile = (filePath: string): EnrichmentState => {
