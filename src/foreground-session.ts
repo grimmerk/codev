@@ -170,7 +170,7 @@ const withId = (s: LiveSession): s is LiveSession & { sessionId: string } => !!s
  *   the same tab) → ambiguous. Title and cwd are NOT tried: the tty is exact,
  *   and a tab that has one but runs no Claude Code is not a session.
  * - **no tty**: the session whose title the tab title contains — the longest
- *   such title, the rule the switcher's cross-reference uses — but only if no
+ *   such title (`pickSessionByTabTitle`) — but only if no
  *   other session has a title that long that also matches; then the one live
  *   session whose cwd is the tab's cwd. Several candidates at either step
  *   end there, ambiguous, rather than fall through to a weaker key.

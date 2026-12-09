@@ -20,7 +20,9 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatResumeCommand,
+  isSessionId,
   locateTranscript,
+  locateTranscriptAnywhere,
   memoryArgFor as sharedMemoryArgFor,
   readTranscriptTitle,
   readTranscriptTitleAsync,
@@ -70,10 +72,9 @@ import {
   splitSwitchOutput,
   switchOrderFor,
 } from './terminal-switch';
-import { pickSessionByTabTitle } from './cross-ref-title';
 import { noteSwitchKilled } from './switch-notice';
 import type { SwitchTiming } from './switch-timing';
-import { detectTerminals, resolveSwitchTerminal } from './terminal-detect';
+import { resolveSwitchTerminal } from './terminal-detect';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -489,490 +490,6 @@ export const getSessionsByIds = (ids: string[]): ClaudeSession[] => {
   return readClaudeSessions(Number.MAX_SAFE_INTEGER).filter((s) =>
     want.has(s.sessionId),
   );
-};
-
-/**
- * Detect active Claude Code sessions by checking running processes.
- * Returns a Map of session ID -> PID.
- *
- * Detection strategy:
- * 1. Find all claude processes via `ps aux | grep claude`
- * 2. For processes with `--resume <id>` or `-r <id>`, extract the session ID directly
- * 3. For processes with just `-r` (no ID), check the process's open files
- *    to find which project directory it's working in, then look up the latest
- *    session for that project from history.jsonl
- */
-/**
- * iTerm2 cross-reference: refine PID-session mapping using terminal TTY + tab name.
- * For processes that were mapped via cwd fallback (no UUID/title in args),
- * check if iTerm2 tab name contains a custom title that can identify the session.
- * Only runs when iTerm2 is detected and there are ambiguous same-cwd mappings.
- */
-const refineDetectionWithITerm2 = async (
-  activeMap: Map<string, number>,
-  claimedSessionIds: Set<string>,
-  cwdProcesses: { pid: number; line: string }[],
-  allSessions: ClaudeSession[],
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  // Only worth running if there are cwd-fallback processes
-  if (cwdProcesses.length === 0) return;
-
-  // Quick check: is iTerm2 running at all?
-  const itermCheck = await execPromise('pgrep -x iTerm2 2>/dev/null');
-  if (!itermCheck.trim()) return;
-
-  // All cwd processes are potential iTerm2 candidates (we'll verify via TTY matching)
-  const iterm2Pids = cwdProcesses.map(p => p.pid);
-
-  // Get all iTerm2 sessions' TTY + tab name via AppleScript
-  const tmpScript = '/tmp/codev-iterm-detect.scpt';
-  fs.writeFileSync(tmpScript, `tell application "iTerm2"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      repeat with s in sessions of t
-        set results to results & (tty of s) & "|||" & (name of s) & "\\n"
-      end repeat
-    end repeat
-  end repeat
-  return results
-end tell`);
-  const itermOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-  try { fs.unlinkSync(tmpScript); } catch {}
-  if (!itermOutput.trim()) return;
-
-  // Parse iTerm2 sessions: [{tty, name}, ...]
-  const itermSessions: { tty: string; name: string }[] = [];
-  for (const line of itermOutput.split('\n')) {
-    const parts = line.split('|||');
-    if (parts.length === 2 && parts[0].trim()) {
-      itermSessions.push({ tty: parts[0].trim(), name: parts[1].trim() });
-    }
-  }
-  if (itermSessions.length === 0) return;
-
-  // Cross-reference: for each iTerm2 claude PID, find its TTY → match iTerm2 tab → extract title → find session
-  // Load custom titles lazily per-cwd to avoid scanning all sessions
-  const titleCache = new Map<string, Map<string, string>>(); // cwd → (sessionId → title)
-
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const candidates = allSessions.filter(s => s.project === cwd);
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    await Promise.all(candidates.map(async (session) => {
-      const jsonlPath = path.join(
-        getProjectsDir(session.accountDir),
-        encodedProject,
-        `${session.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(jsonlPath)) return;
-      const out = await execPromise(`grep '"type":"custom-title"' "${jsonlPath}" 2>/dev/null | tail -1`);
-      try {
-        const parsed = JSON.parse(out.trim());
-        const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-        if (title) titles.set(session.sessionId, title);
-      } catch {}
-    }));
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  for (const pid of iterm2Pids) {
-    const ttyOutput = (await execPromise(`ps -o tty= -p ${pid} 2>/dev/null`)).trim();
-    if (!ttyOutput) continue;
-
-    // Find iTerm2 session with matching TTY
-    const itermSession = itermSessions.find(s => s.tty.endsWith(ttyOutput));
-    if (!itermSession) continue;
-
-    // Get cwd for this PID to load relevant custom titles
-    const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
-    const cwdMatch = cwdOutput.match(/^n(.+)$/m);
-    if (!cwdMatch) continue;
-    const cwd = cwdMatch[1];
-
-    // Load custom titles for same-cwd sessions only
-    const sessionTitles = await getTitlesForCwd(cwd);
-    if (sessionTitles.size === 0) continue;
-
-    // Try to match tab name against custom titles
-    const tabName = itermSession.name;
-    for (const [sessionId, title] of sessionTitles) {
-      if (title && tabName.includes(title) && !claimedSessionIds.has(sessionId)) {
-        // Found a match — check if this PID was previously mapped to a different session
-        const currentSessionId = [...activeMap.entries()].find(([, p]) => p === pid)?.[0];
-        if (currentSessionId && currentSessionId !== sessionId) {
-          // Remove old mapping
-          activeMap.delete(currentSessionId);
-          claimedSessionIds.delete(currentSessionId);
-          console.log(`[cross-ref] corrected PID ${pid}: ${currentSessionId} → ${sessionId} (tab: "${tabName}")`);
-        }
-        activeMap.set(sessionId, pid);
-        claimedSessionIds.add(sessionId);
-        break;
-      }
-    }
-  }
-};
-
-/**
- * cmux cross-reference: refine PID-session mapping using per-surface TTY + title from tree output.
- * Same concept as iTerm2 cross-reference but uses cmux CLI instead of AppleScript.
- * Requires cmux build with TTY support in tree output (tty= field in surface lines).
- */
-const refineDetectionWithCmux = async (
-  activeMap: Map<string, number>,
-  claimedSessionIds: Set<string>,
-  cwdProcesses: { pid: number; line: string }[],
-  allSessions: ClaudeSession[],
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  if (cwdProcesses.length === 0) return;
-
-  // Quick check: is cmux running?
-  const cmuxCheck = await execPromise('pgrep -x cmux 2>/dev/null');
-  if (!cmuxCheck.trim()) return;
-
-  // Get tree output with TTY info
-  const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-  if (!treeOutput.trim()) return;
-
-  // Parse surfaces with TTY: look for "tty=ttysNNN" in surface lines
-  const cmuxSurfaces: { tty: string; title: string }[] = [];
-  for (const line of treeOutput.split('\n')) {
-    const surfaceMatch = line.match(/surface (surface:\d+)/);
-    if (!surfaceMatch) continue;
-    const ttyMatch = line.match(/tty=(\S+)/);
-    if (!ttyMatch) continue;
-    const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-    cmuxSurfaces.push({
-      tty: ttyMatch[1],
-      title: titleMatch ? titleMatch[1] : '',
-    });
-  }
-  if (cmuxSurfaces.length === 0) return;
-
-  // Load custom titles lazily per-cwd
-  const titleCache = new Map<string, Map<string, string>>();
-
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const candidates = allSessions.filter(s => s.project === cwd);
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    await Promise.all(candidates.map(async (session) => {
-      const jsonlPath = path.join(
-        getProjectsDir(session.accountDir),
-        encodedProject,
-        `${session.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(jsonlPath)) return;
-      const out = await execPromise(`grep '"type":"custom-title"' "${jsonlPath}" 2>/dev/null | tail -1`);
-      try {
-        const parsed = JSON.parse(out.trim());
-        const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-        if (title) titles.set(session.sessionId, title);
-      } catch {}
-    }));
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  // Cross-reference: for each cwd-fallback PID, match TTY → cmux surface → title → session
-  for (const { pid } of cwdProcesses) {
-    const ttyOutput = (await execPromise(`ps -o tty= -p ${pid} 2>/dev/null`)).trim();
-    if (!ttyOutput) continue;
-
-    const cmuxSurface = cmuxSurfaces.find(s => s.tty.endsWith(ttyOutput));
-    if (!cmuxSurface) continue;
-
-    const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
-    const cwdMatch = cwdOutput.match(/^n(.+)$/m);
-    if (!cwdMatch) continue;
-    const cwd = cwdMatch[1];
-
-    const sessionTitles = await getTitlesForCwd(cwd);
-    if (sessionTitles.size === 0) continue;
-
-    const tabName = cmuxSurface.title;
-    for (const [sessionId, title] of sessionTitles) {
-      if (title && tabName.includes(title) && !claimedSessionIds.has(sessionId)) {
-        const currentSessionId = [...activeMap.entries()].find(([, p]) => p === pid)?.[0];
-        if (currentSessionId && currentSessionId !== sessionId) {
-          activeMap.delete(currentSessionId);
-          claimedSessionIds.delete(currentSessionId);
-          console.log(`[cross-ref-cmux] corrected PID ${pid}: ${currentSessionId} → ${sessionId} (surface: "${tabName}")`);
-        }
-        activeMap.set(sessionId, pid);
-        claimedSessionIds.add(sessionId);
-        break;
-      }
-    }
-  }
-};
-
-/**
- * Cross-reference disambiguation for PIDs with same-cwd ambiguity.
- * Groups by terminal type to avoid redundant pgrep/AppleScript/CLI calls.
- * Only runs for PIDs where sessionId didn't match history.jsonl AND multiple same-cwd sessions exist.
- */
-const crossRefDisambiguate = async (
-  needsCrossRef: { pid: number; cwd: string; candidates: ClaudeSession[] }[],
-  activeMap: Map<string, number>,
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  // Detect terminal for each PID in parallel, then group
-  const byTerminal: Record<string, { pid: number; cwd: string; candidates: ClaudeSession[] }[]> = {};
-  // One process listing answers for every pid.
-  const terminals = await detectTerminals(needsCrossRef.map(item => item.pid), 'crossref');
-  for (let i = 0; i < needsCrossRef.length; i++) {
-    const terminal = terminals.get(needsCrossRef[i].pid) ?? 'unknown';
-    if (!byTerminal[terminal]) byTerminal[terminal] = [];
-    byTerminal[terminal].push(needsCrossRef[i]);
-  }
-
-  // Load custom titles lazily per-cwd (shared across terminals)
-  const titleCache = new Map<string, Map<string, string>>();
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    // Scan every account's projects dir — the session may live under any account.
-    for (const account of getScannableAccounts()) {
-      const projectDir = path.join(getProjectsDir(account.dir), encodedProject);
-      if (!fs.existsSync(projectDir)) continue;
-      const jsonlFiles = fs.readdirSync(projectDir).filter(f => f.endsWith('.jsonl'));
-      await Promise.all(jsonlFiles.map(async (file) => {
-        const sessionId = file.replace('.jsonl', '');
-        const out = await execPromise(`grep '"type":"custom-title"' "${path.join(projectDir, file)}" 2>/dev/null | tail -1`);
-        try {
-          const parsed = JSON.parse(out.trim());
-          const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-          if (title) titles.set(sessionId, title);
-        } catch {}
-      }));
-    }
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  // Run iTerm2 and cmux cross-reference in parallel (different PID sets, no conflict)
-  const crossRefTasks: Promise<void>[] = [];
-
-  // iTerm2: one AppleScript call, then match each PID's TTY
-  if (byTerminal['iterm2']?.length) {
-    crossRefTasks.push((async () => {
-      const itermCheck = await execPromise('pgrep -x iTerm2 2>/dev/null');
-      if (!itermCheck.trim()) return;
-      const tmpScript = '/tmp/codev-iterm-detect.scpt';
-      fs.writeFileSync(tmpScript, `tell application "iTerm2"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      repeat with s in sessions of t
-        set results to results & (tty of s) & "|||" & (name of s) & "\\n"
-      end repeat
-    end repeat
-  end repeat
-  return results
-end tell`);
-      const itermOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!itermOutput.trim()) return;
-
-      const itermSessions: { tty: string; name: string }[] = [];
-      for (const line of itermOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          itermSessions.push({ tty: parts[0].trim(), name: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['iterm2']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const itermSession = itermSessions.find(s => s.tty.endsWith(ttyOutput));
-        if (!itermSession) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = itermSession.name;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // cmux: one tree --all call, then match each PID's TTY
-  if (byTerminal['cmux']?.length) {
-    crossRefTasks.push((async () => {
-      const cmuxCheck = await execPromise('pgrep -x cmux 2>/dev/null');
-      if (!cmuxCheck.trim()) return;
-      const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-      if (!treeOutput.trim()) return;
-
-      const cmuxSurfaces: { tty: string; title: string }[] = [];
-      for (const line of treeOutput.split('\n')) {
-        if (!line.match(/surface (surface:\d+)/)) continue;
-        const ttyMatch = line.match(/tty=(\S+)/);
-        if (!ttyMatch) continue;
-        const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-        cmuxSurfaces.push({ tty: ttyMatch[1], title: titleMatch ? titleMatch[1] : '' });
-      }
-
-      for (const item of byTerminal['cmux']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const cmuxSurface = cmuxSurfaces.find(s => s.tty.endsWith(ttyOutput));
-        if (!cmuxSurface) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = cmuxSurface.title;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // Terminal.app: similar to iTerm2 but window → tab (no session layer)
-  if (byTerminal['terminal']?.length) {
-    crossRefTasks.push((async () => {
-      const termCheck = await execPromise('pgrep -x Terminal 2>/dev/null');
-      if (!termCheck.trim()) return;
-      const tmpScript = '/tmp/codev-terminal-detect.scpt';
-      fs.writeFileSync(tmpScript, `tell application "Terminal"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      set results to results & (tty of t) & "|||" & (custom title of t) & linefeed
-    end repeat
-  end repeat
-  return results
-end tell`);
-      const termOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!termOutput.trim()) return;
-
-      const termTabs: { tty: string; title: string }[] = [];
-      for (const line of termOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          termTabs.push({ tty: parts[0].trim(), title: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['terminal']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const termTab = termTabs.find(s => s.tty.endsWith(ttyOutput));
-        if (!termTab) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = termTab.title;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // Ghostty: the same tty → tab title → custom title match, once its tip
-  // builds expose `tty` per terminal (#63, ghostty#11922). Unlike the three
-  // above, a Ghostty pid left unmatched still takes the cwd fallback below:
-  // stable Ghostty 1.3 has no `tty` (the `try` returns nothing), and it must
-  // not lose the only key it had before this cross-ref existed.
-  const ghosttyMatched = new Set<number>();
-  if (byTerminal['ghostty']?.length) {
-    crossRefTasks.push((async () => {
-      // Never `tell` Ghostty when it is not running — that would launch it.
-      // `ps`, not `pgrep`: its comm is the full bundle path, `pgrep -x ghostty`
-      // never matches, and `pgrep -f` saw nothing in a measured shell.
-      const ghosttyCheck = await execPromise("ps -A -o comm= | grep '/Ghostty.app/Contents/MacOS/ghostty$' 2>/dev/null");
-      if (!ghosttyCheck.trim()) return;
-      const tmpScript = '/tmp/codev-ghostty-detect.scpt';
-      // `«class Gtty»` rather than `tty`: compiles on a Ghostty whose
-      // dictionary lacks the word (see terminal-switch.ts).
-      fs.writeFileSync(tmpScript, `tell application "Ghostty"
-  set results to ""
-  try
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with term in terminals of t
-          set results to results & («class Gtty» of term) & "|||" & (name of term) & linefeed
-        end repeat
-      end repeat
-    end repeat
-  end try
-  return results
-end tell`);
-      const ghosttyOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!ghosttyOutput.trim()) return;
-
-      const ghosttyTerms: { tty: string; title: string }[] = [];
-      for (const line of ghosttyOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          ghosttyTerms.push({ tty: parts[0].trim(), title: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['ghostty']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const term = ghosttyTerms.find(s => s.tty.endsWith(ttyOutput));
-        if (!term) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const matched = pickSessionByTabTitle(
-          term.title,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-          ghosttyMatched.add(item.pid);
-        }
-      }
-    })());
-  }
-
-  await Promise.all(crossRefTasks);
-
-  // Unknown terminals, and Ghostty pids its cross-ref did not place: cwd
-  // fallback (no async work, runs after cross-ref)
-  for (const [terminal, items] of Object.entries(byTerminal)) {
-    if (terminal === 'iterm2' || terminal === 'cmux' || terminal === 'terminal' || terminal === 'codev') continue;
-    for (const item of items) {
-      if (terminal === 'ghostty' && ghosttyMatched.has(item.pid)) continue;
-      const fallback = item.candidates.find(s => !activeMap.has(s.sessionId));
-      if (fallback) {
-        activeMap.set(fallback.sessionId, item.pid);
-      }
-    }
-  }
 };
 
 /**
@@ -2336,6 +1853,13 @@ export interface SessionEnrichment {
   branches: Map<string, string>;
   prLinks: Map<string, PRLinkInfo>;
   recaps: Map<string, RecapInfo>;
+  /**
+   * For every session of THIS call: true when its transcript is gone from
+   * every account (#135) — Claude Code cleaned it up, so it cannot be
+   * resumed — false otherwise. Per call, not accumulated, so a later call
+   * can clear a mark.
+   */
+  expired: Map<string, boolean>;
 }
 
 // Cache for branches, PR links, recaps and mined PR references
@@ -2574,8 +2098,11 @@ export const loadSessionEnrichment = async (
     return lines[lines.length - 1] || '';
   };
 
+  const expired = new Map<string, boolean>();
   const scan = async () => {
     let changed = false;
+    // Read once per scan, and only when a transcript is missing.
+    let accountDirs: string[] | null = null;
     // Re-scan only transcripts that are new or changed since their last scan.
     const toScan: {
       session: ClaudeSession;
@@ -2594,8 +2121,25 @@ export const loadSessionEnrichment = async (
       try {
         stat = fs.statSync(jsonlPath);
       } catch {
+        // Not under the simple slug. Gone, or only elsewhere (another slug
+        // rule, a /branch child filed under the parent's directory)? The
+        // CLI's `✗` check, so the tab and `codev session list` agree.
+        expired.set(
+          session.sessionId,
+          isSessionId(session.sessionId) &&
+            !locateTranscriptAnywhere(
+              [
+                session.accountDir,
+                ...(accountDirs ??= getScannableAccounts().map((a) => a.dir)),
+              ].filter((d): d is string => !!d),
+              session.project,
+              session.sessionId,
+              sharedTranscriptIndex(),
+            ),
+        );
         continue;
       }
+      expired.set(session.sessionId, false);
       const prev = enrichedFileState.get(session.sessionId);
       // A file whose miner pass failed has state but no offset; it is
       // re-read rather than skipped forever.
@@ -2716,7 +2260,7 @@ export const loadSessionEnrichment = async (
 
   enrichmentQueue = enrichmentQueue.then(scan, scan);
   await enrichmentQueue;
-  return { titles, branches, prLinks, recaps };
+  return { titles, branches, prLinks, recaps, expired };
 };
 
 /**

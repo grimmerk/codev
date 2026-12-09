@@ -43,6 +43,7 @@ import {
   SessionPreviewSettings,
   userPromptLines,
 } from './session-preview';
+import { EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
@@ -904,6 +905,9 @@ function SwitcherApp() {
   const extraPinnedKeyRef = useRef('');
   // The transcript's recap line per session (enrichment), captured into lists.
   const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
+  // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
+  // resume is refused with a hint instead of a terminal that errors out.
+  const [expiredSessions, setExpiredSessions] = useState<Record<string, true>>({});
   // Live scope (issue #94): only running sessions, with process facts. Not
   // persisted — it describes this moment, not a preference.
   const [liveOnly, setLiveOnly] = useState(false);
@@ -1260,7 +1264,11 @@ function SwitcherApp() {
     branches?: Record<string, string>;
     prLinks?: Record<string, { prNumber: number; prUrl: string }>;
     recaps?: Record<string, { text: string; at: string }>;
+    expired?: Record<string, boolean>;
   }) => {
+    if (enrichment.expired) {
+      setExpiredSessions((prev) => mergeExpired(prev, enrichment.expired));
+    }
     if (enrichment.titles && Object.keys(enrichment.titles).length > 0) {
       setCustomTitles((prev: Record<string, string>) => ({ ...prev, ...enrichment.titles }));
     }
@@ -3336,7 +3344,9 @@ function SwitcherApp() {
               } else if (e.key === 'Enter') {
                 const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
                 const s = displayedSessions[idx];
-                if (s && !s.__liveOrphan) {
+                if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
+                  flashBanner(EXPIRED_HINT);
+                } else if (s && !s.__liveOrphan) {
                   // Arm before opening, in case the bridge triggers the focus cycle synchronously.
                   clearSessionSearchOnShowRef.current = true;
                   window.electronAPI.openClaudeSession(
@@ -4037,6 +4047,10 @@ function SwitcherApp() {
                   onClick={() => {
                     // A running process with no session id has nothing to resume.
                     if (session.__liveOrphan) return;
+                    if (isExpiredRow(session, expiredSessions)) {
+                      flashBanner(EXPIRED_HINT);
+                      return;
+                    }
                     clearSessionSearchOnShowRef.current = true;
                     window.electronAPI.openClaudeSession(
                       session.sessionId,
@@ -4180,6 +4194,14 @@ function SwitcherApp() {
                               ⊘
                             </span>
                           </>
+                        )}
+                        {isExpiredRow(session, expiredSessions) && (
+                          <span
+                            data-tip={EXPIRED_HINT}
+                            style={{ color: '#777', fontSize: '10px', border: '1px solid #555', borderRadius: '3px', padding: '0 4px' }}
+                          >
+                            expired
+                          </span>
                         )}
                         {/* Process facts, live scope only: memory · uptime · tty,
                             and a warning when the process is running but not

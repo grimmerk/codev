@@ -349,6 +349,21 @@ export const locateTranscript = (
   return null;
 };
 
+/**
+ * The transcript wherever an account has it, or null when it is gone:
+ * Claude Code deletes transcripts older than `cleanupPeriodDays` while
+ * `history.jsonl` keeps listing the session, and such a session cannot be
+ * resumed (#135). The ONE check behind both `codev session list`'s `✗` and
+ * the Sessions tab's `expired` marker, so the two cannot disagree.
+ */
+export const locateTranscriptAnywhere = (
+  accountDirs: string[],
+  project: string,
+  sessionId: string,
+  index: TranscriptIndex,
+): TranscriptLocation | null =>
+  locateTranscript(accountDirs, project, sessionId, { scanAllSlugs: index });
+
 // ---------------------------------------------------------------------------
 // Title
 // ---------------------------------------------------------------------------

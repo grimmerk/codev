@@ -629,7 +629,9 @@ no released build produces, and a real format change is a versioned migration's 
   "skip lines whose `forkedFrom.sessionId` is already indexed" is exact. (This note used to
   say only `--fork-session` creates duplicates; that was wrong.)
 - Expired sessions (transcript already cleaned up): the index keeps the text → results get an
-  "expired" badge (readable, not resumable).
+  "expired" badge (readable, not resumable). The badge itself shipped without the index (#135):
+  a row whose transcript no account has shows `expired` and refuses a resume; see
+  `claude-session-integration-design.md` § "Data Retention".
 
 ## 6. Batch 3 — add by feel
 

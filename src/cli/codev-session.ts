@@ -50,7 +50,7 @@ import {
   IdentityAccount,
   isFullSessionId,
   isSessionId,
-  locateTranscript,
+  locateTranscriptAnywhere,
   matchSessions,
   memoryArgFor,
   NO_TITLE,
@@ -412,9 +412,12 @@ const loadSessions = (
         // The project's own slug first; failing that, wherever a file with
         // this id is — through the shared index, so the directories are read
         // once and not once per session without a transcript.
-        locateTranscript(accountDirsFor(s, accounts), s.project, s.sessionId, {
-          scanAllSlugs: index,
-        })?.path ?? null,
+        locateTranscriptAnywhere(
+          accountDirsFor(s, accounts),
+          s.project,
+          s.sessionId,
+          index,
+        )?.path ?? null,
       live: liveById.get(s.sessionId) ?? null,
       lastActivityMs: 0,
     }))
@@ -1018,11 +1021,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               title: '',
               titleKind: 'none' as const,
               transcriptPath:
-                locateTranscript(
+                locateTranscriptAnywhere(
                   [accounts.find((a) => a.label === h.account)?.dir ?? '', ...accounts.map((a) => a.dir)].filter(Boolean),
                   h.project,
                   h.sessionId,
-                  { scanAllSlugs: index },
+                  index,
                 )?.path ?? null,
               live: null,
               lastActivityMs: 0,
