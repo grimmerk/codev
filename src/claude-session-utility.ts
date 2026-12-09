@@ -23,10 +23,10 @@ import {
   locateTranscript,
   memoryArgFor as sharedMemoryArgFor,
   readTranscriptTitle,
+  readTranscriptTitleAsync,
   resolveSessionIdentity,
   scanHistories,
   SessionIdentity,
-  titleFromRecords,
   TranscriptIndex,
 } from './cli/session-identity';
 import {
@@ -2253,6 +2253,28 @@ const runInBatches = async <T>(
   }
 };
 
+/** How long one whole-file grep may run: 5 s, plus 100 ms per MB, at most 60 s. */
+export const grepTimeoutMs = (sizeBytes: number): number =>
+  Math.min(60_000, 5_000 + Math.ceil(sizeBytes / (1024 * 1024)) * 100);
+
+// A failed grep used to be silent, which hid why the largest transcripts
+// never got a title. Logged once per file per run, not on every rescan.
+const loggedGrepFailures = new Set<string>();
+const logGrepFailureOnce = (
+  filePath: string,
+  pattern: string,
+  size: number,
+  timeout: number,
+  err: any,
+): void => {
+  if (loggedGrepFailures.has(filePath)) return;
+  loggedGrepFailures.add(filePath);
+  const why = err?.killed ? `timed out after ${timeout} ms` : String(err?.code ?? err?.message ?? err);
+  console.warn(
+    `[enrichment] grep ${pattern} failed on ${filePath} (${Math.round(size / 1048576)} MB): ${why}; retried on the next scan`,
+  );
+};
+
 // Read the last `bytes` of a file without spawning a process. Async so the
 // main process event loop is never blocked by transcript reads.
 const readTailUtf8 = async (
@@ -2290,18 +2312,25 @@ export const loadSessionEnrichment = async (
   // Shell-free (no interpolated paths anywhere near a shell). Resolves null
   // on real failures (timeout/spawn) so they are distinguishable from
   // no-match: grep exits 1 for "no match", a successful empty read.
+  // The timeout grows with the file: a flat 5 s failed every pass on an
+  // 89 MB transcript (one grep took 2.8–6.1 s under heavy swap), and a
+  // timed-out file is re-scanned on every call, so it never caught up.
   const grepFileP = (
     pattern: string,
     filePath: string,
+    size: number,
   ): Promise<string | null> =>
     new Promise((resolve) => {
+      const timeout = grepTimeoutMs(size);
       execFile(
         'grep',
         [pattern, filePath],
-        { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 },
+        { encoding: 'utf-8', timeout, maxBuffer: 10 * 1024 * 1024 },
         (err: any, stdout: string) => {
-          if (err && err.code !== 1) resolve(null);
-          else resolve(stdout || '');
+          if (err && err.code !== 1) {
+            logGrepFailureOnce(filePath, pattern, size, timeout, err);
+            resolve(null);
+          } else resolve(stdout || '');
         },
       );
     });
@@ -2355,25 +2384,25 @@ export const loadSessionEnrichment = async (
       toScan,
       25,
       async ({ session, jsonlPath, mtimeMs, size }) => {
-        // Title, ai-title, and PR-link greps run in parallel; the branch comes
-        // from an in-process tail read (~256KB reaches far beyond the old
-        // 50-line window — an active session's tail is often tool output with
-        // no gitBranch field: measured tail -5 hit 0, tail -20 hit 12).
-        const [titleOutput, aiTitleOutput, prLinkOutput, recapOutput, tailOutput] =
+        // The title is read back from the end of the file by the same scan
+        // the CLI uses (custom-title > ai-title, the LAST record of each);
+        // it stops at the last custom title, which Claude Code re-appends
+        // near the end, so a renamed 100 MB transcript costs one 1 MB read
+        // instead of two whole-file greps (which timed out on the largest
+        // ones and left them untitled). PR-link and recap greps run in
+        // parallel; the branch comes from an in-process tail read (~256KB
+        // reaches far beyond the old 50-line window — an active session's
+        // tail is often tool output with no gitBranch field: measured
+        // tail -5 hit 0, tail -20 hit 12).
+        const [found, prLinkOutput, recapOutput, tailOutput] =
           await Promise.all([
-            grepFileP('"type":"custom-title"', jsonlPath),
-            grepFileP('"type":"ai-title"', jsonlPath),
-            grepFileP('"type":"pr-link"', jsonlPath),
-            grepFileP('"subtype":"away_summary"', jsonlPath),
+            readTranscriptTitleAsync(jsonlPath, 1024 * 1024),
+            grepFileP('"type":"pr-link"', jsonlPath, size),
+            grepFileP('"subtype":"away_summary"', jsonlPath, size),
             readTailUtf8(jsonlPath, 256 * 1024),
           ]);
 
-        // Priority: custom-title > ai-title (the rule is shared with the CLI)
-        const found = titleFromRecords(
-          titleOutput ? lastLine(titleOutput) : undefined,
-          aiTitleOutput ? lastLine(aiTitleOutput) : undefined,
-        );
-        if (found.title) titles.set(session.sessionId, found.title);
+        if (found?.title) titles.set(session.sessionId, found.title);
 
         if (tailOutput) {
           const all = [...tailOutput.matchAll(/"gitBranch":"([^"]*)"/g)];
@@ -2437,8 +2466,7 @@ export const loadSessionEnrichment = async (
         // Mark fresh ONLY when every read succeeded — a timed-out or failed
         // pass stays unrecorded so the next call retries it.
         if (
-          titleOutput !== null &&
-          aiTitleOutput !== null &&
+          found !== null &&
           prLinkOutput !== null &&
           recapOutput !== null &&
           tailOutput !== null
