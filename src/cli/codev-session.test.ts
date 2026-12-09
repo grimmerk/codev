@@ -6,7 +6,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runSessionCli } from './codev-session';
+import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 
 // Record shapes follow real files (see session-identity.test.ts); values are invented.
@@ -74,6 +74,8 @@ const run = (...argv: string[]) => {
     env: () => ({}),
     // Never the real `ps`: a fixture pid could be a real process here.
     processes: () => new Map(),
+    // Never the real archive.
+    archiveRoot: () => path.join(tmp, 'archive'),
     ...selfDeps,
   });
   return { code, out, err, stdout: out.join('\n'), stderr: err.join('\n') };
@@ -1048,5 +1050,79 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
       `ARG:${prompt}`,
     ]);
     expect(runIt(b.oneTurnCommand).slice(0, 2)).toEqual([app, `CCD=${work.dir}`]);
+  });
+});
+
+// CodeV's transcript archive (cli/transcript-archive.ts) as the CLI uses it:
+// a session whose transcript Claude Code deleted but the archive kept.
+describe('an archived session', () => {
+  const ID_E = '44440000-eeee-4eee-8eee-000000000005';
+  let transcript: string;
+
+  const archive = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runArchiveCli(['archive', ...argv], {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      accounts: () => [main, work],
+      archiveRoot: () => path.join(tmp, 'archive'),
+    });
+    return { code, out, err, stdout: out.join('\n') };
+  };
+
+  beforeEach(async () => {
+    addSession(main, ID_E, api, {
+      title: 'archived talk',
+      at: 500,
+      extra: [said('assistant', ID_E, [{ type: 'text', text: 'kept in the archive' }])],
+    });
+    // Idle for a month: old enough to archive. The others stay fresh.
+    transcript = path.join(main.dir, 'projects', transcriptSlug(api), `${ID_E}.jsonl`);
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(transcript, old, old);
+  });
+
+  it('archive --dry-run counts without writing; archive writes; a second run has nothing to do', async () => {
+    const dry = await archive('--dry-run');
+    expect(dry.code).toBe(0);
+    expect(JSON.parse(dry.stdout)).toMatchObject({ dryRun: true, archived: 1, tooRecent: 3 });
+    expect(fs.existsSync(path.join(tmp, 'archive'))).toBe(false);
+
+    const real = await archive('--pretty');
+    expect(real.code).toBe(0);
+    expect(real.stdout).toContain('Archived 1');
+    expect(JSON.parse((await archive()).stdout)).toMatchObject({ archived: 0, upToDate: 1 });
+    expect((await archive('--force')).code).toBe(2);
+  });
+
+  it('is marked `a` (not ✗) once the transcript is gone; view reads the archive, resume restores it', async () => {
+    const original = fs.readFileSync(transcript);
+    expect((await archive()).code).toBe(0);
+    fs.unlinkSync(transcript);
+
+    const list = run('list', '--pretty');
+    const row = list.out.find((l) => l.startsWith(ID_E.slice(0, 8)));
+    expect(row).toMatch(/  a  /);
+    expect(row).not.toContain('✗');
+    const json = JSON.parse(run('list').stdout).sessions.find(
+      (x: { sessionId: string }) => x.sessionId === ID_E,
+    );
+    expect(json).toMatchObject({ transcriptPath: null });
+    expect(json.archivePath).toContain(`${ID_E}.jsonl.zst`);
+
+    const view = run('view', ID_E);
+    expect(view.code).toBe(0);
+    expect(JSON.parse(view.stdout).messages.map((m: { text: string }) => m.text)).toContain(
+      'kept in the archive',
+    );
+    // Reading restores nothing.
+    expect(fs.existsSync(transcript)).toBe(false);
+
+    const resume = run('resume', ID_E);
+    expect(resume.code).toBe(0);
+    expect(resume.stderr).toContain('Restored the transcript');
+    expect(resume.stdout).toContain(`--resume ${ID_E}`);
+    expect(fs.readFileSync(transcript).equals(original)).toBe(true);
   });
 });
