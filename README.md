@@ -237,6 +237,16 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
 
+### Remote Access over Tailscale
+
+Check on your Claude Code sessions from your phone or another computer — not a screen share, but a small CodeV page in the browser: the Sessions list with live status (sessions that need attention at the top), search, and each session's recent conversation. It reaches only your own tailnet through **Tailscale Serve**, never the public internet.
+
+- Settings → **Remote** → turn on **Remote access** (off by default; needs Tailscale running and logged in, with MagicDNS and HTTPS on). CodeV adds one Serve entry on HTTPS port 8443 (configurable) to its own server on `127.0.0.1:55790`, and removes only that entry when you turn it off.
+- **Copy pairing link** and open it once on each device (it carries a secret — send it only to yourself). A device must be logged in to Tailscale as an allowed login (default: the Mac's own). **Rotate token** unpairs every device.
+- The reply box is disabled until the session-reply module is wired in.
+
+Design, threat model and limits: [docs/remote-access-design.md](docs/remote-access-design.md).
+
 ### Embedded Terminal
 
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
