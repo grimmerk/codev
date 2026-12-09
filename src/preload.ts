@@ -113,6 +113,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),
+  searchTranscripts: (query: string) => ipcRenderer.invoke('search-transcripts', query),
+  getTranscriptIndexStatus: () => ipcRenderer.invoke('get-transcript-index-status'),
   detectActiveSessions: () => ipcRenderer.invoke('detect-active-sessions'),
   detectTerminalApps: (pidMap: Record<string, number>, entrypointMap?: Record<string, string>) => ipcRenderer.invoke('detect-terminal-apps', pidMap, entrypointMap),
   scanClosedVSCodeSessions: (activeSessionIds: string[]) => ipcRenderer.invoke('scan-closed-vscode-sessions', activeSessionIds),

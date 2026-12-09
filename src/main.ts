@@ -32,6 +32,7 @@ import { AIAssistantUIMode, isDebug } from './utility';
 import {
   readClaudeSessions,
   searchClaudeSessions,
+  searchTranscriptSessions,
   detectActiveSessions,
   openSession,
   copyResumeCommand,
@@ -116,6 +117,13 @@ import {
   readTranscriptTail,
 } from './transcript-pages';
 import { initRemoteAccess } from './remote-access/main-wiring';
+import {
+  initTranscriptIndex,
+  searchTranscriptIndex,
+  startTranscriptIndexer,
+  stopTranscriptIndexer,
+  transcriptIndexStatus,
+} from './transcript-index-service';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -1649,6 +1657,18 @@ const trayToggleEvtHandler = async () => {
     });
   }, 20000);
 
+  // Full-text transcript index (native/codev-index): kept fresh in the
+  // background at low priority; disabled, with one log line, when the binary
+  // is not there (a dev checkout without `cargo build`).
+  initTranscriptIndex({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+  });
+  startTranscriptIndexer(() =>
+    getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+  );
+
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
     showSwitcherWindow();
@@ -2458,6 +2478,8 @@ app.once('before-quit', () => {
   // The enrichment cache is written a few seconds after a scan; do not lose
   // the last scan of the run to a quit that lands inside that window.
   flushEnrichmentCache();
+  // An interrupted index update loses only its uncommitted batch.
+  stopTranscriptIndexer();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2845,6 +2867,17 @@ ipcMain.handle('get-claude-sessions', (_event, limit?: number) => {
 ipcMain.handle('search-claude-sessions', (_event, query: string) => {
   return searchClaudeSessions(query);
 });
+
+// `text:` queries: the full-text index proposes and orders the sessions, the
+// rest of the query filters them (claude-session-utility.ts).
+ipcMain.handle('search-transcripts', (_event, query: string) => {
+  if (typeof query !== 'string') {
+    return { ok: false, reason: 'error', message: 'bad query' };
+  }
+  return searchTranscriptSessions(query, searchTranscriptIndex);
+});
+
+ipcMain.handle('get-transcript-index-status', () => transcriptIndexStatus());
 
 ipcMain.handle('get-sessions-by-ids', (_event, ids: string[]) => {
   if (!Array.isArray(ids)) return [];

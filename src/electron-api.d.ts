@@ -286,6 +286,17 @@ interface IElectronAPI {
       }
     >;
   }>;
+  /** `text:` queries — the full-text index's sessions, best first (docs/transcript-search-design.md). */
+  searchTranscripts: (
+    query: string,
+  ) => Promise<import('./claude-session-utility').TranscriptSearchResponse>;
+  getTranscriptIndexStatus: () => Promise<{
+    available: boolean;
+    binary: string | null;
+    indexDir: string;
+    updating: boolean;
+    lastUpdate: { at: number; ok: boolean; summary: string } | null;
+  }>;
   detectActiveSessions: () => Promise<{
     activeMap: Record<string, number>;
     vscodeSessions: any[];

@@ -20,6 +20,7 @@ import {
 import {
   compileQuery,
   emptyQuery,
+  hasFullText,
   highlightNeedles,
   isEmptyQuery,
   matchedInTitle,
@@ -39,12 +40,19 @@ import {
   userPromptLines,
 } from './session-preview';
 import TerminalTab from './terminal-tab';
+import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
 type SearchHit = Awaited<
   ReturnType<Window['electronAPI']['searchClaudeSessions']>
 >['snippets'][string];
+/** A `text:` search's answer, for the query that asked it. */
+type FullTextState = {
+  query: string;
+  pending: boolean;
+  response: Awaited<ReturnType<Window['electronAPI']['searchTranscripts']>> | null;
+};
 type ListsResponse = Awaited<ReturnType<Window['electronAPI']['getSessionLists']>>;
 /** Shape every list mutation returns (save / delete / rename). */
 type ListsWriteResult = {
@@ -797,6 +805,9 @@ function SwitcherApp() {
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
+  // `text:` mode (full-text index): a separate result set, best match first.
+  const [fullText, setFullText] = useState<FullTextState | null>(null);
+  const fullTextRef = useRef<FullTextState | null>(null);
   // The query those snippets answer: while a new query's search is in
   // flight they still belong to the previous one.
   const searchSnippetsQueryRef = useRef('');
@@ -1085,12 +1096,41 @@ function SwitcherApp() {
   // results (issue #131). Deep matches outside the loaded list are appended,
   // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
+    // `text:` mode: the index decides which sessions and in what order; the
+    // main side already applied every other term but `is:`, which only this
+    // side can judge (docs/transcript-search-design.md). Until the first
+    // answer for a new query lands, the previous answer stays on screen.
+    const parsedQ = parseQuery(query);
+    if (hasFullText(parsedQ)) {
+      const res = fullTextRef.current?.response;
+      if (!res || res.ok === false) return [];
+      const loaded = new Map(allItems.map((s: any) => [s.sessionId, s]));
+      const liveIds = liveSessionIds();
+      const isMatcher =
+        parsedQ.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsedQ.is }) : null;
+      return res.sessions
+        .map((s: any) => ({
+          ...(loaded.get(s.sessionId) ?? s),
+          isActive: s.sessionId in activeStateRef.current,
+          activePid: activeStateRef.current[s.sessionId],
+        }))
+        .filter(
+          (s: any) =>
+            !isMatcher ||
+            isMatcher.test({
+              sessionId: s.sessionId,
+              text: '',
+              isLive: isRunning(s, liveIds),
+              isPinned: s.sessionId in sessionMarks.pins,
+            }),
+        );
+    }
     if (!query.trim()) return filterSessionsByQuery(allItems, query);
     // Title hits first, each group in the order below
     // produced (recency, or match time). A row counts as a title hit when
     // this side sees the query in its title, or the main side said so (it
     // knows titles of sessions this side has not enriched yet).
-    const parsed = parseQuery(query);
+    const parsed = parsedQ;
     return titleMatchesFirst(
       filterSessionsByQuery(allItems, query),
       (s: any) =>
@@ -1219,7 +1259,40 @@ function SwitcherApp() {
     const seq = ++deepSearchSeqRef.current;
     if (!query.trim()) {
       setSearchSnippets({});
+      fullTextRef.current = null;
+      setFullText(null);
       return;
+    }
+    if (hasFullText(parseQuery(query))) {
+      // Full-text mode: one index search per pause in typing. The main side
+      // kills a search still running when the next arrives, and the sequence
+      // check drops any answer that is no longer for the current query.
+      setSearchSnippets({});
+      searchSnippetsRef.current = {};
+      const pending = { query, pending: true, response: fullTextRef.current?.response ?? null };
+      fullTextRef.current = pending;
+      setFullText(pending);
+      deepSearchTimerRef.current = setTimeout(async () => {
+        const res = await window.electronAPI.searchTranscripts(query);
+        if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
+        if (res && res.ok === false && res.reason === 'cancelled') return;
+        const next = { query, pending: false, response: res ?? null };
+        fullTextRef.current = next;
+        setFullText(next);
+        setDeepSearchRev((r) => r + 1);
+        if (res?.ok) {
+          const loaded = new Set(allSessionsRef.current.map((s: any) => s.sessionId));
+          const appended = res.sessions.filter((s: any) => !loaded.has(s.sessionId));
+          if (appended.length > 0) {
+            window.electronAPI.loadSessionEnrichment(appended).then(applyEnrichment);
+          }
+        }
+      }, 250);
+      return;
+    }
+    if (fullTextRef.current) {
+      fullTextRef.current = null;
+      setFullText(null);
     }
     deepSearchTimerRef.current = setTimeout(async () => {
       const res = await window.electronAPI.searchClaudeSessions(query);
@@ -1298,6 +1371,9 @@ function SwitcherApp() {
   const isSearchingSessions = sessionSearchValue.trim().length > 0;
   // One parse per render for everything that highlights or annotates a row.
   const parsedSearch = parseQuery(sessionSearchValue);
+  const isFullTextSearch = hasFullText(parsedSearch);
+  const fullTextMatches =
+    fullText?.response && fullText.response.ok ? fullText.response.matches : {};
   const searchHighlightWords = highlightNeedles(parsedSearch);
   const searchWordsLower = searchHighlightWords.map((w) => w.toLowerCase());
   // One rule for every length-capped line in a row: while searching, the window
@@ -3227,6 +3303,41 @@ function SwitcherApp() {
               <div>
                 bare words search everything; a session id matches by prefix (4+ hex chars); every term must hold
               </div>
+              <div>
+                <span style={{ color: '#ddd' }}>text:</span>x{'  '}
+                <span style={{ color: '#ddd' }}>text:"two words"</span>
+                {'  '}— full text: everything you and Claude SAID in every transcript (English, 中文, 日本語),
+                best match first; the other terms still filter
+              </div>
+            </div>
+          )}
+          {isFullTextSearch && (
+            <div style={{ margin: '4px 15px 0', color: '#999', fontSize: '11px' }}>
+              {(() => {
+                const res = fullText?.response;
+                if (!res) return 'full text · searching…';
+                if (res.ok === false) {
+                  return res.reason === 'unavailable' ? (
+                    <span style={{ color: '#e0b060' }}>
+                      ⚠ full-text search is not available in this build (codev-index is missing)
+                    </span>
+                  ) : (
+                    <span style={{ color: '#e0b060' }}>⚠ full-text search failed: {res.message}</span>
+                  );
+                }
+                const age = describeAge(indexAgeMs(res.indexCheckedAt, Date.now()));
+                return (
+                  <>
+                    full text · {res.sessions.length} session{res.sessions.length === 1 ? '' : 's'}
+                    {res.totalSessions > res.sessions.length && res.sessions.length === 100
+                      ? ` (best 100 of ${res.totalSessions})`
+                      : ''}
+                    {' '}· best match first · index {age}
+                    {res.indexComplete ? '' : ' (still building)'}
+                    {fullText?.pending ? ' · searching…' : ''}
+                  </>
+                );
+              })()}
             </div>
           )}
           {parsedSearch.ignored.length > 0 && (
@@ -3978,6 +4089,36 @@ function SwitcherApp() {
                           </span>
                         )}
                       </div>
+                      );
+                    })()}
+                    {/* Full-text (`text:`) hit: the best message's snippet, with
+                        who said it and how many messages in the session match. */}
+                    {isFullTextSearch && (() => {
+                      const ft = fullTextMatches[session.sessionId];
+                      const sn = ft?.snippets[0];
+                      if (!ft || !sn) return null;
+                      const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
+                      return (
+                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                          <span style={SNIPPET_LINE_STYLE}>
+                            <span
+                              style={SNIPPET_MARKER_STYLE}
+                              data-tip={`${ft.hits} matching message${ft.hits === 1 ? '' : 's'} in this session${Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : ''}`}
+                            >
+                              {sn.role === 'user' ? 'you said' : 'claude said'}
+                              {ft.hits > 1 ? ` · ${ft.hits}` : ''}
+                            </span>{' '}
+                            {snippetPieces(sn.text, sn.highlights).map((p, i) =>
+                              p.hit ? (
+                                <mark key={i} style={SEARCH_HIGHLIGHT_STYLE}>
+                                  {p.text}
+                                </mark>
+                              ) : (
+                                <span key={i}>{p.text}</span>
+                              ),
+                            )}
+                          </span>
+                        </div>
                       );
                     })()}
                     {/* Matched-prompt snippet (main-side deep search) — shown when the
