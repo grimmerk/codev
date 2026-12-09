@@ -41,7 +41,12 @@ let live: { at: number; report: LiveSessionsReport | null; pending: Promise<void
   pending: null,
 };
 
-/** The `ps` join, shared by concurrent callers; the last good report survives a failure. */
+/**
+ * The `ps` join, shared by concurrent callers; the last good report survives
+ * a failure. Stale-while-refreshing: once there is a report, a request never
+ * waits for `ps` (measured 1.3–2.3 s per join with 50 live sessions) — it
+ * gets the last one and the refresh runs behind it.
+ */
 const liveReport = async (): Promise<LiveSessionsReport | null> => {
   if (Date.now() - live.at < LIVE_TTL_MS) return live.report;
   if (!live.pending) {
@@ -54,7 +59,7 @@ const liveReport = async (): Promise<LiveSessionsReport | null> => {
         live = { ...live, at: Date.now(), pending: null };
       });
   }
-  await live.pending;
+  if (!live.report) await live.pending;
   return live.report;
 };
 
