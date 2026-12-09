@@ -305,10 +305,12 @@ export const mergeTermStatus = (
   return { ...hookStatuses, [term.sessionId]: entry };
 };
 
+// Claude Code's own msg already says what it wants ("answer: …"), so the
+// label names only the kind.
 const KIND_LABELS: Record<BlockedKind, string> = {
-  permission: 'Waiting for permission',
-  question: 'Waiting for your answer',
-  auth: 'Waiting for sign-in',
+  permission: 'Waiting (permission)',
+  question: 'Waiting (question)',
+  auth: 'Waiting (sign-in)',
 };
 
 /**

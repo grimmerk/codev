@@ -329,7 +329,7 @@ describe('row text', () => {
       'Done: greeted the user — reported by the program (OSC 7501)',
     );
     expect(programStatusTip(entry('blocked', { kind: 'permission', msg: 'run tests' }))).toMatch(
-      /^Waiting for permission: run tests/,
+      /^Waiting \(permission\): run tests/,
     );
     expect(programStatusTip(entry('working'))).toMatch(/^Working —/);
   });

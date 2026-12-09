@@ -233,7 +233,7 @@ This is a stepping stone for issue #66 item #5 (VS Code Claude Code session supp
 
 **What CodeV does.** CodeV's own terminal (the Term tab, xterm.js) now supports the protocol. For the session running in the Term tab, the dot comes from Claude Code itself rather than from the hooks, and the row shows the program's line:
 
-- the dot's tooltip says the state and the line (`Done: <summary>`, `Waiting for your answer: <question>`);
+- the dot's tooltip says the state and the line (`Done: <summary>`, `Waiting (question): answer: <question>`);
 - while the program is blocked with a reason, the row's third line shows it (`⏸ <question>`) in place of the last reply or recap.
 
 Sessions in other terminals (iTerm2, Ghostty, Terminal.app, cmux) are not affected: CodeV is not on their pty, so it cannot see their reports. Hooks stay the only source there.
@@ -260,7 +260,7 @@ Code: `src/program-status.ts` (pure: probe handler, parser, record, merge, row t
 
 ### The probe and its timing
 
-Claude Code sends `OSC 7501 ; ?` and then `CSI c` (DA1) as a sentinel. If the DA1 answer arrives first, it decides the terminal does not support the protocol and never reports. xterm.js runs OSC handlers in stream order, and the handler answers the probe synchronously, so the 7501 answer is written to the pty before xterm.js reaches the `CSI c`. The answer is a bare `OSC 7501 ; ? ST`. By the spec, a bare `?` means "all five states and all three kinds", which is what CodeV accepts. A test runs the real xterm.js parser and checks the order. Replaying four captured Claude Code 2.1.341 streams (kept private) through it gave the same order, and 15 of 15 reports parsed.
+Claude Code sends `OSC 7501 ; ?` and then `CSI c` (DA1) as a sentinel. If the DA1 answer arrives first, it decides the terminal does not support the protocol and never reports. xterm.js runs OSC handlers in stream order, and the handler answers the probe synchronously, so the 7501 answer is written to the pty before xterm.js reaches the `CSI c`. The answer is a bare `OSC 7501 ; ? ST`. By the spec, a bare `?` means "all five states and all three kinds", which is what CodeV accepts. A test runs the real xterm.js parser and checks the order. In a dev build with Claude Code 2.1.341, the Term tab received idle, working, blocked (`kind=question`), done (with its summary) and the `clear` on `/exit`. Replaying four captured Claude Code 2.1.341 streams (kept private) through it gave the same order, and 15 of 15 reports parsed.
 
 ### Parsing rules (spec, applied as written)
 
