@@ -1887,7 +1887,9 @@ function SwitcherApp() {
     return items;
   };
   // One keyboard-reachable chip: Enter / Space act like a click, and a mouse
-  // press never takes focus from the search box.
+  // press never takes focus from the search box. The click stops at the chip
+  // because `rename` opens a dialog: the document-level click handler would
+  // otherwise pull focus back to the search box (same as `save list…`).
   const headerChip = (
     label: string,
     tip: string,
