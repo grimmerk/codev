@@ -25,7 +25,8 @@ export type ScopedField =
   | 'msg'
   | 'project'
   | 'account'
-  | 'recap';
+  | 'recap'
+  | 'group';
 
 const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'title',
@@ -34,6 +35,18 @@ const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'project',
   'account',
   'recap',
+  'group',
+]);
+
+/**
+ * Scoped fields only the renderer can judge: `group:` reads the pin store,
+ * which lives there (item 18). Together with `is:` these are the terms the
+ * main-side search leaves out and the renderer applies to what comes back —
+ * both sides split a query through `mainSideQuery` / `rendererOnlyQuery`, so
+ * the two halves cannot disagree about which term belongs to whom.
+ */
+const RENDERER_ONLY_FIELDS: ReadonlySet<ScopedField> = new Set<ScopedField>([
+  'group',
 ]);
 const HAS_VALUES: ReadonlySet<string> = new Set([
   'pr',
@@ -370,6 +383,8 @@ export interface QueryTarget {
   hasPr?: boolean;
   isLive?: boolean;
   isPinned?: boolean;
+  /** The pin's group name (`groupKeyOf`), for `group:`; absent when ungrouped or unpinned. */
+  group?: string;
   lastTimestamp?: number;
   /**
    * The repos this session is known to be about (`owner/repo`, any case):
@@ -544,6 +559,23 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
   return { test, query };
 };
 
+/** The part of a query the main-side search can judge (everything but `is:` and `group:`). */
+export const mainSideQuery = (q: ParsedQuery): ParsedQuery => ({
+  ...q,
+  is: [],
+  fields: q.fields.filter((f) => !RENDERER_ONLY_FIELDS.has(f.field)),
+});
+
+/**
+ * The rest: what the renderer must still apply to a main-side match — `is:`
+ * and `group:`. Null when the query has none, so the caller can skip it.
+ */
+export const rendererOnlyQuery = (q: ParsedQuery): ParsedQuery | null => {
+  const fields = q.fields.filter((f) => RENDERER_ONLY_FIELDS.has(f.field));
+  if (q.is.length === 0 && fields.length === 0) return null;
+  return { ...emptyQuery(), is: [...q.is], fields };
+};
+
 /**
  * Strings worth highlighting in a matched row: bare words, scoped values, and
  * the `#N` / `/pull/N` spellings of each PR reference. Highlighting is
@@ -551,7 +583,11 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
  * for another reason — so it deliberately does not re-run the matcher.
  */
 export const highlightNeedles = (q: ParsedQuery): string[] => {
-  const out = [...q.words, ...q.fields.map((f) => f.value)];
+  // A `group:` value names the pin's group, which is not text on the row.
+  const out = [
+    ...q.words,
+    ...q.fields.filter((f) => f.field !== 'group').map((f) => f.value),
+  ];
   for (const r of q.prRefs) {
     out.push(`#${r.number}`, `/pull/${r.number}`, `/issues/${r.number}`);
   }
