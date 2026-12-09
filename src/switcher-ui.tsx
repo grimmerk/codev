@@ -22,9 +22,11 @@ import {
   emptyQuery,
   highlightNeedles,
   isEmptyQuery,
+  matchedInTitle,
   matchesSessionId,
   parseQuery,
   sessionRepos,
+  titleMatchesFirst,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
@@ -795,6 +797,9 @@ function SwitcherApp() {
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
+  // The query those snippets answer: while a new query's search is in
+  // flight they still belong to the previous one.
+  const searchSnippetsQueryRef = useRef('');
   // The hook statuses as last received. The dot colour is a function of the
   // clock as well (the stale-working rule, #110), so it is re-derived from
   // these on a timer — nothing else fires while a session just sits.
@@ -1017,6 +1022,10 @@ function SwitcherApp() {
   // captured fields, and the two things only this side can judge — `is:live`
   // (the ps join) and `is:pinned` (the pin store). The session id is
   // searchable too, by the prefix rule in matchesSessionId (#142).
+  // The title a row is searched (and ranked) by: enrichment first, else what
+  // a saved list captured for a member whose session is gone.
+  const searchTitleOf = (s: any): string | undefined =>
+    customTitles[s.sessionId] || (s.__listMember as SessionListMember | undefined)?.title;
   const filterSessionsLocally = (allItems: any[], query: string) => {
     const parsed = parseQuery(query);
     if (isEmptyQuery(parsed)) return allItems;
@@ -1032,7 +1041,7 @@ function SwitcherApp() {
       // A saved-list member whose session is gone has only what was captured;
       // search those fields too, or a query on its captured title drops it.
       const captured = s.__listMember as SessionListMember | undefined;
-      const title = customTitles[id] || captured?.title;
+      const title = searchTitleOf(s);
       const branch = branches[id] || captured?.branch;
       const recap = recaps[id]?.text || captured?.recap?.text;
       const prompts = [s.firstUserMessage, s.lastUserMessage, captured?.lastUserMessage].filter(
@@ -1074,8 +1083,23 @@ function SwitcherApp() {
 
   // Union of the local field filter and the latest main-side full-prompt search
   // results (issue #131). Deep matches outside the loaded list are appended,
-  // then everything re-sorts into the usual recency order.
+  // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
+    if (!query.trim()) return filterSessionsByQuery(allItems, query);
+    // Title hits first, each group in the order below
+    // produced (recency, or match time). A row counts as a title hit when
+    // this side sees the query in its title, or the main side said so (it
+    // knows titles of sessions this side has not enriched yet).
+    const parsed = parseQuery(query);
+    return titleMatchesFirst(
+      filterSessionsByQuery(allItems, query),
+      (s: any) =>
+        matchedInTitle(searchTitleOf(s), parsed, sessionRepos(prLinks[s.sessionId]?.prUrl)) ||
+        (searchSnippetsQueryRef.current === query &&
+          !!searchSnippetsRef.current[s.sessionId]?.reasons?.includes('title')),
+    );
+  };
+  const filterSessionsByQuery = (allItems: any[], query: string) => {
     // Pins outside the loaded window are only in the by-id fetch, and their
     // title / branch / PR live in renderer enrichment the main-side prompt
     // search cannot see — without widening the candidate set here, searching
@@ -1203,6 +1227,7 @@ function SwitcherApp() {
       if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
       deepMatchesRef.current = res?.sessions || [];
       searchSnippetsRef.current = res?.snippets || {};
+      searchSnippetsQueryRef.current = query;
       setSearchSnippets(res?.snippets || {});
       // Bump a revision instead of filtering here. This callback was created
       // ~180ms + one IPC round-trip ago and closes over the enrichment maps of

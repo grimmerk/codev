@@ -120,6 +120,16 @@ Pure CSS in `switcher-ui.tsx`.
 - Perf: scanning 6.7MB of in-memory strings ≈ 5–20ms/query, imperceptible behind a debounce;
   **does not touch the list-refresh path** (that cost is issue #106's IPC/process-scan/
   enrichment — orthogonal).
+- **Order of the results (added after 1.0.102): title hits first.** A session whose title
+  the query hit (a bare word, a PR reference, or a `title:` term — `matchedInTitle` in
+  `session-search.ts`, read off `explainMatch`, the same per-field answer as the row's reason
+  marker) is listed before the sessions that matched only elsewhere; each group keeps the
+  order it had (recency, or match time with "sort by match"). Both paths apply it: the main
+  side ranks before its 100-result cap, so an old title hit is not cut off by newer
+  prompt-only hits (past the cap it tests only sessions whose title is hit, which kept a
+  common word at ~33 ms over 889 sessions instead of 187 ms for a full scan), and the
+  renderer ranks the union, counting a row as a title hit when either side saw it. A saved
+  list being viewed keeps its captured order.
 
 ### 4.3 C1: junk-session folding
 
