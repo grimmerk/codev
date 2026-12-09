@@ -3,6 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ENRICHMENT_CACHE_VERSION } from './enrichment-cache';
+
 // The main-side search (`searchClaudeSessions`) over a throw-away HOME: one
 // account's history.jsonl and an enrichment cache holding the titles. Every
 // path the module reads hangs off os.homedir(), which follows $HOME, so the
@@ -38,7 +40,7 @@ const writeFixture = (titles: Record<string, string>) => {
   fs.mkdirSync(config, { recursive: true });
   fs.writeFileSync(
     path.join(config, 'enrichment-cache.json'),
-    JSON.stringify({ version: 2, sessions }),
+    JSON.stringify({ version: ENRICHMENT_CACHE_VERSION, sessions }),
   );
 };
 
