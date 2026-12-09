@@ -406,6 +406,7 @@ CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged tes
 | Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only |
 | Global shortcuts | `⌃⌘R/T/E/C/I` | the same with `⌥` added: `⌃⌥⌘R` … |
 | Tray and window titles | `CodeV` | `CodeV [<name>]` |
+| Auto-update (packaged build) | on | off, so a test build is never replaced by the release |
 
 Each instance (the installed app, and each name) allows one process: a second launch of the same one shows the first one's switcher and quits (issue #150). A test instance starts with Remote Access off. Turned on, it uses the same default local port (55790) and this Mac's Tailscale Serve, so turn it on in only one of the two (or give the test instance other ports in its Settings → Remote).
 

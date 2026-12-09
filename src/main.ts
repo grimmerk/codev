@@ -1673,8 +1673,11 @@ const trayToggleEvtHandler = async () => {
   // LSUIElement=true in Info.plist starts as accessory (no dock icon).
   // 'regular' adds dock icon + running dot + App Switcher.
 
-  // Auto-update: check for updates via update.electronjs.org (non-MAS only)
-  if (!isMAS()) {
+  // Auto-update: check for updates via update.electronjs.org (non-MAS only).
+  // Not in a test instance: it would replace the test build with the release.
+  if (INSTANCE_NAME) {
+    console.log('[instance] test instance: auto-update is off');
+  } else if (!isMAS()) {
     try {
       const { updateElectronApp, UpdateSourceType } = require('update-electron-app');
       updateElectronApp({
