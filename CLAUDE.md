@@ -107,5 +107,6 @@ CodeV is an Electron menu bar app with three main features:
 | `⌃+⌘+T` | Terminal tab (toggle) |
 | `⌃+⌘+E` | AI Insight |
 | `⌃+⌘+C` | AI Chat |
+| `⌃+⌘+I` | Copy the front terminal tab's session reference (no window) |
 
 All customizable in Settings → Shortcuts.

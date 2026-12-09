@@ -111,6 +111,8 @@ interface IElectronAPI {
   setBannerSeen: () => void;
   invokeVSCode: (path: string, option: string) => void;
   hideApp: () => void;
+  /** Tell main which switcher tab is showing (the copy-session shortcut reads it). */
+  reportSwitcherMode: (mode: string) => void;
   openFolderSelector: () => void;
   closeAppClick: () => void;
   popupAlert: (alert: string) => void;
@@ -374,9 +376,9 @@ interface IElectronAPI {
   searchConversations: (searchTerm: string) => Promise<any>;
 
   // Keyboard shortcuts
-  getShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string }>;
+  getShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
   setShortcut: (key: string, accelerator: string) => Promise<{ success: boolean; error?: string }>;
-  resetShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string }>;
+  resetShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
   pauseShortcut: (key: string) => Promise<void>;
   resumeShortcut: (key: string) => Promise<void>;
 
