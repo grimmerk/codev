@@ -510,6 +510,7 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 | `Page Up` / `Page Down` | Jump 5 items |
 | `Enter` | Open/resume selected session |
 | `Esc` | Clear search, or hide window |
+| `⌘O` | Conversation of the selected session, with a reply box |
 
 ## Settings
 
@@ -737,6 +738,12 @@ reference of the selected row), and a detail view shows the same fields (`⌘I` 
   that function then runs. `session-transcript.ts` reads the last messages,
   `session-self.ts` works out which session the caller is running in.
 
+### Conversation view and reply (`⌘O`)
+
+A full-window view of one session's transcript, read backwards in pages by the main
+process, with a box that types a reply into the session's own terminal (matched by
+tty only) or resumes a stopped session with the reply as its first prompt. Design,
+paging, routing and safety rules: `docs/session-detail-view-design.md`.
 ### Copy the front tab's session (`⌃⌘I`)
 
 A global shortcut that copies the reference (`title (full id)`, the same text as `⌘⇧C`)
