@@ -2314,6 +2314,27 @@ export const findTranscriptPath = (
   );
 };
 
+/**
+ * A session's custom or AI title, or '' when it has none: the enrichment
+ * cache when the Sessions tab has loaded it, else read back from the end of
+ * the transcript (low milliseconds, see getSessionIdentity). The notch pill
+ * names a waiting session with it.
+ */
+export const sessionTitleOf = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): string => {
+  const cached = cachedCustomTitles?.get(sessionId);
+  if (cached) return cached;
+  const file = locateTranscript(
+    transcriptSearchDirs(sessionId, accountLabel),
+    project,
+    sessionId,
+  )?.path;
+  return file ? readTranscriptTitle(file).title : '';
+};
+
 /** Config dirs to look for a session's transcript in, best first. */
 const transcriptSearchDirs = (
   sessionId: string,
