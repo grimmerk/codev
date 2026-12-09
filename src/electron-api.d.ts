@@ -433,6 +433,8 @@ interface IElectronAPI {
   terminalSpawn: (options: { cwd?: string; cols?: number; rows?: number }) => void;
   terminalAttach: (cols: number, rows: number) => void;
   terminalInput: (data: string) => void;
+  /** One OSC 7501 report the Term tab saw (not the probe), unparsed. */
+  terminalProgramStatus: (payload: string) => void;
   terminalResize: (cols: number, rows: number) => void;
   terminalIsSpawned: () => Promise<boolean>;
   terminalKill: () => void;
