@@ -1,0 +1,1319 @@
+//! The index itself: schema, incremental update, search, stats.
+//!
+//! Layout of `--index <dir>` (created 0700 — it holds private text):
+//!   <dir>/update.lock   held by a running `update`; a second one exits at once
+//!   <dir>/checked-at    epoch ms of the last `update` that found nothing to do
+//!   <dir>/tantivy/      the tantivy index; its commit payload is the per-file
+//!                       state below, so documents and the state that says
+//!                       which bytes they came from are committed atomically
+//!                       — a crash can lose work, never duplicate or skip it.
+//!
+//! One document per spoken message (see `extract.rs` for what counts).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tantivy::collector::{Collector, SegmentCollector};
+use tantivy::columnar::{Column, StrColumn};
+use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::schema::{
+    Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value as _, FAST, STORED, STRING,
+};
+use tantivy::snippet::SnippetGenerator;
+use tantivy::tokenizer::TextAnalyzer;
+use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
+
+use crate::extract::{extract_line, may_hold_message};
+use crate::time::parse_iso_ms;
+use crate::tokenizer::{tokenize, CodevTokenizer};
+
+/// Bump when the schema, the tokenizer or the extraction rules change: an
+/// index built under another version is rebuilt from scratch.
+pub const SCHEMA_VERSION: u32 = 1;
+const TOKENIZER: &str = "codev";
+
+pub type Res<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(context: &str) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{context}: {e}")
+}
+
+#[derive(Clone, Copy)]
+struct Fields {
+    path: Field,
+    session_id: Field,
+    account: Field,
+    project: Field,
+    role: Field,
+    ts: Field,
+    ts_iso: Field,
+    offset: Field,
+    text: Field,
+}
+
+fn build_schema() -> (Schema, Fields) {
+    let mut b = Schema::builder();
+    let text_opts = TextOptions::default()
+        .set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(TOKENIZER)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        )
+        .set_stored();
+    let f = Fields {
+        // The transcript's absolute path: what an update deletes by.
+        path: b.add_text_field("path", STRING),
+        session_id: b.add_text_field("session_id", STRING | STORED | FAST),
+        account: b.add_text_field("account", STRING | STORED),
+        project: b.add_text_field("project", STORED),
+        role: b.add_text_field("role", STRING | STORED),
+        ts: b.add_i64_field("ts", FAST | STORED),
+        ts_iso: b.add_text_field("ts_iso", STORED),
+        // Byte offset of the line in its transcript, for a later "jump to".
+        offset: b.add_u64_field("offset", STORED),
+        text: b.add_text_field("text", text_opts),
+    };
+    (b.build(), f)
+}
+
+fn fields_of(schema: &Schema) -> Res<Fields> {
+    let g = |n: &str| schema.get_field(n).map_err(|e| format!("schema: {e}"));
+    Ok(Fields {
+        path: g("path")?,
+        session_id: g("session_id")?,
+        account: g("account")?,
+        project: g("project")?,
+        role: g("role")?,
+        ts: g("ts")?,
+        ts_iso: g("ts_iso")?,
+        offset: g("offset")?,
+        text: g("text")?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// State (the commit payload)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub schema: u32,
+    pub updated_at: i64,
+    /// False when the last update stopped at its time limit with work left.
+    pub complete: bool,
+    pub roots: BTreeMap<String, String>,
+    pub files: BTreeMap<String, FileState>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileState {
+    /// Bytes seen through end of file on the last read.
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub ino: u64,
+    /// Byte offset just past the last COMPLETE line indexed.
+    pub offset: u64,
+    /// FNV-1a of the `tail_len` bytes before `offset`: if they changed, the
+    /// file was rewritten rather than appended to, and is indexed again.
+    pub tail_len: u32,
+    pub tail_hash: u64,
+    pub session_id: String,
+    pub account: String,
+    pub project: String,
+    pub messages: u64,
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn iso(ms: i64) -> Value {
+    if ms <= 0 {
+        return Value::Null;
+    }
+    // civil_from_days (Hinnant), UTC.
+    let days = ms.div_euclid(86_400_000);
+    let rem = ms.rem_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    Value::String(format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3_600_000,
+        rem / 60_000 % 60,
+        rem / 1000 % 60,
+        rem % 1000
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Opening
+// ---------------------------------------------------------------------------
+
+/// Create `dir` (and parents) and make it owner-only.
+pub fn ensure_private_dir(dir: &Path) -> Res<()> {
+    fs::create_dir_all(dir).map_err(err("create index dir"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(err("chmod index dir"))?;
+    }
+    Ok(())
+}
+
+fn tantivy_dir(index_dir: &Path) -> PathBuf {
+    index_dir.join("tantivy")
+}
+
+fn register(index: &Index) {
+    index.tokenizers().register(TOKENIZER, TextAnalyzer::from(CodevTokenizer));
+}
+
+fn read_state(index: &Index) -> Res<Option<State>> {
+    let metas = index.load_metas().map_err(err("read index meta"))?;
+    Ok(metas.payload.as_deref().and_then(|p| serde_json::from_str(p).ok()))
+}
+
+/// Open the index for writing, (re)creating it when it is missing or was
+/// built under another `SCHEMA_VERSION`.
+fn open_for_update(index_dir: &Path) -> Res<(Index, State, bool)> {
+    let tdir = tantivy_dir(index_dir);
+    if tdir.join("meta.json").exists() {
+        if let Ok(index) = Index::open_in_dir(&tdir) {
+            register(&index);
+            if let Some(state) = read_state(&index)? {
+                if state.schema == SCHEMA_VERSION {
+                    return Ok((index, state, false));
+                }
+            } else if index.load_metas().map(|m| m.segments.is_empty()).unwrap_or(false) {
+                // Created but never committed: nothing to lose.
+                return Ok((index, State { schema: SCHEMA_VERSION, ..State::default() }, false));
+            }
+        }
+        fs::remove_dir_all(&tdir).map_err(err("remove outdated index"))?;
+    }
+    ensure_private_dir(&tdir)?;
+    let (schema, _) = build_schema();
+    let index = Index::create_in_dir(&tdir, schema).map_err(err("create index"))?;
+    register(&index);
+    Ok((index, State { schema: SCHEMA_VERSION, ..State::default() }, true))
+}
+
+fn open_for_read(index_dir: &Path) -> Res<(Index, State)> {
+    let tdir = tantivy_dir(index_dir);
+    if !tdir.join("meta.json").exists() {
+        return Err("no index yet — run `codev-index update` first".into());
+    }
+    let index = Index::open_in_dir(&tdir).map_err(err("open index"))?;
+    register(&index);
+    let state = read_state(&index)?.unwrap_or_default();
+    if state.schema != SCHEMA_VERSION && !state.files.is_empty() {
+        return Err(format!(
+            "index was built by schema {} (this binary is {SCHEMA_VERSION}) — run update to rebuild",
+            state.schema
+        ));
+    }
+    Ok((index, state))
+}
+
+fn read_checked_at(index_dir: &Path) -> i64 {
+    fs::read_to_string(index_dir.join("checked-at")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------
+
+pub struct UpdateOpts {
+    pub index_dir: PathBuf,
+    /// (account label, that account's `projects` directory)
+    pub roots: Vec<(String, PathBuf)>,
+    pub max_seconds: Option<f64>,
+    pub threads: usize,
+}
+
+struct Candidate {
+    path: String,
+    account: String,
+    session_id: String,
+    size: u64,
+    mtime_ms: i64,
+    ino: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    New,
+    Append,
+    Reindex,
+}
+
+struct Work<'a> {
+    c: &'a Candidate,
+    kind: Kind,
+    prev: Option<FileState>,
+}
+
+struct Outcome {
+    path: String,
+    state: FileState,
+    kind: Kind,
+    added: u64,
+    fork_skipped: u64,
+    bytes_read: u64,
+}
+
+fn stat_ino(meta: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// `<projects>/<slug>/<sessionId>.jsonl` — one level of slug directories.
+/// Sub-agent transcripts (`<slug>/<sessionId>/subagents/…`) are sidechain
+/// traffic and are not walked.
+fn walk(roots: &[(String, PathBuf)]) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for (label, root) in roots {
+        let Ok(slugs) = fs::read_dir(root) else { continue };
+        for slug in slugs.flatten() {
+            if !slug.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(slug.path()) else { continue };
+            for f in files.flatten() {
+                let p = f.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&p) else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+                out.push(Candidate {
+                    path: p.to_string_lossy().into_owned(),
+                    account: label.clone(),
+                    session_id: stem.to_string(),
+                    size: meta.len(),
+                    mtime_ms: mtime_ms(&meta),
+                    ino: stat_ino(&meta),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn tail_matches(path: &str, prev: &FileState) -> bool {
+    if prev.tail_len == 0 {
+        return prev.offset == 0;
+    }
+    let Ok(mut f) = File::open(path) else { return false };
+    let start = prev.offset - prev.tail_len as u64;
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; prev.tail_len as usize];
+    f.read_exact(&mut buf).is_ok() && fnv1a(&buf) == prev.tail_hash
+}
+
+// The last complete line, or its last 4 KB: a line carries its own uuid and
+// timestamp, so two different lines practically never share it. (A fixed
+// 64-byte tail did not do: every line of a transcript ends in the same
+// `sessionId` / `version` / `gitBranch` keys.)
+const TAIL_BYTES: usize = 4096;
+
+/// Index one file from its recorded offset (or from 0), adding documents
+/// through the shared writer. Stops at the last complete line.
+fn index_file(
+    writer: &IndexWriter,
+    f: Fields,
+    w: &Work,
+    all_ids: &HashSet<String>,
+) -> Res<Outcome> {
+    let c = w.c;
+    let mut kind = w.kind;
+    let path_term = Term::from_field_text(f.path, &c.path);
+    let mut prev = w.prev.clone();
+    if kind == Kind::Append && !prev.as_ref().map(|p| tail_matches(&c.path, p)).unwrap_or(false) {
+        kind = Kind::Reindex;
+    }
+    if kind == Kind::Reindex {
+        writer.delete_term(path_term.clone());
+        prev = None;
+    }
+    let start = prev.as_ref().map(|p| p.offset).unwrap_or(0);
+    let mut project = prev.as_ref().map(|p| p.project.clone()).unwrap_or_default();
+    let mut messages = prev.as_ref().map(|p| p.messages).unwrap_or(0);
+    let (mut tail_len, mut tail_hash) = prev.as_ref().map(|p| (p.tail_len, p.tail_hash)).unwrap_or((0, 0));
+
+    let file = File::open(&c.path).map_err(err("open transcript"))?;
+    let meta = file.metadata().map_err(err("stat transcript"))?;
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    reader.seek(SeekFrom::Start(start)).map_err(err("seek transcript"))?;
+    let mut pos = start;
+    let mut seen = start;
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
+    let (mut added, mut fork_skipped) = (0u64, 0u64);
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf).map_err(err("read transcript"))?;
+        if n == 0 {
+            break;
+        }
+        seen += n as u64;
+        if buf.last() != Some(&b'\n') {
+            break; // a line still being written: read it again next time
+        }
+        let line_offset = pos;
+        pos += n as u64;
+        let tail = &buf[buf.len().saturating_sub(TAIL_BYTES)..];
+        tail_len = tail.len() as u32;
+        tail_hash = fnv1a(tail);
+        let line = &buf[..buf.len() - 1];
+        if !may_hold_message(line) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(line);
+        let e = extract_line(&text);
+        if project.is_empty() {
+            if let Some(cwd) = e.cwd {
+                project = cwd;
+            }
+        }
+        let Some(m) = e.message else { continue };
+        // A /branch copy of a session that is itself on disk: that session's
+        // own document already holds this message.
+        if let Some(parent) = &e.forked_from {
+            if parent != &c.session_id && all_ids.contains(parent) {
+                fork_skipped += 1;
+                continue;
+            }
+        }
+        let mut doc = TantivyDocument::default();
+        doc.add_text(f.path, &c.path);
+        doc.add_text(f.session_id, &c.session_id);
+        doc.add_text(f.account, &c.account);
+        doc.add_text(f.project, &project);
+        doc.add_text(f.role, m.role);
+        doc.add_i64(f.ts, parse_iso_ms(&m.timestamp).unwrap_or(0));
+        doc.add_text(f.ts_iso, &m.timestamp);
+        doc.add_u64(f.offset, line_offset);
+        doc.add_text(f.text, &m.text);
+        writer.add_document(doc).map_err(err("add document"))?;
+        added += 1;
+    }
+    messages += added;
+    Ok(Outcome {
+        path: c.path.clone(),
+        state: FileState {
+            size: seen,
+            mtime_ms: mtime_ms(&meta),
+            ino: c.ino,
+            offset: pos,
+            tail_len,
+            tail_hash,
+            session_id: c.session_id.clone(),
+            account: c.account.clone(),
+            project,
+            messages,
+        },
+        kind,
+        added,
+        fork_skipped,
+        bytes_read: seen - start,
+    })
+}
+
+/// A file lock held for the life of the value.
+pub struct UpdateLock(#[allow(dead_code)] File);
+
+pub fn try_lock(index_dir: &Path) -> Res<Option<UpdateLock>> {
+    ensure_private_dir(index_dir)?;
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(index_dir.join("update.lock"))
+        .map_err(err("open lock file"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(UpdateLock(f))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(format!("lock: {e}")),
+    }
+}
+
+pub fn update(opts: &UpdateOpts) -> Res<Value> {
+    let t0 = Instant::now();
+    let Some(_lock) = try_lock(&opts.index_dir)? else {
+        return Ok(json!({ "ok": true, "locked": true }));
+    };
+    let (index, mut state, created) = open_for_update(&opts.index_dir)?;
+    let f = fields_of(&index.schema())?;
+    let candidates = walk(&opts.roots);
+    let all_ids: HashSet<String> = candidates.iter().map(|c| c.session_id.clone()).collect();
+    let on_disk: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+    let deleted: Vec<String> =
+        state.files.keys().filter(|p| !on_disk.contains(String::as_str(p))).cloned().collect();
+
+    let mut work: Vec<Work> = Vec::new();
+    let mut unchanged = 0usize;
+    for c in &candidates {
+        match state.files.get(&c.path) {
+            None => work.push(Work { c, kind: Kind::New, prev: None }),
+            Some(p) => {
+                if p.ino != c.ino || c.size < p.offset {
+                    work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) });
+                } else if c.size == p.size && c.mtime_ms == p.mtime_ms {
+                    unchanged += 1;
+                } else {
+                    work.push(Work { c, kind: Kind::Append, prev: Some(p.clone()) });
+                }
+            }
+        }
+    }
+    // Newest first: a run cut short by --max-seconds leaves the oldest
+    // sessions for next time, not the ones being worked on.
+    work.sort_by(|a, b| b.c.mtime_ms.cmp(&a.c.mtime_ms));
+    let roots_now: BTreeMap<String, String> =
+        opts.roots.iter().map(|(l, p)| (l.clone(), p.to_string_lossy().into_owned())).collect();
+
+    if work.is_empty() && deleted.is_empty() && !created && state.roots == roots_now {
+        // Nothing to commit; remember that the index was checked.
+        let _ = fs::write(opts.index_dir.join("checked-at"), now_ms().to_string());
+        return Ok(json!({
+            "ok": true, "locked": false, "complete": state.complete,
+            "files": { "total": candidates.len(), "unchanged": unchanged, "new": 0, "appended": 0, "reindexed": 0, "deleted": 0 },
+            "messagesAdded": 0, "bytesRead": 0, "commits": 0,
+            "tookMs": t0.elapsed().as_millis() as u64,
+        }));
+    }
+
+    let threads = opts.threads.max(1);
+    let budget = (threads * 64_000_000).clamp(64_000_000, 512_000_000);
+    let mut writer: IndexWriter =
+        index.writer_with_num_threads(threads, budget).map_err(err("open index writer"))?;
+    for p in &deleted {
+        writer.delete_term(Term::from_field_text(f.path, p));
+        state.files.remove(p);
+    }
+    state.roots = roots_now;
+
+    let deadline = opts.max_seconds.map(|s| t0 + std::time::Duration::from_secs_f64(s));
+    let stopped = AtomicBool::new(false);
+    let (mut n_new, mut n_app, mut n_re) = (0usize, 0usize, 0usize);
+    let (mut added, mut forks, mut bytes) = (0u64, 0u64, 0u64);
+    let mut commits = 0usize;
+    let mut failures: Vec<Value> = Vec::new();
+    let mut remaining = work.len();
+
+    // Batches of about BATCH_BYTES to read, each committed with the state of
+    // exactly the files it finished — so an interrupted build keeps its work.
+    const BATCH_BYTES: u64 = 1_000_000_000;
+    let mut i = 0;
+    while i < work.len() && !stopped.load(Ordering::Relaxed) {
+        let mut j = i;
+        let mut batch_bytes = 0u64;
+        while j < work.len() && (j == i || batch_bytes < BATCH_BYTES) {
+            let w = &work[j];
+            batch_bytes += w.c.size - w.prev.as_ref().map(|p| p.offset.min(w.c.size)).unwrap_or(0);
+            j += 1;
+        }
+        let batch = &work[i..j];
+        let next = AtomicUsize::new(0);
+        let results: Mutex<Vec<Result<Outcome, (String, String)>>> = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(batch.len()) {
+                s.spawn(|| loop {
+                    if let Some(d) = deadline {
+                        if Instant::now() >= d {
+                            stopped.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(w) = batch.get(k) else { return };
+                    let r = index_file(&writer, f, w, &all_ids).map_err(|e| {
+                        // Whatever it added before failing goes too.
+                        writer.delete_term(Term::from_field_text(f.path, &w.c.path));
+                        (w.c.path.clone(), e)
+                    });
+                    results.lock().unwrap().push(r);
+                });
+            }
+        });
+        for r in results.into_inner().unwrap() {
+            remaining -= 1;
+            match r {
+                Ok(o) => {
+                    match o.kind {
+                        Kind::New => n_new += 1,
+                        Kind::Append => n_app += 1,
+                        Kind::Reindex => n_re += 1,
+                    }
+                    added += o.added;
+                    forks += o.fork_skipped;
+                    bytes += o.bytes_read;
+                    state.files.insert(o.path, o.state);
+                }
+                Err((path, e)) => {
+                    // Not recorded: tried again from scratch next run.
+                    state.files.remove(&path);
+                    failures.push(json!({ "path": path, "error": e }));
+                }
+            }
+        }
+        i = j;
+        state.updated_at = now_ms();
+        state.complete = remaining == 0;
+        let payload = serde_json::to_string(&state).map_err(err("encode state"))?;
+        let mut prepared = writer.prepare_commit().map_err(err("prepare commit"))?;
+        prepared.set_payload(&payload);
+        prepared.commit().map_err(err("commit"))?;
+        commits += 1;
+    }
+    if commits == 0 {
+        // Only deletions (or a root change): still commit them.
+        state.updated_at = now_ms();
+        state.complete = true;
+        let payload = serde_json::to_string(&state).map_err(err("encode state"))?;
+        let mut prepared = writer.prepare_commit().map_err(err("prepare commit"))?;
+        prepared.set_payload(&payload);
+        prepared.commit().map_err(err("commit"))?;
+        commits = 1;
+    }
+    writer.wait_merging_threads().map_err(err("merge"))?;
+    let _ = fs::write(opts.index_dir.join("checked-at"), now_ms().to_string());
+    Ok(json!({
+        "ok": true, "locked": false, "complete": state.complete,
+        "files": {
+            "total": candidates.len(), "unchanged": unchanged, "new": n_new, "appended": n_app,
+            "reindexed": n_re, "deleted": deleted.len(), "remaining": remaining, "failed": failures.len(),
+        },
+        "failures": failures,
+        "messagesAdded": added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
+        "tookMs": t0.elapsed().as_millis() as u64,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/// Split on whitespace, honouring double quotes; each clause is one AND term.
+pub fn query_clauses(q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for ch in q.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+            if !quoted && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if !quoted && ch.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Every clause must hold. A clause that tokenizes to one token is a term; to
+/// several (a quoted phrase, `session_id`, a CJK run) a phrase of them.
+fn build_query(text: Field, q: &str) -> Option<Box<dyn Query>> {
+    let mut subs: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+    for clause in query_clauses(q) {
+        let toks = tokenize(&clause);
+        let terms: Vec<Term> = toks.iter().map(|t| Term::from_field_text(text, &t.text)).collect();
+        match terms.len() {
+            0 => {}
+            1 => subs.push((
+                Occur::Must,
+                Box::new(TermQuery::new(terms[0].clone(), IndexRecordOption::WithFreqs)),
+            )),
+            _ => subs.push((Occur::Must, Box::new(PhraseQuery::new(terms)))),
+        }
+    }
+    if subs.is_empty() {
+        None
+    } else {
+        Some(Box::new(BooleanQuery::new(subs)))
+    }
+}
+
+#[derive(Clone)]
+struct Agg {
+    best: Score,
+    hits: u32,
+    top: Vec<(Score, DocAddress)>,
+    first_ts: i64,
+    last_ts: i64,
+}
+
+impl Agg {
+    fn add(&mut self, score: Score, addr: DocAddress, ts: i64, keep: usize) {
+        self.hits += 1;
+        if score > self.best {
+            self.best = score;
+        }
+        if ts > 0 {
+            self.first_ts = if self.first_ts == 0 { ts } else { self.first_ts.min(ts) };
+            self.last_ts = self.last_ts.max(ts);
+        }
+        self.top.push((score, addr));
+        if self.top.len() > keep * 4 {
+            self.trim(keep);
+        }
+    }
+    fn trim(&mut self, keep: usize) {
+        self.top.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        self.top.truncate(keep);
+    }
+    fn merge(&mut self, o: Agg, keep: usize) {
+        self.hits += o.hits;
+        self.best = self.best.max(o.best);
+        if o.first_ts > 0 {
+            self.first_ts = if self.first_ts == 0 { o.first_ts } else { self.first_ts.min(o.first_ts) };
+        }
+        self.last_ts = self.last_ts.max(o.last_ts);
+        self.top.extend(o.top);
+        self.trim(keep);
+    }
+}
+
+/// Groups every matching message by session: best score, hit count, the top
+/// few messages and the time span of the hits.
+struct BySession {
+    keep: usize,
+}
+
+struct BySessionSegment {
+    segment: SegmentOrdinal,
+    keep: usize,
+    sids: Option<StrColumn>,
+    ts: Column<i64>,
+    aggs: HashMap<u64, Agg>,
+}
+
+impl Collector for BySession {
+    type Fruit = HashMap<String, Agg>;
+    type Child = BySessionSegment;
+    fn for_segment(&self, segment: SegmentOrdinal, reader: &SegmentReader) -> tantivy::Result<BySessionSegment> {
+        let ff = reader.fast_fields();
+        Ok(BySessionSegment {
+            segment,
+            keep: self.keep,
+            sids: ff.str("session_id")?,
+            ts: ff.i64("ts")?,
+            aggs: HashMap::new(),
+        })
+    }
+    fn requires_scoring(&self) -> bool {
+        true
+    }
+    fn merge_fruits(&self, fruits: Vec<HashMap<String, Agg>>) -> tantivy::Result<HashMap<String, Agg>> {
+        let mut out: HashMap<String, Agg> = HashMap::new();
+        for fruit in fruits {
+            for (sid, a) in fruit {
+                match out.get_mut(&sid) {
+                    Some(e) => e.merge(a, self.keep),
+                    None => {
+                        let mut a = a;
+                        a.trim(self.keep);
+                        out.insert(sid, a);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl SegmentCollector for BySessionSegment {
+    type Fruit = HashMap<String, Agg>;
+    fn collect(&mut self, doc: DocId, score: Score) {
+        let Some(sids) = &self.sids else { return };
+        let Some(ord) = sids.term_ords(doc).next() else { return };
+        let ts = self.ts.first(doc).unwrap_or(0);
+        let keep = self.keep;
+        self.aggs
+            .entry(ord)
+            .or_insert_with(|| Agg { best: 0.0, hits: 0, top: Vec::new(), first_ts: 0, last_ts: 0 })
+            .add(score, DocAddress::new(self.segment, doc), ts, keep);
+    }
+    fn harvest(self) -> HashMap<String, Agg> {
+        let mut out = HashMap::new();
+        let Some(sids) = &self.sids else { return out };
+        for (ord, a) in self.aggs {
+            let mut s = String::new();
+            if sids.ord_to_str(ord, &mut s).unwrap_or(false) {
+                out.insert(s, a);
+            }
+        }
+        out
+    }
+}
+
+/// A window of the message around its densest cluster of highlights, with
+/// whitespace collapsed and highlight ranges in UTF-16 code units (what a
+/// JavaScript string index counts) relative to the returned text.
+pub fn make_snippet(text: &str, highlights: &[std::ops::Range<usize>], before: usize, width: usize) -> (String, Vec<[usize; 2]>) {
+    let mut hl: Vec<std::ops::Range<usize>> = highlights.to_vec();
+    hl.sort_by_key(|r| (r.start, r.end));
+    // Merge overlaps (CJK bigrams overlap by one character).
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for r in hl {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let char_at = |byte: usize| chars.partition_point(|(b, _)| *b < byte);
+    // Anchor on the highlight whose window holds the most highlights.
+    let mut anchor = 0usize;
+    let mut best = 0usize;
+    for (k, r) in merged.iter().enumerate().take(200) {
+        let start_c = char_at(r.start);
+        let end_c = start_c + width;
+        let count = merged[k..].iter().take_while(|o| char_at(o.start) < end_c).count();
+        if count > best {
+            best = count;
+            anchor = start_c;
+        }
+    }
+    let from = anchor.saturating_sub(before);
+    let to = (from + width).min(chars.len());
+    let from_byte = chars.get(from).map(|c| c.0).unwrap_or(text.len());
+    let to_byte = chars.get(to).map(|c| c.0).unwrap_or(text.len());
+    let mut out = String::new();
+    let mut out16 = 0usize;
+    // byte offset in `text` -> UTF-16 offset in `out`
+    let mut map: Vec<(usize, usize)> = Vec::new();
+    if from > 0 {
+        out.push('…');
+        out16 += 1;
+    }
+    let mut prev_space = from > 0;
+    for &(b, c) in &chars[from..to] {
+        map.push((b, out16));
+        if c.is_whitespace() {
+            if prev_space {
+                continue;
+            }
+            out.push(' ');
+            out16 += 1;
+            prev_space = true;
+        } else {
+            out.push(c);
+            out16 += c.len_utf16();
+            prev_space = false;
+        }
+    }
+    map.push((to_byte, out16));
+    let at16 = |byte: usize| -> usize {
+        let k = map.partition_point(|(b, _)| *b < byte);
+        map.get(k).map(|m| m.1).unwrap_or(out16)
+    };
+    let ranges: Vec<[usize; 2]> = merged
+        .iter()
+        .filter(|r| r.start >= from_byte && r.end <= to_byte)
+        .map(|r| [at16(r.start), at16(r.end)])
+        .filter(|r| r[1] > r[0])
+        .collect();
+    let trimmed_end = out.trim_end().len();
+    out.truncate(trimmed_end);
+    let len16: usize = out.encode_utf16().count();
+    if to < chars.len() {
+        out.push('…');
+    }
+    let ranges = ranges.into_iter().map(|[a, b]| [a.min(len16), b.min(len16)]).filter(|r| r[1] > r[0]).collect();
+    (out, ranges)
+}
+
+pub struct SearchOpts {
+    pub index_dir: PathBuf,
+    pub query: String,
+    pub limit: usize,
+    pub snippets: usize,
+}
+
+pub fn search(opts: &SearchOpts) -> Res<Value> {
+    let t0 = Instant::now();
+    let (index, state) = open_for_read(&opts.index_dir)?;
+    let f = fields_of(&index.schema())?;
+    let freshness = json!({
+        "indexUpdatedAt": iso(state.updated_at),
+        "indexCheckedAt": iso(read_checked_at(&opts.index_dir).max(state.updated_at)),
+        "indexComplete": state.complete,
+    });
+    let Some(query) = build_query(f.text, &opts.query) else {
+        let mut v = json!({ "query": opts.query, "totalSessions": 0, "totalHits": 0, "sessions": [], "tookMs": 0 });
+        merge_into(&mut v, freshness);
+        return Ok(v);
+    };
+    let reader = index.reader().map_err(err("open reader"))?;
+    let searcher = reader.searcher();
+    let keep = opts.snippets.max(1);
+    let groups = searcher.search(query.as_ref(), &BySession { keep }).map_err(err("search"))?;
+    let total_hits: u64 = groups.values().map(|a| a.hits as u64).sum();
+    let total_sessions = groups.len();
+    let mut ranked: Vec<(String, Agg)> = groups.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        b.1.best.partial_cmp(&a.1.best).unwrap_or(std::cmp::Ordering::Equal).then(b.1.last_ts.cmp(&a.1.last_ts))
+    });
+    ranked.truncate(opts.limit);
+    let mut gen = SnippetGenerator::create(&searcher, query.as_ref(), f.text).map_err(err("snippets"))?;
+    gen.set_max_num_chars(usize::MAX / 2);
+    let mut sessions = Vec::new();
+    for (sid, a) in ranked {
+        let mut snippets = Vec::new();
+        let (mut account, mut project) = (String::new(), String::new());
+        for (score, addr) in a.top.iter().take(opts.snippets) {
+            let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
+            let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let text = get(f.text);
+            if account.is_empty() {
+                account = get(f.account);
+                project = get(f.project);
+            }
+            let sn = gen.snippet(&text);
+            let ranges: Vec<std::ops::Range<usize>> = sn
+                .highlighted()
+                .iter()
+                .map(|r| r.start + sn.fragment_range().start..r.end + sn.fragment_range().start)
+                .collect();
+            let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
+            snippets.push(json!({
+                "role": get(f.role),
+                "timestamp": get(f.ts_iso),
+                "score": score,
+                "text": snip,
+                "highlights": hl,
+            }));
+        }
+        sessions.push(json!({
+            "sessionId": sid,
+            "account": account,
+            "project": project,
+            "score": a.best,
+            "hits": a.hits,
+            "firstHitAt": iso(a.first_ts),
+            "lastHitAt": iso(a.last_ts),
+            "snippets": snippets,
+        }));
+    }
+    let mut v = json!({
+        "query": opts.query,
+        "totalSessions": total_sessions,
+        "totalHits": total_hits,
+        "sessions": sessions,
+        "tookMs": t0.elapsed().as_millis() as u64,
+    });
+    merge_into(&mut v, freshness);
+    Ok(v)
+}
+
+fn merge_into(v: &mut Value, extra: Value) {
+    if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stats
+// ---------------------------------------------------------------------------
+
+fn dir_size(p: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(p) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+pub fn stats(index_dir: &Path) -> Res<Value> {
+    let (index, state) = open_for_read(index_dir)?;
+    let reader = index.reader().map_err(err("open reader"))?;
+    let searcher = reader.searcher();
+    let sessions: HashSet<&str> = state.files.values().map(|s| s.session_id.as_str()).collect();
+    Ok(json!({
+        "indexDir": index_dir.to_string_lossy(),
+        "schema": state.schema,
+        "files": state.files.len(),
+        "sessions": sessions.len(),
+        "messages": searcher.num_docs(),
+        "segments": searcher.segment_readers().len(),
+        "bytesIndexed": state.files.values().map(|s| s.offset).sum::<u64>(),
+        "indexBytes": dir_size(&tantivy_dir(index_dir)),
+        "indexUpdatedAt": iso(state.updated_at),
+        "indexCheckedAt": iso(read_checked_at(index_dir).max(state.updated_at)),
+        "indexComplete": state.complete,
+        "roots": state.roots,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Extract only (a measurement aid: what Node does, without an index)
+// ---------------------------------------------------------------------------
+
+pub fn extract_only(roots: &[(String, PathBuf)], threads: usize) -> Res<Value> {
+    let t0 = Instant::now();
+    let candidates = walk(roots);
+    let next = AtomicUsize::new(0);
+    let totals = Mutex::new((0u64, 0u64, 0u64, 0u64)); // lines, messages, text bytes, file bytes
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1) {
+            s.spawn(|| {
+                let mut buf = Vec::new();
+                let mut local = (0u64, 0u64, 0u64, 0u64);
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(c) = candidates.get(k) else { break };
+                    let Ok(file) = File::open(&c.path) else { continue };
+                    let mut r = BufReader::with_capacity(1 << 20, file);
+                    loop {
+                        buf.clear();
+                        match r.read_until(b'\n', &mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                local.3 += n as u64;
+                                local.0 += 1;
+                                let line = if buf.last() == Some(&b'\n') { &buf[..buf.len() - 1] } else { &buf[..] };
+                                if !may_hold_message(line) {
+                                    continue;
+                                }
+                                if let Some(m) = extract_line(&String::from_utf8_lossy(line)).message {
+                                    local.1 += 1;
+                                    local.2 += m.text.len() as u64;
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut t = totals.lock().unwrap();
+                t.0 += local.0;
+                t.1 += local.1;
+                t.2 += local.2;
+                t.3 += local.3;
+            });
+        }
+    });
+    let t = totals.into_inner().unwrap();
+    Ok(json!({
+        "files": candidates.len(), "lines": t.0, "messages": t.1, "textBytes": t.2, "fileBytes": t.3,
+        "threads": threads, "tookMs": t0.elapsed().as_millis() as u64,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> Tmp {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "codev-index-test-{}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed),
+            name
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+
+    fn user(text: &str) -> String {
+        json!({"type":"user","cwd":"/w/acme","timestamp":"2026-11-01T10:00:00.000Z","message":{"role":"user","content":text}}).to_string()
+    }
+    fn assistant(text: &str) -> String {
+        json!({"type":"assistant","cwd":"/w/acme","timestamp":"2026-11-02T10:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":text}]}}).to_string()
+    }
+    fn forked(text: &str, parent: &str) -> String {
+        json!({"type":"user","forkedFrom":{"sessionId":parent,"messageUuid":"m"},"timestamp":"2026-11-01T10:00:00.000Z","message":{"content":text}}).to_string()
+    }
+
+    struct Env {
+        t: Tmp,
+    }
+    impl Env {
+        fn new(name: &str) -> Env {
+            let t = tmp(name);
+            fs::create_dir_all(t.0.join("projects/-w-acme")).unwrap();
+            Env { t }
+        }
+        fn file(&self, sid: &str) -> PathBuf {
+            self.t.0.join("projects/-w-acme").join(format!("{sid}.jsonl"))
+        }
+        fn write(&self, sid: &str, body: &str) {
+            fs::write(self.file(sid), body).unwrap();
+        }
+        fn append(&self, sid: &str, body: &str) {
+            let mut f = fs::OpenOptions::new().append(true).open(self.file(sid)).unwrap();
+            f.write_all(body.as_bytes()).unwrap();
+        }
+        fn index_dir(&self) -> PathBuf {
+            self.t.0.join("index")
+        }
+        fn update_with(&self, max_seconds: Option<f64>) -> Value {
+            update(&UpdateOpts {
+                index_dir: self.index_dir(),
+                roots: vec![("main".into(), self.t.0.join("projects"))],
+                max_seconds,
+                threads: 2,
+            })
+            .unwrap()
+        }
+        fn update(&self) -> Value {
+            self.update_with(None)
+        }
+        fn search(&self, q: &str) -> Value {
+            search(&SearchOpts { index_dir: self.index_dir(), query: q.into(), limit: 10, snippets: 3 }).unwrap()
+        }
+        fn sessions(&self, q: &str) -> Vec<String> {
+            self.search(q)["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["sessionId"].as_str().unwrap().to_string())
+                .collect()
+        }
+    }
+
+    fn lines(ls: &[String]) -> String {
+        ls.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn indexes_finds_and_groups_by_session_in_english_and_chinese() {
+        let e = Env::new("basic");
+        e.write("s1", &lines(&[user("please fix the billing retry"), assistant("Fixed the billing retry loop."), user("把上限改成 50")]));
+        e.write("s2", &lines(&[user("unrelated work on the tokenizer")]));
+        let r = e.update();
+        assert_eq!(r["files"]["new"], 2);
+        assert_eq!(r["messagesAdded"], 4);
+        let s = e.search("billing");
+        assert_eq!(s["totalSessions"], 1);
+        assert_eq!(s["sessions"][0]["sessionId"], "s1");
+        assert_eq!(s["sessions"][0]["hits"], 2);
+        assert_eq!(s["sessions"][0]["account"], "main");
+        assert_eq!(s["sessions"][0]["project"], "/w/acme");
+        // Chinese: a two-character query, and a longer run as a phrase.
+        assert_eq!(e.sessions("上限"), ["s1"]);
+        assert_eq!(e.sessions("上限改成"), ["s1"]);
+        assert!(e.sessions("上改").is_empty());
+        // Every word must hold.
+        assert!(e.sessions("billing tokenizer").is_empty());
+        // The highlight points at the word, in UTF-16 units of the snippet.
+        let sn = &e.search("上限")["sessions"][0]["snippets"][0];
+        let text: Vec<u16> = sn["text"].as_str().unwrap().encode_utf16().collect();
+        let h = &sn["highlights"][0];
+        let (a, b) = (h[0].as_u64().unwrap() as usize, h[1].as_u64().unwrap() as usize);
+        assert_eq!(String::from_utf16(&text[a..b]).unwrap(), "上限");
+    }
+
+    #[test]
+    fn a_quoted_phrase_needs_its_words_adjacent() {
+        let e = Env::new("phrase");
+        e.write("s1", &lines(&[user("retry the billing job")]));
+        e.write("s2", &lines(&[user("the billing retry failed")]));
+        e.update();
+        let mut both = e.sessions("billing retry");
+        both.sort();
+        assert_eq!(both, ["s1", "s2"]);
+        assert_eq!(e.sessions("\"billing retry\""), ["s2"]);
+        // An identifier is a phrase of its parts.
+        e.write("s3", &lines(&[user("rename session_id everywhere")]));
+        e.update();
+        assert_eq!(e.sessions("session_id"), ["s3"]);
+    }
+
+    #[test]
+    fn a_second_run_with_nothing_new_reads_nothing() {
+        let e = Env::new("noop");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        let r = e.update();
+        assert_eq!(r["files"]["unchanged"], 1);
+        assert_eq!(r["messagesAdded"], 0);
+        assert_eq!(r["commits"], 0);
+    }
+
+    #[test]
+    fn appended_lines_are_indexed_once_and_a_partial_line_waits() {
+        let e = Env::new("append");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        let tail = assistant("bravo zulu");
+        let (head, rest) = tail.split_at(20);
+        e.append("s1", head);
+        let r = e.update();
+        assert_eq!(r["messagesAdded"], 0, "a line without its newline is not read");
+        assert!(e.sessions("bravo").is_empty());
+        e.append("s1", &format!("{rest}\n"));
+        let r = e.update();
+        assert_eq!(r["files"]["appended"], 1);
+        assert_eq!(r["messagesAdded"], 1);
+        assert_eq!(e.search("bravo")["sessions"][0]["hits"], 1);
+        assert_eq!(e.search("alpha")["sessions"][0]["hits"], 1, "old lines not indexed twice");
+    }
+
+    #[test]
+    fn a_shrunk_or_rewritten_file_is_indexed_again() {
+        let e = Env::new("rewrite");
+        e.write("s1", &lines(&[user("alpha one"), user("alpha two")]));
+        e.update();
+        // Shrunk.
+        e.write("s1", &lines(&[user("bravo")]));
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert!(e.sessions("alpha").is_empty());
+        assert_eq!(e.sessions("bravo"), ["s1"]);
+        // Same length, different bytes: the tail check catches it.
+        let before = fs::metadata(e.file("s1")).unwrap().len();
+        e.write("s1", &lines(&[user("delta")]));
+        assert_eq!(fs::metadata(e.file("s1")).unwrap().len(), before);
+        // mtime granularity: make sure it moved.
+        let f = File::options().write(true).open(e.file("s1")).unwrap();
+        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert!(e.sessions("bravo").is_empty());
+        assert_eq!(e.sessions("delta"), ["s1"]);
+    }
+
+    #[test]
+    fn a_deleted_transcript_leaves_the_index() {
+        let e = Env::new("delete");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.write("s2", &lines(&[user("alpha")]));
+        e.update();
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["deleted"], 1);
+        assert_eq!(e.sessions("alpha"), ["s2"]);
+        assert_eq!(stats(&e.index_dir()).unwrap()["files"], 1);
+    }
+
+    #[test]
+    fn a_branch_copy_is_skipped_only_while_its_source_is_on_disk() {
+        let e = Env::new("fork");
+        e.write("parent", &lines(&[user("original words")]));
+        e.write("child", &lines(&[forked("original words", "parent"), user("child words")]));
+        let r = e.update();
+        assert_eq!(r["forkCopiesSkipped"], 1);
+        assert_eq!(e.sessions("original"), ["parent"]);
+        assert_eq!(e.sessions("child"), ["child"]);
+        // A copy whose source is gone is the only copy left: keep it.
+        e.write("orphan", &lines(&[forked("lonely words", "gone")]));
+        e.update();
+        assert_eq!(e.sessions("lonely"), ["orphan"]);
+    }
+
+    #[test]
+    fn a_second_update_while_one_runs_exits_at_once() {
+        let e = Env::new("lock");
+        e.write("s1", &lines(&[user("alpha")]));
+        let held = try_lock(&e.index_dir()).unwrap().expect("first lock");
+        let r = e.update();
+        assert_eq!(r["locked"], true);
+        drop(held);
+        assert_eq!(e.update()["locked"], false);
+    }
+
+    #[test]
+    fn a_time_limited_run_commits_what_it_did_and_the_next_one_finishes() {
+        let e = Env::new("deadline");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.write("s2", &lines(&[user("alpha")]));
+        let r = e.update_with(Some(0.0));
+        assert_eq!(r["complete"], false);
+        assert_eq!(stats(&e.index_dir()).unwrap()["indexComplete"], false);
+        let r = e.update();
+        assert_eq!(r["complete"], true);
+        assert_eq!(e.search("alpha")["totalSessions"], 2);
+    }
+
+    #[test]
+    fn the_index_directory_is_owner_only() {
+        let e = Env::new("perm");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(e.index_dir()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+    }
+
+    #[test]
+    fn snippet_window_collapses_whitespace_and_keeps_offsets() {
+        let text = format!("{}\n\nthe  needle here", "x ".repeat(200));
+        let at = text.find("needle").unwrap();
+        let (s, hl) = make_snippet(&text, &[at..at + 6], 10, 40);
+        assert!(s.starts_with('…'));
+        let u: Vec<u16> = s.encode_utf16().collect();
+        assert_eq!(String::from_utf16(&u[hl[0][0]..hl[0][1]]).unwrap(), "needle");
+        assert!(!s.contains("  "));
+    }
+}
