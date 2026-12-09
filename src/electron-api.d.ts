@@ -177,6 +177,23 @@ interface IElectronAPI {
     info: { cwd?: string; accountLabel?: string },
   ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unpinSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
+  /** Unpin exactly these ids ("unpin all"); `removed` holds their records, for `restorePins`. */
+  unpinSessions: (sessionIds: string[]) => Promise<{
+    ok: boolean;
+    error?: string;
+    marks?: any;
+    removed?: Record<
+      string,
+      { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
+    >;
+  }>;
+  /** Undo of `unpinSessions`: puts those records back, except ids pinned again or hidden since. */
+  restorePins: (
+    removed: Record<
+      string,
+      { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }
+    >,
+  ) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   hideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   unhideSession: (sessionId: string) => Promise<{ ok: boolean; error?: string; marks?: any }>;
   onSessionMarksUpdated: (callback: IpcCallback) => () => void;
