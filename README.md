@@ -297,7 +297,7 @@ With **Settings → AI Assistant → Capture selection automatically** on (the d
 
 No per-app setup is needed. Without Accessibility permission, or with the setting off, only step 3 runs, exactly as before; the first time this happens, the window shows a one-time hint explaining how to grant permission. To grant it: **System Settings → Privacy & Security → Accessibility → enable CodeV** (or press **Grant access…** in Settings → AI Assistant). In `yarn start` dev mode the app being asked about is Electron, not CodeV.
 
-Known limits: the simulated `⌘+C` uses the key position of `C` on a US (ANSI) layout, so on layouts such as Dvorak it may send a different key; a clipboard manager will record the copied selection and the restored clipboard as two new entries.
+Known limits: the simulated `⌘+C` uses the key position of `C` on a US (ANSI) layout, so on layouts such as Dvorak it may send a different key; a clipboard manager will record the copied selection and the restored clipboard as two new entries; and in an editor that copies the whole line when nothing is selected (VS Code's default), pressing `⌃+⌘+E` with no selection explains the current line rather than what you copied earlier.
 
 **Open the Insight window next to the mouse pointer** (Settings → AI Assistant, off by default) opens the window beside the pointer, Bob-style, instead of in the middle of the screen.
 
