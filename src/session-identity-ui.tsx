@@ -361,7 +361,7 @@ const SessionDetailOverlay: FC<{
 // The right-click menu
 // ---------------------------------------------------------------------------
 
-type MenuItem =
+export type MenuItem =
   | { kind: 'action'; label: string; preview?: string; hint?: string; disabled?: boolean; run: () => void }
   | { kind: 'separator' };
 
@@ -485,8 +485,14 @@ export const useSessionIdentityUi = (opts: {
   notify: (message: string) => void;
   /** Give keyboard focus back to the search box. */
   restoreFocus: () => void;
+  /**
+   * Session actions the host adds below the copy items (pin groups, item 18).
+   * The menu closes before an item runs, WITHOUT restoring focus — an action
+   * may open a dialog of its own, so each one hands focus back itself.
+   */
+  extraItems?: (target: IdentityTarget) => MenuItem[];
 }) => {
-  const { notify, restoreFocus } = opts;
+  const { notify, restoreFocus, extraItems } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -762,6 +768,17 @@ export const useSessionIdentityUi = (opts: {
       // "Hide session" (docs/session-finding-plan.md §4.3) belongs here: add
       // a separator and an action item; the menu needs nothing else.
     );
+    const extra = extraItems?.(target) ?? [];
+    if (extra.length > 0) {
+      items.push(
+        { kind: 'separator' },
+        ...extra.map((item) =>
+          item.kind === 'action'
+            ? { ...item, run: () => { setMenu(null); item.run(); } }
+            : item,
+        ),
+      );
+    }
     return items;
   };
 

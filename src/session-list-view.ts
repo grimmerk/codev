@@ -16,6 +16,9 @@
  * - `pinnedCollapsed` — grouping: collapsed UNGROUPS (pins fall back to their
  *   chronological slot with a ★) rather than hiding, so no combination of
  *   states can make a pinned session invisible.
+ * - `collapsedPinGroups` — inside the zone, a named pin group (item 18) can be
+ *   folded under its sub-header. Its rows leave the list but the header stays,
+ *   with the count, and search still finds them — folded, not invisible.
  * - `liveOnly`     — scope: only sessions with a running process (issue #94),
  *   plus rows for running processes no session explains.
  * - `viewingList`  — scope: the members of one saved list (issue #145), in the
@@ -29,6 +32,7 @@
  */
 
 import type { SessionList, SessionListMember } from './session-lists';
+import { compareGroupNames, groupKeyOf } from './pin-groups';
 import { isMinorSession } from './session-search';
 
 /**
@@ -68,6 +72,27 @@ export interface PinRecord {
   pinnedAt?: string;
   cwd?: string;
   accountLabel?: string;
+  /** Pin group name (item 18); compared through `groupKeyOf`. */
+  group?: string | null;
+}
+
+/**
+ * One section of the pinned zone (item 18). The ungrouped section, when it
+ * has rows, comes first and renders no sub-header; each named group follows
+ * in name order under a header of its own.
+ */
+export interface PinSection {
+  /** null = the ungrouped pins. */
+  group: string | null;
+  /** Every pin in the section, collapsed or not — the header's count and the target of its actions. */
+  sessionIds: string[];
+  collapsed: boolean;
+  /**
+   * Index in `displayedSessions` the section's header renders above: its
+   * first row, or — when collapsed — the row after it. Equal to the number of
+   * visible zone rows when the section is last and has nothing visible.
+   */
+  headerIndex: number;
 }
 
 /** Process facts for one running session, keyed by sessionId in the renderer. */
@@ -110,6 +135,8 @@ export interface BuildListViewArgs {
    * the chip counted, so these are appended after the real rows.
    */
   liveOrphans?: ListViewSession[];
+  /** Named pin groups folded under their sub-header (item 18). */
+  collapsedPinGroups?: ReadonlySet<string>;
   /** Saved-list scope (issue #145). */
   viewingList?: SessionList | null;
   /** List members resolved by id because they fall outside `allSessions`. */
@@ -119,8 +146,10 @@ export interface BuildListViewArgs {
 export interface ListView {
   /** Every pin as a row, recency-ordered — the zone's content, and the pinned-only list. */
   pinnedRows: ListViewSession[];
-  /** The subset actually rendered as a zone (empty unless grouping is on). */
+  /** The subset actually rendered as a zone (empty unless grouping is on), in section order. */
   visiblePinnedRows: ListViewSession[];
+  /** The zone's sections (empty unless grouping is on). See `groupPinnedRows`. */
+  pinSections: PinSection[];
   majorSessions: ListViewSession[];
   minorSessions: ListViewSession[];
   /** Flattened render order; row indexes elsewhere in the UI are indexes into this. */
@@ -257,6 +286,58 @@ const resolveMemberRow = (
   };
 };
 
+/**
+ * Arrange the pinned zone into sections (item 18): ungrouped pins first, then
+ * each named group in name order; inside a section the rows keep the order
+ * they came in (recency). A collapsed group keeps its section — header and
+ * count — but contributes no rows.
+ *
+ * Ungrouped first because that is where a new pin lands: pinning a session
+ * puts it right under the 📌 header instead of below every group, and a user
+ * who never names a group sees exactly the zone they had before.
+ */
+export const groupPinnedRows = (
+  rows: ListViewSession[],
+  pins: Record<string, PinRecord>,
+  collapsed: ReadonlySet<string> = new Set(),
+): { rows: ListViewSession[]; sections: PinSection[] } => {
+  const ungrouped: ListViewSession[] = [];
+  const byGroup = new Map<string, ListViewSession[]>();
+  for (const s of rows) {
+    const key = groupKeyOf(pins[s.sessionId]?.group);
+    if (!key) {
+      ungrouped.push(s);
+      continue;
+    }
+    const list = byGroup.get(key) ?? [];
+    list.push(s);
+    byGroup.set(key, list);
+  }
+  const out: ListViewSession[] = [];
+  const sections: PinSection[] = [];
+  if (ungrouped.length > 0) {
+    sections.push({
+      group: null,
+      sessionIds: ungrouped.map((s) => s.sessionId),
+      collapsed: false,
+      headerIndex: 0,
+    });
+    out.push(...ungrouped);
+  }
+  for (const group of [...byGroup.keys()].sort(compareGroupNames)) {
+    const members = byGroup.get(group) ?? [];
+    const isCollapsed = collapsed.has(group);
+    sections.push({
+      group,
+      sessionIds: members.map((s) => s.sessionId),
+      collapsed: isCollapsed,
+      headerIndex: out.length,
+    });
+    if (!isCollapsed) out.push(...members);
+  }
+  return { rows: out, sections };
+};
+
 export const buildSessionListView = ({
   sessions,
   allSessions,
@@ -274,6 +355,7 @@ export const buildSessionListView = ({
   liveOnly = false,
   liveBySession = {},
   liveOrphans = [],
+  collapsedPinGroups,
   viewingList = null,
   extraListSessions = [],
 }: BuildListViewArgs): ListView => {
@@ -360,8 +442,11 @@ export const buildSessionListView = ({
         String(b.__pinnedAt || '').localeCompare(String(a.__pinnedAt || '')),
     );
 
-  const visiblePinnedRows =
-    groupPinned && pinnedRows.length > 0 ? pinnedRows : [];
+  const zone =
+    groupPinned && pinnedRows.length > 0
+      ? groupPinnedRows(pinnedRows, pins, collapsedPinGroups)
+      : { rows: [], sections: [] };
+  const visiblePinnedRows = zone.rows;
 
   // A pin older than the loaded window exists ONLY in pinnedRows. The zone
   // renders it while grouping is on; once ungrouped it would vanish from both
@@ -424,6 +509,7 @@ export const buildSessionListView = ({
   return {
     pinnedRows,
     visiblePinnedRows,
+    pinSections: zone.sections,
     majorSessions,
     minorSessions,
     displayedSessions,

@@ -39,6 +39,7 @@ import {
   fullTextQueryOf,
   hasFullText,
   isEmptyQuery,
+  mainSideQuery,
   MatchField,
   matchedInTitle,
   parseQuery,
@@ -244,9 +245,9 @@ export interface SessionSearchResult {
  * the enrichment caches (title, branch, PR badge, recap, and the PR
  * references the assistant mentioned) — which the persisted cache and the
  * background scan fill for every session, not just the loaded window. The
- * one kind of term this side cannot judge is `is:` (the ps join and the pin
- * store live in the renderer), so it is left out here and the renderer
- * applies it to whatever comes back.
+ * terms this side cannot judge are `is:` and `group:` (the ps join and the
+ * pin store live in the renderer), so `mainSideQuery` leaves them out here
+ * and the renderer applies them to whatever comes back.
  */
 /**
  * What the matcher sees of one session on this side: prompts, project and
@@ -297,7 +298,7 @@ export const searchClaudeSessions = (
   const parsed = parseQuery(query);
   if (isEmptyQuery(parsed)) return { sessions: [], snippets: {} };
   ensureEnrichmentLoaded();
-  const matcher = compileQuery({ ...parsed, is: [] });
+  const matcher = compileQuery(mainSideQuery(parsed));
   const needles = promptNeedles(parsed);
 
   // Recency-sorted full set; also (re)builds promptsBySession when stale.
