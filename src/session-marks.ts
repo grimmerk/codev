@@ -14,6 +14,19 @@
  * default-path wrappers for the app (same layout as share-manager.ts). The
  * authority invariant, atomic write and directory watch are shared with the
  * saved-lists store — see `atomic-json-store.ts` for why they must be one.
+ *
+ * Pin groups (item 18) are NOT a third store and not a second list: a group
+ * is only the `group` name carried by each pin, and the set of groups is
+ * derived from the pins. Two reasons. (1) The field has been in the file
+ * since v1 and every released build preserves it, so a store written by this
+ * build stays authoritative for an older build running beside it — a new
+ * top-level `groups` array would make every older build refuse every write
+ * (the authority rule refuses any field it would drop). (2) No empty-group
+ * state to keep in step: a group exists while a pin is in it. Creating a
+ * group is moving a pin into a new name; deleting one ungroups its pins and
+ * never unpins them. `normalizeMarks` is deliberately unchanged — group names
+ * are cleaned when they are WRITTEN (`cleanGroupName`), never on read, so a
+ * read stays a fixed point of itself.
  */
 
 import * as os from 'os';
@@ -26,12 +39,14 @@ import {
   watchStoreFile,
   writeStoreFile,
 } from './atomic-json-store';
+import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 
 export interface PinInfo {
   pinnedAt: string; // ISO timestamp
   cwd: string;
   accountLabel?: string;
-  group: string | null; // reserved for v2 named groups
+  /** Named group in the pinned zone (item 18); null = ungrouped. See `groupKeyOf`. */
+  group: string | null;
 }
 
 export interface SessionMarks {
@@ -95,11 +110,90 @@ export const withPin = (
       pinnedAt: info.pinnedAt,
       cwd: info.cwd,
       accountLabel: info.accountLabel,
-      group: null,
+      // Pinning an already pinned session keeps it in its group.
+      group: marks.pins[sessionId]?.group ?? null,
     },
   },
   hidden: marks.hidden.filter((id) => id !== sessionId),
 });
+
+// --- Pin groups (item 18) ---
+
+/** Every group in use, in zone order. */
+export const pinGroups = (marks: Pick<SessionMarks, 'pins'>): string[] =>
+  groupNamesOf(marks.pins);
+
+/**
+ * An existing group's spelling for `name`, when one differs only in case —
+ * so typing `work` into the picker joins `Work` instead of starting a twin.
+ */
+const existingSpelling = (marks: SessionMarks, name: string): string => {
+  const lower = name.toLowerCase();
+  return pinGroups(marks).find((g) => g.toLowerCase() === lower) ?? name;
+};
+
+const withGroupOf = (
+  marks: SessionMarks,
+  pick: (id: string, info: PinInfo) => boolean,
+  group: string | null,
+): SessionMarks => {
+  const pins: Record<string, PinInfo> = {};
+  for (const [id, info] of Object.entries(marks.pins)) {
+    pins[id] = pick(id, info) ? { ...info, group } : { ...info };
+  }
+  return { version: 1, pins, hidden: [...marks.hidden] };
+};
+
+/**
+ * Move pinned sessions into a group (`null` / blank = ungroup). Ids that are
+ * not pinned are ignored: grouping never pins anything.
+ */
+export const withPinGroup = (
+  marks: SessionMarks,
+  sessionIds: readonly string[],
+  group: unknown,
+): SessionMarks => {
+  const clean = cleanGroupName(group);
+  const target = clean ? existingSpelling(marks, clean) : null;
+  const ids = new Set(sessionIds);
+  return withGroupOf(marks, (id) => ids.has(id), target);
+};
+
+/**
+ * Rename a group: every pin in `from` moves to `to`. Renaming onto another
+ * existing group merges the two (that is what the user asked for). A blank
+ * `to` changes nothing — removing a group is `withoutGroup`, a separate and
+ * deliberate action.
+ */
+export const withRenamedGroup = (
+  marks: SessionMarks,
+  from: string,
+  to: unknown,
+): SessionMarks => {
+  const fromKey = groupKeyOf(from);
+  const clean = cleanGroupName(to);
+  if (!fromKey || !clean) return withGroupOf(marks, () => false, null);
+  // Joining another group keeps that group's spelling; a case-only rename of
+  // this group itself is taken as typed.
+  const target =
+    clean.toLowerCase() === fromKey.toLowerCase()
+      ? clean
+      : existingSpelling(marks, clean);
+  return withGroupOf(marks, (_id, info) => groupKeyOf(info.group) === fromKey, target);
+};
+
+/** Delete a group: its pins become ungrouped. Never unpins. */
+export const withoutGroup = (
+  marks: SessionMarks,
+  group: string,
+): SessionMarks => {
+  const key = groupKeyOf(group);
+  return withGroupOf(
+    marks,
+    (_id, info) => !!key && groupKeyOf(info.group) === key,
+    null,
+  );
+};
 
 export const withoutPin = (
   marks: SessionMarks,

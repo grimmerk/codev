@@ -8,6 +8,8 @@ import {
   extractSnippet,
   findPrRef,
   findPromptMatch,
+  fullTextQueryOf,
+  hasFullText,
   highlightNeedles,
   isEmptyQuery,
   isImageMarkerHash,
@@ -933,6 +935,39 @@ describe('explainMatch', () => {
         parseQuery('abcd', 0),
       ),
     ).toEqual(['id']);
+  });
+});
+
+describe('text: (full-text index term)', () => {
+  it('collects text: values apart from everything the matcher judges', () => {
+    const q = parseQuery('text:tantivy account:work Retry');
+    expect(q.text).toEqual(['tantivy']);
+    expect(q.words).toEqual(['retry']);
+    expect(q.fields).toEqual([{ field: 'account', value: 'work' }]);
+    expect(hasFullText(q)).toBe(true);
+    expect(hasFullText(parseQuery('tantivy'))).toBe(false);
+  });
+
+  it('never reaches the synchronous matcher', () => {
+    // A text: term alone constrains nothing the matcher can see: the result
+    // set comes from the index, which is why it is a separate mode.
+    const q = parseQuery('text:nowhere');
+    expect(isEmptyQuery(q)).toBe(true);
+    expect(compileQuery(q).test({ sessionId: 'x', text: '' })).toBe(true);
+  });
+
+  it('takes a quoted phrase, a spaced value and CJK, and reports an empty one', () => {
+    expect(parseQuery('text:"billing retry"').text).toEqual(['billing retry']);
+    expect(parseQuery('text: 上限').text).toEqual(['上限']);
+    const empty = parseQuery('text:');
+    expect(empty.text).toEqual([]);
+    expect(empty.ignored).toEqual(['text:']);
+  });
+
+  it('builds the index query: values ANDed, a multi-word value kept as a phrase', () => {
+    expect(fullTextQueryOf(parseQuery('text:a text:"b c" text:上限'))).toBe('a "b c" 上限');
+    // A stray quote inside a value cannot break the phrase syntax.
+    expect(fullTextQueryOf({ ...parseQuery(''), text: ['say "hi" now'] })).toBe('"say  hi  now"');
   });
 });
 

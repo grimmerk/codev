@@ -84,11 +84,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Session pin/hide marks
   getSessionMarks: () => ipcRenderer.invoke('get-session-marks'),
-  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string }) =>
+  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) =>
     ipcRenderer.invoke('pin-session', sessionId, info),
   unpinSession: (sessionId: string) => ipcRenderer.invoke('unpin-session', sessionId),
   unpinSessions: (sessionIds: string[]) => ipcRenderer.invoke('unpin-sessions', sessionIds),
   restorePins: (removed: Record<string, unknown>) => ipcRenderer.invoke('restore-pins', removed),
+  setPinGroup: (sessionIds: string[], group: string | null) =>
+    ipcRenderer.invoke('set-pin-group', sessionIds, group),
+  renamePinGroup: (from: string, to: string) => ipcRenderer.invoke('rename-pin-group', from, to),
+  deletePinGroup: (group: string) => ipcRenderer.invoke('delete-pin-group', group),
   hideSession: (sessionId: string) => ipcRenderer.invoke('hide-session', sessionId),
   unhideSession: (sessionId: string) => ipcRenderer.invoke('unhide-session', sessionId),
   onSessionMarksUpdated: (callback: any) => {
@@ -113,6 +117,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),
+  searchTranscripts: (query: string) => ipcRenderer.invoke('search-transcripts', query),
+  getTranscriptIndexStatus: () => ipcRenderer.invoke('get-transcript-index-status'),
   detectActiveSessions: () => ipcRenderer.invoke('detect-active-sessions'),
   detectTerminalApps: (pidMap: Record<string, number>, entrypointMap?: Record<string, string>) => ipcRenderer.invoke('detect-terminal-apps', pidMap, entrypointMap),
   scanClosedVSCodeSessions: (activeSessionIds: string[]) => ipcRenderer.invoke('scan-closed-vscode-sessions', activeSessionIds),
@@ -164,6 +170,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptEarlier: (file: string, before: number) =>
+    ipcRenderer.invoke('transcript-earlier', file, before),
+  transcriptTail: (file: string, after: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after),
+  deliverReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('deliver-reply', target, text),
   // Remote access over Tailscale Serve (Settings → Remote)
   getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
   enableRemoteAccess: (opts: {

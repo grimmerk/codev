@@ -29,6 +29,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { execFileSync } from 'child_process';
+
 import * as manager from './account-manager';
 import {
   liveRegistrations,
@@ -41,12 +43,16 @@ import {
 } from './session-self';
 import { readLastActivity, readLastMessages } from './session-transcript';
 import {
+  cdAndResume,
   createTranscriptIndex,
+  formatOneTurnCommand,
   HistorySession,
   IdentityAccount,
   isFullSessionId,
+  isSessionId,
   locateTranscript,
   matchSessions,
+  memoryArgFor,
   NO_TITLE,
   pickOne,
   readTranscriptTitles,
@@ -57,6 +63,19 @@ import {
   SessionIdentity,
   SessionTitle,
 } from './session-identity';
+import {
+  describeAge,
+  findIndexBinary,
+  FullTextResult,
+  indexAgeMs,
+  indexBinaryCandidates,
+  searchArgs,
+  snippetPieces,
+  STALE_AFTER_MS,
+  statsArgs,
+  TRANSCRIPT_INDEX_DIR,
+  updateArgs,
+} from './transcript-search';
 
 export const USAGE = `codev session — find, describe, read and resume Claude Code sessions (all accounts)
 
@@ -75,11 +94,18 @@ Usage:
                                      The last N things the user and the assistant said
                                      (default 10; text only — no tool calls, tool
                                      results or thinking). One session only.
+  codev session search <words> [--limit N]
+                                     Sessions whose transcripts SAID these words — user
+                                     and assistant text, every account — best match
+                                     first, with snippets. Every word must occur;
+                                     "quoted words" must be adjacent. Works for
+                                     English and Chinese / Japanese. Refreshes the
+                                     index first when it is over 5 minutes old.
   codev session self                 The session this command is being run from
   codev session resume <title | id>  Resume it in this terminal, under its own account
   codev session help                 Show this help
 
-Output: list, show, view and self print JSON on stdout; add --pretty for the
+Output: list, show, view, search and self print JSON on stdout; add --pretty for the
 human-readable form. Errors go to stderr with a non-zero status. resume is the
 exception: it prints no JSON, only the shell command that the codev() shell
 function then runs — so it takes no --pretty.
@@ -108,6 +134,15 @@ while the session works on one prompt. null when unknown. In --pretty lists,
 ✗ means the transcript is gone and the session cannot be resumed — it says
 nothing about running.
 
+Reaching a session from another one (list, show and self):
+  sendTo = for a running session, the address another Claude Code session
+  passes to SendMessage: uds:<its messaging socket>. Always this form, never
+  the title — a title reaches only the sender's own account, and the socket
+  works from either. null when not running or when it has no socket.
+  oneTurnCommand (show only) = for a session that is NOT running, the line that
+  runs ONE more turn in it and exits: append the prompt as one shell-quoted
+  argument. It cd's to the project and uses the session's own account.
+
 Options: a value that starts with a dash is written --option=<value>.
 
 Exit status: 0 found · 1 nothing matched or not available · 2 ambiguous or bad usage`;
@@ -126,6 +161,16 @@ export interface CliDeps extends CliIo {
   env?: () => { CLAUDE_CODE_SESSION_ID?: string };
   /** The given pids as `ps` sees them now; a pid not running is absent. */
   processes?: (pids: number[]) => Map<number, ProcessInfo>;
+  /** `search`: the full-text index. Absent, or no binary: not available. */
+  fullText?: FullTextDeps;
+}
+
+export interface FullTextDeps {
+  binary: () => string | null;
+  indexDir: () => string;
+  /** Run the codev-index binary; never throws. */
+  run: (args: string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
+  now?: () => number;
 }
 
 /** A history session with what the transcript adds. */
@@ -170,7 +215,40 @@ const clip = (s: string, max: number): string => {
     : `${points.slice(0, max - 1).join('')}…`;
 };
 
-/** Accounts from CodeV's registry; a machine with no registry has the one `~/.claude`. */
+/**
+ * The accounts of a machine with no CodeV registry — a user of the standalone
+ * CLI who never ran the app, or one with a single account: `~/.claude`, plus
+ * the account `CLAUDE_CONFIG_DIR` names when it is set to another directory
+ * (the shell is inside that account). Pure; the caller drops missing dirs.
+ */
+export const fallbackAccounts = (
+  home: string,
+  configDirEnv: string | undefined,
+): IdentityAccount[] => {
+  const anchor = path.join(home, '.claude');
+  const list: IdentityAccount[] = [
+    { label: 'default', dir: anchor, configDirEnv: null, isAnchor: true },
+  ];
+  const raw = configDirEnv?.trim();
+  if (raw) {
+    const dir = path.resolve(
+      raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw,
+    );
+    if (dir !== anchor) {
+      // ~/.claude-work → work, the name `codev account add` would give it.
+      const base = path.basename(dir).replace(/^\.claude-/, '');
+      list.push({
+        label: base && base !== 'default' ? base : 'config-dir',
+        dir,
+        configDirEnv: dir,
+        isAnchor: false,
+      });
+    }
+  }
+  return list;
+};
+
+/** Accounts from CodeV's registry, or `fallbackAccounts` when it has none. */
 export const registryAccounts = (): IdentityAccount[] => {
   const reg = manager.readRegistry();
   const list: IdentityAccount[] = reg.accounts.map((a) => ({
@@ -183,12 +261,7 @@ export const registryAccounts = (): IdentityAccount[] => {
     shareMemoryWithAnchor: a.shareMemoryWithAnchor === true,
   }));
   if (list.length === 0) {
-    list.push({
-      label: 'default',
-      dir: path.join(os.homedir(), '.claude'),
-      configDirEnv: null,
-      isAnchor: true,
-    });
+    list.push(...fallbackAccounts(os.homedir(), process.env.CLAUDE_CONFIG_DIR));
   }
   return list.filter((a) => fs.existsSync(a.dir));
 };
@@ -211,6 +284,7 @@ const COMMANDS: Record<
   show: { value: [], bool: [], positional: true, pretty: true },
   view: { value: ['--last'], bool: [], positional: true, pretty: true },
   self: { value: [], bool: [], positional: false, pretty: true },
+  search: { value: ['--limit'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
 };
@@ -275,6 +349,27 @@ const accountDirsFor = (
   s: HistorySession,
   accounts: IdentityAccount[],
 ): string[] => [s.accountDir, ...accounts.map((a) => a.dir)];
+
+/**
+ * A full-text hit for a session history does not have (VS Code, Claude
+ * Desktop, a /branch copy never prompted): the same shape a registration-only
+ * session gets, from what the index recorded — its transcript's cwd and account.
+ */
+const sessionFromHit = (
+  hit: { sessionId: string; account: string; project: string },
+  accounts: IdentityAccount[],
+): HistorySession => {
+  const account = accounts.find((a) => a.label === hit.account);
+  return sessionFromRegistration(
+    {
+      sessionId: hit.sessionId,
+      cwd: hit.project,
+      accountLabel: hit.account,
+      accountDir: account?.dir ?? '',
+    },
+    account,
+  );
+};
 
 /** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed. */
 const sortTime = (s: CliSession): number =>
@@ -389,6 +484,7 @@ const printIdentity = (
   id: SessionIdentity,
   s: CliSession,
   out: (line: string) => void,
+  oneTurnCommand: string | null = null,
 ): void => {
   out(`Title:          ${describeTitle(id)}`);
   out(`Session ID:     ${id.sessionId}`);
@@ -411,6 +507,10 @@ const printIdentity = (
       s.live ? `yes — pid ${s.live.pid} · ${s.live.status || 'status unknown'}` : 'no'
     }`,
   );
+  if (s.live) {
+    out(`Message:        ${messagingFields(s.live).sendTo ?? '(no messaging socket)'}`);
+  }
+  if (oneTurnCommand) out(`One turn:       ${oneTurnCommand} '<prompt>'`);
   out(
     `Last prompt:    ${
       s.promptCount > 0
@@ -468,12 +568,67 @@ const printRows = (
 const isoOrNull = (ms: number): string | null =>
   ms ? new Date(ms).toISOString() : null;
 
+/**
+ * How another session messages this running one: its registration's
+ * messaging socket, and the `SendMessage` address for it. Always the
+ * `uds:` form, never the title: a title reaches only a session of the
+ * SENDER's account, and this command cannot know which account its caller
+ * runs under (the shell may carry either CLAUDE_CONFIG_DIR). The socket
+ * works from either account. Null when not running, when the registration
+ * names no socket, or when that path is not a socket now.
+ */
+export const messagingFields = (
+  reg: Registration | null,
+): { messagingSocketPath: string | null; sendTo: string | null } => {
+  const p = reg?.messagingSocketPath;
+  let isSocket = false;
+  if (p && path.isAbsolute(p)) {
+    try {
+      isSocket = fs.statSync(p).isSocket();
+    } catch {
+      isSocket = false;
+    }
+  }
+  return isSocket
+    ? { messagingSocketPath: p as string, sendTo: `uds:${p}` }
+    : { messagingSocketPath: null, sendTo: null };
+};
+
 /** Whether the session is running now, as every JSON answer says it. */
 const liveFields = (s: CliSession) => ({
   live: s.live !== null,
   pid: s.live?.pid ?? null,
   status: s.live ? s.live.status || null : null,
+  ...messagingFields(s.live),
 });
+
+/**
+ * `cd <project> && <account prefix> claude -p --output-format json --resume <id>`
+ * — append one shell-quoted prompt to run ONE more turn in a session that is
+ * not running; the process exits when the turn ends. Null for a running
+ * session (message it instead: two processes writing one transcript is
+ * untested), one whose transcript is gone, or one with no project path.
+ * Like `resumeCommand`, building it may write the account's memory
+ * `--settings` file.
+ */
+const oneTurnCommandOf = (
+  s: CliSession,
+  accounts: IdentityAccount[],
+  anchorDir: string,
+): string | null => {
+  if (s.live || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
+    return null;
+  }
+  const account = accounts.find((a) => a.label === s.accountLabel);
+  return cdAndResume(
+    s.project,
+    formatOneTurnCommand(
+      s.sessionId,
+      account?.configDirEnv ?? null,
+      memoryArgFor(account, anchorDir, s.project),
+    ),
+  );
+};
 
 /** The compact row used by `list` and by an "ambiguous" error. */
 const summaryOf = (s: CliSession) => ({
@@ -701,6 +856,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
         if (cmd === 'show') {
           const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
+          const oneTurn = matches.map((s) => oneTurnCommandOf(s, accounts, deps.anchorDir()));
           emit(
             {
               sessions: ids.map((id, i) => ({
@@ -708,6 +864,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 lastActive: isoOrNull(matches[i].lastTimestamp),
                 lastActivity: isoOrNull(matches[i].lastActivityMs),
                 ...liveFields(matches[i]),
+                oneTurnCommand: oneTurn[i],
                 promptCount: matches[i].promptCount,
               })),
             },
@@ -718,7 +875,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               }
               ids.forEach((id, i) => {
                 if (i > 0) out('');
-                printIdentity(id, matches[i], out);
+                printIdentity(id, matches[i], out, oneTurn[i]);
               });
             },
           );
@@ -796,6 +953,143 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         return 0;
       }
 
+      case 'search': {
+        const query = positional.join(' ').trim();
+        if (!query) return fail(2, 'search: give the words to look for');
+        const limit = positiveInt('--limit', 20);
+        if (limit === null) {
+          return fail(2, 'search: --limit needs a positive whole number');
+        }
+        const ft = deps.fullText;
+        const bin = ft?.binary() ?? null;
+        if (!ft || !bin) {
+          return fail(
+            1,
+            'search: full-text search is not available — the codev-index binary was not found ' +
+              '(it ships inside CodeV.app; in a dev checkout run `cargo build --release` in native/codev-index)',
+          );
+        }
+        const accounts = deps.accounts();
+        const dir = ft.indexDir();
+        const now = (ft.now ?? Date.now)();
+        const json = (text: string): any => {
+          try {
+            return JSON.parse(text);
+          } catch {
+            return null;
+          }
+        };
+        const reason = (stderr: string): string =>
+          json(stderr.trim().split('\n').pop() ?? '')?.error ?? (stderr.trim() || 'no output');
+        // Refresh first when the last update is old — bounded: the binary
+        // stops at a file boundary after 20s and keeps what it did.
+        const stats = json(ft.run(statsArgs(dir), 10_000).stdout);
+        let note: string | null = null;
+        let refreshed = false;
+        if (indexAgeMs(stats?.indexCheckedAt, now) > STALE_AFTER_MS || stats?.indexComplete === false) {
+          const up = ft.run(updateArgs(dir, accounts, 20), 45_000);
+          const u = up.status === 0 ? json(up.stdout) : null;
+          if (!u) note = `the index could not be updated: ${reason(up.stderr)}`;
+          else if (u.locked) note = 'CodeV is updating the index right now; the newest messages may be missing';
+          else {
+            refreshed = true;
+            if (u.complete === false) {
+              note = 'the index is still being built (time limit reached) — run the search again for more';
+            }
+          }
+        }
+        const sr = ft.run(searchArgs(dir, query, limit), 30_000);
+        const res: FullTextResult | null = sr.status === 0 ? json(sr.stdout) : null;
+        if (!res) return fail(1, `search: ${reason(sr.stderr)}`);
+        if (!refreshed && !note) {
+          const age = indexAgeMs(res.indexCheckedAt, now);
+          if (age > STALE_AFTER_MS) note = `the index was last updated ${describeAge(age)}`;
+        }
+        // Each hit resolved to the session the rest of this CLI knows —
+        // title, account, transcript — or, for one history does not have,
+        // to what the index recorded about it.
+        const known = new Map(
+          loadSessions(accounts, warn, index, running(accounts)).map((s) => [s.sessionId, s]),
+        );
+        const rows: CliSession[] = res.sessions.map(
+          (h) =>
+            known.get(h.sessionId) ?? {
+              ...sessionFromHit(h, accounts),
+              title: '',
+              titleKind: 'none' as const,
+              transcriptPath:
+                locateTranscript(
+                  [accounts.find((a) => a.label === h.account)?.dir ?? '', ...accounts.map((a) => a.dir)].filter(Boolean),
+                  h.project,
+                  h.sessionId,
+                  { scanAllSlugs: index },
+                )?.path ?? null,
+              live: null,
+              lastActivityMs: 0,
+            },
+        );
+        attachTitles(rows);
+        attachActivity(rows);
+        const indexInfo = {
+          checkedAt: res.indexCheckedAt,
+          updatedAt: res.indexUpdatedAt,
+          complete: res.indexComplete,
+          refreshed,
+          note,
+        };
+        emit(
+          {
+            query,
+            index: indexInfo,
+            total: res.totalSessions,
+            totalHits: res.totalHits,
+            sessions: rows.map((s, i) => {
+              const h = res.sessions[i];
+              return {
+                ...summaryOf(s),
+                score: h.score,
+                hits: h.hits,
+                firstHitAt: h.firstHitAt,
+                lastHitAt: h.lastHitAt,
+                snippets: h.snippets,
+              };
+            }),
+          },
+          () => {
+            if (note) out(`note: ${note}`);
+            if (rows.length === 0) {
+              out(`Nothing said "${query}" (index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))})`);
+              return;
+            }
+            out(
+              `${res.totalSessions} session${res.totalSessions === 1 ? '' : 's'} · ${res.totalHits} message${res.totalHits === 1 ? '' : 's'}` +
+                (res.totalSessions > rows.length ? ` · best ${rows.length} shown (--limit)` : '') +
+                ` · index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))}`,
+            );
+            rows.forEach((s, i) => {
+              const h = res.sessions[i];
+              const what = s.title ? s.title : s.firstDisplay ? `“${clip(s.firstDisplay, 50)}”` : '(no title)';
+              out('');
+              out(
+                `${clip(what, 70)}  ·  ${s.sessionId.slice(0, 8)}  ·  ${s.accountLabel}  ·  ${clip(tildify(s.project), 40)}`,
+              );
+              out(
+                `  ${h.hits} matching message${h.hits === 1 ? '' : 's'}` +
+                  (h.lastHitAt ? ` · last ${localTime(Date.parse(h.lastHitAt))}` : '') +
+                  (s.live ? ' · running' : ''),
+              );
+              for (const sn of h.snippets) {
+                const marked = snippetPieces(sn.text, sn.highlights)
+                  .map((p) => (p.hit ? `«${p.text}»` : p.text))
+                  .join('');
+                out(`  ${sn.role === 'user' ? 'user     ' : 'assistant'} ${marked}`);
+              }
+            });
+          },
+        );
+        return 0;
+      }
+
       case 'self': {
         const accounts = deps.accounts();
         const envId = (deps.env ?? (() => process.env))().CLAUDE_CODE_SESSION_ID;
@@ -848,6 +1142,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             // What Claude Code itself calls the session right now.
             name: reg.name,
             status: reg.status,
+            // Hand this to another session so it can message this one.
+            ...messagingFields(reg),
             cwd: reg.cwd,
             proof: found.proof,
             environmentAgrees: found.environmentAgrees,
@@ -874,23 +1170,68 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
 };
 
-if (require.main === module) {
+/**
+ * The real index: the binary beside this script in the app bundle
+ * (`Resources/cli/../codev-index`) or a dev build in the repo, unless
+ * CODEV_INDEX_BIN names one. The index is ~/.config/codev/transcript-index
+ * unless CODEV_INDEX_DIR names another.
+ */
+export const defaultFullText = (): FullTextDeps => ({
+  binary: () =>
+    findIndexBinary(
+      indexBinaryCandidates({
+        override: process.env.CODEV_INDEX_BIN,
+        resourcesPath: path.join(__dirname, '..'),
+        repoRoot: path.join(__dirname, '..', '..'),
+      }),
+    ),
+  // CODEV_INDEX_DIR: an index elsewhere (tests, measurements).
+  indexDir: () => process.env.CODEV_INDEX_DIR || TRANSCRIPT_INDEX_DIR,
+  run: (args, timeoutMs) => {
+    const bin = defaultFullText().binary();
+    if (!bin) return { status: null, stdout: '', stderr: 'codev-index not found' };
+    try {
+      const stdout = execFileSync(bin, args, {
+        encoding: 'utf-8',
+        timeout: timeoutMs,
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { status: 0, stdout, stderr: '' };
+    } catch (e) {
+      const x = e as { status?: number | null; stdout?: string; stderr?: string; message?: string };
+      return {
+        status: x.status ?? null,
+        stdout: x.stdout ?? '',
+        stderr: x.stderr || x.message || '',
+      };
+    }
+  },
+});
+
+/** Run `codev session …` as this process: real I/O and accounts. */
+export const runSessionMain = (argv: string[]): number => {
   // A closed pipe (`codev session list | head`) is not an error.
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EPIPE') process.exit(0);
   });
-  let code: number;
   try {
-    code = runSessionCli(process.argv.slice(2), {
+    return runSessionCli(argv, {
       out: (l) => process.stdout.write(l + '\n'),
       err: (l) => process.stderr.write(l + '\n'),
       accounts: registryAccounts,
       anchorDir: registryAnchorDir,
       cwd: () => process.cwd(),
+      fullText: defaultFullText(),
     });
   } catch (e) {
     process.stderr.write(`✗ ${(e as Error).message}\n`);
-    code = 1;
+    return 1;
   }
-  process.exitCode = code;
+};
+
+// Run only as the process entry: the standalone `codev` bundle imports this
+// module (src/cli/codev.ts).
+if (require.main === module) {
+  process.exitCode = runSessionMain(process.argv.slice(2));
 }

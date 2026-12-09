@@ -32,6 +32,7 @@ import { AIAssistantUIMode, isDebug } from './utility';
 import {
   readClaudeSessions,
   searchClaudeSessions,
+  searchTranscriptSessions,
   detectActiveSessions,
   openSession,
   copyResumeCommand,
@@ -58,9 +59,12 @@ import {
   unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
+  withoutGroup,
   withoutHidden,
   withoutPin,
   withPin,
+  withPinGroup,
+  withRenamedGroup,
 } from './session-marks';
 import {
   inspectSessionLists,
@@ -109,8 +113,22 @@ import {
 import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
-import { invalidateAccountsCache } from './accounts';
+import { getScannableAccounts, invalidateAccountsCache } from './accounts';
+import { deliverReply, setReplyDeps } from './session-reply';
+import { createReplyDeps } from './session-reply-deps';
+import {
+  isReadableTranscriptPath,
+  readTranscriptPage,
+  readTranscriptTail,
+} from './transcript-pages';
 import { initRemoteAccess } from './remote-access/main-wiring';
+import {
+  initTranscriptIndex,
+  searchTranscriptIndex,
+  startTranscriptIndexer,
+  stopTranscriptIndexer,
+  transcriptIndexStatus,
+} from './transcript-index-service';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -1644,6 +1662,18 @@ const trayToggleEvtHandler = async () => {
     });
   }, 20000);
 
+  // Full-text transcript index (native/codev-index): kept fresh in the
+  // background at low priority; disabled, with one log line, when the binary
+  // is not there (a dev checkout without `cargo build`).
+  initTranscriptIndex({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+  });
+  startTranscriptIndexer(() =>
+    getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+  );
+
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
     showSwitcherWindow();
@@ -2453,6 +2483,8 @@ app.once('before-quit', () => {
   // The enrichment cache is written a few seconds after a scan; do not lose
   // the last scan of the run to a quit that lands inside that window.
   flushEnrichmentCache();
+  // An interrupted index update loses only its uncommitted batch.
+  stopTranscriptIndexer();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2882,6 +2914,17 @@ ipcMain.handle('search-claude-sessions', (_event, query: string) => {
   return searchClaudeSessions(query);
 });
 
+// `text:` queries: the full-text index proposes and orders the sessions, the
+// rest of the query filters them (claude-session-utility.ts).
+ipcMain.handle('search-transcripts', (_event, query: string) => {
+  if (typeof query !== 'string') {
+    return { ok: false, reason: 'error', message: 'bad query' };
+  }
+  return searchTranscriptSessions(query, searchTranscriptIndex);
+});
+
+ipcMain.handle('get-transcript-index-status', () => transcriptIndexStatus());
+
 ipcMain.handle('get-sessions-by-ids', (_event, ids: string[]) => {
   if (!Array.isArray(ids)) return [];
   return getSessionsByIds(
@@ -2956,20 +2999,25 @@ ipcMain.handle('get-session-marks', () => {
   return { ...read.marks, known: read.known };
 });
 
-ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string }) => {
+ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) => {
   if (!sessionId || typeof sessionId !== 'string') {
     return { ok: false, error: 'invalid sessionId' };
   }
-  const res = mutateSessionMarks((prev) =>
-    withPin(prev, sessionId, {
+  const res = mutateSessionMarks((prev) => {
+    const pinned = withPin(prev, sessionId, {
       pinnedAt: new Date().toISOString(),
       cwd: typeof info?.cwd === 'string' ? info.cwd : '',
       accountLabel:
         typeof info?.accountLabel === 'string'
           ? info.accountLabel
           : undefined,
-    }),
-  );
+    });
+    // Pin straight into a group (⌘G on an unpinned row): one write, so a
+    // refusal cannot leave the session pinned but ungrouped.
+    return info?.group === undefined
+      ? pinned
+      : withPinGroup(pinned, [sessionId], info.group);
+  });
   if (!res.known) {
     // The store exists but could not be read. Writing now would overwrite it
     // with an empty set plus this one change, erasing every other mark.
@@ -3031,6 +3079,49 @@ ipcMain.handle('restore-pins', (_event, removed: unknown) => {
   }
   console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
   return { ok: true, marks: res.marks };
+});
+
+// Pin groups (item 18). A group is the name each pin carries; these three
+// rewrite that name and never add or remove a pin.
+const groupResult = (what: string, res: { marks: { pins: Record<string, unknown> }; known: boolean }) => {
+  if (!res.known) {
+    console.warn(`[session-marks] ${what} refused: store unreadable`);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks]', what, 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
+};
+
+ipcMain.handle('set-pin-group', (_event, sessionIds: unknown, group: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0) ||
+    (group !== null && typeof group !== 'string')
+  ) {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'set-pin-group',
+    mutateSessionMarks((prev) => withPinGroup(prev, sessionIds as string[], group)),
+  );
+});
+
+ipcMain.handle('rename-pin-group', (_event, from: unknown, to: unknown) => {
+  if (typeof from !== 'string' || typeof to !== 'string') {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'rename-pin-group',
+    mutateSessionMarks((prev) => withRenamedGroup(prev, from, to)),
+  );
+});
+
+ipcMain.handle('delete-pin-group', (_event, group: unknown) => {
+  if (typeof group !== 'string') return { ok: false, error: 'invalid arguments' };
+  return groupResult(
+    'delete-pin-group',
+    mutateSessionMarks((prev) => withoutGroup(prev, group)),
+  );
 });
 
 ipcMain.handle('hide-session', (_event, sessionId: string) => {
@@ -3331,6 +3422,122 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
   if (typeof text !== 'string' || !text) return false;
   clipboard.writeText(text);
   return true;
+});
+
+// ── Conversation view (⌘O): transcript pages and replies ──────────────────
+// The renderer gets the transcript path from the first page and passes it
+// back for "load earlier" and the tail poll; every read re-checks that the
+// path is a transcript (isReadableTranscriptPath), so these are not
+// read-any-file calls.
+const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
+
+ipcMain.handle(
+  'transcript-open',
+  async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    try {
+      const identity = await getSessionIdentity(
+        sessionId,
+        typeof project === 'string' ? project : '',
+        typeof accountLabel === 'string' ? accountLabel : undefined,
+      );
+      const file = identity?.transcriptPath;
+      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs())) {
+        return { path: null, page: null };
+      }
+      return { path: file, page: readTranscriptPage(file) };
+    } catch (error) {
+      console.error('[transcript-open]', error);
+      return null;
+    }
+  },
+);
+
+ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
+  try {
+    return readTranscriptPage(file, { before });
+  } catch (error) {
+    console.error('[transcript-earlier]', error);
+    return null;
+  }
+});
+
+ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
+  try {
+    return readTranscriptTail(file, after);
+  } catch (error) {
+    console.error('[transcript-tail]', error);
+    return null;
+  }
+});
+
+// The pty half of reply delivery: CodeV's own Term tab lives in this file.
+setReplyDeps(
+  createReplyDeps({
+    codevPtyTty: () => {
+      const name = ptyProcess?.ptsName;
+      return typeof name === 'string' && name ? name.replace(/^\/dev\//, '') : null;
+    },
+    writeCodevPty: (data: string) => {
+      if (!ptyProcess) return false;
+      ptyProcess.write(data);
+      return true;
+    },
+    runInCodevPty: async (command: string) => {
+      // Never interrupt a claude already running in the Term tab (the
+      // new-session launcher Ctrl-C's it; a reply must not).
+      const name = ptyProcess?.ptsName;
+      if (typeof name === 'string' && name) {
+        try {
+          const { execFileSync } = require('child_process');
+          const found = execFileSync('pgrep', ['-t', name.replace(/^\/dev\//, ''), '-x', 'claude'], {
+            encoding: 'utf-8',
+          }).trim();
+          if (found) return false;
+        } catch {
+          // pgrep exits 1 when nothing matches
+        }
+      }
+      showSwitcherWindow();
+      switcherWindow?.webContents.send('switch-to-terminal');
+      if (!ptyProcess) {
+        await spawnTerminal();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (!ptyProcess) return false;
+      ptyProcess.write(`${command}\n`);
+      return true;
+    },
+    terminalSettings: async () => ({
+      app: ((await settings.get('session-terminal-app')) || 'iterm2') as string,
+      mode: ((await settings.get('session-terminal-mode')) || 'tab') as string,
+    }),
+    hooksEnabled: async () => (await settings.get('session-status-hooks')) !== false,
+  }),
+);
+
+ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
+  if (!target || typeof target !== 'object') {
+    return { ok: false, via: 'error', message: 'No session.' };
+  }
+  const t = target as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const project = str(t.project);
+  return deliverReply(
+    {
+      sessionId: str(t.sessionId) ?? '',
+      // The resume path embeds it in launch commands (see isSafeLaunchPath).
+      project: project && isSafeLaunchPath(project) ? project : undefined,
+      accountLabel: str(t.accountLabel),
+      confirmBusy: t.confirmBusy === true,
+      resumeIfNotRunning: t.resumeIfNotRunning === true,
+    },
+    typeof text === 'string' ? text : '',
+  );
 });
 
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
