@@ -76,7 +76,9 @@ import {
   withoutList,
   withRenamedList,
 } from './session-lists';
-import { collectLiveSessions } from './live-sessions';
+import { collectLiveSessions, readSessionRegistrations } from './live-sessions';
+import { mergeTermStatus } from './program-status';
+import { pidAlive, TermProgramStatus } from './term-program-status';
 import {
   execFileText,
   FRONTMOST_APP_SCRIPT,
@@ -2533,6 +2535,7 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     ptyProcess = null;
   }
   ptyBuffer = [];
+  if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
   try {
     const pty = require('node-pty');
     let accountShell: string | null = null;
@@ -2566,9 +2569,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
         ptyBuffer.push(data);
       }
     });
+    const spawned = ptyProcess;
     ptyProcess.onExit(() => {
       switcherWindow?.webContents.send('terminal-exit');
+      // A kill-and-respawn fires this after the new pty exists: its
+      // program status is the new pty's, so leave it alone.
+      const current = ptyProcess === spawned;
       ptyProcess = null;
+      if (current && termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
     });
   } catch (e) {
     if (isDebug) {
@@ -2640,6 +2648,41 @@ ipcMain.on('set-login-item-settings', (_event, openAtLogin: boolean) => {
 // Session status hooks
 let statusWatcherCleanup: (() => void) | null = null;
 
+// OSC 7501 (Program Status) from the Term tab: the program's own state for
+// the session running there, laid over the hook statuses. Precedence and
+// lifetime: src/program-status.ts (mergeTermStatus) and
+// src/term-program-status.ts; design: docs/session-status-hooks-design.md.
+const termProgramStatus = new TermProgramStatus({
+  shellPid: () => ptyProcess?.pid ?? null,
+  ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+  liveSessions: async () => (await collectLiveSessions()).live,
+  readRegistrations: readSessionRegistrations,
+  isAlive: pidAlive,
+  now: () => Date.now(),
+});
+
+const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> =>
+  mergeTermStatus(hookStatuses, termProgramStatus.current());
+
+/**
+ * Push the statuses after a Term-tab report. With Session Status off there
+ * are no dots at all, the program-reported one included.
+ */
+const pushTermStatusChange = async () => {
+  if ((await settings.get('session-status-hooks')) === false) return;
+  const obj: Record<string, any> = {};
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
+  switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+};
+
+ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
+  if (typeof payload !== 'string') return;
+  termProgramStatus
+    .report(payload)
+    .then((changed) => (changed ? pushTermStatusChange() : undefined))
+    .catch((err) => console.error('[program-status]', err));
+});
+
 const initSessionStatusHooks = async () => {
   try {
     const enabled = (await settings.get('session-status-hooks')) !== false; // default: true
@@ -2650,7 +2693,7 @@ const initSessionStatusHooks = async () => {
         statusWatcherCleanup = watchStatusDir((statuses) => {
           const obj: Record<string, any> = {};
           statuses.forEach((v, k) => { obj[k] = v; });
-          switcherWindow?.webContents.send('session-statuses-updated', obj);
+          switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
         });
       }
     }
@@ -2671,7 +2714,7 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
       statusWatcherCleanup = watchStatusDir((statuses) => {
         const obj: Record<string, any> = {};
         statuses.forEach((v, k) => { obj[k] = v; });
-        switcherWindow?.webContents.send('session-statuses-updated', obj);
+        switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
       });
     }
   } else {
@@ -2744,7 +2787,7 @@ ipcMain.handle('get-session-statuses', async () => {
     console.error('[session-status] Error during status scan:', err);
   }
 
-  return obj;
+  return withTermStatus(obj);
 });
 
 ipcMain.handle('get-app-mode', async () => {

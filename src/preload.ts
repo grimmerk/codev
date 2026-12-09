@@ -304,6 +304,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   terminalSpawn: (options: { cwd?: string; cols?: number; rows?: number }) => ipcRenderer.send('terminal-spawn', options),
   terminalAttach: (cols: number, rows: number) => ipcRenderer.send('terminal-attach', cols, rows),
   terminalInput: (data: string) => ipcRenderer.send('terminal-input', data),
+  terminalProgramStatus: (payload: string) => ipcRenderer.send('terminal-program-status', payload),
   terminalResize: (cols: number, rows: number) => ipcRenderer.send('terminal-resize', cols, rows),
   terminalIsSpawned: () => ipcRenderer.invoke('terminal-is-spawned'),
   terminalKill: () => ipcRenderer.send('terminal-kill'),

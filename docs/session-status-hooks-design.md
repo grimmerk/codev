@@ -227,6 +227,78 @@ Hooks fire for ALL Claude Code sessions, including VS Code extension (`entrypoin
 
 This is a stepping stone for issue #66 item #5 (VS Code Claude Code session support).
 
+## Program Status (OSC 7501) for the Term tab session
+
+**What it is.** The Program Status Protocol, OSC 7501 (spec: https://www.superlogical.com/rex/docs/build/program-status, rev 0.4), lets a program tell its terminal what state it is in: `idle`, `working`, `done`, `blocked` (with `kind=permission|question|auth`), `error`, or `clear`. A report may carry a one-line `msg` in base64: Claude Code sends the question it is waiting on with `blocked`, and a one-line summary of the turn with `done`. Claude Code sends these reports since 2.1.295.
+
+**What CodeV does.** CodeV's own terminal (the Term tab, xterm.js) now supports the protocol. For the session running in the Term tab, the dot comes from Claude Code itself rather than from the hooks, and the row shows the program's line:
+
+- the dot's tooltip says the state and the line (`Done: <summary>`, `Waiting (question): answer: <question>`);
+- while the program is blocked with a reason, the row's third line shows it (`⏸ <question>`) in place of the last reply or recap.
+
+Sessions in other terminals (iTerm2, Ghostty, Terminal.app, cmux) are not affected: CodeV is not on their pty, so it cannot see their reports. Hooks stay the only source there.
+
+### Flow
+
+```text
+ Claude Code (in the Term tab pty)
+   ① at start-up:  OSC 7501 ; ?   then CSI c (DA1)
+   ② xterm.js OSC handler (renderer, terminal-tab.tsx)
+        "?"    → answer OSC 7501 ; ? ST at once, through term.input → pty
+                 (xterm.js answers the DA1 that follows afterwards,
+                  so the 7501 answer always arrives first)
+        report → IPC 'terminal-program-status' (unparsed; > 4 KB dropped)
+   ③ main: parseProgramStatus → applyReport → the one root record
+   ④ main: bind the record to a session
+        Term tab shell pid → its tty → the one registered claude process
+        on that tty → its sessions/<pid>.json → session id
+   ⑤ main: mergeTermStatus(hook statuses, record) → 'session-statuses-updated'
+   ⑥ renderer: dot, tooltip, blocked line
+```
+
+Code: `src/program-status.ts` (pure: probe handler, parser, record, merge, row text), `src/term-program-status.ts` (binding and lifetime), `src/session-dot-status.ts` (dot colour), wiring in `src/main.ts` and `src/terminal-tab.tsx`.
+
+### The probe and its timing
+
+Claude Code sends `OSC 7501 ; ?` and then `CSI c` (DA1) as a sentinel. If the DA1 answer arrives first, it decides the terminal does not support the protocol and never reports. xterm.js runs OSC handlers in stream order, and the handler answers the probe synchronously, so the 7501 answer is written to the pty before xterm.js reaches the `CSI c`. The answer is a bare `OSC 7501 ; ? ST`. By the spec, a bare `?` means "all five states and all three kinds", which is what CodeV accepts. A test runs the real xterm.js parser and checks the order. In a dev build with Claude Code 2.1.341, the Term tab received idle, working, blocked (`kind=question`), done (with its summary) and the `clear` on `/exit`. Replaying four captured Claude Code 2.1.341 streams (kept private) through it gave the same order, and 15 of 15 reports parsed.
+
+### Parsing rules (spec, applied as written)
+
+- Pairs are split on `:`, then on the first `=`. Whitespace is trimmed. A malformed pair is skipped and the rest is kept. Unknown keys are ignored. For a repeated key, the last value wins.
+- A report with no `state`, an unknown `state`, or an `id` outside the grammar is ignored.
+- A report is discarded whole if it is over a limit (payload 4 KB, key 16, `msg` 2732 encoded / 2048 decoded bytes, `title` 256 / 192, `app` 32, `id` 128 / 32 per segment / 8 levels), if its base64 or UTF-8 does not decode, or if the decoded `msg` or `title` contains a control character (U+0000–U+001F, U+007F–U+009F, newline and tab included).
+- `kind` counts only with `blocked`, and `progress` only with `working` or `blocked`. An unknown value of either counts as absent.
+- `msg` is shown as text and shortened in the tooltip (the spec allows that). It is never treated as markup, and it is never written back to the terminal.
+
+### Which session, and when the record ends
+
+A report carries no session id. The Term tab has one pty, so the record belongs to the one registered `claude` process on that pty's tty. It never guesses. With no such process, or with two, the record stays unbound, and an unbound record changes no dot. The process is found with one `ps` listing and then cached; later reports re-read only its `sessions/<pid>.json`, because `/clear` and `/branch` move a running process to a new session id.
+
+Only the root record (no `id`) is kept. Claude Code uses child records for background commands, monitors and MCP tasks; they describe work beside the turn, not the session's state.
+
+The record is dropped:
+
+- on a root `clear` (Claude Code sends one on `/exit`);
+- when the bound process has exited (the spec ends `working` and `blocked` with the process; the row's live dot goes away too);
+- when the pty exits or is respawned (a report still queued from the old pty is discarded too).
+
+CodeV's shell has no OSC 133 prompt marks, so the spec's "next shell prompt" rule cannot apply. The process-exit rule covers that case.
+
+### Precedence with the hooks
+
+**While the Term tab's program has a live, bound record, the record wins for that one session, whatever the hook file says and however fresh it is.** Every other session, and this one once the record is gone, is decided by the hooks exactly as before.
+
+Why the program and not the fresher of the two: the program states what it is doing. A hook is an inference from the events Claude Code happens to fire a hook for. No hook fires when a turn is interrupted, when `AskUserQuestion` waits for an answer, or at the context-limit prompt (#110), and those are exactly the moments where the hook file goes stale. Two consequences:
+
+- A program-reported `working` is never turned green by the 10-minute stale-working rule. The protocol has no heartbeat, and the spec says a terminal must not require one.
+- States map to dots as follows: `working` → working; `idle` and `done` → idle; `blocked` and `error` → needs attention.
+
+The **Session Status** toggle in Settings still switches every dot off, this one included.
+
+### When 7501 never arrives
+
+Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environment or in `settings.json` `env`), Claude Code does not send the probe and does not report. The hooks then remain the only source, as before. An environment variable exported in the Term tab does not override a `settings.json` `env` entry; a per-run `claude --settings '{"env":{"CLAUDE_CODE_DISABLE_TERMINAL_TITLE":"0"}}'` does. The same applies to older Claude Code (before 2.1.295) and to `claude -p`, which never reports.
+
 ## Phase Plan
 
 ### Phase 1 (this PR)

@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
 
+import { handleProgramStatusOsc, PROGRAM_STATUS_OSC } from './program-status';
+
 const SEARCH_DECORATIONS = {
   matchBackground: '#515C6A',
   matchBorder: '#515C6A',
@@ -92,6 +94,18 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.open(termRef.current);
+
+    // OSC 7501 (Program Status): answer the probe, so Claude Code reports
+    // its state here, and hand every report to main, which lays it over the
+    // session's hook status. Registered before the pty is attached, so the
+    // probe Claude Code sends at startup is never missed. Design:
+    // src/program-status.ts.
+    term.parser.registerOscHandler(PROGRAM_STATUS_OSC, (data) =>
+      handleProgramStatusOsc(data, {
+        reply: (s) => term.input(s, false),
+        forward: (s) => window.electronAPI.terminalProgramStatus(s),
+      }),
+    );
 
     searchResultDisposableRef.current = searchAddon.onDidChangeResults((result) => {
       setSearchResult(result);

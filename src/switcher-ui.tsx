@@ -45,6 +45,8 @@ import {
 } from './session-preview';
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
+import { deriveDotStatuses, sameStatuses } from './session-dot-status';
+import { blockedLineOf, programStatusTip } from './program-status';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
@@ -606,40 +608,6 @@ const formatUptime = (sec: number): string => {
   return `${m}m`;
 };
 
-// A `working` status file that no hook has touched for this long is a
-// session parked at a prompt Claude Code fires no hook for — the context-
-// limit "new task? /clear …" prompt (issue #110) is the known case. Ten
-// minutes is longer than any tool call this app has seen finish, and the
-// cost of being wrong is one dot that is green a little early.
-const STALE_WORKING_SEC = 10 * 60;
-
-/** The dot colour for one status entry, with the stale-working rule applied. */
-const dotStatus = (v: { status?: string; timestamp?: number } | string): string => {
-  if (typeof v !== 'object' || !v) return v as string;
-  const status = v.status ?? '';
-  if (
-    status === 'working' &&
-    typeof v.timestamp === 'number' &&
-    v.timestamp > 0 &&
-    Date.now() / 1000 - v.timestamp > STALE_WORKING_SEC
-  ) {
-    return 'idle';
-  }
-  return status;
-};
-
-/** Every status entry through `dotStatus`. */
-const deriveDotStatuses = (raw: Record<string, any>): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const [id, v] of Object.entries(raw)) out[id] = dotStatus(v);
-  return out;
-};
-
-const sameStatuses = (a: Record<string, string>, b: Record<string, string>): boolean => {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
-};
-
 const formatMb = (kb: number): string => {
   const mb = kb / 1024;
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)}GB` : `${Math.round(mb)}MB`;
@@ -831,8 +799,12 @@ function SwitcherApp() {
   // clock as well (the stale-working rule, #110), so it is re-derived from
   // these on a timer — nothing else fires while a session just sits.
   const rawStatusesRef = useRef<Record<string, any>>({});
+  // The same entries, for what a row shows beyond the colour: the Term tab's
+  // program-reported state and line (OSC 7501, src/program-status.ts).
+  const [statusEntries, setStatusEntries] = useState<Record<string, any>>({});
   const applyStatuses = (rawStatuses: Record<string, any>) => {
     rawStatusesRef.current = rawStatuses;
+    setStatusEntries(rawStatuses);
     setSessionStatuses(deriveDotStatuses(rawStatuses));
   };
   useEffect(() => {
@@ -4083,8 +4055,14 @@ function SwitcherApp() {
                   }}
                   onMouseEnter={() => { if (!ignoreMouseEnterRef.current) setSelectedSessionIndex(index); }}
                 >
-                  {/* Fixed-width dot container for alignment */}
-                  <div style={{ width: '14px', flexShrink: 0, paddingTop: '4px' }}>
+                  {/* Fixed-width dot container for alignment. Its tooltip,
+                      only for the Term tab's session while its program
+                      reports over OSC 7501: the state and the program's own
+                      line (the turn summary, the question it waits on). */}
+                  <div
+                    style={{ width: '14px', flexShrink: 0, paddingTop: '4px' }}
+                    data-tip={(session.isActive && programStatusTip(statusEntries[session.sessionId])) || undefined}
+                  >
                     {session.isActive && (() => {
                       const status = sessionStatuses[session.sessionId];
                       const color = status === 'working' ? '#E8956A'
@@ -4672,8 +4650,21 @@ function SwitcherApp() {
                         next" line, which is what a snapshot is for. Otherwise
                         the last assistant response, unless Settings → Session
                         Preview turns it off (the recap is the list's own
-                        content and stays). One line either way. */}
+                        content and stays). One line either way. Ahead of
+                        both: while the Term tab's program is blocked and
+                        says on what (OSC 7501 — a question, a permission),
+                        that line, since it is the one waiting on you. */}
                     {(() => {
+                      const blocked = session.isActive ? blockedLineOf(statusEntries[session.sessionId]) : null;
+                      if (blocked) {
+                        return (
+                          <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                            <span style={{ color: '#F0A090', fontSize: '11px' }} data-tip={programStatusTip(statusEntries[session.sessionId]) || undefined}>
+                              ⏸ {fitToRow(blocked, 110)}
+                            </span>
+                          </div>
+                        );
+                      }
                       const captured = session.__listMember;
                       const recap = captured?.recap;
                       if (recap) {
