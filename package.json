@@ -70,7 +70,7 @@
     "webpack-node-externals": "^3.0.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.17.1",
+    "@anthropic-ai/sdk": "^0.137.0",
     "@atlaskit/button": "^16.5.3",
     "@atlaskit/dropdown-menu": "^11.5.10",
     "@atlaskit/popup": "^1.5.4",

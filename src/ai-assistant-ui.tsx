@@ -344,6 +344,11 @@ const AIAssistantApp: React.FC = () => {
   }, [insight]);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  // A chat error, or the one-time Accessibility hint, shown under the header
+  const [notice, setNotice] = useState<{
+    kind: 'error' | 'accessibility-hint';
+    text: string;
+  } | null>(null);
   const [isComplete, setIsComplete] = useState<boolean>(false);
   const insightRef = useRef<HTMLDivElement>(null);
   const chatMessagesRef = useRef<HTMLDivElement>(null);
@@ -881,6 +886,22 @@ const AIAssistantApp: React.FC = () => {
     console.error('Insight error:', error);
     setInsight((prev) => prev + '\n\nError: ' + error);
     setIsLoading(false);
+  };
+
+  // Handler for chat errors: before this, an API error left the input
+  // disabled with no message.
+  const handleChatError = (_event: any, error: string) => {
+    console.error('Chat error:', error);
+    setIsLoading(false);
+    setNotice({ kind: 'error', text: error || 'Error generating response' });
+  };
+
+  // Handler for notices from the main process (the Accessibility hint)
+  const handleNotice = (
+    _event: any,
+    data: { kind: 'accessibility-hint'; text: string },
+  ) => {
+    if (data?.text) setNotice({ kind: data.kind, text: data.text });
   };
 
   // Handler for skipping insight (when prompt template is empty)
@@ -1667,6 +1688,8 @@ const AIAssistantApp: React.FC = () => {
       'ai-assistant-insight-complete': handleInsightComplete,
       'ai-assistant-insight-error': handleInsightError,
       'skip-ai-assistant-insight': handleSkipInsight,
+      'chat-response-error': handleChatError,
+      'ai-assistant-notice': handleNotice,
     };
 
     // Register all listeners if API is available
@@ -1709,6 +1732,12 @@ const AIAssistantApp: React.FC = () => {
       // Chat-related event listeners
       if (window.electronAPI.onChatResponse) {
         window.electronAPI.onChatResponse(handleChatResponse);
+      }
+      if (window.electronAPI.onChatResponseError) {
+        window.electronAPI.onChatResponseError(handleChatError);
+      }
+      if (window.electronAPI.onAIAssistantNotice) {
+        window.electronAPI.onAIAssistantNotice(handleNotice);
       }
 
       // Handle conversation saved notifications
@@ -1777,6 +1806,7 @@ const AIAssistantApp: React.FC = () => {
 
   const handleSendMessage = () => {
     if (!inputValue.trim()) return;
+    if (notice?.kind === 'error') setNotice(null);
 
     // Add user message to chat, including conversation ID if we have one
     const userMessage: Message = {
@@ -2137,6 +2167,50 @@ const AIAssistantApp: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div
+          style={{
+            margin: '8px 12px 0',
+            padding: '8px 10px',
+            borderRadius: '4px',
+            fontSize: '13px',
+            lineHeight: '1.4',
+            display: 'flex',
+            gap: '8px',
+            alignItems: 'flex-start',
+            ...(notice.kind === 'error'
+              ? {
+                  backgroundColor: 'rgba(220, 53, 69, 0.15)',
+                  border: '1px solid rgba(220, 53, 69, 0.4)',
+                  color: '#f19ca4',
+                }
+              : {
+                  backgroundColor: 'rgba(0, 120, 215, 0.15)',
+                  border: '1px solid rgba(0, 120, 215, 0.4)',
+                  color: '#9cc7ef',
+                }),
+          }}
+        >
+          <span style={{ flex: 1 }}>{notice.text}</span>
+          {notice.kind === 'accessibility-hint' &&
+            window.electronAPI?.requestAccessibilityAccess && (
+              <button
+                style={{ ...styles.sendButton, padding: '2px 8px', fontSize: '12px' }}
+                onClick={() => window.electronAPI.requestAccessibilityAccess()}
+              >
+                Open settings
+              </button>
+            )}
+          <button
+            style={{ ...styles.closeButton, fontSize: '12px' }}
+            onClick={() => setNotice(null)}
+            title="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {uiMode === AIAssistantUIMode.INSIGHT_SPLIT && (
         <div

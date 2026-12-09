@@ -278,17 +278,28 @@ CodeV supports two window modes, configurable in Settings → General → App Mo
 #### Insight Chat mode
 
 1. Select the code or text you want to get analyzed insight in any editor or even on web page.
-2. Press `⌘+C` to copy the selected code to your clipboard.
-3. Press `⌃+⌘+E` to open the Code AI Assistant window, which will:
-   - Create a floating window with the code from your clipboard
+2. Press `⌃+⌘+E` to open the Code AI Assistant window, which will:
+   - Create a floating window with the selected text
    - Generate an insight using Anthropic Claude
-4. The window will display your code and start generating an insight.
-5. You can use the input text field to continue the discussion.
-6. You can custom your prompt on the menu bar.
-
-> Note: For a smooth demonstration workflow, make sure to copy your code to the clipboard before triggering the Code AI Assistant with ⌃+⌘+E.
+3. The window will display your code and start generating an insight.
+4. You can use the input text field to continue the discussion.
+5. You can custom your prompt on the menu bar.
 
 **You can click the toggle on the top bar and switch to `Insight Split view mode`**.
+
+##### How `⌃+⌘+E` finds the selected text
+
+With **Settings → AI Assistant → Capture selection automatically** on (the default) and Accessibility permission granted, CodeV tries, in order:
+
+1. **Accessibility** — it reads the `AXSelectedText` attribute of the focused element in the front app. This works in native text views (TextEdit, Notes, Xcode, most Cocoa apps) and does not touch the clipboard.
+2. **A simulated `⌘+C`** — when the app does not expose its selection (most browsers and Electron apps such as VS Code), CodeV presses `⌘+C` for you, reads the copied text, and then puts your previous clipboard back (plain text, rich text, HTML and images). If your clipboard holds something CodeV cannot write back faithfully, such as files copied in Finder, this step is skipped so the clipboard is never replaced.
+3. **The clipboard as it is** — the old behaviour: if you pressed `⌘+C` yourself first, that text is used.
+
+No per-app setup is needed. Without Accessibility permission, or with the setting off, only step 3 runs, exactly as before; the first time this happens, the window shows a one-time hint explaining how to grant permission. To grant it: **System Settings → Privacy & Security → Accessibility → enable CodeV** (or press **Grant access…** in Settings → AI Assistant). In `yarn start` dev mode the app being asked about is Electron, not CodeV.
+
+Known limits: the simulated `⌘+C` uses the key position of `C` on a US (ANSI) layout, so on layouts such as Dvorak it may send a different key; a clipboard manager will record the copied selection and the restored clipboard as two new entries.
+
+**Open the Insight window next to the mouse pointer** (Settings → AI Assistant, off by default) opens the window beside the pointer, Bob-style, instead of in the middle of the screen.
 
 #### Chat from Selection mode
 
@@ -312,9 +323,13 @@ Trigger `⌃+⌘+C` shortcut to launch pure AI chat mode, just like the Claude o
 - Explanations/Insights are streamed in real-time for a better user experience.
 - The UI is a semi-transparent floating window that can be closed when not needed.
 
+#### Model
+
+The default model is **Claude Haiku 5.5** (`claude-haiku-5-5`): the fast, low-cost current model, which suits a short, latency-sensitive explain popup. **Settings → AI Assistant → Model** also lists Claude Sonnet 5.5 and Claude Opus 5.5, and accepts any other model id. Listed models are sent with a low effort level so the first words arrive quickly; Sonnet and Opus also use the API's server-side refusal fallback (`fallbacks: "default"`, a beta). A model id typed by hand is sent as a plain request. If a request fails — a retired or misspelled model, a rejected API key, rate limits, an overloaded API — the window says which, instead of a generic error.
+
 #### Setup
 
-1. Make sure you have an Anthropic API key. You can get one from [Anthropic's website](https://console.anthropic.com/).
+1. Make sure you have an Anthropic API key. You can get one from the [Claude Console](https://platform.claude.com/).
 
 2. Set up your API key on the menu bar (-> Setting -> API key setting), or add your API key to the `.env` file in the root directory:
 

@@ -38,6 +38,16 @@ interface SessionListRecord {
   members: SessionListMemberRecord[];
 }
 
+interface AIAssistantOptionsInfo {
+  options: { model: string; captureSelection: boolean; openNearCursor: boolean };
+  /** '' when the user has not picked a model (the default applies). */
+  storedModel: string;
+  defaultModel: string;
+  modelOptions: { id: string; label: string }[];
+  accessibilityTrusted: boolean;
+  isMac: boolean;
+}
+
 interface IElectronAPI {
   // App actions
   getHomeDir: () => Promise<string>;
@@ -356,6 +366,16 @@ interface IElectronAPI {
   onChatResponseComplete: (callback: IpcCallback) => void;
   onChatResponseError: (callback: IpcCallback) => void;
   onChatConversationSaved: (callback: IpcCallback) => void;
+  onAIAssistantNotice: (callback: IpcCallback) => void;
+
+  // AI Assistant options
+  getAIAssistantOptions: () => Promise<AIAssistantOptionsInfo>;
+  setAIAssistantOptions: (patch: {
+    model?: string;
+    captureSelection?: boolean;
+    openNearCursor?: boolean;
+  }) => Promise<AIAssistantOptionsInfo['options']>;
+  requestAccessibilityAccess: () => Promise<boolean>;
 
   // Settings windows
   onOpenAIAssistantSettings: (callback: IpcCallback) => void;
