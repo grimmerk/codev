@@ -249,7 +249,7 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 ### Install the CLI without the app
 
-The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer. It is built from the same source files the app ships, so it behaves the same. It is not on npm yet; build it from a checkout:
+The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer (on Linux only the filesystem commands have been run, in CI; `self` and `--live` read `ps` and have not been tried with live sessions there). It is built from the same source files the app ships, so its commands behave as the app's do; how it differs from the app's `codev()` function is under **Resuming** below and in [`docs/standalone-cli.md`](docs/standalone-cli.md) §3. It is not on npm yet; build it from a checkout:
 
 ```sh
 yarn install
@@ -273,7 +273,8 @@ Or add this function to `~/.zshrc` or `~/.bashrc`, which does the same as the on
 codev() {
   if [ "$1" = session ] && [ "$2" = resume ]; then
     local cmd; cmd=$(command codev "$@") || return $?
-    [ -n "$cmd" ] && eval "$cmd"
+    [ -n "$cmd" ] || return 0
+    eval "$cmd"
   else command codev "$@"; fi
 }
 ```
