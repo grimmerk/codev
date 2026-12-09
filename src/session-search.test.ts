@@ -936,7 +936,7 @@ describe('explainMatch', () => {
   });
 });
 
-// Search results list title hits first (grimmer's item 6). The ranking reads
+// Search results list title hits first. The ranking reads
 // the same per-field answer as the "why is this row here" marker.
 describe('title hits first', () => {
   it('a bare word counts when it is in the title, in any case', () => {

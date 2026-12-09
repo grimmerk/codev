@@ -781,6 +781,9 @@ function SwitcherApp() {
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
+  // The query those snippets answer: while a new query's search is in
+  // flight they still belong to the previous one.
+  const searchSnippetsQueryRef = useRef('');
   // The hook statuses as last received. The dot colour is a function of the
   // clock as well (the stale-working rule, #110), so it is re-derived from
   // these on a timer — nothing else fires while a session just sits.
@@ -1055,10 +1058,10 @@ function SwitcherApp() {
 
   // Union of the local field filter and the latest main-side full-prompt search
   // results (issue #131). Deep matches outside the loaded list are appended,
-  // then everything re-sorts into the usual recency order.
+  // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
     if (!query.trim()) return filterSessionsByQuery(allItems, query);
-    // Title hits first (grimmer's item 6), each group in the order below
+    // Title hits first, each group in the order below
     // produced (recency, or match time). A row counts as a title hit when
     // this side sees the query in its title, or the main side said so (it
     // knows titles of sessions this side has not enriched yet).
@@ -1067,7 +1070,8 @@ function SwitcherApp() {
       filterSessionsByQuery(allItems, query),
       (s: any) =>
         matchedInTitle(searchTitleOf(s), parsed, sessionRepos(prLinks[s.sessionId]?.prUrl)) ||
-        !!searchSnippetsRef.current[s.sessionId]?.reasons?.includes('title'),
+        (searchSnippetsQueryRef.current === query &&
+          !!searchSnippetsRef.current[s.sessionId]?.reasons?.includes('title')),
     );
   };
   const filterSessionsByQuery = (allItems: any[], query: string) => {
@@ -1198,6 +1202,7 @@ function SwitcherApp() {
       if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
       deepMatchesRef.current = res?.sessions || [];
       searchSnippetsRef.current = res?.snippets || {};
+      searchSnippetsQueryRef.current = query;
       setSearchSnippets(res?.snippets || {});
       // Bump a revision instead of filtering here. This callback was created
       // ~180ms + one IPC round-trip ago and closes over the enrichment maps of
