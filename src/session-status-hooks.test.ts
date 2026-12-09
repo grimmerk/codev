@@ -73,6 +73,35 @@ describe('codev-status-hook.sh', () => {
     expect(fs.readdirSync(statusDir()).sort()).toEqual(['s1.json']);
   });
 
+  // grimmerk/codev#181: the cwd arrives JSON-escaped. It used to be cut at
+  // its first escaped quote and escaped a second time on the way out.
+  it('writes a cwd with backslashes and quotes back exactly (#181)', () => {
+    const cwds = [
+      '/a\\b',
+      '/a"b',
+      '/end\\',
+      '/q\\"x', // a backslash, then a quote
+      '/mix "it\'s" \\\\ two\\three ü',
+      '/tab\there',
+    ];
+    const vs = { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' };
+    cwds.forEach((cwd, i) => {
+      const sid = `bs${i}`;
+      // A later field with a quote, as a prompt would carry.
+      run(
+        { session_id: sid, cwd, hook_event_name: 'Stop', prompt: 'a "b" \\c' },
+        vs,
+      );
+      expect(status(sid)).toMatchObject({ status: 'idle', cwd });
+    });
+    const index = fs
+      .readFileSync(path.join(statusDir(), 'vscode-sessions.jsonl'), 'utf-8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    expect(index.map((e) => e.cwd)).toEqual(cwds);
+  });
+
   it('removes the status file at SessionEnd, and writes nothing without a session id', () => {
     run({ session_id: 's2', cwd: '/p', hook_event_name: 'Stop' });
     expect(fs.existsSync(path.join(statusDir(), 's2.json'))).toBe(true);
