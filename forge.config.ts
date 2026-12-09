@@ -12,6 +12,17 @@ import { rendererConfig } from './webpack.renderer.config';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 
+// The full-text search sidecar, built by prebuild.sh (`cargo build --release`
+// for the host architecture). Shipped as Contents/Resources/codev-index when
+// present; a build without it still works, with `text:` search unavailable.
+const CODEV_INDEX_BIN = 'native/codev-index/target/release/codev-index';
+const hasCodevIndex = fs.existsSync(CODEV_INDEX_BIN);
+if (!hasCodevIndex) {
+  console.warn(
+    `[forge] ${CODEV_INDEX_BIN} not built — packaging without full-text transcript search`,
+  );
+}
+
 // Ensure compatibility with Electron Forge v7
 const config: ForgeConfig = {
   hooks: {
@@ -63,6 +74,7 @@ const config: ForgeConfig = {
       'images/MenuBar.png',
       'images/MenuBar@2x.png',
       'resources/cli',
+      ...(hasCodevIndex ? [CODEV_INDEX_BIN] : []),
     ],
     extendInfo: {
       LSUIElement: true,
