@@ -20,6 +20,7 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatResumeCommand,
+  isLiveTranscript,
   isSessionId,
   locateTranscript,
   locateTranscriptAnywhere,
@@ -34,6 +35,11 @@ import {
   shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
+import {
+  ArchiveIndex,
+  createArchiveIndex,
+  restoreTranscript,
+} from './cli/transcript-archive';
 import {
   compileQuery,
   explainMatch,
@@ -1174,6 +1180,11 @@ export const openSession = async (
 ): Promise<void> => {
   let effectiveTerminal = terminalApp;
 
+  // A resume of a session whose transcript Claude Code cleaned up but CodeV
+  // archived: put the transcript back first, or `claude --resume` cannot
+  // find it. A running session is switched to, never resumed.
+  if (!isActive) restoreArchivedBeforeResume(sessionId, projectPath, accountLabel);
+
   // For active sessions, auto-detect which terminal they're running in
   if (isActive && activePid) {
     // A terminal the app already worked out for this very process is
@@ -1867,6 +1878,12 @@ export interface SessionEnrichment {
    * can clear a mark.
    */
   expired: Map<string, boolean>;
+  /**
+   * Same calls, same per-call rule: true when the transcript is gone but
+   * CodeV's transcript archive has a copy — resumable, since a resume
+   * restores it first. A session is never both expired and archived.
+   */
+  archived: Map<string, boolean>;
 }
 
 // Cache for branches, PR links, recaps and mined PR references
@@ -2106,6 +2123,7 @@ export const loadSessionEnrichment = async (
   };
 
   const expired = new Map<string, boolean>();
+  const archived = new Map<string, boolean>();
   const scan = async () => {
     let changed = false;
     // Read once per scan, and only when a transcript is missing.
@@ -2129,12 +2147,11 @@ export const loadSessionEnrichment = async (
         stat = fs.statSync(jsonlPath);
       } catch {
         // Not under the simple slug. Gone, or only elsewhere (another slug
-        // rule, a /branch child filed under the parent's directory)? The
-        // CLI's `✗` check, so the tab and `codev session list` agree.
-        expired.set(
-          session.sessionId,
-          isSessionId(session.sessionId) &&
-            !locateTranscriptAnywhere(
+        // rule, a /branch child filed under the parent's directory), or only
+        // in CodeV's archive? The CLI's `✗` / `a` check, so the tab and
+        // `codev session list` agree.
+        const loc = isSessionId(session.sessionId)
+          ? locateTranscriptAnywhere(
               [
                 session.accountDir,
                 ...(accountDirs ??= getScannableAccounts().map((a) => a.dir)),
@@ -2142,11 +2159,15 @@ export const loadSessionEnrichment = async (
               session.project,
               session.sessionId,
               sharedTranscriptIndex(),
-            ),
-        );
+              sharedArchiveIndex(),
+            )
+          : null;
+        expired.set(session.sessionId, isSessionId(session.sessionId) && !loc);
+        archived.set(session.sessionId, !!loc && !isLiveTranscript(loc));
         continue;
       }
       expired.set(session.sessionId, false);
+      archived.set(session.sessionId, false);
       const prev = enrichedFileState.get(session.sessionId);
       // A file whose miner pass failed has state but no offset; it is
       // re-read rather than skipped forever.
@@ -2267,7 +2288,7 @@ export const loadSessionEnrichment = async (
 
   enrichmentQueue = enrichmentQueue.then(scan, scan);
   await enrichmentQueue;
-  return { titles, branches, prLinks, recaps, expired };
+  return { titles, branches, prLinks, recaps, expired, archived };
 };
 
 /**
@@ -2346,6 +2367,73 @@ const sharedTranscriptIndex = (): TranscriptIndex => {
     transcriptIndexCache = { index: createTranscriptIndex(), at: now };
   }
   return transcriptIndexCache.index;
+};
+
+// CodeV's transcript archive, read the same way and kept as long: a resume
+// or a conversation-view open of an archived session looks it up, and the
+// Sessions tab's enrichment looks up every session whose transcript is gone.
+let archiveIndexCache: { index: ArchiveIndex; at: number } | null = null;
+const sharedArchiveIndex = (): ArchiveIndex => {
+  const now = Date.now();
+  if (!archiveIndexCache || now - archiveIndexCache.at >= TRANSCRIPT_INDEX_TTL_MS) {
+    archiveIndexCache = { index: createArchiveIndex(), at: now };
+  }
+  return archiveIndexCache.index;
+};
+
+/** Forget the archive snapshot: a run just wrote to it, or a restore just used it. */
+export const invalidateArchiveIndex = (): void => {
+  archiveIndexCache = null;
+};
+
+/**
+ * Where a session's transcript is, or its archived copy when only the
+ * archive has it, or null — `locateTranscriptAnywhere`, the one check, over
+ * the accounts this session could belong to.
+ */
+export const locateSessionTranscript = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): ReturnType<typeof locateTranscriptAnywhere> =>
+  locateTranscriptAnywhere(
+    transcriptSearchDirs(sessionId, accountLabel),
+    project,
+    sessionId,
+    sharedTranscriptIndex(),
+    sharedArchiveIndex(),
+  );
+
+/**
+ * Before a resume: when the transcript is gone but archived, put it back at
+ * its original path (never replacing a file). Returns false only when a
+ * restore was needed and failed — the resume would then fail too.
+ */
+export const restoreArchivedBeforeResume = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): boolean => {
+  if (!isSessionId(sessionId)) return true;
+  // The usual case, on the click path: the transcript is under the
+  // project's own slug — a few stats, no history read.
+  const quickDirs = [
+    accountLabel ? getAccountByLabel(accountLabel).dir : undefined,
+    ...getScannableAccounts().map((a) => a.dir),
+  ].filter((d): d is string => !!d);
+  if (locateTranscript(quickDirs, project, sessionId)) return true;
+  const loc = locateSessionTranscript(sessionId, project, accountLabel);
+  if (!loc || isLiveTranscript(loc)) return true;
+  const result = restoreTranscript(loc);
+  // The transcript index snapshot predates the restored file.
+  transcriptIndexCache = null;
+  if (result.ok === true) {
+    console.log(`[restore] ${sessionId}: restored from the archive to ${result.path}`);
+    return true;
+  }
+  if (result.reason === 'exists') return true;
+  console.error(`[restore] ${sessionId}: ${result.message}`);
+  return false;
 };
 
 /**
@@ -2445,7 +2533,14 @@ export const openSessionListMembers = async (
       skip(`unknown account "${m.accountLabel}"`);
       continue;
     }
-    if (!findTranscriptPath(id, m.project, m.accountLabel)) {
+    if (
+      !findTranscriptPath(id, m.project, m.accountLabel) &&
+      // Gone but archived: restored here, then found like any other.
+      !(
+        restoreArchivedBeforeResume(id, m.project, m.accountLabel) &&
+        findTranscriptPath(id, m.project, m.accountLabel)
+      )
+    ) {
       skip('transcript missing');
       continue;
     }
@@ -2824,6 +2919,8 @@ export const resumeSessionWithPrompt = async (
     };
   }
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
+  // A transcript Claude Code cleaned up but CodeV archived is put back first.
+  restoreArchivedBeforeResume(sessionId, projectPath, label);
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;

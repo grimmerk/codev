@@ -53,6 +53,8 @@ import {
   scanClosedVSCodeSessions,
   getSessionsByIds,
   getSessionIdentity,
+  invalidateArchiveIndex,
+  locateSessionTranscript,
   findAccountByLabel,
   flushEnrichmentCache,
   isSafeLaunchPath,
@@ -136,6 +138,14 @@ import {
   stopTranscriptIndexer,
   transcriptIndexStatus,
 } from './transcript-index-service';
+import {
+  setTranscriptArchiveEnabled,
+  startTranscriptArchiver,
+  stopTranscriptArchiver,
+  transcriptArchiveStatus,
+} from './transcript-archive-service';
+import { materializeForView, viewCacheDir } from './cli/transcript-archive';
+import { isLiveTranscript } from './cli/session-identity';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -1752,6 +1762,15 @@ const trayToggleEvtHandler = async () => {
     getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
   );
 
+  // Transcript archive (Settings → Sessions, off by default): compressed
+  // copies of transcripts, so a session outlives Claude Code's cleanup.
+  startTranscriptArchiver({
+    enabled: (await settings.get('transcript-archive')) === true,
+    accounts: () => getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+    // New copies: the next lookup must see them.
+    finished: invalidateArchiveIndex,
+  });
+
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
     showSwitcherWindow();
@@ -2569,6 +2588,9 @@ app.once('before-quit', () => {
   flushEnrichmentCache();
   // An interrupted index update loses only its uncommitted batch.
   stopTranscriptIndexer();
+  // An archive run stops between files; a half-written copy is a temp file
+  // that is never renamed into place.
+  stopTranscriptArchiver();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2800,6 +2822,16 @@ const initSessionStatusHooks = async () => {
     if (isDebug) console.error('Failed to init session status hooks:', e);
   }
 };
+
+// Transcript archive (Settings → Sessions). Off by default.
+ipcMain.handle('get-transcript-archive-status', () => transcriptArchiveStatus());
+
+ipcMain.handle('set-transcript-archive-enabled', async (_event, on: unknown) => {
+  const enabled = on === true;
+  await settings.set('transcript-archive', enabled);
+  setTranscriptArchiveEnabled(enabled);
+  return transcriptArchiveStatus();
+});
 
 ipcMain.handle('get-session-status-hooks-enabled', async () => {
   return (await settings.get('session-status-hooks')) !== false;
@@ -3546,11 +3578,25 @@ ipcMain.handle(
         typeof project === 'string' ? project : '',
         typeof accountLabel === 'string' ? accountLabel : undefined,
       );
-      const file = identity?.transcriptPath;
-      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs())) {
+      let file = identity?.transcriptPath ?? null;
+      let archived = false;
+      if (!file) {
+        // Gone, but maybe archived: read a decompressed copy in the
+        // archive's view cache — nothing is restored for a read.
+        const loc = locateSessionTranscript(
+          sessionId,
+          typeof project === 'string' ? project : '',
+          typeof accountLabel === 'string' ? accountLabel : undefined,
+        );
+        if (loc && !isLiveTranscript(loc)) {
+          file = materializeForView(loc);
+          archived = true;
+        }
+      }
+      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) {
         return { path: null, page: null };
       }
-      return { path: file, page: readTranscriptPage(file) };
+      return { path: file, page: readTranscriptPage(file), archived };
     } catch (error) {
       console.error('[transcript-open]', error);
       return null;
@@ -3559,7 +3605,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
   try {
     return readTranscriptPage(file, { before });
@@ -3570,7 +3616,7 @@ ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) =>
 });
 
 ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
   try {
     return readTranscriptTail(file, after);
@@ -3646,13 +3692,14 @@ ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) =
 });
 
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
-  const { titles, branches, prLinks, recaps, expired } = await loadSessionEnrichment(sessions);
+  const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);
   return {
     titles: Object.fromEntries(titles),
     branches: Object.fromEntries(branches),
     prLinks: Object.fromEntries(prLinks),
     recaps: Object.fromEntries(recaps),
     expired: Object.fromEntries(expired),
+    archived: Object.fromEntries(archived),
   };
 });
 
