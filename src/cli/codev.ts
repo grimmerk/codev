@@ -30,7 +30,8 @@ Usage:
   codev session <command> …   list · show · view · self · resume · help
                               (codev session help for the details)
   codev account <command> …   list · add · default · remove · rename · share ·
-                              share-memory · sync-settings · regenerate · show
+                              unshare · share-memory · sync-settings ·
+                              regenerate · show · install · uninstall
                               (codev account help for the details)
   codev --version             Print the version
 
@@ -68,7 +69,9 @@ export const runCodev = (argv: string[], deps: CodevDeps): number => {
   }
   if (first === 'session') {
     const code = deps.session(rest);
-    if (rest[0] === 'resume' && code === 0 && deps.stdoutIsTTY) {
+    // `resume --help` prints usage, not a command: no hint about "the line above".
+    const help = rest.includes('--help') || rest.includes('-h');
+    if (rest[0] === 'resume' && code === 0 && deps.stdoutIsTTY && !help) {
       deps.err(RESUME_HINT);
     }
     return code;
