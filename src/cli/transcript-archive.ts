@@ -64,10 +64,17 @@ export const ARCHIVE_SUFFIX = '.jsonl.zst';
 /** Transcripts modified more recently than this are not archived yet. */
 export const ARCHIVE_MIN_AGE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Level 9: 6.5x on the real corpus at ~120 MB/s; level 3 is 3x faster but 10% larger. */
+/**
+ * Level 9: on a 493 MB sample, 6.5x at ~120 MB/s; level 3 was 3x faster but
+ * 10% larger, gzip 3.7x and 6x slower (measured 2026-12-10).
+ */
 export const ZSTD_LEVEL = 9;
-/** Measured compression ratio (2026-12-10, 493 MB sample), for dry-run projections only. */
-export const MEASURED_RATIO = 6.5;
+/**
+ * The whole corpus compresses less than that sample (it left out the largest
+ * files, which carry base64 images): 4,527 MB → 1,017 MB, 4.45x, measured
+ * 2026-12-10 over 357 transcripts. For dry-run projections only.
+ */
+export const MEASURED_RATIO = 4.4;
 const ACCOUNT_FILE = 'account.json';
 const LOCK_FILE = '.lock';
 const VIEW_CACHE = '.view-cache';

@@ -122,7 +122,7 @@ Usage:
                                      (a transcript only CodeV's archive still has is
                                      put back first)
   codev session archive [--dry-run]  Copy every transcript idle for 7+ days into CodeV's
-                                     transcript archive (zstd, ~1/6 the size), so it
+                                     transcript archive (zstd, ~1/4.5 the size), so it
                                      survives Claude Code's cleanup. --dry-run: counts
                                      and projected size only. Archive root:
                                      ~/.config/codev/transcript-archive, or

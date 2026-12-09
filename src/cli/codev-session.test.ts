@@ -1123,6 +1123,6 @@ describe('an archived session', () => {
     expect(resume.code).toBe(0);
     expect(resume.stderr).toContain('Restored the transcript');
     expect(resume.stdout).toContain(`--resume ${ID_E}`);
-    expect(fs.readFileSync(transcript).equals(original)).toBe(true);
+    expect(fs.readFileSync(transcript).toString('base64') === original.toString('base64')).toBe(true);
   });
 });

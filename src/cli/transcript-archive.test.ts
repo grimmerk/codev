@@ -107,8 +107,8 @@ describe('runArchive', () => {
     expect(b?.restorePath).toBe(old2);
     expect(restoreTranscript(a!)).toEqual({ ok: true, path: old });
     expect(restoreTranscript(b!)).toEqual({ ok: true, path: old2 });
-    expect(fs.readFileSync(old).equals(want)).toBe(true);
-    expect(fs.readFileSync(old2).equals(want2)).toBe(true);
+    expect(fs.readFileSync(old).toString('base64') === want.toString('base64')).toBe(true);
+    expect(fs.readFileSync(old2).toString('base64') === want2.toString('base64')).toBe(true);
     // A fresh mtime, so Claude Code's cleanup does not delete it again at once.
     expect(Date.now() - fs.statSync(old).mtimeMs).toBeLessThan(60 * 1000);
     // No temp file is left beside it.

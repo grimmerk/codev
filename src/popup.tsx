@@ -1109,8 +1109,8 @@ const PopupDefaultExample = ({
             </div>
             <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
               Copies every transcript idle for 7+ days into ~/.config/codev/transcript-archive, zstd-compressed
-              (about 1/6 of the original size), so a session can still be resumed and read after Claude Code
-              deletes it. The archive only grows: plan on roughly 1 GB per 6 GB of transcripts.
+              (about a fifth of the original size), so a session can still be resumed and read after Claude Code
+              deletes it. The archive only grows: plan on roughly 1 GB per 4.5 GB of transcripts.
               {transcriptArchive?.lastRun &&
                 ` Last run: ${transcriptArchive.lastRun.archived} copied, ${(
                   transcriptArchive.lastRun.totalArchiveBytes / 1048576
