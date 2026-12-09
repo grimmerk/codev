@@ -217,7 +217,7 @@ flowchart TB
 ```
 
 - **Rows** come from every account's `history.jsonl`; enrichment reads each transcript later (title, branch, PR badge, recap, PR refs mined from the assistant's text) and is persisted in `~/.config/codev/enrichment-cache`. Hook status files (`session-status-hooks.ts`) colour the dot: working (orange pulse), idle (green), needs-attention (blink); a `working` untouched for 10 minutes shows idle (#110).
-- **Detection** trusts a registration only when its `sessionId` is in the history (or it is a VS Code registration): that pid is *exact*. Otherwise the pid is attached by a guess — the single same-cwd candidate, or the row whose title matches a terminal tab. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
+- **Detection** trusts every registration whose process is alive: that pid is *exact*. A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
 - **The live view** joins the registrations with the process table, so it also shows processes that never registered, registrations whose process is gone, per-process tty / RSS / uptime, and the machine's swap and memory-pressure figures (`sysctl`); the swap chip appears past 8GB or at warn / critical.
 
 ### 2. Open — a row that is not running
@@ -351,17 +351,15 @@ Detection Flow:
 │    → Verify PID alive (process.kill(pid, 0))                      │
 ├─────────────────────────────────────────────────────────────────────┤
 │ 2. Match sessionId against history.jsonl                           │
-│    ├─ Match found → done ✓                         (most cases)   │
-│    └─ No match (e.g. after /clear) → cwd fallback                │
-│       ├─ 1 same-cwd session → safe match ✓                       │
-│       └─ Multiple same-cwd → cross-ref disambiguation            │
+│    ├─ Match found → that row is live, pid exact ✓  (most cases)   │
+│    └─ No match (/branch child, /clear, nothing typed yet; #149)   │
+│       → a row of its own from the registration + transcript       │
+│         (title, copied prompts), pid exact ✓                      │
+│         One row per id, however many processes hold it.           │
 ├─────────────────────────────────────────────────────────────────────┤
-│ 3. Cross-ref (only for same-cwd ambiguity)                        │
-│    Runs per-terminal in parallel (Promise.all):                   │
-│    ├─ iTerm2: AppleScript TTY+name → match custom titles (~130ms) │
-│    ├─ Terminal.app: AppleScript TTY+title → match custom titles   │
-│    ├─ cmux: tree --all tty= → match custom titles (~70ms)         │
-│    └─ Ghostty: TTY on tip builds; other / unmatched: cwd fallback │
+│ 3. (until #149: no match → guess by cwd, then a cross-reference   │
+│    of terminal tabs for several same-cwd candidates. No longer    │
+│    runs: a registration always names the session exactly.)        │
 ├─────────────────────────────────────────────────────────────────────┤
 │ 4. Fallback: if sessions/ doesn't exist (old Claude Code)         │
 │    → Legacy detection (ps aux + regex + lsof)                     │
@@ -376,14 +374,15 @@ Detection Flow:
 | Field | Description |
 |---|---|
 | `pid` | Process ID |
-| `sessionId` | Runtime session ID (matches history.jsonl except after `/clear`) |
+| `sessionId` | Runtime session ID. Rewritten in place by `/branch` (to the child) and `/clear`; not in history.jsonl until that id's first prompt |
 | `cwd` | Working directory |
 | `entrypoint` | `cli`, `claude-vscode`, or `claude-desktop` |
 | `name` | Session name from `-n` flag (optional) |
 
 **Known behaviors:**
 - Files created on session start, deleted on exit. Claude Code runs `concurrentSessionCleanup()` for stale files.
-- `/clear` creates a new sessionId in history.jsonl but does NOT update sessions/ file → mismatch until exit+resume.
+- `/branch` rewrites the file in place: `sessionId` becomes the child's, `name` the child's (`<first prompt> (Branch)` when no name is given). Measured on 2.1.329 (#142, #149). The `/branch` line itself is logged in history.jsonl under the PARENT, so the child has no history entry until its first prompt; its transcript (a copy of the parent's, every copied line carrying `forkedFrom`) already exists and holds its `custom-title`.
+- `/clear` also moves the process to a new sessionId with no history yet (commit `956b2bd`, March 2026; not re-measured on 2.1.329). An older note here said the file kept the old id; either way, the new id is the one with no history until its first prompt.
 - All resume methods (`--resume <uuid>`, `-r <uuid>`, `--resume "title"`, `-r "title"`, `-r` picker, `-c`) preserve the original sessionId.
 - `/rename` updates `name` field but does not change sessionId.
 
@@ -392,6 +391,8 @@ Detection Flow:
 - **One-time timing bug observed:** PID-session mapping was briefly incorrect (possibly during `claude -r` picker UI before selection completed). Could not be reproduced. If recurring, a more precise approach is possible: use iTerm2 AppleScript to get all terminal TTYs + names, cross-reference with claude process TTYs to find correct session ID.
 
 ### Custom title extraction
+
+**Current (Unreleased, after 1.0.102):** the Sessions tab and the `codev session` CLI read the title with one scan, `titleScan` in `src/cli/session-identity.ts`, which reads the transcript BACK from its end in chunks (1 MB in the app, 4 MB in the CLI) and stops at the last `custom-title` record. Claude Code re-appends that record as a session goes on: on the 53 transcripts of 30 MB or more on one machine (2026-12-10), the last one sat at most 34 KB from the end. Only a session that was never renamed is read to its start, which is what proves there is no custom title in front of its `ai-title`. The precedence is unchanged: the last custom title wins; an empty last custom title falls through to the last `ai-title`. The scan is written once, as a generator of reads, and driven by a sync reader in the CLI and an async one in the app's main process. The whole-file grep it replaced had a 5 s timeout, which an 89 MB transcript exceeded under heavy swap, and a timed-out title was never set. Over all 430 transcripts of both accounts on one machine (6.7 GB), read one at a time, the two greps took 194 s and the scan 1.0 s, and every title and its kind (custom / generated / none) came out the same; on the 60 largest (5.2 GB) it was 150 s against 0.3 s. The paragraphs below describe the original design. (The terminal-matching paths in `claude-session-utility.ts` that look for a title per working directory still use `grep … | tail -1`.)
 
 `grep '"type":"custom-title"' <file> | tail -1` on each session's JSONL. Must read entire file since title position is unpredictable (user can `/rename` at any point, multiple times). The last occurrence is the current title.
 
@@ -416,7 +417,7 @@ Detection Flow:
 | Where the pid came from | Order | Why |
 |---|---|---|
 | `~/.claude/sessions/<pid>.json` whose `sessionId` is in `history.jsonl` (or a VS Code registration) — *exact* | tty → title | Registration + `ps` join (PR #147) make the pid exact; titles are the non-unique key |
-| Attached by a guess: the registration names a session the history does not know (a fresh `claude` with no prompt yet, a `/branch` child before its first prompt, post-`/clear`), so the pid went to the single same-cwd candidate or to the row whose title matched a terminal tab; or old Claude Code with no registrations (`--resume <id>` from `ps`, `lsof` cwd) | title → tty | The pre-#152 order. `868db59` (2026-03-21) put title first because a guessed pid's tty had picked the wrong tab during a `claude -r` picker; with a guess in hand the title, when there is one, is the better bet |
+| Attached by a guess: old Claude Code with no registrations (`--resume <id>` from `ps`, `lsof` cwd). Until #149 also a registration naming a session the history did not know (a fresh `claude` with no prompt yet, a `/branch` child before its first prompt, post-`/clear`), whose pid went to the single same-cwd candidate or to the row whose title matched a terminal tab; such a registration now gets its own row and an exact pid | title → tty | The pre-#152 order. `868db59` (2026-03-21) put title first because a guessed pid's tty had picked the wrong tab during a `claude -r` picker; with a guess in hand the title, when there is one, is the better bet |
 
 History: title-first was the order from 2026-03-21 to PR #152 because *every* pid was potentially a guess then — the registration file was read (since PR #67) but never validated, so the code could not tell a registered pid from a guessed one. PR #147's `ps` join made that distinction available; PR #152 first flipped the order to tty-first for everything (the `/branch`-sibling case in #142 C0), then narrowed it to exact pids only. `isGuessedPid` in `claude-session-utility.ts` is the classification: whatever the last detection attached outside the two registration paths.
 
@@ -500,6 +501,7 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 | Key | Action |
 |-----|--------|
 | `⌘⌃R` | Open Quick Switcher |
+| `⌘⌃I` | Copy the reference of the session in the front terminal tab (global, no window) |
 | `Tab` | Toggle Projects / Sessions |
 | `↑` / `↓` | Navigate session list |
 | `Page Up` / `Page Down` | Jump 5 items |
@@ -541,11 +543,8 @@ When multiple sessions share the same project path, there are two separate conce
 
 | Launch command | Detection | Same-cwd accuracy |
 |---|---|---|
-| Any command | `sessions/` → direct PID→sessionId | ✓ (if sessionId in history.jsonl) |
-| After `/clear` (before exit) | sessionId mismatch → cwd fallback | 1 same-cwd: ✓; multiple: needs cross-ref |
-| Same-cwd + cross-ref (iTerm2) | TTY match via AppleScript | ✓ (with `/rename`) |
-| Same-cwd + cross-ref (cmux) | TTY match via tree --all | ✓ (with `/rename`) |
-| Same-cwd + cross-ref (Ghostty) | Tip build: TTY finds the tab, then its title must contain the session title; without a title → cwd fallback. Stable 1.3.x: no TTY → cwd fallback | Correct on tip when the session has a title; otherwise may be wrong |
+| Any command | `sessions/` → direct PID→sessionId | ✓ |
+| `/branch` child, after `/clear`, nothing typed yet (id not in history.jsonl) | Own row from the registration + transcript (#149) | ✓ — the parent / old row is no longer lit |
 | VS Code / Claude Desktop | `entrypoint` field | ✓ (new capability) |
 
 **Legacy (without `sessions/`):**
@@ -572,7 +571,7 @@ Cross-reference: match PID TTY against terminal tab TTYs (iTerm2: `tty of sessio
 
 **Key difference**: iTerm2 and Terminal.app have TTY matching — first when the pid is exact, as the fallback when it was guessed (see "Switch matching order" under iTerm2 integration) — so when detection has the correct PID they can switch correctly even without a custom title (e.g., `claude -r <uuid>` without `/rename`). Ghostty has the same TTY matching on tip builds (#63); stable Ghostty (1.3.1 and earlier) lacks a per-terminal TTY, so there a session without a custom title in a shared cwd still falls back to cwd matching and may switch to the wrong tab. cmux also lacks native TTY in AppleScript, but compensates via its `tree --all` CLI which exposes per-surface TTY for cross-reference.
 
-**Detection with `sessions/` (v1.0.44+)**: Most cases are resolved by direct sessionId matching against history.jsonl. Cross-reference only needed after `/clear` (sessionId mismatch) with multiple same-cwd sessions — a rare combination. The "unsolvable" case (no `/rename` + same cwd) is now limited to cross-reference fallback scenarios, not the primary detection path.
+**Detection with `sessions/` (v1.0.44+)**: every case is resolved by the registration's own sessionId — against history.jsonl, or, for an id history does not list yet, by a row built from the registration (#149). The "unsolvable" case (no `/rename` + same cwd) is limited to old Claude Code without `sessions/`.
 
 **Cross-reference cascade effect** (iTerm2 + cmux): when cross-reference correctly claims a `/rename`'d session, the remaining same-cwd candidates shrink. If only one un-`/rename`'d session remains, cwd matching has a single candidate and becomes correct by elimination.
 
@@ -740,6 +739,36 @@ A full-window view of one session's transcript, read backwards in pages by the m
 process, with a box that types a reply into the session's own terminal (matched by
 tty only) or resumes a stopped session with the reply as its first prompt. Design,
 paging, routing and safety rules: `docs/session-detail-view-design.md`.
+### Copy the front tab's session (`⌃⌘I`)
+
+A global shortcut that copies the reference (`title (full id)`, the same text as `⌘⇧C`)
+of the session whose terminal tab is in front, with no window and no focus change:
+the case is "I am typing in session A and want A's name to paste into session B".
+`src/foreground-session.ts` holds the logic; `main.ts` only wires the OS calls.
+
+```
+ ① frontmost app  osascript: id of application (path to frontmost application)
+                  CodeV itself in front on its Term tab → the Term tab shell's tty (ps)
+ ② focused tab    one read-only AppleScript → tty, title, cwd
+                    iTerm2        current session of current window (cwd: session.path)
+                    Terminal.app  selected tab of front window (title: custom title)
+                    Ghostty       focused terminal of selected tab of front window
+                                  («class Gtty» inside try: tip builds only)
+ ③ which session  the live-sessions report (one ps + the registrations)
+                    tty known → the session process on it; none → "not a session"
+                    no tty    → the one session whose title the tab title contains,
+                                then the one live session in the tab's cwd
+ ④ identity       getSessionIdentity → reference → clipboard → Notification
+```
+
+- **It never guesses.** Two session processes on one tty, two sessions with the
+  winning title, or two live sessions in the tab's directory end in a notification
+  that says so, and the clipboard is not touched.
+- **A tty is exact, so title and cwd run only without one.** A tab that has a tty but
+  no Claude Code process on it is reported as "not a session" rather than matched by
+  a title it may still show.
+- **Cost:** two `osascript` runs and one `ps`; measured 0.37 s end to end in Ghostty
+  on a loaded machine. VS Code and Claude Desktop sessions are out of scope.
 
 ### Phase 3 (Future)
 

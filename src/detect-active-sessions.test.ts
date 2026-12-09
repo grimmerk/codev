@@ -1,0 +1,361 @@
+/**
+ * detectActiveSessions against synthetic Claude Code state on disk (#149):
+ * `sessions/<pid>.json`, `history.jsonl` and transcripts in a temp dir.
+ *
+ * Record shapes follow real files from Claude Code 2.1.329 (key order of a
+ * user record and a registration copied from one); every value is invented.
+ * What was measured, and what these fixtures reproduce:
+ *
+ * - `/branch` rewrites the process's `sessions/<pid>.json` in place to the
+ *   child's id and name, and writes the child a transcript copied from the
+ *   parent, every copied line carrying `forkedFrom`, plus a `custom-title`.
+ * - The `/branch` line itself is logged in `history.jsonl` under the PARENT;
+ *   the child has no history entry until its first prompt.
+ * - `/clear` likewise registers a new id that history does not know yet.
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+// Point HOME at a temp path BEFORE any module computes a path from it, so no
+// code path here can read or write the real ~/.config/codev or ~/.claude.
+// (Hoisted above the imports, so no `fs` here: a path that does not exist
+// yet reads as "no registry", and anything written creates it.)
+const hoisted = vi.hoisted(() => {
+  const realHome = process.env.HOME;
+  const home = `${process.env.TMPDIR || '/tmp'}/codev-detect-home-${process.pid}-${Date.now()}`;
+  process.env.HOME = home;
+  return { realHome, home, accountDir: '' };
+});
+
+vi.mock('./accounts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./accounts')>();
+  const account = () => ({
+    label: 'main',
+    dir: hoisted.accountDir,
+    configDirEnv: null,
+    identityFile: `${hoisted.home}/.claude.json`,
+    isAnchor: true,
+  });
+  return {
+    ...actual,
+    getAccounts: () => [account()],
+    getScannableAccounts: () => [account()],
+    getAnchorDir: () => hoisted.accountDir,
+  };
+});
+
+import {
+  detectActiveSessions,
+  invalidateSessionCache,
+  isGuessedPid,
+  loadSessionEnrichment,
+} from './claude-session-utility';
+
+const PARENT = '11111111-aaaa-4aaa-8aaa-000000000001';
+const CHILD = '22222222-bbbb-4bbb-8bbb-000000000002';
+const OTHER = '33333333-cccc-4ccc-8ccc-000000000003';
+const OLDER = '44444444-dddd-4ddd-8ddd-000000000004';
+const CLEARED = '55555555-eeee-4eee-8eee-000000000005';
+const MSG = '99999999-9999-4999-8999-000000000009';
+
+// Fixture pids — never real processes: process.kill is stubbed below.
+const PID_A = 910001;
+const PID_B = 910002;
+const PID_C = 910003;
+
+const T0 = Date.parse('2030-01-01T10:00:00.000Z');
+
+let tmp: string;
+let accountDir: string;
+let project: string;
+let alive: Set<number>;
+
+const slug = (p: string) => p.replace(/[^a-zA-Z0-9-]/g, '-');
+
+const historyLine = (sessionId: string, display: string, at: number) =>
+  JSON.stringify({
+    display,
+    pastedContents: {},
+    timestamp: at,
+    project,
+    sessionId,
+  });
+
+const addHistory = (...lines: string[]) =>
+  fs.appendFileSync(
+    path.join(accountDir, 'history.jsonl'),
+    lines.join('\n') + '\n',
+  );
+
+const userRecord = (
+  sessionId: string,
+  text: string,
+  at: number,
+  forkedFrom?: string,
+) =>
+  JSON.stringify({
+    parentUuid: null,
+    isSidechain: false,
+    promptId: 'p',
+    type: 'user',
+    message: { role: 'user', content: text },
+    uuid: MSG,
+    timestamp: new Date(at).toISOString(),
+    userType: 'external',
+    entrypoint: 'cli',
+    cwd: project,
+    sessionId,
+    version: '2.1.329',
+    gitBranch: 'main',
+    ...(forkedFrom
+      ? { forkedFrom: { sessionId: forkedFrom, messageUuid: MSG } }
+      : {}),
+  });
+
+const writeTranscript = (sessionId: string, lines: string[], dir = project) => {
+  const d = path.join(accountDir, 'projects', slug(dir));
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, `${sessionId}.jsonl`), lines.join('\n') + '\n');
+};
+
+/** A `/branch` child's transcript: the parent's records copied, then its title. */
+const writeBranchChild = (title: string) =>
+  writeTranscript(CHILD, [
+    userRecord(CHILD, 'first prompt of the parent', T0, PARENT),
+    userRecord(CHILD, 'second prompt of the parent', T0 + 60_000, PARENT),
+    JSON.stringify({
+      type: 'custom-title',
+      customTitle: title,
+      sessionId: CHILD,
+    }),
+  ]);
+
+const register = (
+  pid: number,
+  sessionId: string,
+  over: Record<string, unknown> = {},
+) => {
+  fs.mkdirSync(path.join(accountDir, 'sessions'), { recursive: true });
+  fs.writeFileSync(
+    path.join(accountDir, 'sessions', `${pid}.json`),
+    JSON.stringify({
+      pid,
+      sessionId,
+      cwd: project,
+      startedAt: T0 - 3_600_000,
+      procStart: 'Tue Jan  1 09:00:00 2030',
+      version: '2.1.329',
+      kind: 'interactive',
+      entrypoint: 'cli',
+      name: '',
+      updatedAt: T0 + 120_000,
+      status: 'idle',
+      ...over,
+    }),
+  );
+  alive.add(pid);
+};
+
+const detect = async () => {
+  invalidateSessionCache();
+  return detectActiveSessions();
+};
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-detect-'));
+  accountDir = path.join(tmp, 'claude');
+  hoisted.accountDir = accountDir;
+  project = path.join(tmp, 'work', 'repo');
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(accountDir, { recursive: true });
+  alive = new Set();
+  vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+    if (alive.has(pid)) return true;
+    throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+  }) as typeof process.kill);
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  invalidateSessionCache();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  process.env.HOME = hoisted.realHome;
+  fs.rmSync(hoisted.home, { recursive: true, force: true });
+});
+
+describe('detectActiveSessions — a running session history does not list (#149)', () => {
+  it('a /branch child with no prompt yet gets its own live row; the parent loses the dot', async () => {
+    addHistory(
+      historyLine(PARENT, 'first prompt of the parent', T0),
+      historyLine(PARENT, 'second prompt of the parent', T0 + 60_000),
+      // Logged under the PARENT, not the child — measured.
+      historyLine(PARENT, '/branch', T0 + 120_000),
+    );
+    writeTranscript(PARENT, [
+      userRecord(PARENT, 'first prompt of the parent', T0),
+    ]);
+    writeBranchChild('second prompt of the parent (Branch)');
+    register(PID_A, CHILD, {
+      name: 'second prompt of the parent (Branch)',
+      nameSource: 'user',
+    });
+
+    const { activeMap, vscodeSessions } = await detect();
+
+    expect(activeMap.get(CHILD)).toBe(PID_A);
+    expect(activeMap.has(PARENT)).toBe(false);
+    expect(isGuessedPid(PID_A)).toBe(false);
+    expect(vscodeSessions).toHaveLength(1);
+    expect(vscodeSessions[0]).toMatchObject({
+      sessionId: CHILD,
+      project,
+      projectName: 'repo',
+      isActive: true,
+      activePid: PID_A,
+      entrypoint: 'cli',
+      fromRegistration: true,
+      accountLabel: 'main',
+      accountDir,
+      accountIsAnchor: true,
+      accountConfigDirEnv: null,
+      // What the copied transcript holds: the conversation carried over.
+      firstUserMessage: 'first prompt of the parent',
+      lastUserMessage: 'second prompt of the parent',
+      // Prompts in history — the list's unit — of which it has none yet.
+      messageCount: 0,
+    });
+    // The branch happened at the registration's last write, after the last
+    // copied record — the row sorts by when the branch was made.
+    expect(vscodeSessions[0].lastTimestamp).toBe(T0 + 120_000);
+  });
+
+  it('/branch <name>: the child row reads its name from the transcript like any row', async () => {
+    addHistory(
+      historyLine(PARENT, 'first prompt of the parent', T0),
+      historyLine(PARENT, '/branch hello-2', T0 + 120_000),
+    );
+    writeBranchChild('hello-2');
+    register(PID_A, CHILD, { name: 'hello-2', nameSource: 'user' });
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.get(CHILD)).toBe(PID_A);
+    expect(activeMap.has(PARENT)).toBe(false);
+
+    // The renderer enriches these rows with the same call as every other row.
+    const enrichment = await loadSessionEnrichment(vscodeSessions);
+    expect(enrichment.titles.get(CHILD)).toBe('hello-2');
+  });
+
+  it('/clear: the new id gets a row before its transcript exists; the old row is not guessed live', async () => {
+    addHistory(
+      historyLine(OLDER, 'work before the clear', T0),
+      historyLine(OLDER, '/clear', T0 + 30_000),
+    );
+    writeTranscript(OLDER, [userRecord(OLDER, 'work before the clear', T0)]);
+    // No transcript for CLEARED yet: nothing has been typed since the /clear.
+    register(PID_A, CLEARED, { updatedAt: T0 + 40_000 });
+
+    const { activeMap, vscodeSessions } = await detect();
+
+    expect(activeMap.get(CLEARED)).toBe(PID_A);
+    // Before #149 the single same-cwd candidate was guessed: OLDER got the dot.
+    expect(activeMap.has(OLDER)).toBe(false);
+    expect(isGuessedPid(PID_A)).toBe(false);
+    expect(vscodeSessions).toHaveLength(1);
+    expect(vscodeSessions[0]).toMatchObject({
+      sessionId: CLEARED,
+      firstUserMessage: '',
+      messageCount: 0,
+      lastTimestamp: T0 + 40_000,
+      fromRegistration: true,
+    });
+  });
+
+  it('a normal session history knows is unchanged: exact, and no extra row', async () => {
+    addHistory(historyLine(OTHER, 'a prompt', T0));
+    writeTranscript(OTHER, [userRecord(OTHER, 'a prompt', T0)]);
+    register(PID_A, OTHER);
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.get(OTHER)).toBe(PID_A);
+    expect(isGuessedPid(PID_A)).toBe(false);
+    expect(vscodeSessions).toEqual([]);
+  });
+
+  it('two live sessions in one cwd: each keeps its own id, and an idle one in that cwd stays unlit', async () => {
+    addHistory(
+      historyLine(OLDER, 'an old one, not running', T0 - 86_400_000),
+      historyLine(OTHER, 'a running one', T0),
+      historyLine(PARENT, 'the parent', T0 + 1000),
+      historyLine(PARENT, '/branch', T0 + 2000),
+    );
+    writeTranscript(OTHER, [userRecord(OTHER, 'a running one', T0)]);
+    writeBranchChild('the parent (Branch)');
+    register(PID_A, OTHER);
+    register(PID_B, CHILD);
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.get(OTHER)).toBe(PID_A);
+    expect(activeMap.get(CHILD)).toBe(PID_B);
+    expect(activeMap.has(OLDER)).toBe(false);
+    expect(activeMap.has(PARENT)).toBe(false);
+    expect([PID_A, PID_B].some(isGuessedPid)).toBe(false);
+    expect(vscodeSessions.map((s) => s.sessionId)).toEqual([CHILD]);
+  });
+
+  it('two processes on one unlisted id: one row, not two rows with one React key', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('twice');
+    register(PID_A, CHILD);
+    register(PID_C, CHILD);
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(vscodeSessions.map((s) => s.sessionId)).toEqual([CHILD]);
+    expect(vscodeSessions[0].activePid).toBe(activeMap.get(CHILD));
+  });
+
+  it('a registration whose process is gone gives no row', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('gone');
+    register(PID_A, CHILD);
+    alive.delete(PID_A);
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.size).toBe(0);
+    expect(vscodeSessions).toEqual([]);
+  });
+
+  it('a child transcript filed under another directory than the cwd is still found', async () => {
+    // The process has moved since the branch: the registration's cwd follows
+    // it, the transcript stays where the branch was made.
+    const elsewhere = path.join(tmp, 'work', 'where-it-branched');
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeTranscript(
+      CHILD,
+      [userRecord(CHILD, 'copied prompt', T0, PARENT)],
+      elsewhere,
+    );
+    register(PID_A, CHILD);
+
+    const { vscodeSessions } = await detect();
+    expect(vscodeSessions[0]).toMatchObject({
+      sessionId: CHILD,
+      project,
+      firstUserMessage: 'copied prompt',
+    });
+  });
+});

@@ -15,6 +15,7 @@ export interface ShortcutSettings {
   aiInsight: string;
   aiChat: string;
   terminal: string;
+  copySession: string;
 }
 
 export class TrayGenerator {
@@ -29,6 +30,7 @@ export class TrayGenerator {
     aiInsight: 'Command+Control+E',
     aiChat: 'Command+Control+C',
     terminal: 'Command+Control+T',
+    copySession: 'Command+Control+I',
   };
 
   constructor(
@@ -106,6 +108,7 @@ export class TrayGenerator {
         submenu: [
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.quickSwitcher)}: Open CodeV Quick Switcher`, enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.terminal)}: Terminal`, enabled: false },
+          { label: `${this.acceleratorToMenuLabel(this.shortcuts.copySession)}: Copy Front Tab's Session`, enabled: false },
           { label: 'Tab: Switch Projects / Sessions', enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.aiInsight)}: AI Assistant Insight`, enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.aiChat)}: AI Assistant Smart Chat`, enabled: false },

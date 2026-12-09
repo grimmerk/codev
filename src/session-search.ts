@@ -766,6 +766,39 @@ export const explainMatch = (
 };
 
 /**
+ * Did the query's own terms hit this session's TITLE? Search results list
+ * those first (a plain query matches titles, prompts, branch, project … and a
+ * title hit is the strongest signal of "this is the session I mean").
+ *
+ * Read off `explainMatch` — the same per-field answer the row's "why is this
+ * here" marker shows — rather than a second matcher: two implementations of
+ * "does this match" are what drifted in PR #137 and #147. A bare word or PR
+ * reference found in the title counts, and so does a `title:` term (every
+ * row of a `title:` query is a title hit, so the order is then unchanged).
+ */
+export const matchedInTitle = (
+  title: string | undefined,
+  q: ParsedQuery,
+  repos?: string[],
+): boolean =>
+  !!title &&
+  explainMatch({ sessionId: '', text: '', title, repos }, q).includes('title');
+
+/**
+ * Stable partition for search results: rows whose title matched first, then
+ * the rest, each group in the order it came in (recency, or match time).
+ */
+export const titleMatchesFirst = <T>(
+  rows: readonly T[],
+  inTitle: (row: T) => boolean,
+): T[] => {
+  const hits: T[] = [];
+  const rest: T[] = [];
+  for (const row of rows) (inTitle(row) ? hits : rest).push(row);
+  return [...hits, ...rest];
+};
+
+/**
  * Minor-session ("junk") folding predicate: a closed session with almost no
  * content and no user-assigned identity. Conservative on purpose — sessions
  * with an unknown messageCount are NOT minor (fold less, never hide real work).
