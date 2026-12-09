@@ -1984,6 +1984,8 @@ export const loadSessionEnrichment = async (
   const expired = new Map<string, boolean>();
   const scan = async () => {
     let changed = false;
+    // Read once per scan, and only when a transcript is missing.
+    let accountDirs: string[] | null = null;
     // Re-scan only transcripts that are new or changed since their last scan.
     const toScan: {
       session: ClaudeSession;
@@ -2009,9 +2011,10 @@ export const loadSessionEnrichment = async (
           session.sessionId,
           isSessionId(session.sessionId) &&
             !locateTranscriptAnywhere(
-              [session.accountDir, ...getScannableAccounts().map((a) => a.dir)].filter(
-                (d): d is string => !!d,
-              ),
+              [
+                session.accountDir,
+                ...(accountDirs ??= getScannableAccounts().map((a) => a.dir)),
+              ].filter((d): d is string => !!d),
               session.project,
               session.sessionId,
               sharedTranscriptIndex(),
