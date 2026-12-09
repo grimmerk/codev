@@ -91,8 +91,7 @@ if (require.main === module) {
     out: (l) => process.stdout.write(l + '\n'),
     err: (l) => process.stderr.write(l + '\n'),
     stdoutIsTTY: process.stdout.isTTY === true,
-    version:
-      typeof CODEV_CLI_VERSION === 'string' ? CODEV_CLI_VERSION : 'dev',
+    version: typeof CODEV_CLI_VERSION === 'string' ? CODEV_CLI_VERSION : 'dev',
   });
   process.exitCode = code;
 }

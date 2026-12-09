@@ -108,18 +108,19 @@ Publishing the same version as the app keeps "which CLI do I have" answerable wi
 
 ### 6.1 Would Rust help the CLI? No.
 
-Measured on the development machine (Apple silicon, Node 24, 889 sessions across 3 accounts, 37,870 history lines, 10 GB of transcripts, 50 session registrations), medians of 10 runs:
+Measured on the development machine (Apple silicon, Node 24, 889 sessions across 3 accounts, 37,870 history lines, about 10 GB of transcripts, 50 session registrations). The machine was running other builds at the same time, so the numbers move a lot between runs; two runs are shown, each the median (and fastest) of 10 and 20 runs:
 
-| Run | Time |
-| --- | --- |
-| `node -e 0` (Node starting, nothing else) | 50–114 ms |
-| `codev --version` (Node starts and loads the whole bundle) | 68 ms |
-| `codev session list` (newest 30) | 889 ms |
-| `codev session list --all` | 959 ms |
-| `codev session show "<title>"` | 408 ms |
-| The app's bundled CLI, `session list` (Electron as Node) | 1,200 ms |
+| Command | Run 1: median (fastest) | Run 2, busier machine: median (fastest) |
+| --- | --- | --- |
+| `node -e 0` (Node starting, nothing else) | 114 ms (48) | 392 ms (82) |
+| `codev --version` (Node starts and loads the whole bundle) | 68 ms (52) | 353 ms (106) |
+| `codev session list` (newest 30) | 889 ms (601) | 2,492 ms (951) |
+| `codev session list --all` | 959 ms (767) | 4,167 ms (1,660) |
+| `codev session show "<title>"` | 408 ms (366) | 3,450 ms (1,464) |
+| The app's copy, `session list` (the app binary as Node) | 1,200 ms (880) | 1,802 ms (816) |
+| The app binary as Node, `-e 0` | 277 ms (198) | 714 ms (231) |
 
-So starting Node and loading the bundle is about 7% of `session list`; the rest is the work. A CPU profile of one `session list` run (1,068 ms) shows where the work goes:
+So starting Node and loading the bundle is about 7–14% of `session list` (fastest runs: 52 of 601 ms, 106 of 951 ms); the rest is the work. A CPU profile of one `session list` run (1,068 ms) shows where the work goes:
 
 | Share | What |
 | --- | --- |
@@ -130,7 +131,7 @@ So starting Node and loading the bundle is about 7% of `session list`; the rest 
 
 A Rust binary would remove most of the ~60 ms start-up and parse JSON faster, but it cannot make `ps` or the disk faster, and it would be a second implementation of the session resolver (title rules, id matching, account resolution, the resume command), which the app also uses. Two implementations of one rule drift, and the drift is silent. The cheaper wins are in the TypeScript: the `ps` call (one call already; a faster process query or a cache like the app's would cut the largest share) and the history fold.
 
-What the measurement also shows: the standalone package on plain Node is faster than the app's copy (889 vs 1,200 ms), because Electron starts more slowly as Node (277 ms vs about 60 ms for `-e 0`).
+What the measurement also suggests: on a quiet machine the package on plain Node starts faster than the app's copy, because the Electron binary is slower to start as Node (fastest `-e 0`: 198 ms against 48 ms). Under load the difference is lost in the noise.
 
 Rust is worth it only where the work is CPU-bound on large data, such as a full-text index over all transcripts. That belongs in a separate sidecar with its own interface, not in a port of the CLI.
 

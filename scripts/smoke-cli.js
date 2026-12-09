@@ -18,7 +18,9 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const bundle = path.resolve(process.argv[2] || path.join(ROOT, 'cli-dist', 'codev.js'));
+const bundle = path.resolve(
+  process.argv[2] || path.join(ROOT, 'cli-dist', 'codev.js'),
+);
 assert.ok(fs.existsSync(bundle), `${bundle} not found — run yarn build:cli`);
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-cli-smoke-'));
@@ -32,21 +34,41 @@ const addSession = (configDir, sessionId, title, at) => {
   fs.mkdirSync(configDir, { recursive: true });
   fs.appendFileSync(
     path.join(configDir, 'history.jsonl'),
-    JSON.stringify({ display: 'hello', pastedContents: {}, timestamp: at, project, sessionId }) + '\n',
+    JSON.stringify({
+      display: 'hello',
+      pastedContents: {},
+      timestamp: at,
+      project,
+      sessionId,
+    }) + '\n',
   );
-  const dir = path.join(configDir, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
+  const dir = path.join(
+    configDir,
+    'projects',
+    project.replace(/[^a-zA-Z0-9]/g, '-'),
+  );
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, `${sessionId}.jsonl`),
     [
-      { type: 'user', message: { role: 'user', content: 'hello' }, cwd: project, sessionId },
+      {
+        type: 'user',
+        message: { role: 'user', content: 'hello' },
+        cwd: project,
+        sessionId,
+      },
       { type: 'custom-title', customTitle: title, sessionId },
     ]
       .map((r) => JSON.stringify(r))
       .join('\n') + '\n',
   );
 };
-addSession(path.join(home, '.claude'), ID_MAIN, 'smoke main', Date.now() - 60000);
+addSession(
+  path.join(home, '.claude'),
+  ID_MAIN,
+  'smoke main',
+  Date.now() - 60000,
+);
 addSession(path.join(home, '.claude-work'), ID_WORK, 'smoke work', Date.now());
 
 const run = (args, env = {}) => {
@@ -108,10 +130,18 @@ try {
     const env = { CLAUDE_CONFIG_DIR: path.join(home, '.claude-work') };
     const main = run(['session', 'resume', 'smoke main'], env);
     assert.strictEqual(main.code, 0, main.err);
-    assert.match(main.out.trim(), new RegExp(`env -u CLAUDE_CONFIG_DIR claude --resume ${ID_MAIN}$`));
+    assert.match(
+      main.out.trim(),
+      new RegExp(`env -u CLAUDE_CONFIG_DIR claude --resume ${ID_MAIN}$`),
+    );
     const work = run(['session', 'resume', ID_WORK.slice(0, 8)], env);
     assert.strictEqual(work.code, 0, work.err);
-    assert.match(work.out.trim(), new RegExp(`CLAUDE_CONFIG_DIR='[^']*\\.claude-work' command claude --resume ${ID_WORK}$`));
+    assert.match(
+      work.out.trim(),
+      new RegExp(
+        `CLAUDE_CONFIG_DIR='[^']*\\.claude-work' command claude --resume ${ID_WORK}$`,
+      ),
+    );
   });
 
   check('account list without a registry writes nothing', () => {
@@ -126,10 +156,15 @@ try {
     const r = run(['--version']);
     assert.strictEqual(r.code, 0, r.err);
     if (fs.existsSync(pkg)) {
-      assert.strictEqual(r.out.trim(), JSON.parse(fs.readFileSync(pkg, 'utf-8')).version);
+      assert.strictEqual(
+        r.out.trim(),
+        JSON.parse(fs.readFileSync(pkg, 'utf-8')).version,
+      );
     }
   });
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
 }
-console.log(`${checks} checks passed (${process.version}, ${path.relative(process.cwd(), bundle)})`);
+console.log(
+  `${checks} checks passed (${process.version}, ${path.relative(process.cwd(), bundle)})`,
+);
