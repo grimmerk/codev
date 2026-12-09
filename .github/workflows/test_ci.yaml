@@ -2,9 +2,9 @@ name: test
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'nightly-*']
   push:
-    branches: [main]
+    branches: [main, 'nightly-*']
   workflow_dispatch:
 
 jobs:
