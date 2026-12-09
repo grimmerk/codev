@@ -84,6 +84,15 @@ export interface ParsedQuery {
   /** `before:` — sessions last active before this epoch ms. */
   before?: number;
   /**
+   * `text:` values (lowercased): words to find in what was SAID in the
+   * transcripts — user and assistant prose — through the full-text index
+   * (native/codev-index). Deliberately not a `ScopedField`: the index is a
+   * separate process the synchronous matcher cannot ask, so `compileQuery`
+   * never sees these and a `text:` query is a separate result mode (see
+   * `hasFullText` and docs/transcript-search-design.md).
+   */
+  text: string[];
+  /**
    * Terms recognised as operators whose value could not be used
    * (`after:soon`, `has:tea`, `title:`). Dropped from matching and reported,
    * so the search box can say so rather than silently ignoring them.
@@ -97,8 +106,23 @@ export const emptyQuery = (): ParsedQuery => ({
   prRefs: [],
   has: [],
   is: [],
+  text: [],
   ignored: [],
 });
+
+/** Does the query ask the full-text index (`text:`)? Then results come from it. */
+export const hasFullText = (q: ParsedQuery): boolean => q.text.length > 0;
+
+/**
+ * The query the index binary runs: every `text:` value, ANDed; a value with
+ * a space in it (`text:"billing retry"`) stays together as a phrase.
+ */
+export const fullTextQueryOf = (q: ParsedQuery): string =>
+  q.text
+    .map((v) => v.replace(/"/g, ' ').trim())
+    .filter(Boolean)
+    .map((v) => (/\s/.test(v) ? `"${v}"` : v))
+    .join(' ');
 
 /** True when nothing in the query constrains the result. */
 export const isEmptyQuery = (q: ParsedQuery): boolean =>
@@ -251,6 +275,7 @@ const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'is',
   'after',
   'before',
+  'text',
 ]);
 
 /** Is this token itself an operator (`is:live`), rather than a plain value? */
@@ -336,6 +361,9 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
     } else if (key === 'is') {
       const v = IS_ALIASES[value] ?? value;
       if (IS_VALUES.has(v)) q.is.push(v);
+      else q.ignored.push(shown);
+    } else if (key === 'text') {
+      if (value.replace(/"/g, '').trim()) q.text.push(value);
       else q.ignored.push(shown);
     } else if (key === 'after' || key === 'before') {
       const t = parseQueryDate(value, now);
