@@ -161,6 +161,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptEarlier: (file: string, before: number) =>
+    ipcRenderer.invoke('transcript-earlier', file, before),
+  transcriptTail: (file: string, after: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after),
+  deliverReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('deliver-reply', target, text),
   loadSessionEnrichment: (sessions: any[]) => ipcRenderer.invoke('load-session-enrichment', sessions),
   loadLastAssistantResponses: (sessions: any[]) => ipcRenderer.invoke('load-last-assistant-responses', sessions),
   loadProjectBranches: (paths: string[]) => ipcRenderer.invoke('load-project-branches', paths),

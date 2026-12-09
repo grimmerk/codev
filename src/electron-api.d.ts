@@ -301,6 +301,34 @@ interface IElectronAPI {
     fallbackTitle?: string,
   ) => Promise<import('./cli/session-identity-fields').SessionIdentity | null>;
   copyText: (text: string) => Promise<boolean>;
+  /**
+   * Conversation view (⌘O): the last page of a session's transcript, and the
+   * path to pass back to `transcriptEarlier` / `transcriptTail`. `path` null:
+   * no transcript was found. Null: the lookup failed.
+   */
+  transcriptOpen: (
+    sessionId: string,
+    project: string,
+    accountLabel?: string,
+  ) => Promise<{
+    path: string | null;
+    page: import('./transcript-pages').TranscriptPage | null;
+  } | null>;
+  /** The page that ends at byte `before`; null when refused or failed. */
+  transcriptEarlier: (
+    file: string,
+    before: number,
+  ) => Promise<import('./transcript-pages').TranscriptPage | null>;
+  /** Complete lines appended since byte `after`; null when refused or failed. */
+  transcriptTail: (
+    file: string,
+    after: number,
+  ) => Promise<import('./transcript-pages').TranscriptTail | null>;
+  /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
+  deliverReply: (
+    target: import('./session-reply').ReplyTarget,
+    text: string,
+  ) => Promise<import('./session-reply').ReplyResult>;
   loadSessionEnrichment: (sessions: any[]) => Promise<{
     titles: Record<string, string>;
     branches: Record<string, string>;
