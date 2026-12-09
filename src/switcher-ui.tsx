@@ -1927,9 +1927,16 @@ function SwitcherApp() {
     // VS Code / Claude Desktop rows are not in history.jsonl; they arrive with
     // steps 3 and 5. Keep the previous ones meanwhile, or every refetch drops
     // them and they reappear a moment later, sliding the list under the user.
+    // Same for a running CLI session history does not list yet (#149) — while
+    // it is still running; once it has a prompt, its history row takes over.
     const historyIds = new Set(fromHistory.map((s: any) => s.sessionId));
     const carried = allSessionsRef.current
-      .filter((s: any) => isTranscriptOnlySession(s) && !historyIds.has(s.sessionId))
+      .filter(
+        (s: any) =>
+          (isTranscriptOnlySession(s) ||
+            (s.fromRegistration && s.sessionId in cachedActive)) &&
+          !historyIds.has(s.sessionId),
+      )
       .map((s: any) => ({
         ...s,
         isActive: s.sessionId in cachedActive,
@@ -1966,21 +1973,40 @@ function SwitcherApp() {
       activeStateRef.current = activeMap;
       setActiveDetectionReady(true);
 
+      // A row listed from its registration (#149) exists only while this
+      // detection still lists it: once the process exits or moves to another
+      // id (a /clear, a further /branch) the row goes, not lingers unlit.
+      const fromRegistrationIds = new Set(
+        vscodeSessions
+          .filter((vs: any) => vs.fromRegistration)
+          .map((vs: any) => vs.sessionId),
+      );
       const updateActive = (list: any[]) => {
         // Mark existing sessions as active/inactive
-        const updated = list.map((s: any) => ({
-          ...s,
-          isActive: s.sessionId in activeMap,
-          activePid: activeMap[s.sessionId],
-          entrypoint: entrypointMap[s.sessionId] || s.entrypoint,
-        }));
-        // Merge VS Code / Claude Desktop sessions; a row carried over from the
-        // last fetch is replaced, so its prompts and time are current
+        const updated = list
+          .filter(
+            (s: any) =>
+              !s.fromRegistration || fromRegistrationIds.has(s.sessionId),
+          )
+          .map((s: any) => ({
+            ...s,
+            isActive: s.sessionId in activeMap,
+            activePid: activeMap[s.sessionId],
+            entrypoint: entrypointMap[s.sessionId] || s.entrypoint,
+          }));
+        // Merge VS Code / Claude Desktop sessions and CLI sessions history
+        // does not list yet; a row carried over from the last fetch is
+        // replaced, so its prompts and time are current
         for (const vs of vscodeSessions) {
           const fresh = { ...vs, entrypoint: vs.entrypoint || 'claude-vscode' };
           const at = updated.findIndex((s: any) => s.sessionId === vs.sessionId);
           if (at === -1) updated.push(fresh);
-          else if (isTranscriptOnlySession(updated[at])) updated[at] = fresh;
+          else if (
+            isTranscriptOnlySession(updated[at]) ||
+            updated[at].fromRegistration
+          ) {
+            updated[at] = fresh;
+          }
         }
         // Re-sort by lastTimestamp descending
         updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));

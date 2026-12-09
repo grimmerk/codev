@@ -169,6 +169,44 @@ export const scanHistories = (
   return scan;
 };
 
+/** What `sessionFromRegistration` needs from a `sessions/<pid>.json`. */
+export interface RegisteredSession {
+  sessionId: string;
+  cwd: string;
+  accountLabel: string;
+  accountDir: string;
+}
+
+/**
+ * A running session that history does not know, as a history session: one
+ * whose registration names an id with no prompt in `history.jsonl` yet.
+ * Measured on Claude Code 2.1.329 (#149): a `/branch` child — the `/branch`
+ * line itself is logged under the PARENT — a session after `/clear`, and a
+ * session nothing has been typed into. Its project is the registration's cwd
+ * (where the process is now, which is where a `/branch` child's transcript
+ * is written). No prompts, no times: the caller adds what it reads from the
+ * transcript or the registration.
+ *
+ * ONE implementation for the CodeV Sessions tab and the `codev session` CLI,
+ * so the two list such a session the same way.
+ */
+export const sessionFromRegistration = (
+  reg: RegisteredSession,
+  account: IdentityAccount | undefined,
+): HistorySession => ({
+  sessionId: reg.sessionId,
+  project: reg.cwd,
+  firstDisplay: '',
+  lastDisplay: '',
+  firstTimestamp: 0,
+  lastTimestamp: 0,
+  promptCount: 0,
+  accountLabel: reg.accountLabel,
+  accountDir: reg.accountDir,
+  accountConfigDirEnv: account?.configDirEnv ?? null,
+  accountIsAnchor: !!account?.isAnchor,
+});
+
 // ---------------------------------------------------------------------------
 // Transcript location
 // ---------------------------------------------------------------------------
