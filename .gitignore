@@ -98,3 +98,5 @@ src/build.json
 # Claude Code worktrees
 .claude/worktrees/
 resources/cli
+# Standalone CLI package (yarn build:cli)
+cli-dist/

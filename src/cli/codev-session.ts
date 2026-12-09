@@ -170,7 +170,40 @@ const clip = (s: string, max: number): string => {
     : `${points.slice(0, max - 1).join('')}…`;
 };
 
-/** Accounts from CodeV's registry; a machine with no registry has the one `~/.claude`. */
+/**
+ * The accounts of a machine with no CodeV registry — a user of the standalone
+ * CLI who never ran the app, or one with a single account: `~/.claude`, plus
+ * the account `CLAUDE_CONFIG_DIR` names when it is set to another directory
+ * (the shell is inside that account). Pure; the caller drops missing dirs.
+ */
+export const fallbackAccounts = (
+  home: string,
+  configDirEnv: string | undefined,
+): IdentityAccount[] => {
+  const anchor = path.join(home, '.claude');
+  const list: IdentityAccount[] = [
+    { label: 'default', dir: anchor, configDirEnv: null, isAnchor: true },
+  ];
+  const raw = configDirEnv?.trim();
+  if (raw) {
+    const dir = path.resolve(
+      raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw,
+    );
+    if (dir !== anchor) {
+      // ~/.claude-work → work, the name `codev account add` would give it.
+      const base = path.basename(dir).replace(/^\.claude-/, '');
+      list.push({
+        label: base && base !== 'default' ? base : 'config-dir',
+        dir,
+        configDirEnv: dir,
+        isAnchor: false,
+      });
+    }
+  }
+  return list;
+};
+
+/** Accounts from CodeV's registry, or `fallbackAccounts` when it has none. */
 export const registryAccounts = (): IdentityAccount[] => {
   const reg = manager.readRegistry();
   const list: IdentityAccount[] = reg.accounts.map((a) => ({
@@ -183,12 +216,7 @@ export const registryAccounts = (): IdentityAccount[] => {
     shareMemoryWithAnchor: a.shareMemoryWithAnchor === true,
   }));
   if (list.length === 0) {
-    list.push({
-      label: 'default',
-      dir: path.join(os.homedir(), '.claude'),
-      configDirEnv: null,
-      isAnchor: true,
-    });
+    list.push(...fallbackAccounts(os.homedir(), process.env.CLAUDE_CONFIG_DIR));
   }
   return list.filter((a) => fs.existsSync(a.dir));
 };
@@ -874,14 +902,14 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
 };
 
-if (require.main === module) {
+/** Run `codev session …` as this process: real I/O and accounts. */
+export const runSessionMain = (argv: string[]): number => {
   // A closed pipe (`codev session list | head`) is not an error.
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EPIPE') process.exit(0);
   });
-  let code: number;
   try {
-    code = runSessionCli(process.argv.slice(2), {
+    return runSessionCli(argv, {
       out: (l) => process.stdout.write(l + '\n'),
       err: (l) => process.stderr.write(l + '\n'),
       accounts: registryAccounts,
@@ -890,7 +918,12 @@ if (require.main === module) {
     });
   } catch (e) {
     process.stderr.write(`✗ ${(e as Error).message}\n`);
-    code = 1;
+    return 1;
   }
-  process.exitCode = code;
+};
+
+// Run only as the process entry: the standalone `codev` bundle imports this
+// module (src/cli/codev.ts).
+if (require.main === module) {
+  process.exitCode = runSessionMain(process.argv.slice(2));
 }
