@@ -116,6 +116,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),
+  searchTranscripts: (query: string) => ipcRenderer.invoke('search-transcripts', query),
+  getTranscriptIndexStatus: () => ipcRenderer.invoke('get-transcript-index-status'),
   detectActiveSessions: () => ipcRenderer.invoke('detect-active-sessions'),
   detectTerminalApps: (pidMap: Record<string, number>, entrypointMap?: Record<string, string>) => ipcRenderer.invoke('detect-terminal-apps', pidMap, entrypointMap),
   scanClosedVSCodeSessions: (activeSessionIds: string[]) => ipcRenderer.invoke('scan-closed-vscode-sessions', activeSessionIds),
@@ -167,6 +169,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptEarlier: (file: string, before: number) =>
+    ipcRenderer.invoke('transcript-earlier', file, before),
+  transcriptTail: (file: string, after: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after),
+  deliverReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('deliver-reply', target, text),
   // Remote access over Tailscale Serve (Settings → Remote)
   getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
   enableRemoteAccess: (opts: {

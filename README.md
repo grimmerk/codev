@@ -32,9 +32,12 @@ Bare words search everything; **operators aim the query** (the `?` chip beside t
 | `has:pr` `has:title` `has:branch` `has:recap` | sessions that carry the thing |
 | `is:live` `is:pinned` | sessions with a running process (by the `ps` join below) / pinned ones |
 | `after:7d` `after:2026-09-01` `after:today` `before:…` | by the session's last activity (`Nh` `Nd` `Nw`, a date, `today`, `yesterday`) |
+| `text:x` `text:"two words"` | **full text: what was SAID in the transcripts** — your prompts and Claude's replies, in every session and account, English and Chinese / Japanese alike. Results come from a local index (below), best match first, each with the matching sentence highlighted; the other terms still filter them (`text:retry account:work is:live`) |
 | `#137` `pr:137` `owner/repo#137` `owner/repo/pull/137` `https://github.com/owner/repo/pull/137` | **a pull request in any spelling** — the query form and the form in the text no longer have to agree (measured: 80.6% of PR mentions in prompts used only one form). Three levels of strictness; see *Finding a pull request* below |
 
 Every term must hold. A space after the colon is fine — `title: ci` reads the same as `title:ci` — unless the next token is already a search term on its own, i.e. another operator or a PR reference: `title: is:live` and `title: #137` stay two terms rather than quietly becoming a title, and the `title:` is reported. Quote it to mean it literally (`title: "is:live"`), with or without the space. An operator with an unreadable value (`after:soon`) is reported under the box and ignored rather than silently matching nothing.
+
+**Full-text search (`text:`)** reads an index CodeV keeps of every user and assistant message (text only — no tool calls, tool output or thinking; `/branch` copies are counted once), built by a small bundled program, `codev-index`, in the background at startup and every 10 minutes. On the reference machine a first build of 7.2 GB of transcripts took 8 s and a search takes 10–20 ms. Every word must occur in one message; `"two words"` must be adjacent; Chinese and Japanese are matched by character pairs, so a query needs two or more such characters. The index lives in `~/.config/codev/transcript-index` (owner-only) and never leaves the machine; a transcript Claude Code deletes is removed from it at the next update. Design: [`docs/transcript-search-design.md`](docs/transcript-search-design.md).
 
 A result also says **why and when**: the `match #N` line steps through a session's prompt hits, up to 20 of them (`‹ 2/12 ›`) and unfolds (`▸`) the prompt before and after the hit; a `by match` chip orders results by when the match happened rather than by the session's last activity; and when the matching field is not on the row — the project path, something the assistant said, a recap the row is not showing — a `match path` / `match assistant` / `match recap` / `match reply` line names it. Fields that are on the row (title, branch, project name, PR badge, first/last prompt) already carry the highlight and add no line.
 
@@ -164,13 +167,14 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev account sync-settings <name> <key...>` | Copy settings keys from the anchor (`statusLine`, `model`, `effortLevel`, `theme`) |
 | `codev account share-memory <name> on\|off` | Point that account's auto-memory at the anchor's, per project (see **Shared auto-memory** below) |
 
-**`codev session` CLI** — find, describe, read and resume sessions from a terminal, across **every** account (`claude -r` sees one). `list`, `show`, `view` and `self` print **JSON** on stdout, for scripts and agents; add `--pretty` for a readable form. `resume` is the exception: it prints no JSON — the `codev` shell function runs the resume command it produces — and takes no `--pretty`. Errors go to stderr with a non-zero exit status, and an option a command does not have is an error rather than ignored.
+**`codev session` CLI** — find, describe, read and resume sessions from a terminal, across **every** account (`claude -r` sees one). `list`, `show`, `view`, `search` and `self` print **JSON** on stdout, for scripts and agents; add `--pretty` for a readable form. `resume` is the exception: it prints no JSON — the `codev` shell function runs the resume command it produces — and takes no `--pretty`. Errors go to stderr with a non-zero exit status, and an option a command does not have is an error rather than ignored.
 
 | Command | What it does |
 | --- | --- |
 | `codev session list [--path <dir>] [--account <name>] [--live \| --not-live] [--all \| --limit N]` | Sessions, newest first. Without `--path` or `--live`: the newest 30, unless `--all` or `--limit N`. With either: **every** matching session, unless `--limit N`. `--path .` = sessions whose project is this directory. `--live` = only the sessions running now; `--not-live` = the rest |
 | `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session |
 | `codev session view <title \| id> [--last N]` | The last N things the user and the assistant said (default 10; text only — no tool calls, tool results or thinking) |
+| `codev session search <words> [--limit N]` | Sessions whose transcripts **said** these words (user and assistant text, every account), best match first, with snippets — the `text:` search of the Sessions tab. Every word must occur; `"quoted words"` must be adjacent. Refreshes the index first when its last update is over 5 minutes old (for at most 20 s) |
 | `codev session self` | The session this command is being run from — for use inside a Claude Code session |
 | `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is |
 
@@ -396,7 +400,7 @@ CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged tes
 | Local server port | 55688 | 55700 + a hash of the name (55700–55799), or `CODEV_SERVER_PORT` |
 | `yarn start` dev-server ports | 3000 / 9000 | 3100 / 9100 + the same hash, or `CODEV_DEV_PORT` / `CODEV_DEV_LOGGER_PORT` |
 | Electron userData (settings, packaged DB) | `~/Library/Application Support/CodeV` | `~/Library/Application Support/CodeV-<name>` |
-| Session marks, saved lists, enrichment cache, switch-timing log, remote-access config | `~/.config/codev/` | `~/.config/codev-<name>/`; marks, lists and the cache are copied from `~/.config/codev/` the first time (never overwritten; delete the directory to copy again) |
+| Session marks, saved lists, enrichment cache, switch-timing log, remote-access config, full-text `transcript-index/` | `~/.config/codev/` | `~/.config/codev-<name>/`; marks, lists and the cache are copied from `~/.config/codev/` the first time (never overwritten; delete the directory to copy again); the full-text index is built anew there (`CODEV_INDEX_DIR` still overrides it) |
 | Account registry `~/.config/codev/accounts.json` | read and written | read only — account changes in Settings are refused |
 | `~/.config/codev/accounts.sh` (the `codev` shell launcher) | rewritten at start | not written |
 | Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only |

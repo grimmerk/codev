@@ -138,6 +138,35 @@ describe('messageFromRecord', () => {
   });
 });
 
+// The Rust indexer (native/codev-index/src/extract.rs) ports messageFromLine
+// for full-text search, and runs this same file in `cargo test`. One list of
+// cases for both implementations is what keeps them from drifting: add a case
+// to the fixture, not to one side.
+describe('shared extraction fixture (also run by native/codev-index)', () => {
+  const cases: { name: string; line: string; expect: unknown }[] = JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, '../../native/codev-index/fixtures/extraction-cases.json'),
+      'utf-8',
+    ),
+  );
+  // Rust strings cannot hold a lone surrogate; it reads one as U+FFFD — the
+  // same character Node writes when it encodes such a string.
+  const wellFormed = (s: string): string =>
+    Array.from(s, (ch) => {
+      const c = ch.codePointAt(0) ?? 0;
+      return c >= 0xd800 && c <= 0xdfff ? String.fromCodePoint(0xfffd) : ch;
+    }).join('');
+
+  it('has enough cases to mean something', () => {
+    expect(cases.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const got = messageFromLine(c.line);
+    expect(got && { ...got, text: wellFormed(got.text) }).toEqual(c.expect);
+  });
+});
+
 describe('last N', () => {
   const lines = [
     JSON.stringify(user('one')),

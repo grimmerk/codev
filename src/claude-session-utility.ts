@@ -29,12 +29,15 @@ import {
   scanHistories,
   sessionFromRegistration,
   SessionIdentity,
+  shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
 import {
   compileQuery,
   explainMatch,
   findPromptHits,
+  fullTextQueryOf,
+  hasFullText,
   isEmptyQuery,
   MatchField,
   matchedInTitle,
@@ -43,8 +46,10 @@ import {
   PromptMatch,
   promptNeedles,
   sessionRepos,
+  QueryTarget,
   titleMatchesFirst,
 } from './session-search';
+import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
   EnrichmentState,
   getEnrichmentCachePath,
@@ -243,6 +248,48 @@ export interface SessionSearchResult {
  * store live in the renderer), so it is left out here and the renderer
  * applies it to whatever comes back.
  */
+/**
+ * What the matcher sees of one session on this side: prompts, project and
+ * the enrichment caches. One builder for the prompt search and the full-text
+ * search, so a term means the same thing in both modes.
+ */
+const queryTargetOf = (s: ClaudeSession) => {
+  const id = s.sessionId;
+  const sessionPrompts = promptsBySession.get(id) || [];
+  const title = cachedCustomTitles?.get(id);
+  const branch = cachedBranches?.get(id);
+  const prLink = cachedPRLinks?.get(id);
+  const recap = cachedRecaps?.get(id)?.text;
+  const refs = cachedPRRefs?.get(id);
+  const repos = sessionRepos(prLink?.prUrl, refs);
+  const text = [
+    s.projectName,
+    s.project,
+    sessionPrompts.join('\n'),
+    title,
+    branch,
+    prLink ? `PR #${prLink.prNumber} ${prLink.prUrl}` : '',
+    recap,
+    refs?.join(' '),
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const target: QueryTarget = {
+    sessionId: id,
+    text,
+    title,
+    branch,
+    project: `${s.projectName} ${s.project}`,
+    account: s.accountLabel,
+    recap,
+    prompts: sessionPrompts,
+    hasPr: !!prLink,
+    lastTimestamp: s.lastTimestamp,
+    repos,
+  };
+  return { target, sessionPrompts, title, branch, prLink, recap, refs, repos, text };
+};
+
 export const searchClaudeSessions = (
   query: string,
   limit = 100,
@@ -280,42 +327,17 @@ export const searchClaudeSessions = (
   const matched: Matched[] = [];
   for (const s of allSessions) {
     const id = s.sessionId;
-    const sessionPrompts = promptsBySession.get(id) || [];
     const title = cachedCustomTitles?.get(id);
-    const branch = cachedBranches?.get(id);
     const prLink = cachedPRLinks?.get(id);
-    const recap = cachedRecaps?.get(id)?.text;
     const refs = cachedPRRefs?.get(id);
     const repos = sessionRepos(prLink?.prUrl, refs);
     const inTitle = matchedInTitle(title, parsed, repos);
     if (matched.length >= limit && !inTitle) continue;
-    const text = [
-      s.projectName,
-      s.project,
-      sessionPrompts.join('\n'),
-      title,
-      branch,
-      prLink ? `PR #${prLink.prNumber} ${prLink.prUrl}` : '',
-      recap,
-      refs?.join(' '),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    if (
-      !matcher.test({
-        sessionId: id,
-        text,
-        title,
-        branch,
-        project: `${s.projectName} ${s.project}`,
-        account: s.accountLabel,
-        recap,
-        prompts: sessionPrompts,
-        hasPr: !!prLink,
-        lastTimestamp: s.lastTimestamp,
-        repos,
-      })
-    ) {
+    // The target (and its joined text, the costly part) is built only for a
+    // session that can still make the cut — by the one builder the full-text
+    // mode shares.
+    const { target, sessionPrompts, branch, recap, text } = queryTargetOf(s);
+    if (!matcher.test(target)) {
       continue;
     }
     matched.push({ s, sessionPrompts, title, branch, prLink, recap, refs, repos, text, inTitle });
@@ -363,6 +385,100 @@ export const searchClaudeSessions = (
     }
   }
   return { sessions, snippets };
+};
+
+export interface FullTextSessionMatch {
+  score: number;
+  hits: number;
+  lastHitAt: string | null;
+  snippets: FullTextSession['snippets'];
+}
+
+export type TranscriptSearchResponse =
+  | {
+      ok: true;
+      /** Best match first — the index's order, not recency. */
+      sessions: ClaudeSession[];
+      matches: Record<string, FullTextSessionMatch>;
+      totalSessions: number;
+      indexCheckedAt: string | null;
+      indexComplete: boolean;
+      tookMs: number;
+    }
+  | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string };
+
+/**
+ * The `text:` mode (docs/transcript-search-design.md): the full-text index
+ * proposes sessions and their order; every OTHER term of the query is then
+ * judged here by the same compiled matcher the prompt search runs — so
+ * `text:retry account:work title:billing` means what each term means
+ * elsewhere. `is:` is left to the renderer, as in the prompt search.
+ */
+export const searchTranscriptSessions = async (
+  query: string,
+  runIndex: (
+    q: string,
+    limit: number,
+  ) => Promise<
+    | { ok: true; result: FullTextResult }
+    | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string }
+  >,
+  limit = 100,
+): Promise<TranscriptSearchResponse> => {
+  const parsed = parseQuery(query);
+  if (!hasFullText(parsed)) {
+    return { ok: false, reason: 'error', message: 'no text: term in the query' };
+  }
+  const outcome = await runIndex(fullTextQueryOf(parsed), limit);
+  if (outcome.ok === false) return outcome;
+  const res = outcome.result;
+  ensureEnrichmentLoaded();
+  const rest = { ...parsed, is: [], text: [] };
+  const matcher = isEmptyQuery(rest) ? null : compileQuery(rest);
+  const byId = new Map(
+    readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => [s.sessionId, s]),
+  );
+  const sessions: ClaudeSession[] = [];
+  const matches: Record<string, FullTextSessionMatch> = {};
+  for (const hit of res.sessions) {
+    let s = byId.get(hit.sessionId);
+    if (!s) {
+      // In a transcript but not in any history.jsonl (VS Code, Claude
+      // Desktop, a /branch copy never prompted): what the index recorded.
+      const account = getAccountByLabel(hit.account);
+      s = {
+        sessionId: hit.sessionId,
+        project: hit.project,
+        projectName: path.basename(hit.project) || hit.project,
+        firstUserMessage: '',
+        lastUserMessage: '',
+        lastTimestamp: (hit.lastHitAt && Date.parse(hit.lastHitAt)) || 0,
+        messageCount: 0,
+        isActive: false,
+        accountLabel: account.label,
+        accountDir: account.dir,
+        accountConfigDirEnv: account.configDirEnv,
+        accountIsAnchor: account.isAnchor,
+      };
+    }
+    if (matcher && !matcher.test(queryTargetOf(s).target)) continue;
+    sessions.push(s);
+    matches[s.sessionId] = {
+      score: hit.score,
+      hits: hit.hits,
+      lastHitAt: hit.lastHitAt,
+      snippets: hit.snippets,
+    };
+  }
+  return {
+    ok: true,
+    sessions,
+    matches,
+    totalSessions: res.totalSessions,
+    indexCheckedAt: res.indexCheckedAt,
+    indexComplete: res.indexComplete,
+    tookMs: res.tookMs,
+  };
 };
 
 /** Look up full session records by id from the cached full set (any account). */
@@ -3119,6 +3235,82 @@ export const openSessionInCmux = async (
       () => timing?.exited(),
     );
   }
+};
+
+/**
+ * Resume a stopped session with `prompt` as its first message (the
+ * conversation view's "Resume with this message", via session-reply.ts).
+ *
+ * The prompt is free text, and every launcher below embeds its command in a
+ * shell string and most in an AppleScript literal too — Ghostty's without
+ * any escaping. So the prompt never enters those strings: the whole line
+ * (`cd <project> && <resume command> '<prompt>'`, the resume command from
+ * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
+ * a fresh private temp directory, and the terminal is given only
+ * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
+ * 'vscode' has no command line to run it in.
+ */
+export const resumeSessionWithPrompt = async (
+  sessionId: string,
+  projectPath: string,
+  accountLabel: string | undefined,
+  prompt: string,
+  terminalApp: string,
+  terminalMode: string,
+  runInCodev?: (command: string) => Promise<boolean>,
+): Promise<{ ok: boolean; via: string; message: string }> => {
+  const via = `resume:${terminalApp}`;
+  if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
+    return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
+  }
+  if (terminalApp === 'vscode') {
+    return {
+      ok: false,
+      via: 'unsupported',
+      message: 'Resuming with a message needs a terminal app; the session terminal setting is VS Code.',
+    };
+  }
+  const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
+  // A prompt starting with `-` would be read as an option; a leading space
+  // keeps it an argument and changes nothing the model sees.
+  const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
+  const line = `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
+  const cleanup = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  };
+  const file = path.join(dir, 'resume.sh');
+  if (!isSafeLaunchPath(file) || file.includes("'")) {
+    cleanup();
+    return { ok: false, via: 'error', message: 'Cannot resume: unusable temp directory.' };
+  }
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    { mode: 0o600 },
+  );
+  const command = `sh ${shellQuote(file)}`;
+  try {
+    if (terminalApp === 'codev') {
+      if (!runInCodev || !(await runInCodev(command))) {
+        cleanup();
+        return {
+          ok: false,
+          via,
+          message: "CodeV's Term tab is busy with another claude; close it there first, or pick another terminal in Settings.",
+        };
+      }
+    } else {
+      await runCommandInTerminal(command, command, projectPath, terminalApp, terminalMode);
+    }
+  } catch (err) {
+    cleanup();
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+  }
+  return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };
 
 /**
