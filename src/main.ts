@@ -109,6 +109,13 @@ import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
+import { deliverReply, setReplyDeps } from './session-reply';
+import { createReplyDeps } from './session-reply-deps';
+import {
+  isReadableTranscriptPath,
+  readTranscriptPage,
+  readTranscriptTail,
+} from './transcript-pages';
 import { initRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
@@ -3321,6 +3328,122 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
   if (typeof text !== 'string' || !text) return false;
   clipboard.writeText(text);
   return true;
+});
+
+// ── Conversation view (⌘O): transcript pages and replies ──────────────────
+// The renderer gets the transcript path from the first page and passes it
+// back for "load earlier" and the tail poll; every read re-checks that the
+// path is a transcript (isReadableTranscriptPath), so these are not
+// read-any-file calls.
+const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
+
+ipcMain.handle(
+  'transcript-open',
+  async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    try {
+      const identity = await getSessionIdentity(
+        sessionId,
+        typeof project === 'string' ? project : '',
+        typeof accountLabel === 'string' ? accountLabel : undefined,
+      );
+      const file = identity?.transcriptPath;
+      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs())) {
+        return { path: null, page: null };
+      }
+      return { path: file, page: readTranscriptPage(file) };
+    } catch (error) {
+      console.error('[transcript-open]', error);
+      return null;
+    }
+  },
+);
+
+ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
+  try {
+    return readTranscriptPage(file, { before });
+  } catch (error) {
+    console.error('[transcript-earlier]', error);
+    return null;
+  }
+});
+
+ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
+  try {
+    return readTranscriptTail(file, after);
+  } catch (error) {
+    console.error('[transcript-tail]', error);
+    return null;
+  }
+});
+
+// The pty half of reply delivery: CodeV's own Term tab lives in this file.
+setReplyDeps(
+  createReplyDeps({
+    codevPtyTty: () => {
+      const name = ptyProcess?.ptsName;
+      return typeof name === 'string' && name ? name.replace(/^\/dev\//, '') : null;
+    },
+    writeCodevPty: (data: string) => {
+      if (!ptyProcess) return false;
+      ptyProcess.write(data);
+      return true;
+    },
+    runInCodevPty: async (command: string) => {
+      // Never interrupt a claude already running in the Term tab (the
+      // new-session launcher Ctrl-C's it; a reply must not).
+      const name = ptyProcess?.ptsName;
+      if (typeof name === 'string' && name) {
+        try {
+          const { execFileSync } = require('child_process');
+          const found = execFileSync('pgrep', ['-t', name.replace(/^\/dev\//, ''), '-x', 'claude'], {
+            encoding: 'utf-8',
+          }).trim();
+          if (found) return false;
+        } catch {
+          // pgrep exits 1 when nothing matches
+        }
+      }
+      showSwitcherWindow();
+      switcherWindow?.webContents.send('switch-to-terminal');
+      if (!ptyProcess) {
+        await spawnTerminal();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (!ptyProcess) return false;
+      ptyProcess.write(`${command}\n`);
+      return true;
+    },
+    terminalSettings: async () => ({
+      app: ((await settings.get('session-terminal-app')) || 'iterm2') as string,
+      mode: ((await settings.get('session-terminal-mode')) || 'tab') as string,
+    }),
+    hooksEnabled: async () => (await settings.get('session-status-hooks')) !== false,
+  }),
+);
+
+ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
+  if (!target || typeof target !== 'object') {
+    return { ok: false, via: 'error', message: 'No session.' };
+  }
+  const t = target as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const project = str(t.project);
+  return deliverReply(
+    {
+      sessionId: str(t.sessionId) ?? '',
+      // The resume path embeds it in launch commands (see isSafeLaunchPath).
+      project: project && isSafeLaunchPath(project) ? project : undefined,
+      accountLabel: str(t.accountLabel),
+      confirmBusy: t.confirmBusy === true,
+      resumeIfNotRunning: t.resumeIfNotRunning === true,
+    },
+    typeof text === 'string' ? text : '',
+  );
 });
 
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {

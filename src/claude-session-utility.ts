@@ -29,6 +29,7 @@ import {
   scanHistories,
   sessionFromRegistration,
   SessionIdentity,
+  shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
 import {
@@ -3234,6 +3235,82 @@ export const openSessionInCmux = async (
       () => timing?.exited(),
     );
   }
+};
+
+/**
+ * Resume a stopped session with `prompt` as its first message (the
+ * conversation view's "Resume with this message", via session-reply.ts).
+ *
+ * The prompt is free text, and every launcher below embeds its command in a
+ * shell string and most in an AppleScript literal too — Ghostty's without
+ * any escaping. So the prompt never enters those strings: the whole line
+ * (`cd <project> && <resume command> '<prompt>'`, the resume command from
+ * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
+ * a fresh private temp directory, and the terminal is given only
+ * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
+ * 'vscode' has no command line to run it in.
+ */
+export const resumeSessionWithPrompt = async (
+  sessionId: string,
+  projectPath: string,
+  accountLabel: string | undefined,
+  prompt: string,
+  terminalApp: string,
+  terminalMode: string,
+  runInCodev?: (command: string) => Promise<boolean>,
+): Promise<{ ok: boolean; via: string; message: string }> => {
+  const via = `resume:${terminalApp}`;
+  if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
+    return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
+  }
+  if (terminalApp === 'vscode') {
+    return {
+      ok: false,
+      via: 'unsupported',
+      message: 'Resuming with a message needs a terminal app; the session terminal setting is VS Code.',
+    };
+  }
+  const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
+  // A prompt starting with `-` would be read as an option; a leading space
+  // keeps it an argument and changes nothing the model sees.
+  const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
+  const line = `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
+  const cleanup = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  };
+  const file = path.join(dir, 'resume.sh');
+  if (!isSafeLaunchPath(file) || file.includes("'")) {
+    cleanup();
+    return { ok: false, via: 'error', message: 'Cannot resume: unusable temp directory.' };
+  }
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    { mode: 0o600 },
+  );
+  const command = `sh ${shellQuote(file)}`;
+  try {
+    if (terminalApp === 'codev') {
+      if (!runInCodev || !(await runInCodev(command))) {
+        cleanup();
+        return {
+          ok: false,
+          via,
+          message: "CodeV's Term tab is busy with another claude; close it there first, or pick another terminal in Settings.",
+        };
+      }
+    } else {
+      await runCommandInTerminal(command, command, projectPath, terminalApp, terminalMode);
+    }
+  } catch (err) {
+    cleanup();
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+  }
+  return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };
 
 /**

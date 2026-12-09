@@ -166,6 +166,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptEarlier: (file: string, before: number) =>
+    ipcRenderer.invoke('transcript-earlier', file, before),
+  transcriptTail: (file: string, after: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after),
+  deliverReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('deliver-reply', target, text),
   // Remote access over Tailscale Serve (Settings → Remote)
   getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
   enableRemoteAccess: (opts: {
