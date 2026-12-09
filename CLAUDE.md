@@ -41,6 +41,7 @@
 - Electron: `yarn start` (dev), `yarn make` (build)
 - Dev mode stale processes: if `yarn start` fails with `EADDRINUSE`, run `pkill -f "Electron.*codev"` first
 - Native modules (node-pty, better-sqlite3) are rebuilt automatically by `@electron/rebuild`
+- Full-text search sidecar: `cargo build --release --manifest-path native/codev-index/Cargo.toml` (prebuild.sh does it when cargo exists; without it the app runs and `text:` search says it is unavailable). Tests: `cargo test --manifest-path native/codev-index/Cargo.toml`
 
 ## Lint/Format
 
@@ -87,10 +88,12 @@ CodeV is an Electron menu bar app with three main features:
 - `src/terminal-tab.tsx` — Embedded terminal component
 - `src/electron-api.d.ts` — IPC type definitions (replaces `(window as any).electronAPI`)
 - `src/epipe-fix.ts` — EPIPE crash prevention for Node 24 dev mode
+- `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents
 - `docs/claude-session-integration-design.md` — Session detection, switching, data sources
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
+- `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas
 

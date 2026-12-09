@@ -1,0 +1,261 @@
+# Full-text transcript search (`text:` and `codev session search`)
+
+> Status: built 2026-12-10 (nightly-20261210). Answers open question 8 of tracking issue #144
+> ("should assistant prose be full-text searchable?") with **yes**, and implements
+> `docs/session-finding-plan.md` §5.2 (A2) with a different engine than that section planned —
+> see [§8](#8-where-this-differs-from-the-plan-52-and-why).
+
+## Contents
+
+1. [What the user gets](#1-what-the-user-gets)
+2. [Terms](#2-terms)
+3. [Architecture](#3-architecture) — diagram D1
+4. [What is indexed, and what is not](#4-what-is-indexed-and-what-is-not)
+5. [Tokenizer: English and Chinese / Japanese](#5-tokenizer-english-and-chinese--japanese)
+6. [Incremental updates and crash safety](#6-incremental-updates-and-crash-safety) — diagram D2
+7. [How `text:` fits the query language](#7-how-text-fits-the-query-language)
+8. [Where this differs from the plan §5.2, and why](#8-where-this-differs-from-the-plan-52-and-why)
+9. [Measurements, and what Rust bought](#9-measurements-and-what-rust-bought)
+10. [Privacy](#10-privacy)
+11. [Packaging and CI](#11-packaging-and-ci)
+12. [Known limits and follow-ups](#12-known-limits-and-follow-ups)
+
+Diagrams: **D1** (§3) shows the processes and files involved; **D2** (§6) shows how one
+update decides what to read in each transcript. D2 zooms into the `update` box of D1.
+
+## 1. What the user gets
+
+- In the Sessions tab, `text:retry` (or `text:"billing retry"`, `text:上限`) lists the sessions
+  whose transcripts **said** those words — the user's prompts and Claude's replies, in every
+  account — best match first, each row with the best matching sentence and its highlight.
+  Other terms still filter: `text:retry account:work is:live`.
+- In a terminal, `codev session search retry loop` prints the same as JSON (or `--pretty`),
+  with each hit resolved to its title, account, transcript and resume details.
+- Until now search covered prompts, titles, branches, PR references, recaps and the last reply;
+  something Claude said in the middle of a session was not findable.
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| transcript | `<config dir>/projects/<slug>/<sessionId>.jsonl`, one JSON record per line, written by Claude Code |
+| message | one user or assistant record that carries spoken text, by the rules in §4 |
+| `codev-index` | the Rust program in `native/codev-index`; one binary, three commands: `update`, `search`, `stats` |
+| tantivy | the Rust full-text search library `codev-index` is built on (BM25 ranking, phrase queries, snippets) |
+| index dir | `~/.config/codev/transcript-index/` — the tantivy index plus a lock file |
+| bigram | two adjacent characters; how Chinese / Japanese text is cut into searchable units (§5) |
+| BM25 | the standard relevance score of a word in a document, weighing rare words more |
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  T["T1 transcripts<br/>~/.claude*/projects/*/*.jsonl"] -->|read new bytes| U["U1 codev-index update"]
+  U -->|commit + state| I["I1 index dir<br/>~/.config/codev/transcript-index"]
+  I --> S["S1 codev-index search"]
+  A["A1 CodeV main process<br/>transcript-index-service.ts"] -->|every 10 min, nice 10| U
+  A -->|text: query| S
+  R["R1 Sessions tab<br/>switcher-ui.tsx"] -->|IPC search-transcripts| A
+  C["C1 codev session search<br/>codev-session.ts"] -->|stale > 5 min: update, max 20 s| U
+  C --> S
+```
+
+| Node | What it is | Where described |
+|---|---|---|
+| T1 transcripts | Claude Code's own files; read only, never written | §4 |
+| U1 codev-index update | reads what changed since last time and commits it | §6 |
+| I1 index dir | tantivy files; the commit payload holds the per-file state | §6, §10 |
+| S1 codev-index search | runs a query, groups hits by session, builds snippets | §5, §7 |
+| A1 CodeV main process | starts updates (20 s after launch, then every 10 min), runs searches, cancels a superseded one | §7 |
+| R1 Sessions tab | the `text:` result mode | §7 |
+| C1 codev session search | the CLI; refreshes a stale index first | §1 |
+
+The binary is a separate process on purpose: reading gigabytes of JSON in Electron's main
+process would freeze the UI, and the CLI (which runs through the app binary as plain Node) gets
+the same engine without loading Electron. Every command prints one JSON object on stdout.
+
+## 4. What is indexed, and what is not
+
+**Indexed: one document per message**, where "message" is exactly what `codev session view`
+shows — the rules of `src/cli/session-transcript.ts` (`messageFromLine`):
+
+- string content and `text` blocks of `user` and `assistant` records;
+- not tool calls, tool results, thinking or images — tool output is most of the bytes (the
+  extracted text is 0.9% of the corpus, §9) and is not something a person said;
+- not `isMeta`, `isSidechain` or `isCompactSummary` records, nor user records that are a
+  harness wrapper (`<local-command-stdout>`, `<task-notification>`, …); `<system-reminder>`
+  blocks are removed.
+
+Each document stores the session id, account label, the transcript's `cwd`, role, timestamp,
+the line's byte offset (for a later "jump to the match") and the text (for snippets).
+
+**The Rust port cannot drift from the TypeScript rule** because both run one fixture file,
+`native/codev-index/fixtures/extraction-cases.json` (49 cases: JS truthiness of the flags,
+duplicate keys, JavaScript's whitespace set for `trim`, a lone UTF-16 surrogate, CRLF, junk
+blocks…), in `cargo test` and in `vitest`. On the real corpus both produced the same 80,568
+messages and the same 65,594,557 bytes of text (§9).
+
+**Not indexed, by choice:**
+
+| What | Why |
+|---|---|
+| `/branch` copies | A `/branch` child starts with a copy of its parent's lines, each carrying `forkedFrom.sessionId`. A copied line is skipped when its source session's transcript is on disk, so the text is found once, in the session that said it. 21,744 of 80,568 messages (27%) were copies. A copy whose source is gone is kept — it is the only copy left |
+| Sub-agent transcripts (`<session>/subagents/*.jsonl`) | Sidechain traffic, excluded by the same rule as `isSidechain` records |
+| Thinking blocks | Plan §8 left this open; not now — they are long, and what the user remembers is what was said |
+| Bash commands from tool calls | Cheap to add as a separate field, but it needs its own query term; a follow-up |
+
+## 5. Tokenizer: English and Chinese / Japanese
+
+One analyzer is used to index and to query (`native/codev-index/src/tokenizer.rs`), so a query
+is cut exactly the way the text was:
+
+- **Latin and other spaced scripts:** runs of letters and digits, lowercased; everything else
+  separates. `session_id` is `session` `id`; a query for `session_id` becomes the phrase
+  "session id" and matches only that order.
+- **CJK** (Han, kana, Hangul, bopomofo): overlapping bigrams — `上限值` is `上限` `限值` at
+  consecutive positions. A query of two or more CJK characters becomes a phrase of its bigrams,
+  so it matches that exact run: `上限改成` finds "把上限改成 50", `上改` does not.
+- **Tokens over 64 bytes are dropped** — base64, minified code and hashes, never typed into a
+  search box.
+
+Why bigrams and not a dictionary segmenter (jieba, lindera): no dictionary to ship, no guessing
+at word boundaries in mixed English/Chinese technical text, and the plan (§5.2) had already
+chosen bigrams for the same CJK problem. The cost: a one-character query (`改`) only finds the
+character where it stands alone.
+
+Query syntax for the binary: whitespace-separated clauses, all required (AND); a `"quoted"`
+clause is a phrase. Ranking: BM25 of the best matching message in each session; ties go to the
+session whose latest hit is newer.
+
+## 6. Incremental updates and crash safety
+
+Transcripts are append-only in practice, so an update reads only new bytes:
+
+```text
+D2 — per transcript, on every update
+① stat: size, mtime, inode
+② no state yet ............................ NEW: read from byte 0
+③ inode changed, or size < indexed offset . REINDEX: delete its documents, read from 0
+④ size and mtime unchanged ................ UNCHANGED: read nothing
+⑤ otherwise: the last indexed line still identical (hash of it, up to 4 KB)?
+     yes → APPEND: read from the indexed offset
+     no  → REINDEX
+⑥ read whole lines only; a last line without its newline is left for next time
+⑦ state on disk but file gone ............. delete its documents
+```
+
+- **State lives in tantivy's commit payload**, so documents and the offsets that say which
+  bytes they came from are committed atomically. A crash (or a kill at quit) loses the
+  uncommitted batch, and the next run redoes it; it can never index a line twice or skip one.
+- A full build commits about every 1 GB read, so an interrupted first build keeps its progress.
+- `--max-seconds S` stops at a file boundary and commits (`"complete": false`); the CLI uses
+  20 s so a search never waits for a whole first build. Newest files go first, so a cut-short
+  run has the sessions you are likely to look for.
+- **Concurrency:** `update` takes `update.lock` (an OS file lock, released if the process
+  dies); a second `update` exits at once with `"locked": true`. Searches take no lock.
+- The tail hash is the whole last line (up to 4 KB) because a line's uuid and timestamp make it
+  unique; a 64-byte tail was tried first and failed its test — every line of a transcript ends
+  in the same `sessionId` / `version` / `gitBranch` keys.
+- Invalid UTF-8 is replaced with U+FFFD (as Node does); multi-MB lines are read with a growing
+  buffer and parsed without copying the parts that are skipped.
+
+## 7. How `text:` fits the query language
+
+The query language (`src/session-search.ts`) compiles every term into **one synchronous
+matcher** that both search paths run. The index cannot be part of that matcher: it lives in
+another process and answers asynchronously, and asking it once per session would be absurd.
+So `text:` is a **separate result mode**:
+
+1. `parseQuery` collects `text:` values in `ParsedQuery.text`, which `compileQuery` never
+   reads (it is deliberately not a `ScopedField`).
+2. When the query has a `text:` term, the Sessions tab calls `searchTranscripts` (debounced
+   250 ms) instead of the prompt search. The main process runs `codev-index search` (killing a
+   search still running from the previous keystroke), then judges **every other term** with the
+   same compiled matcher the prompt search uses (`queryTargetOf` in
+   `claude-session-utility.ts` builds the target for both), and returns sessions in score
+   order with their snippets.
+3. The renderer applies `is:` (only it knows what is live and pinned), keeps the index's order,
+   and shows a status line: how many sessions, how fresh the index is, or why the search is
+   unavailable.
+
+## 8. Where this differs from the plan §5.2, and why
+
+| Plan §5.2 said | Built | Why |
+|---|---|---|
+| better-sqlite3 + FTS5 in the main process | `codev-index`, a Rust (tantivy) sidecar | The corpus grew from 894 MB (2026-07) to 7.2 GB of top-level transcripts (10.4 GB with sub-agent files); grimmer asked for the search in Rust; and a separate process keeps the parse off Electron's main thread. §9 says honestly what Rust bought |
+| "the index doubles as a permanent text archive" for expired sessions | a deleted transcript is **removed** from the index | Privacy: the index should not quietly keep text that Claude Code's retention (`cleanupPeriodDays`) deleted. An opt-in archive mode is a follow-up if wanted |
+| bm25 × recency | bm25 of the best message, newer latest hit wins ties | Simple and predictable first; a recency boost is a follow-up once real queries show the need |
+| pre-segment CJK into bigrams in JS | a tokenizer that emits bigrams, used at index and query time | The same idea, inside the engine |
+| dedupe `/branch` copies via `forkedFrom` | done (§4) | — |
+
+## 9. Measurements, and what Rust bought
+
+Reference machine (10 cores, 32 GB), 2026-12-10, **shared and heavily loaded: 1-minute load
+40–86 during the runs**, so absolute times are pessimistic. Corpus: 431 top-level transcripts,
+7.18 GB (the projects directories hold 10.4 GB in 1,934 files; the rest are sub-agent
+transcripts, not indexed).
+
+| What | Result |
+|---|---|
+| Messages extracted (Node and Rust agree exactly) | 80,568 messages, 65.6 MB of text (0.9% of the bytes) |
+| `/branch` copies skipped | 21,744 → 58,824 messages indexed |
+| **Node baseline**: extract every message with the TS rules, no index, one process | **23.9 s** |
+| Rust: extract only, 1 thread / 4 threads | 13.6 s / 5.1 s |
+| **Rust: full first build** (extract + index, 4 threads, `nice -n 10`) | **7.8 s** wall, 15.5 s CPU, 232 MB peak RSS |
+| Index size | 70 MB (1.0% of the corpus) |
+| Update, nothing changed (431 stats) | 7–8 ms |
+| Update, 1 transcript grown | 53 ms |
+| Update, 42 transcripts grown (563 KB new) | 157 ms |
+| Search, inside the binary (English: `billing`, `error handling`, `"pull request"`, `the`; Chinese: `上限`, `測試`, `設定檔`) | 7–20 ms; the commonest word (`the`, 8,452 messages in 310 sessions) 10–17 ms |
+| `codev session search` end to end (dev, via ts-node) | ≈ 1.3 s, mostly ts-node start-up and reading `history.jsonl` |
+
+**What Rust bought, honestly.** The expensive part is reading 7 GB of JSON, not the index:
+65 MB of text is small for any engine, and SQLite FTS5 would index it in seconds too (not
+measured). On the parse, Rust is 1.8× faster than Node on one thread (13.6 s vs 23.9 s) and
+4.7× with four threads (5.1 s), which Node would need worker threads and message passing to
+approach. The rest of the gain is in what tantivy brings in one 6 MB binary: positional phrase
+queries (which make CJK bigram matching exact), BM25, snippets with highlight offsets, segment
+commits with an atomic payload (§6), and a process boundary that keeps the work off the UI
+thread and shares one engine between the app and the CLI. The costs: a Rust toolchain in the
+release build, a second language for contributors, and one more binary to sign.
+
+## 10. Privacy
+
+- The index is **local**: `~/.config/codev/transcript-index`, created `0700` (the binary sets
+  it, and a test checks it). It holds the same text as the transcripts, which are themselves
+  local and owner-readable.
+- Nothing is sent anywhere: the binary has no network code, and the app and CLI only run it.
+- A transcript deleted by Claude Code is removed from the index at the next update (§8).
+- Nothing indexed may be quoted into this public repository: the test fixtures are synthetic,
+  and the measurements above are counts, not contents.
+
+## 11. Packaging and CI
+
+- `prebuild.sh` runs `cargo build --release --locked` when cargo is installed and warns when it
+  is not; `forge.config.ts` adds `native/codev-index/target/release/codev-index` to
+  `extraResource` when it exists, so it ships as `CodeV.app/Contents/Resources/codev-index`.
+  The app finds it at `process.resourcesPath`; the CLI at `Resources/cli/../codev-index`.
+- Signing: `sign-notarize.sh` signs it with the hardened runtime like the other bundled
+  binaries (forge's `osxSign` also signs every Mach-O file in the bundle); `sign.sh` (Mac App
+  Store) signs it with the child entitlements.
+- `notarize.yml` installs Rust, builds the binary as its own step, and checks it is in the
+  bundle before signing. The build is for the host architecture (arm64 on `macos-latest`). A
+  universal app would need `rustup target add x86_64-apple-darwin`, a second
+  `cargo build --target x86_64-apple-darwin`, and `lipo -create` of the two.
+- `test_ci.yaml` has a `rust` job (`cargo test`) next to the Node job. The Node tests never
+  need the binary: the one end-to-end test that runs the real binary skips when it is not built.
+- **Dev mode without cargo:** the app logs one line
+  (`[transcript-search] codev-index binary not found … full-text search (text:) is disabled`)
+  and a `text:` query shows "not available in this build" under the search box.
+  `CODEV_INDEX_BIN` and `CODEV_INDEX_DIR` point the app and the CLI at another binary or index.
+
+## 12. Known limits and follow-ups
+
+- A one-character Chinese / Japanese query only matches the character standing alone (§5).
+- A `/branch` copy whose source transcript is deleted later stays unindexed until the copy's
+  own file is rewritten (its copied lines were skipped while the source existed).
+- No recency boost in ranking; no "jump to the match" in a reader yet (the byte offset is stored
+  for it); Bash commands from tool calls are not searchable.
+- The Sessions tab shows at most 100 sessions per `text:` query.
+- The real-app UI (status line, snippet row, debounce feel) was not exercised by the agent that
+  built this; it was verified by unit tests, type checks and the CLI against the real corpus.
