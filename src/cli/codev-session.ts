@@ -12,10 +12,13 @@
  * plain text with `--pretty`) with a non-zero status, so stdout is always
  * either a complete answer or empty.
  *
- * Read-only, with one documented exception: describing or resuming a session
- * of an account that shares the anchor's auto-memory writes that project's
- * `--settings` file under ~/.config/codev/memory-settings — the same file
- * CodeV writes when it resumes the session itself.
+ * Read-only, with three documented exceptions: describing or resuming a
+ * session of an account that shares the anchor's auto-memory writes that
+ * project's `--settings` file under ~/.config/codev/memory-settings — the
+ * same file CodeV writes when it resumes the session itself; `archive` writes
+ * the transcript archive (never anything under a config dir); and `resume` of
+ * a session whose transcript only the archive still has restores it to its
+ * original path first (creating that one file, never replacing one).
  *
  * `resume` is the one command with no JSON. It does not start anything: it prints the command on stdout and the
  * `codev()` shell function in accounts.sh evals it, so `claude` becomes a
@@ -49,6 +52,7 @@ import {
   HistorySession,
   IdentityAccount,
   isFullSessionId,
+  isLiveTranscript,
   isSessionId,
   locateTranscriptAnywhere,
   matchSessions,
@@ -76,6 +80,18 @@ import {
   TRANSCRIPT_INDEX_DIR,
   updateArgs,
 } from './transcript-search';
+import {
+  ARCHIVE_MIN_AGE_DAYS,
+  ArchivedTranscript,
+  ArchiveIndex,
+  ArchiveReport,
+  archiveRoot,
+  createArchiveIndex,
+  materializeForView,
+  MEASURED_RATIO,
+  restoreTranscript,
+  runArchive,
+} from './transcript-archive';
 
 export const USAGE = `codev session — find, describe, read and resume Claude Code sessions (all accounts)
 
@@ -103,6 +119,14 @@ Usage:
                                      index first when it is over 5 minutes old.
   codev session self                 The session this command is being run from
   codev session resume <title | id>  Resume it in this terminal, under its own account
+                                     (a transcript only CodeV's archive still has is
+                                     put back first)
+  codev session archive [--dry-run]  Copy every transcript idle for 7+ days into CodeV's
+                                     transcript archive (zstd, ~1/6 the size), so it
+                                     survives Claude Code's cleanup. --dry-run: counts
+                                     and projected size only. Archive root:
+                                     ~/.config/codev/transcript-archive, or
+                                     $CODEV_ARCHIVE_DIR
   codev session help                 Show this help
 
 Output: list, show, view, search and self print JSON on stdout; add --pretty for the
@@ -163,6 +187,8 @@ export interface CliDeps extends CliIo {
   processes?: (pids: number[]) => Map<number, ProcessInfo>;
   /** `search`: the full-text index. Absent, or no binary: not available. */
   fullText?: FullTextDeps;
+  /** CodeV's transcript archive. Absent: ~/.config/codev/transcript-archive or $CODEV_ARCHIVE_DIR. */
+  archiveRoot?: () => string;
 }
 
 export interface FullTextDeps {
@@ -179,6 +205,8 @@ interface CliSession extends HistorySession {
   titleKind: SessionTitle['kind'];
   /** Under the project's own slug, or — failing that — wherever the id's file is. */
   transcriptPath: string | null;
+  /** When the transcript is gone but CodeV's archive has a copy (null otherwise). */
+  archived: ArchivedTranscript | null;
   /** The registration of the process running this session now; null when none is. */
   live: Registration | null;
   /** Epoch ms of the transcript's last timestamped record; 0 until read, or unknown. */
@@ -259,6 +287,8 @@ const COMMANDS: Record<
   search: { value: ['--limit'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
+  // Run by runArchiveCli (async); listed here for parsing and help.
+  archive: { value: [], bool: ['--dry-run'], positional: false, pretty: true },
 };
 COMMANDS.ls = COMMANDS.list;
 
@@ -343,6 +373,14 @@ const sessionFromHit = (
   );
 };
 
+/** `locateTranscriptAnywhere`'s answer as a session's two transcript fields. */
+const locatedFields = (
+  loc: ReturnType<typeof locateTranscriptAnywhere>,
+): Pick<CliSession, 'transcriptPath' | 'archived'> =>
+  isLiveTranscript(loc)
+    ? { transcriptPath: loc.path, archived: null }
+    : { transcriptPath: null, archived: loc };
+
 /** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed. */
 const sortTime = (s: CliSession): number =>
   s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || 0;
@@ -357,6 +395,7 @@ const loadSessions = (
   accounts: IdentityAccount[],
   err: (line: string) => void,
   index: TranscriptIndex,
+  archive: ArchiveIndex,
   running: Registration[],
 ): CliSession[] => {
   const scan = scanHistories(accounts, (label, e) =>
@@ -380,16 +419,19 @@ const loadSessions = (
       ...s,
       title: '',
       titleKind: 'none' as const,
-      transcriptPath:
-        // The project's own slug first; failing that, wherever a file with
-        // this id is — through the shared index, so the directories are read
-        // once and not once per session without a transcript.
+      // The project's own slug first; failing that, wherever a file with
+      // this id is — through the shared index, so the directories are read
+      // once and not once per session without a transcript — and failing
+      // that, CodeV's archive.
+      ...locatedFields(
         locateTranscriptAnywhere(
           accountDirsFor(s, accounts),
           s.project,
           s.sessionId,
           index,
-        )?.path ?? null,
+          archive,
+        ),
+      ),
       live: liveById.get(s.sessionId) ?? null,
       lastActivityMs: 0,
     }))
@@ -472,7 +514,9 @@ const printIdentity = (
           (id.transcriptOutsideProjectSlug
             ? "   (not under this project's own directory)"
             : '')
-        : '(not found — Claude Code has removed it, or it never had one)'
+        : s.archived
+          ? `(removed by Claude Code — archived at ${s.archived.archivePath}; resume restores it)`
+          : '(not found — Claude Code has removed it, or it never had one)'
     }`,
   );
   out(`Resume:         ${id.resumeCommand || '(not available)'}`);
@@ -508,7 +552,7 @@ const listRow = (s: CliSession, accountPad: number, fullId: boolean): string => 
     (s.live ? s.live.status || 'live' : '').padEnd(4),
     localTime(s.lastTimestamp).padEnd(16),
     localTime(s.lastActivityMs).padEnd(16),
-    s.transcriptPath ? ' ' : '✗',
+    s.transcriptPath ? ' ' : s.archived ? 'a' : '✗',
     `${clip(tildify(s.project), 44).padEnd(44)}`,
     clip(what, 70),
   ].join('  ');
@@ -613,6 +657,7 @@ const summaryOf = (s: CliSession) => ({
   account: s.accountLabel,
   projectPath: s.project,
   transcriptPath: s.transcriptPath,
+  archivePath: s.archived?.archivePath ?? null,
   lastActive: isoOrNull(s.lastTimestamp),
   lastActivity: isoOrNull(s.lastActivityMs),
   ...liveFields(s),
@@ -638,6 +683,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const pretty = rest.includes('--pretty') || cmd === 'resume';
   // One index for the whole run: every lookup below shares it.
   const index = createTranscriptIndex();
+  const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
   // Which sessions are running: read once, on first need.
   let runningCache: Registration[] | null = null;
   const running = (accounts: IdentityAccount[]): Registration[] =>
@@ -681,7 +727,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const find = (query: string, accounts: IdentityAccount[]): CliSession[] => {
     // A full id cannot be a title match, so only that one transcript is
     // read; anything else needs every title.
-    const sessions = loadSessions(accounts, warn, index, running(accounts));
+    const sessions = loadSessions(accounts, warn, index, archive, running(accounts));
     attachTitles(
       isFullSessionId(query)
         ? sessions.filter(
@@ -700,6 +746,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (!spec) {
     return fail(2, `Unknown command: ${cmd}`, { usage: true });
+  }
+  if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
+    return fail(2, 'archive runs asynchronously: call runArchiveCli');
   }
   let flags: Map<string, string | true>;
   let positional: string[];
@@ -770,7 +819,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           }
           return r === target;
         };
-        const all = loadSessions(accounts, warn, index, running(accounts)).filter(
+        const all = loadSessions(accounts, warn, index, archive, running(accounts)).filter(
           (s) =>
             (target === null || sameDir(s.project)) &&
             (typeof wantAccount !== 'string' || s.accountLabel === wantAccount) &&
@@ -806,7 +855,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           out(
             'LIVE = running now (busy / idle) · LAST PROMPT = last user prompt · ' +
               'LAST ACTIVITY = last transcript record or prompt, whichever is later · ' +
-              '✗ = transcript gone, cannot be resumed (not about running)',
+              '✗ = transcript gone, cannot be resumed (not about running) · ' +
+              "a = gone but in CodeV's transcript archive: view reads it, resume restores it",
           );
         });
         return 0;
@@ -836,6 +886,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             {
               sessions: ids.map((id, i) => ({
                 ...id,
+                archivePath: id.transcriptPath ? null : (matches[i].archived?.archivePath ?? null),
                 lastActive: isoOrNull(matches[i].lastTimestamp),
                 lastActivity: isoOrNull(matches[i].lastActivityMs),
                 ...liveFields(matches[i]),
@@ -867,8 +918,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           );
         }
         const s = picked.session;
-        const id = identityOf(s, accounts, deps.anchorDir(), index);
-        if (!id.transcriptPath) {
+        let id = identityOf(s, accounts, deps.anchorDir(), index);
+        if (!id.transcriptPath && !s.archived) {
           return fail(
             1,
             `${s.sessionId}: its transcript is gone (Claude Code removes old ones).`,
@@ -876,7 +927,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         }
 
         if (cmd === 'view') {
-          const messages = readLastMessages(id.transcriptPath, last);
+          // Gone but archived: read a decompressed copy; nothing is restored.
+          const file =
+            id.transcriptPath ??
+            materializeForView(s.archived as ArchivedTranscript, (deps.archiveRoot ?? archiveRoot)());
+          const messages = readLastMessages(file, last);
           emit(
             {
               sessionId: id.sessionId,
@@ -885,10 +940,14 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               account: id.account,
               projectPath: id.projectPath,
               transcriptPath: id.transcriptPath,
+              archivePath: id.transcriptPath ? null : (s.archived?.archivePath ?? null),
               messages,
             },
             () => {
               out(`${id.reference} · ${id.account} · ${tildify(id.projectPath)}`);
+              if (!id.transcriptPath) {
+                out("(read from CodeV's transcript archive — Claude Code deleted the original)");
+              }
               out(
                 `last ${messages.length} message${messages.length === 1 ? '' : 's'} (text only)`,
               );
@@ -905,6 +964,21 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
         if (!id.resumeCommand) {
           return fail(1, `Cannot resume: "${s.sessionId}" is not a usable session id.`);
+        }
+        if (!id.transcriptPath && s.archived) {
+          // Put the archived transcript back where Claude Code expects it
+          // (never over an existing file), then resolve again.
+          const restored = restoreTranscript(s.archived);
+          if (restored.ok === false && restored.reason === 'error') {
+            return fail(1, `Cannot resume ${s.sessionId}: restoring its archived transcript failed: ${restored.message}`);
+          }
+          if (restored.ok === true) {
+            err(`Restored the transcript from CodeV's archive to ${tildify(restored.path)}`);
+          }
+          id = identityOf(s, accounts, deps.anchorDir(), createTranscriptIndex());
+          if (!id.transcriptPath) {
+            return fail(1, `Cannot resume ${s.sessionId}: its transcript is still missing after the restore.`);
+          }
         }
         let isDir = false;
         try {
@@ -984,7 +1058,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         // title, account, transcript — or, for one history does not have,
         // to what the index recorded about it.
         const known = new Map(
-          loadSessions(accounts, warn, index, running(accounts)).map((s) => [s.sessionId, s]),
+          loadSessions(accounts, warn, index, archive, running(accounts)).map((s) => [s.sessionId, s]),
         );
         const rows: CliSession[] = res.sessions.map(
           (h) =>
@@ -992,13 +1066,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               ...sessionFromHit(h, accounts),
               title: '',
               titleKind: 'none' as const,
-              transcriptPath:
+              ...locatedFields(
                 locateTranscriptAnywhere(
                   [accounts.find((a) => a.label === h.account)?.dir ?? '', ...accounts.map((a) => a.dir)].filter(Boolean),
                   h.project,
                   h.sessionId,
                   index,
-                )?.path ?? null,
+                  archive,
+                ),
+              ),
               live: null,
               lastActivityMs: 0,
             },
@@ -1081,7 +1157,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         // transcript is filed; the registration's cwd follows the session around.
         // No process lookup here: this session is running by definition, and
         // the registration found above is the proof.
-        const known = loadSessions(accounts, warn, index, []).find(
+        const known = loadSessions(accounts, warn, index, archive, []).find(
           (s) => s.sessionId === reg.sessionId,
         );
         const session: CliSession = known ?? {
@@ -1092,6 +1168,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           title: '',
           titleKind: 'none',
           transcriptPath: null,
+          archived: null,
           live: null,
           lastActivityMs: 0,
         };
@@ -1145,6 +1222,70 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
 };
 
+const mb = (bytes: number): string => `${(bytes / 1048576).toFixed(1)} MB`;
+
+/**
+ * `codev session archive [--dry-run] [--pretty]` — the one async command: it
+ * compresses files, so it runs on streams rather than blocking. The same
+ * archiver the app runs in the background (cli/transcript-archive.ts).
+ */
+export const runArchiveCli = async (
+  argv: string[],
+  deps: Pick<CliDeps, 'out' | 'err' | 'accounts' | 'archiveRoot'> & {
+    run?: typeof runArchive;
+  },
+): Promise<number> => {
+  const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
+  if (args[0] === 'archive') args.shift();
+  const pretty = args.includes('--pretty');
+  const unknown = args.find((a) => a !== '--pretty' && a !== '--dry-run');
+  if (unknown !== undefined) {
+    const message = `archive: unexpected argument "${unknown}"`;
+    deps.err(pretty ? message : JSON.stringify({ error: message }));
+    return 2;
+  }
+  const dryRun = args.includes('--dry-run');
+  let report: ArchiveReport;
+  try {
+    report = await (deps.run ?? runArchive)({
+      accounts: deps.accounts().map((a) => ({ label: a.label, dir: a.dir })),
+      root: (deps.archiveRoot ?? archiveRoot)(),
+      dryRun,
+    });
+  } catch (e) {
+    const message = `archive: ${(e as Error).message}`;
+    deps.err(pretty ? message : JSON.stringify({ error: message }));
+    return 1;
+  }
+  if (!pretty) {
+    deps.out(JSON.stringify(report));
+  } else {
+    const o = deps.out;
+    o(`Archive: ${tildify(report.root)}${dryRun ? '   (dry run — nothing written)' : ''}`);
+    o(
+      `Transcripts: ${report.scanned} seen · ${report.upToDate} already archived · ` +
+        `${report.tooRecent} modified in the last ${ARCHIVE_MIN_AGE_DAYS} days (left for later)`,
+    );
+    if (dryRun) {
+      o(
+        `Would archive ${report.archived} (${mb(report.sourceBytes)}), about ${mb(report.archiveBytes)} ` +
+          `compressed (at the measured ${MEASURED_RATIO}x)`,
+      );
+    } else if (report.busy) {
+      o('Another archive run is in progress (the app, or another codev); nothing done.');
+    } else {
+      o(
+        `Archived ${report.archived} (${mb(report.sourceBytes)} → ${mb(report.archiveBytes)}) in ` +
+          `${(report.ms / 1000).toFixed(1)} s`,
+      );
+    }
+    o(`Archive size now: ${mb(report.totalArchiveBytes)}`);
+    for (const f of report.failed) deps.err(`failed: ${tildify(f.source)}: ${f.error}`);
+  }
+  if (report.busy) return 1;
+  return report.failed.length > 0 ? 1 : 0;
+};
+
 /**
  * The real index: the binary beside this script in the app bundle
  * (`Resources/cli/../codev-index`) or a dev build in the repo, unless
@@ -1189,19 +1330,37 @@ if (require.main === module) {
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EPIPE') process.exit(0);
   });
-  let code: number;
-  try {
-    code = runSessionCli(process.argv.slice(2), {
+  const argv = process.argv.slice(2);
+  const sub = argv[0] === 'session' ? argv[1] : argv[0];
+  if (sub === 'archive' && !argv.includes('--help') && !argv.includes('-h')) {
+    runArchiveCli(argv, {
       out: (l) => process.stdout.write(l + '\n'),
       err: (l) => process.stderr.write(l + '\n'),
       accounts: registryAccounts,
-      anchorDir: registryAnchorDir,
-      cwd: () => process.cwd(),
-      fullText: defaultFullText(),
-    });
-  } catch (e) {
-    process.stderr.write(`✗ ${(e as Error).message}\n`);
-    code = 1;
+    }).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+  } else {
+    let code: number;
+    try {
+      code = runSessionCli(argv, {
+        out: (l) => process.stdout.write(l + '\n'),
+        err: (l) => process.stderr.write(l + '\n'),
+        accounts: registryAccounts,
+        anchorDir: registryAnchorDir,
+        cwd: () => process.cwd(),
+        fullText: defaultFullText(),
+      });
+    } catch (e) {
+      process.stderr.write(`✗ ${(e as Error).message}\n`);
+      code = 1;
+    }
+    process.exitCode = code;
   }
-  process.exitCode = code;
 }

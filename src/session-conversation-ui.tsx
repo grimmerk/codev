@@ -174,6 +174,8 @@ export const SessionConversation: FC<{
   onClose: () => void;
 }> = ({ target, onClose }) => {
   const [path, setPath] = useState<string | null>(null);
+  // Read from CodeV's transcript archive (Claude Code deleted the original).
+  const [fromArchive, setFromArchive] = useState(false);
   const [items, setItems] = useState<TranscriptItem[]>([]);
   const [results, setResults] = useState<Record<string, ToolResultInfo>>({});
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing' | 'failed'>('loading');
@@ -210,6 +212,7 @@ export const SessionConversation: FC<{
       if (!got) return setLoadState('failed');
       if (!got.path || !got.page) return setLoadState('missing');
       setPath(got.path);
+      setFromArchive(got.archived === true);
       setItems(got.page.items);
       setResults(got.page.results);
       setAtStart(got.page.atStart);
@@ -463,6 +466,11 @@ export const SessionConversation: FC<{
                 </button>
               )}
             </div>
+            {fromArchive && (
+              <div style={{ textAlign: 'center', fontSize: '10px', color: '#8a8', margin: '0 0 8px' }}>
+                Read from CodeV&apos;s transcript archive — Claude Code deleted the original. Resuming restores it.
+              </div>
+            )}
             {items.length === 0 && <div style={centerNote}>No messages yet.</div>}
             {rows}
           </Fragment>

@@ -504,12 +504,20 @@ export const readTranscriptTail = (
 
 /**
  * Whether the renderer may have `file` read: an absolute, normalised
- * `.jsonl` path inside some account's `projects/` directory. The view
- * passes back the path main gave it; this keeps the IPC from being a
- * read-any-file call. Pure.
+ * `.jsonl` path inside some account's `projects/` directory, or directly in
+ * one of `viewDirs` (the transcript archive's view cache, which holds
+ * decompressed copies of archived transcripts). The view passes back the
+ * path main gave it; this keeps the IPC from being a read-any-file call. Pure.
  */
-export const isReadableTranscriptPath = (file: unknown, accountDirs: string[]): file is string => {
+export const isReadableTranscriptPath = (
+  file: unknown,
+  accountDirs: string[],
+  viewDirs: string[] = [],
+): file is string => {
   if (typeof file !== 'string' || !file.endsWith('.jsonl') || !path.isAbsolute(file)) return false;
   if (path.normalize(file) !== file) return false;
-  return accountDirs.some((dir) => file.startsWith(path.join(dir, 'projects') + path.sep));
+  return (
+    accountDirs.some((dir) => file.startsWith(path.join(dir, 'projects') + path.sep)) ||
+    viewDirs.some((dir) => path.dirname(file) === path.normalize(dir))
+  );
 };
