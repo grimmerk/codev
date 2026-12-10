@@ -172,6 +172,12 @@ export const remoteAccess = createRemoteAccessController({
   },
 });
 
+/**
+ * At app quit: take CodeV's Serve entry down (it is added again at the next
+ * start). Synchronous; never throws.
+ */
+export const shutdownRemoteAccess = (): void => remoteAccess.shutdownSync();
+
 /** Register the Settings IPC and bring an enabled setup back up. Call once at startup. */
 export const initRemoteAccess = (): void => {
   ipcMain.handle('remote-access-get-state', () => remoteAccess.getState());

@@ -10,7 +10,7 @@
  *   tailscale serve status --json
  *   tailscale status --json
  */
-import { execFile } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 
 /** App Store / standalone GUI binary works as the CLI when given arguments. */
@@ -74,7 +74,9 @@ export type ServeEntry =
 /**
  * What `tailscale serve status --json` says about `httpsPort`. Ours means a
  * web handler on exactly that port whose only route `/` proxies to exactly
- * our loopback target.
+ * our loopback target. A foreground `tailscale serve` (run without `--bg`)
+ * is listed apart, under `Foreground.<session>.TCP/Web` (measured on
+ * Tailscale 1.106.4), and is never ours.
  */
 export const classifyServeEntry = (
   json: unknown,
@@ -84,6 +86,18 @@ export const classifyServeEntry = (
   const j = (json && typeof json === 'object' ? json : {}) as Record<string, any>;
   const tcp = (j.TCP && typeof j.TCP === 'object' ? j.TCP : {}) as Record<string, any>;
   const web = (j.Web && typeof j.Web === 'object' ? j.Web : {}) as Record<string, any>;
+  const fg = (j.Foreground && typeof j.Foreground === 'object' ? j.Foreground : {}) as Record<string, any>;
+  for (const session of Object.values(fg)) {
+    const s = (session && typeof session === 'object' ? session : {}) as Record<string, any>;
+    const fgTcp = s.TCP && typeof s.TCP === 'object' ? s.TCP : {};
+    const fgWeb = s.Web && typeof s.Web === 'object' ? s.Web : {};
+    if (
+      Object.prototype.hasOwnProperty.call(fgTcp, String(httpsPort)) ||
+      Object.keys(fgWeb).some((k) => k.endsWith(`:${httpsPort}`))
+    ) {
+      return { kind: 'other', detail: 'a foreground `tailscale serve` session' };
+    }
+  }
   const webKeys = Object.keys(web).filter((k) => k.endsWith(`:${httpsPort}`));
   const hasTcp = Object.prototype.hasOwnProperty.call(tcp, String(httpsPort));
   if (!hasTcp && webKeys.length === 0) return { kind: 'absent' };
@@ -151,6 +165,20 @@ export const runTailscale = (
       resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || err?.message || '') });
     });
   });
+
+/** `runTailscale`, blocking: for app quit, where an async call never finishes. */
+export const runTailscaleSync = (
+  bin: string,
+  args: string[],
+  timeoutMs = 3000,
+): { ok: boolean; stdout: string; stderr: string } => {
+  try {
+    const stdout = execFileSync(bin, args, { timeout: timeoutMs, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return { ok: true, stdout: String(stdout || ''), stderr: '' };
+  } catch (err: any) {
+    return { ok: false, stdout: String(err?.stdout || ''), stderr: String(err?.stderr || err?.message || '') };
+  }
+};
 
 export const readJson = async (
   bin: string,

@@ -132,7 +132,7 @@ import {
   readTranscriptPage,
   readTranscriptTail,
 } from './transcript-pages';
-import { initRemoteAccess } from './remote-access/main-wiring';
+import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   searchTranscriptIndex,
@@ -2593,6 +2593,9 @@ app.once('before-quit', () => {
   // An archive run stops between files; a half-written copy is a temp file
   // that is never renamed into place.
   stopTranscriptArchiver();
+  // Nothing on the tailnet may reach the loopback port once CodeV is not the
+  // one listening on it (docs/remote-access-design.md § Threat model).
+  shutdownRemoteAccess();
 });
 
 ipcMain.handle('get-app-version', () => {
