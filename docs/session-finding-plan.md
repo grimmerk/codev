@@ -571,6 +571,18 @@ of silently showing an empty list, which read as "my list was deleted" in a live
 never rewritten from the UI: that would be an exception to the read-authority rule for a case
 no released build produces, and a real format change is a versioned migration's job.
 
+
+### 4.9 `by project` — group the list by project (issue #153)
+
+A chip `by project` beside the scope chips, off by default and remembered (`localStorage` `codev-sessions-by-project`). It changes the order, not which sessions show, so it is not a scope and applies inside whichever scope or search is active. Measured before building (#153): two out of three neighbouring rows of the recency list belong to different projects.
+
+- **Order.** Groups in the order of their first row in the list as it already is: newest project first while browsing; with `by match` on during a search, the project of the best match first. Inside a group, rows keep that order. Header: `▾ name · N · <last activity> · ● <running>`.
+- **Where it applies.** The timeline, search results, the live scope and a saved list (captured order kept inside each group). **Not** the pinned zone or the pinned-only scope — pins are cross-project by nature; the zone stays on top, flat, as §4.4 lays it out — and **not** the minor fold: minors stay one fold after the last group (the issue's sketch had the fold inside each group; one fold keeps a single "N minor sessions" line instead of one per project, and can be revisited).
+- **Folding.** Click a header, or `←` on a row to fold its project and `→` on the row right under a folded header to unfold it (only with an empty search box: with text, the arrows move the caret). Folds last for the app run, not across restarts — expanded by default, as the issue chose, because folding hides the newest session.
+- **Key, first cut.** One level, the folder name the row shows (`projectGroupKey`). Two folders with the same name share a group; sessions started in `~/git` itself form one `git` group (#153 open question 1, left at one level).
+- **One mechanism, a key as parameter** (#153 open question 2): `groupRowsBy(rows, keyOf)` in `src/row-groups.ts`. Folding a `/branch` chain under its task (§4.7, #142 C1/C3) is the same shape with another key and should call it. The pinned zone's named groups (`groupPinnedRows`) are not this: name-ordered, ungrouped first, and the user's own labels.
+- Pure and tested: `src/row-groups.test.ts` (the grouping, the `←`/`→` targets, and `buildSessionListView` with the chip in every scope).
+
 ## 5. Batch 2 — structural investments
 
 ### 5.1 C4: preview / detail (v1 card → v2 pane)
