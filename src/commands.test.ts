@@ -45,6 +45,7 @@ const fakeActions = (): CommandActions => ({
   openDetails: vi.fn(),
   copyReference: vi.fn(),
   resumeSelected: vi.fn(),
+  resumeSelectedInTerminal: vi.fn(),
   newSession: vi.fn(),
   togglePin: vi.fn(),
   moveToGroup: vi.fn(),
@@ -171,6 +172,8 @@ describe('ranking commands', () => {
     expect(ids('remote')[0]).toBe('remote.toggle');
     expect(ids('settings short')[0]).toBe('settings.shortcuts');
     expect(ids('term')[0]).toBe('tab.term');
+    expect(ids('desktop')[0]).toBe('session.resumeInTerminal');
+    expect(ids('terminal')).toContain('session.resumeInTerminal');
   });
 
   it('finds a command by a keyword when the title does not match', () => {
@@ -252,6 +255,41 @@ describe('when a command can run', () => {
     });
     expect(reason('session.resume', expired)).toMatch(/expired/);
     expect(reason('session.conversation', expired)).toBeNull();
+  });
+
+  it('offers a terminal resume only for a Claude Desktop session that Desktop is not running (#167)', () => {
+    const sel = (over: Partial<NonNullable<CommandState['selected']>>) =>
+      state({ selected: { title: 't', pinned: false, expired: false, ...over } });
+    expect(reason('session.resumeInTerminal', sel({ desktop: true }))).toBeNull();
+    expect(reason('session.resumeInTerminal', sel({ desktop: true, running: false }))).toBeNull();
+    // Desktop's own process would be a second writer of the transcript.
+    expect(reason('session.resumeInTerminal', sel({ desktop: true, running: true }))).toMatch(
+      /Claude Desktop is running this session/,
+    );
+    expect(reason('session.resumeInTerminal', sel({ desktop: true, expired: true }))).toMatch(
+      /expired/,
+    );
+    // A CLI session already resumes in a terminal with ↩.
+    expect(reason('session.resumeInTerminal', sel({}))).toMatch(/Only for a Claude Desktop session/);
+    expect(reason('session.resumeInTerminal', sel({ running: true }))).toMatch(
+      /Only for a Claude Desktop session/,
+    );
+    expect(reason('session.resumeInTerminal', state({ selected: null }))).toMatch(
+      /Select a session first/,
+    );
+  });
+
+  it('names the Launch Terminal in the terminal resume’s title', () => {
+    expect(evaluateCommand(byId('session.resumeInTerminal'), state()).title).toBe(
+      'Resume in Ghostty instead of Claude Desktop',
+    );
+  });
+
+  it('runs the terminal resume through its own action, not the plain resume', () => {
+    const actions = fakeActions();
+    byId('session.resumeInTerminal').run({ state: state(), actions }, []);
+    expect(actions.resumeSelectedInTerminal).toHaveBeenCalledTimes(1);
+    expect(actions.resumeSelected).not.toHaveBeenCalled();
   });
 
   it('gates the list commands on what is there', () => {
