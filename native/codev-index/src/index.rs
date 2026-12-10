@@ -32,11 +32,11 @@ use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, Segm
 
 use crate::extract::{extract_line, may_hold_message};
 use crate::time::parse_iso_ms;
-use crate::tokenizer::{tokenize, CodevTokenizer};
+use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -962,25 +962,35 @@ pub fn query_clauses(q: &str) -> Vec<String> {
 }
 
 /// Every clause must hold. A clause that tokenizes to one token is a term; to
-/// several (a quoted phrase, `session_id`, a CJK run) a phrase of them.
-fn build_query(text: Field, q: &str) -> Option<Box<dyn Query>> {
+/// several (a quoted phrase, `session_id`, a CJK run) a phrase of them, at
+/// the positions the tokenizer gave them (gaps included, as in the text).
+/// Also returns the clauses holding a word too long to be indexed: such a
+/// clause can match nothing, so neither can the query.
+fn build_query(text: Field, q: &str) -> (Option<Box<dyn Query>>, Vec<String>) {
     let mut subs: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+    let mut unsearchable = Vec::new();
     for clause in query_clauses(q) {
-        let toks = tokenize(&clause);
-        let terms: Vec<Term> = toks.iter().map(|t| Term::from_field_text(text, &t.text)).collect();
+        let (toks, dropped) = tokenize_counting_dropped(&clause);
+        if dropped > 0 {
+            unsearchable.push(clause);
+            continue;
+        }
+        let first = toks.first().map(|t| t.position).unwrap_or(0);
+        let terms: Vec<(usize, Term)> =
+            toks.iter().map(|t| (t.position - first, Term::from_field_text(text, &t.text))).collect();
         match terms.len() {
-            0 => {}
+            0 => {} // punctuation only
             1 => subs.push((
                 Occur::Must,
-                Box::new(TermQuery::new(terms[0].clone(), IndexRecordOption::WithFreqs)),
+                Box::new(TermQuery::new(terms[0].1.clone(), IndexRecordOption::WithFreqs)),
             )),
-            _ => subs.push((Occur::Must, Box::new(PhraseQuery::new(terms)))),
+            _ => subs.push((Occur::Must, Box::new(PhraseQuery::new_with_offset(terms)))),
         }
     }
-    if subs.is_empty() {
-        None
+    if subs.is_empty() || !unsearchable.is_empty() {
+        (None, unsearchable)
     } else {
-        Some(Box::new(BooleanQuery::new(subs)))
+        (Some(Box::new(BooleanQuery::new(subs))), unsearchable)
     }
 }
 
@@ -1190,8 +1200,13 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         "indexCheckedAt": iso(read_checked_at(&opts.index_dir).max(state.updated_at)),
         "indexComplete": state.complete,
     });
-    let Some(query) = build_query(f.text, &opts.query) else {
+    let (query, unsearchable) = build_query(f.text, &opts.query);
+    let Some(query) = query else {
         let mut v = json!({ "query": opts.query, "totalSessions": 0, "totalHits": 0, "sessions": [], "tookMs": 0 });
+        if !unsearchable.is_empty() {
+            // Not indexed (see tokenizer.rs), so no message can hold it.
+            v["unsearchable"] = json!(unsearchable);
+        }
         merge_into(&mut v, freshness);
         return Ok(v);
     };
@@ -1950,6 +1965,48 @@ mod tests {
         let r = e.update();
         assert_eq!(r["forkCopiesSkipped"], 0);
         assert_eq!(e.sessions("late"), ["child"]);
+    }
+
+    // --- Query semantics ---
+
+    #[test]
+    fn a_cjk_phrase_does_not_join_two_separate_runs() {
+        let e = Env::new("cjk-runs");
+        e.write("apart", &lines(&[user("上限，限值")]));
+        e.write("run", &lines(&[user("上限值")]));
+        e.update();
+        assert_eq!(e.sessions("上限值"), ["run"]);
+        // Each run still found on its own.
+        let mut both = e.sessions("限值");
+        both.sort();
+        assert_eq!(both, ["apart", "run"]);
+        // A query with the same punctuation finds the same text.
+        assert_eq!(e.sessions("\"上限，限值\""), ["apart"]);
+    }
+
+    #[test]
+    fn a_word_too_long_to_index_still_separates_a_phrase() {
+        let e = Env::new("long-gap");
+        let junk = "a".repeat(65);
+        e.write("s1", &lines(&[user(&format!("billing {junk} retry"))]));
+        e.update();
+        assert!(e.sessions("\"billing retry\"").is_empty());
+        assert_eq!(e.sessions("billing retry"), ["s1"], "both words are there");
+    }
+
+    #[test]
+    fn a_query_word_too_long_to_index_matches_nothing() {
+        let e = Env::new("long-query");
+        e.write("s1", &lines(&[user("the needle is here")]));
+        e.update();
+        let long = "b".repeat(65);
+        let s = e.search(&format!("needle {long}"));
+        assert_eq!(s["totalSessions"], 0, "every word must hold, and this one cannot");
+        assert_eq!(s["unsearchable"][0], long);
+        // Punctuation alone is no word, and is not that.
+        let s = e.search("needle --");
+        assert_eq!(s["totalSessions"], 1);
+        assert!(s.get("unsearchable").is_none());
     }
 
     #[test]
