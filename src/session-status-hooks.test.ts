@@ -267,6 +267,47 @@ describe('codev-status-hook.sh', () => {
     });
   });
 
+  // Denying a permission request, Esc at one, and Esc while Claude works
+  // fire only Interrupt (measured on Claude Code 2.1.341): no Stop, no
+  // PostToolBatch. The session waits for a prompt, whichever agent asked.
+  describe('Interrupt', () => {
+    const interrupt = (sid: string, reason: string, agent?: string) => ({
+      session_id: sid,
+      transcript_path: '/t.jsonl',
+      cwd: '/p',
+      permission_mode: 'default',
+      ...(agent ? { agent_id: agent, agent_type: 'general-purpose' } : {}),
+      hook_event_name: 'Interrupt',
+      source: 'user',
+      reason,
+      via: 'terminal',
+    });
+
+    it('turns a denied or dismissed request idle, for any agent', () => {
+      for (const agent of [undefined, 'agentA']) {
+        const sid = `d-${agent ?? 'main'}`;
+        run({ session_id: sid, cwd: '/p', ...(agent ? { agent_id: agent } : {}), hook_event_name: 'PermissionRequest' });
+        expect(status(sid).status).toBe('needs-attention');
+        // The main thread's Interrupt stops a subagent's request too.
+        run(interrupt(sid, 'permission_denied'));
+        expect(status(sid)).toMatchObject({ status: 'idle', cwd: '/p' });
+        expect(status(sid)).not.toHaveProperty('agent');
+      }
+    });
+
+    it('turns a working session idle when stopped, and writes one with no file', () => {
+      // No status directory: Session Status was turned off (by an older
+      // CodeV, which leaves this registration). Nothing is written.
+      expect(run(interrupt('x', 'stop'), onlyOnPath())).toBe('');
+      expect(fs.existsSync(statusDir())).toBe(false);
+      run({ session_id: 'w', cwd: '/p', hook_event_name: 'UserPromptSubmit' });
+      run(interrupt('w', 'stop'));
+      expect(status('w').status).toBe('idle');
+      run(interrupt('n', 'some_future_reason'));
+      expect(status('n')).toMatchObject({ status: 'idle', cwd: '/p' });
+    });
+  });
+
   // A newer CodeV may register this file for an event it does not know; an
   // older script wrote `unknown` for it, over a real status.
   describe('an event it does not know, or cannot see', () => {
