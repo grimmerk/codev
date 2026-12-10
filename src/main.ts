@@ -60,7 +60,9 @@ import {
   isSafeLaunchPath,
   openSessionListMembers,
   runBackgroundEnrichmentScan,
+  sessionTitleOf,
 } from './claude-session-utility';
+import { NotchPill, type PillSession } from './notch-pill-window';
 import {
   mutateSessionMarks,
   readSessionMarksResult,
@@ -168,6 +170,8 @@ declare const SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 declare const AI_ASSISTANT_WINDOW_WEBPACK_ENTRY: string;
 // Settings window entry point
 declare const SETTINGS_WINDOW_WEBPACK_ENTRY: string;
+// Notch pill window entry point (issue #118)
+declare const NOTCH_PILL_WINDOW_WEBPACK_ENTRY: string;
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (require('electron-squirrel-startup')) {
@@ -1839,6 +1843,9 @@ const trayToggleEvtHandler = async () => {
   // Initialize session status hooks (install if enabled, start watching)
   initSessionStatusHooks();
 
+  // The notch pill, when turned on in Settings → Sessions (issue #118)
+  initNotchPill();
+
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
   initRemoteAccess();
 
@@ -2771,15 +2778,90 @@ const termProgramStatus = new TermProgramStatus({
 const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> =>
   mergeTermStatus(hookStatuses, termProgramStatus.current());
 
+// Notch pill (issue #118, Settings → Sessions, off by default): a small pill
+// at the top of the screen while a running session needs the user. It reads
+// the same statuses as the dots; src/notch-pill-window.ts.
+const notchPillLiveSessions = async (): Promise<Map<string, PillSession>> => {
+  const out = new Map<string, PillSession>();
+  const { activeMap, vscodeSessions } = await detectActiveSessions();
+  if (activeMap.size === 0) return out;
+  const rows = new Map<string, any>();
+  for (const s of [...getSessionsByIds(Array.from(activeMap.keys())), ...vscodeSessions]) {
+    if (!rows.has(s.sessionId)) rows.set(s.sessionId, s);
+  }
+  for (const [sessionId, pid] of activeMap) {
+    const row = rows.get(sessionId);
+    const project: string = row?.project ?? '';
+    out.set(sessionId, {
+      sessionId,
+      project,
+      pid,
+      accountLabel: row?.accountLabel,
+      titleCandidates: () => [
+        sessionTitleOf(sessionId, project, row?.accountLabel),
+        row?.firstUserMessage,
+        row?.projectName,
+      ],
+    });
+  }
+  return out;
+};
+
+const notchPill = new NotchPill({
+  url: NOTCH_PILL_WINDOW_WEBPACK_ENTRY,
+  preload: SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY,
+  title: instanceTitle('CodeV Notch Pill', INSTANCE_NAME),
+  liveSessions: notchPillLiveSessions,
+  // The Sessions tab's own switch path, for a running session.
+  open: (s, title) =>
+    void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
+});
+
+/** The statuses the dots are drawn from: to the Sessions tab and the pill. */
+const publishStatuses = (statuses: Record<string, any>) => {
+  switcherWindow?.webContents.send('session-statuses-updated', statuses);
+  notchPill.update(statuses);
+};
+
+const readStatusesObject = (): Record<string, any> => {
+  const obj: Record<string, any> = {};
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
+  return obj;
+};
+
+const initNotchPill = async () => {
+  try {
+    if ((await settings.get('notch-pill')) !== true) return; // default: off
+    notchPill.setEnabled(true);
+    if ((await settings.get('session-status-hooks')) !== false) {
+      notchPill.update(withTermStatus(readStatusesObject()));
+    }
+  } catch (err) {
+    console.error('[notch-pill] init failed:', err);
+  }
+};
+
+ipcMain.handle('get-notch-pill-enabled', async () => (await settings.get('notch-pill')) === true);
+
+ipcMain.on('set-notch-pill-enabled', async (_event, enabled: unknown) => {
+  const on = enabled === true;
+  await settings.set('notch-pill', on);
+  notchPill.setEnabled(on);
+  if (on && (await settings.get('session-status-hooks')) !== false) {
+    notchPill.update(withTermStatus(readStatusesObject()));
+  }
+});
+
+ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(sessionId));
+ipcMain.on('notch-pill-interactive', (_event, on: unknown) => notchPill.setInteractive(on));
+
 /**
  * Push the statuses after a Term-tab report. With Session Status off there
  * are no dots at all, the program-reported one included.
  */
 const pushTermStatusChange = async () => {
   if ((await settings.get('session-status-hooks')) === false) return;
-  const obj: Record<string, any> = {};
-  readAllStatuses().forEach((v, k) => { obj[k] = v; });
-  switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+  publishStatuses(withTermStatus(readStatusesObject()));
 };
 
 ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
@@ -2815,7 +2897,7 @@ const initSessionStatusHooks = async () => {
         statusWatcherCleanup = watchStatusDir((statuses) => {
           const obj: Record<string, any> = {};
           statuses.forEach((v, k) => { obj[k] = v; });
-          switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+          publishStatuses(withTermStatus(obj));
         });
       }
     }
@@ -2846,9 +2928,12 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
       statusWatcherCleanup = watchStatusDir((statuses) => {
         const obj: Record<string, any> = {};
         statuses.forEach((v, k) => { obj[k] = v; });
-        switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+        publishStatuses(withTermStatus(obj));
       });
     }
+    // The watcher speaks only on the next change; the pill needs the current
+    // state now (the Sessions tab asks for it itself).
+    notchPill.update(withTermStatus(readStatusesObject()));
   } else {
     if (INSTANCE_NAME) {
       console.log('[instance] test instance: not removing the Claude Code status hook');
@@ -2861,6 +2946,7 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
     }
     // Clear renderer dots immediately
     switcherWindow?.webContents.send('session-statuses-updated', {});
+    notchPill.clear();
   }
 });
 
@@ -2925,7 +3011,10 @@ ipcMain.handle('get-session-statuses', async () => {
     console.error('[session-status] Error during status scan:', err);
   }
 
-  return withTermStatus(obj);
+  const merged = withTermStatus(obj);
+  // The pill sees what the dots see, the JSONL scan's statuses included.
+  notchPill.update(merged);
+  return merged;
 });
 
 ipcMain.handle('get-app-mode', async () => {
@@ -3409,10 +3498,11 @@ ipcMain.handle('scan-closed-vscode-sessions', async (_event, activeSessionIds: s
   return scanClosedVSCodeSessions(new Set(activeSessionIds), vsCodeIndex);
 });
 
-ipcMain.on(
-  'open-claude-session',
-  async (
-    _event,
+/**
+ * Switch to a session (a running one) or resume it: the Sessions tab's
+ * click, and the notch pill's.
+ */
+const handleOpenClaudeSession = async (
     sessionId: string,
     projectPath: string,
     isActive: boolean,
@@ -3477,7 +3567,29 @@ ipcMain.on(
         timing?.settle(false);
         console.error('[open-claude-session] launch failed:', err);
       });
-  },
+  };
+
+ipcMain.on(
+  'open-claude-session',
+  (
+    _event,
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    activePid?: number,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    void handleOpenClaudeSession(
+      sessionId,
+      projectPath,
+      isActive,
+      activePid,
+      customTitle,
+      accountLabel,
+      stamp,
+    ),
 );
 
 // Resume every member of a saved list that is not running (issue #145).

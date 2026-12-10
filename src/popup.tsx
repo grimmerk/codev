@@ -87,6 +87,7 @@ const PopupDefaultExample = ({
     useState('switcher_window');
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
+  const [notchPill, setNotchPill] = useState(false);
   const [transcriptArchive, setTranscriptArchive] = useState<
     import('./transcript-archive-service').TranscriptArchiveStatus | null
   >(null);
@@ -485,6 +486,9 @@ const PopupDefaultExample = ({
     });
     window.electronAPI.getSessionStatusHooksEnabled().then((enabled: boolean) => {
       setSessionStatusHooks(enabled);
+    });
+    window.electronAPI.getNotchPillEnabled().then((enabled: boolean) => {
+      setNotchPill(enabled);
     });
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {
@@ -1051,6 +1055,61 @@ const PopupDefaultExample = ({
                   }}
                 />
               </label>
+            </div>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="A small pill at the top of the screen (under the notch) while a running session waits for you. Click it to switch to that session; hover to list them."
+              >
+                Notch pill when a session needs you
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={notchPill}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setNotchPill(enabled);
+                    window.electronAPI.setNotchPillEnabled(enabled);
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: notchPill ? THEME.primary : '#555',
+                    borderRadius: '11px',
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: notchPill ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: '#fff',
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+              Needs Session Status on. Click switches to the newest waiting session; hover lists them.
             </div>
             <div style={rowStyle}>
               <span
