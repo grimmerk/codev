@@ -15,17 +15,22 @@
  * 1. **The source is never written.** The archiver only reads under
  *    `<config dir>/projects/`; the one write there is a restore, which
  *    creates a file that is absent and never replaces one (`link`, which
- *    fails on an existing name, not `rename`, which would replace it).
+ *    fails on an existing name, not `rename`, which would replace it). The
+ *    one delete there is a restore's own leftover temp file, matched by its
+ *    exact name (`RESTORE_TEMP`) and over a day old.
  * 2. **A copy is verified before it counts.** The compressed file is
  *    decompressed again and its SHA-256 compared with the source's before it
  *    is renamed into place — once Claude Code has deleted the source, the
- *    archive is the only copy.
+ *    archive is the only copy. It carries zstd's content checksum, so a copy
+ *    damaged later fails to decompress instead of restoring other bytes.
  * 3. **Live files are left alone.** Only transcripts not modified for
- *    `ARCHIVE_MIN_AGE_DAYS` are archived; a source that changes while it is
- *    read is discarded and picked up by a later run.
+ *    `minAgeDaysFor` the account (`ARCHIVE_MIN_AGE_DAYS`, or less under a
+ *    short `cleanupPeriodDays`) are archived; a source that changes while it
+ *    is read is discarded and picked up by a later run.
  * 4. **Freshness needs no index.** The archive file's mtime is set to the
  *    source's, and zstd records the uncompressed size in its frame header;
- *    a copy whose mtime (to the second) and size both match is up to date.
+ *    a copy whose mtime (to the second) and size both match, and that has a
+ *    checksum, is up to date.
  *
  * Sub-agent transcripts (`<slug>/<id>/subagents/`) and persisted tool
  * results (`<slug>/<id>/tool-results/`) are not archived: `claude --resume`

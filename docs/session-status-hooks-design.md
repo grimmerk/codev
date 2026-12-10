@@ -96,21 +96,23 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
     "PostToolBatch": [
       {
         "matcher": "",
-        "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook.sh", "timeout": 5 }]
+        "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook-batch.sh", "timeout": 5 }]
       }
     ]
   }
 }
 ```
 
+`PostToolBatch` runs `~/.claude/codev-status-hook-batch.sh`, a second copy of the same script at its own path (see "Older CodeV versions side by side" below).
+
 ### Hook script (`~/.claude/codev-status-hook.sh`)
 
-Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh` on every app start (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
+Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh`, and to `~/.claude/codev-status-hook-batch.sh` for `PostToolBatch`, at every app start when the text on disk differs (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
 
 1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id. Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
 2. For a VS Code session (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`), appends the session to `vscode-sessions.jsonl` once.
-3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` → `idle`, `PermissionRequest` → `needs-attention`, anything else → `unknown`; `SessionEnd` deletes the status file instead. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
-4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file. A `needs-attention` also names the agent that raised it, right after the status: `{"status":"needs-attention","agent":"<agent_id, empty for the main thread>",…}`.
+3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` → `idle`, `PermissionRequest` → `needs-attention`; `SessionEnd` deletes the status file instead. Any other event, and an empty one (no `hook_event_name` within the 16 KB it reads), exits before writing anything: a newer CodeV may register the script for an event added after it, and the `unknown` this step used to write overwrote a real status. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
+4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file. The temp file is named per process (`.<session_id>.<pid>.tmp`, from bash's `$$`): two hooks of one session can run at once (a subagent's and the main thread's), and with one shared name one could move the other's half-written file into place, or fail its `mv`. A `needs-attention` also names the agent that raised it, right after the status: `{"status":"needs-attention","agent":"<agent_id, empty for the main thread>",…}`.
 
 It reads only the first 16 KB of its input. Every field it uses (`session_id`, `cwd`, `agent_id`, `hook_event_name`) comes before the end of `hook_event_name`, and a path is at most 1 KB on macOS. `read` takes one byte per system call from a pipe, and a `PostToolBatch` input carries its tools' output (up to about 100 KB for a large `Read`): with the whole input read, a 100 KB batch took 72 ms at the median and a 1 MB one 610 ms on a loaded machine. Claude Code does not mind a hook that leaves the rest of its input unread (checked on 2.1.341 with a hook that read 300 bytes of a large `Read` batch: status 0, no error in the debug log).
 
@@ -144,21 +146,46 @@ The hook stays synchronous on purpose. With `"async": true` Claude Code would no
 ### Merge strategy (preserving user's existing hooks)
 
 ```
+At app start: write each script only when its text differs (temp file + rename)
 For each event (Stop, UserPromptSubmit, etc.):
   1. Read existing hooks[event] array (or empty if none)
-  2. Check if any entry's hooks[].command equals the script path
-     (~/.claude/codev-status-hook.sh) — the test the health check reuses
-  3. If found → skip (already configured)
-  4. If not found → append our entry to the array
-  5. Write back settings.json
+  2. The event's script: codev-status-hook-batch.sh for PostToolBatch,
+     codev-status-hook.sh for the rest
+  3. Remove our OTHER script from this event, if registered (a build before
+     the split registered PostToolBatch to the main script: it is moved)
+  4. Check if any entry's hooks[].command equals the event's script
+     — the test the health check reuses
+  5. If found → skip (already configured)
+  6. If not found → append our entry to the array
+  7. If anything changed: back up, then write settings.json to a temp file
+     and rename it over the real path (fs.realpathSync: a symlinked
+     settings.json stays a symlink; its mode is kept)
 ```
+
+Every account's `settings.json` gets the same treatment, so the migration in step 3 runs for both accounts at the first start of a version that has it, and does nothing after.
 
 ### Disable behavior
 
 When user disables in Settings:
-1. Remove entries with command containing "codev-status-hook" from each event
-2. Delete `~/.claude/codev-status-hook.sh`
-3. Optionally: delete `~/.claude/codev-status/` directory
+1. Remove our hooks (either script) from **every** key of `settings.hooks`, not only the events this build registers: a newer build may have registered one this build does not know. Another tool's hook in the same entry stays.
+2. Delete `~/.claude/codev-status-hook.sh` and `~/.claude/codev-status-hook-batch.sh`
+3. Delete the `~/.claude/codev-status/` directory
+
+### Older CodeV versions side by side (or after a downgrade)
+
+CodeV 1.0.102 and older cannot be changed, and they act on the hook files: at every start they rewrite `~/.claude/codev-status-hook.sh` with their own script (no `PostToolBatch` case: it writes `{"status":"unknown"}` for it, over a `needs-attention` or an `idle`, after reading all of the batch's tool output, ~0.5 s per MB), and turning Session Status off in them removes only their five events and deletes that one file.
+
+So `PostToolBatch` is registered to `codev-status-hook-batch.sh`, a path no older CodeV writes or deletes:
+
+| An older CodeV does | Effect with the batch script | Effect if PostToolBatch pointed at the main script |
+|---|---|---|
+| Starts (rewrites the main script) | Tool batches still run the new script: a `needs-attention` clears, nothing else changes. The five older events run the old script, as they did before this version | Every tool batch writes `unknown` |
+| Turns Session Status off | The `PostToolBatch` entry it does not know stays and points at an existing file; with no status directory the script exits without writing | The entry points at a deleted file: every tool batch runs a missing command |
+| Starts after this version ran | Nothing to do: its five events are already registered | — |
+
+What an older CodeV still does, unchanged by this design: its own script handles the five older events (it reads all of its input, and a `cwd` with a backslash or quote is written back mangled, #181), and Settings → Session Status in this version shows the main script as `outdated` until this version starts again or **Reinstall** is pressed. A machine that ran a nightly build from before the split has `PostToolBatch` registered to the main script; the first start of this version moves it (step 3 above). Going back to 1.0.102 before this version has run once leaves that registration in place: remove the `PostToolBatch` entry from each `settings.json` by hand, or start this version once first.
+
+The test `src/session-status-hooks-install.test.ts` installs this version, then writes 1.0.102's script (`src/test-fixtures/codev-status-hook-1.0.102.sh`, taken from the `v1.0.102` tag) over the main one the way the old app does, and runs every command `settings.json` registers for each event, as Claude Code would: a tool batch clears the request and never writes `unknown`.
 
 ## CodeV Settings
 
@@ -174,12 +201,12 @@ Under the Session Status toggle (while it is on), Settings shows whether the hoo
 
 | Checked | States |
 |---|---|
-| The script `~/.claude/codev-status-hook.sh` | `ok` (the bytes this build installs, executable) · `missing` · `outdated` (another text: an older or newer CodeV, or a hand edit) · `not-executable` |
-| Each account's `settings.json` | `ok` (registered for every event in `HOOK_EVENTS`) · `missing` (no event, or no file) · `partial` (some events: an older CodeV, a hand edit) · `unreadable` (not JSON) |
+| Each script: `~/.claude/codev-status-hook.sh`, and `codev-status-hook-batch.sh` beside it | `ok` (the bytes this build installs, executable) · `missing` · `outdated` (another text: an older or newer CodeV, or a hand edit) · `not-executable` |
+| Each account's `settings.json` | `ok` (registered for every event in `HOOK_EVENTS`, each to its own script: a `PostToolBatch` still registered to the main script counts as missing, and Reinstall moves it) · `missing` (no event, or no file) · `partial` (some events: an older CodeV, a hand edit) · `unreadable` (not JSON) |
 
 "Registered" is the installer's own test — an entry whose `command` is exactly the script path — so the check and the installer cannot disagree about what "installed" means; a test runs the installer on temp files and requires the check to answer `ok`. Healthy reads `✓ Hook installed for main, work`; otherwise one line per finding.
 
-**Reinstall** (`reinstallHooks`) runs `installHooks` — the same installer the app runs at start: it rewrites the script and adds only the missing entries, keeping everything else in each `settings.json` (it backs a file up to `settings.json.codev-bak` before changing it, and never rewrites a file it cannot parse — an `unreadable` account says to fix it by hand). It refuses before writing anything in a test instance (the hook belongs to the installed app; the button is greyed with the reason) and while Session Status is off (Reinstall must not turn the hook back on behind the toggle). The answer carries a fresh check, so the panel shows what is on disk afterwards. Before this, a hook removed by another tool while CodeV ran came back only at the next start.
+**Reinstall** (`reinstallHooks`) runs `installHooks` — the same installer the app runs at start: it rewrites a script whose text differs, moves a misplaced `PostToolBatch` and adds only the missing entries, keeping everything else in each `settings.json` (it backs a file up to `settings.json.codev-bak` before changing it, and never rewrites a file it cannot parse — an `unreadable` account says to fix it by hand). It refuses before writing anything in a test instance (the hook belongs to the installed app; the button is greyed with the reason) and while Session Status is off (Reinstall must not turn the hook back on behind the toggle). The answer carries a fresh check, so the panel shows what is on disk afterwards. Before this, a hook removed by another tool while CodeV ran came back only at the next start.
 
 ## Relationship with `detectActiveSessions`
 
