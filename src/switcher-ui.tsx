@@ -1077,6 +1077,8 @@ function SwitcherApp() {
   const [quickSwitcherShortcut, setQuickSwitcherShortcut] = useState('');
   const [commandPaletteShortcut, setCommandPaletteShortcut] = useState('');
   const [settingsOpenToTab, setSettingsOpenToTab] = useState<SettingsSection | null>(null);
+  // Settings is a layer too (layerOwnsKeyboard).
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
   const flashBanner = useCallback((msg: string) => {
@@ -2798,11 +2800,24 @@ function SwitcherApp() {
         const inSearchBox =
           !t || t === document.body || t === sessionSearchRef.current ||
           !!t.closest?.('.codev-select__control');
-        if (inSearchBox && !identityUiRef.current.hasOpenLayer()) {
+        if (inSearchBox && !layerOwnsKeyboard()) {
           e.preventDefault();
           paletteActionsRef.current.open('');
           return;
         }
+      }
+      // Tab switching below never happens under an open layer: a layer that
+      // has lost focus (a click on its background leaves it on <body>) still
+      // owns the keys. Tab from there goes back into the layer rather than
+      // walking the list hidden under it; inside a panel (Settings) it walks
+      // that panel as usual.
+      if (layerOwnsKeyboard()) {
+        const t = e.target as HTMLElement | null;
+        if (e.key === 'Tab' && !t?.closest?.('[data-settings-panel], [data-command-palette]')) {
+          e.preventDefault();
+          focusOpenLayer();
+        }
+        return;
       }
       // Tab (without modifiers) to toggle between Projects and Sessions
       // - Switching to sessions: refetch sessions (projects rely on window-focus refresh)
@@ -2852,7 +2867,7 @@ function SwitcherApp() {
       // Don't steal focus from Settings panel interactions (dropdowns, buttons, etc.)
       const target = e.target as HTMLElement;
       if (target.closest('[data-settings-panel]')) return;
-      forceFocusOnInput();
+      refocusRespectingLayers();
     });
 
     window.electronAPI.onSwitchToTerminal(() => {
@@ -3096,13 +3111,10 @@ function SwitcherApp() {
       ignoreMouseEnterRef.current = true;
       setTimeout(() => { ignoreMouseEnterRef.current = false; }, 300);
       // Re-focus search input so arrow keys work (not captured by scroll container)
+      // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
-        if (modeRef.current === 'terminal') return;
-        if (modeRef.current === 'sessions') {
-          sessionSearchRef.current?.focus();
-        } else {
-          ref.current?.focus();
-        }
+        if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
+        refocusRespectingLayers();
       }, 50);
     });
 
@@ -3330,6 +3342,51 @@ function SwitcherApp() {
   paletteActionsRef.current = { open: openPalette, close: () => closePalette() };
   const identityUiRef = useRef(identityUi);
   identityUiRef.current = identityUi;
+  // The layers this file owns (the identity hook and the palette report
+  // their own): the ⌘G group picker / rename, the save-list dialog, the
+  // account picker and Settings. Mirrored for the listeners registered once.
+  const hostLayerOpenRef = useRef(false);
+  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen;
+  /**
+   * ONE answer to "does an open layer own the keyboard?" — the right-click
+   * menu, ⌘I details, ⌘O conversation, the palette, the ⌘G picker, the
+   * save-list dialog, the account picker, Settings. While one is open,
+   * nothing aimed at the list under it may act: the window-show refocus, a
+   * click's refocus, the search box's row keys (↑↓ ↩ ⌘D ⌘G …), tab
+   * switching, ⌘K and the global ⌃⌘K. QA found ⌘D unpinning a row behind the
+   * conversation after the window was shown again and the search box had
+   * taken focus back.
+   */
+  const layerOwnsKeyboard = (): boolean =>
+    paletteOpenRef.current ||
+    hostLayerOpenRef.current ||
+    identityUiRef.current.hasOpenLayer();
+  /**
+   * Put focus back INTO the open layer, when it is not there already: the
+   * palette's input, else the topmost dialog or menu — its reply box or
+   * text field first, else its first focusable row, else itself. Settings
+   * keeps focus with its own trap.
+   */
+  const focusOpenLayer = () => {
+    if (paletteOpenRef.current) {
+      paletteInputRef.current?.focus();
+      return;
+    }
+    const layers = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
+    const top = layers[layers.length - 1];
+    if (!top || top.contains(document.activeElement)) return;
+    const target =
+      top.querySelector<HTMLElement>('textarea') ??
+      top.querySelector<HTMLElement>('input') ??
+      top.querySelector<HTMLElement>('[tabindex="0"]') ??
+      top;
+    target.focus({ preventScroll: true });
+  };
+  /** Window shown again, or a click outside any panel: the search box — unless a layer is open. */
+  const refocusRespectingLayers = () => {
+    if (layerOwnsKeyboard()) focusOpenLayer();
+    else forceFocusOnInput();
+  };
   // The Term tab has no palette: switching there closes it.
   useEffect(() => {
     if (mode === 'terminal' && paletteOpenRef.current) closePalette();
@@ -3625,6 +3682,7 @@ function SwitcherApp() {
             openToTab={settingsOpenToTab}
             onOpenToTabConsumed={() => setSettingsOpenToTab(null)}
             onClosed={forceFocusOnInput}
+            onOpenChange={setSettingsOpen}
             saveCallback={(key: string, value: string | boolean) => {
               if (key === 'sessionPreviewUserPrompt') {
                 const userPrompt = asUserPrompt(value);
@@ -3712,6 +3770,13 @@ function SwitcherApp() {
                   identityTargetOf(displayedSessions[selectedSessionIndex], customTitles),
                 )
               ) {
+                return;
+              }
+              // A layer is open but the key landed here: it is the layer's.
+              // Nothing below may act on the list hidden under it.
+              if (layerOwnsKeyboard()) {
+                e.preventDefault();
+                focusOpenLayer();
                 return;
               }
               if (e.key === 'Escape') {
@@ -5590,6 +5655,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pick the account"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -5677,6 +5745,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={saveListPrompt.renameId ? 'Rename the list' : 'Save the list'}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -5768,6 +5839,9 @@ function SwitcherApp() {
             }}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={groupPrompt.mode === 'rename' ? 'Rename the group' : 'Pin to group'}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();

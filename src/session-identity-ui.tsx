@@ -685,6 +685,18 @@ export const useSessionIdentityUi = (opts: {
           return true;
         }
       }
+      // Any other key while a layer is open belongs to the layer, not to the
+      // list hidden under it: the window was shown again, or a click left
+      // focus outside the layer, and the key landed in the search box. Not
+      // ours — the host moves focus back into the layer (QA: ⌘O here opened
+      // the hidden list's selected row, ⌘D in the host unpinned it).
+      if (
+        layerOpenRef.current.menu ||
+        layerOpenRef.current.overlay ||
+        layerOpenRef.current.conversation
+      ) {
+        return false;
+      }
       // HOST C: an open inline panel takes Esc, ⌘← and ⌘↑ before anything else.
       if (inlineRef.current && inlineShownRef.current) {
         const plainCmd = e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey;

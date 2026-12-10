@@ -141,6 +141,7 @@ const PopupDefaultExample = ({
   openToTab,
   onOpenToTabConsumed,
   onClosed,
+  onOpenChange,
 }: {
   workingFolderPath?: string;
   saveCallback?: (key: string, value: string | boolean) => void;
@@ -149,8 +150,13 @@ const PopupDefaultExample = ({
   openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote' | null;
   onOpenToTabConsumed?: () => void;
   onClosed?: () => void;
+  /** Open or closed: the switcher counts an open Settings as a layer that owns the keys. */
+  onOpenChange?: (open: boolean) => void;
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange?.(isOpen);
+  }, [isOpen]);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
