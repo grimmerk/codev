@@ -114,8 +114,11 @@ export interface CommandDef {
   shortcut?: string;
   /** Why it cannot run now, or null when it can. */
   when?: (state: CommandState) => string | null;
-  /** A second Enter is needed; the text says what will happen. */
-  confirm?: (state: CommandState) => string;
+  /**
+   * A second Enter is needed; the text says what will happen. null: not in
+   * this state (a toggle may ask only one way).
+   */
+  confirm?: (state: CommandState) => string | null;
   args?: ArgSpec[];
   run: (ctx: CommandContext, args: string[]) => void;
 }
@@ -380,6 +383,12 @@ export const COMMANDS: CommandDef[] = [
       state.remoteAccess === 'unknown'
         ? 'Its state could not be read — see Settings → Remote'
         : null,
+    // Turning it on opens the sessions — and replying to them — to the
+    // other devices on your tailnet: asked, as Unpin all is. Off is not.
+    confirm: (state) =>
+      state.remoteAccess === 'on'
+        ? null
+        : 'Turn on remote access? Your sessions can then be read and replied to from your devices on your tailnet (Tailscale Serve, never the public internet). ↩ turns it on · Esc cancels',
     run: ({ actions, state }) =>
       actions.setRemoteAccess(state.remoteAccess !== 'on'),
   },

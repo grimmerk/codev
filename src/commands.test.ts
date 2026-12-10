@@ -328,6 +328,13 @@ describe('running commands', () => {
     expect(actions.setRemoteAccess).toHaveBeenLastCalledWith(true);
   });
 
+  it('asks before turning remote access on, not before turning it off', () => {
+    expect(byId('remote.toggle').confirm!(state({ remoteAccess: 'off' }))).toMatch(
+      /Turn on remote access\?.*tailnet/,
+    );
+    expect(byId('remote.toggle').confirm!(state({ remoteAccess: 'on' }))).toBeNull();
+  });
+
   it('asks before unpinning everything', () => {
     expect(byId('list.unpinAll').confirm!(state({ pinCount: 1 }))).toMatch(
       /Unpin all 1 pinned session\?/,

@@ -202,12 +202,13 @@ export const CommandPalette = ({
       setQuery('');
       return;
     }
-    if (cmd.def.confirm) {
+    const confirmText = cmd.def.confirm?.(state);
+    if (confirmText) {
       setStep({
         kind: 'confirm',
         def: cmd.def,
         title: cmd.title,
-        text: cmd.def.confirm(state),
+        text: confirmText,
         commandQuery: query,
       });
       return;
