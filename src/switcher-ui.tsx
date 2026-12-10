@@ -4901,7 +4901,7 @@ function SwitcherApp() {
           DropdownIndicator: () => (
             <div
               // A JSX attribute string does not read \u escapes: this tip used
-              // to show a literal "\u2325\u2318". Plain characters instead.
+              // to show a literal "\u2325\u2318". A JS string in braces does.
               data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
               style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
             >

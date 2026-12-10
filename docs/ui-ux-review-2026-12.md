@@ -191,5 +191,6 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 ## 7. Not reviewed, and why
 
 - **The AI Assistant window and its settings window** were not seen on screen. A hidden Electron window paints nothing, so a CDP screenshot of it never returns, and the settings window opens only from the tray menu. They were reviewed from code: their colours are a separate palette (F14, P3).
+- **Features merged after the review.** The notch pill, the conversation view's Memory changes tab and the transcript archive settings reached `nightly-20261210` while this review was being written; they were merged into this branch but not reviewed on screen.
 - **Projects with data.** The test instance had no Working Dir and its IDE list was empty, so the Projects tab was seen only in its empty state; the new live counts were not seen.
 - **One keyboard observation not explained.** After a page reload, with the real mouse pointer resting over the list, `↓` did not move the selection and `⌘O` did nothing; moving the (synthetic) pointer away made both work. It may be an artifact of driving the page over CDP; it is recorded here so that a later session can check it by hand.
