@@ -847,6 +847,46 @@ TypeScript is sufficient for MVP. `history.jsonl` reading (~40ms) and session li
 
 **Rust native module justified for:** full JSONL parsing (last assistant response, full-text search across 771MB), where the 5-10x speedup matters. claude-history achieves <1s for 170 files using Rust + rayon parallel.
 
+### Performance on a loaded machine (2026-12-10)
+
+Measured on the machine CodeV is used on: 10 cores at a 1-minute load of 15–30, about 20 GB of swap in use, 50 running sessions in two accounts, about 1,080 processes, 893 sessions in history (13 MB + 2 MB of `history.jsonl`). There, **starting a process is the expensive thing**, not CodeV's JavaScript: one `ps` costs 60–360 ms depending on its columns, and a shell pipeline several processes. What one window open asked for, before and after:
+
+| On each window open (Sessions tab) | Before | After |
+|---|---|---|
+| Running check (`detectActiveSessions`) | `ps -o pid=,ppid=,lstart=,comm= -p <50 pids>` | the shared `ps -axo pid=,ppid=,lstart=,comm=` |
+| Terminal badges (`detectTerminalApps`) | its own `ps -axo …` | the same listing (no spawn) |
+| Live report (`get-live-sessions`) | `ps -Ao pid=,rss=,tty=,etime=,lstart=,args=` | the same with `tdev=` |
+| Last assistant line, 100 rows | `tail \| grep \| tail` per row: ~400 processes | in-process read; one `stat` per unchanged file |
+| Session list (`readClaudeSessions`, past its 5 s cache) | both `history.jsonl` parsed from the top, on the main thread | only the lines appended since the last read |
+
+What each change rests on:
+
+- **`ps -p <pid list>` is not cheaper than listing everything.** On macOS it costs about as much for two pids as for fifty, and 2–3x `ps -axo` with the same columns (one pid: 5 ms; two: 182 ms; fifty: 195 ms; `-axo`: 61–97 ms). The running rule (`isLive`) and the CLI's `readProcesses` read the full listing and keep the asked pids. In the app, `sharedProcessListing` (`src/cli/session-self.ts`) answers every caller within 2 s of a good listing and joins a run in flight; a failed or empty listing is never kept. The badges read it; a **switch still runs its own listing** (2 s timeout), and *open N* of a saved list asks for a fresh one (`maxAgeMs: 0`) because it decides whether to launch.
+- **The `tty` column is most of the live report's cost** (196 ms vs 71 ms with `tdev`): `ps` names every process's terminal. `tdev` prints the device number (`16/45`), and `ttyNameOf` (`src/live-sessions.ts`) names only the live sessions' terminals, trying `ttys` + the minor number first and accepting a name only when that device file's `rdev` is the number. When a live session's number names no device file, the report is taken again with `tty=`, as before. On this machine all 1,092 processes got the same name both ways.
+- **The last assistant line** (`src/last-assistant.ts`) is the last line containing `"type":"assistant"` among the transcript's last 100, found by reading backwards and stopping at the first match, and kept per file until its size or mtime changes. A search that would read more than 8 MB from the end goes to the old pipeline, so the main thread never reads more than that. Same answer as the pipeline on 150 of 150 real transcripts.
+- **`history.jsonl` is only appended to**, and the fold over its lines (`foldHistoryText`) is a left fold, so `createHistoryScanner` (`src/cli/session-identity.ts`) folds in the new complete lines. It starts that account over when the file is another file (inode), shorter than what was read, or its last 256 bytes before the read point changed; a line still being written, or a session id in two accounts, makes it return a full `scanHistories` instead, so the result is always the full scan's. The CLI runs once per command and keeps the full scan.
+
+Timings from the renderer over the DevTools protocol (`window.electronAPI`, 6 s between rounds so the 5 s caches have expired; medians / p90; a test instance in dev mode; script kept outside the repository):
+
+| | Before (load 17–20) | After (load 14–16) |
+|---|---|---|
+| Window open, everything above back | 882 / 989 ms | 110 / 152 ms |
+| — session list (first paint) | 71 / 76 ms | 5 / 6 ms |
+| — running check | 507 / 756 ms | 100 / 117 ms |
+| — terminal badges | 229 / 321 ms | 3 / 5 ms |
+| — live report | 806 / 913 ms | 103 / 121 ms |
+| — last assistant lines | 777 / 857 ms | 4 / 5 ms |
+| Longest wait of a trivial IPC meanwhile (main-thread stall) | 54 / 91 ms | 8 / 25 ms |
+| Alone: last assistant lines / live report / running check | 778 / 223 / 186 ms | 3 / 86 / 90 ms |
+
+A second run after the change, at load 16–24: a window open 135 / 237 ms, running check 98 / 224 ms, live report 132 / 235 ms. In that run all 50 live sessions had a terminal badge (Ghostty) and a `ttysNNN` name.
+
+`codev session list` (the whole command, 15 runs each, interleaved, load 18–21): plain Node (`cli-dist`) 303 → 249 ms median, through the app binary (`ELECTRON_RUN_AS_NODE`) 360 → 274 ms. Of what is left, ~60 ms is starting the runtime, ~60 ms parsing the two history files, 55–70 ms the listing, 20–30 ms the 30 titles.
+
+**Background work, per occurrence.** The notch pill's 10 s recheck and the remote page's poll go through the same paths: the pill's `detectActiveSessions` now costs the shared listing and no history re-parse; the remote list's 8 s live report costs the `tdev` listing. The status hook's `PostToolBatch` path (bash builtins only) took 4 ms median per batch, measured on the script as it was before #218 gave that event its own file. The transcript index update (every 10 minutes) and the archive (every 6 hours, when on) run in other processes. At start the enrichment pass over every session in history (893 sessions in ~38 s, in chunks) shares a queue with the window's enrichment, so in the first minute a window's titles can wait ~1.7 s for it; after it, a window's enrichment took 14 ms median.
+
+**Rust, considered and not done.** The one CPU-bound hot spot left is the CLI's history parse: 28 ms reading and decoding 15 MB, 9 ms splitting, 22 ms `JSON.parse`, plus the fold. Moving it into `codev-index` would save at most a few tens of ms per command and add a spawn and a serialisation of the result, which on this machine cost about as much; the app no longer re-parses history at all. Everything else measured here was process start or I/O, which a rewrite does not change.
+
 ### Measuring a switch: the timing log
 
 Before rewriting any part of the switch path for speed, measure where a switch spends its time. Since 1.0.97 every switch started from the Sessions tab (Enter or a click) appends one JSON line to `~/.config/codev/switch-timing.jsonl`. The question it is meant to answer: is the time in CodeV's own JavaScript, which a rewrite could shorten, or in the external command (`osascript`, or the cmux CLI) and a loaded machine, which it could not?
