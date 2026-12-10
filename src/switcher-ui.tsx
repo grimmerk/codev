@@ -58,6 +58,7 @@ import {
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
 import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
+import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import {
@@ -1709,6 +1710,11 @@ function SwitcherApp() {
     }
     return new Set([...seen].filter(([, n]) => n > 1).map(([t]) => t));
   })();
+  // The terminal badge only when the rows on screen use more than one
+  // terminal (src/terminal-badge.ts).
+  const terminalBadgesDiffer = terminalsDiffer(
+    displayedSessions.map((s) => terminalBadgeOf(s, terminalApps[s.sessionId])),
+  );
   const staleCount = liveReport?.staleRegistrations.length ?? 0;
   // Memory of the rows on screen — not of every live process — so the figure
   // beside a search result describes the result.
@@ -5006,11 +5012,10 @@ function SwitcherApp() {
                               </span>
                             );
                           }
-                          // Only show terminal/IDE badge for active sessions
-                          const badge = session.isActive
-                            ? (terminalApps[session.sessionId] && terminalApps[session.sessionId] !== 'unknown' ? terminalApps[session.sessionId] : null)
-                            : null;
-                          return badge ? (
+                          // Only show terminal/IDE badge for active sessions,
+                          // and only when it tells this row from another.
+                          const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
+                          return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
                               fontSize: '9px',
                               color: '#aaa',
