@@ -40,11 +40,13 @@ What to look at first, in this order:
 |---|---|
 | Token | A named visual value (`TEXT.hint`, `FONT.sm`, `RADIUS.chip`) defined once in `src/ui-tokens.ts`. Components use the name, not the number. |
 | Surface | A background a piece of text sits on: the list, a panel, a field, a button. |
-| Contrast ratio | The WCAG 2 measure of how readable text is on its background. Small text needs at least 4.5:1 (level AA). |
+| Contrast ratio | The Web Content Accessibility Guidelines (WCAG) 2 measure of how readable text is on its background. Small text needs at least 4.5:1 (level AA). |
 | Chip | A small outlined label: `● 50 live`, `PR #12`, `only`, `3 waiting`. |
 | Compact / comfortable rows | The two row densities in § 5.2. Compact is one line per row; comfortable is the old row with its preview lines. |
 | Keyboard-selected row | The row the arrow keys (or Enter, ⌘D, …) act on. The mouse also selects rows, but compact rows open only for a keyboard selection. |
 | Waiting | A running session whose status hook says `needs-attention`: Claude asked a question or a permission. |
+| IDE | Integrated development environment: here VS Code or Cursor, the editors the Projects tab opens folders in. |
+| DevTools protocol | The Chrome DevTools Protocol (CDP), which drives and inspects an Electron window from a script; the live checks used it. |
 | Test instance | A second CodeV started with `CODEV_INSTANCE=<name>`, which copies the real stores once and never writes them (README). |
 
 ## 3. The visual direction
