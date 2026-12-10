@@ -10,6 +10,7 @@ import {
   parsePsOutput,
   sessionIdFromArgs,
   SessionRegistration,
+  ttyNameOf,
 } from './live-sessions';
 
 describe('parseMemoryPressure', () => {
@@ -389,5 +390,74 @@ describe('collectLiveSessions', () => {
     expect(report.live.find((s) => s.pid === 19560)?.cwd).toBe(
       '/Users/g/git/aaaa',
     );
+  });
+});
+
+describe('the terminal column as a device number (tdev)', () => {
+  // macOS: major in the top 8 bits, minor in the low 24.
+  const dev = (major: number, minor: number) => major * 2 ** 24 + minor;
+  const lookup = (files: Record<string, number>, listed: string[] = []) => ({
+    rdev: (file: string) => files[file] ?? null,
+    devNames: () => {
+      listed.push('listed');
+      return Object.keys(files).map((f) => f.slice('/dev/'.length));
+    },
+  });
+
+  it('names a pty from its device file, trying ttysNNN first', () => {
+    const listed: string[] = [];
+    const cache = new Map<string, string>();
+    const l = lookup({ '/dev/ttys045': dev(16, 45), '/dev/ttys004': dev(16, 4) }, listed);
+    expect(ttyNameOf('16/45', l, cache)).toBe('ttys045');
+    expect(ttyNameOf('16/4', l, cache)).toBe('ttys004');
+    expect(listed).toEqual([]); // the guesses were right: /dev never listed
+    expect(cache.get('16/4')).toBe('ttys004');
+  });
+
+  it('a device the guess misses is found by its number; one nobody has is null', () => {
+    const l = lookup({ '/dev/ttys001': dev(16, 1), '/dev/console': dev(0, 0), '/dev/ttyp3': dev(4, 3) });
+    expect(ttyNameOf('4/3', l, new Map())).toBe('ttyp3');
+    // ttys001 exists, but with another number than 16/2 asks for.
+    expect(ttyNameOf('16/2', l, new Map())).toBeNull();
+  });
+
+  it('a token that is already a name comes back as it is', () => {
+    const none = lookup({});
+    expect(ttyNameOf('ttys009', none, new Map())).toBe('ttys009');
+  });
+
+  it('collectLiveSessions names the live sessions\' terminals from tdev', async () => {
+    let named = 0;
+    const report = await collectLiveSessions({
+      ps: async () =>
+        ' 19560 1 16/33 00:01 Tue Dec  8 01:00:00 2026 claude -r\n 19561 1 ?? 00:01 Tue Dec  8 01:00:00 2026 claude\n',
+      psNamed: async () => {
+        named++;
+        return '';
+      },
+      ttyName: (t) => (t === '16/33' ? 'ttys033' : t.includes('/') ? null : t),
+      readRegistrations: () => [reg(19560, 'aaaa0000-0000-4000-8000-000000000001')],
+      cwdOf: async () => null,
+      sysctl: async () => '',
+    });
+    expect(report.live.map((s) => [s.pid, s.tty])).toEqual([[19560, 'ttys033']]);
+    expect(named).toBe(0);
+  });
+
+  it('falls back to the named listing when a live session\'s number names nothing', async () => {
+    let named = 0;
+    const report = await collectLiveSessions({
+      ps: async () => ' 19560 1 16/999 00:01 Tue Dec  8 01:00:00 2026 claude -r\n',
+      psNamed: async () => {
+        named++;
+        return ' 19560 1 ttys999 00:01 Tue Dec  8 01:00:00 2026 claude -r\n';
+      },
+      ttyName: (t) => (t.includes('/') ? null : t),
+      readRegistrations: () => [reg(19560, 'aaaa0000-0000-4000-8000-000000000001')],
+      cwdOf: async () => null,
+      sysctl: async () => '',
+    });
+    expect(named).toBe(1);
+    expect(report.live.map((s) => s.tty)).toEqual(['ttys999']);
   });
 });
