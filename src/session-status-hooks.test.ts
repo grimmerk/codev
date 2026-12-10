@@ -1,9 +1,9 @@
-import { execFileSync, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { HOOK_SCRIPT } from './session-status-hooks';
+import { checkHookHealth, HOOK_SCRIPT } from './session-status-hooks';
 
 // The status hook is a bash script that Claude Code runs on every prompt,
 // stop and permission request, and waits for. These tests run the real
@@ -52,7 +52,6 @@ describe('codev-status-hook.sh', () => {
       ['SubagentStart', 'working'],
       ['Stop', 'idle'],
       ['PermissionRequest', 'needs-attention'],
-      ['Notification', 'unknown'],
     ];
     for (const [event, want] of cases) {
       const before = Math.floor(Date.now() / 1000);
@@ -266,6 +265,93 @@ describe('codev-status-hook.sh', () => {
       expect(fs.existsSync(file('n1'))).toBe(false);
       expect(fs.readdirSync(statusDir()).sort()).toEqual(['i1.json', 'w1.json']);
     });
+  });
+
+  // A newer CodeV may register this file for an event it does not know; an
+  // older script wrote `unknown` for it, over a real status.
+  describe('an event it does not know, or cannot see', () => {
+    const preset = (sid: string) => {
+      fs.mkdirSync(statusDir(), { recursive: true });
+      const text = '{"status":"needs-attention","agent":"","timestamp":1,"cwd":"/p"}\n';
+      fs.writeFileSync(path.join(statusDir(), `${sid}.json`), text);
+      return text;
+    };
+    const read = (sid: string) =>
+      fs.readFileSync(path.join(statusDir(), `${sid}.json`), 'utf-8');
+
+    it('writes nothing for an unknown or empty event, and starts no process', () => {
+      const before = preset('u1');
+      const none = onlyOnPath();
+      for (const ev of ['Notification', 'SomeFutureEvent', '']) {
+        expect(run({ session_id: 'u1', cwd: '/p', hook_event_name: ev }, none)).toBe('');
+      }
+      expect(run({ session_id: 'u1', cwd: '/p' }, none)).toBe('');
+      expect(read('u1')).toBe(before);
+      // Nor does an unknown event index a VS Code session.
+      run(
+        { session_id: 'u2', cwd: '/p', hook_event_name: 'Notification' },
+        { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' },
+      );
+      expect(fs.readdirSync(statusDir()).sort()).toEqual(['u1.json']);
+    });
+
+    it('writes nothing when hook_event_name lies past the 16 KB it reads', () => {
+      const before = preset('u3');
+      run({
+        session_id: 'u3',
+        cwd: '/p',
+        transcript_path: '/t/' + 'x'.repeat(17_000),
+        hook_event_name: 'UserPromptSubmit',
+      });
+      expect(read('u3')).toBe(before);
+    });
+
+    it('acts on every event the installer registers it for', () => {
+      const events = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
+      expect(events.length).toBeGreaterThan(0);
+      for (const ev of events) {
+        const sid = `e-${ev}`;
+        const before = preset(sid);
+        run({ session_id: sid, cwd: '/p', hook_event_name: ev });
+        const file = path.join(statusDir(), `${sid}.json`);
+        if (ev === 'SessionEnd') expect(fs.existsSync(file)).toBe(false);
+        else expect(read(sid)).not.toBe(before);
+      }
+    });
+  });
+
+  // Two hooks of one session (a subagent's and the main thread's) can run at
+  // once; with one shared temp name, one moved the other's file or failed.
+  it('uses a temp file of its own, not one another run may be writing', () => {
+    fs.mkdirSync(statusDir(), { recursive: true });
+    const theirs = path.join(statusDir(), '.p1.tmp');
+    fs.writeFileSync(theirs, 'half written by another hook');
+    run({ session_id: 'p1', cwd: '/p', hook_event_name: 'Stop' });
+    expect(status('p1')).toMatchObject({ status: 'idle' });
+    expect(fs.readFileSync(theirs, 'utf-8')).toBe('half written by another hook');
+    fs.unlinkSync(theirs);
+    expect(fs.readdirSync(statusDir())).toEqual(['p1.json']);
+  });
+
+  it('many runs of one session at once all succeed and leave one valid file', async () => {
+    const events = ['UserPromptSubmit', 'Stop', 'PermissionRequest', 'SubagentStart'];
+    const runs = Array.from({ length: 40 }, (_, i) =>
+      new Promise<{ code: number | null; err: string }>((resolve) => {
+        const child = spawn('/bin/bash', [script], {
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
+        });
+        let err = '';
+        child.stderr.on('data', (d) => (err += d));
+        child.on('close', (code) => resolve({ code, err }));
+        child.stdin.end(
+          JSON.stringify({ session_id: 'c1', cwd: '/p', hook_event_name: events[i % 4] }),
+        );
+      }),
+    );
+    const results = await Promise.all(runs);
+    expect(results.filter((r) => r.code !== 0 || r.err)).toEqual([]);
+    expect(fs.readdirSync(statusDir())).toEqual(['c1.json']);
+    expect(['working', 'idle', 'needs-attention']).toContain(status('c1').status);
   });
 
   it('SessionEnd starts no process but rm', () => {

@@ -10,6 +10,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  batchScriptPathFor,
   checkHookHealth,
   HOOK_SCRIPT,
   installHookIntoSettings,
@@ -50,9 +51,11 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// The main script gets `text`; the batch script beside it is always current.
 const installScript = (text = HOOK_SCRIPT, mode = 0o755) => {
   fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
   fs.writeFileSync(scriptPath, text, { mode });
+  fs.writeFileSync(batchScriptPathFor(scriptPath), HOOK_SCRIPT, { mode: 0o755 });
 };
 
 describe('checkHookHealth', () => {
