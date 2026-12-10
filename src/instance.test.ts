@@ -12,16 +12,17 @@ import {
   instanceShortcuts,
   instanceTitle,
   realConfigDir,
+  REMOTE_ACCESS_DEFAULT_PORT,
   seedStores,
   serverPort,
   testInstanceAccelerator,
   userDataDir,
 } from './instance';
-import { getRemoteAccessConfigPath } from './remote-access/config';
+import { DEFAULT_LOCAL_PORT, getRemoteAccessConfigPath } from './remote-access/config';
 import { defaultSwitchLogPath } from './switch-timing-log';
 
 describe('instanceName', () => {
-  it('is null for the normal app (unset or blank)', () => {
+  it('is null for the normal app (unset, empty or blank)', () => {
     expect(instanceName({})).toBeNull();
     expect(instanceName({ CODEV_INSTANCE: '' })).toBeNull();
     expect(instanceName({ CODEV_INSTANCE: '  ' })).toBeNull();
@@ -61,6 +62,16 @@ describe('serverPort', () => {
     );
   });
 
+  it("never derives Remote Access's default port, which the installed app may hold", () => {
+    // 'instance-3' hashes to 55790; 'x29' and 'x32' share 55794 (a known collision).
+    expect(REMOTE_ACCESS_DEFAULT_PORT).toBe(DEFAULT_LOCAL_PORT);
+    expect(serverPort({ CODEV_INSTANCE: 'instance-3' })).toBe(55800);
+    expect(serverPort({ CODEV_INSTANCE: 'x29' })).toBe(55794);
+    for (let i = 0; i < 2000; i++) {
+      expect(serverPort({ CODEV_INSTANCE: `n${i}` })).not.toBe(DEFAULT_LOCAL_PORT);
+    }
+  });
+
   it('honours CODEV_SERVER_PORT in a test instance and rejects bad values', () => {
     expect(serverPort({ CODEV_INSTANCE: 'test', CODEV_SERVER_PORT: '56001' })).toBe(56001);
     expect(serverPort({ CODEV_INSTANCE: 'test', CODEV_SERVER_PORT: '' })).toBe(
@@ -96,6 +107,17 @@ describe('devServerPorts', () => {
       devServerPorts({ CODEV_INSTANCE: 'agent', CODEV_DEV_PORT: '1' }),
     ).toThrow(/CODEV_DEV_PORT/);
   });
+
+  it('rejects two of the three ports being the same', () => {
+    const agent = { CODEV_INSTANCE: 'agent' };
+    for (const env of [
+      { ...agent, CODEV_DEV_PORT: '4555', CODEV_DEV_LOGGER_PORT: '4555' },
+      { ...agent, CODEV_DEV_PORT: String(serverPort(agent)) },
+      { ...agent, CODEV_SERVER_PORT: '9555', CODEV_DEV_LOGGER_PORT: '9555' },
+    ]) {
+      expect(() => devServerPorts(env)).toThrow(/must all differ/);
+    }
+  });
 });
 
 describe('paths', () => {
@@ -119,7 +141,7 @@ describe('store paths follow CODEV_INSTANCE', () => {
     process.env = { ...saved };
   });
 
-  it('writes nothing under ~/.config/codev in a test instance', () => {
+  it('resolves store paths under ~/.config/codev-<name> in a test instance', () => {
     delete process.env.CODEV_REMOTE_ACCESS_CONFIG;
     process.env.CODEV_INSTANCE = 'unit';
     const own = path.join(os.homedir(), '.config', 'codev-unit') + path.sep;

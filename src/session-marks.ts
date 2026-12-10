@@ -3,7 +3,8 @@
  * docs/session-finding-plan.md §4.4).
  *
  * Single cross-account store at ~/.config/codev/session-marks.json (the same
- * directory as the accounts registry), pushed to the renderer via fs.watch —
+ * directory as the accounts registry; ~/.config/codev-<name> in a test
+ * instance, see `currentConfigDir()`), pushed to the renderer via fs.watch —
  * the same pattern as the status files. sessionIds are stable across resumes
  * (`--resume`/`--continue` reuse the id); `--fork-session` and `/branch` mint
  * a new one, which is why pins drift across a branch (issue #142) — plain

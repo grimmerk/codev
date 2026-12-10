@@ -6,7 +6,7 @@
  *
  * In the normal app this module does nothing.
  */
-import { app } from 'electron';
+import { app, dialog } from 'electron';
 import * as os from 'os';
 
 import {
@@ -19,10 +19,24 @@ import {
   userDataDir,
 } from './instance';
 
-// Throws on an invalid CODEV_INSTANCE / CODEV_SERVER_PORT — on purpose, before
-// anything has been written: a typo must not fall back to the real app.
-const name = instanceName(process.env);
-const port = serverPort(process.env);
+// An invalid CODEV_INSTANCE / CODEV_SERVER_PORT stops the launch — on purpose,
+// before anything has been written: a typo must not fall back to the real app.
+// Throwing alone would not stop it: Electron keeps a process whose main script
+// failed to load running, with no window and no tray (epipe-fix's handler
+// only shows the error; measured with Electron 41). So say why, and exit.
+let name: string | null;
+let port: number;
+try {
+  name = instanceName(process.env);
+  port = serverPort(process.env);
+} catch (err) {
+  const message = (err as Error).message;
+  console.error(`[instance] ${message}`);
+  dialog.showErrorBox('CodeV did not start', message);
+  // Before 'ready' this ends the process at once; the throw is never reached.
+  app.exit(1);
+  throw err;
+}
 
 if (name !== null) {
   const userData = userDataDir(app.getPath('appData'), app.getName(), name);
