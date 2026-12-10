@@ -14,7 +14,9 @@ path = "src/main.rs"
 memchr = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: a field whose number overflows f64 (`1e400`) is skipped, not
+# fatal to the whole record (src/extract.rs, `lenient`). No new crate.
+serde_json = { version = "1", features = ["raw_value"] }
 tantivy = "0.27"
 # Already built for tantivy (tantivy-sstable): no new C build. Reads the
 # transcript archive (src/cli/transcript-archive.ts).
