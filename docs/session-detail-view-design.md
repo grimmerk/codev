@@ -10,6 +10,7 @@ closes the view.
 - [What the view shows](#what-the-view-shows)
 - [Reading a transcript of any size](#reading-a-transcript-of-any-size) — diagram 1
 - [Replying](#replying) — diagram 2
+- [Memory changes (memsaga)](#memory-changes-memsaga)
 - [Safety rules](#safety-rules)
 - [What was verified, and how](#what-was-verified-and-how)
 - [Files](#files)
@@ -128,6 +129,65 @@ written to a script in a new private temp directory, and the terminal is given o
 the session terminal this is refused. With CodeV's Term tab, it is refused while a
 `claude` already runs there (the reply must not interrupt it).
 
+## Memory changes (memsaga)
+
+[memsaga](https://github.com/grimmerk/memsaga) is a separate tool. On every turn it
+copies Claude Code's memory files, `CLAUDE.md` and skills into a git repository it
+calls the *data repository*, one commit per turn. Each commit message carries the
+session that made it, as a line of its own: `Session: <session id>` (memsaga's
+README, "Commit messages"). This is the first place CodeV reads memsaga's data.
+
+When the data repository exists and has commits for the session, the view shows two
+tabs under its header: **Conversation** and **Memory changes (N)**. The second lists
+those commits, newest first: the time, how many files, and each file as `A` / `M` /
+`D` and its path in the data repository (for example
+`claude/memory/<project>/notes.md`). Click a commit to see its diff, as plain text
+with `+` / `-` lines colored. **↻** reads the list again; it is also read again when
+the tab is clicked, and at most every 20 seconds while new messages arrive (a turn
+that ended may have changed memory). The tab is hidden when there is no data
+repository, and for a session memsaga recorded nothing for. `codev session show`
+reports the same number as `memoryChanges` (the third row of the table below).
+
+**Finding the data repository** (`findDataRepo`, `src/cli/memsaga-changes.ts`) —
+memsaga's own order, without running memsaga (an app opened from Finder has no
+`~/.cargo/bin` on its `PATH`, and reading a file costs a few `stat` calls):
+
+1. `MEMSAGA_REPO`, if set;
+2. else `repo = "…"` in memsaga's config file — `MEMSAGA_CONFIG`, else
+   `~/.config/memsaga/config.toml`;
+3. else a `memories` folder in `~/git`, `~/code`, `~/src`, `~/Projects`, `~/dev` or
+   the home directory.
+
+The result must be a data repository by memsaga's own test (`.git/memsaga/` exists,
+or a fresh clone's `paths.json` and `.gitattributes` line). A folder that is merely
+called `memories` is not one, and then the feature stays hidden.
+
+**One git command per question**, each with no shell, a timeout and an output cap:
+
+| Question | Command (after `git -C <repo>`) | Limits |
+|---|---|---|
+| The session's commits | `log --grep '^Session: <id>$' --name-status --no-renames` | 300 commits, 200 files each, 4 MB, 5 s |
+| One commit's diff | `log --no-walk --grep '^Session: <id>$' --patch <sha>` | 256 KB (then "diff cut"), 5 s |
+| Counts for `session show` | `log -E --grep '^Session: (<id>\|<id>…)$' --format=%b`, one call for every match | 3 s |
+
+- The session id is checked against the UUID pattern before it goes into a pattern,
+  and a commit id against 40 or 64 hex characters.
+- The diff call repeats the session's grep and names one commit (`--no-walk`), so a
+  commit of another session returns nothing: the IPC cannot show an arbitrary commit.
+- Every `GIT_*` variable is removed from git's environment (a `GIT_DIR` exported by
+  the shell that launched CodeV would point `-C` at another repository), optional
+  locks are off, and external diff drivers and textconv are off.
+- Nothing is logged. These are private files: the output, paths from it and git's
+  stderr never reach a log; a failure becomes "git log failed" or "timed out", shown
+  in the tab.
+
+Measured on a data repository of 8,037 commits (438 MB `.git`): the list for a session
+with 12 commits takes 0.23 s; for the session with the most commits (956), the list
+stops at 300 and takes 0.70 s through the IPC, and its count 0.33 s. Verified in a
+test instance (`CODEV_INSTANCE`) against that repository, read-only: the tab showed the
+same count as `git log`, a commit's diff opened, and the IPC returned null for a
+non-UUID id, for `HEAD` and for a commit of another session.
+
 ## Safety rules
 
 - **Exact tty or nothing.** The terminal tab is found by the process's tty and by
@@ -184,3 +244,6 @@ the session terminal this is refused. With CodeV's Term tab, it is refused while
 - `src/claude-session-utility.ts` — `resumeSessionWithPrompt`.
 - `src/session-conversation-ui.tsx` — the view.
 - `src/session-identity-ui.tsx` — opens it (`⌘O`, the right-click menu).
+- `src/cli/memsaga-changes.ts` — the data repository, the session's commits, a
+  commit's diff, the counts. In `src/cli/` because the CLI uses it too, and the app
+  compiles the CLI with `tsc` into one flat folder.

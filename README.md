@@ -181,7 +181,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | Command | What it does |
 | --- | --- |
 | `codev session list [--path <dir>] [--account <name>] [--live \| --not-live] [--all \| --limit N]` | Sessions, newest first. Without `--path` or `--live`: the newest 30, unless `--all` or `--limit N`. With either: **every** matching session, unless `--limit N`. `--path .` = sessions whose project is this directory. `--live` = only the sessions running now; `--not-live` = the rest |
-| `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session |
+| `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session; with [memsaga](https://github.com/grimmerk/memsaga) set up, also how many commits it made for each (`memoryChanges`) |
 | `codev session view <title \| id> [--last N]` | The last N things the user and the assistant said (default 10; text only — no tool calls, tool results or thinking) |
 | `codev session search <words> [--limit N]` | Sessions whose transcripts **said** these words (user and assistant text, every account), best match first, with snippets — the `text:` search of the Sessions tab. Every word must occur; `"quoted words"` must be adjacent. Refreshes the index first when its last update is over 5 minutes old (for at most 20 s) |
 | `codev session self` | The session this command is being run from — for use inside a Claude Code session |
