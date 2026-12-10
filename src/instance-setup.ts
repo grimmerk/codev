@@ -10,7 +10,9 @@ import { app, dialog } from 'electron';
 import * as os from 'os';
 
 import {
+  ARCHIVE_DIR_ENV,
   configDir,
+  instanceArchiveDir,
   instanceName,
   realConfigDir,
   SEEDED_STORE_FILES,
@@ -43,8 +45,11 @@ if (name !== null) {
   app.setPath('userData', userData);
   const stores = configDir(os.homedir(), name);
   const seeded = seedStores(realConfigDir(os.homedir()), stores, SEEDED_STORE_FILES);
+  const archive = instanceArchiveDir(process.env, os.homedir());
+  if (archive) process.env[ARCHIVE_DIR_ENV] = archive;
   console.log(
     `[instance] test instance "${name}": userData=${userData}, stores=${stores}` +
+      `, transcript archive=${process.env[ARCHIVE_DIR_ENV]}` +
       `${seeded.length ? ` (seeded ${seeded.join(', ')})` : ''}, server port=${port}, ` +
       'global shortcuts get ⌥ added; accounts.sh, the status hook and account changes are skipped',
   );
