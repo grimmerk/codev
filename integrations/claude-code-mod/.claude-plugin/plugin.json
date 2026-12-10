@@ -1,0 +1,6 @@
+{
+  "name": "codev-sessions",
+  "version": "0.1.0",
+  "description": "Shows CodeV's view of your Claude Code sessions: who is waiting for you, this session's identity, and /codev",
+  "types": "./types/index.d.ts"
+}
