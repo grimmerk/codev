@@ -165,6 +165,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       accountLabel,
       stamp,
     ),
+  resumeSessionInTerminal: (
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    ipcRenderer.send(
+      'resume-session-in-terminal',
+      sessionId,
+      projectPath,
+      isActive,
+      customTitle,
+      accountLabel,
+      stamp,
+    ),
   openSessionListMembers: (
     members: {
       sessionId: string;

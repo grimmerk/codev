@@ -86,6 +86,7 @@ import {
 import { noteSwitchKilled } from './switch-notice';
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
+import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -1221,7 +1222,16 @@ export const openSession = async (
   // Optional timing collector (switch-timing.ts). Absent for every caller
   // but the click path; every use is `timing?.…`, which never throws.
   timing?: SwitchTiming,
+  // ⌘↩ / ⌘-click on a Claude Desktop row (issue #167): resume it in the
+  // terminal like a closed CLI session instead of opening it in Desktop.
+  // Never for a running session — Desktop's process would be a second
+  // writer of the transcript (desktop-terminal-resume.ts).
+  inTerminal = false,
 ): Promise<void> => {
+  if (refusesTerminalResume(isActive, inTerminal)) {
+    console.warn('[openSession] refusing a terminal resume of a running session:', sessionId);
+    return;
+  }
   let effectiveTerminal = terminalApp;
 
   // A resume of a session whose transcript Claude Code cleaned up but CodeV
@@ -1256,8 +1266,8 @@ export const openSession = async (
   // deep link names the session, so sessions sharing a directory cannot be
   // confused, and Desktop starts the process itself for a closed one — the
   // way its own sidebar does. Resuming it in a terminal instead moved the
-  // conversation out of Desktop.
-  if (entrypoint === 'claude-desktop') {
+  // conversation out of Desktop — so only the explicit modifier does that.
+  if (opensInDesktop(entrypoint, inTerminal)) {
     timing?.set({ terminal: 'claude-desktop', tool: 'open', branch: 'deep-link' });
     openSessionInClaudeDesktop(sessionId);
     return;

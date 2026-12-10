@@ -16,6 +16,7 @@
  * the recently-used (MRU) list. Design: docs/command-palette-design.md.
  */
 
+import { desktopTerminalResumeRefusal } from './desktop-terminal-resume';
 import { LAUNCH_TERMINALS, launchTerminalLabel } from './launch-terminals';
 
 // ---------------------------------------------------------------------------
@@ -38,6 +39,10 @@ export interface CommandState {
     pinned: boolean;
     /** Claude Code deleted its transcript and no archive copy exists. */
     expired: boolean;
+    /** A Claude Desktop Code-tab session (entrypoint `claude-desktop`). */
+    desktop?: boolean;
+    /** A running process holds it (the green dot). */
+    running?: boolean;
   } | null;
   /** Pinned sessions, every account. */
   pinCount: number;
@@ -62,6 +67,8 @@ export interface CommandActions {
   openDetails: () => void;
   copyReference: () => void;
   resumeSelected: () => void;
+  /** A Claude Desktop session: `claude --resume` in the terminal (#167). */
+  resumeSelectedInTerminal: () => void;
   /** `terminal`: a LAUNCH_TERMINALS id, or undefined for the setting. */
   newSession: (projectPath: string, terminal?: string) => void;
   togglePin: () => void;
@@ -209,6 +216,27 @@ export const COMMANDS: CommandDef[] = [
         ? 'Its transcript is gone (expired) — it cannot be resumed'
         : null),
     run: ({ actions }) => actions.resumeSelected(),
+  },
+  {
+    id: 'session.resumeInTerminal',
+    sessionsOnly: true,
+    // Names the terminal the resume goes to (the Launch Terminal setting).
+    title: (state) =>
+      `Resume in ${launchTerminalLabel(state.defaultTerminal)} instead of Claude Desktop`,
+    description:
+      'A Claude Desktop session: claude --resume in the Launch Terminal (Settings → General)',
+    // "in a terminal", not "terminal": a keyword that STARTS with the query
+    // outranks a title word, and `term` must stay on "Go to Term".
+    keywords: ['resume', 'desktop', 'cli', 'in a terminal'],
+    shortcut: '⌘↩',
+    when: (state) =>
+      needsSelection(state) ??
+      desktopTerminalResumeRefusal({
+        entrypoint: state.selected?.desktop ? 'claude-desktop' : undefined,
+        isActive: state.selected?.running,
+        expired: state.selected?.expired,
+      }),
+    run: ({ actions }) => actions.resumeSelectedInTerminal(),
   },
   {
     id: 'session.conversation',
