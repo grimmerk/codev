@@ -65,7 +65,7 @@ The query form decides how much evidence is required:
 | A codev session where you typed "how is #137 going" — no badge, no URL anywhere | ✓ | ✗ | ✗ — nothing in the session proves which repo that 137 is; use `project:codev #137` |
 | A codev session whose badge is **PR #151**, and you typed "also check #137" | ✓ | ✗ (137 is neither the badge nor repo-qualified) | ✓ (the badge proves the session's repo is grimmerk/codev, so its bare #137 counts) |
 | A fred-service session where the assistant wrote `Fixes #137` | ✓ | ✗ | ✗ |
-| The assistant pasted `https://github.com/firefliesai/fred-service/pull/137` | ✓ | ✓ (any repo, as long as the mention names one) | ✗ |
+| The assistant pasted `https://github.com/acme/service/pull/137` | ✓ | ✓ (any repo, as long as the mention names one) | ✗ |
 | Only `#137abc`, or the hex colour `#137e2b` | ✗ | ✗ | ✗ |
 | Only the paste marker `[Image #137]` | ✗ | ✗ | ✗ |
 
