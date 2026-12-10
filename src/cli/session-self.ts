@@ -409,12 +409,20 @@ export const isLive = (
 export const isInteractiveRegistration = (reg: { entrypoint: string }): boolean =>
   !reg.entrypoint.startsWith('sdk-');
 
-/** The registrations whose process is running now, one-shots left out. */
+/**
+ * The registrations whose process is running now, one-shots left out unless
+ * `includeOneShots`: a list hides a `claude -p --resume` run, but whatever
+ * decides that a session is NOT running (and may be given one more turn)
+ * must still see it.
+ */
 export const liveRegistrations = (
   accounts: IdentityAccount[],
   processes: (pids: number[]) => Map<number, ProcessInfo> = readProcesses,
+  opts: { includeOneShots?: boolean } = {},
 ): Registration[] => {
-  const all = readAllRegistrations(accounts).filter(isInteractiveRegistration);
+  const all = readAllRegistrations(accounts).filter(
+    (r) => opts.includeOneShots || isInteractiveRegistration(r),
+  );
   const procs = processes([...new Set(all.map((r) => r.pid))]);
   return all.filter((r) => isLive(r, procs.get(r.pid)));
 };

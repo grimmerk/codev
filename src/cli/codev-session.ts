@@ -37,6 +37,7 @@ import { execFileSync } from 'child_process';
 import * as manager from './account-manager';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
+  isInteractiveRegistration,
   liveRegistrations,
   ProcessInfo,
   readAncestors,
@@ -692,8 +693,11 @@ const oneTurnCommandOf = (
   s: CliSession,
   accounts: IdentityAccount[],
   anchorDir: string,
+  // Running as a one-shot (`claude -p --resume`): not `live` in a list, but
+  // a second writer all the same.
+  runningHeadless: boolean,
 ): string | null => {
-  if (s.live || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
+  if (s.live || runningHeadless || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
     return null;
   }
   const account = accounts.find((a) => a.label === s.accountLabel);
@@ -742,10 +746,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   // One index for the whole run: every lookup below shares it.
   const index = createTranscriptIndex();
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
-  // Which sessions are running: read once, on first need.
+  // Which sessions are running, one-shots included: read once, on first need.
   let runningCache: Registration[] | null = null;
+  const runningAll = (accounts: IdentityAccount[]): Registration[] =>
+    (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses, {
+      includeOneShots: true,
+    }));
+  /** The running sessions a list shows: one-shots left out. */
   const running = (accounts: IdentityAccount[]): Registration[] =>
-    (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses));
+    runningAll(accounts).filter(isInteractiveRegistration);
   const emit = (value: unknown, text: () => void): void => {
     if (pretty) text();
     else out(JSON.stringify(value));
@@ -939,7 +948,14 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
         if (cmd === 'show') {
           const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
-          const oneTurn = matches.map((s) => oneTurnCommandOf(s, accounts, deps.anchorDir()));
+          const oneTurn = matches.map((s) =>
+            oneTurnCommandOf(
+              s,
+              accounts,
+              deps.anchorDir(),
+              runningAll(accounts).some((r) => r.sessionId === s.sessionId),
+            ),
+          );
           const memory = deps.memoryChanges?.(matches.map((s) => s.sessionId));
           const memoryOf = (i: number): number | null | undefined =>
             memory === undefined ? undefined : memory === null ? null : (memory[matches[i].sessionId] ?? 0);
