@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FullTextSnippet } from './cli/full-text-view';
-import { displaySnippet, itemAtOffset, jumpOf, pickResultSnippets, snippetKindLabel } from './search-result-snippets';
+import {
+  displaySnippet,
+  itemAtOffset,
+  itemAtTime,
+  jumpOf,
+  pickResultSnippets,
+  plainMatchLabel,
+  promptJump,
+  snippetKindLabel,
+} from './search-result-snippets';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
   role: 'assistant',
@@ -93,5 +102,37 @@ describe('itemAtOffset', () => {
   it('is null when every loaded item is after the line', () => {
     expect(itemAtOffset(ids, 99)).toBeNull();
     expect(itemAtOffset([], 5)).toBeNull();
+  });
+});
+
+describe('plain-search lines', () => {
+  it('use the full-text names for the same ideas', () => {
+    expect(plainMatchLabel('prompt')).toBe(snippetKindLabel({ role: 'user' }));
+    expect(plainMatchLabel('assistant')).toBe(snippetKindLabel({ role: 'assistant' }));
+    expect(plainMatchLabel('reply')).toBe('claude said');
+    expect(plainMatchLabel('path')).toBe('path');
+  });
+
+  it('jump by the prompt time, with the first word in Find', () => {
+    expect(promptJump(1000, ['retry', 'loop'])).toEqual({ at: 1000, find: 'retry' });
+    expect(promptJump(1000, [])).toEqual({ at: 1000 });
+    expect(promptJump(0, ['retry'])).toBeNull();
+  });
+});
+
+describe('itemAtTime', () => {
+  const items = [
+    { id: '10:t', kind: 'user', timestamp: '2026-11-01T10:00:00.000Z' },
+    { id: '20:t', kind: 'assistant', timestamp: '2026-11-01T10:00:00.400Z' },
+    { id: '30:t', kind: 'user', timestamp: '2026-11-01T10:05:00.000Z' },
+  ];
+  it('lands on the user message nearest the prompt time', () => {
+    expect(itemAtTime(items, Date.parse('2026-11-01T10:00:00.350Z'))).toBe('10:t');
+    expect(itemAtTime(items, Date.parse('2026-11-01T10:04:59.990Z'))).toBe('30:t');
+  });
+
+  it('is null when no user message is within a minute', () => {
+    expect(itemAtTime(items, Date.parse('2026-11-01T10:02:30.000Z'))).toBeNull();
+    expect(itemAtTime([], 5)).toBeNull();
   });
 });

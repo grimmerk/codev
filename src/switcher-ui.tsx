@@ -50,7 +50,7 @@ import { buildProjectOptions, liveCountsByProject, ProjectOption } from './proje
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs } from './cli/full-text-view';
 import { FullTextMatchLines } from './search-result-card';
-import { jumpOf, pickResultSnippets } from './search-result-snippets';
+import { JumpTo, jumpOf, pickResultSnippets, plainMatchLabel, promptJump } from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
   LIVE_PREVIEW_INTERVAL_MS,
@@ -1543,10 +1543,16 @@ function SwitcherApp() {
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
   // ⌘O on a full-text result opens the conversation at its best match.
+  // ⌘O on a plain-search result opens it at the first matching prompt.
   const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
-    if (!t || !isFullTextSearch) return t;
-    const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
-    const jumpTo = best ? jumpOf(best) : null;
+    if (!t) return t;
+    let jumpTo: JumpTo | null = null;
+    if (isFullTextSearch) {
+      const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
+      jumpTo = best ? jumpOf(best) : null;
+    } else if (searchSnippets[t.sessionId]?.hits?.length) {
+      jumpTo = promptJump(searchSnippets[t.sessionId].hits[0].at, highlightNeedles(parsedSearch));
+    }
     return jumpTo ? { ...t, jumpTo } : t;
   };
   const searchHighlightWords = highlightNeedles(parsedSearch);
@@ -5222,6 +5228,7 @@ function SwitcherApp() {
                       // Settings → Session Preview hides still has to be named.
                       const m = searchSnippets[session.sessionId] as SearchHit | undefined;
                       const words = searchHighlightWords;
+                      const selected = index === selectedSessionIndex;
                       const hasWord = (text: string) => {
                         const lower = text.toLowerCase();
                         return words.some((w) => lower.includes(w.toLowerCase()));
@@ -5265,8 +5272,9 @@ function SwitcherApp() {
                         const dupLast = hit.promptIndex === lastIndex && onRow.last;
                         const expanded = expandedHits.has(id);
                         const hasContext = !!(hit.before || hit.after);
-                        const prevHit = () => setHitIndex((h) => ({ ...h, [id]: (k - 1 + hits.length) % hits.length }));
-                        const nextHit = () => setHitIndex((h) => ({ ...h, [id]: (k + 1) % hits.length }));
+                        // Stepping through the other hits happens in the
+                        // conversation (its Find), not on the row (UX proposal A).
+                        const hitJump = promptJump(hit.at, words);
                         const toggleContext = () =>
                           setExpandedHits((prev) => {
                             const next = new Set(prev);
@@ -5278,38 +5286,34 @@ function SwitcherApp() {
                         if (!(dupFirst || dupLast) || hits.length > 1 || expanded) {
                           hitLineShown = true;
                           lines.push(
-                            <div key="hit" style={lineStyle}>
+                            <div
+                              key="hit"
+                              data-search-match-line
+                              style={{ ...lineStyle, cursor: hitJump ? 'pointer' : undefined }}
+                              onMouseDown={hitJump ? keepFocus : undefined}
+                              onClick={
+                                hitJump
+                                  ? (e) => {
+                                      stop(e);
+                                      const t = identityTargetOf(session, customTitles, expiredSessions);
+                                      if (t) identityUi.runAction('conversation', { ...t, jumpTo: hitJump });
+                                    }
+                                  : undefined
+                              }
+                            >
                               <span style={SNIPPET_LINE_STYLE}>
-                                <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
-                                {hits.length > 1 && (
-                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
-                                    {' '}
-                                    <span
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label="Previous hit in this session"
-                                      data-tip="Previous hit in this session"
-                                      style={{ cursor: 'pointer', padding: '0 2px' }}
-                                      onClick={prevHit}
-                                      onKeyDown={onKeyActivate(prevHit)}
-                                    >
-                                      ‹
-                                    </span>
-                                    {k + 1}/{hits.length}
-                                    <span
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label="Next hit in this session"
-                                      data-tip="Next hit in this session"
-                                      style={{ cursor: 'pointer', padding: '0 2px' }}
-                                      onClick={nextHit}
-                                      onKeyDown={onKeyActivate(nextHit)}
-                                    >
-                                      ›
-                                    </span>
-                                  </span>
-                                )}
-                                {hasContext && (
+                                <span
+                                  style={SNIPPET_MARKER_STYLE}
+                                  data-tip={
+                                    `Prompt #${hit.promptIndex + 1}` +
+                                    (hits.length > 1 ? ` · ${hits.length} of your prompts match` : '') +
+                                    (hitJump ? ' · click: open the conversation here (⌘O too); Enter in its Find steps to the next' : '')
+                                  }
+                                >
+                                  {plainMatchLabel('prompt')} #{hit.promptIndex + 1}
+                                  {hits.length > 1 ? ` · ${hits.length}` : ''}
+                                </span>
+                                {hasContext && selected && (
                                   <span
                                     role="button"
                                     tabIndex={0}
@@ -5336,7 +5340,7 @@ function SwitcherApp() {
                               </span>
                             </div>,
                           );
-                          if (expanded && hit.before) {
+                          if (expanded && selected && hit.before) {
                             lines.push(
                               <div key="before" style={lineStyle}>
                                 <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
@@ -5346,7 +5350,7 @@ function SwitcherApp() {
                               </div>,
                             );
                           }
-                          if (expanded && hit.after) {
+                          if (expanded && selected && hit.after) {
                             lines.push(
                               <div key="after" style={lineStyle}>
                                 <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
@@ -5409,13 +5413,14 @@ function SwitcherApp() {
                         lines.push(
                           <div key={`why-${field}`} style={lineStyle}>
                             <span style={SNIPPET_LINE_STYLE}>
-                              <span style={SNIPPET_MARKER_STYLE}>match {field}</span>{' '}
+                              <span style={SNIPPET_MARKER_STYLE}>{plainMatchLabel(field)}</span>{' '}
                               <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(text, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                             </span>
                           </div>,
                         );
                       }
-                      return lines.length > 0 ? <>{lines}</> : null;
+                      // One line per row; all of them on the selected row (P7).
+                      return lines.length > 0 ? <>{selected ? lines : lines.slice(0, 1)}</> : null;
                     })()}
                     {/* Line 3: on a saved-list member, the recap captured
                         with it — Claude Code's own "where we are, what's

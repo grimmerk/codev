@@ -9,10 +9,56 @@ import type { FullTextSnippet } from './cli/full-text-view';
 /** Where a snippet lands in the conversation view (`ConversationTarget.jumpTo`). */
 export interface JumpTo {
   /** Byte offset of the transcript line (the index's `offset`). */
-  offset: number;
+  offset?: number;
+  /**
+   * Epoch ms of a prompt (the plain search's hits come from history.jsonl,
+   * which has no offsets): the user message nearest that time.
+   */
+  at?: number;
   /** Pre-filled in the view's Find box, so ↑↓ steps through the other hits. */
   find?: string;
 }
+
+/** Match lines on the selected row; every other row shows one (UX review P7). */
+export const SELECTED_ROW_LINES = 3;
+
+/**
+ * The marker of a plain-search match line, by the field that matched — the
+ * same names the full-text lines use (UX review F21: one name per idea). Pure.
+ */
+export const plainMatchLabel = (field: string): string =>
+  ({ prompt: 'you said', assistant: 'claude said', reply: 'claude said', path: 'path', recap: 'recap' })[field] ?? field;
+
+/** A plain-search prompt hit's jump, or null when its time is unknown. Pure. */
+export const promptJump = (at: number, words: readonly string[]): JumpTo | null =>
+  at > 0 ? (words[0] ? { at, find: words[0] } : { at }) : null;
+
+/** How close a transcript message must be to a prompt's history time. */
+const PROMPT_TIME_SLACK_MS = 60_000;
+
+/**
+ * The user message a prompt-time jump lands on: the one nearest `at`, within
+ * a minute (history.jsonl and the transcript stamp the same prompt a few
+ * milliseconds apart). Null when none is that close in what is loaded. Pure.
+ */
+export const itemAtTime = (
+  items: readonly { id: string; kind: string; timestamp: string }[],
+  at: number,
+): string | null => {
+  let best: string | null = null;
+  let bestGap = PROMPT_TIME_SLACK_MS + 1;
+  for (const i of items) {
+    if (i.kind !== 'user') continue;
+    const t = Date.parse(i.timestamp);
+    if (!Number.isFinite(t)) continue;
+    const gap = Math.abs(t - at);
+    if (gap < bestGap) {
+      best = i.id;
+      bestGap = gap;
+    }
+  }
+  return best;
+};
 
 /** What a snippet's marker says: who said it, or where a link was. Pure. */
 export const snippetKindLabel = (sn: Pick<FullTextSnippet, 'field' | 'role'>): string => {
