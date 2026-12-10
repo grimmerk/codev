@@ -38,8 +38,13 @@ export const SURFACE = {
   rowSelected: '#222628',
   /** The selected row (a turquoise-tinted graphite). */
   selected: '#064f61',
-  /** A menu or list item under the keyboard cursor (the editor blue). */
-  cursor: '#094771',
+  /**
+   * A menu or palette item under the keyboard cursor. A turquoise-tinted
+   * graphite, so a menu's cursor speaks the same selection language as the
+   * list (it was the editor blue #094771, on which hint grey was 2.9:1).
+   * Hints on it use TEXT.secondary (5.3:1).
+   */
+  cursor: '#1b3035',
 } as const;
 
 /** Lines: rules, borders, outlines. Decoration only — never text. */
@@ -287,6 +292,9 @@ export const CONTRAST_PAIRS: ReadonlyArray<readonly [string, string, string]> = 
   [TEXT.hint, SURFACE.rowSelected, 'selected Sessions row hint'],
   [STATE.list.text, SURFACE.rowSelected, 'selected Sessions row last reply'],
   [TEXT.body, SURFACE.cursor, 'menu item under the cursor'],
+  [TEXT.primary, SURFACE.cursor, 'menu item label under the cursor'],
+  [TEXT.secondary, SURFACE.cursor, 'menu hint under the cursor'],
+  [TEXT.raisedHint, SURFACE.cursor, 'palette description under the cursor'],
   [TEXT.body, SURFACE.base, 'conversation text'],
   [TEXT.secondary, SURFACE.list, 'row path'],
   [TEXT.secondary, SURFACE.panel, 'inactive header tab'],

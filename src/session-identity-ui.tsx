@@ -518,7 +518,7 @@ const SessionContextMenu: FC<{
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   textAlign: 'right',
-                  color: item.disabled ? TEXT.disabled : DIM,
+                  color: item.disabled ? TEXT.disabled : i === active ? TEXT.secondary : DIM,
                   fontSize: FONT.xs,
                   fontFamily: item.hint ? undefined : MONO,
                 }}

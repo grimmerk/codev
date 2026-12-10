@@ -605,7 +605,7 @@ export const CommandPalette = ({
             >
               <span
                 style={{
-                  color: disabled ? TEXT.hint : TEXT.primary,
+                  color: disabled ? (active ? TEXT.secondary : TEXT.hint) : TEXT.primary,
                   fontSize: FONT.heading,
                   whiteSpace: 'nowrap',
                 }}
@@ -618,7 +618,7 @@ export const CommandPalette = ({
               </span>
               <span
                 style={{
-                  color: disabled ? STATE.pin.text : '#999',
+                  color: disabled ? STATE.pin.text : TEXT.raisedHint,
                   fontSize: FONT.sm,
                   flex: 1,
                   overflow: 'hidden',
