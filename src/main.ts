@@ -1027,6 +1027,8 @@ ipcMain.handle('accounts-get', () => {
       ok: true,
       accounts: accountManager.listAccounts(),
       shellInstalled: accountManager.isShellHookInstalled(),
+      // Every change below is refused in a test instance: say so up front.
+      readOnlyInstance: INSTANCE_NAME || undefined,
     };
   } catch (error) {
     return { ok: false, error: (error as Error).message };

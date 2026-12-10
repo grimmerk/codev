@@ -76,6 +76,8 @@ interface IElectronAPI {
     error?: string;
     accounts?: CodevAccountInfo[];
     shellInstalled?: boolean;
+    /** Set in a test instance (its name): account changes are refused there. */
+    readOnlyInstance?: string;
   }>;
   addAccount: (label: string, anchorName?: string) => Promise<{
     ok: boolean;
