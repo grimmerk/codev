@@ -106,6 +106,16 @@ export interface ParsedQuery {
    */
   text: string[];
   /**
+   * `link:` values (lowercased): a link to find ANYWHERE in a transcript —
+   * prose, tool calls and tool results — through the same index's `links`
+   * field (native/codev-index/src/links.rs). A pasted Slack or GitHub link,
+   * or `owner/repo#N`, matches exactly (a Slack thread read through a tool
+   * call, with no URL in the transcript, included); anything else is a
+   * substring (`link:slack`, `link:C0123ABCD`). Like `text:`, a separate
+   * result mode.
+   */
+  link: string[];
+  /**
    * Terms recognised as operators whose value could not be used
    * (`after:soon`, `has:tea`, `title:`). Dropped from matching and reported,
    * so the search box can say so rather than silently ignoring them.
@@ -120,11 +130,17 @@ export const emptyQuery = (): ParsedQuery => ({
   has: [],
   is: [],
   text: [],
+  link: [],
   ignored: [],
 });
 
 /** Does the query ask the full-text index (`text:`)? Then results come from it. */
-export const hasFullText = (q: ParsedQuery): boolean => q.text.length > 0;
+export const hasFullText = (q: ParsedQuery): boolean =>
+  q.text.length > 0 || q.link.length > 0;
+
+/** The `link:` values the index binary gets, one `--link` each. Pure. */
+export const linkValuesOf = (q: ParsedQuery): string[] =>
+  q.link.map((v) => v.replace(/"/g, '').trim()).filter(Boolean);
 
 /**
  * The query the index binary runs: every `text:` value, ANDed; a value with
@@ -289,6 +305,7 @@ const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'after',
   'before',
   'text',
+  'link',
 ]);
 
 /** Is this token itself an operator (`is:live`), rather than a plain value? */
@@ -337,6 +354,14 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
   for (let i = 0; i < tokens.length; i++) {
     const raw = tokens[i].text;
     const token = raw.toLowerCase();
+    // `link:<url>` first: a pasted GitHub link is the VALUE here, not a PR
+    // reference of its own.
+    if (token.startsWith('link:') && token.length > 'link:'.length) {
+      const v = token.slice('link:'.length).replace(/"/g, '').trim();
+      if (v) q.link.push(v);
+      else q.ignored.push(raw);
+      continue;
+    }
     const pr = parsePrRef(token);
     if (pr) {
       q.prRefs.push(pr);
@@ -377,6 +402,10 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
       else q.ignored.push(shown);
     } else if (key === 'text') {
       if (value.replace(/"/g, '').trim()) q.text.push(value);
+      else q.ignored.push(shown);
+    } else if (key === 'link') {
+      // Only `link: <value>` (with a space) reaches here.
+      if (value.replace(/"/g, '').trim()) q.link.push(value.replace(/"/g, '').trim());
       else q.ignored.push(shown);
     } else if (key === 'after' || key === 'before') {
       const t = parseQueryDate(value, now);

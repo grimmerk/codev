@@ -6,7 +6,16 @@
  */
 
 export interface FullTextSnippet {
-  role: 'user' | 'assistant';
+  /**
+   * What matched: a message's `text`, or a `link` anywhere on a transcript
+   * line (then `text` is the matching link terms, and `role` is where the
+   * line came from — `tool_result` and `other` included). Absent from an
+   * index binary older than the `links` field.
+   */
+  field?: 'text' | 'link';
+  role: 'user' | 'assistant' | 'tool_result' | 'other';
+  /** Byte offset of the line in its transcript, for a jump to it. */
+  offset?: number;
   /** ISO time of the message, '' when the record had none. */
   timestamp: string;
   score: number;
@@ -32,6 +41,8 @@ export interface FullTextSession {
 
 export interface FullTextResult {
   query: string;
+  /** The `--link` values, when any were given. */
+  links?: string[];
   totalSessions: number;
   totalHits: number;
   sessions: FullTextSession[];

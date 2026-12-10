@@ -147,6 +147,7 @@ export type FullTextOutcome =
 export const searchTranscriptIndex = (
   query: string,
   limit: number,
+  links: string[] = [],
 ): Promise<FullTextOutcome> => {
   if (!binary) {
     return Promise.resolve({
@@ -162,7 +163,7 @@ export const searchTranscriptIndex = (
   return new Promise((resolve) => {
     const child = execFile(
       binary as string,
-      searchArgs(indexDir, query, limit),
+      searchArgs(indexDir, query, limit, 3, links),
       { timeout: SEARCH_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (searching === child) searching = null;

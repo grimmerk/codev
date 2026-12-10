@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::{Column, StrColumn};
-use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, RegexQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value as _, FAST, STORED, STRING,
 };
@@ -30,13 +30,14 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
 
-use crate::extract::{extract_line, may_hold_message};
+use crate::extract::{extract_line, may_hold_message, Extracted};
+use crate::links::{link_terms, parse_link_query, LinkQuery};
 use crate::time::parse_iso_ms;
 use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -56,6 +57,7 @@ struct Fields {
     ts_iso: Field,
     offset: Field,
     text: Field,
+    links: Field,
 }
 
 fn build_schema() -> (Schema, Fields) {
@@ -79,6 +81,9 @@ fn build_schema() -> (Schema, Fields) {
         // Byte offset of the line in its transcript, for a later "jump to".
         offset: b.add_u64_field("offset", STORED),
         text: b.add_text_field("text", text_opts),
+        // Link terms of the line (links.rs), each one whole and lowercased;
+        // a document holds either `text` (a message) or `links`.
+        links: b.add_text_field("links", STRING | STORED),
     };
     (b.build(), f)
 }
@@ -95,6 +100,7 @@ fn fields_of(schema: &Schema) -> Res<Fields> {
         ts_iso: g("ts_iso")?,
         offset: g("offset")?,
         text: g("text")?,
+        links: g("links")?,
     })
 }
 
@@ -326,6 +332,7 @@ struct Outcome {
     state: FileState,
     kind: Kind,
     added: u64,
+    links_added: u64,
     fork_skipped: u64,
     bytes_read: u64,
 }
@@ -609,7 +616,7 @@ fn index_file(
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-    let (mut added, mut fork_skipped) = (0u64, 0u64);
+    let (mut added, mut links_added, mut fork_skipped) = (0u64, 0u64, 0u64);
     loop {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf).map_err(err("read transcript"))?;
@@ -629,41 +636,63 @@ fn index_file(
         tail_len = tail.len() as u32;
         tail_hash = fnv1a(tail);
         let line = if ended { &buf[..buf.len() - 1] } else { &buf[..] };
-        if !may_hold_message(line) {
+        // Links come from the WHOLE line — tool inputs and results too
+        // (links.rs); a message only from what was said (extract.rs).
+        let links = link_terms(line);
+        let holds_message = may_hold_message(line);
+        if !holds_message && links.is_empty() {
             continue;
         }
-        let text = String::from_utf8_lossy(line);
-        let e = extract_line(&text);
+        let e = if holds_message { extract_line(&String::from_utf8_lossy(line)) } else { Extracted::default() };
         if project.is_empty() {
-            if let Some(cwd) = e.cwd {
-                project = cwd;
+            if let Some(cwd) = &e.cwd {
+                project = cwd.clone();
             }
         }
-        let Some(m) = e.message else { continue };
+        if e.message.is_none() && links.is_empty() {
+            continue;
+        }
         // A /branch copy of a session whose transcript is on disk: that
-        // session's own documents hold this message. (Not an archived copy:
-        // it can predate the message, so it is no evidence of holding it.)
+        // session's own documents hold this line. (Not an archived copy:
+        // it can predate the line, so it is no evidence of holding it.)
         if let Some(parent) = &e.forked_from {
             if parent != &c.session_id && disk_ids.contains(parent) {
                 if !fork_parents.contains(parent) {
                     fork_parents.push(parent.clone());
                 }
-                fork_skipped += 1;
+                if e.message.is_some() {
+                    fork_skipped += 1;
+                }
                 continue;
             }
         }
-        let mut doc = TantivyDocument::default();
-        doc.add_text(f.path, &c.path);
-        doc.add_text(f.session_id, &c.session_id);
-        doc.add_text(f.account, &c.account);
-        doc.add_text(f.project, &project);
-        doc.add_text(f.role, m.role);
-        doc.add_i64(f.ts, parse_iso_ms(&m.timestamp).unwrap_or(0));
-        doc.add_text(f.ts_iso, &m.timestamp);
-        doc.add_u64(f.offset, line_offset);
-        doc.add_text(f.text, &m.text);
-        writer.add_document(doc).map_err(err("add document"))?;
-        added += 1;
+        let base = |role: &str, timestamp: &str| {
+            let mut doc = TantivyDocument::default();
+            doc.add_text(f.path, &c.path);
+            doc.add_text(f.session_id, &c.session_id);
+            doc.add_text(f.account, &c.account);
+            doc.add_text(f.project, &project);
+            doc.add_text(f.role, role);
+            doc.add_i64(f.ts, parse_iso_ms(timestamp).unwrap_or(0));
+            doc.add_text(f.ts_iso, timestamp);
+            doc.add_u64(f.offset, line_offset);
+            doc
+        };
+        if let Some(m) = &e.message {
+            let mut doc = base(m.role, &m.timestamp);
+            doc.add_text(f.text, &m.text);
+            writer.add_document(doc).map_err(err("add document"))?;
+            added += 1;
+        }
+        if !links.is_empty() {
+            let timestamp = e.timestamp.clone().or_else(|| timestamp_of_line(line)).unwrap_or_default();
+            let mut doc = base(link_role(line), &timestamp);
+            for l in &links {
+                doc.add_text(f.links, l);
+            }
+            writer.add_document(doc).map_err(err("add document"))?;
+            links_added += 1;
+        }
     }
     messages += added;
     Ok(Outcome {
@@ -684,9 +713,36 @@ fn index_file(
         },
         kind,
         added,
+        links_added,
         fork_skipped,
         bytes_read: seen - start,
     })
+}
+
+/// Where a link line came from, as far as the raw bytes tell: a tool result
+/// (a user record carrying one), or the record's own role.
+fn link_role(line: &[u8]) -> &'static str {
+    let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
+    if has(b"\"type\":\"tool_result\"") {
+        "tool_result"
+    } else if has(b"\"type\":\"assistant\"") {
+        "assistant"
+    } else if has(b"\"type\":\"user\"") {
+        "user"
+    } else {
+        "other"
+    }
+}
+
+/// The record's `timestamp`, read from the bytes of a line that is not
+/// parsed: the LAST unescaped `"timestamp":"` key (Claude Code writes the
+/// record's own one after its payload). Pure.
+fn timestamp_of_line(line: &[u8]) -> Option<String> {
+    let key = b"\"timestamp\":\"";
+    let at = memchr::memmem::rfind(line, key)? + key.len();
+    let end = at + memchr::memchr(b'"', &line[at..])?;
+    let v = std::str::from_utf8(&line[at..end]).ok()?;
+    (v.len() <= 40).then(|| v.to_string())
 }
 
 /// A file lock held for the life of the value.
@@ -846,7 +902,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                 "new": 0, "appended": 0, "reindexed": 0, "deleted": 0, "keptFromArchive": 0,
                 "unscanned": unscanned.0.len(),
             },
-            "messagesAdded": 0, "bytesRead": 0, "commits": 0,
+            "messagesAdded": 0, "linkDocsAdded": 0, "bytesRead": 0, "commits": 0,
             "tookMs": t0.elapsed().as_millis() as u64,
         }));
     }
@@ -868,7 +924,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
         .and_then(|d| t0.checked_add(d));
     let stopped = AtomicBool::new(false);
     let (mut n_new, mut n_app, mut n_re) = (0usize, 0usize, 0usize);
-    let (mut added, mut forks, mut bytes) = (0u64, 0u64, 0u64);
+    let (mut added, mut links_added, mut forks, mut bytes) = (0u64, 0u64, 0u64, 0u64);
     let mut commits = 0usize;
     let mut failures: Vec<Value> = Vec::new();
     let mut remaining = work.len();
@@ -909,6 +965,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                         Kind::Reindex => n_re += 1,
                     }
                     added += o.added;
+                    links_added += o.links_added;
                     forks += o.fork_skipped;
                     bytes += o.bytes_read;
                     state.files.insert(o.path, o.state);
@@ -950,7 +1007,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
             "unscanned": unscanned.0.len(),
         },
         "failures": failures,
-        "messagesAdded": added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
+        "messagesAdded": added, "linkDocsAdded": links_added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
         "tookMs": t0.elapsed().as_millis() as u64,
     }))
 }
@@ -1213,8 +1270,72 @@ pub fn make_snippet(text: &str, highlights: &[std::ops::Range<usize>], before: u
 pub struct SearchOpts {
     pub index_dir: PathBuf,
     pub query: String,
+    /// `link:` values (links.rs): each one must match a link somewhere in
+    /// the session — ANDed with each other and with `query`, per SESSION
+    /// (a message and a link are different documents).
+    pub links: Vec<String>,
     pub limit: usize,
     pub snippets: usize,
+}
+
+/// One `link:` value as a query on the `links` field. `None` when it can
+/// match nothing (an empty value).
+fn link_query(links: Field, lq: &LinkQuery) -> Res<Option<Box<dyn Query>>> {
+    Ok(match lq {
+        LinkQuery::Keys(ks) => {
+            let subs: Vec<(Occur, Box<dyn Query>)> = ks
+                .iter()
+                .map(|k| {
+                    let q: Box<dyn Query> =
+                        Box::new(TermQuery::new(Term::from_field_text(links, k), IndexRecordOption::Basic));
+                    (Occur::Should, q)
+                })
+                .collect();
+            if subs.is_empty() {
+                None
+            } else {
+                Some(Box::new(BooleanQuery::new(subs)))
+            }
+        }
+        LinkQuery::Substring(s) if s.is_empty() => None,
+        // The term dictionary of `links` is small next to `text`'s (one term
+        // per distinct link), so a substring automaton over it is cheap.
+        LinkQuery::Substring(s) => Some(Box::new(
+            RegexQuery::from_pattern(&format!(".*{}.*", regex::escape(s)), links).map_err(err("link query"))?,
+        )),
+    })
+}
+
+/// The link terms of one document that a `link:` value matched, and where
+/// (byte = UTF-16 offsets: link terms are ASCII).
+fn link_snippet(terms: &[String], lq: &LinkQuery) -> (String, Vec<[usize; 2]>) {
+    let mut text = String::new();
+    let mut hl = Vec::new();
+    let mut shown = 0;
+    for t in terms {
+        let at = match lq {
+            LinkQuery::Keys(ks) => ks.iter().any(|k| k == t).then_some((0, t.len())),
+            LinkQuery::Substring(s) => t.find(s.as_str()).map(|i| (i, i + s.len())),
+        };
+        let Some((a, b)) = at else { continue };
+        if shown == 3 {
+            text.push_str("  …");
+            break;
+        }
+        if shown > 0 {
+            text.push_str("  ");
+        }
+        let base = text.len();
+        text.push_str(t);
+        hl.push([base + a, base + b]);
+        shown += 1;
+    }
+    (text, hl)
+}
+
+enum Part {
+    Text(Box<dyn Query>),
+    Link(Box<dyn Query>, LinkQuery),
 }
 
 pub fn search(opts: &SearchOpts) -> Res<Value> {
@@ -1226,57 +1347,137 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         "indexCheckedAt": iso(read_checked_at(&opts.index_dir).max(state.updated_at)),
         "indexComplete": state.complete,
     });
-    let (query, unsearchable) = build_query(f.text, &opts.query);
-    let Some(query) = query else {
+    let empty = |unsearchable: &[String]| {
         let mut v = json!({ "query": opts.query, "totalSessions": 0, "totalHits": 0, "sessions": [], "tookMs": 0 });
         if !unsearchable.is_empty() {
             // Not indexed (see tokenizer.rs), so no message can hold it.
             v["unsearchable"] = json!(unsearchable);
         }
-        merge_into(&mut v, freshness);
-        return Ok(v);
+        v
     };
+    let mut parts: Vec<Part> = Vec::new();
+    if !opts.query.trim().is_empty() || opts.links.is_empty() {
+        let (query, unsearchable) = build_query(f.text, &opts.query);
+        let Some(query) = query else {
+            let mut v = empty(&unsearchable);
+            merge_into(&mut v, freshness);
+            return Ok(v);
+        };
+        parts.push(Part::Text(query));
+    }
+    for l in &opts.links {
+        let lq = parse_link_query(l);
+        let Some(q) = link_query(f.links, &lq)? else {
+            let mut v = empty(&[]);
+            merge_into(&mut v, freshness);
+            return Ok(v);
+        };
+        parts.push(Part::Link(q, lq));
+    }
     let keep = opts.snippets.max(1);
-    let groups = searcher.search(query.as_ref(), &BySession { keep }).map_err(err("search"))?;
-    let total_hits: u64 = groups.values().map(|a| a.hits as u64).sum();
-    let total_sessions = groups.len();
-    let mut ranked: Vec<(String, Agg)> = groups.into_iter().collect();
-    ranked.sort_by(|a, b| {
+    // Each part grouped by session, then only the sessions every part found.
+    let mut per_part: Vec<HashMap<String, Agg>> = Vec::new();
+    for p in &parts {
+        let q = match p {
+            Part::Text(q) | Part::Link(q, _) => q.as_ref(),
+        };
+        per_part.push(searcher.search(q, &BySession { keep }).map_err(err("search"))?);
+    }
+    let mut combined: Vec<(String, Agg, Vec<Agg>)> = Vec::new();
+    if let Some((first, rest)) = per_part.split_first() {
+        for (sid, a) in first {
+            let mut each = vec![a.clone()];
+            for other in rest {
+                match other.get(sid) {
+                    Some(o) => each.push(o.clone()),
+                    None => break,
+                }
+            }
+            if each.len() != per_part.len() {
+                continue;
+            }
+            let mut total = Agg { best: 0.0, hits: 0, top: Vec::new(), first_ts: 0, last_ts: 0 };
+            for e in &each {
+                total.best += e.best;
+                total.hits += e.hits;
+                if e.first_ts > 0 {
+                    total.first_ts = if total.first_ts == 0 { e.first_ts } else { total.first_ts.min(e.first_ts) };
+                }
+                total.last_ts = total.last_ts.max(e.last_ts);
+            }
+            combined.push((sid.clone(), total, each));
+        }
+    }
+    let total_hits: u64 = combined.iter().map(|c| c.1.hits as u64).sum();
+    let total_sessions = combined.len();
+    combined.sort_by(|a, b| {
         b.1.best.partial_cmp(&a.1.best).unwrap_or(std::cmp::Ordering::Equal).then(b.1.last_ts.cmp(&a.1.last_ts))
     });
-    ranked.truncate(opts.limit);
-    let mut gen = SnippetGenerator::create(&searcher, query.as_ref(), f.text).map_err(err("snippets"))?;
-    gen.set_max_num_chars(usize::MAX / 2);
+    combined.truncate(opts.limit);
+    let mut gen = match parts.iter().find_map(|p| if let Part::Text(q) = p { Some(q) } else { None }) {
+        Some(q) => {
+            let mut g = SnippetGenerator::create(&searcher, q.as_ref(), f.text).map_err(err("snippets"))?;
+            g.set_max_num_chars(usize::MAX / 2);
+            Some(g)
+        }
+        None => None,
+    };
+    // With a text part and link parts, the snippets are shared between them.
+    let per = if parts.len() > 1 { opts.snippets.div_ceil(parts.len()).max(1) } else { opts.snippets };
     let mut sessions = Vec::new();
-    for (sid, a) in ranked {
+    for (sid, a, each) in combined {
         let mut snippets = Vec::new();
         // The session's account and project, from its best hit — read even
         // when no snippets are asked for (`--snippets 0`).
         let (mut account, mut project) = (String::new(), String::new());
-        if let Some((_, addr)) = a.top.first() {
+        if let Some((_, addr)) = each.first().and_then(|e| e.top.first()) {
             let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
             let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
             account = get(f.account);
             project = get(f.project);
         }
-        for (score, addr) in a.top.iter().take(opts.snippets) {
-            let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
-            let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let text = get(f.text);
-            let sn = gen.snippet(&text);
-            let ranges: Vec<std::ops::Range<usize>> = sn
-                .highlighted()
-                .iter()
-                .map(|r| r.start + sn.fragment_range().start..r.end + sn.fragment_range().start)
-                .collect();
-            let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
-            snippets.push(json!({
-                "role": get(f.role),
-                "timestamp": get(f.ts_iso),
-                "score": score,
-                "text": snip,
-                "highlights": hl,
-            }));
+        if opts.snippets > 0 {
+            for (part, agg) in parts.iter().zip(each.iter()) {
+                let mut top = agg.top.clone();
+                if matches!(part, Part::Link(..)) {
+                    // All link hits score alike: show the earliest first.
+                    top.sort_by_key(|(_, addr)| *addr);
+                }
+                for (score, addr) in top.iter().take(per) {
+                    let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
+                    let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let offset = doc.get_first(f.offset).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let (field, snip, hl) = match part {
+                        Part::Text(_) => {
+                            let text = get(f.text);
+                            let Some(g) = gen.as_mut() else { continue };
+                            let sn = g.snippet(&text);
+                            let ranges: Vec<std::ops::Range<usize>> = sn
+                                .highlighted()
+                                .iter()
+                                .map(|r| r.start + sn.fragment_range().start..r.end + sn.fragment_range().start)
+                                .collect();
+                            let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
+                            ("text", snip, hl)
+                        }
+                        Part::Link(_, lq) => {
+                            let terms: Vec<String> =
+                                doc.get_all(f.links).filter_map(|v| v.as_str().map(str::to_string)).collect();
+                            let (snip, hl) = link_snippet(&terms, lq);
+                            ("link", snip, hl)
+                        }
+                    };
+                    snippets.push(json!({
+                        "field": field,
+                        "role": get(f.role),
+                        "timestamp": get(f.ts_iso),
+                        "offset": offset,
+                        "score": score,
+                        "text": snip,
+                        "highlights": hl,
+                    }));
+                }
+            }
         }
         sessions.push(json!({
             "sessionId": sid,
@@ -1291,6 +1492,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
     }
     let mut v = json!({
         "query": opts.query,
+        "links": opts.links,
         "totalSessions": total_sessions,
         "totalHits": total_hits,
         "sessions": sessions,
@@ -1329,7 +1531,9 @@ pub fn stats(index_dir: &Path) -> Res<Value> {
         "schema": state.schema,
         "files": state.files.len(),
         "sessions": sessions.len(),
-        "messages": searcher.num_docs(),
+        // Message documents; the rest are link documents (links.rs).
+        "messages": state.files.values().map(|s| s.messages).sum::<u64>(),
+        "linkDocuments": searcher.num_docs().saturating_sub(state.files.values().map(|s| s.messages).sum::<u64>()),
         "segments": searcher.segment_readers().len(),
         "bytesIndexed": state.files.values().map(|s| s.offset).sum::<u64>(),
         "indexBytes": dir_size(&tantivy_dir(index_dir)),
@@ -1485,7 +1689,7 @@ mod tests {
             self.update_with(None)
         }
         fn search(&self, q: &str) -> Value {
-            search(&SearchOpts { index_dir: self.index_dir(), query: q.into(), limit: 10, snippets: 3 }).unwrap()
+            search(&SearchOpts { index_dir: self.index_dir(), query: q.into(), links: vec![], limit: 10, snippets: 3 }).unwrap()
         }
         fn sessions(&self, q: &str) -> Vec<String> {
             self.search(q)["sessions"]
@@ -2040,7 +2244,7 @@ mod tests {
         let e = Env::new("no-snippets");
         e.write("s1", &lines(&[user("alpha")]));
         e.update();
-        let s = search(&SearchOpts { index_dir: e.index_dir(), query: "alpha".into(), limit: 10, snippets: 0 }).unwrap();
+        let s = search(&SearchOpts { index_dir: e.index_dir(), query: "alpha".into(), links: vec![], limit: 10, snippets: 0 }).unwrap();
         let hit = &s["sessions"][0];
         assert_eq!(hit["account"], "main");
         assert_eq!(hit["project"], "/w/acme");
@@ -2081,5 +2285,119 @@ mod tests {
         let work: Vec<Work> = cs.iter().map(|c| Work { c, kind: Kind::New, prev: None }).collect();
         assert_eq!(batch_end(&work, 0), 2, "a size that is not known is as much as a batch holds");
         assert_eq!(batch_end(&work, 2), 3);
+    }
+
+    // --- link: (links.rs) -------------------------------------------------
+
+    const THREAD_URL: &str = "https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF";
+
+    fn slack_tool_call(channel: &str, ts: &str) -> String {
+        json!({"type":"assistant","timestamp":"2026-11-03T10:00:00.000Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"t1","name":"mcp__plugin_slack_slack__slack_read_thread","input":{"channel_id":channel,"message_ts":ts}}]}}).to_string()
+    }
+    fn tool_result(text: &str) -> String {
+        json!({"type":"user","timestamp":"2026-11-04T10:00:00.000Z","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t1","content":text}]}}).to_string()
+    }
+    fn attachment(text: &str) -> String {
+        json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z","attachment":{"content":text}}).to_string()
+    }
+
+    impl Env {
+        fn link_search(&self, q: &str, links: &[&str]) -> Value {
+            search(&SearchOpts {
+                index_dir: self.index_dir(),
+                query: q.into(),
+                links: links.iter().map(|s| s.to_string()).collect(),
+                limit: 10,
+                snippets: 3,
+            })
+            .unwrap()
+        }
+        fn link_sessions(&self, q: &str, links: &[&str]) -> Vec<String> {
+            let mut v: Vec<String> = self.link_search(q, links)["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["sessionId"].as_str().unwrap().to_string())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+
+    #[test]
+    fn a_pasted_thread_link_finds_the_session_that_only_called_the_slack_tool() {
+        let e = Env::new("link-mcp");
+        e.write("s1", &lines(&[user("summarise that thread"), slack_tool_call("C01ABCDEF", "1733812345.123456")]));
+        e.write("s2", &lines(&[user(&format!("look at {THREAD_URL}"))]));
+        e.write("s3", &lines(&[slack_tool_call("C01ABCDEF", "1733899999.000001")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &[THREAD_URL]), ["s1", "s2"]);
+        let r = e.link_search("", &[THREAD_URL]);
+        let sn = &r["sessions"][0]["snippets"][0];
+        assert_eq!(sn["field"], "link");
+        assert_eq!(sn["text"], "slack:c01abcdef/1733812345.123456");
+        assert_eq!(sn["highlights"], json!([[0, 33]]));
+    }
+
+    #[test]
+    fn links_in_tool_results_and_other_records_are_found_by_substring() {
+        let e = Env::new("link-anywhere");
+        e.write("s1", &lines(&[tool_result("see https://github.com/acme/app/pull/12 for details")]));
+        e.write("s2", &lines(&[attachment("https://docs.example.com/page")]));
+        e.write("s3", &lines(&[user("no links here")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["acme/app#12"]), ["s1"]);
+        assert_eq!(e.link_sessions("", &["github.com/acme"]), ["s1"]);
+        assert_eq!(e.link_sessions("", &["docs.example"]), ["s2"]);
+        assert!(e.link_sessions("", &["acme/app#1"]).is_empty(), "a reference matches its number exactly");
+        let sn = &e.link_search("", &["docs.example"])["sessions"][0]["snippets"][0];
+        assert_eq!(sn["role"], "other");
+        assert_eq!(sn["timestamp"], "2026-11-05T10:00:00.000Z");
+    }
+
+    #[test]
+    fn text_and_link_must_both_hold_in_the_same_session() {
+        let e = Env::new("link-and-text");
+        e.write("s1", &lines(&[user("billing retry"), tool_result("https://example.com/x")]));
+        e.write("s2", &lines(&[user("billing retry")]));
+        e.write("s3", &lines(&[tool_result("https://example.com/x")]));
+        e.update();
+        assert_eq!(e.link_sessions("billing", &["example.com/x"]), ["s1"]);
+        // A link is not text: `text:` does not see the tool result.
+        assert!(e.sessions("example").is_empty());
+    }
+
+    #[test]
+    fn a_link_appended_later_is_indexed_once() {
+        let e = Env::new("link-append");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        e.append("s1", &lines(&[tool_result("https://example.com/late")]));
+        let r = e.update();
+        assert_eq!(r["linkDocsAdded"], 1);
+        assert_eq!(e.link_search("", &["example.com/late"])["totalHits"], 1);
+        let r = e.update();
+        assert_eq!(r["linkDocsAdded"], 0);
+    }
+
+    #[test]
+    fn a_branch_copy_does_not_repeat_its_sources_links() {
+        let e = Env::new("link-fork");
+        e.write("p1", &lines(&[user("https://example.com/shared")]));
+        let copy = json!({"type":"user","forkedFrom":{"sessionId":"p1","messageUuid":"m"},"timestamp":"2026-11-01T10:00:00.000Z",
+            "message":{"content":"https://example.com/shared"}}).to_string();
+        e.write("c1", &lines(&[copy]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["example.com/shared"]), ["p1"]);
+    }
+
+    #[test]
+    fn an_empty_link_value_matches_nothing() {
+        let e = Env::new("link-empty");
+        e.write("s1", &lines(&[tool_result("https://example.com/x")]));
+        e.update();
+        assert!(e.link_sessions("", &[" "]).is_empty());
     }
 }

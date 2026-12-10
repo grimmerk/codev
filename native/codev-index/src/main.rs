@@ -5,6 +5,7 @@
 
 mod extract;
 mod index;
+mod links;
 mod time;
 mod tokenizer;
 
@@ -25,10 +26,13 @@ Usage:
       --archive names the account's directory in CodeV's transcript archive
       (<slug>/<sessionId>.jsonl.zst): a deleted transcript whose archived copy
       exists stays in the index, and one never indexed is read from the copy.
-  codev-index search --index <dir> [--limit N] [--snippets K] [--json] <query>
+  codev-index search --index <dir> [--limit N] [--snippets K] [--link V ...] [--json] [<query>]
       Sessions whose messages hold every word of <query>, best first, with up
       to K snippets each. \"quoted words\" must be adjacent. Highlight offsets
-      are UTF-16 code units into the snippet text.
+      are UTF-16 code units into the snippet text. Each --link V must also
+      match a link anywhere in the session (tool calls and results too): a
+      pasted link or owner/repo#N matches exactly, anything else as a
+      substring. <query> may be empty when --link is given.
   codev-index stats --index <dir>
   codev-index extract --root <label>=<dir> ... [--threads N]
       Measurement aid: extract every message without indexing.
@@ -48,6 +52,7 @@ struct Args {
     max_seconds: Option<f64>,
     threads: usize,
     words: Vec<String>,
+    links: Vec<String>,
 }
 
 /// The index writer's memory budget is capped at 512 MB and tantivy needs at
@@ -66,6 +71,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         max_seconds: None,
         threads: default_threads,
         words: Vec::new(),
+        links: Vec::new(),
     };
     let mut i = 0;
     let value = |i: &mut usize, name: &str| -> Result<String, String> {
@@ -104,6 +110,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 }
                 a.max_seconds = Some(secs)
             }
+            "--link" => a.links.push(value(&mut i, s)?),
             "--json" => {}
             "--" => {
                 a.words.extend(args[i + 1..].iter().cloned());
@@ -149,6 +156,7 @@ fn main() -> ExitCode {
             index::search(&index::SearchOpts {
                 index_dir: dir,
                 query: a.words.join(" "),
+                links: a.links.clone(),
                 limit: a.limit.max(1),
                 snippets: a.snippets.min(10),
             })
