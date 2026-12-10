@@ -131,6 +131,13 @@ export interface BuildListViewArgs {
   activeDetectionReady: boolean;
   /** Live scope (issue #94). Optional so existing callers and tests need no change. */
   liveOnly?: boolean;
+  /**
+   * Is this session waiting for you (status `needs-attention`)? In the live
+   * scope, waiting sessions come first — the scope answers "what is running",
+   * and the first thing to know about that is which of them needs you. Order
+   * within each half is kept (docs/ui-overhaul-2026-12.md).
+   */
+  isWaiting?: (sessionId: string) => boolean;
   /** sessionId -> process facts, from the live-sessions report. */
   liveBySession?: Record<string, LiveRowInfo>;
   /**
@@ -378,6 +385,7 @@ export const buildSessionListView = ({
   minorsExpanded,
   activeDetectionReady,
   liveOnly = false,
+  isWaiting,
   liveBySession = {},
   liveOrphans = [],
   collapsedPinGroups,
@@ -537,10 +545,13 @@ export const buildSessionListView = ({
       shownPid.has(s.sessionId) &&
       (s.__live?.pid === undefined ||
         s.__live.pid === shownPid.get(s.sessionId));
+    const rows = isSearching
+      ? majorSessions
+      : [...majorSessions, ...liveOrphans.filter((s) => !covered(s))];
     displayedSessions = byProject(
-      isSearching
-        ? majorSessions
-        : [...majorSessions, ...liveOrphans.filter((s) => !covered(s))],
+      isWaiting
+        ? [...rows.filter((s) => isWaiting(s.sessionId)), ...rows.filter((s) => !isWaiting(s.sessionId))]
+        : rows,
     );
   } else if (pinnedOnlyActive && !isSearching) {
     // Same reason: scope to the resolved pin set rather than filtering

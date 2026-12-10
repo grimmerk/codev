@@ -1765,6 +1765,7 @@ function SwitcherApp() {
     minorsExpanded,
     activeDetectionReady,
     liveOnly,
+    isWaiting: (id: string) => sessionStatuses[id] === 'needs-attention',
     liveBySession,
     liveOrphans,
     collapsedPinGroups,
