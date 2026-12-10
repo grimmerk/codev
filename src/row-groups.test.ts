@@ -162,4 +162,19 @@ describe('buildSessionListView — by project (#153)', () => {
     expect(ids(v.displayedSessions)).toEqual(['a1', 'b1', 'a2']);
     expect(v.projectGroups).toEqual([]);
   });
+
+  it('…while searching inside it too', () => {
+    const v = build({
+      pinnedOnly: true,
+      isSearching: true,
+      sessions: [a1, b1, a2],
+      pins: {
+        a1: { pinnedAt: '2026-01-01T00:00:00Z', cwd: '/work/app' },
+        b1: { pinnedAt: '2026-01-02T00:00:00Z', cwd: '/work/billing' },
+        a2: { pinnedAt: '2026-01-03T00:00:00Z', cwd: '/work/app' },
+      },
+    });
+    expect(ids(v.displayedSessions)).toEqual(['a1', 'b1', 'a2']);
+    expect(v.projectGroups).toEqual([]);
+  });
 });
