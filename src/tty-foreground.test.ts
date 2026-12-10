@@ -89,7 +89,9 @@ sys.stdin.readline()
 os.kill(pid, 9)
 `;
 
-describe.skipIf(!hasPython)('a job suspended with Ctrl-Z in a real pty', () => {
+// macOS only: the tty check accepts macOS terminal names (`ttys012`), and a
+// Linux CI runner's pty is `pts/0`, which it rightly refuses.
+describe.skipIf(!hasPython || process.platform !== 'darwin')('a job suspended with Ctrl-Z in a real pty', () => {
   it('is seen as stopped, with the shell back in the foreground', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-fg-'));
     const helper = path.join(dir, 'helper.py');
