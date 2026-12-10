@@ -50,6 +50,11 @@ import { buildProjectOptions, liveCountsByProject, ProjectOption } from './proje
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
+import {
+  LIVE_PREVIEW_INTERVAL_MS,
+  mergeChangedResponses,
+  workingSessionsToRefresh,
+} from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
 import { sessionsEmptyMessage } from './sessions-empty-state';
@@ -1065,6 +1070,27 @@ function SwitcherApp() {
   // The idle timestamp last seen per session (idle-refresh.ts); null until
   // the first status snapshot is the baseline.
   const idleSeenRef = useRef<IdleSeen | null>(null);
+  // #105: a working session's reply line follows its transcript — one timer
+  // for the list, reading only the working sessions (live-preview.ts).
+  useEffect(() => {
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      const working = workingSessionsToRefresh(rawStatusesRef.current, allSessionsRef.current);
+      if (working.length === 0) return;
+      inFlight = true;
+      window.electronAPI
+        .loadLastAssistantResponses(working)
+        .then((fresh: Record<string, string>) => {
+          setAssistantResponses((prev: Record<string, string>) => mergeChangedResponses(prev, fresh));
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, LIVE_PREVIEW_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
   const sessionSearchRef2 = useRef(''); // tracks current search value for use in closures
   const deepSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepSearchSeqRef = useRef(0);
