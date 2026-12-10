@@ -43,6 +43,9 @@ not on `main`; each feature landed as its own merge commit, so any one of them c
 | 27 | Search bar as a command line | Command palette: `>` prefix, `⌘K`, global `⌃⌘K`; refs #66 §6 | PR #213 |
 | — | Speed on a loaded machine | Window open to fully loaded 882 → 110 ms (median); Rust not needed beyond the index | PR #219 |
 | — | Review follow-ups | cubic rounds 1–2, independent security and data reviews, local CodeRabbit CLI | #203 #209 #210 #218 #220 #221 |
+| — | Integration QA of the whole branch | 11 bugs fixed (an open layer now owns the keyboard; "just now" timestamps; expired sessions cannot be replied to; …) | PR #222 |
+| — | More issues | #163 accounts.sh self-check · #161 cmux warning · #105 live row preview · #159 docs · #167 resume a Desktop session in a terminal · #142 C1 "Branched from" | PR #223 #224 #225 #226 #228 #229 |
+| — | Safe subset of the UI/UX proposals | contrast floor, steady search row, placeholder, cheat-sheet table, terminal badge only when terminals differ, group chips on hover | PR #227 |
 
 ## 2. Ideas not built, with recommendations
 
@@ -87,7 +90,8 @@ Accessibility permission).
 3. **`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`** stays set; while it is set, the Term tab's OSC 7501 support (#199) is inert.
 4. **Remote access cookie** was renamed to `__Host-codev_remote` (#209): any device paired before must pair again.
 5. **Six cubic threads left open** on #186, #188, #199, #203 (procStart check against pid reuse; stable-Ghostty directory fallback; stale detection race).
-6. **Close #178 and #133?** Measured: no failed listings in 472 records; the last-known badge is already shown first.
+6. **Close #178, #133 and #106?** Measured: no failed listings in 472 records; the last-known badge is already shown first; tab switching is 6–49 ms median on the current branch.
+10. **#228 refuses** to resume a Claude Desktop session in a terminal while Desktop runs it (the issue allowed warn-or-refuse).
 7. **Transcript archive** (#204) is off by default; turning it on archives ~4.5 GB into ~1 GB here (first run ~3.5 min of CPU).
 8. **UI/UX proposals** (`docs/ui-ux-review-2026-12.md`, 13 items) and the **split refactor** (#208, run on `main` after the selection).
 9. **Version number** for the release: nothing was bumped; all entries are under `## Unreleased`.
