@@ -9,6 +9,7 @@ import {
   UserPromptPreview,
 } from './session-preview';
 import RemoteAccessSettings from './RemoteAccessSettings';
+import { formatAccelerator } from './key-labels';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -23,6 +24,58 @@ const THEME = {
     warning: '#e05252',
   },
 };
+
+// Settings → Shortcuts: the in-app keys (not editable), one section per
+// place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
+// Enter, ⌘D, ⌘G), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C) and
+// session-conversation-ui.tsx (the conversation view).
+const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
+  {
+    title: 'Tab Switching',
+    rows: [
+      { keys: 'Tab', label: 'Projects ↔ Sessions' },
+      { keys: '⌃Tab', label: 'Cycle All Tabs' },
+      { keys: '⌘[ / ⌘]', label: 'Prev / Next Tab' },
+      { keys: '⌘1 / 2 / 3', label: 'Jump to Tab' },
+    ],
+  },
+  {
+    title: 'Selected Session',
+    where: 'in Sessions',
+    rows: [
+      { keys: '↩', label: 'Switch to it (or resume)' },
+      { keys: '⌘O', label: 'Conversation + Reply' },
+      { keys: '⌘I', label: 'Details Overlay' },
+      { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
+      { keys: '⌘D', label: 'Pin / Unpin' },
+      { keys: '⌘G', label: 'Move to a Pin Group' },
+      { keys: '⇧⌘D', label: 'Hide / Unhide' },
+      { keys: '⇧⌘C', label: 'Copy Reference (title + id)' },
+      { keys: 'Right-click', label: 'Copy Menu' },
+    ],
+  },
+  {
+    title: 'Conversation',
+    where: '⌘O',
+    rows: [
+      { keys: '⌘F', label: 'Find' },
+      { keys: '↩ / ⇧↩', label: 'Next / Previous Match (in Find)' },
+      { keys: '↩', label: 'Send the Reply' },
+      { keys: '⇧↩', label: 'New Line in the Reply' },
+      { keys: 'Esc', label: 'Close' },
+    ],
+  },
+  {
+    title: 'Claude Session Launch',
+    where: 'in Projects',
+    rows: [
+      { keys: '⌘↩', label: 'New Claude Session' },
+      { keys: '⌥⌘↩', label: 'New Claude Session, Pick the Account' },
+      { keys: '⇧↩', label: 'New Claude (CodeV Term)' },
+      { keys: '⌘Click', label: 'New Claude Session' },
+    ],
+  },
+];
 
 const selectStyle: React.CSSProperties = {
   backgroundColor: '#333',
@@ -542,14 +595,8 @@ const PopupDefaultExample = ({
     window.electronAPI.setLoginItemSettings(checked);
   };
 
-  const acceleratorToDisplay = (acc: string): string => {
-    return acc
-      .replace(/Command/g, '\u2318')
-      .replace(/Control/g, '\u2303')
-      .replace(/Alt/g, '\u2325')
-      .replace(/Shift/g, '\u21E7')
-      .replace(/\+/g, '+');
-  };
+  // macOS order and spelling (\u2303\u2325\u21E7\u2318, no "+"), the same as the header's.
+  const acceleratorToDisplay = (acc: string): string => formatAccelerator(acc);
 
   const keyEventToAccelerator = (e: React.KeyboardEvent): string | null => {
     e.preventDefault();
@@ -738,7 +785,9 @@ const PopupDefaultExample = ({
                   padding: '6px 12px',
                   fontSize: '12px',
                   border: 'none',
-                  outline: 'none',
+                  // No `outline: none`: a mouse click shows no ring
+                  // (:focus-visible), and a keyboard user needs to see where
+                  // focus is.
                   cursor: 'pointer',
                   backgroundColor: 'transparent',
                   color: settingsTab === tab ? THEME.primary : '#888',
@@ -1644,7 +1693,7 @@ const PopupDefaultExample = ({
                     {shortcutError || 'Press keys...'}
                   </div>
                 ) : (
-                  <span style={{ fontSize: '12px', color: THEME.text.secondary, fontFamily: 'monospace' }}>
+                  <span style={{ fontSize: '12px', color: THEME.text.secondary, minWidth: '52px' }}>
                     {acceleratorToDisplay(shortcuts[row.key as keyof typeof shortcuts])}
                   </span>
                 )}
@@ -1670,48 +1719,25 @@ const PopupDefaultExample = ({
                 </span>
               </div>
             ))}
-            <div style={{ borderTop: '1px solid #333', marginTop: '8px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Tab Switching</span>
-              {[
-                { keys: 'Tab', label: 'Projects \u2194 Sessions' },
-                { keys: '\u2303+Tab', label: 'Cycle All Tabs' },
-                { keys: '\u2318+[ / ]', label: 'Prev / Next Tab' },
-                { keys: '\u2318+1/2/3', label: 'Jump to Tab' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ borderTop: '1px solid #333', marginTop: '6px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Selected Session <span style={{ color: '#555' }}>(in Sessions)</span></span>
-              {[
-                { keys: '\u2318+\u2192 / \u2190', label: 'Details Under Row / Close' },
-                { keys: '\u2318+I', label: 'Details Overlay' },
-                { keys: '\u2318+O', label: 'Conversation + Reply' },
-                { keys: '\u2318+\u21E7+C', label: 'Copy Reference (title + id)' },
-                { keys: 'Right-click', label: 'Copy Menu' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ borderTop: '1px solid #333', marginTop: '6px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Claude Session Launch <span style={{ color: '#555' }}>(in Projects)</span></span>
-              {[
-                { keys: '\u2318+Enter', label: 'New Claude Session' },
-                { keys: '\u21E7+Enter', label: 'New Claude (CodeV Term)' },
-                { keys: '\u2318+Click', label: 'New Claude Session' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
+            {/* Every in-app key, one table per place it works. Keys are
+                written the macOS way (⌃⌥⇧⌘, no "+"), in the UI font: in the
+                monospace font ⌘+O read as ⌘+0. */}
+            {KEY_SECTIONS.map((section, i) => (
+              <div
+                key={section.title}
+                style={{ borderTop: '1px solid #333', marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
+              >
+                <span style={{ fontSize: '11px', color: '#888' }}>
+                  {section.title} {section.where && <span style={{ color: '#777' }}>({section.where})</span>}
+                </span>
+                {section.rows.map((row) => (
+                  <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '1px 0' }}>
+                    <span style={{ fontSize: '11px', color: '#bbb', whiteSpace: 'nowrap' }}>{row.keys}</span>
+                    <span style={{ fontSize: '11px', color: '#888', textAlign: 'right' }}>{row.label}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
           </div>
           )}
 

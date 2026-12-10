@@ -2,6 +2,17 @@
  * Turns remote access on and off: the loopback server, the one Tailscale
  * Serve entry CodeV owns, and the config file. No Electron imports — main.ts
  * passes in the data providers and registers the IPC handlers.
+ *
+ * The Serve entry lives only while CodeV does: `start` (app launch, when
+ * remote access is on) adds it once the loopback server is listening, and
+ * `shutdownSync` (app quit) removes it. An entry left behind while CodeV is
+ * not running would proxy the tailnet to a loopback port that ANY local
+ * process could then listen on — another macOS user included — and collect
+ * the paired devices' cookies. (Serving to a unix socket in a 0700
+ * directory would close that without the churn, but measured on Tailscale
+ * 1.106.4, the macOS app's sandboxed network extension answers 502 for every
+ * `unix:` target, even a world-accessible socket.) A crash or `kill -9`
+ * still leaves the entry until the next start or quit.
  */
 import type * as http from 'http';
 
@@ -27,6 +38,7 @@ import {
   planEnable,
   readJson,
   runTailscale,
+  runTailscaleSync,
   ServeEntry,
 } from './tailscale';
 
@@ -59,6 +71,8 @@ export interface ControllerDeps {
   configPath?: string;
   findBin?: () => string | null;
   run?: typeof runTailscale;
+  /** The same CLI, synchronously: used at quit, when nothing async finishes. */
+  runSync?: typeof runTailscaleSync;
   log?: (msg: string) => void;
 }
 
@@ -66,6 +80,7 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   const configPath = deps.configPath ?? getRemoteAccessConfigPath();
   const findBin = deps.findBin ?? (() => findTailscale());
   const run = deps.run ?? runTailscale;
+  const runSync = deps.runSync ?? runTailscaleSync;
   const log = deps.log ?? ((m: string) => console.log(`[remote-access] ${m}`));
   let cfg: RemoteAccessConfig = readRemoteAccessConfig(configPath);
   let server: http.Server | null = null;
@@ -194,8 +209,10 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
 
       changing = true;
       binUsed = bin;
-      // The entry for a previous port goes first — only if it is still ours.
-      if (cfg.enabled && (cfg.httpsPort !== httpsPort || cfg.localPort !== localPort)) {
+      // The entry for a previous port goes first — only if it is still ours
+      // (removeOurEntry checks). Also when remote access is off: a disable
+      // whose removal failed leaves the entry behind, untracked.
+      if (cfg.httpsPort !== httpsPort || cfg.localPort !== localPort) {
         await removeOurEntry(bin, cfg.httpsPort, cfg.localPort);
       }
 
@@ -257,10 +274,10 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   };
 
   /**
-   * At app start: bring the local server back if remote access is on. The
-   * Serve entry is NOT re-created here — tailscaled keeps `--bg` entries
-   * across restarts, and changing tailnet config without a click would be a
-   * surprise. A missing entry shows in Settings with how to fix it.
+   * At app start, when remote access is on: the local server first, then the
+   * Serve entry `shutdownSync` removed at the last quit — only once the
+   * server is listening (if the port is taken, something else would get the
+   * tailnet's requests), and only on a port nothing else holds.
    */
   const start = async (): Promise<void> => {
     cfg = readRemoteAccessConfig(configPath);
@@ -270,6 +287,52 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     } catch (err: any) {
       lastError = err?.message || String(err);
       log(`start failed: ${lastError}`);
+      return;
+    }
+    try {
+      const { bin, self } = await tailscaleInfo();
+      if (!bin || !self || self.backendState !== 'Running') {
+        throw new Error('Tailscale is not running; the Serve entry was not added');
+      }
+      const entry = await serveEntry(bin, cfg.httpsPort, cfg.localPort);
+      if (!entry) throw new Error('could not read tailscale serve status');
+      const plan = planEnable(entry, cfg.httpsPort);
+      if (plan.action === 'refuse') throw new Error(plan.reason);
+      if (plan.action === 'apply') {
+        const r = await run(bin, enableArgs(cfg.httpsPort, cfg.localPort));
+        const after = await serveEntry(bin, cfg.httpsPort, cfg.localPort);
+        if (!r.ok || after?.kind !== 'ours') {
+          throw new Error(`tailscale serve did not take effect: ${r.stderr.trim() || 'entry not found afterwards'}`);
+        }
+        log(`serving https port ${cfg.httpsPort} → 127.0.0.1:${cfg.localPort}`);
+      }
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      log(`start: ${lastError}`);
+    }
+  };
+
+  /**
+   * At app quit: remove CodeV's Serve entry if — and only if — it is still
+   * ours, so nothing on the tailnet reaches the loopback port while CodeV is
+   * not the one listening there. Synchronous (a quitting app does not wait
+   * for promises); two CLI calls, a few hundred ms. Remote access stays ON
+   * in the config, so the next start brings it back. Never throws.
+   */
+  const shutdownSync = (): void => {
+    if (!cfg.enabled) return;
+    try {
+      const bin = findBin();
+      if (!bin) return;
+      const status = runSync(bin, ['serve', 'status', '--json']);
+      if (!status.ok) throw new Error('could not read tailscale serve status');
+      const plan = planDisable(classifyServeEntry(JSON.parse(status.stdout || '{}'), cfg.httpsPort, cfg.localPort));
+      if (plan.action !== 'apply') return;
+      const r = runSync(bin, disableArgs(cfg.httpsPort));
+      if (!r.ok) throw new Error(`tailscale serve off failed: ${r.stderr.trim()}`);
+      log(`quit: removed serve entry on https port ${cfg.httpsPort}`);
+    } catch (err: any) {
+      log(`quit: ${err?.message || String(err)}`);
     }
   };
 
@@ -279,6 +342,7 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     disable,
     rotateToken,
     start,
+    shutdownSync,
     stop: stopServer,
     /** For tests. */
     config: () => cfg,

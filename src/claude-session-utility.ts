@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
+import { parseCmuxTree } from './cmux-tree';
 import {
   CodevAccount,
   getAccounts,
@@ -2838,28 +2839,9 @@ export const openSessionInCmux = async (
         return;
       }
 
-      // Parse tree into workspace→surface structure for precise matching.
-      // Each workspace line is followed by its surface lines.
-      const treeLines = treeOutput.split('\n');
-      let currentWorkspace: string | null = null;
-      const parsedTree: { wsId: string; surfaces: { surfaceId: string; title: string; tty: string }[] }[] = [];
-      for (const line of treeLines) {
-        const wsMatch = line.match(/workspace (workspace:\d+)/);
-        if (wsMatch) {
-          currentWorkspace = wsMatch[1];
-          parsedTree.push({ wsId: currentWorkspace, surfaces: [] });
-        }
-        const surfaceMatch = line.match(/surface (surface:\d+)/);
-        if (surfaceMatch && parsedTree.length > 0) {
-          const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-          const ttyMatch = line.match(/tty=(\S+)/);
-          parsedTree[parsedTree.length - 1].surfaces.push({
-            surfaceId: surfaceMatch[1],
-            title: titleMatch ? titleMatch[1] : line,
-            tty: ttyMatch ? ttyMatch[1] : '',
-          });
-        }
-      }
+      // Parse tree into workspace→surface structure for precise matching
+      // (cmux-tree.ts: ids from the line start, tty only after the title).
+      const parsedTree = parseCmuxTree(treeOutput);
 
       // Layer 1: Title matching (most precise for same-cwd + multi-tab)
       if (customTitle) {
@@ -2882,7 +2864,7 @@ export const openSessionInCmux = async (
         if (ttyOutput) {
           for (const ws of parsedTree) {
             for (const surface of ws.surfaces) {
-              if (surface.tty && surface.tty.endsWith(ttyOutput)) {
+              if (surface.tty && surface.tty.replace(/^\/dev\//, '') === ttyOutput.replace(/^\/dev\//, '')) {
                 console.log('[cmux] matched surface by TTY:', surface.surfaceId, 'in', ws.wsId, 'tty=', surface.tty);
                 timing?.set({ branch: 'tty' });
                 await selectAndActivate(ws.wsId, surface.surfaceId);
@@ -3009,7 +2991,7 @@ export const resumeSessionWithPrompt = async (
         return {
           ok: false,
           via,
-          message: "CodeV's Term tab is busy with another claude; close it there first, or pick another terminal in Settings.",
+          message: "CodeV's Term tab is not at a shell prompt (a claude or another program has it); finish that first, or pick another terminal in Settings.",
         };
       }
     } else {

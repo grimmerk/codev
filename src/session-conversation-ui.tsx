@@ -22,6 +22,7 @@ import remarkGfm from 'remark-gfm';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
+import { replyDrafts } from './reply-drafts';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -329,7 +330,8 @@ export const SessionConversation: FC<{
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [find, setFind] = useState('');
   const [findAt, setFindAt] = useState(0);
-  const [reply, setReply] = useState('');
+  // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
+  const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
@@ -479,7 +481,7 @@ export const SessionConversation: FC<{
     setFindAt((i) => (Math.min(i, matches.length - 1) + delta + matches.length) % matches.length);
   };
 
-  const send = async (extra: { confirmBusy?: boolean; resumeIfNotRunning?: boolean } = {}) => {
+  const send = async (extra: { confirmBusy?: string; resumeIfNotRunning?: boolean } = {}) => {
     const text = reply;
     if (!text.trim() || sending) return;
     setSending(true);
@@ -494,6 +496,8 @@ export const SessionConversation: FC<{
         },
         text,
       );
+      // Before the alive check: a reply sent after the view closed is still sent.
+      if (result.ok) replyDrafts.clear(target.sessionId);
       if (!alive.current) return;
       if (!result.ok && (result.via === 'confirm-busy' || result.via === 'confirm-resume')) {
         setPending(result);
@@ -517,7 +521,9 @@ export const SessionConversation: FC<{
 
   const confirmPending = () => {
     if (!pending) return;
-    send(pending.via === 'confirm-busy' ? { confirmBusy: true } : { resumeIfNotRunning: true });
+    // The confirmation names the state it was shown for; main refuses it
+    // for any other state (session-reply.ts).
+    send(pending.via === 'confirm-busy' ? { confirmBusy: pending.confirmKey ?? '' } : { resumeIfNotRunning: true });
   };
 
   // Hidden without memsaga, and for a session it recorded nothing for.
@@ -712,6 +718,7 @@ export const SessionConversation: FC<{
             placeholder="Reply to this session… (Enter sends, ⇧Enter new line)"
             onChange={(e) => {
               setReply(e.target.value);
+              replyDrafts.set(target.sessionId, e.target.value);
               // A confirmation was for the text as it was.
               if (pending) setPending(null);
             }}
@@ -739,7 +746,8 @@ export const SessionConversation: FC<{
           </button>
         </div>
         <div style={{ fontSize: '10px', color: '#666', marginTop: '4px' }}>
-          Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes.
+          Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc
+          closes and keeps an unsent reply.
         </div>
       </div>
     </div>

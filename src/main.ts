@@ -127,14 +127,15 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
+import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
-  isReadableTranscriptPath,
+  isReadableTranscriptFile,
   readTranscriptPage,
   readTranscriptTail,
 } from './transcript-pages';
-import { initRemoteAccess } from './remote-access/main-wiring';
+import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   searchTranscriptIndex,
@@ -200,7 +201,10 @@ if (!gotInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    // Before startup finishes there is no tray yet and nothing to show.
+    // The tray is made last in startup, after the local server is up. The
+    // window exists before that, but its first API calls would fail, so a
+    // relaunch during startup shows nothing (normal mode shows the window
+    // once startup is done anyway).
     if (tray) showSwitcherWindow();
   });
 }
@@ -2600,6 +2604,9 @@ app.once('before-quit', () => {
   // An archive run stops between files; a half-written copy is a temp file
   // that is never renamed into place.
   stopTranscriptArchiver();
+  // Nothing on the tailnet may reach the loopback port once CodeV is not the
+  // one listening on it (docs/remote-access-design.md § Threat model).
+  shutdownRemoteAccess();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2608,7 +2615,8 @@ ipcMain.handle('get-app-version', () => {
 
 // Auto-update IPC handlers
 ipcMain.on('check-for-update', () => {
-  if (!isMAS()) {
+  // A test instance never set up the updater (see the auto-update block).
+  if (!isMAS() && !INSTANCE_NAME) {
     try {
       autoUpdater.checkForUpdates();
     } catch (e) {
@@ -2686,12 +2694,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     });
     const spawned = ptyProcess;
     ptyProcess.onExit(() => {
+      // A kill-and-respawn fires this after the new pty exists: the handle,
+      // the exit notice and the program status are the new pty's, so leave
+      // them alone. After a plain kill (`terminal-kill` nulls the handle
+      // first) this is still the current pty's exit.
+      if (ptyProcess !== null && ptyProcess !== spawned) return;
       switcherWindow?.webContents.send('terminal-exit');
-      // A kill-and-respawn fires this after the new pty exists: its
-      // program status is the new pty's, so leave it alone.
-      const current = ptyProcess === spawned;
       ptyProcess = null;
-      if (current && termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
+      if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
     });
   } catch (e) {
     if (isDebug) {
@@ -3708,7 +3718,7 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
 // ── Conversation view (⌘O): transcript pages and replies ──────────────────
 // The renderer gets the transcript path from the first page and passes it
 // back for "load earlier" and the tail poll; every read re-checks that the
-// path is a transcript (isReadableTranscriptPath), so these are not
+// path is a transcript (isReadableTranscriptFile, symlinks resolved), so these are not
 // read-any-file calls.
 const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
 
@@ -3737,7 +3747,7 @@ ipcMain.handle(
           archived = true;
         }
       }
-      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) {
+      if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
         return { path: null, page: null };
       }
       return { path: file, page: readTranscriptPage(file), archived };
@@ -3749,7 +3759,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
   try {
     return readTranscriptPage(file, { before });
@@ -3760,7 +3770,7 @@ ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) =>
 });
 
 ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
   try {
     return readTranscriptTail(file, after);
@@ -3819,6 +3829,15 @@ setReplyDeps(
         } catch {
           // pgrep exits 1 when nothing matches
         }
+        // And type only at the shell's own prompt: the command line goes to
+        // the tab's foreground process, which may be an editor, a REPL, ssh
+        // or a claude pgrep does not know by name (tty-foreground.ts).
+        try {
+          const shellPid = ptyProcess?.pid;
+          if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
+        } catch {
+          return false;
+        }
       }
       showSwitcherWindow();
       switcherWindow?.webContents.send('switch-to-terminal');
@@ -3851,7 +3870,8 @@ ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) =
       // The resume path embeds it in launch commands (see isSafeLaunchPath).
       project: project && isSafeLaunchPath(project) ? project : undefined,
       accountLabel: str(t.accountLabel),
-      confirmBusy: t.confirmBusy === true,
+      // The state the person confirmed (a confirmKey), never a bare `true`.
+      confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
     },
     typeof text === 'string' ? text : '',

@@ -276,11 +276,11 @@ export const noticeFor = (outcome: Outcome): Notice => {
         return { title: 'Not a Claude Code session', body: `No Claude Code session is running in ${where}.` };
       }
       if (r.kind === 'none') {
-        // No tty: nothing proves the tab runs no session, only that its title
-        // and directory matched none.
+        // No tty: nothing proves the tab runs no session. The terminal may
+        // also have given no title or directory, so nothing was compared.
         return {
           title: 'No session copied',
-          body: `${TERMINAL_NAMES[outcome.terminal]} did not give the tab's tty, and neither its title nor its directory matched a running session.`,
+          body: `${TERMINAL_NAMES[outcome.terminal]} did not give the tab's tty, and no running session could be matched to the tab by its title or directory.`,
         };
       }
       if (r.kind === 'unidentified') {
@@ -332,10 +332,19 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
     if (!deps.codevOnTermTab()) return { kind: 'codev-not-term' };
     terminal = 'codev';
     const pid = deps.codevShellPid();
-    // A failed `ps` (the shell just exited) reads as no shell, not as its error.
-    const tty = pid ? normalizeTty(await deps.ttyOfPid(pid).catch(() => null)) : null;
+    const noShell = { kind: 'no-tab', terminal, error: 'the Term tab has no shell running' } as const;
+    if (!pid) return noShell;
+    let rawTty: string | null;
+    try {
+      rawTty = await deps.ttyOfPid(pid);
+    } catch {
+      // `ps` failed or timed out: the shell may still run, so say only what
+      // failed, and not in Node's `Command failed: ps …` words.
+      return { kind: 'no-tab', terminal, error: "ps failed on the Term tab's shell" };
+    }
+    const tty = normalizeTty(rawTty);
     // The Term tab always has a tty; without one there is no shell to ask.
-    if (!tty) return { kind: 'no-tab', terminal, error: 'the Term tab has no shell running' };
+    if (!tty) return noShell;
     tab = { tty, title: null, cwd: null };
   } else {
     const bundleId = await deps.frontmostBundleId().catch(() => null);

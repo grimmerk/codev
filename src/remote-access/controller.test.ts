@@ -15,12 +15,13 @@ const BIN = '/fake/tailscale';
 
 /** A fake `tailscale` CLI holding a serve config in memory. */
 const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') => {
-  const serve: { TCP: Record<string, any>; Web: Record<string, any> } = {
+  const serve: { TCP: Record<string, any>; Web: Record<string, any>; Foreground?: Record<string, any> } = {
     TCP: { ...(initial.TCP || {}) },
     Web: { ...(initial.Web || {}) },
+    ...(initial.Foreground ? { Foreground: initial.Foreground } : {}),
   };
   const calls: string[][] = [];
-  const run = async (_bin: string, args: string[]) => {
+  const runSync = (_bin: string, args: string[]) => {
     calls.push(args);
     const out = (v: unknown) => ({ ok: true, stdout: JSON.stringify(v), stderr: '' });
     if (args[0] === 'status') {
@@ -38,6 +39,10 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
       return { ok: true, stdout: '', stderr: '' };
     }
     if (args[0] === 'serve' && args[2] === 'off') {
+      if (fx.failNextOff) {
+        fx.failNextOff = false;
+        return { ok: false, stdout: '', stderr: 'boom' };
+      }
       const port = args[1].split('=')[1];
       delete serve.TCP[port];
       delete serve.Web[`${DNS}:${port}`];
@@ -45,7 +50,9 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
     }
     return { ok: false, stdout: '', stderr: 'unexpected' };
   };
-  return { serve, calls, run };
+  const run = async (bin: string, args: string[]) => runSync(bin, args);
+  const fx = { serve, calls, run, runSync, failNextOff: false };
+  return fx;
 };
 
 const freePort = (): Promise<number> =>
@@ -83,6 +90,7 @@ const make = (ts: ReturnType<typeof fakeTailscale>, bin: string | null = BIN) =>
     configPath: path.join(dir, 'remote-access.json'),
     findBin: () => bin,
     run: ts.run,
+    runSync: ts.runSync,
     log: () => undefined,
     server: {
       listSessions: async () => [],
@@ -199,22 +207,84 @@ describe('remote access controller', () => {
     expect(await get(localPort, '/api/sessions', headers(c.config().token))).toBe(200);
   });
 
-  it('start brings the server back without touching tailscale', async () => {
-    const ts = fakeTailscale();
+  it('quit removes the entry and keeps remote access on; the next start brings both back', async () => {
+    const ts = fakeTailscale(other443);
     const localPort = await freePort();
     await make(ts).enable({ localPort, httpsPort: 8443 });
+    ctl!.shutdownSync();
     await ctl!.stop();
-    delete ts.serve.TCP['8443'];
-    delete ts.serve.Web[`${DNS}:8443`];
-    const calls = ts.calls.length;
+    // Nothing on the tailnet points at the loopback port while CodeV is gone.
+    expect(ts.serve).toEqual(other443);
+    expect(readRemoteAccessConfig(path.join(dir, 'remote-access.json')).enabled).toBe(true);
     const c = make(ts);
     await c.start();
-    expect(ts.calls.length).toBe(calls);
     expect(await get(localPort, '/', { host: `127.0.0.1:${localPort}` })).toBe(401);
     const st = await c.getState();
     expect(st.listening).toBe(true);
-    expect(st.serve).toBe('absent');
-    expect(st.message).toMatch(/missing/);
+    expect(st.serve).toBe('ours');
+    expect(st.error).toBe('');
+  });
+
+  it('quit leaves an entry that is no longer ours, and does nothing when off', async () => {
+    const ts = fakeTailscale();
+    const c = make(ts);
+    await c.enable({ localPort: await freePort(), httpsPort: 8443 });
+    ts.serve.Web[`${DNS}:8443`] = { Handlers: { '/': { Proxy: 'http://127.0.0.1:1234' } } };
+    c.shutdownSync();
+    expect(ts.calls.some((a) => a[2] === 'off')).toBe(false);
+    await c.disable();
+    const before = ts.calls.length;
+    c.shutdownSync();
+    expect(ts.calls.length).toBe(before);
+  });
+
+  it('start does not add the entry when the local port is taken by something else', async () => {
+    const ts = fakeTailscale();
+    const localPort = await freePort();
+    await make(ts).enable({ localPort, httpsPort: 8443 });
+    ctl!.shutdownSync();
+    await ctl!.stop();
+    // Another process (another user, say) listens on the port meanwhile.
+    const squatter = http.createServer((_q, r) => r.end('gotcha'));
+    await new Promise<void>((r) => squatter.listen(localPort, '127.0.0.1', () => r()));
+    try {
+      const c = make(ts);
+      await c.start();
+      expect(ts.calls.filter((a) => a[1] === '--bg')).toHaveLength(1); // the enable only
+      expect(ts.serve.TCP['8443']).toBeUndefined();
+      expect((await c.getState()).error).toMatch(/EADDRINUSE/);
+    } finally {
+      await new Promise<void>((r) => squatter.close(() => r()));
+    }
+  });
+
+  it('start does not take a port another entry holds meanwhile', async () => {
+    const ts = fakeTailscale();
+    const localPort = await freePort();
+    await make(ts).enable({ localPort, httpsPort: 8443 });
+    ctl!.shutdownSync();
+    await ctl!.stop();
+    ts.serve.TCP['8443'] = { HTTPS: true };
+    ts.serve.Web[`${DNS}:8443`] = { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } };
+    const c = make(ts);
+    await c.start();
+    expect(ts.serve.Web[`${DNS}:8443`].Handlers['/'].Proxy).toBe('http://127.0.0.1:9999');
+    expect((await c.getState()).error).toMatch(/already used/);
+  });
+
+  it('a failed removal at disable is cleaned up by a later enable on other ports', async () => {
+    const ts = fakeTailscale();
+    const c = make(ts);
+    const localPort = await freePort();
+    await c.enable({ localPort, httpsPort: 8443 });
+    // The removal fails once (a tailscale hiccup): the entry is left behind.
+    ts.failNextOff = true;
+    expect((await c.disable()).error).toMatch(/boom/);
+    expect(ts.serve.TCP['8443']).toBeDefined();
+    const st = await c.enable({ localPort, httpsPort: 8444 });
+    expect(st.serve).toBe('ours');
+    expect(ts.serve.TCP['8443']).toBeUndefined();
+    expect(ts.serve.TCP['8444']).toBeDefined();
   });
 
   it('changing the https port moves the entry', async () => {

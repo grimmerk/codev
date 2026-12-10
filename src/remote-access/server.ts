@@ -10,6 +10,7 @@
 import * as http from 'http';
 
 import { isSessionId } from '../cli/session-identity';
+import { isConfirmKey } from '../session-reply';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
 import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
@@ -59,13 +60,15 @@ export const MAX_PAGE = 400;
 export const REPLY_LIMIT = { count: 10, windowMs: 60_000 };
 
 /**
- * The `confirm` field of a reply body: absent (the first tap), `busy` or
- * `resume` (the second). Anything else is a bad request, so a typo can never
- * pass for a confirmation. Pure.
+ * The `confirm` field of a reply body: absent (the first tap), `busy` with
+ * the `state` it confirms (the `confirmKey` CodeV answered with), or
+ * `resume`. Anything else is a bad request, so a typo can never pass for a
+ * confirmation, and a `busy` without the state it was shown for confirms
+ * nothing. Pure.
  */
-export const parseReplyConfirm = (raw: unknown): RemoteReplyConfirm | null => {
+export const parseReplyConfirm = (raw: unknown, state?: unknown): RemoteReplyConfirm | null => {
   if (raw === undefined || raw === null) return {};
-  if (raw === 'busy') return { busy: true };
+  if (raw === 'busy') return isConfirmKey(state) ? { busy: state } : null;
   if (raw === 'resume') return { resume: true };
   return null;
 };
@@ -195,7 +198,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       }
       const body = await readBody(req, MAX_BODY_BYTES);
       if (body === null) return sendJson(res, 413, { error: 'body too large' });
-      let parsed: { id?: unknown; text?: unknown; confirm?: unknown };
+      let parsed: { id?: unknown; text?: unknown; confirm?: unknown; state?: unknown };
       try {
         parsed = JSON.parse(body);
       } catch {
@@ -206,7 +209,7 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
       if (!isSessionId(id)) return sendJson(res, 400, { error: 'bad session id' });
       if (!text.trim()) return sendJson(res, 400, { error: 'empty reply' });
       if (text.length > MAX_REPLY_CHARS) return sendJson(res, 400, { error: 'reply too long' });
-      const confirm = parseReplyConfirm(parsed?.confirm);
+      const confirm = parseReplyConfirm(parsed?.confirm, parsed?.state);
       if (!confirm) return sendJson(res, 400, { error: 'bad confirm' });
       // A confirming second tap counts against the limit like any send.
       if (!allowReply(now())) {
@@ -219,8 +222,15 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
   };
 
   return (req: http.IncomingMessage, res: http.ServerResponse): void => {
+    // headersDistinct: a repeated header stays two values (auth refuses it)
+    // instead of Node's joined "a, b" — or, for Host, the first one kept.
     const decision = authorize(
-      { method: req.method, url: req.url, headers: req.headers },
+      {
+        method: req.method,
+        url: req.url,
+        // Node 18.3+; this repo's @types/node predates the field.
+        headers: (req as http.IncomingMessage & { headersDistinct?: Record<string, string[]> }).headersDistinct ?? req.headers,
+      },
       deps.getAuthConfig(),
     );
     if (decision.kind === 'deny') {

@@ -113,7 +113,10 @@ const loadPage = (answer: (body: Record<string, unknown>) => { status: number; d
   };
 };
 
-const BUSY = { status: 409, data: { ok: false, via: 'confirm-busy', message: 'The session is working right now. Send anyway?' } };
+const BUSY = {
+  status: 409,
+  data: { ok: false, via: 'confirm-busy', message: 'The session is working right now. Send anyway?', confirmKey: 'working' },
+};
 const RESUME = { status: 409, data: { ok: false, via: 'confirm-resume', message: 'The session is not running. Resume it with this message as its first prompt?' } };
 const SENT = { status: 200, data: { ok: true, via: 'iterm2', message: 'Sent to iTerm2 (ttys012).' } };
 
@@ -131,7 +134,8 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     expect(p.$('replyText').value).toBe('keep going'); // nothing lost
 
     await p.confirm();
-    expect(p.posts[1]).toEqual({ path: '/api/reply', body: { id: SID, text: 'keep going', confirm: 'busy' } });
+    // The confirmation names the state it was shown for.
+    expect(p.posts[1]).toEqual({ path: '/api/reply', body: { id: SID, text: 'keep going', confirm: 'busy', state: 'working' } });
     expect(p.$('replyConfirm').hidden).toBe(true);
     expect(p.$('replyNote').textContent).toContain('Sent via iterm2');
     expect(p.$('replyText').value).toBe('');

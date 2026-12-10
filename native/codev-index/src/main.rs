@@ -15,12 +15,16 @@ const USAGE: &str = "codev-index — full-text index over Claude Code session tr
 
 Usage:
   codev-index update --index <dir> --root <label>=<projects dir> [--root ...]
+                     [--archive <label>=<archive dir> ...]
                      [--max-seconds S] [--threads N]
       Index what changed since the last run: new transcripts, bytes appended
       to known ones, files rewritten or shrunk (indexed again), files deleted
       (removed). Only complete lines are read. A second update while one is
       running exits at once with \"locked\": true. --max-seconds stops at a
       file boundary and commits what is done (\"complete\": false).
+      --archive names the account's directory in CodeV's transcript archive
+      (<slug>/<sessionId>.jsonl.zst): a deleted transcript whose archived copy
+      exists stays in the index, and one never indexed is read from the copy.
   codev-index search --index <dir> [--limit N] [--snippets K] [--json] <query>
       Sessions whose messages hold every word of <query>, best first, with up
       to K snippets each. \"quoted words\" must be adjacent. Highlight offsets
@@ -38,6 +42,7 @@ fn fail(code: u8, msg: &str) -> ExitCode {
 struct Args {
     index: Option<PathBuf>,
     roots: Vec<(String, PathBuf)>,
+    archives: Vec<(String, PathBuf)>,
     limit: usize,
     snippets: usize,
     max_seconds: Option<f64>,
@@ -51,6 +56,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         index: None,
         roots: Vec::new(),
+        archives: Vec::new(),
         limit: 50,
         snippets: 3,
         max_seconds: None,
@@ -66,13 +72,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
         let s = args[i].as_str();
         match s {
             "--index" => a.index = Some(PathBuf::from(value(&mut i, s)?)),
-            "--root" => {
+            "--root" | "--archive" => {
                 let v = value(&mut i, s)?;
-                let (label, dir) = v.split_once('=').ok_or("--root takes <label>=<dir>")?;
+                let usage = format!("{s} takes <label>=<dir>");
+                let (label, dir) = v.split_once('=').ok_or(usage.clone())?;
                 if label.is_empty() || dir.is_empty() {
-                    return Err("--root takes <label>=<dir>".into());
+                    return Err(usage);
                 }
-                a.roots.push((label.to_string(), PathBuf::from(dir)));
+                let list = if s == "--root" { &mut a.roots } else { &mut a.archives };
+                list.push((label.to_string(), PathBuf::from(dir)));
             }
             "--limit" => a.limit = value(&mut i, s)?.parse().map_err(|_| "--limit needs a number")?,
             "--snippets" => a.snippets = value(&mut i, s)?.parse().map_err(|_| "--snippets needs a number")?,
@@ -116,6 +124,7 @@ fn main() -> ExitCode {
             index::update(&index::UpdateOpts {
                 index_dir: dir,
                 roots: a.roots.clone(),
+                archives: a.archives.clone(),
                 max_seconds: a.max_seconds,
                 threads: a.threads,
             })

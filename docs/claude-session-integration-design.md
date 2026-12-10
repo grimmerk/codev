@@ -219,7 +219,7 @@ Directories are 0700 and files 0600. Each `<account>` directory holds `account.j
 
 - Transcripts already deleted: the archive can only copy what still exists.
 - Sub-agent transcripts (`<slug>/<id>/subagents/`, 3.6 GB here) and persisted tool results (`<slug>/<id>/tool-results/`): `claude --resume` does not need them, and they would more than double the archive. A resumed session's old sub-agent and tool-result links point at nothing.
-- Full-text search: `codev-index` walks `projects/*/*.jsonl` only and deletes a session's documents when its file disappears. The cheap follow-up is in the index, not the archive: keep the documents of a deleted transcript when `<root>` has its copy (they were indexed while the source existed). Reading `.zst` would need a zstd crate in the Rust binary.
+- Full-text search: covered since, in the index rather than the archive. `codev-index update --archive` keeps the documents of a deleted transcript while `<root>` has a copy of the same size, and reads a copy it never indexed (see `docs/transcript-search-design.md` §6.1). Before that it walked `projects/*/*.jsonl` only and deleted a session's documents when its file disappeared.
 - Titles of archived sessions in `codev session list` and the Sessions tab: titles are read from transcripts, and decompressing every archived one to list it is not worth it; the row falls back to its first prompt.
 - A restore blocks the main process for the decompression (1.1 s for the largest file measured; most are milliseconds).
 
@@ -552,14 +552,20 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 
 | Key | Action |
 |-----|--------|
-| `⌘⌃R` | Open Quick Switcher |
-| `⌘⌃I` | Copy the reference of the session in the front terminal tab (global, no window) |
+| `⌃⌘R` | Open Quick Switcher |
+| `⌃⌘I` | Copy the reference of the session in the front terminal tab (global, no window) |
 | `Tab` | Toggle Projects / Sessions |
 | `↑` / `↓` | Navigate session list |
 | `Page Up` / `Page Down` | Jump 5 items |
 | `Enter` | Open/resume selected session |
 | `Esc` | Clear search, or hide window |
 | `⌘O` | Conversation of the selected session, with a reply box |
+| `⌘I` / `⌘→` | Details of the selected session, as an overlay / under the row |
+| `⌘D` / `⇧⌘D` | Pin / hide the selected session |
+| `⌘G` | Move the selected session to a pin group |
+| `⇧⌘C` | Copy the selected session's reference |
+
+Keys are written the macOS way everywhere in the app (⌃⌥⇧⌘, no `+`; `src/key-labels.ts`). Settings → Shortcuts and the `?` cheat sheet in the search row list them.
 
 ## Settings
 

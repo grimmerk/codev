@@ -1,7 +1,12 @@
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
+import { ARCHIVE_SUFFIX, readArchiveAccounts, runArchive } from './transcript-archive';
 import {
+  archiveArgs,
   describeAge,
   findIndexBinary,
   indexAgeMs,
@@ -9,6 +14,7 @@ import {
   rootArgs,
   searchArgs,
   snippetPieces,
+  updateArgs,
 } from './transcript-search';
 
 describe('finding the codev-index binary', () => {
@@ -38,6 +44,30 @@ describe('arguments', () => {
       '--root',
       'w=/h/.claude-w/projects',
     ]);
+  });
+
+  it('names each account\'s archive directory by its config dir, and skips one with none', () => {
+    const accounts = [
+      { label: 'main', dir: '/h/.claude' },
+      { label: 'w', dir: '/h/.claude-w' },
+    ];
+    const archived = new Map([['/h/.claude-w', '/h/archive/w-2']]);
+    expect(archiveArgs(accounts, archived)).toEqual(['--archive', 'w=/h/archive/w-2']);
+    expect(updateArgs('/i', accounts, 20, archived)).toEqual([
+      'update',
+      '--index',
+      '/i',
+      '--root',
+      'main=/h/.claude/projects',
+      '--root',
+      'w=/h/.claude-w/projects',
+      '--archive',
+      'w=/h/archive/w-2',
+      '--max-seconds',
+      '20',
+    ]);
+    // No archive: the arguments are what they were.
+    expect(updateArgs('/i', accounts)).not.toContain('--archive');
   });
 
   it('puts the query after --, so a word starting with dashes stays a word', () => {
@@ -70,5 +100,71 @@ describe('index age', () => {
     expect(describeAge(Infinity)).toBe('never built');
     expect(describeAge(3 * 60000)).toBe('3 min ago');
     expect(describeAge(3 * 3600000)).toBe('3 h ago');
+  });
+});
+
+// The real binary, when a dev build exists (`cargo build --release` in
+// native/codev-index; not on CI): the archive the app writes (Node's zstd)
+// must be what the index reads (the Rust side parses the frame header).
+const repoRoot = path.resolve(__dirname, '..', '..');
+const built = findIndexBinary(indexBinaryCandidates({ repoRoot }));
+
+describe.skipIf(!built)('codev-index with the transcript archive', () => {
+  it('keeps a deleted transcript searchable while its archived copy exists', async () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-ft-archive-')));
+    try {
+      const account = { label: 'main', dir: path.join(tmp, 'claude') };
+      const root = path.join(tmp, 'archive');
+      const indexDir = path.join(tmp, 'index');
+      const slug = '-Users-someone-acme-app';
+      const write = (id: string, word: string): string => {
+        const dir = path.join(account.dir, 'projects', slug);
+        fs.mkdirSync(dir, { recursive: true });
+        const p = path.join(dir, `${id}.jsonl`);
+        const line = {
+          type: 'user',
+          cwd: '/Users/someone/acme-app',
+          timestamp: '2026-06-01T00:00:00Z',
+          message: { role: 'user', content: `the ${word} plan` },
+          sessionId: id,
+        };
+        fs.writeFileSync(p, JSON.stringify(line) + '\n');
+        const t = new Date(Date.UTC(2026, 5, 1));
+        fs.utimesSync(p, t, t);
+        return p;
+      };
+      const kept = write('aaaaaaaa-0000-4000-8000-000000000001', 'zeppelin');
+      const never = write('aaaaaaaa-0000-4000-8000-000000000002', 'quokka');
+      const run = (args: string[]) => {
+        const r = spawnSync(built!, args, { encoding: 'utf-8' });
+        expect(r.status, r.stderr).toBe(0);
+        return JSON.parse(r.stdout);
+      };
+      const update = () => run(updateArgs(indexDir, [account], undefined, readArchiveAccounts(root)));
+      const found = (word: string): string[] =>
+        run(searchArgs(indexDir, word, 10)).sessions.map((s: { sessionId: string }) => s.sessionId);
+
+      // `kept` is indexed from disk; `never` is archived and deleted first.
+      fs.unlinkSync(never);
+      update();
+      write('aaaaaaaa-0000-4000-8000-000000000002', 'quokka');
+      const r0 = await runArchive({ accounts: [account], root, now: Date.UTC(2026, 11, 10) });
+      expect(r0.archived).toBe(2);
+      expect(fs.existsSync(path.join(root, 'main', slug, 'aaaaaaaa-0000-4000-8000-000000000001' + ARCHIVE_SUFFIX))).toBe(true);
+      fs.unlinkSync(kept);
+      fs.unlinkSync(never);
+
+      const r = update();
+      expect(r.files).toMatchObject({ archived: 2, keptFromArchive: 1, new: 1, deleted: 0 });
+      expect(found('zeppelin')).toEqual(['aaaaaaaa-0000-4000-8000-000000000001']);
+      expect(found('quokka')).toEqual(['aaaaaaaa-0000-4000-8000-000000000002']);
+
+      // Without the archive the index forgets them, as before.
+      const r2 = run(updateArgs(indexDir, [account]));
+      expect(r2.files.deleted).toBe(2);
+      expect(found('zeppelin')).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

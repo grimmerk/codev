@@ -95,16 +95,66 @@ Diagram 2 — how a reply finds its way. Each step can stop the send with a reas
        ├─ 2+ processes with a tty → refuse (open the one you mean)
        └─ 1 process, tty ttysNNN
              │
- ③ status (hook file) ── working / needs-attention / unknown → ask "Send anyway?"
-             │
+ ③ status (hook file) ── working / needs-attention / unknown, or an idle the
+       │                     transcript does not back → ask "Send anyway?" (confirmKey)
+       │
  ④ which terminal owns ttysNNN?
        ├─ CodeV's Term tab (its pty has exactly that tty) → write to the pty
        ├─ iTerm2 / Ghostty / Terminal.app → AppleScript, tab matched by tty only
        ├─ cmux → `cmux tree --all` surface with tty=…, `cmux send`, `send-key enter`
        └─ anything else → refuse
              │
- ⑤ paste the text, then press Enter
+ ④b who has the keyboard of ttysNNN NOW? (`ps -t`, right before the write)
+       └─ the session's process gone, stopped (Ctrl-Z) or not in the
+          foreground group → refuse, nothing typed
+             │
+ ⑤ paste the text, then press Enter (④b again before Enter where it is a separate write)
 ```
+
+③ **Waiting for input, and confirming exactly what was seen.** Only `idle` is sent
+without asking, and only when the transcript agrees: its last assistant record ended
+the turn (`stop_reason: end_turn`) and no user or assistant record is newer than the
+status file's timestamp, with 2 s of slack (`isIdleBacked`). A turn Claude Code starts
+by itself — a background task's notification, a scheduled wake-up — does not run the
+prompt hook, so the status can stay `idle` while that turn, and maybe a permission
+dialog, is open. The comparison is with the last *spoken* record, not the file's
+modification time: Claude Code appends bookkeeping records (summaries, metadata) long
+after a turn ends. Measured on 48 idle sessions: 47 had `end_turn` with the last spoken
+record at most 0.9 s after the status timestamp; one ended on `stop_sequence` and is
+asked about. Every other case is refused with `via: confirm-busy` and a `confirmKey`
+naming the state — `working`, `needs-attention`, `unknown` or `idle-unverified`, plus
+`+command` when the caller asks to confirm command text (below). The view's "Send
+anyway" sends the same text again with `confirmBusy: <that key>`, and that covers only
+that state: if the session moved from `working` to `needs-attention` in between, the
+answer is a new `confirm-busy` ("The session changed since you confirmed"), never a
+typed Enter that picks a permission prompt's default. A session that became a backed
+`idle` meanwhile needs no confirmation at all.
+
+④b **Who has the keyboard.** Typing goes to the terminal's foreground process group,
+not to the process CodeV looked up. When claude is suspended (Ctrl-Z, state `T`) or
+has just exited, the shell is in the foreground, and the status file still says
+whatever it said last — so without this check a reply would be pasted into the shell
+and the Enter would run it, every line. Right before writing, `ps -t <tty> -o
+pid=,stat=,tpgid=,pgid=,comm=` must show the session's pid on the tty, not stopped, with
+its process group equal to the terminal's foreground group (`tty-foreground.ts`;
+measured in a real pty: after Ctrl-Z the job reads `T` and `tpgid` is the shell's).
+Where the paste and the Enter are two writes (the Term tab, cmux), it is read again
+before the Enter; if the terminal changed hands in between, the Enter is not pressed and
+the message says the text was pasted. For iTerm2, Ghostty and Terminal.app both happen
+inside one AppleScript, so the check runs just before `osascript` (the script takes
+about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
+fails counts as "no".
+
+**Command text.** A caller can set `confirmCommands`: then text starting with `!` or `/`
+(after leading blanks) — a shell command or a slash command to Claude Code, not a
+message — also needs a confirmation (`command`). The remote page sets it; the Sessions
+tab does not, since the person is at the Mac.
+
+**cmux surfaces.** A surface's title is set by whatever runs in it (an OSC escape) and
+is printed before its `tty=` field, so `cmux tree` lines are read by one parser
+(`src/cmux-tree.ts`, also used to switch to a session): the node kind and id come from
+the start of the line only, and `tty=` only from the text after the title's closing
+(last) quote. A title that says `tty=/dev/ttys005` cannot route a reply there.
 
 ⑤ **Paste, then Enter.** The text goes in as a bracketed paste (`ESC[200~ … ESC[201~`),
 so a newline inside it is a newline in Claude Code's prompt, not a submit; Enter (`\r`)
@@ -127,7 +177,9 @@ text never goes into an AppleScript or shell string of the launcher: the whole l
 written to a script in a new private temp directory, and the terminal is given only
 `sh '<that script>'`. The script deletes its directory, then resumes. With VS Code as
 the session terminal this is refused. With CodeV's Term tab, it is refused while a
-`claude` already runs there (the reply must not interrupt it).
+`claude` already runs there (the reply must not interrupt it), and unless the tab's own
+shell holds the foreground (④b's check, on the shell's pid) — an editor, a REPL or ssh
+in the foreground would otherwise receive the `sh '…'` line.
 
 ## Memory changes (memsaga)
 
@@ -198,9 +250,13 @@ non-UUID id, for `HEAD` and for a commit of another session.
   reason.
 - **Ask twice when the session is not waiting for input.** Status `working`,
   `needs-attention` — a permission prompt may be open, and typed text could answer
-  it — or no status at all: the first send stops with a message that names the risk,
-  and a **Send anyway** button sends it. The status is read again in main at that
-  moment, not taken from the list.
+  it — no status at all, or an `idle` the transcript does not back: the first send
+  stops with a message that names the risk, and a **Send anyway** button sends it.
+  The status is read again in main at that moment, not taken from the list, and the
+  confirmation covers only the state it was shown for (§ Replying ③).
+- **Type only into the session's own foreground.** Right before typing, `ps -t` must
+  show the session's process on its tty, running, in the foreground group; a
+  suspended or exited claude leaves a shell there (§ Replying ④b).
 - **Ask twice before resuming.** A stopped session is never resumed by a plain send.
 - **No keys disguised as text.** Control characters other than newline and tab are
   refused: an ESC could end the bracketed paste early, a Ctrl-C would interrupt the
