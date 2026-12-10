@@ -21,7 +21,9 @@ let scriptPath: string;
 let mainSettings: string;
 let workSettings: string;
 
-const EVENTS = ['Stop', 'UserPromptSubmit', 'PermissionRequest', 'SubagentStart', 'SessionEnd'];
+// Every event this build registers, from the module itself: a new event (one
+// was added after 1.0.102) must not need this test edited to stay true.
+const EVENTS = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
 
 const check = () =>
   checkHookHealth({
@@ -100,7 +102,7 @@ describe('checkHookHealth', () => {
     let h = check();
     expect(h.accounts[0]).toMatchObject({
       state: 'partial',
-      missingEvents: ['PermissionRequest', 'SubagentStart', 'SessionEnd'],
+      missingEvents: EVENTS.filter((e) => e !== 'Stop' && e !== 'UserPromptSubmit'),
     });
     expect(h.accounts[1]).toMatchObject({ state: 'missing', missingEvents: EVENTS });
 
