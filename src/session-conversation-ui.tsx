@@ -487,12 +487,19 @@ export const SessionConversation: FC<{
   const [jumpHit, setJumpHit] = useState<string | null>(null);
   const jumpDone = useRef(false);
   const jumpPages = useRef(0);
+  // Bumped after each page read for the jump: a read the tail poll kept out
+  // (it holds the same busy flag) changes nothing else, and would stall it.
+  const [jumpTick, setJumpTick] = useState(0);
   useEffect(() => {
     const j = target.jumpTo;
     if (!j || jumpDone.current || loadState !== 'ready' || !path || loadingEarlier) return;
     if (cursor.current.start > j.offset && !atStart && jumpPages.current < MAX_JUMP_PAGES) {
       jumpPages.current += 1;
-      loadEarlier();
+      const before = cursor.current.start;
+      loadEarlier().finally(() => {
+        const moved = cursor.current.start !== before;
+        setTimeout(() => alive.current && setJumpTick((t) => t + 1), moved ? 0 : 50);
+      });
       return;
     }
     jumpDone.current = true;
@@ -508,7 +515,7 @@ export const SessionConversation: FC<{
     setTimeout(() => {
       listRef.current?.querySelector(`[data-conv-item="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
     }, 30);
-  }, [target.jumpTo, loadState, path, loadingEarlier, atStart, items, loadEarlier]);
+  }, [target.jumpTo, loadState, path, loadingEarlier, atStart, items, loadEarlier, jumpTick]);
 
   // Find: items whose text contains the query (loaded pages only).
   const matches = useMemo(() => {
