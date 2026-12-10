@@ -650,15 +650,17 @@ const OptionUI = (
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
-        padding: '6px 10px',
+        // No vertical padding: the 34px height already centres the row,
+        // and the 6px top and bottom made each row 46px (content-box) —
+        // ten projects to an 800x600 window instead of thirteen.
+        padding: '0 10px',
         margin: '1px 0',
         borderRadius: RADIUS.chip,
         borderLeft: isFocused
           ? `3px solid ${THEME.primary}`
           : '3px solid transparent',
-        backgroundColor: isFocused
-          ? 'rgba(0, 188, 212, 0.08)'
-          : 'transparent',
+        // The same selected row as Sessions: graphite fill, turquoise edge.
+        backgroundColor: isFocused ? SURFACE.rowSelected : 'transparent',
         transition: 'background-color 0.15s',
         cursor: 'pointer',
         height: '34px', // Match item height
@@ -5907,11 +5909,13 @@ function SwitcherApp() {
           const liveCount = projectLiveCounts[value] ?? 0;
 
           const nameStyle: any = {
-            fontWeight: '500',
             fontSize: FONT.lg,
             paddingRight: '6px',
             flexShrink: 0,
-            color: everOpened ? THEME.text.primary : THEME.text.newItem,
+            // A folder never opened in the IDE is the quieter grey, not
+            // green: green means "running" everywhere else in the app.
+            color: everOpened ? THEME.text.primary : TEXT.secondary,
+            fontWeight: everOpened ? '500' : 'normal',
           };
 
           return (

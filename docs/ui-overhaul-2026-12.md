@@ -165,7 +165,10 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 ### 5.5 Projects tab
 
 - The search placeholder was react-select's own grey, 3.5:1; it is the field hint grey, 4.8:1.
-- Its list clips sideways, as before; the row shapes are unchanged.
+- Rows are 36px instead of 48px: the row had 6px of padding above and below on top of its 34px height. 14 projects fit at 800×600, against 10 (measured with `~/git` as the Working Dir in the test instance).
+- The selected row is the same as in Sessions: graphite fill and turquoise edge (it was a 8% turquoise wash).
+- A folder never opened in an IDE is the secondary grey in normal weight, not green: green means "running" everywhere else. Folders opened before stay bright and medium weight.
+- Its list clips sideways, as before.
 
 ### 5.6 Every window: scrollbars
 
@@ -221,4 +224,4 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 - **Spacing.** `SPACE` exists for new code; existing paddings were not moved onto it, since most are already on the 2px grid and a mass change would shift every row a pixel for no visible gain.
 - **Waiting rows first in the live scope.** `is:waiting` and the chip answer "who needs me"; reordering the live list by state was not done, because the list's order is also its time order.
 - **The component split** (grimmerk/codev#208) is untouched; this work changed styles, small markup and three small modules, not component boundaries.
-- **Not seen on screen:** the tray-only settings windows, the native tray menu, the notch pill, the remote page and Projects with real data (the test instance has no Working Dir), as § 7 says.
+- **Not seen on screen:** the tray-only settings windows, the native tray menu, the notch pill, the remote page as § 7 says. Projects was seen with `~/git` as its Working Dir, but not with an IDE's recent list.
