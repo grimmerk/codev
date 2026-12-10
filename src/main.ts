@@ -2677,12 +2677,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     });
     const spawned = ptyProcess;
     ptyProcess.onExit(() => {
+      // A kill-and-respawn fires this after the new pty exists: the handle,
+      // the exit notice and the program status are the new pty's, so leave
+      // them alone. After a plain kill (`terminal-kill` nulls the handle
+      // first) this is still the current pty's exit.
+      if (ptyProcess !== null && ptyProcess !== spawned) return;
       switcherWindow?.webContents.send('terminal-exit');
-      // A kill-and-respawn fires this after the new pty exists: its
-      // program status is the new pty's, so leave it alone.
-      const current = ptyProcess === spawned;
       ptyProcess = null;
-      if (current && termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
+      if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
     });
   } catch (e) {
     if (isDebug) {

@@ -16,7 +16,9 @@
  *
  * It never guesses: no claude process on the tty, or two, leaves the
  * record unbound, and an unbound record changes no dot. The pid is cached
- * and re-resolved only once that process is gone. The record is dropped on
+ * and re-resolved once that process is gone, or once the set of registered
+ * pids changes (a second claude may have started on the tty, say after the
+ * first was suspended with ⌃Z). The record is dropped on
  * a root `clear` (Claude Code sends one on /exit), when the bound process
  * exits, and when the pty exits or is respawned.
  */
@@ -46,7 +48,15 @@ export interface TermStatusDeps {
 interface Binding {
   pid: number;
   sessionId: string;
+  /** Every registered pid when bound (`pidSet`): a new one may share the tty. */
+  registeredPids: string;
 }
+
+const pidSet = (regs: readonly SessionRegistration[]): string =>
+  regs
+    .map((r) => r.pid)
+    .sort((a, b) => a - b)
+    .join(',');
 
 export class TermProgramStatus {
   private record: ProgramRecord | null = null;
@@ -80,20 +90,33 @@ export class TermProgramStatus {
     const before = this.record;
     const next = applyReport(before, report, this.deps.now());
     if (next === before) return false;
-    if (next) await this.bind();
+    if (next) await this.bind(generation);
     if (generation !== this.generation) return false;
     this.record = next;
     if (!next) this.binding = null;
     return true;
   }
 
-  /** Bind to the claude process on the Term tab's tty, unless still bound. */
-  private async bind(): Promise<void> {
-    if (this.binding && this.deps.isAlive(this.binding.pid)) {
+  /**
+   * Bind to the claude process on the Term tab's tty, unless still bound.
+   * `generation` is the pty the report came from: a reset() while `ps` runs
+   * means the answer describes the old pty, so it is not kept.
+   */
+  private async bind(generation: number): Promise<void> {
+    const regs = this.deps.readRegistrations();
+    const registeredPids = pidSet(regs);
+    if (
+      this.binding &&
+      this.binding.registeredPids === registeredPids &&
+      this.deps.isAlive(this.binding.pid)
+    ) {
       // Same process; its session id may have moved (/clear, /branch).
-      const reg = this.deps.readRegistrations().find((r) => r.pid === this.binding!.pid);
-      if (reg) this.binding = { pid: reg.pid, sessionId: reg.sessionId };
-      return;
+      const reg = regs.find((r) => r.pid === this.binding!.pid);
+      if (reg) {
+        this.binding = { ...this.binding, sessionId: reg.sessionId };
+        return;
+      }
+      // No registration for it: resolve again rather than keep an old id.
     }
     this.binding = null;
     const shell = this.deps.shellPid();
@@ -104,8 +127,8 @@ export class TermProgramStatus {
       const onTty = (await this.deps.liveSessions()).filter(
         (s) => s.tty === tty && s.registered && s.sessionId,
       );
-      if (onTty.length !== 1) return;
-      this.binding = { pid: onTty[0].pid, sessionId: onTty[0].sessionId! };
+      if (onTty.length !== 1 || generation !== this.generation) return;
+      this.binding = { pid: onTty[0].pid, sessionId: onTty[0].sessionId!, registeredPids };
     } catch {
       // ps failed: stay unbound; the next report tries again.
     }

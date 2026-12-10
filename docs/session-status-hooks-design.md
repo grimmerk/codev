@@ -272,7 +272,7 @@ Claude Code sends `OSC 7501 ; ?` and then `CSI c` (DA1) as a sentinel. If the DA
 
 ### Which session, and when the record ends
 
-A report carries no session id. The Term tab has one pty, so the record belongs to the one registered `claude` process on that pty's tty. It never guesses. With no such process, or with two, the record stays unbound, and an unbound record changes no dot. The process is found with one `ps` listing and then cached; later reports re-read only its `sessions/<pid>.json`, because `/clear` and `/branch` move a running process to a new session id.
+A report carries no session id. The Term tab has one pty, so the record belongs to the one registered `claude` process on that pty's tty. It never guesses. With no such process, or with two, the record stays unbound, and an unbound record changes no dot. The process is found with one `ps` listing and then cached; later reports re-read only its `sessions/<pid>.json`, because `/clear` and `/branch` move a running process to a new session id. The `ps` runs again when the set of registered pids changes (in any account): a new one may be a second `claude` on the same tty, for example after the first was suspended with `⌃Z`, and two on the tty leave the record unbound. A second `claude` that reports before it writes its registration is still attributed to the first one until it registers.
 
 Only the root record (no `id`) is kept. Claude Code uses child records for background commands, monitors and MCP tasks; they describe work beside the turn, not the session's state.
 
