@@ -12,6 +12,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { archiveAccountKey } from './transcript-archive';
+
 /**
  * Where the index lives: beside CodeV's other stores, owner-only (the binary
  * creates it 0700). It holds private text and never leaves the machine.
@@ -94,7 +96,7 @@ export const archiveArgs = (
   archiveDirs: ReadonlyMap<string, string>,
 ): string[] =>
   accounts.flatMap((a) => {
-    const dir = archiveDirs.get(a.dir);
+    const dir = archiveDirs.get(archiveAccountKey(a.dir));
     return dir ? ['--archive', `${a.label}=${dir}`] : [];
   });
 

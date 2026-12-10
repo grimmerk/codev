@@ -131,7 +131,11 @@ describe('the lock', () => {
 
   it('still refuses while this process holds it', () => {
     const release = acquireLock(root)!;
+    // Written whole beside it and linked in: no temp file is left behind.
+    expect(fs.readdirSync(root)).toEqual(['.lock']);
+    expect(JSON.parse(fs.readFileSync(lockFile(), 'utf-8')).pid).toBe(process.pid);
     expect(acquireLock(root)).toBeNull();
+    expect(fs.readdirSync(root)).toEqual(['.lock']);
     release();
     expect(fs.existsSync(lockFile())).toBe(false);
   });

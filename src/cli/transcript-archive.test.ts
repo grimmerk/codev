@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { createRequire, syncBuiltinESMExports } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,11 +13,13 @@ import {
   isArchiveFresh,
   materializeForView,
   planArchive,
+  readArchiveAccounts,
   restoreTranscript,
   runArchive,
   viewCacheDir,
   zstdContentSize,
 } from './transcript-archive';
+import { archiveArgs } from './transcript-search';
 import { createTranscriptIndex, isLiveTranscript, locateTranscriptAnywhere } from './session-identity';
 
 // Synthetic transcripts: the record shapes of real ones, invented values.
@@ -203,6 +206,23 @@ describe('runArchive', () => {
     fs.unlinkSync(src);
     expect(createArchiveIndex(root).find([main.dir], ID_OLD)?.restorePath).toBe(src);
   });
+
+  it('one account, whether its dir is written with a trailing slash (the app) or resolved (the CLI)', async () => {
+    const src = writeTranscript(main, ID_OLD, 30);
+    // The app passes the registry's dir as written.
+    await runArchive({ accounts: [{ ...main, dir: main.dir + '/' }], root, now: NOW });
+    // The CLI's resolved dir finds that copy, and the next run is up to date.
+    expect(readArchiveAccounts(root).get(main.dir)).toBe(path.join(root, 'main'));
+    expect((await runArchive({ accounts: [main], root, now: NOW })).upToDate).toBe(1);
+    fs.unlinkSync(src);
+    expect(createArchiveIndex(root).find([main.dir], ID_OLD)?.restorePath).toBe(src);
+    expect(createArchiveIndex(root).find([main.dir + '/'], ID_OLD)?.restorePath).toBe(src);
+    expect(archiveArgs([main], readArchiveAccounts(root))).toEqual(['--archive', `main=${path.join(root, 'main')}`]);
+    // An account.json written before keys were normalised still matches.
+    const meta = path.join(root, 'main', 'account.json');
+    fs.writeFileSync(meta, JSON.stringify({ dir: main.dir + '/', label: 'main' }));
+    expect(readArchiveAccounts(root).get(main.dir)).toBe(path.join(root, 'main'));
+  });
 });
 
 describe('archiveOne', () => {
@@ -268,6 +288,21 @@ describe('materializeForView', () => {
     const ino = fs.statSync(file).ino;
     expect(fs.statSync(materializeForView(archived, root)).ino).toBe(ino);
   });
+
+  it('keeps apart two accounts\' copies of one session id, even with the same mtime', async () => {
+    const a = writeTranscript(main, ID_OLD, 30);
+    const b = writeTranscript(work, ID_OLD, 30);
+    fs.writeFileSync(b, transcriptBody('other text'));
+    fs.utimesSync(b, fs.statSync(a).mtime, fs.statSync(a).mtime);
+    await runArchive({ accounts: [main, work], root, now: NOW });
+    fs.unlinkSync(a);
+    fs.unlinkSync(b);
+    const inMain = createArchiveIndex(root).find([main.dir], ID_OLD)!;
+    const inWork = createArchiveIndex(root).find([work.dir], ID_OLD)!;
+    fs.utimesSync(inWork.archivePath, fs.statSync(inMain.archivePath).mtime, fs.statSync(inMain.archivePath).mtime);
+    expect(fs.readFileSync(materializeForView(inMain, root), 'utf-8')).toBe(transcriptBody(ID_OLD));
+    expect(fs.readFileSync(materializeForView(inWork, root), 'utf-8')).toBe(transcriptBody('other text'));
+  });
 });
 
 describe('locateTranscriptAnywhere with the archive (expired → archived)', () => {
@@ -286,6 +321,34 @@ describe('locateTranscriptAnywhere with the archive (expired → archived)', () 
     // Another account's archive does not answer for this one.
     expect(locateTranscriptAnywhere([work.dir], PROJECT, ID_OLD, createTranscriptIndex(), createArchiveIndex(root))).toBeNull();
     expect(locateTranscriptAnywhere([main.dir], PROJECT, ID_NEW, createTranscriptIndex(), createArchiveIndex(root))).toBeNull();
+  });
+});
+
+describe('a Node without zstd (the standalone CLI supports Node 20)', () => {
+  /** node:zlib as Node 20 has it: no zstd (one missing function is enough to tell). */
+  const z = createRequire(__filename)('zlib');
+  const saved = z.zstdDecompressSync;
+  const dropZstd = () => {
+    z.zstdDecompressSync = undefined;
+    syncBuiltinESMExports();
+  };
+  afterEach(() => {
+    z.zstdDecompressSync = saved;
+    syncBuiltinESMExports();
+  });
+
+  it('archive, its dry run, view and restore all stop with the version needed', async () => {
+    const src = writeTranscript(main, ID_OLD, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    fs.unlinkSync(src);
+    const archived = createArchiveIndex(root).find([main.dir], ID_OLD)!;
+    const needs = /needs Node 22\.15 or later/;
+    dropZstd();
+    await expect(runArchive({ accounts: [main], root, now: NOW, dryRun: true })).rejects.toThrow(needs);
+    await expect(runArchive({ accounts: [main], root, now: NOW })).rejects.toThrow(needs);
+    expect(() => materializeForView(archived, root)).toThrow(needs);
+    expect(restoreTranscript(archived)).toMatchObject({ ok: false, reason: 'error', message: expect.stringMatching(needs) });
+    expect(fs.existsSync(src)).toBe(false);
   });
 });
 
