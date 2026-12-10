@@ -203,6 +203,17 @@ describe('listSessionChanges', () => {
       else process.env.GIT_DIR = saved;
     }
   });
+
+  it('still matches when git is configured for fixed-string grep', async () => {
+    // The repository's own config, so the test touches no global config.
+    git(repo, 'config', 'grep.patternType', 'fixed');
+    try {
+      expect((await listSessionChanges(S1, repo))?.changes.length).toBe(2);
+      expect(await readSessionCommitDiff(S1, shas.second, repo)).not.toBeNull();
+    } finally {
+      git(repo, 'config', '--unset', 'grep.patternType');
+    }
+  });
 });
 
 describe('parseChangeLog', () => {

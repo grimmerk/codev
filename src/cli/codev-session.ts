@@ -272,7 +272,9 @@ export const fallbackAccounts = (
   const list: IdentityAccount[] = [
     { label: 'default', dir: anchor, configDirEnv: null, isAnchor: true },
   ];
-  const raw = configDirEnv?.trim();
+  // Trimmed only to tell a blank value; the path itself is used as given
+  // (`/tmp/claude-work ` is a different directory from `/tmp/claude-work`).
+  const raw = configDirEnv?.trim() ? configDirEnv : undefined;
   if (raw) {
     const dir = path.resolve(
       raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw,
@@ -280,7 +282,9 @@ export const fallbackAccounts = (
     // A symlink to ~/.claude is ~/.claude: listed twice, every session would be too.
     if (realPathOrSelf(dir) !== realPathOrSelf(anchor)) {
       // ~/.claude-work → work, the name `codev account add` would give it.
-      const base = path.basename(dir).replace(/^\.claude-/, '');
+      // No `=`: the label goes into the index's `--root <label>=<dir>`,
+      // which splits at the first one.
+      const base = path.basename(dir).replace(/^\.claude-/, '').replace(/=/g, '-');
       list.push({
         label: base && base !== 'default' ? base : 'config-dir',
         dir,

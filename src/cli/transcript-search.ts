@@ -51,7 +51,9 @@ export const indexBinaryCandidates = (opts: {
   repoRoot?: string;
 }): string[] => {
   const out: string[] = [];
-  if (opts.override) out.push(opts.override);
+  // Absolute: a bare `custom-index` is checked here in the working directory
+  // but would be looked up on PATH by execFile.
+  if (opts.override) out.push(path.resolve(opts.override));
   if (opts.resourcesPath) out.push(path.join(opts.resourcesPath, INDEX_BINARY));
   if (opts.repoRoot) {
     out.push(

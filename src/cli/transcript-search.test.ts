@@ -34,6 +34,12 @@ describe('finding the codev-index binary', () => {
     expect(findIndexBinary(c, (p) => have.has(p))).toBe(c[2]);
     expect(findIndexBinary(c, () => false)).toBeNull();
   });
+
+  it('resolves a relative override, so the file checked is the file run', () => {
+    expect(indexBinaryCandidates({ override: 'custom-index' })).toEqual([
+      path.join(process.cwd(), 'custom-index'),
+    ]);
+  });
 });
 
 describe('arguments', () => {
