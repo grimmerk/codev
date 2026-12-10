@@ -17,6 +17,7 @@ import {
   SWITCH_LISTING_TIMEOUT_MS,
 } from './terminal-detect';
 import { createTerminalCache, TerminalCache } from './terminal-detect-cache';
+import { readProcessesAsync, sharedProcessListing } from './cli/session-self';
 
 // The module's own runner calls `execFile`; the tests of that runner drive
 // its callback by hand. Every other test injects `ps`, so nothing is spawned.
@@ -45,6 +46,8 @@ const listing = (claudeStart = START_A) =>
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   resetListingStats();
+  // The badges' listing is shared for 2 s; each test starts without one.
+  sharedProcessListing.clear();
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -588,6 +591,21 @@ describe('the module\'s own runner', () => {
     expect(getListingStats()).toEqual({ n: 1, failed: 0, last: null });
   });
 
+
+  it('the badges read the listing the running check just ran; a switch runs its own', async () => {
+    const seen = answer([null, listing()], [null, listing()]);
+    const running = await readProcessesAsync([10251]);
+    expect(running.failed).toBe(false);
+    expect(running.processes.has(10251)).toBe(true);
+    expect((await detectTerminals([10251], 'badge', noRegistration)).get(10251)).toBe('ghostty');
+    expect(seen).toHaveLength(1);
+    expect(await resolveSwitchTerminal(10251, noRegistration)).toEqual({
+      terminal: 'ghostty',
+      src: 'ps',
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[1].opts.timeout).toBe(2000);
+  });
 
   it('runs a switch listing with 2 s', async () => {
     const seen = answer([null, listing()]);

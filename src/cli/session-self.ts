@@ -278,39 +278,48 @@ export const readAllRegistrations = (
 };
 
 /**
+ * The one process listing the running rule reads: every process, with the
+ * columns `parsePsLine` takes. `ps -p <pids>` with the same columns looked
+ * cheaper and is not: on macOS it costs as much for two pids as for fifty,
+ * and two to three times what listing every process does (measured
+ * 2026-12-10 at load ~30, 50 registered pids, ~1,080 processes: `-p` 182–195
+ * ms median, `-axo` 61–97 ms). The terminal badges walk the same listing
+ * (`terminal-detect.ts`), so in the app one run answers both.
+ */
+export const PROCESS_LISTING_ARGS = ['-axo', 'pid=,ppid=,lstart=,comm='];
+
+/** `lstart` in the form a registration's `procStart` has: UTC, in the C locale. */
+const psEnv = (): NodeJS.ProcessEnv => ({ ...process.env, TZ: 'UTC', LC_ALL: 'C' });
+
+/** Only the requested pids of a listing; a pid that is not running is absent. Pure. */
+const pick = (all: Map<number, ProcessInfo>, pids: number[]): Map<number, ProcessInfo> => {
+  const found = new Map<number, ProcessInfo>();
+  for (const pid of pids) {
+    const info = all.get(pid);
+    if (info) found.set(pid, info);
+  }
+  return found;
+};
+
+/**
  * The given processes as `ps` sees them now, keyed by pid; a pid that is not
- * running is absent. One `ps` call for all of them.
+ * running is absent. One `ps` call (`PROCESS_LISTING_ARGS`) for all of them.
  */
 export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
-  const found = new Map<number, ProcessInfo>();
-  if (pids.length === 0) return found;
-  const ps = (list: number[]): { text: string; failed: boolean } => {
-    try {
-      return {
-        text: execFileSync(
-          'ps',
-          ['-o', 'pid=,ppid=,lstart=,comm=', '-p', list.join(',')],
-          {
-            encoding: 'utf-8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-            env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
-          },
-        ),
-        failed: false,
-      };
-    } catch (e) {
-      // `ps` exits 1 when a pid is not running, and still prints the others.
-      return { text: String((e as { stdout?: unknown }).stdout ?? ''), failed: true };
-    }
-  };
-  let { text, failed } = ps(pids);
-  // A pid macOS cannot have (`process id too large`) fails the WHOLE call
-  // with nothing printed: ask one pid at a time rather than report every
-  // session as stopped because of one odd file name.
-  if (failed && !text.trim() && pids.length > 1) {
-    text = pids.map((pid) => ps([pid]).text).join('\n');
+  if (pids.length === 0) return new Map();
+  let text = '';
+  try {
+    text = execFileSync('ps', PROCESS_LISTING_ARGS, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+      env: psEnv(),
+    });
+  } catch (e) {
+    // Whatever it printed before failing is still what it saw.
+    text = String((e as { stdout?: unknown }).stdout ?? '');
   }
-  return processesFromPs(text, found);
+  return pick(processesFromPs(text), pids);
 };
 
 /** Every `pid ppid lstart comm` line of a `ps` output, keyed by pid. Pure. */
@@ -325,55 +334,121 @@ export const processesFromPs = (
   return into;
 };
 
+/** What one listing run gave: its stdout, and the `execFile` callback's error (null when it ran). */
+export interface ListingRun {
+  stdout: string;
+  error: { killed?: unknown; code?: unknown; signal?: unknown } | null;
+}
+
+/** Run `ps PROCESS_LISTING_ARGS` without blocking. Never rejects. */
+export const runProcessListing = (timeoutMs: number): Promise<ListingRun> =>
+  new Promise((resolve) => {
+    try {
+      execFile(
+        'ps',
+        PROCESS_LISTING_ARGS,
+        { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: psEnv() },
+        (err, stdout) =>
+          resolve({ stdout: typeof stdout === 'string' ? stdout : '', error: err ?? null }),
+      );
+    } catch (err) {
+      resolve({
+        stdout: '',
+        error: err && typeof err === 'object' ? (err as ListingRun['error']) : {},
+      });
+    }
+  });
+
+/** A listing usable as an answer: it ran without an error and listed at least one process. */
+const usable = (run: ListingRun): boolean =>
+  !run.error && typeof run.stdout === 'string' && processesFromPs(run.stdout).size > 0;
+
+export type SharedListing = (
+  timeoutMs: number,
+  options?: { maxAgeMs?: number },
+) => Promise<ListingRun>;
+
+/**
+ * One listing for every caller that asks within `ttlMs` of a good one, and
+ * one run for every caller that asks while a run is in flight: on a window
+ * open, the running check, the terminal badges and (in the background) the
+ * notch pill each used to start their own `ps`.
+ *
+ * Only a usable listing is kept; after a failure the next caller runs again.
+ * `maxAgeMs: 0` (a caller that must see the processes as they are now)
+ * skips the kept listing but not a run already in flight — that one started
+ * after the caller asked, so it is not older than the question.
+ */
+export const createSharedListing = (
+  run: (timeoutMs: number) => Promise<ListingRun>,
+  ttlMs: number,
+  now: () => number = Date.now,
+): SharedListing & { clear(): void } => {
+  let kept: { at: number; run: ListingRun } | null = null;
+  let inFlight: Promise<ListingRun> | null = null;
+  let generation = 0;
+  const shared = (timeoutMs: number, options: { maxAgeMs?: number } = {}) => {
+    const maxAge = options.maxAgeMs ?? ttlMs;
+    if (kept && now() - kept.at < maxAge) return Promise.resolve(kept.run);
+    if (inFlight) return inFlight;
+    const started = now();
+    const gen = generation;
+    const p = run(timeoutMs).then(
+      (r) => r,
+      (err): ListingRun => ({ stdout: '', error: err && typeof err === 'object' ? err : {} }),
+    );
+    inFlight = p;
+    void p.then((r) => {
+      if (gen !== generation) return; // cleared meanwhile
+      if (inFlight === p) inFlight = null;
+      // Stamped with when it STARTED: the processes are as old as the run.
+      if (usable(r)) kept = { at: started, run: r };
+    });
+    return p;
+  };
+  return Object.assign(shared, {
+    clear: () => {
+      generation++;
+      kept = null;
+      inFlight = null;
+    },
+  });
+};
+
+/**
+ * How long one listing answers for the app. A window open asks for the
+ * running check and then, once that answer is back, for the badges; 2 s
+ * covers that sequence and is far below how long a session lives.
+ */
+export const PROCESS_LISTING_TTL_MS = 2000;
+
+/** The app's shared listing (the CLI runs once and uses `readProcesses`). */
+export const sharedProcessListing = createSharedListing(
+  runProcessListing,
+  PROCESS_LISTING_TTL_MS,
+);
+
 /**
  * `readProcesses` without blocking: for the app's main process, where a
- * synchronous `ps` would freeze the window. `failed` is true only when `ps`
- * could not answer at all (it could not start, or timed out) — then nobody
- * knows which pids run, and the caller must not read the empty map as
- * "nothing is running". A pid that is simply not running is absent, as in
- * `readProcesses` (`ps` exits 1 for it and still prints the others).
+ * synchronous `ps` would freeze the window. Read from the shared listing.
+ * `failed` is true only when `ps` could not answer at all (it could not
+ * start, timed out, or listed nothing — a process table is never empty) —
+ * then nobody knows which pids run, and the caller must not read the empty
+ * map as "nothing is running". A pid that is simply not running is absent.
  */
 export const readProcessesAsync = async (
   pids: number[],
-  timeoutMs = 5000,
+  timeoutMs = 10000,
+  options: { maxAgeMs?: number; listing?: SharedListing } = {},
 ): Promise<{ processes: Map<number, ProcessInfo>; failed: boolean }> => {
   if (pids.length === 0) return { processes: new Map(), failed: false };
-  const ps = (list: number[]): Promise<{ text: string; failed: boolean; exited: boolean }> =>
-    new Promise((resolve) => {
-      try {
-        execFile(
-          'ps',
-          ['-o', 'pid=,ppid=,lstart=,comm=', '-p', list.join(',')],
-          {
-            encoding: 'utf-8',
-            timeout: timeoutMs,
-            maxBuffer: 1024 * 1024,
-            env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
-          },
-          (err, stdout) => {
-            const text = typeof stdout === 'string' ? stdout : '';
-            const e = err as { killed?: boolean; code?: unknown } | null;
-            // A numeric exit code means `ps` ran and answered (1: some pid
-            // is not running). A kill (the timeout) or a string code (it
-            // could not be spawned) means it did not.
-            const exited = !e || (typeof e.code === 'number' && !e.killed);
-            resolve({ text, failed: !!e, exited });
-          },
-        );
-      } catch {
-        resolve({ text: '', failed: true, exited: false });
-      }
-    });
-  const first = await ps(pids);
-  if (!first.exited) return { processes: new Map(), failed: true };
-  let text = first.text;
-  // The same `process id too large` case as `readProcesses`.
-  if (first.failed && !text.trim() && pids.length > 1) {
-    const each = await Promise.all(pids.map((pid) => ps([pid])));
-    if (each.some((r) => !r.exited)) return { processes: new Map(), failed: true };
-    text = each.map((r) => r.text).join('\n');
-  }
-  return { processes: processesFromPs(text), failed: false };
+  const ran = await (options.listing ?? sharedProcessListing)(timeoutMs, {
+    maxAgeMs: options.maxAgeMs,
+  });
+  if (ran.error) return { processes: new Map(), failed: true };
+  const all = processesFromPs(ran.stdout);
+  if (all.size === 0) return { processes: new Map(), failed: true };
+  return { processes: pick(all, pids), failed: false };
 };
 
 /**

@@ -22,6 +22,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
+import { PROCESS_LISTING_ARGS, sharedProcessListing } from './cli/session-self';
 import {
   parseCommandLines,
   parseProcessTable,
@@ -277,8 +278,13 @@ export const detectTerminals = async (
   if (pids.length === 0) return result;
   try {
     const timeoutMs = listingTimeoutFor(path);
+    // The badges read the listing the running check just ran (one `ps`
+    // per window open, not two); a switch runs its own, as it always did.
     const ps =
-      deps.ps ?? ((ms: number) => run(['-axo', 'pid=,ppid=,lstart=,comm='], ms));
+      deps.ps ??
+      (path === 'badge'
+        ? (ms: number) => sharedProcessListing(ms)
+        : (ms: number) => run(PROCESS_LISTING_ARGS, ms));
     const psCommand =
       deps.psCommand ??
       ((list: number[], ms: number) => run(['-o', 'pid=,command=', '-p', list.join(',')], ms));

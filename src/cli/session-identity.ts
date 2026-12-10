@@ -170,6 +170,177 @@ export const scanHistories = (
   return scan;
 };
 
+/** Bytes before the read point kept to notice a file rewritten in place. */
+const HISTORY_FINGERPRINT_BYTES = 256;
+
+interface HistoryFileState {
+  /** The account fields copied into every session; a change starts over. */
+  key: string;
+  dev: number;
+  ino: number;
+  /** Bytes folded so far: always the end of a complete line. */
+  offset: number;
+  mtimeMs: number;
+  /** The last bytes before `offset`, as they were when read. */
+  fingerprint: Buffer;
+  scan: HistoryScan;
+  /** Text after the last newline at the last read (a line being written). */
+  partial: boolean;
+}
+
+const emptyScan = (): HistoryScan => ({
+  sessions: new Map(),
+  prompts: new Map(),
+  promptTimes: new Map(),
+});
+
+const readRange = (fd: number, from: number, to: number): Buffer => {
+  const buf = Buffer.alloc(Math.max(0, to - from));
+  let got = 0;
+  while (got < buf.length) {
+    const n = fs.readSync(fd, buf as unknown as Uint8Array, got, buf.length - got, from + got);
+    if (n === 0) break;
+    got += n;
+  }
+  return got === buf.length ? buf : buf.subarray(0, got);
+};
+
+/**
+ * `scanHistories` for a caller that asks again and again (the app: every
+ * window open, the remote page's poll, the notch pill): the same result,
+ * without parsing every account's whole `history.jsonl` each time (13 MB,
+ * ~110 ms on the main thread, measured 2026-12-10). Claude Code only appends
+ * to that file, and `foldHistoryText` is a left fold over its lines, so the
+ * new lines are folded into what the last call built. Anything else —
+ * another file under the path, a file that shrank, bytes before the read
+ * point that changed — starts that account over from the top.
+ *
+ * Exactly `scanHistories`: a line still being written (text after the last
+ * newline) and a session id found in two accounts both make the call return
+ * a full `scanHistories` instead — the full fold would read the first, and
+ * would merge the second across accounts, which separate folds do not.
+ * Callers must not change what it returns: the sessions and prompt lists
+ * are the scanner's own and grow on later calls.
+ */
+export const createHistoryScanner = () => {
+  const states = new Map<string, HistoryFileState>();
+  const refresh = (
+    account: IdentityAccount,
+    historyPath: string,
+  ): HistoryFileState | null => {
+    const key = JSON.stringify([
+      account.label,
+      account.dir,
+      account.configDirEnv,
+      account.isAnchor,
+    ]);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(historyPath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        states.delete(historyPath);
+        return null;
+      }
+      throw e;
+    }
+    let state = states.get(historyPath);
+    if (
+      !state ||
+      state.key !== key ||
+      state.dev !== st.dev ||
+      state.ino !== st.ino ||
+      st.size < state.offset
+    ) {
+      state = undefined;
+    } else if (
+      st.size === state.offset &&
+      st.mtimeMs === state.mtimeMs &&
+      !state.partial
+    ) {
+      return state; // untouched since the last read
+    }
+    const fd = fs.openSync(historyPath, 'r');
+    try {
+      if (state) {
+        const fpFrom = state.offset - state.fingerprint.length;
+        const fp = readRange(fd, fpFrom, state.offset);
+        if (!fp.equals(state.fingerprint as unknown as Uint8Array)) state = undefined;
+      }
+      if (!state) {
+        state = {
+          key,
+          dev: st.dev,
+          ino: st.ino,
+          offset: 0,
+          mtimeMs: 0,
+          fingerprint: Buffer.alloc(0),
+          scan: emptyScan(),
+          partial: false,
+        };
+      }
+      const added = readRange(fd, state.offset, st.size);
+      const lastNewline = added.lastIndexOf(0x0a);
+      const complete = lastNewline < 0 ? 0 : lastNewline + 1;
+      if (complete > 0) {
+        // A newline never falls inside a UTF-8 sequence, so whole lines decode alone.
+        foldHistoryText(state.scan, added.subarray(0, complete).toString('utf-8'), account);
+        state.offset += complete;
+        const keep = Math.min(HISTORY_FINGERPRINT_BYTES, state.offset);
+        state.fingerprint =
+          complete >= keep
+            ? Buffer.from(added.subarray(complete - keep, complete) as unknown as Uint8Array)
+            : readRange(fd, state.offset - keep, state.offset);
+      }
+      state.partial = added.subarray(complete).toString('utf-8').trim() !== '';
+      state.mtimeMs = st.mtimeMs;
+      states.set(historyPath, state);
+      return state;
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  return {
+    scan(
+      accounts: IdentityAccount[],
+      onError: (label: string, error: unknown) => void = () => undefined,
+    ): HistoryScan {
+      const parts: HistoryScan[] = [];
+      let exact = true;
+      const seen = new Set<string>();
+      for (const account of accounts) {
+        const historyPath = path.join(account.dir, 'history.jsonl');
+        try {
+          const state = refresh(account, historyPath);
+          if (!state) continue;
+          if (state.partial) exact = false;
+          for (const id of state.scan.sessions.keys()) {
+            if (seen.has(id)) exact = false;
+            seen.add(id);
+          }
+          parts.push(state.scan);
+        } catch {
+          states.delete(historyPath);
+          // The full scan below reports it, exactly as `scanHistories` would.
+          exact = false;
+        }
+      }
+      if (!exact) return scanHistories(accounts, onError);
+      const out = emptyScan();
+      for (const part of parts) {
+        for (const [id, s] of part.sessions) out.sessions.set(id, s);
+        for (const [id, p] of part.prompts) out.prompts.set(id, p);
+        for (const [id, t] of part.promptTimes) out.promptTimes.set(id, t);
+      }
+      return out;
+    },
+    /** Forget everything: the next call reads every file from the top. */
+    clear(): void {
+      states.clear();
+    },
+  };
+};
+
 /** What `sessionFromRegistration` needs from a `sessions/<pid>.json`. */
 export interface RegisteredSession {
   sessionId: string;

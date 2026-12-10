@@ -30,7 +30,7 @@ import {
   readTranscriptTitleAsync,
   RegisteredSession,
   resolveSessionIdentity,
-  scanHistories,
+  createHistoryScanner,
   sessionFromRegistration,
   SessionIdentity,
   shellQuote,
@@ -60,6 +60,7 @@ import {
   titleMatchesFirst,
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
+import { readProcessesAsync } from './cli/session-self';
 import {
   EnrichmentState,
   getEnrichmentCachePath,
@@ -144,6 +145,10 @@ let cachedEntrypoints: Map<string, string> | null = null;
 let activeCacheTimestamp = 0;
 const ACTIVE_CACHE_TTL_MS = 5000;
 
+// The history files as last read: a window open folds in only the lines
+// appended since (session-identity.ts), not every account's whole file.
+const historyScanner = createHistoryScanner();
+
 // Cache for custom titles
 let cachedCustomTitles: Map<string, string> | null = null;
 
@@ -166,6 +171,7 @@ export const invalidateSessionCache = () => {
   cachedPRRefs = null;
   enrichedFileState.clear();
   prRefBytes.clear();
+  historyScanner.clear();
   // The disk cache is still valid (freshness is per file, by mtime+size);
   // reload it on the next scan rather than paying a cold scan.
   enrichmentLoadedFromDisk = false;
@@ -188,7 +194,7 @@ export const readClaudeSessions = (limit = 100): ClaudeSession[] => {
     sessions: bySession,
     prompts,
     promptTimes,
-  } = scanHistories(getScannableAccounts(), (label, error) => {
+  } = historyScanner.scan(getScannableAccounts(), (label, error) => {
     console.error(`Error reading Claude sessions for ${label}:`, error);
   });
 
@@ -2541,7 +2547,11 @@ const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
   const regs = readSessionRegistrations();
   // The shared rule (#175); when `ps` cannot answer, "the pid exists".
-  const check = await runningCheck(regs.map((r) => r.pid));
+  // Asked right before launching, so from a listing run now, not the shared
+  // one a window open may have run a moment ago.
+  const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
+    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+  );
   for (const reg of regs) {
     if (check) {
       if (check(reg)) running.add(reg.sessionId);
