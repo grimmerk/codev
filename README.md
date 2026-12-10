@@ -73,6 +73,8 @@ In words: `#137` accepts any mention; `pr:137` requires that *someone said which
 
 Practical rule: to find *the codev PR 137*, paste the URL or type `grimmerk/codev#137`; if that session never saw a URL and Claude did not open the PR there, use `project:codev #137`.
 
+A URL with a tail — `…/pull/137#pullrequestreview-<id>`, `…/pull/137/files`, `?diff=split` — is read as the bare URL: the tail is dropped, so pasting a review link finds the same sessions as the PR link ([#159](https://github.com/grimmerk/codev/issues/159)). To find the session where one particular review or comment link appeared, search its number with full text instead — `text:<id>` — which matches it in your prompts and in Claude's replies alike; the plain search sees only `owner/repo#N` in what Claude wrote, never an anchor.
+
 **Pin** the sessions you keep coming back to (hover 📌 on a row, or `⌘D` on the selected row): they **move into** a **📌 Pinned** zone at the top, ordered by recency like the rest of the list — works even for old sessions found via deep search. **Hide** one-offs you never want in the main flow (hover ⊘, or `⇧⌘D`): they move into the minor-sessions fold, stay searchable, and can be unhidden from inside the fold (they carry a persistent ⊘ marker there). Pins and hides live in `~/.config/codev/session-marks.json`, shared across accounts.
 
 The `📌 Pinned (N)` header carries two independent toggles:
