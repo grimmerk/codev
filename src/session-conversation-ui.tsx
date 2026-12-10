@@ -21,6 +21,7 @@ import remarkGfm from 'remark-gfm';
 
 import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
+import { replyDrafts } from './reply-drafts';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -182,7 +183,8 @@ export const SessionConversation: FC<{
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [find, setFind] = useState('');
   const [findAt, setFindAt] = useState(0);
-  const [reply, setReply] = useState('');
+  // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
+  const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
@@ -323,6 +325,8 @@ export const SessionConversation: FC<{
         },
         text,
       );
+      // Before the alive check: a reply sent after the view closed is still sent.
+      if (result.ok) replyDrafts.clear(target.sessionId);
       if (!alive.current) return;
       if (!result.ok && (result.via === 'confirm-busy' || result.via === 'confirm-resume')) {
         setPending(result);
@@ -494,6 +498,7 @@ export const SessionConversation: FC<{
             placeholder="Reply to this session… (Enter sends, ⇧Enter new line)"
             onChange={(e) => {
               setReply(e.target.value);
+              replyDrafts.set(target.sessionId, e.target.value);
               // A confirmation was for the text as it was.
               if (pending) setPending(null);
             }}
@@ -521,7 +526,8 @@ export const SessionConversation: FC<{
           </button>
         </div>
         <div style={{ fontSize: '10px', color: '#666', marginTop: '4px' }}>
-          Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes.
+          Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc
+          closes and keeps an unsent reply.
         </div>
       </div>
     </div>
