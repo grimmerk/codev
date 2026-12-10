@@ -275,11 +275,11 @@ const LISTS_CHIP_STYLE = {
   color: STATE.list.text,
 } as const;
 
-// A search-row chip that is not in use keeps its width, so the search box
-// does not change size when it appears (docs/ui-ux-review-2026-12.md, P6).
-// `visibility: hidden` also takes it out of the tab order and the
-// accessibility tree.
-const RESERVED_CHIP_HIDDEN = { visibility: 'hidden', pointerEvents: 'none' } as const;
+// A chip inside the search box that does not apply right now. The box has
+// one width whatever its chips do (docs/ui-overhaul-2026-12.md), so a hidden
+// chip takes no space: with `visibility: hidden` a hidden `save list…` still
+// pushed `by match` over the typed text in a saved-list view.
+const RESERVED_CHIP_HIDDEN = { display: 'none' } as const;
 
 const LISTS_CHIP_ACTIVE_STYLE = {
   ...LISTS_CHIP_STYLE,
@@ -910,12 +910,14 @@ function SwitcherApp() {
     return () => window.removeEventListener(ROW_DENSITY_EVENT, onChange);
   }, []);
   const [expandedIndex, setExpandedIndex] = useState(-1);
-  const hoverSelectRef = useRef(false);
+  // The index a hover selected, or -1. An index rather than a flag: a flag
+  // left set by a hover could swallow the next selection change that was not
+  // a hover (one from a timeout, say), and the open row would not follow it.
+  const hoverSelectRef = useRef(-1);
   useEffect(() => {
-    if (hoverSelectRef.current) {
-      hoverSelectRef.current = false;
-      return;
-    }
+    const hovered = hoverSelectRef.current;
+    hoverSelectRef.current = -1;
+    if (hovered === selectedSessionIndex) return;
     setExpandedIndex(selectedSessionIndex);
   }, [selectedSessionIndex]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -1655,6 +1657,12 @@ function SwitcherApp() {
   // Either way the live scope must show every process the chip counted; the
   // first live test caught "33 live" beside a 32-row list.
   const liveBySession: Record<string, LiveRowInfo> = {};
+  // Waiting for you: the status hook says needs-attention and the session's
+  // terminal is still there (a terminal-gone session's dot is grey, and
+  // nobody can answer it). One rule for the chip, the live-scope order and
+  // compact rows.
+  const isWaitingId = (id: string) =>
+    sessionStatuses[id] === 'needs-attention' && !liveBySession[id]?.terminalGone;
   const liveOrphans: ListViewSession[] = [];
   const knownById = new Map<string, ListViewSession>();
   for (const s of allSessions) knownById.set(s.sessionId, s);
@@ -1765,7 +1773,7 @@ function SwitcherApp() {
     minorsExpanded,
     activeDetectionReady,
     liveOnly,
-    isWaiting: (id: string) => sessionStatuses[id] === 'needs-attention',
+    isWaiting: (id: string) => isWaitingId(id),
     liveBySession,
     liveOrphans,
     collapsedPinGroups,
@@ -1780,9 +1788,39 @@ function SwitcherApp() {
   // Running sessions waiting for you (a permission prompt, a question): the
   // one state that asks for action, so it gets its own chip in the search
   // row whenever it is not zero. Clicking it searches `is:waiting`.
-  const waitingCount = [...liveSessionIds()].filter(
-    (id) => sessionStatuses[id] === 'needs-attention',
-  ).length;
+  const waitingIds = [...liveSessionIds()].filter(isWaitingId).sort();
+  const waitingCount = waitingIds.length;
+  const waitingKey = waitingIds.join(',');
+  // A session starting or stopping to wait moves rows: in the live scope it
+  // reorders them (waiting first), in compact mode it opens or closes a row.
+  // Keep the selection on the same SESSION (a position would now name a
+  // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
+  // mouseenter Chromium fires on the row that slides under a still pointer.
+  const selectedIdRef = useRef<string | null>(null);
+  const firstWaitingKeyRef = useRef(true);
+  useEffect(() => {
+    if (firstWaitingKeyRef.current) {
+      firstWaitingKeyRef.current = false;
+      return;
+    }
+    suppressHoverSelection();
+    const id = selectedIdRef.current;
+    if (!id) return;
+    let next = -1;
+    for (let i = displayedSessions.length - 1; i >= 0; i--) {
+      if (displayedSessions[i].sessionId === id) {
+        next = i;
+        break;
+      }
+    }
+    if (next >= 0 && next !== selectedSessionIndex) setSelectedSessionIndex(next);
+    // Only the waiting set triggers this; the list and index are read as of now.
+  }, [waitingKey]);
+  // Declared after the effect above, so that effect still sees the id the
+  // selection had BEFORE this render's reorder.
+  useEffect(() => {
+    selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
+  });
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -1794,7 +1832,7 @@ function SwitcherApp() {
       density: rowDensity,
       searching: isSearchingSessions,
       keyboardSelected: index === expandedIndex,
-      waiting: !!session.isActive && sessionStatuses[session.sessionId] === 'needs-attention',
+      waiting: !!session.isActive && isWaitingId(session.sessionId),
     });
   const toggleWaitingScope = () =>
     setSessionSearchText(sessionSearchValue.trim() === 'is:waiting' ? '' : 'is:waiting');
@@ -4178,10 +4216,10 @@ function SwitcherApp() {
               >
                 {/* Issue #146: order a search by when the match happened. Only
                     while searching — it has no meaning for the timeline.
-                    It and `save list…` keep their place while hidden
-                    (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
-                    they took a third of the search box's width and moved the
-                    caret (docs/ui-ux-review-2026-12.md, P6). */}
+                    It and `save list…` sit inside the box's right end, which
+                    reserves room for the ones shown (searchBoxPadRight), so
+                    the box keeps its width and the caret does not move
+                    (docs/ui-ux-review-2026-12.md, P6). */}
                 <span
                   role="button"
                   tabIndex={0}
@@ -4314,7 +4352,9 @@ function SwitcherApp() {
             >
               ● {liveCount} live{staleCount > 0 ? ` ⚠${staleCount}` : ''}
             </span>
-            {waitingCount > 0 && (
+            {/* Stays while its own filter is on, so the click that turned
+                it on can turn it off even after the last one was answered. */}
+            {(waitingCount > 0 || sessionSearchValue.trim() === 'is:waiting') && (
               <span
                 role="button"
                 tabIndex={0}
@@ -4594,7 +4634,7 @@ function SwitcherApp() {
               </span>
             </div>
           )}
-          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '0 12px 8px' }}>
+          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px' }}>
             {/* A list being viewed: its header replaces every other zone. */}
             {listViewActive && viewingList && (
               <div style={LISTS_HEADER_STYLE}>
@@ -4960,7 +5000,7 @@ function SwitcherApp() {
                   }}
                   onMouseEnter={() => {
                     if (ignoreMouseEnterRef.current || index === selectedSessionIndex) return;
-                    hoverSelectRef.current = true;
+                    hoverSelectRef.current = index;
                     setSelectedSessionIndex(index);
                   }}
                 >
@@ -6033,6 +6073,8 @@ function SwitcherApp() {
             // the old fixed 480px left a scrollbar floating mid-window.
             maxHeight: 'calc(100vh - 120px)',
             overflowX: 'hidden',
+            // The row width does not jump when the list grows a scrollbar.
+            scrollbarGutter: 'stable',
           }),
           option: (base) => ({
             ...base,
