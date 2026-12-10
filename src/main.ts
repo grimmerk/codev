@@ -124,6 +124,7 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
+import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
@@ -3676,6 +3677,15 @@ setReplyDeps(
         } catch {
           // pgrep exits 1 when nothing matches
         }
+        // And type only at the shell's own prompt: the command line goes to
+        // the tab's foreground process, which may be an editor, a REPL, ssh
+        // or a claude pgrep does not know by name (tty-foreground.ts).
+        try {
+          const shellPid = ptyProcess?.pid;
+          if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
+        } catch {
+          return false;
+        }
       }
       showSwitcherWindow();
       switcherWindow?.webContents.send('switch-to-terminal');
@@ -3708,7 +3718,8 @@ ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) =
       // The resume path embeds it in launch commands (see isSafeLaunchPath).
       project: project && isSafeLaunchPath(project) ? project : undefined,
       accountLabel: str(t.accountLabel),
-      confirmBusy: t.confirmBusy === true,
+      // The state the person confirmed (a confirmKey), never a bare `true`.
+      confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
     },
     typeof text === 'string' ? text : '',

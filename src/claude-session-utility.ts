@@ -2931,7 +2931,7 @@ export const resumeSessionWithPrompt = async (
         return {
           ok: false,
           via,
-          message: "CodeV's Term tab is busy with another claude; close it there first, or pick another terminal in Settings.",
+          message: "CodeV's Term tab is not at a shell prompt (a claude or another program has it); finish that first, or pick another terminal in Settings.",
         };
       }
     } else {

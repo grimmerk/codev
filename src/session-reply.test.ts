@@ -132,7 +132,7 @@ describe('reply scripts', () => {
 });
 
 describe('planLiveReply', () => {
-  const base = { status: 'idle' as const, confirmBusy: false, codevTty: null };
+  const base = { status: 'idle' as const, idleBacked: true, codevTty: null };
   it('refuses without a terminal, or with more than one', () => {
     expect(planLiveReply({ ...base, procs: [proc({ tty: null, entrypoint: 'claude-vscode' })] })).toMatchObject({
       kind: 'refuse',
@@ -144,19 +144,71 @@ describe('planLiveReply', () => {
     });
   });
 
-  it('asks before typing into a busy, prompting or unknown session', () => {
-    for (const status of ['working', 'needs-attention', 'unknown', undefined] as const) {
+  it('asks before typing into a busy, prompting or unknown session, naming the state', () => {
+    const cases = [
+      ['working', 'working'],
+      ['needs-attention', 'needs-attention'],
+      ['unknown', 'unknown'],
+      [undefined, 'unknown'],
+      ['something-new', 'unknown'],
+    ] as const;
+    for (const [status, key] of cases) {
       expect(planLiveReply({ ...base, status, procs: [proc()], terminal: 'iterm2' })).toMatchObject({
         kind: 'refuse',
-        result: { via: 'confirm-busy' },
+        result: { via: 'confirm-busy', confirmKey: key },
       });
     }
     expect(
       planLiveReply({ ...base, status: 'needs-attention', procs: [proc()], terminal: 'iterm2' }),
     ).toMatchObject({ result: { message: expect.stringMatching(/permission prompt/) } });
     expect(
-      planLiveReply({ ...base, status: 'working', confirmBusy: true, procs: [proc()], terminal: 'iterm2' }),
-    ).toEqual({ kind: 'send', app: 'iterm2', tty: 'ttys012' });
+      planLiveReply({ ...base, status: 'working', confirmed: 'working', procs: [proc()], terminal: 'iterm2' }),
+    ).toEqual({ kind: 'send', app: 'iterm2', tty: 'ttys012', pid: 4242 });
+  });
+
+  it('a confirmation covers only the state it was given for', () => {
+    // Confirmed while working; a permission prompt opened meanwhile.
+    const r = planLiveReply({
+      ...base,
+      status: 'needs-attention',
+      confirmed: 'working',
+      procs: [proc()],
+      terminal: 'iterm2',
+    });
+    expect(r).toMatchObject({
+      kind: 'refuse',
+      result: { via: 'confirm-busy', confirmKey: 'needs-attention', message: expect.stringMatching(/changed since you confirmed/) },
+    });
+    for (const confirmed of ['unknown', 'idle-unverified', 'working+command', 'needs-attention+command', '']) {
+      expect(
+        planLiveReply({ ...base, status: 'needs-attention', confirmed, procs: [proc()], terminal: 'iterm2' }).kind,
+      ).toBe('refuse');
+    }
+    expect(
+      planLiveReply({ ...base, status: 'needs-attention', confirmed: 'needs-attention', procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ kind: 'send' });
+    // A session that finished meanwhile needs no confirmation at all.
+    expect(planLiveReply({ ...base, confirmed: 'working', procs: [proc()], terminal: 'iterm2' })).toMatchObject({
+      kind: 'send',
+    });
+  });
+
+  it('asks for an idle the transcript does not back', () => {
+    expect(
+      planLiveReply({ ...base, idleBacked: false, procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ kind: 'refuse', result: { via: 'confirm-busy', confirmKey: 'idle-unverified' } });
+  });
+
+  it('asks for command text when the caller wants that, combined with the state', () => {
+    expect(planLiveReply({ ...base, command: true, procs: [proc()], terminal: 'iterm2' })).toMatchObject({
+      result: { via: 'confirm-busy', confirmKey: 'command', message: expect.stringMatching(/shell command/) },
+    });
+    expect(
+      planLiveReply({ ...base, status: 'working', command: true, procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ result: { confirmKey: 'working+command' } });
+    expect(
+      planLiveReply({ ...base, status: 'working', command: true, confirmed: 'working', procs: [proc()], terminal: 'iterm2' }).kind,
+    ).toBe('refuse');
   });
 
   it("routes to CodeV's own Term tab only on an exact tty match", () => {
@@ -164,6 +216,7 @@ describe('planLiveReply', () => {
       kind: 'send',
       app: 'codev-pty',
       tty: 'ttys012',
+      pid: 4242,
     });
     expect(planLiveReply({ ...base, procs: [proc()], codevTty: 'ttys0120' })).toEqual({
       kind: 'needs-terminal',
@@ -191,7 +244,14 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
   return {
     calls,
     liveProcesses: async () => [proc()],
-    statusOf: async () => 'idle',
+    statusOf: async () => ({ status: 'idle', timestamp: 1_000_000 }),
+    // The last turn ended just before the status was written.
+    turnEvidence: async () => ({ lastAssistantStop: 'end_turn', lastConversationMs: 1_000_000_000 - 300 }),
+    // claude (pid 4242) holds the keyboard of its tty.
+    ttyProcs: async () => [
+      { pid: 100, stat: 'Ss', tpgid: 4242, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' },
+    ],
     terminalOf: async () => 'iterm2',
     codevPtyTty: () => null,
     writeCodevPty: (d) => {
@@ -243,10 +303,11 @@ describe('deliverReply', () => {
   });
 
   it('sends nothing to a busy session until confirmed', async () => {
-    const deps = fakeDeps({ statusOf: async () => 'needs-attention' });
-    expect(await deliverReply({ sessionId: SID }, 'yes', deps)).toMatchObject({ ok: false, via: 'confirm-busy' });
+    const deps = fakeDeps({ statusOf: async () => ({ status: 'needs-attention', timestamp: 1_000_000 }) });
+    const first = await deliverReply({ sessionId: SID }, 'yes', deps);
+    expect(first).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
     expect(deps.calls).toEqual([]);
-    expect(await deliverReply({ sessionId: SID, confirmBusy: true }, 'yes', deps)).toMatchObject({ ok: true });
+    expect(await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps)).toMatchObject({ ok: true });
   });
 
   it('asks before resuming a stopped session, then resumes with the text', async () => {
@@ -296,6 +357,117 @@ describe('deliverReply', () => {
       'sleep:150',
       'cmux:send-key --workspace workspace:7 --surface surface:9 enter',
     ]);
+  });
+
+  it('asks when the transcript does not back an idle status', async () => {
+    const stale = fakeDeps({
+      // A turn the session started by itself: spoken records after the status.
+      turnEvidence: async () => ({ lastAssistantStop: 'tool_use', lastConversationMs: 1_000_060_000 }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', stale)).toMatchObject({
+      ok: false,
+      via: 'confirm-busy',
+      confirmKey: 'idle-unverified',
+    });
+    const later = fakeDeps({
+      turnEvidence: async () => ({ lastAssistantStop: 'end_turn', lastConversationMs: 1_000_000_000 + 5000 }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', later)).toMatchObject({ via: 'confirm-busy' });
+    const unreadable = fakeDeps({ turnEvidence: async () => null });
+    expect(await deliverReply({ sessionId: SID }, 'hi', unreadable)).toMatchObject({ via: 'confirm-busy' });
+    const throws = fakeDeps({
+      turnEvidence: async () => {
+        throw new Error('EACCES');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', throws)).toMatchObject({ via: 'confirm-busy' });
+    expect([...stale.calls, ...later.calls, ...unreadable.calls, ...throws.calls]).toEqual([]);
+    expect(await deliverReply({ sessionId: SID, confirmBusy: 'idle-unverified' }, 'hi', stale)).toMatchObject({ ok: true });
+  });
+
+  it('never types when the session does not hold its terminal (Ctrl-Z, exited, another program)', async () => {
+    // Shapes of `ps -t <tty> -o pid=,stat=,tpgid=,pgid=,comm=` (measured with a
+    // job suspended by Ctrl-Z in a real pty: `T`, tpgid = the shell's pgid).
+    const suspended = [
+      { pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'T', tpgid: 100, pgid: 4242, comm: 'claude' },
+    ];
+    const exited = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
+    const editor = [
+      { pid: 100, stat: 'Ss', tpgid: 4300, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'S', tpgid: 4300, pgid: 4242, comm: 'claude' },
+      { pid: 4300, stat: 'S+', tpgid: 4300, pgid: 4300, comm: 'vim' },
+    ];
+    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'pty']) {
+      for (const [procs, msg] of [
+        [suspended, /suspended/],
+        [exited, /exited/],
+        [editor, /vim/],
+      ] as const) {
+        const deps = fakeDeps({
+          terminalOf: async () => (terminal === 'pty' ? 'iterm2' : terminal),
+          codevPtyTty: () => (terminal === 'pty' ? 'ttys012' : null),
+          ttyProcs: async () => [...procs],
+        });
+        expect(await deliverReply({ sessionId: SID }, 'make clean\nmake', deps)).toMatchObject({
+          ok: false,
+          via: terminal === 'cmux' ? 'unsupported' : 'not-foreground',
+        });
+        expect(await deliverReply({ sessionId: SID }, 'make clean', deps)).toMatchObject({
+          ok: false,
+          via: 'not-foreground',
+          message: expect.stringMatching(msg),
+        });
+        // Only the read-only tree lookup, never a write.
+        expect(deps.calls.filter((c) => !c.startsWith('cmux:tree'))).toEqual([]);
+      }
+    }
+    const blind = fakeDeps({
+      ttyProcs: async () => {
+        throw new Error('ps timed out');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', blind)).toMatchObject({ ok: false, via: 'not-foreground' });
+    expect(blind.calls).toEqual([]);
+  });
+
+  it('does not press Enter when the terminal changes hands after the paste', async () => {
+    for (const viaCmux of [false, true]) {
+      let looks = 0;
+      const deps = fakeDeps({
+        codevPtyTty: () => (viaCmux ? null : 'ttys012'),
+        terminalOf: async () => 'cmux',
+        ttyProcs: async () =>
+          ++looks === 1
+            ? [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }]
+            : [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }],
+      });
+      const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+      expect(r).toMatchObject({ ok: false, via: 'not-foreground', message: expect.stringMatching(/Enter was NOT pressed/) });
+      expect(deps.calls.some((c) => c === `pty:${JSON.stringify('\r')}` || c.startsWith('cmux:send-key'))).toBe(false);
+      expect(deps.calls).toContain('sleep:150');
+    }
+  });
+
+  it('asks before typing command text when the caller wants that', async () => {
+    for (const text of ['!ls ~', '/logout', '  !ls']) {
+      const deps = fakeDeps();
+      expect(await deliverReply({ sessionId: SID, confirmCommands: true }, text, deps)).toMatchObject({
+        ok: false,
+        via: 'confirm-busy',
+        confirmKey: 'command',
+      });
+      expect(deps.calls).toEqual([]);
+      expect(
+        await deliverReply({ sessionId: SID, confirmCommands: true, confirmBusy: 'command' }, text, deps),
+      ).toMatchObject({ ok: true });
+    }
+    // The Sessions tab does not ask: the person is at the Mac.
+    expect(await deliverReply({ sessionId: SID }, '/compact', fakeDeps())).toMatchObject({ ok: true });
+    // Resuming with command text says so in the resume question.
+    expect(
+      await deliverReply({ sessionId: SID, confirmCommands: true }, '!ls', fakeDeps({ liveProcesses: async () => [] })),
+    ).toMatchObject({ via: 'confirm-resume', message: expect.stringMatching(/shell command/) });
   });
 
   it('never throws', async () => {

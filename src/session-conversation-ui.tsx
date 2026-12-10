@@ -479,7 +479,7 @@ export const SessionConversation: FC<{
     setFindAt((i) => (Math.min(i, matches.length - 1) + delta + matches.length) % matches.length);
   };
 
-  const send = async (extra: { confirmBusy?: boolean; resumeIfNotRunning?: boolean } = {}) => {
+  const send = async (extra: { confirmBusy?: string; resumeIfNotRunning?: boolean } = {}) => {
     const text = reply;
     if (!text.trim() || sending) return;
     setSending(true);
@@ -517,7 +517,9 @@ export const SessionConversation: FC<{
 
   const confirmPending = () => {
     if (!pending) return;
-    send(pending.via === 'confirm-busy' ? { confirmBusy: true } : { resumeIfNotRunning: true });
+    // The confirmation names the state it was shown for; main refuses it
+    // for any other state (session-reply.ts).
+    send(pending.via === 'confirm-busy' ? { confirmBusy: pending.confirmKey ?? '' } : { resumeIfNotRunning: true });
   };
 
   // Hidden without memsaga, and for a session it recorded nothing for.

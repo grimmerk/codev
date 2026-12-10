@@ -9,6 +9,8 @@ import {
   messageFromRecord,
   readLastActivity,
   readLastMessages,
+  readTurnEvidence,
+  scanLinesBackward,
   timestampOfLine,
 } from './session-transcript';
 
@@ -278,5 +280,94 @@ describe('last activity', () => {
     fs.writeFileSync(file, '');
     expect(readLastActivity(file)).toBe(0);
     expect(readLastActivity(path.join(tmp, 'missing.jsonl'))).toBe(0);
+  });
+});
+
+describe('scanLinesBackward with a byte limit', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-cap-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('stops once the limit is read, and says so', () => {
+    const file = path.join(tmp, 't.jsonl');
+    // 100 lines of 100 bytes, none of them a message: a tool-heavy tail.
+    fs.writeFileSync(file, Array.from({ length: 100 }, () => 'x'.repeat(99)).join('\n') + '\n');
+    let seen = 0;
+    expect(scanLinesBackward(file, () => (seen++, false), 1000, 2000)).toBe('limit');
+    expect(seen).toBeLessThan(40);
+    seen = 0;
+    expect(scanLinesBackward(file, () => (seen++, false), 1000)).toBe('start');
+    expect(seen).toBe(101);
+    expect(scanLinesBackward(file, () => true, 1000, 2000)).toBe('stopped');
+    // One line longer than the limit is not read to its start either.
+    fs.writeFileSync(file, 'y'.repeat(50_000));
+    expect(scanLinesBackward(file, () => false, 1000, 2000)).toBe('limit');
+  });
+
+  it('readLastMessages returns what the limit allowed', () => {
+    const file = path.join(tmp, 't.jsonl');
+    const lines = [
+      JSON.stringify(user('early')),
+      ...Array.from({ length: 50 }, () => JSON.stringify({ type: 'progress', data: 'z'.repeat(200) })),
+      JSON.stringify(user('late')),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    expect(readLastMessages(file, 5).map((m) => m.text)).toEqual(['early', 'late']);
+    expect(readLastMessages(file, 5, 512, 2048).map((m) => m.text)).toEqual(['late']);
+  });
+});
+
+describe('readTurnEvidence', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-turn-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const write = (recs: unknown[]) => {
+    const file = path.join(tmp, 't.jsonl');
+    fs.writeFileSync(file, recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    return file;
+  };
+  const ended = (at: string) => {
+    const a = assistant([{ type: 'text', text: 'done' }], { timestamp: at });
+    (a.message as Record<string, unknown>).stop_reason = 'end_turn';
+    return a;
+  };
+
+  it('reads the last stop reason and the last spoken time, skipping bookkeeping records', () => {
+    const file = write([
+      user('go', { timestamp: '2026-11-01T10:00:00.000Z' }),
+      ended('2026-11-01T10:00:05.000Z'),
+      { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-01T11:00:00.000Z' },
+      { type: 'summary', summary: 'x' },
+    ]);
+    expect(readTurnEvidence(file)).toEqual({
+      lastAssistantStop: 'end_turn',
+      lastConversationMs: Date.parse('2026-11-01T10:00:05.000Z'),
+    });
+  });
+
+  it('sees a turn still open: a tool call, or something said after the last answer', () => {
+    const open = assistant([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }], {
+      timestamp: '2026-11-01T10:00:05.000Z',
+    });
+    (open.message as Record<string, unknown>).stop_reason = 'tool_use';
+    expect(readTurnEvidence(write([open]))).toMatchObject({ lastAssistantStop: 'tool_use' });
+    const file = write([ended('2026-11-01T10:00:05.000Z'), user('<task-notification>', { timestamp: '2026-11-01T10:09:00.000Z' })]);
+    expect(readTurnEvidence(file)).toEqual({
+      lastAssistantStop: 'end_turn',
+      lastConversationMs: Date.parse('2026-11-01T10:09:00.000Z'),
+    });
+  });
+
+  it('is null without an assistant record, or without a file', () => {
+    expect(readTurnEvidence(write([user('hi')]))).toBeNull();
+    expect(readTurnEvidence(path.join(tmp, 'missing.jsonl'))).toBeNull();
   });
 });

@@ -15,10 +15,22 @@
  *   cwd: those are fine for bringing a tab forward (terminal-switch.ts) and
  *   wrong for typing into one — a wrong guess sends the text to another
  *   session, or to a shell.
- * - **Check the session is waiting for input.** A session that is
- *   `working`, `needs-attention` (a permission prompt may be open: typed text
- *   would ANSWER it) or of unknown state is refused unless the caller passes
- *   `confirmBusy` — the view asks the person a second time, naming the risk.
+ * - **Check the session is waiting for input.** Only an `idle` session whose
+ *   transcript agrees (its last assistant record ended the turn, and nothing
+ *   was said after the status was written) is sent to without asking.
+ *   Anything else — `working`, `needs-attention` (a permission prompt may be
+ *   open: typed text would ANSWER it), an unknown state, an `idle` the
+ *   transcript does not back — is refused with `confirm-busy` and a
+ *   `confirmKey` naming that exact state. The caller may send again with
+ *   `confirmBusy: <that key>`; it covers that state only, so a confirmation
+ *   given for `working` never answers a permission prompt that opened since.
+ * - **Check who has the keyboard, right before typing.** Typing goes to the
+ *   terminal's foreground process group. A suspended claude (Ctrl-Z) or one
+ *   that just exited leaves a shell there, which would run the text as
+ *   commands, so `ps -t <tty>` is read immediately before the write (and
+ *   again before the Enter where the two are separate writes): the session's
+ *   process must be on the tty, not stopped, and in the foreground group
+ *   (tty-foreground.ts). Otherwise nothing is typed.
  * - **Paste, then press Enter.** The text goes in as a bracketed paste
  *   (`ESC[200~ … ESC[201~`) so a newline in it is a newline and not a submit,
  *   and Enter follows as a separate write. Measured 2026-12-10 with a raw
@@ -35,12 +47,16 @@
  *
  * The text itself is checked first (`checkReplyText`): no control characters
  * besides newline and tab — an ESC in it could end the bracketed paste early,
- * a Ctrl-C would interrupt the session.
+ * a Ctrl-C would interrupt the session. A caller that sets
+ * `confirmCommands` (the remote page) also needs a confirmation for text
+ * that starts with `!` or `/`, which Claude Code runs as a shell command or
+ * a slash command rather than reading as a message.
  */
-import type { LiveSession } from './live-sessions';
-import type { SessionStatus } from './session-status-hooks';
 import { findCmuxSurfaceByTty } from './cmux-tree';
+import type { LiveSession } from './live-sessions';
+import type { StatusEntry } from './session-status-hooks';
 import { escapeAppleScript } from './terminal-switch';
+import { foregroundVerdict, TtyProc } from './tty-foreground';
 
 export interface ReplyTarget {
   sessionId: string;
@@ -48,12 +64,15 @@ export interface ReplyTarget {
   project?: string;
   accountLabel?: string;
   /**
-   * The person was told the session is busy (or its state is unknown) and
-   * chose to send anyway.
+   * The `confirmKey` of the `confirm-busy` answer the person saw and chose
+   * to send anyway. It confirms exactly that state; any other state asks
+   * again.
    */
-  confirmBusy?: boolean;
+  confirmBusy?: string;
   /** The session is not running: resume it with the text as its first prompt. */
   resumeIfNotRunning?: boolean;
+  /** Text starting with `!` or `/` needs a confirmation too (the remote page sets this). */
+  confirmCommands?: boolean;
 }
 
 export interface ReplyResult {
@@ -61,13 +80,24 @@ export interface ReplyResult {
   /**
    * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`,
    * `resume:<terminal>`. When `ok` is false, why: `invalid-text`,
-   * `confirm-busy` (send again with `confirmBusy`), `confirm-resume` (not
-   * running; send again with `resumeIfNotRunning`), `ambiguous`,
-   * `unsupported`, `not-found`, `error`.
+   * `confirm-busy` (send again with `confirmBusy: confirmKey`),
+   * `confirm-resume` (not running; send again with `resumeIfNotRunning`),
+   * `not-foreground` (the session's process does not have the terminal's
+   * keyboard), `ambiguous`, `unsupported`, `not-found`, `error`.
    */
   via: string;
   /** One sentence for a person. */
   message: string;
+  /** With `confirm-busy`: the state being confirmed, to send back as `confirmBusy`. */
+  confirmKey?: string;
+}
+
+/** What the transcript says about the last turn; see `isIdleBacked`. */
+export interface TurnEvidence {
+  /** `stop_reason` of the last assistant record; null when it has none. */
+  lastAssistantStop: string | null;
+  /** Epoch ms of the last user or assistant record. */
+  lastConversationMs: number;
 }
 
 /** Everything `deliverReply` touches outside itself — injected, so tests drive it. */
@@ -75,7 +105,11 @@ export interface ReplyDeps {
   /** Running processes that carry this session id. Throws when it cannot look. */
   liveProcesses: (sessionId: string) => Promise<LiveSession[]>;
   /** The hook-written status; undefined when there is none (or the hooks are off). */
-  statusOf: (sessionId: string) => Promise<SessionStatus | undefined>;
+  statusOf: (sessionId: string) => Promise<StatusEntry | undefined>;
+  /** The transcript's last turn; null when it cannot be read. Asked only for `idle`. */
+  turnEvidence: (sessionId: string, proc: LiveSession) => Promise<TurnEvidence | null>;
+  /** `ps -t <tty>`: the processes on that terminal. Throws when it cannot look. */
+  ttyProcs: (tty: string) => Promise<TtyProc[]>;
   /** 'iterm2' | 'ghostty' | 'terminal' | 'cmux' | 'codev' | 'unknown' … */
   terminalOf: (pid: number) => Promise<string>;
   /** CodeV's own Term tab: its tty (`ttys012`, no `/dev/`), or null when none is open. */
@@ -236,10 +270,81 @@ export { findCmuxSurfaceByTty };
 // Routing
 // ---------------------------------------------------------------------------
 
-const BUSY_NOTE: Record<string, string> = {
+/**
+ * Seconds of slack between a status file's whole-second timestamp and the
+ * millisecond timestamps of the transcript. Measured 2026-12-10 on 47 idle
+ * sessions whose last assistant record ended the turn: the last spoken
+ * record was at most 0.9 s after the status timestamp (the hook truncates).
+ */
+export const IDLE_SLACK_MS = 2000;
+
+/**
+ * Whether the transcript backs an `idle` status: its last assistant record
+ * ended the turn (`end_turn`), and no user or assistant record is newer than
+ * the status. A turn Claude Code starts by itself (a background task's
+ * notification, a scheduled wake-up) does not run the prompt hook, so the
+ * status can stay `idle` while a turn — and maybe a permission prompt — is
+ * open; the transcript shows it. Compared with the last SPOKEN record, not
+ * the file's mtime: Claude Code appends bookkeeping records (summaries,
+ * metadata) long after a turn ends, which would make every idle look stale.
+ * Pure.
+ */
+export const isIdleBacked = (statusTimestampSec: number, ev: TurnEvidence | null): boolean => {
+  if (!ev || !statusTimestampSec) return false;
+  if (ev.lastAssistantStop !== 'end_turn') return false;
+  return ev.lastConversationMs <= statusTimestampSec * 1000 + IDLE_SLACK_MS;
+};
+
+/** Text Claude Code does not read as a message: `!` runs a shell command, `/` a slash command. Pure. */
+export const isCommandText = (text: string): boolean => /^\s*[!/]/.test(text);
+
+const STATE_NOTE: Record<string, string> = {
   working: 'is working right now — the text will be queued or interleaved with what it is doing',
   'needs-attention': 'is waiting on you, maybe at a permission prompt — typed text could ANSWER that prompt',
   unknown: 'has an unknown state (no status from the hooks)',
+  'idle-unverified':
+    'says it is idle, but its transcript does not show a finished turn — a turn it started itself, or a dialog, may be open',
+};
+
+const COMMAND_NOTE =
+  'The text starts with "!" or "/", so Claude Code will run it as a shell command or a slash command, not read it as a message.';
+
+const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command']);
+
+/** A `confirmKey` this module could have produced. Pure. */
+export const isConfirmKey = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !v || v.length > 64) return false;
+  const parts = v.split('+');
+  return parts.every((p) => CONFIRM_PARTS.has(p)) && new Set(parts).size === parts.length;
+};
+
+/**
+ * What a send needs confirmed: the session's state when it is not a backed
+ * idle, plus `command` for command text when the caller asks for that. Null
+ * when nothing needs confirming. Pure.
+ */
+export const confirmationNeeded = (facts: {
+  status: string | null | undefined;
+  idleBacked: boolean;
+  command: boolean;
+}): { key: string; message: string } | null => {
+  const raw = facts.status ?? 'unknown';
+  const state =
+    raw === 'idle'
+      ? facts.idleBacked
+        ? null
+        : 'idle-unverified'
+      : STATE_NOTE[raw]
+        ? raw
+        : 'unknown';
+  const parts = [state, facts.command ? 'command' : null].filter((p): p is string => !!p);
+  if (parts.length === 0) return null;
+  const sentences = [
+    state ? `The session ${STATE_NOTE[state]}.` : '',
+    facts.command ? COMMAND_NOTE : '',
+    'Send anyway?',
+  ].filter(Boolean);
+  return { key: parts.join('+'), message: sentences.join(' ') };
 };
 
 /**
@@ -248,15 +353,23 @@ const BUSY_NOTE: Record<string, string> = {
  */
 export const planLiveReply = (facts: {
   procs: LiveSession[];
-  status: SessionStatus | undefined;
-  confirmBusy: boolean;
+  status: string | null | undefined;
+  /** The transcript backs an `idle` status (`isIdleBacked`). */
+  idleBacked?: boolean;
+  /** The text is command text AND the caller asked to confirm that. */
+  command?: boolean;
+  /** The `confirmKey` the person confirmed, if any. */
+  confirmed?: string;
   codevTty: string | null;
   terminal?: string;
 }):
   | { kind: 'refuse'; result: ReplyResult }
   | { kind: 'needs-terminal'; pid: number; tty: string }
-  | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string } => {
-  const refuse = (via: string, message: string) => ({ kind: 'refuse' as const, result: { ok: false, via, message } });
+  | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string; pid: number } => {
+  const refuse = (via: string, message: string, confirmKey?: string) => ({
+    kind: 'refuse' as const,
+    result: confirmKey ? { ok: false, via, message, confirmKey } : { ok: false, via, message },
+  });
   const withTty = facts.procs.filter((p) => !!p.tty);
   if (withTty.length === 0) {
     const ep = facts.procs[0]?.entrypoint;
@@ -276,12 +389,18 @@ export const planLiveReply = (facts: {
   const proc = withTty[0];
   const tty = proc.tty as string;
   if (!TTY_RE.test(tty)) return refuse('unsupported', `Unexpected terminal name "${tty}".`);
-  const status = facts.status ?? 'unknown';
-  if (status !== 'idle' && !facts.confirmBusy) {
-    return refuse('confirm-busy', `The session ${BUSY_NOTE[status] ?? BUSY_NOTE.unknown}. Send anyway?`);
+  const need = confirmationNeeded({
+    status: facts.status,
+    idleBacked: !!facts.idleBacked,
+    command: !!facts.command,
+  });
+  // A confirmation covers exactly the state it was given for.
+  if (need && facts.confirmed !== need.key) {
+    const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
+    return refuse('confirm-busy', `${changed}${need.message}`, need.key);
   }
   if (facts.codevTty && devTty(facts.codevTty) === devTty(tty)) {
-    return { kind: 'send', app: 'codev-pty', tty };
+    return { kind: 'send', app: 'codev-pty', tty, pid: proc.pid };
   }
   if (facts.terminal === undefined) return { kind: 'needs-terminal', pid: proc.pid, tty };
   switch (facts.terminal) {
@@ -289,7 +408,7 @@ export const planLiveReply = (facts: {
     case 'ghostty':
     case 'terminal':
     case 'cmux':
-      return { kind: 'send', app: facts.terminal, tty };
+      return { kind: 'send', app: facts.terminal, tty, pid: proc.pid };
     case 'codev':
       // A CodeV terminal, but not this app's Term tab (another CodeV
       // instance, or the tab was respawned).
@@ -330,6 +449,7 @@ export const deliverReply = async (
   if (!target || typeof target.sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(target.sessionId)) {
     return { ok: false, via: 'error', message: 'Not a session id.' };
   }
+  const command = !!target.confirmCommands && isCommandText(body);
   try {
     let procs: LiveSession[];
     try {
@@ -343,7 +463,7 @@ export const deliverReply = async (
         return {
           ok: false,
           via: 'confirm-resume',
-          message: 'The session is not running. Resume it with this message as its first prompt?',
+          message: `The session is not running. Resume it with this message as its first prompt?${command ? ` ${COMMAND_NOTE}` : ''}`,
         };
       }
       if (!target.project) {
@@ -357,10 +477,19 @@ export const deliverReply = async (
       });
     }
 
+    const entry = await deps.statusOf(target.sessionId);
+    let idleBacked = false;
+    if (entry?.status === 'idle') {
+      const proc = procs.find((p) => !!p.tty) ?? procs[0];
+      const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
+      idleBacked = isIdleBacked(entry.timestamp, ev);
+    }
     const facts = {
       procs,
-      status: await deps.statusOf(target.sessionId),
-      confirmBusy: !!target.confirmBusy,
+      status: entry?.status,
+      idleBacked,
+      command,
+      confirmed: target.confirmBusy,
       codevTty: deps.codevPtyTty(),
     };
     let plan = planLiveReply(facts);
@@ -370,7 +499,29 @@ export const deliverReply = async (
     if (plan.kind === 'refuse') return plan.result;
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
 
-    const { app, tty } = plan;
+    const { app, tty, pid } = plan;
+    /**
+     * The session's process must hold the terminal's keyboard NOW. Null when
+     * it does; otherwise why not. A failed look counts as "no".
+     */
+    const notForeground = async (): Promise<string | null> => {
+      let procsOnTty: TtyProc[];
+      try {
+        procsOnTty = await deps.ttyProcs(tty);
+      } catch {
+        return 'Could not check what has the keyboard of its terminal; nothing was sent.';
+      }
+      const v = foregroundVerdict(procsOnTty, pid);
+      return 'message' in v ? v.message : null;
+    };
+    const refuseNotForeground = (message: string): ReplyResult => ({ ok: false, via: 'not-foreground', message });
+    /** Between the paste and the Enter: the paste is in, the Enter must not follow. */
+    const stopBeforeEnter = (why: string): ReplyResult => ({
+      ok: false,
+      via: 'not-foreground',
+      message: `The text was pasted but Enter was NOT pressed: the terminal changed hands in between. ${why.replace(/;? ?nothing was sent\.$/, '.')}`,
+    });
+
     const sent: ReplyResult = {
       ok: true,
       via: app,
@@ -378,10 +529,14 @@ export const deliverReply = async (
     };
     switch (app) {
       case 'codev-pty': {
+        const before = await notForeground();
+        if (before) return refuseNotForeground(before);
         if (!deps.writeCodevPty(bracketedPaste(body))) {
           return { ok: false, via: app, message: "CodeV's Term tab is not running." };
         }
         await deps.sleep(150);
+        const between = await notForeground();
+        if (between) return stopBeforeEnter(between);
         deps.writeCodevPty('\r');
         return sent;
       }
@@ -396,8 +551,12 @@ export const deliverReply = async (
         const surface = findCmuxSurfaceByTty(await deps.cmux(['tree', '--all']), tty);
         if (!surface) return { ok: false, via: 'not-found', message: `No cmux surface has ${tty}; nothing was sent.` };
         const where = ['--workspace', surface.workspace, '--surface', surface.surface];
+        const before = await notForeground();
+        if (before) return refuseNotForeground(before);
         await deps.cmux(['send', ...where, '--', body]);
         await deps.sleep(150);
+        const between = await notForeground();
+        if (between) return stopBeforeEnter(between);
         await deps.cmux(['send-key', ...where, 'enter']);
         return sent;
       }
@@ -408,6 +567,10 @@ export const deliverReply = async (
             : app === 'ghostty'
               ? buildGhosttyReplyScript(tty, body)
               : buildTerminalAppReplyScript(tty, body);
+        // The paste and the Enter happen inside one script, so this is the
+        // last look before both (the script itself takes ~0.1–0.3 s).
+        const before = await notForeground();
+        if (before) return refuseNotForeground(before);
         const out = await deps.osascript(script);
         if (out === 'sent') return sent;
         if (out === 'no tty') {

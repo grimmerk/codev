@@ -179,17 +179,24 @@ describe('remote server', () => {
     expect(deps.reply).toHaveBeenCalledWith(ID, 'hello', {});
   });
 
-  it('passes the second tap through: confirm busy or resume, and nothing else', async () => {
+  it('passes the second tap through: confirm busy with its state, or resume, and nothing else', async () => {
     const { deps, port } = await setup();
-    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy' })).status).toBe(200);
-    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: true });
+    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'working' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'working' });
+    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'needs-attention+command' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'needs-attention+command' });
     expect((await postReply(port, { id: ID, text: 'b', confirm: 'resume' })).status).toBe(200);
     expect(deps.reply).toHaveBeenLastCalledWith(ID, 'b', { resume: true });
     for (const confirm of ['yes', true, 1, ['busy'], { busy: true }, 'BUSY', '']) {
       const r = await postReply(port, { id: ID, text: 'c', confirm });
       expect([confirm, r.status]).toEqual([confirm, 400]);
     }
-    expect(deps.reply).toHaveBeenCalledTimes(2);
+    // A busy confirmation without the state it was shown for, or with a made-up one.
+    for (const state of [undefined, '', 'idle', 'anything', 'working+working', true, ['working']]) {
+      const r = await postReply(port, { id: ID, text: 'c', confirm: 'busy', state });
+      expect([state, r.status]).toEqual([state, 400]);
+    }
+    expect(deps.reply).toHaveBeenCalledTimes(3);
   });
 
   it('a confirmation still needs the page header, like every POST', async () => {
@@ -197,7 +204,7 @@ describe('remote server', () => {
     const r = await call(port, '/api/reply', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: ID, text: 'x', confirm: 'busy' }),
+      body: JSON.stringify({ id: ID, text: 'x', confirm: 'busy', state: 'working' }),
     });
     expect(r.status).toBe(403);
     expect(deps.reply).not.toHaveBeenCalled();

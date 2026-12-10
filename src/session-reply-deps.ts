@@ -7,11 +7,14 @@
  */
 import { execFile, spawn } from 'child_process';
 
-import { resumeSessionWithPrompt } from './claude-session-utility';
+import { locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
+import { isLiveTranscript } from './cli/session-identity';
+import { readTurnEvidence } from './cli/session-transcript';
 import { collectLiveSessions } from './live-sessions';
 import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
 import { resolveSwitchTerminal } from './terminal-detect';
+import { readTtyProcs } from './tty-foreground';
 
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
 
@@ -62,8 +65,13 @@ export const createReplyDeps = (opts: {
   statusOf: async (sessionId) => {
     // With the hooks off, the files are whatever was left behind.
     if (!(await opts.hooksEnabled())) return undefined;
-    return readAllStatuses().get(sessionId)?.status ?? undefined;
+    return readAllStatuses().get(sessionId) ?? undefined;
   },
+  turnEvidence: async (sessionId, proc) => {
+    const loc = locateSessionTranscript(sessionId, proc.cwd ?? '', proc.accountLabel);
+    return isLiveTranscript(loc) ? readTurnEvidence(loc.path) : null;
+  },
+  ttyProcs: (tty) => readTtyProcs(tty),
   terminalOf: async (pid) => (await resolveSwitchTerminal(pid)).terminal,
   codevPtyTty: opts.codevPtyTty,
   writeCodevPty: opts.writeCodevPty,
