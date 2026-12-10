@@ -77,7 +77,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 | `SURFACE.hover` | `#3a3a3a` | hovered row or control | `#3a3a3a`, `#444` as a fill |
 | `SURFACE.rowSelected` | `#222628` | keyboard-selected Sessions row (new) | transparent |
 | `SURFACE.selected` | `#064f61` | selected Projects row | `#064f61` |
-| `SURFACE.cursor` | `#094771` | menu item under the cursor | `#094771` |
+| `SURFACE.cursor` | `#1b3035` | menu and palette item under the keyboard cursor: a turquoise-tinted graphite, one selection language with the list | `#094771`, the editor blue, on which hint grey was 2.9:1 |
 | `LINE.subtle` / `default` / `strong` | `#333` / `#444` / `#555` | rules, outlines, disabled fills — never text | `#333`, `#3a3a3a`, `#444`, `#454545`, `#555`–`#888` as borders |
 
 ### 4.2 Text
@@ -152,6 +152,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 
 - Code blocks wrap instead of scrolling sideways. Every scroller clips horizontally.
 - Removed diff lines, the `D` file status and a failed-send message were drawn in a border colour (3.9–4.1:1); they use the state's text colour now.
+- The right-click menu, the palette, the group picker and the account picker mark the item under the keyboard cursor with the same turquoise-tinted graphite (`SURFACE.cursor`) instead of the editor blue; hints on it use the secondary grey (5.3:1; the palette's disabled commands were 2.9:1).
 - Disabled items in the right-click menu read as disabled again (`TEXT.disabled`); the token pass had made them hint grey.
 
 ### 5.4 Settings (the switcher's popup)
