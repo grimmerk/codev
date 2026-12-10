@@ -13,6 +13,7 @@ import {
   useSessionIdentityUi,
 } from './session-identity-ui';
 import type { LiveRowInfo, PinSection } from './session-list-view';
+import { collapsedGroupAbove, groupAtRow, type RowGroup } from './row-groups';
 import type { SessionList, SessionListMember } from './session-lists';
 import {
   buildSessionListView,
@@ -195,6 +196,21 @@ const PIN_GROUP_HEADER_STYLE = {
 
 // localStorage key: the names of the pin groups folded under their header.
 const PIN_GROUPS_COLLAPSED_KEY = 'codev-pin-groups-collapsed';
+
+// localStorage key: the `by project` chip (#153), remembered across runs.
+// Which project groups are folded is remembered for the app run only.
+const BY_PROJECT_KEY = 'codev-sessions-by-project';
+
+const PROJECT_GROUP_HEADER_STYLE = {
+  padding: '6px 10px 1px 24px',
+  color: '#9aa8b8',
+  fontSize: '11px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  cursor: 'pointer',
+  userSelect: 'none',
+} as const;
 
 // How long "Unpinned N sessions · Undo" stays up after an unpin-all.
 const UNPIN_ALL_UNDO_MS = 10_000;
@@ -865,6 +881,15 @@ function SwitcherApp() {
       return false;
     }
   });
+  // `by project` (#153): off by default, remembered; folds for this run only.
+  const [groupByProject, setGroupByProject] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BY_PROJECT_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
   // Named pin groups folded under their sub-header (item 18), by name.
   // A name no pin carries any more is harmless here and simply never shown.
   const [collapsedPinGroups, setCollapsedPinGroups] = useState<Set<string>>(() => {
@@ -1537,6 +1562,7 @@ function SwitcherApp() {
     liveOnlyActive,
     listViewActive,
     canGroupPins,
+    projectGroups,
   } = buildSessionListView({
     sessions: scopedSessions,
     allSessions,
@@ -1557,6 +1583,8 @@ function SwitcherApp() {
     collapsedPinGroups,
     viewingList,
     extraListSessions: extraScopeSessions,
+    groupByProject,
+    collapsedProjects,
   });
   const liveCount = liveReport
     ? liveReport.live.length
@@ -1984,6 +2012,65 @@ function SwitcherApp() {
     </span>
   );
   /** A named group's sub-header in the pinned zone: fold, rename, ungroup, unpin. */
+  // `by project` (#153): fold / unfold one project's rows. The selection
+  // moves to where the group's header sits, so `→` there opens it again.
+  const setProjectCollapsed = (key: string, collapsed: boolean) => {
+    suppressHoverSelection();
+    setCollapsedProjects((prev) => {
+      const next = new Set(prev);
+      if (collapsed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+  const toggleGroupByProject = () => {
+    const next = !groupByProject;
+    setGroupByProject(next);
+    try {
+      localStorage.setItem(BY_PROJECT_KEY, next ? '1' : '0');
+    } catch {
+      // Best effort, same as the other chips.
+    }
+    setSelectedSessionIndex(0);
+  };
+  const renderProjectGroupHeader = (g: RowGroup) => (
+    <div
+      key={`project-group:${g.key}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={!g.collapsed}
+      data-project-group={g.key}
+      data-tip={
+        g.collapsed
+          ? `Show ${g.count} session${g.count > 1 ? 's' : ''} of ${g.key} (→ on the row below)`
+          : `Fold ${g.key} (← on one of its rows)`
+      }
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        setProjectCollapsed(g.key, !g.collapsed);
+        setSelectedSessionIndex(Math.min(g.headerIndex, Math.max(displayedSessions.length - 1, 0)));
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setProjectCollapsed(g.key, !g.collapsed);
+        }
+      }}
+      style={PROJECT_GROUP_HEADER_STYLE}
+    >
+      <span style={{ width: '10px', color: '#777' }}>{g.collapsed ? '▸' : '▾'}</span>
+      <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
+      <span style={{ color: '#777' }}>
+        · {g.count}
+        {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
+      </span>
+      {g.liveCount > 0 && (
+        <span style={{ color: '#66BB6A' }} data-tip={`${g.liveCount} running`}>
+          ● {g.liveCount}
+        </span>
+      )}
+    </div>
+  );
   const renderPinGroupHeader = (section: PinSection) => {
     const group = section.group as string;
     const n = section.sessionIds.length;
@@ -3300,6 +3387,28 @@ function SwitcherApp() {
                 } else {
                   hideApp();
                 }
+              } else if (
+                // #153: ← folds the selected row's project, → unfolds the
+                // folded project right above it. Only with an empty box —
+                // with text, the arrows move the caret.
+                (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+                !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey &&
+                !sessionSearchValue &&
+                projectGroups.length > 0
+              ) {
+                const g =
+                  e.key === 'ArrowLeft'
+                    ? groupAtRow(projectGroups, selectedSessionIndex)
+                    : collapsedGroupAbove(projectGroups, selectedSessionIndex, displayedSessions.length);
+                if (g) {
+                  e.preventDefault();
+                  setProjectCollapsed(g.key, e.key === 'ArrowLeft');
+                  if (e.key === 'ArrowLeft') {
+                    setSelectedSessionIndex(
+                      Math.max(0, Math.min(g.headerIndex, displayedSessions.length - g.count - 1)),
+                    );
+                  }
+                }
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedSessionIndex((i) => {
@@ -3451,6 +3560,30 @@ function SwitcherApp() {
                 by match
               </span>
             )}
+            {/* #153: group the list by project, inside whatever scope or
+                search is active. Not a scope: it changes the order, not
+                which sessions show. */}
+            <span
+              role="button"
+              tabIndex={0}
+              aria-pressed={groupByProject}
+              data-tip={
+                groupByProject
+                  ? 'Grouped by project (newest project first); click for one list by time. ← / → on a row folds / unfolds its project'
+                  : 'Group the sessions by project, newest project first; pinned sessions stay on top'
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleGroupByProject}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleGroupByProject();
+                }
+              }}
+              style={groupByProject ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+            >
+              by project
+            </span>
             {/* Scope chips: live processes (issue #94) and saved lists
                 (issue #145). Here, not in the list, because this row has
                 spare width and the list has no spare height. */}
@@ -4041,6 +4174,9 @@ function SwitcherApp() {
                 {pinSections.length > 0 && index === visiblePinnedRows.length && (
                   <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
                 )}
+                {projectGroups
+                  .filter((g) => g.headerIndex === index)
+                  .map(renderProjectGroupHeader)}
                 {minorsExpanded &&
                   minorSessions.length > 0 &&
                   index === minorFoldHeaderIndex && (
@@ -4777,6 +4913,10 @@ function SwitcherApp() {
               {pinSections
                 .filter((sec) => sec.group !== null && sec.headerIndex >= displayedSessions.length)
                 .map(renderPinGroupHeader)}
+              {/* Folded projects with no row after them. */}
+              {projectGroups
+                .filter((g) => g.headerIndex >= displayedSessions.length)
+                .map(renderProjectGroupHeader)}
               {!isSearchingSessions && !minorsExpanded && minorSessions.length > 0 && (
                 <div
                   role="button"
