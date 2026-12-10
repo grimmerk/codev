@@ -68,6 +68,20 @@ export const zstdAvailable = (): boolean =>
   typeof zstd.createZstdCompress === 'function' &&
   typeof zstd.zstdDecompressSync === 'function';
 
+/**
+ * Throws, with the version this needs, when node:zlib has no zstd (added in
+ * Node 23.8 and 22.15; the standalone CLI also runs on Node 20). Every way
+ * into the archive — archive, view and resume of an archived session —
+ * checks it first, so none fails with "is not a function" instead.
+ */
+export const assertZstd = (): void => {
+  if (!zstdAvailable()) {
+    throw new Error(
+      `this Node (${process.version}) has no zstd: CodeV's transcript archive needs Node 22.15 or later`,
+    );
+  }
+};
+
 export const ARCHIVE_SUFFIX = '.jsonl.zst';
 /** Transcripts modified more recently than this are not archived yet. */
 export const ARCHIVE_MIN_AGE_DAYS = 7;
@@ -126,7 +140,15 @@ const unlinkQuiet = (p: string): void => {
 // Accounts in the archive
 // ---------------------------------------------------------------------------
 
-/** Config dir → its directory in the archive, from each `account.json`. */
+/**
+ * The key an account's config dir is known by in the archive — in
+ * `account.json` and in every lookup. The app passes the registry's dir as
+ * written (`/x/.claude-work/`), the CLI a resolved one (`/x/.claude-work`):
+ * both must name the same archive directory.
+ */
+export const archiveAccountKey = (dir: string): string => path.resolve(dir);
+
+/** Config dir (as `archiveAccountKey`) → its directory in the archive, from each `account.json`. */
 export const readArchiveAccounts = (root: string): Map<string, string> => {
   const out = new Map<string, string>();
   let names: string[];
@@ -140,8 +162,9 @@ export const readArchiveAccounts = (root: string): Map<string, string> => {
     const dir = path.join(root, name);
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(dir, ACCOUNT_FILE), 'utf-8'));
-      if (meta && typeof meta.dir === 'string' && !out.has(meta.dir)) {
-        out.set(meta.dir, dir);
+      if (meta && typeof meta.dir === 'string' && meta.dir) {
+        const key = archiveAccountKey(meta.dir);
+        if (!out.has(key)) out.set(key, dir);
       }
     } catch {
       // not an account directory
@@ -155,7 +178,7 @@ const safeName = (label: string): string =>
 
 /** The account's directory in the archive, created (with its `account.json`) when absent. */
 const ensureAccountDir = (root: string, account: ArchiveAccount): string => {
-  const known = readArchiveAccounts(root).get(account.dir);
+  const known = readArchiveAccounts(root).get(archiveAccountKey(account.dir));
   if (known) return known;
   mkdirPrivate(root);
   const base = safeName(account.label);
@@ -165,7 +188,7 @@ const ensureAccountDir = (root: string, account: ArchiveAccount): string => {
     mkdirPrivate(dir);
     fs.writeFileSync(
       path.join(dir, ACCOUNT_FILE),
-      JSON.stringify({ dir: account.dir, label: account.label }, null, 2) + '\n',
+      JSON.stringify({ dir: archiveAccountKey(account.dir), label: account.label }, null, 2) + '\n',
       { mode: FILE_MODE },
     );
     return dir;
@@ -228,7 +251,7 @@ export const createArchiveIndex = (root: string = archiveRoot()): ArchiveIndex =
   return {
     find: (accountDirs, sessionId) => {
       byAccount ??= load();
-      for (const configDir of [...new Set(accountDirs.filter(Boolean))]) {
+      for (const configDir of [...new Set(accountDirs.filter(Boolean).map(archiveAccountKey))]) {
         const slug = byAccount.get(configDir)?.get(sessionId);
         if (!slug) continue;
         const accountDir = readArchiveAccounts(root).get(configDir);
@@ -413,7 +436,7 @@ export const planArchive = (
       continue;
     }
     const minAge = minAgeMs ?? minAgeDaysFor(account.dir) * DAY_MS;
-    const accountArchive = known.get(account.dir);
+    const accountArchive = known.get(archiveAccountKey(account.dir));
     for (const slug of slugs) {
       if (!slug.isDirectory()) continue;
       let files: fs.Dirent[];
@@ -790,7 +813,17 @@ export const acquireLock = (root: string, deps: LockDeps = {}): (() => void) | n
       token,
     });
     try {
-      fs.writeFileSync(lock, text, { flag: 'wx', mode: FILE_MODE });
+      // Written beside it, then linked into place (`link` fails on an
+      // existing name, as `wx` does): the lock is never seen empty, which a
+      // contender would read as an owner-less, stale lock and delete. A
+      // crash between the two leaves a temp the sweep removes after a day.
+      const tmp = tempName(lock, 'archive');
+      fs.writeFileSync(tmp, text, { flag: 'wx', mode: FILE_MODE });
+      try {
+        fs.linkSync(tmp, lock);
+      } finally {
+        unlinkQuiet(tmp);
+      }
       heldLocks.add(token);
       return () => {
         heldLocks.delete(token);
@@ -882,6 +915,8 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
   const started = Date.now();
   const root = opts.root ?? archiveRoot();
   const now = opts.now ?? Date.now();
+  // Before the plan: a dry run must not promise what the real run cannot do.
+  assertZstd();
   const plan = planArchive(opts.accounts, root, now, opts.minAgeMs);
   const report: ArchiveReport = {
     root,
@@ -908,7 +943,6 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
     report.ms = Date.now() - started;
     return report;
   }
-  if (!zstdAvailable()) throw new Error('this Node has no zstd (needs Node 23.8 or later)');
   assertOutsideAccounts(root, opts.accounts);
   const release = acquireLock(root, opts.lock);
   if (!release) {
@@ -953,6 +987,7 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
 // ---------------------------------------------------------------------------
 
 const decompressVerified = (archivePath: string): Buffer => {
+  assertZstd();
   const compressed = fs.readFileSync(archivePath);
   const data = zstd.zstdDecompressSync(compressed);
   const expected = zstdContentSize(compressed.subarray(0, 18));
@@ -961,6 +996,13 @@ const decompressVerified = (archivePath: string): Buffer => {
   }
   return data;
 };
+
+/**
+ * An archived transcript's bytes, decompressed in memory and checked against
+ * the size its header records. Throws when it cannot be read.
+ */
+export const readArchivedTranscript = (a: ArchivedTranscript): Buffer =>
+  decompressVerified(a.archivePath);
 
 export type RestoreResult =
   | { ok: true; path: string }
@@ -1019,7 +1061,10 @@ export const materializeForView = (
   const dir = viewCacheDir(root);
   mkdirPrivate(dir);
   const sessionId = path.basename(a.archivePath, ARCHIVE_SUFFIX);
-  const file = path.join(dir, `${sessionId}.jsonl`);
+  // Keyed by the archive file too: two accounts can each keep a copy of one
+  // session id, and one must never be shown for the other.
+  const which = crypto.createHash('sha256').update(a.archivePath).digest('hex').slice(0, 12);
+  const file = path.join(dir, `${sessionId}-${which}.jsonl`);
   const archiveMtime = fs.statSync(a.archivePath).mtimeMs;
   let cached: fs.Stats | null = null;
   try {

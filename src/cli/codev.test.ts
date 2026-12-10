@@ -150,4 +150,16 @@ describe('fallbackAccounts — no CodeV registry', () => {
     );
     expect(fallbackAccounts(home, '/x/elsewhere')[1].label).toBe('elsewhere');
   });
+
+  it('keeps spaces that are part of the directory name', () => {
+    const [, extra] = fallbackAccounts(home, '/tmp/claude-work ');
+    expect(extra.dir).toBe('/tmp/claude-work ');
+    expect(extra.configDirEnv).toBe('/tmp/claude-work ');
+  });
+
+  it('gives a label with no `=`, which the index splits --root on', () => {
+    const [, extra] = fallbackAccounts(home, '/home/me/.claude-team=blue');
+    expect(extra.label).toBe('team-blue');
+    expect(extra.dir).toBe('/home/me/.claude-team=blue');
+  });
 });

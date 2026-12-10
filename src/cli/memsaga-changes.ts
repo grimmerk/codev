@@ -191,8 +191,12 @@ const gitBase = (repo: string): string[] => [
   'color.ui=false',
 ];
 
-/** The grep that selects one session's commits. `id` must already match SESSION_ID_RE. */
-const sessionGrep = (id: string): string => `--grep=^Session: ${id}$`;
+/**
+ * The grep that selects one session's commits. `id` must already match
+ * SESSION_ID_RE. Basic regex named explicitly: a `grep.patternType=fixed`
+ * in the user's git config would otherwise make `^` and `$` literal.
+ */
+const sessionGrep = (id: string): string[] => ['--basic-regexp', `--grep=^Session: ${id}$`];
 
 export interface GitRun {
   ok: boolean;
@@ -300,7 +304,7 @@ export const listSessionChanges = async (
     [
       ...gitBase(repo),
       'log',
-      sessionGrep(sessionId),
+      ...sessionGrep(sessionId),
       `--max-count=${MAX_COMMITS + 1}`,
       '--name-status',
       '--no-renames',
@@ -341,7 +345,7 @@ export const readSessionCommitDiff = async (
       ...gitBase(repo),
       'log',
       '--no-walk',
-      sessionGrep(sessionId),
+      ...sessionGrep(sessionId),
       '--patch',
       '--no-renames',
       '--no-ext-diff',

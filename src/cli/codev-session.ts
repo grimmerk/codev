@@ -37,6 +37,7 @@ import { execFileSync } from 'child_process';
 import * as manager from './account-manager';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
+  isInteractiveRegistration,
   liveRegistrations,
   ProcessInfo,
   readAncestors,
@@ -60,6 +61,7 @@ import {
   memoryArgFor,
   NO_TITLE,
   pickOne,
+  readTitleFromBytes,
   readTranscriptTitles,
   resolveSessionIdentity,
   scanHistories,
@@ -91,6 +93,7 @@ import {
   materializeForView,
   MEASURED_RATIO,
   readArchiveAccounts,
+  readArchivedTranscript,
   restoreTranscript,
   runArchive,
 } from './transcript-archive';
@@ -272,7 +275,9 @@ export const fallbackAccounts = (
   const list: IdentityAccount[] = [
     { label: 'default', dir: anchor, configDirEnv: null, isAnchor: true },
   ];
-  const raw = configDirEnv?.trim();
+  // Trimmed only to tell a blank value; the path itself is used as given
+  // (`/tmp/claude-work ` is a different directory from `/tmp/claude-work`).
+  const raw = configDirEnv?.trim() ? configDirEnv : undefined;
   if (raw) {
     const dir = path.resolve(
       raw === '~' || raw.startsWith('~/') ? path.join(home, raw.slice(1)) : raw,
@@ -280,7 +285,9 @@ export const fallbackAccounts = (
     // A symlink to ~/.claude is ~/.claude: listed twice, every session would be too.
     if (realPathOrSelf(dir) !== realPathOrSelf(anchor)) {
       // ~/.claude-work → work, the name `codev account add` would give it.
-      const base = path.basename(dir).replace(/^\.claude-/, '');
+      // No `=`: the label goes into the index's `--root <label>=<dir>`,
+      // which splits at the first one.
+      const base = path.basename(dir).replace(/^\.claude-/, '').replace(/=/g, '-');
       list.push({
         label: base && base !== 'default' ? base : 'config-dir',
         dir,
@@ -498,13 +505,30 @@ const attachActivity = (sessions: CliSession[]): void => {
   }
 };
 
-const attachTitles = (sessions: CliSession[]): void => {
+/**
+ * Titles for these sessions. One whose transcript is gone but archived is
+ * read from its copy — decompressed whole, so `withArchived` is false where
+ * every session would be read (a title query over all of them).
+ */
+const attachTitles = (sessions: CliSession[], withArchived = true): void => {
   const wanted = sessions.filter((s) => s.transcriptPath);
   const titles = readTranscriptTitles(
     wanted.map((s) => s.transcriptPath as string),
   );
   for (const s of wanted) {
     const t = titles.get(s.transcriptPath as string) ?? NO_TITLE;
+    s.title = t.title;
+    s.titleKind = t.kind;
+  }
+  if (!withArchived) return;
+  for (const s of sessions) {
+    if (s.transcriptPath || !s.archived) continue;
+    let t: SessionTitle = NO_TITLE;
+    try {
+      t = readTitleFromBytes(readArchivedTranscript(s.archived));
+    } catch {
+      // unreadable copy (or no zstd in this Node): no title
+    }
     s.title = t.title;
     s.titleKind = t.kind;
   }
@@ -524,11 +548,15 @@ const identityOf = (
     accountLabel: s.accountLabel,
     accountDirs: accountDirsFor(s, accounts),
     // Normally already read for matching; `self` can name a session that
-    // history does not have, and that one is read here.
-    title: (file) =>
-      file === s.transcriptPath
+    // history does not have, and that one is read here. An archived one has
+    // no file to read: its title came from the copy (`attachTitles`).
+    title:
+      !s.transcriptPath && s.archived
         ? { title: s.title, kind: s.titleKind }
-        : (readTranscriptTitles([file]).get(file) ?? NO_TITLE),
+        : (file) =>
+            file === s.transcriptPath
+              ? { title: s.title, kind: s.titleKind }
+              : (readTranscriptTitles([file]).get(file) ?? NO_TITLE),
     anchorDir,
   });
 
@@ -688,8 +716,11 @@ const oneTurnCommandOf = (
   s: CliSession,
   accounts: IdentityAccount[],
   anchorDir: string,
+  // Running as a one-shot (`claude -p --resume`): not `live` in a list, but
+  // a second writer all the same.
+  runningHeadless: boolean,
 ): string | null => {
-  if (s.live || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
+  if (s.live || runningHeadless || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
     return null;
   }
   const account = accounts.find((a) => a.label === s.accountLabel);
@@ -738,10 +769,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   // One index for the whole run: every lookup below shares it.
   const index = createTranscriptIndex();
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
-  // Which sessions are running: read once, on first need.
+  // Which sessions are running, one-shots included: read once, on first need.
   let runningCache: Registration[] | null = null;
+  const runningAll = (accounts: IdentityAccount[]): Registration[] =>
+    (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses, {
+      includeOneShots: true,
+    }));
+  /** The running sessions a list shows: one-shots left out. */
   const running = (accounts: IdentityAccount[]): Registration[] =>
-    (runningCache ??= liveRegistrations(accounts, deps.processes ?? readProcesses));
+    runningAll(accounts).filter(isInteractiveRegistration);
   const emit = (value: unknown, text: () => void): void => {
     if (pretty) text();
     else out(JSON.stringify(value));
@@ -782,14 +818,19 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
     // A full id cannot be a title match, so only that one transcript is
     // read; anything else needs every title.
     const sessions = loadSessions(accounts, warn, index, archive, running(accounts));
+    const byId = isFullSessionId(query);
     attachTitles(
-      isFullSessionId(query)
+      byId
         ? sessions.filter(
             (s) => s.sessionId.toLowerCase() === query.toLowerCase(),
           )
         : sessions,
+      // Archived copies are decompressed only for the sessions matched:
+      // a title query does not search their titles (yet).
+      byId,
     );
     const matches = matchSessions(query, sessions);
+    if (!byId) attachTitles(matches.filter((s) => !s.transcriptPath && s.archived));
     attachActivity(matches);
     return matches;
   };
@@ -935,7 +976,14 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
         if (cmd === 'show') {
           const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
-          const oneTurn = matches.map((s) => oneTurnCommandOf(s, accounts, deps.anchorDir()));
+          const oneTurn = matches.map((s) =>
+            oneTurnCommandOf(
+              s,
+              accounts,
+              deps.anchorDir(),
+              runningAll(accounts).some((r) => r.sessionId === s.sessionId),
+            ),
+          );
           const memory = deps.memoryChanges?.(matches.map((s) => s.sessionId));
           const memoryOf = (i: number): number | null | undefined =>
             memory === undefined ? undefined : memory === null ? null : (memory[matches[i].sessionId] ?? 0);

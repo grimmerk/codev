@@ -122,7 +122,9 @@ export const scanLinesBackward = (
     let pending: Buffer[] = [];
     const cast = (parts: Buffer[]) => parts as unknown as Uint8Array[];
     while (end > 0) {
-      const start = Math.max(0, end - chunkBytes);
+      // Never read past the budget: a limit below one chunk still holds.
+      const want = maxBytes > 0 ? Math.min(chunkBytes, maxBytes - scanned) : chunkBytes;
+      const start = Math.max(0, end - want);
       const chunk = Buffer.alloc(end - start);
       // Casts: this repo's @types/node and TS lib disagree on Buffer vs Uint8Array.
       fs.readSync(fd, chunk as unknown as Uint8Array, 0, chunk.length, start);

@@ -12,6 +12,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { archiveAccountKey } from './transcript-archive';
+
 /**
  * Where the index lives: beside CodeV's other stores, owner-only (the binary
  * creates it 0700). It holds private text and never leaves the machine.
@@ -51,7 +53,9 @@ export const indexBinaryCandidates = (opts: {
   repoRoot?: string;
 }): string[] => {
   const out: string[] = [];
-  if (opts.override) out.push(opts.override);
+  // Absolute: a bare `custom-index` is checked here in the working directory
+  // but would be looked up on PATH by execFile.
+  if (opts.override) out.push(path.resolve(opts.override));
   if (opts.resourcesPath) out.push(path.join(opts.resourcesPath, INDEX_BINARY));
   if (opts.repoRoot) {
     out.push(
@@ -92,7 +96,7 @@ export const archiveArgs = (
   archiveDirs: ReadonlyMap<string, string>,
 ): string[] =>
   accounts.flatMap((a) => {
-    const dir = archiveDirs.get(a.dir);
+    const dir = archiveDirs.get(archiveAccountKey(a.dir));
     return dir ? ['--archive', `${a.label}=${dir}`] : [];
   });
 

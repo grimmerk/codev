@@ -754,6 +754,19 @@ export const readTranscriptTitleAsync = async (
   }
 };
 
+/**
+ * The same scan over a transcript already in memory — an archived copy,
+ * decompressed (`readArchivedTranscript`). Pure.
+ */
+export const readTitleFromBytes = (data: Buffer): SessionTitle => {
+  const scan = titleScan(data.length, TITLE_SCAN_CHUNK);
+  let step = scan.next();
+  while (step.done !== true) {
+    step = scan.next(data.subarray(step.value.pos, step.value.pos + step.value.len));
+  }
+  return step.value;
+};
+
 /** Titles for a set of transcripts; a file without one is absent from the result. */
 export const readTranscriptTitles = (
   files: string[],

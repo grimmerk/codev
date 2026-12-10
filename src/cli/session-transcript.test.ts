@@ -318,6 +318,8 @@ describe('scanLinesBackward with a byte limit', () => {
     fs.writeFileSync(file, lines.join('\n') + '\n');
     expect(readLastMessages(file, 5).map((m) => m.text)).toEqual(['early', 'late']);
     expect(readLastMessages(file, 5, 512, 2048).map((m) => m.text)).toEqual(['late']);
+    // A limit smaller than one chunk is still the limit.
+    expect(readLastMessages(file, 5, undefined, 2048).map((m) => m.text)).toEqual(['late']);
   });
 });
 

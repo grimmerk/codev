@@ -980,7 +980,13 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     await new Promise<void>((r) => srv.listen(file, () => r()));
   };
   // Key order of a real sessions/<pid>.json (2.1.341); values invented.
-  const register = (account: IdentityAccount, pid: number, sessionId: string, sock: string): void => {
+  const register = (
+    account: IdentityAccount,
+    pid: number,
+    sessionId: string,
+    sock: string,
+    entrypoint = 'cli',
+  ): void => {
     fs.mkdirSync(path.join(account.dir, 'sessions'), { recursive: true });
     fs.writeFileSync(
       path.join(account.dir, 'sessions', `${pid}.json`),
@@ -993,7 +999,7 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
         version: '2.1.341',
         peerProtocol: 1,
         kind: 'interactive',
-        entrypoint: 'cli',
+        entrypoint,
         name: 'billing fix',
         status: 'idle',
         messagingSocketPath: sock,
@@ -1050,6 +1056,19 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     // Transcript gone: nothing to add a turn to.
     expect(JSON.parse(run('show', ID_D).stdout).sessions[0].oneTurnCommand).toBeNull();
     expect(run('show', ID_A, '--pretty').stdout).toContain(`One turn:       ${a.oneTurnCommand} '<prompt>'`);
+  });
+
+  it('no one-turn command while a `claude -p --resume` of the session is running', () => {
+    register(work, 704, ID_B, path.join(tmp, 'gone.sock'), 'sdk-cli');
+    running(704);
+    // Lists still leave the one-shot out…
+    expect(JSON.parse(run('list', '--live').stdout).sessions).toEqual([]);
+    // …but it is a second writer: no other turn is offered until it exits.
+    const shown = JSON.parse(run('show', ID_B).stdout).sessions[0];
+    expect(shown.live).toBe(false);
+    expect(shown.oneTurnCommand).toBeNull();
+    running();
+    expect(JSON.parse(run('show', ID_B).stdout).sessions[0].oneTurnCommand).toContain(`--resume ${ID_B}`);
   });
 
   it('the one-turn command runs claude in the project, under the account, with the prompt as one argument', () => {
@@ -1142,6 +1161,11 @@ describe('an archived session', () => {
     );
     expect(json).toMatchObject({ transcriptPath: null });
     expect(json.archivePath).toContain(`${ID_E}.jsonl.zst`);
+    // Its title is read from the copy: in a list, and by id in show and view.
+    expect(json).toMatchObject({ title: 'archived talk', titleKind: 'custom' });
+    expect(JSON.parse(run('show', ID_E).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('show', ID_E.slice(0, 8)).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('view', ID_E).stdout)).toMatchObject({ title: 'archived talk' });
 
     const view = run('view', ID_E);
     expect(view.code).toBe(0);
