@@ -24,7 +24,7 @@ import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
-import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
+import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -41,7 +41,6 @@ export interface ConversationTarget {
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
-const TEXT = '#e0e0e0';
 const POLL_MS = 1500;
 /** While new messages arrive, the memory list is asked for again at most this often. */
 const MEMORY_REFRESH_MS = 20_000;
@@ -63,19 +62,19 @@ const itemText = (item: TranscriptItem): string =>
 const markdownComponents = {
   code({ inline, children }: any) {
     return inline ? (
-      <code style={{ fontFamily: MONO, fontSize: '11px', background: '#2d2d2d', padding: '0 3px', borderRadius: '3px' }}>
+      <code style={{ fontFamily: MONO, fontSize: FONT.sm, background: SURFACE.field, padding: '0 3px', borderRadius: RADIUS.chip }}>
         {children}
       </code>
     ) : (
-      <code style={{ fontFamily: MONO, fontSize: '11px' }}>{children}</code>
+      <code style={{ fontFamily: MONO, fontSize: FONT.sm }}>{children}</code>
     );
   },
   pre: ({ children }: any) => (
     <pre
       style={{
-        background: '#1b1b1b',
-        border: '1px solid #333',
-        borderRadius: '4px',
+        background: SURFACE.list,
+        border: `1px solid ${LINE.subtle}`,
+        borderRadius: RADIUS.control,
         padding: '6px 8px',
         overflowX: 'auto',
         margin: '4px 0',
@@ -88,15 +87,15 @@ const markdownComponents = {
   p: ({ children }: any) => <p style={{ margin: '4px 0' }}>{children}</p>,
   ul: ({ children }: any) => <ul style={{ margin: '4px 0', paddingLeft: '20px' }}>{children}</ul>,
   ol: ({ children }: any) => <ol style={{ margin: '4px 0', paddingLeft: '20px' }}>{children}</ol>,
-  h1: ({ children }: any) => <div style={{ fontWeight: 600, fontSize: '14px', margin: '6px 0 2px' }}>{children}</div>,
-  h2: ({ children }: any) => <div style={{ fontWeight: 600, fontSize: '13px', margin: '6px 0 2px' }}>{children}</div>,
+  h1: ({ children }: any) => <div style={{ fontWeight: 600, fontSize: FONT.lg, margin: '6px 0 2px' }}>{children}</div>,
+  h2: ({ children }: any) => <div style={{ fontWeight: 600, fontSize: FONT.heading, margin: '6px 0 2px' }}>{children}</div>,
   h3: ({ children }: any) => <div style={{ fontWeight: 600, margin: '6px 0 2px' }}>{children}</div>,
-  a: ({ children, href }: any) => <span title={href} style={{ color: '#4fc1ff' }}>{children}</span>,
+  a: ({ children, href }: any) => <span title={href} style={{ color: STATE.info.text }}>{children}</span>,
   table: ({ children }: any) => <table style={{ borderCollapse: 'collapse', margin: '4px 0' }}>{children}</table>,
-  th: ({ children }: any) => <th style={{ border: '1px solid #444', padding: '2px 6px' }}>{children}</th>,
-  td: ({ children }: any) => <td style={{ border: '1px solid #444', padding: '2px 6px' }}>{children}</td>,
+  th: ({ children }: any) => <th style={{ border: `1px solid ${LINE.default}`, padding: '2px 6px' }}>{children}</th>,
+  td: ({ children }: any) => <td style={{ border: `1px solid ${LINE.default}`, padding: '2px 6px' }}>{children}</td>,
   blockquote: ({ children }: any) => (
-    <blockquote style={{ borderLeft: '3px solid #444', margin: '4px 0', paddingLeft: '8px', color: '#bbb' }}>
+    <blockquote style={{ borderLeft: `3px solid ${LINE.default}`, margin: '4px 0', paddingLeft: '8px', color: TEXT.muted }}>
       {children}
     </blockquote>
   ),
@@ -110,16 +109,16 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       style={{
         margin: '6px 0',
         padding: '6px 10px',
-        borderRadius: '6px',
-        background: isUser ? '#1e3a52' : 'transparent',
-        border: current ? '1px solid #e0a030' : '1px solid transparent',
-        fontSize: '12px',
-        color: TEXT,
+        borderRadius: RADIUS.panel,
+        background: isUser ? STATE.list.bg : 'transparent',
+        border: current ? `1px solid ${STATE.warn.text}` : '1px solid transparent',
+        fontSize: FONT.md,
+        color: TEXT.primary,
         lineHeight: 1.45,
         wordBreak: 'break-word',
       }}
     >
-      <div style={{ fontSize: '10px', color: DIM, marginBottom: '2px' }}>
+      <div style={{ fontSize: FONT.xs, color: DIM, marginBottom: '2px' }}>
         {isUser ? 'You' : 'Claude'}
         {item.timestamp && <span style={{ marginLeft: '8px' }}>{formatTime(item.timestamp)}</span>}
       </div>
@@ -142,7 +141,7 @@ const ToolRow: FC<{
   current: boolean;
   onToggle: () => void;
 }> = ({ item, result, open, current, onToggle }) => (
-  <div data-conv-item={item.id} style={{ margin: '1px 0', border: current ? '1px solid #e0a030' : '1px solid transparent', borderRadius: '4px' }}>
+  <div data-conv-item={item.id} style={{ margin: '1px 0', border: current ? `1px solid ${STATE.warn.text}` : '1px solid transparent', borderRadius: RADIUS.control }}>
     <div
       role="button"
       tabIndex={-1}
@@ -153,26 +152,26 @@ const ToolRow: FC<{
         gap: '6px',
         padding: '1px 10px',
         cursor: 'pointer',
-        fontSize: '11px',
-        color: result?.isError ? '#e57373' : '#9a9a9a',
+        fontSize: FONT.sm,
+        color: result?.isError ? STATE.danger.text : '#9a9a9a',
         whiteSpace: 'nowrap',
         overflow: 'hidden',
       }}
     >
       <span style={{ width: '10px', flexShrink: 0 }}>{open ? '▾' : '▸'}</span>
-      <span style={{ color: '#c8a2ff', flexShrink: 0 }}>{item.name}</span>
+      <span style={{ color: STATE.lineage.text, flexShrink: 0 }}>{item.name}</span>
       <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.summary}</span>
       {!result && <span style={{ color: HINT_TEXT_COLOR, flexShrink: 0 }}>…</span>}
     </div>
     {open && (
       <div style={{ padding: '2px 10px 6px 26px' }}>
-        <div style={{ fontSize: '10px', color: DIM }}>input</div>
-        <pre style={{ fontFamily: MONO, fontSize: '10.5px', color: '#ccc', background: '#1b1b1b', padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: '3px' }}>
+        <div style={{ fontSize: FONT.xs, color: DIM }}>input</div>
+        <pre style={{ fontFamily: MONO, fontSize: FONT.sm, color: TEXT.body, background: SURFACE.list, padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: RADIUS.chip }}>
           {item.input}
         </pre>
-        <div style={{ fontSize: '10px', color: DIM }}>{result ? (result.isError ? 'result (error)' : 'result') : 'no result yet'}</div>
+        <div style={{ fontSize: FONT.xs, color: DIM }}>{result ? (result.isError ? 'result (error)' : 'result') : 'no result yet'}</div>
         {result && (
-          <pre style={{ fontFamily: MONO, fontSize: '10.5px', color: result.isError ? '#e57373' : '#ccc', background: '#1b1b1b', padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: '3px', maxHeight: '300px', overflowY: 'auto' }}>
+          <pre style={{ fontFamily: MONO, fontSize: FONT.sm, color: result.isError ? STATE.danger.text : '#ccc', background: SURFACE.list, padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: RADIUS.chip, maxHeight: '300px', overflowY: 'auto' }}>
             {result.text || '(empty)'}
           </pre>
         )}
@@ -181,14 +180,14 @@ const ToolRow: FC<{
   </div>
 );
 
-const STATUS_COLOR: Record<string, string> = { A: '#66BB6A', M: '#e0a030', D: '#e57373' };
+const STATUS_COLOR: Record<string, string> = { A: STATE.live.line, M: STATE.warn.text, D: STATE.danger.line };
 
 const diffLineColor = (line: string): string => {
   if (line.startsWith('+++') || line.startsWith('---')) return '#9a9a9a';
-  if (line.startsWith('+')) return '#8fd18f';
-  if (line.startsWith('-')) return '#f08c8c';
-  if (line.startsWith('@@')) return '#4fc1ff';
-  if (line.startsWith('diff --git')) return '#c8a2ff';
+  if (line.startsWith('+')) return STATE.live.line;
+  if (line.startsWith('-')) return STATE.danger.line;
+  if (line.startsWith('@@')) return STATE.info.text;
+  if (line.startsWith('diff --git')) return STATE.lineage.text;
   return '#bbb';
 };
 
@@ -197,13 +196,13 @@ const DiffText: FC<{ diff: CommitDiff }> = ({ diff }) => (
   <pre
     style={{
       fontFamily: MONO,
-      fontSize: '10.5px',
-      background: '#1b1b1b',
+      fontSize: FONT.sm,
+      background: SURFACE.list,
       padding: '4px 6px',
       margin: '4px 0 2px',
       whiteSpace: 'pre-wrap',
       wordBreak: 'break-all',
-      borderRadius: '3px',
+      borderRadius: RADIUS.chip,
       maxHeight: '420px',
       overflowY: 'auto',
     }}
@@ -216,7 +215,7 @@ const DiffText: FC<{ diff: CommitDiff }> = ({ diff }) => (
         ))
       : '(no textual change)'}
     {diff.truncated && (
-      <div style={{ color: '#e0a030', fontStyle: 'italic', marginTop: '4px' }}>
+      <div style={{ color: STATE.warn.text, fontStyle: 'italic', marginTop: '4px' }}>
         (diff cut at 256 KB)
       </div>
     )}
@@ -231,13 +230,13 @@ const MemoryCommit: FC<{
 }> = ({ change, open, diff, onToggle }) => {
   const count = change.files.length + change.moreFiles;
   return (
-    <div style={{ margin: '4px 0', padding: '4px 8px', border: '1px solid #333', borderRadius: '4px' }}>
+    <div style={{ margin: '4px 0', padding: '4px 8px', border: `1px solid ${LINE.subtle}`, borderRadius: RADIUS.control }}>
       <div
         role="button"
         tabIndex={-1}
         onClick={onToggle}
         title={open ? 'Hide the diff' : 'Show the diff'}
-        style={{ display: 'flex', gap: '8px', cursor: 'pointer', fontSize: '11px', color: '#ccc' }}
+        style={{ display: 'flex', gap: '8px', cursor: 'pointer', fontSize: FONT.sm, color: TEXT.body }}
       >
         <span style={{ width: '10px', flexShrink: 0 }}>{open ? '▾' : '▸'}</span>
         <span>{formatTime(change.at)}</span>
@@ -252,21 +251,21 @@ const MemoryCommit: FC<{
         {change.files.map((f) => (
           <div
             key={`${f.status}:${f.path}`}
-            style={{ fontFamily: MONO, fontSize: '10.5px', color: '#bbb', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            style={{ fontFamily: MONO, fontSize: FONT.sm, color: TEXT.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
             title={f.path}
           >
-            <span style={{ color: STATUS_COLOR[f.status[0]] ?? '#bbb', display: 'inline-block', width: '16px' }}>{f.status}</span>
+            <span style={{ color: STATUS_COLOR[f.status[0]] ?? TEXT.muted, display: 'inline-block', width: '16px' }}>{f.status}</span>
             {f.path}
           </div>
         ))}
         {change.moreFiles > 0 && (
-          <div style={{ fontSize: '10px', color: DIM }}>… and {change.moreFiles} more</div>
+          <div style={{ fontSize: FONT.xs, color: DIM }}>… and {change.moreFiles} more</div>
         )}
         {open &&
           (diff === undefined || diff === 'loading' ? (
-            <div style={{ fontSize: '10px', color: DIM, margin: '4px 0' }}>Reading the diff…</div>
+            <div style={{ fontSize: FONT.xs, color: DIM, margin: '4px 0' }}>Reading the diff…</div>
           ) : diff === 'failed' ? (
-            <div style={{ fontSize: '10px', color: '#e57373', margin: '4px 0' }}>Could not read the diff.</div>
+            <div style={{ fontSize: FONT.xs, color: STATE.danger.text, margin: '4px 0' }}>Could not read the diff.</div>
           ) : (
             <DiffText diff={diff} />
           ))}
@@ -303,7 +302,7 @@ const MemoryChanges: FC<{
   const n = result.changes.length;
   return (
     <Fragment>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10.5px', color: DIM, margin: '2px 0 6px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: FONT.sm, color: DIM, margin: '2px 0 6px' }}>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={result.repo}>
           {n} commit{n === 1 ? '' : 's'}
           {result.truncated ? ' (the newest; older ones not listed)' : ''} recorded by memsaga for this session · {result.repo}
@@ -313,7 +312,7 @@ const MemoryChanges: FC<{
         </button>
       </div>
       {result.error && (
-        <div style={{ fontSize: '11px', color: '#e57373', margin: '4px 0' }}>Could not read memsaga's history ({result.error}).</div>
+        <div style={{ fontSize: FONT.sm, color: STATE.danger.text, margin: '4px 0' }}>Could not read memsaga's history ({result.error}).</div>
       )}
       {!result.error && n === 0 && <div style={centerNote}>memsaga recorded no changes for this session.</div>}
       {result.changes.map((c) => (
@@ -554,7 +553,7 @@ export const SessionConversation: FC<{
     }
     if (item.kind === 'note') {
       return (
-        <div key={item.id} data-conv-item={item.id} style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textAlign: 'center', margin: '8px 0', fontStyle: 'italic' }}>
+        <div key={item.id} data-conv-item={item.id} style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textAlign: 'center', margin: '8px 0', fontStyle: 'italic' }}>
           {item.text}
         </div>
       );
@@ -590,19 +589,19 @@ export const SessionConversation: FC<{
         position: 'fixed',
         inset: 0,
         zIndex: 1000,
-        background: '#1e1e1e',
+        background: SURFACE.base,
         display: 'flex',
         flexDirection: 'column',
-        color: TEXT,
+        color: TEXT.primary,
       }}
     >
       {/* Header: what this is, find, close */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', borderBottom: '1px solid #333' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', borderBottom: `1px solid ${LINE.subtle}` }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div style={{ fontSize: FONT.heading, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {target.title || target.project.split('/').pop() || 'Session'}
           </div>
-          <div style={{ fontSize: '10px', color: DIM, fontFamily: MONO, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div style={{ fontSize: FONT.xs, color: DIM, fontFamily: MONO, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {target.sessionId}
             {target.accountLabel ? ` · ${target.accountLabel}` : ''} · {target.project}
           </div>
@@ -621,9 +620,9 @@ export const SessionConversation: FC<{
               stepFind(e.shiftKey ? -1 : 1);
             }
           }}
-          style={{ width: '160px', background: '#2d2d2d', border: '1px solid #444', borderRadius: '4px', color: TEXT, padding: '3px 6px', fontSize: '11px', outline: 'none' }}
+          style={{ width: '160px', background: SURFACE.field, border: `1px solid ${LINE.default}`, borderRadius: RADIUS.control, color: TEXT.primary, padding: '3px 6px', fontSize: FONT.sm, outline: 'none' }}
         />
-        <span style={{ fontSize: '10px', color: DIM, minWidth: '44px' }}>
+        <span style={{ fontSize: FONT.xs, color: DIM, minWidth: '44px' }}>
           {find.trim() ? `${matches.length ? Math.min(findAt, matches.length - 1) + 1 : 0}/${matches.length}` : ''}
         </span>
         <button onClick={() => stepFind(-1)} disabled={!matches.length} style={navButton} title="Previous (⇧Enter)">↑</button>
@@ -633,7 +632,7 @@ export const SessionConversation: FC<{
 
       {/* Tabs: only when memsaga has something for this session */}
       {showMemoryTab && (
-        <div style={{ display: 'flex', gap: '4px', padding: '4px 10px 0', borderBottom: '1px solid #333' }}>
+        <div style={{ display: 'flex', gap: '4px', padding: '4px 10px 0', borderBottom: `1px solid ${LINE.subtle}` }}>
           {(['conversation', 'memory'] as const).map((t) => (
             <button
               key={t}
@@ -645,11 +644,11 @@ export const SessionConversation: FC<{
                 ...navButton,
                 borderBottom: 'none',
                 borderRadius: '4px 4px 0 0',
-                background: tab === t ? '#1e1e1e' : '#2a2a2a',
-                color: tab === t ? TEXT : RAISED_HINT_TEXT_COLOR,
+                background: tab === t ? SURFACE.base : SURFACE.raised,
+                color: tab === t ? TEXT.primary : RAISED_HINT_TEXT_COLOR,
                 padding: '3px 10px',
                 marginBottom: '-1px',
-                borderColor: tab === t ? '#333' : '#2a2a2a',
+                borderColor: tab === t ? LINE.subtle : SURFACE.raised,
               }}
             >
               {t === 'conversation'
@@ -663,7 +662,7 @@ export const SessionConversation: FC<{
       <div style={{ flex: 1, position: 'relative', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {/* Memory changes: laid over the conversation, which keeps its place and scroll */}
         {tab === 'memory' && memory && (
-          <div style={{ position: 'absolute', inset: 0, zIndex: 1, background: '#1e1e1e', overflowY: 'auto', padding: '6px 10px' }}>
+          <div style={{ position: 'absolute', inset: 0, zIndex: 1, background: SURFACE.base, overflowY: 'auto', padding: '6px 10px' }}>
             <MemoryChanges sessionId={target.sessionId} result={memory} refreshing={memoryLoading} onRefresh={loadMemory} />
           </div>
         )}
@@ -683,7 +682,7 @@ export const SessionConversation: FC<{
             <Fragment>
               <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
                 {atStart ? (
-                  <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Start of the session</span>
+                  <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Start of the session</span>
                 ) : (
                   <button onClick={loadEarlier} disabled={loadingEarlier} style={{ ...navButton, padding: '2px 10px' }}>
                     {loadingEarlier ? 'Loading…' : 'Load earlier'}
@@ -691,7 +690,7 @@ export const SessionConversation: FC<{
                 )}
               </div>
               {fromArchive && (
-                <div style={{ textAlign: 'center', fontSize: '10px', color: '#8a8', margin: '0 0 8px' }}>
+                <div style={{ textAlign: 'center', fontSize: FONT.xs, color: STATE.live.text, margin: '0 0 8px' }}>
                   Read from CodeV&apos;s transcript archive — Claude Code deleted the original. Resuming restores it.
                 </div>
               )}
@@ -703,18 +702,18 @@ export const SessionConversation: FC<{
       </div>
 
       {/* Reply */}
-      <div style={{ borderTop: '1px solid #333', padding: '8px 10px' }}>
+      <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
         {pending && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#4a3510', border: '1px solid #a07020', borderRadius: '4px', padding: '6px 8px', marginBottom: '6px', fontSize: '11px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: STATE.warn.bg, border: '1px solid #a07020', borderRadius: RADIUS.control, padding: '6px 8px', marginBottom: '6px', fontSize: FONT.sm }}>
             <span style={{ flex: 1 }}>{pending.message}</span>
-            <button onClick={confirmPending} disabled={sending} style={{ ...navButton, borderColor: '#e0a030', color: '#ffd080' }}>
+            <button onClick={confirmPending} disabled={sending} style={{ ...navButton, borderColor: STATE.warn.text, color: STATE.pin.text }}>
               {pending.via === 'confirm-busy' ? 'Send anyway' : 'Resume with this message'}
             </button>
             <button onClick={() => setPending(null)} style={navButton}>Cancel</button>
           </div>
         )}
         {outcome && (
-          <div style={{ fontSize: '11px', marginBottom: '4px', color: outcome.ok ? '#66BB6A' : '#e57373' }}>
+          <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.line }}>
             {outcome.ok ? '✓ ' : '✗ '}
             {outcome.message}
           </div>
@@ -746,12 +745,12 @@ export const SessionConversation: FC<{
             style={{
               flex: 1,
               resize: 'none',
-              background: '#2d2d2d',
-              border: '1px solid #444',
-              borderRadius: '4px',
-              color: TEXT,
+              background: SURFACE.field,
+              border: `1px solid ${LINE.default}`,
+              borderRadius: RADIUS.control,
+              color: TEXT.primary,
               padding: '6px 8px',
-              fontSize: '12px',
+              fontSize: FONT.md,
               fontFamily: 'inherit',
               outline: 'none',
             }}
@@ -760,7 +759,7 @@ export const SessionConversation: FC<{
             {sending ? 'Sending…' : 'Send'}
           </button>
         </div>
-        <div style={{ fontSize: '10px', color: HINT_TEXT_COLOR, marginTop: '4px' }}>
+        <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
             : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}
@@ -771,13 +770,13 @@ export const SessionConversation: FC<{
 };
 
 const navButton = {
-  background: '#2d2d2d',
-  border: '1px solid #444',
-  borderRadius: '4px',
-  color: '#ccc',
-  fontSize: '11px',
+  background: SURFACE.field,
+  border: `1px solid ${LINE.default}`,
+  borderRadius: RADIUS.control,
+  color: TEXT.body,
+  fontSize: FONT.sm,
   padding: '2px 6px',
   cursor: 'pointer',
 } as const;
 
-const centerNote = { textAlign: 'center' as const, color: DIM, fontSize: '12px', marginTop: '40px' };
+const centerNote = { textAlign: 'center' as const, color: DIM, fontSize: FONT.md, marginTop: '40px' };

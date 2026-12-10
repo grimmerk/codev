@@ -36,6 +36,7 @@ import {
   rankCommands,
   termCommandOf,
 } from './commands';
+import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
 type Step =
   | { kind: 'command' }
@@ -76,8 +77,7 @@ export interface CommandPaletteProps {
 }
 
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
-const ACCENT = '#00BCD4';
-const TERM_COLOR = '#e0b060';
+const TERM_COLOR = STATE.pin.text;
 
 const Highlighted = ({
   text,
@@ -388,9 +388,9 @@ export const CommandPalette = ({
             display: 'flex',
             alignItems: 'center',
             flex: 1,
-            backgroundColor: '#2d2d2d',
-            border: `1px solid ${ACCENT}`,
-            borderRadius: '4px',
+            backgroundColor: SURFACE.field,
+            border: `1px solid ${ACCENT.base}`,
+            borderRadius: RADIUS.control,
             padding: '0 12px',
             minWidth: 0,
           }}
@@ -398,8 +398,8 @@ export const CommandPalette = ({
           {prompt && (
             <span
               style={{
-                color: ACCENT,
-                fontSize: '13px',
+                color: ACCENT.base,
+                fontSize: FONT.heading,
                 whiteSpace: 'nowrap',
                 marginRight: '6px',
               }}
@@ -430,21 +430,21 @@ export const CommandPalette = ({
               padding: '10px 0',
               flex: 1,
               minWidth: 0,
-              color: '#E9E9E9',
-              fontSize: '14px',
+              color: TEXT.primary,
+              fontSize: FONT.lg,
               outline: 'none',
             }}
           />
         </div>
-        <span style={{ color: '#888', fontSize: '11px', whiteSpace: 'nowrap' }}>
+        <span style={{ color: TEXT.hint, fontSize: FONT.sm, whiteSpace: 'nowrap' }}>
           commands · Esc back to search
         </span>
       </div>
       <div
         style={{
           margin: '4px 15px 0',
-          color: '#999',
-          fontSize: '11px',
+          color: TEXT.raisedHint,
+          fontSize: FONT.sm,
           whiteSpace: 'nowrap',
           overflow: 'hidden',
           textOverflow: 'ellipsis',
@@ -455,7 +455,7 @@ export const CommandPalette = ({
       {notice && (
         <div
           role="status"
-          style={{ margin: '4px 15px 0', color: TERM_COLOR, fontSize: '12px' }}
+          style={{ margin: '4px 15px 0', color: TERM_COLOR, fontSize: FONT.md }}
         >
           {notice}
         </div>
@@ -463,7 +463,7 @@ export const CommandPalette = ({
       {step.kind === 'confirm' && (
         <div
           role="alert"
-          style={{ margin: '12px 15px', color: '#e07a5f', fontSize: '13px' }}
+          style={{ margin: '12px 15px', color: STATE.danger.text, fontSize: FONT.heading }}
         >
           {step.text}
         </div>
@@ -479,14 +479,14 @@ export const CommandPalette = ({
         }}
       >
         {step.kind === 'arg' && rows.length === 0 && (
-          <div style={{ padding: '8px 10px', color: '#999', fontSize: '12px' }}>
+          <div style={{ padding: '8px 10px', color: TEXT.raisedHint, fontSize: FONT.md }}>
             {spec && spec.choices(state).length === 0 && spec.empty
               ? spec.empty
               : 'Nothing matches'}
           </div>
         )}
         {step.kind === 'command' && rows.length === 0 && (
-          <div style={{ padding: '8px 10px', color: '#999', fontSize: '12px' }}>
+          <div style={{ padding: '8px 10px', color: TEXT.raisedHint, fontSize: FONT.md }}>
             No command matches
           </div>
         )}
@@ -497,9 +497,9 @@ export const CommandPalette = ({
             alignItems: 'center',
             gap: '10px',
             padding: '6px 10px',
-            borderRadius: '4px',
+            borderRadius: RADIUS.control,
             cursor: 'pointer',
-            backgroundColor: active ? '#094771' : 'transparent',
+            backgroundColor: active ? SURFACE.cursor : 'transparent',
           };
           const common = {
             role: 'option',
@@ -519,14 +519,14 @@ export const CommandPalette = ({
                 data-palette-term
                 style={{
                   ...base,
-                  borderTop: row.explicit ? 'none' : '1px solid #3a3a3a',
+                  borderTop: row.explicit ? 'none' : `1px solid ${SURFACE.hover}`,
                   marginTop: row.explicit ? 0 : '4px',
                 }}
               >
                 <span
                   style={{
                     color: TERM_COLOR,
-                    fontSize: '12px',
+                    fontSize: FONT.md,
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -536,7 +536,7 @@ export const CommandPalette = ({
                   style={{
                     color: TERM_COLOR,
                     fontFamily: MONO,
-                    fontSize: '12px',
+                    fontSize: FONT.md,
                     flex: 1,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -547,8 +547,8 @@ export const CommandPalette = ({
                 </span>
                 <span
                   style={{
-                    color: '#999',
-                    fontSize: '11px',
+                    color: TEXT.raisedHint,
+                    fontSize: FONT.sm,
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -564,22 +564,22 @@ export const CommandPalette = ({
               <div key={i} {...common} style={base}>
                 <span
                   style={{
-                    color: '#E9E9E9',
-                    fontSize: '13px',
+                    color: TEXT.primary,
+                    fontSize: FONT.heading,
                     whiteSpace: 'nowrap',
                   }}
                 >
                   <Highlighted
                     text={row.choice.label}
                     indices={row.choice.indices}
-                    color={ACCENT}
+                    color={ACCENT.base}
                   />
                 </span>
                 {row.choice.description && (
                   <span
                     style={{
-                      color: '#999',
-                      fontSize: '11px',
+                      color: TEXT.raisedHint,
+                      fontSize: FONT.sm,
                       flex: 1,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -604,21 +604,21 @@ export const CommandPalette = ({
             >
               <span
                 style={{
-                  color: disabled ? '#888' : '#E9E9E9',
-                  fontSize: '13px',
+                  color: disabled ? TEXT.hint : TEXT.primary,
+                  fontSize: FONT.heading,
                   whiteSpace: 'nowrap',
                 }}
               >
                 <Highlighted
                   text={cmd.title}
                   indices={cmd.indices}
-                  color={disabled ? '#aaa' : ACCENT}
+                  color={disabled ? TEXT.secondary : ACCENT.base}
                 />
               </span>
               <span
                 style={{
-                  color: disabled ? '#c9a227' : '#999',
-                  fontSize: '11px',
+                  color: disabled ? STATE.pin.text : '#999',
+                  fontSize: FONT.sm,
                   flex: 1,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -630,10 +630,10 @@ export const CommandPalette = ({
               {cmd.def.shortcut && (
                 <span
                   style={{
-                    color: '#bbb',
-                    fontSize: '11px',
-                    border: '1px solid #444',
-                    borderRadius: '3px',
+                    color: TEXT.muted,
+                    fontSize: FONT.sm,
+                    border: `1px solid ${LINE.default}`,
+                    borderRadius: RADIUS.chip,
                     padding: '0 5px',
                     whiteSpace: 'nowrap',
                   }}
@@ -648,9 +648,9 @@ export const CommandPalette = ({
       <div
         style={{
           padding: '4px 15px 8px',
-          color: '#888',
-          fontSize: '11px',
-          borderTop: '1px solid #333',
+          color: TEXT.hint,
+          fontSize: FONT.sm,
+          borderTop: `1px solid ${LINE.subtle}`,
         }}
       >
         ↑↓ move · Tab complete · ↩ run · Esc{' '}

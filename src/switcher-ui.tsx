@@ -57,7 +57,7 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
-import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
+import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
@@ -104,15 +104,15 @@ export const SERVER_URL = window.electronAPI.serverUrl;
 // rather than in the line's colour: an amber line body sat too close to the
 // orange last-message line, and the snippet IS a user prompt, so the neutral
 // prompt grey is also the honest colour for its text.
-const SNIPPET_LINE_STYLE = { color: '#999', fontSize: '11px' } as const;
+const SNIPPET_LINE_STYLE = { color: TEXT.raisedHint, fontSize: FONT.sm } as const;
 
 // Unified search-match highlight — high contrast on every row color scheme
 // (the previous per-site translucent styles were near-invisible on colored text).
 const SEARCH_HIGHLIGHT_STYLE = {
-  backgroundColor: '#f5b942',
-  color: '#1a1a1a',
+  backgroundColor: STATE.pin.fill,
+  color: TEXT.onHighlight,
   padding: '0 2px',
-  borderRadius: '2px',
+  borderRadius: RADIUS.mark,
   fontWeight: 600,
 } as const;
 
@@ -137,11 +137,11 @@ const SEARCH_HIGHLIGHT_STYLE = {
 // adds 2–8px per row, measured 2026-09-08 across four rows of chips.
 const SNIPPET_MARKER_STYLE = {
   // The highlight amber, dimmed for text and at half strength for the border.
-  color: '#e0b060',
+  color: STATE.pin.text,
   border: '1px solid rgba(245, 185, 66, 0.5)',
-  borderRadius: '9px',
+  borderRadius: RADIUS.chip,
   padding: '0 6px',
-  fontSize: '10px',
+  fontSize: FONT.xs,
   fontWeight: 600,
 } as const;
 
@@ -151,27 +151,27 @@ const SNIPPET_MARKER_STYLE = {
 const MINOR_FOLD_HEADER_STYLE = {
   padding: '6px 10px 4px 24px',
   color: HINT_TEXT_COLOR,
-  fontSize: '12px',
+  fontSize: FONT.md,
   cursor: 'pointer',
   position: 'sticky',
   top: 0,
   zIndex: 1,
-  backgroundColor: '#1a1a1a',
+  backgroundColor: SURFACE.list,
 } as const;
 
 // Always-visible fold bar below the scroll area while minors are expanded.
 const MINOR_FOLD_BAR_STYLE = {
   padding: '6px 15px 8px',
-  color: '#888',
-  fontSize: '12px',
+  color: TEXT.hint,
+  fontSize: FONT.md,
   cursor: 'pointer',
-  borderTop: '1px solid #2e2e2e',
+  borderTop: `1px solid ${SURFACE.field}`,
   flexShrink: 0,
 } as const;
 
 // Referenced by style constants declared above THEME (which is defined later
 // in this file); the value is THEME.text.primary.
-const THEME_TEXT_PRIMARY = '#E9E9E9';
+const THEME_TEXT_PRIMARY = TEXT.primary;
 
 // Header row of the pinned zone at the top of the Sessions list. It carries
 // two independent toggles on one line — the label groups/ungroups the zone,
@@ -179,8 +179,8 @@ const THEME_TEXT_PRIMARY = '#E9E9E9';
 // vertical space, which is the scarce resource in a menu-bar popup.
 const PINNED_HEADER_STYLE = {
   padding: '6px 10px 2px 24px',
-  color: '#c9a227',
-  fontSize: '12px',
+  color: STATE.pin.text,
+  fontSize: FONT.md,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
@@ -188,12 +188,12 @@ const PINNED_HEADER_STYLE = {
 } as const;
 
 const PINNED_ONLY_CHIP_STYLE = {
-  fontSize: '10px',
-  borderRadius: '3px',
+  fontSize: FONT.xs,
+  borderRadius: RADIUS.chip,
   padding: '1px 6px',
   cursor: 'pointer',
   border: '1px solid #6b5a1e',
-  color: '#c9a227',
+  color: STATE.pin.text,
   backgroundColor: 'transparent',
 } as const;
 
@@ -201,8 +201,8 @@ const PINNED_ONLY_CHIP_STYLE = {
 // saved-list delete uses, so the second click reads as the dangerous one.
 const UNPIN_ALL_CONFIRM_STYLE = {
   ...PINNED_ONLY_CHIP_STYLE,
-  border: '1px solid #e07a5f',
-  color: '#e07a5f',
+  border: `1px solid ${STATE.danger.line}`,
+  color: STATE.danger.text,
 } as const;
 
 // Sub-header of a named pin group inside the pinned zone (item 18): the
@@ -211,7 +211,7 @@ const PIN_GROUP_HEADER_STYLE = {
   ...PINNED_HEADER_STYLE,
   padding: '4px 10px 1px 34px',
   color: '#b0913a',
-  fontSize: '11px',
+  fontSize: FONT.sm,
 } as const;
 
 // localStorage key: the names of the pin groups folded under their header.
@@ -224,7 +224,7 @@ const BY_PROJECT_KEY = 'codev-sessions-by-project';
 const PROJECT_GROUP_HEADER_STYLE = {
   padding: '6px 10px 1px 24px',
   color: '#9aa8b8',
-  fontSize: '11px',
+  fontSize: FONT.sm,
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
@@ -238,7 +238,7 @@ const UNPIN_ALL_UNDO_MS = 10_000;
 const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
   ...PINNED_ONLY_CHIP_STYLE,
   border: '1px solid #c9a227',
-  color: '#1e1e1e',
+  color: TEXT.onHighlight,
   backgroundColor: '#c9a227',
 } as const;
 
@@ -246,27 +246,27 @@ const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
 // session count because that row has spare width and the list has none —
 // every scope is one click away without costing a line.
 const SCOPE_CHIP_STYLE = {
-  fontSize: '10px',
-  borderRadius: '3px',
+  fontSize: FONT.xs,
+  borderRadius: RADIUS.chip,
   padding: '1px 6px',
   cursor: 'pointer',
-  border: '1px solid #3f5f4a',
-  color: '#7ec87e',
+  border: `1px solid ${STATE.live.dim}`,
+  color: STATE.live.text,
   backgroundColor: 'transparent',
   whiteSpace: 'nowrap',
 } as const;
 
 const SCOPE_CHIP_ACTIVE_STYLE = {
   ...SCOPE_CHIP_STYLE,
-  border: '1px solid #7ec87e',
-  color: '#1e1e1e',
-  backgroundColor: '#7ec87e',
+  border: `1px solid ${STATE.live.line}`,
+  color: TEXT.onHighlight,
+  backgroundColor: STATE.live.line,
 } as const;
 
 const LISTS_CHIP_STYLE = {
   ...SCOPE_CHIP_STYLE,
-  border: '1px solid #4a6a8a',
-  color: '#9DC8E0',
+  border: `1px solid ${STATE.list.line}`,
+  color: STATE.list.text,
 } as const;
 
 // A search-row chip that is not in use keeps its width, so the search box
@@ -277,16 +277,16 @@ const RESERVED_CHIP_HIDDEN = { visibility: 'hidden', pointerEvents: 'none' } as 
 
 const LISTS_CHIP_ACTIVE_STYLE = {
   ...LISTS_CHIP_STYLE,
-  border: '1px solid #9DC8E0',
-  color: '#1e1e1e',
-  backgroundColor: '#9DC8E0',
+  border: `1px solid ${STATE.list.text}`,
+  color: TEXT.onHighlight,
+  backgroundColor: STATE.list.text,
 } as const;
 
 // Header of the saved-lists zone and of a list being viewed. Same geometry as
 // the pinned header so the two zones read as siblings.
 const LISTS_HEADER_STYLE = {
   ...PINNED_HEADER_STYLE,
-  color: '#9DC8E0',
+  color: STATE.list.text,
 } as const;
 
 const LIST_ROW_STYLE = {
@@ -295,9 +295,9 @@ const LIST_ROW_STYLE = {
   gap: '8px',
   padding: '4px 10px 4px 24px',
   margin: '1px 0',
-  borderRadius: '3px',
+  borderRadius: RADIUS.chip,
   cursor: 'pointer',
-  fontSize: '12px',
+  fontSize: FONT.md,
   color: THEME_TEXT_PRIMARY,
 } as const;
 
@@ -313,8 +313,8 @@ const LIST_WRAPPER_STYLE = {
   display: 'flex',
   alignItems: 'stretch',
   margin: '1px 0',
-  borderRadius: '3px',
-  fontSize: '12px',
+  borderRadius: RADIUS.chip,
+  fontSize: FONT.md,
   color: THEME_TEXT_PRIMARY,
 } as const;
 
@@ -335,17 +335,17 @@ const LIST_CONTROL_STYLE = {
   alignItems: 'center',
   padding: '4px 4px',
   cursor: 'pointer',
-  fontSize: '11px',
+  fontSize: FONT.sm,
   flexShrink: 0,
 } as const;
 
 // Per-row process facts in the live scope: memory, uptime, terminal. Muted —
 // the row is still a session row first.
 const LIVE_INFO_STYLE = {
-  fontSize: '10px',
-  color: '#8fbc8f',
-  border: '1px solid #3f5f4a',
-  borderRadius: '3px',
+  fontSize: FONT.xs,
+  color: STATE.live.text,
+  border: `1px solid ${STATE.live.dim}`,
+  borderRadius: RADIUS.chip,
   padding: '1px 5px',
   whiteSpace: 'nowrap',
 } as const;
@@ -355,19 +355,19 @@ const TERMINAL_GONE_HINT =
   'Running, but the terminal it was started in is closed — nothing can type into it, and switching cannot find a window. Right-click → Stop process… (asks first), then resume it.';
 const LIVE_WARN_STYLE = {
   ...LIVE_INFO_STYLE,
-  color: '#e0b060',
-  border: '1px solid #8a6a2a',
+  color: STATE.pin.text,
+  border: `1px solid ${STATE.pin.line}`,
 } as const;
 
 // The recap line on a saved-list member. Its own marker, its own colour
 // family (the list blue), so it is never mistaken for the amber search
 // snippet or the grey message lines.
 const RECAP_MARKER_STYLE = {
-  color: '#1e1e1e',
-  backgroundColor: '#9DC8E0',
-  borderRadius: '2px',
+  color: TEXT.onHighlight,
+  backgroundColor: STATE.list.text,
+  borderRadius: RADIUS.mark,
   padding: '0 4px',
-  fontSize: '10px',
+  fontSize: FONT.xs,
   fontWeight: 600,
 } as const;
 
@@ -406,7 +406,7 @@ const globalStyles = `
   }
 
   /* The search placeholder teaches the text: and > prefixes, so it has to
-     be readable: Chromium's default grey is 3.5:1 on the #2d2d2d field. */
+     be readable: Chromium's default grey is 3.5:1 on the ${SURFACE.field} field. */
   input::placeholder {
     color: ${RAISED_HINT_TEXT_COLOR};
   }
@@ -426,7 +426,7 @@ const globalStyles = `
 
   /* The whole saved-list row is the click target; say so on hover. */
   .codev-list-row:hover {
-    background-color: #2a2a2a;
+    background-color: ${SURFACE.raised};
   }
 `;
 
@@ -545,15 +545,15 @@ const OPTION_KEY = 18;
 
 // Brand color theme - Based on CodeV app icon's turquoise color
 const THEME = {
-  primary: '#00BCD4', // Turquoise, main brand color
+  primary: ACCENT.base, // Turquoise, main brand color
   text: {
-    primary: '#E9E9E9', // Light text for dark background
-    secondary: '#A0A0A0', // Grey text for paths
-    newItem: '#6A9955', // Green for unopened items
+    primary: TEXT.primary, // Light text for dark background
+    secondary: TEXT.secondary, // Grey text for paths
+    newItem: STATE.fresh.text, // Green for unopened items
   },
   background: {
-    hover: '#3a3a3a', // Hover background color
-    selected: '#064f61', // Selected item background color
+    hover: SURFACE.hover, // Hover background color
+    selected: SURFACE.selected, // Selected item background color
   },
 };
 
@@ -614,7 +614,7 @@ const OptionUI = (
         alignItems: 'center',
         padding: '6px 10px',
         margin: '1px 0',
-        borderRadius: '3px',
+        borderRadius: RADIUS.chip,
         borderLeft: isFocused
           ? `3px solid ${THEME.primary}`
           : '3px solid transparent',
@@ -739,11 +739,11 @@ function TooltipLayer() {
         top: Math.min(tip.y, window.innerHeight - 60),
         maxWidth,
         padding: '5px 8px',
-        backgroundColor: '#3a3a3a',
-        color: '#e6e6e6',
-        border: '1px solid #555',
-        borderRadius: '4px',
-        fontSize: '11px',
+        backgroundColor: SURFACE.hover,
+        color: TEXT.primary,
+        border: `1px solid ${LINE.strong}`,
+        borderRadius: RADIUS.control,
+        fontSize: FONT.sm,
         lineHeight: '15px',
         whiteSpace: 'pre-wrap',
         pointerEvents: 'none',
@@ -2226,14 +2226,14 @@ function SwitcherApp() {
       }}
       style={PROJECT_GROUP_HEADER_STYLE}
     >
-      <span style={{ width: '10px', color: '#777' }}>{g.collapsed ? '▸' : '▾'}</span>
+      <span style={{ width: '10px', color: TEXT.hint }}>{g.collapsed ? '▸' : '▾'}</span>
       <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
       <span style={{ color: HINT_TEXT_COLOR }}>
         · {g.count}
         {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
       </span>
       {g.liveCount > 0 && (
-        <span style={{ color: '#66BB6A' }} data-tip={`${g.liveCount} running`}>
+        <span style={{ color: STATE.live.text }} data-tip={`${g.liveCount} running`}>
           ● {g.liveCount}
         </span>
       )}
@@ -3656,8 +3656,8 @@ function SwitcherApp() {
   return (
     <div
       style={{
-        backgroundColor: '#1a1a1a',
-        borderRadius: '8px',
+        backgroundColor: SURFACE.list,
+        borderRadius: RADIUS.window,
         boxShadow: '0 4px 16px rgba(0, 0, 0, 0.3)',
         overflow: 'hidden',
         display: 'flex',
@@ -3672,8 +3672,8 @@ function SwitcherApp() {
           justifyContent: 'space-between',
           alignItems: 'center',
           padding: '8px 15px',
-          borderBottom: '1px solid #333',
-          backgroundColor: '#252525',
+          borderBottom: `1px solid ${LINE.subtle}`,
+          backgroundColor: SURFACE.panel,
           // @ts-ignore — Electron-specific CSS property for frameless window dragging
           WebkitAppRegion: currentAppMode === 'normal' ? 'drag' : undefined,
         }}
@@ -3684,14 +3684,14 @@ function SwitcherApp() {
             alignItems: 'center',
             color: THEME.text.primary,
             fontWeight: 'bold',
-            fontSize: '16px',
+            fontSize: FONT.display,
           }}
         >
           <span
             style={{
               color: THEME.primary,
               marginRight: '8px',
-              fontSize: '18px',
+              fontSize: FONT.display,
             }}
           >
             {mode === 'sessions' ? (
@@ -3710,7 +3710,7 @@ function SwitcherApp() {
                       x1="12" y1="12"
                       x2={12 + Math.cos(rad) * len}
                       y2={12 + Math.sin(rad) * len}
-                      stroke="#E8B830"
+                      stroke={STATE.pin.star}
                       strokeWidth="1.8"
                       strokeLinecap="round"
                     />
@@ -3721,9 +3721,9 @@ function SwitcherApp() {
           </span>
           CodeV
           <span style={{ display: 'inline-flex', flexDirection: 'column', marginLeft: '8px', lineHeight: 1.2 }}>
-            <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
+            <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
             {currentAppMode && (
-              <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
+              <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
                 {currentAppMode === 'normal' ? 'normal mode' : 'menu bar mode'}
               </span>
             )}
@@ -3735,8 +3735,8 @@ function SwitcherApp() {
             <span
               onClick={() => setSettingsOpenToTab('shortcuts')}
               data-tip="Click to customize shortcuts"
-              style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = TEXT.body; }}
               onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               {quickSwitcherShortcut}
@@ -3756,8 +3756,8 @@ function SwitcherApp() {
                   void resetWindowBounds();
                 }
               }}
-              style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = TEXT.body; }}
               onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               ⤢
@@ -3766,8 +3766,8 @@ function SwitcherApp() {
           <div
             style={{
               display: 'flex',
-              backgroundColor: '#333',
-              borderRadius: '4px',
+              backgroundColor: SURFACE.control,
+              borderRadius: RADIUS.control,
               overflow: 'hidden',
             }}
           >
@@ -3775,12 +3775,12 @@ function SwitcherApp() {
               onClick={() => { modeRef.current = 'projects'; setMode('projects'); }}
               style={{
                 padding: '4px 10px',
-                fontSize: '12px',
+                fontSize: FONT.md,
                 border: 'none',
                 outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'projects' ? THEME.primary : 'transparent',
-                color: mode === 'projects' ? '#fff' : THEME.text.secondary,
+                color: mode === 'projects' ? TEXT.bright : THEME.text.secondary,
                 transition: 'background-color 0.2s',
                 WebkitAppearance: 'none',
               }}
@@ -3791,12 +3791,12 @@ function SwitcherApp() {
               onClick={() => { modeRef.current = 'sessions'; setMode('sessions'); fetchClaudeSessions(); }}
               style={{
                 padding: '4px 10px',
-                fontSize: '12px',
+                fontSize: FONT.md,
                 border: 'none',
                 outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'sessions' ? THEME.primary : 'transparent',
-                color: mode === 'sessions' ? '#fff' : THEME.text.secondary,
+                color: mode === 'sessions' ? TEXT.bright : THEME.text.secondary,
                 transition: 'background-color 0.2s',
                 WebkitAppearance: 'none',
               }}
@@ -3807,12 +3807,12 @@ function SwitcherApp() {
               onClick={() => { modeRef.current = 'terminal'; setMode('terminal'); }}
               style={{
                 padding: '4px 10px',
-                fontSize: '12px',
+                fontSize: FONT.md,
                 border: 'none',
                 outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'terminal' ? THEME.primary : 'transparent',
-                color: mode === 'terminal' ? '#fff' : THEME.text.secondary,
+                color: mode === 'terminal' ? TEXT.bright : THEME.text.secondary,
                 transition: 'background-color 0.2s',
                 WebkitAppearance: 'none',
               }}
@@ -3865,8 +3865,8 @@ function SwitcherApp() {
           padding: '6px 15px',
           backgroundColor: 'rgba(0, 188, 212, 0.1)',
           borderBottom: '1px solid rgba(0, 188, 212, 0.2)',
-          fontSize: '11px',
-          color: '#8ecfda',
+          fontSize: FONT.sm,
+          color: ACCENT.soft,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -4030,13 +4030,13 @@ function SwitcherApp() {
               placeholder="Search · text: full text · > commands"
               autoFocus
               style={{
-                backgroundColor: '#2d2d2d',
-                border: '1px solid #444',
-                borderRadius: '4px',
+                backgroundColor: SURFACE.field,
+                border: `1px solid ${LINE.default}`,
+                borderRadius: RADIUS.control,
                 padding: '10px 12px',
                 flex: 1,
                 color: THEME.text.primary,
-                fontSize: '14px',
+                fontSize: FONT.lg,
                 outline: 'none',
               }}
             />
@@ -4061,8 +4061,8 @@ function SwitcherApp() {
               }}
               style={{
                 ...SCOPE_CHIP_STYLE,
-                border: `1px solid ${searchHelpOpen ? '#888' : '#444'}`,
-                color: searchHelpOpen ? '#ddd' : '#888',
+                border: `1px solid ${searchHelpOpen ? '${LINE.strong}' : '${LINE.default}'}`,
+                color: searchHelpOpen ? TEXT.primary : LINE.strong,
                 padding: '1px 5px',
               }}
             >
@@ -4186,8 +4186,8 @@ function SwitcherApp() {
                 style={{
                   ...SCOPE_CHIP_STYLE,
                   cursor: 'default',
-                  border: `1px solid ${memoryWarning.critical ? '#e07a5f' : '#e0b060'}`,
-                  color: memoryWarning.critical ? '#e07a5f' : '#e0b060',
+                  border: `1px solid ${memoryWarning.critical ? '${STATE.danger.line}' : '${STATE.pin.text}'}`,
+                  color: memoryWarning.critical ? STATE.danger.text : STATE.pin.text,
                 }}
               >
                 {memoryWarning.label}
@@ -4244,7 +4244,7 @@ function SwitcherApp() {
             </span>
             {/* Tabular digits: a count that changes while typing does not
                 nudge the search box. */}
-            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            <span style={{ color: THEME.text.secondary, fontSize: FONT.md, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
               {/* Rows folded under a project header count as listed (#153
@@ -4273,10 +4273,10 @@ function SwitcherApp() {
               style={{
                 margin: '4px 15px 0',
                 padding: '6px 8px',
-                border: '1px solid #3a3a3a',
-                borderRadius: '4px',
+                border: `1px solid ${LINE.default}`,
+                borderRadius: RADIUS.control,
                 color: THEME.text.secondary,
-                fontSize: '11px',
+                fontSize: FONT.sm,
                 lineHeight: '16px',
                 display: 'grid',
                 gridTemplateColumns: 'fit-content(45%) 1fr',
@@ -4310,10 +4310,10 @@ function SwitcherApp() {
                 ] as ([string[], string] | null)[]
               ).map((row, i) =>
                 row === null ? (
-                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', margin: '3px 0' }} />
+                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: `1px solid ${LINE.subtle}`, margin: '3px 0' }} />
                 ) : (
                   <Fragment key={i}>
-                    <span style={{ color: '#ddd', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                    <span style={{ color: TEXT.primary, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                       {row[0].map((t, j) => (
                         <Fragment key={t}>
                           {j > 0 && ' '}
@@ -4329,7 +4329,7 @@ function SwitcherApp() {
                   place on screen but a row's tooltip; this sheet is where a
                   user already looks for "what can I type". Settings →
                   Shortcuts has the full table. */}
-              <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', marginTop: '2px', paddingTop: '4px' }}>
+              <div style={{ gridColumn: '1 / -1', borderTop: `1px solid ${LINE.subtle}`, marginTop: '2px', paddingTop: '4px' }}>
                 keys on the selected row:{' '}
                 {[
                   ['↩', 'open'],
@@ -4345,7 +4345,7 @@ function SwitcherApp() {
                 ].map(([k, what], i) => (
                   <Fragment key={k}>
                     {i > 0 && ' · '}
-                    <span style={{ color: '#ddd', whiteSpace: 'nowrap' }}>{k}</span> {what}
+                    <span style={{ color: TEXT.primary, whiteSpace: 'nowrap' }}>{k}</span> {what}
                   </Fragment>
                 ))}
                 {' '}— every key: Settings → Shortcuts
@@ -4353,17 +4353,17 @@ function SwitcherApp() {
             </div>
           )}
           {isFullTextSearch && (
-            <div style={{ margin: '4px 15px 0', color: '#999', fontSize: '11px' }}>
+            <div style={{ margin: '4px 15px 0', color: TEXT.raisedHint, fontSize: FONT.sm }}>
               {(() => {
                 const res = fullText?.response;
                 if (!res) return 'full text · searching…';
                 if (res.ok === false) {
                   return res.reason === 'unavailable' ? (
-                    <span style={{ color: '#e0b060' }}>
+                    <span style={{ color: STATE.pin.text }}>
                       ⚠ full-text search is not available in this build (codev-index is missing)
                     </span>
                   ) : (
-                    <span style={{ color: '#e0b060' }}>⚠ full-text search failed: {res.message}</span>
+                    <span style={{ color: STATE.pin.text }}>⚠ full-text search failed: {res.message}</span>
                   );
                 }
                 const age = describeAge(indexAgeMs(res.indexCheckedAt, Date.now()));
@@ -4382,9 +4382,9 @@ function SwitcherApp() {
             </div>
           )}
           {parsedSearch.ignored.length > 0 && (
-            <div style={{ margin: '4px 15px 0', color: '#e0b060', fontSize: '11px' }}>
+            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
               ⚠ ignored: {parsedSearch.ignored.join(' ')}
-              {' '}— unreadable value (see <span style={{ color: '#ddd' }}>?</span>)
+              {' '}— unreadable value (see <span style={{ color: TEXT.primary }}>?</span>)
             </div>
           )}
           {/* The store exists but cannot be trusted as written. Say so, with
@@ -4392,19 +4392,19 @@ function SwitcherApp() {
               marks store; a future format change gets a migration, not a
               repair button). */}
           {listsStoreProblem && (
-            <div style={{ margin: '4px 15px 0', color: '#e0b060', fontSize: '11px' }}>
+            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
               {listsStoreProblem.parseable
                 ? `⚠ ~/.config/codev/session-lists.json cannot be trusted as written (${listsStoreProblem.rawLists} list${listsStoreProblem.rawLists === 1 ? '' : 's'} / ${listsStoreProblem.rawMembers} session${listsStoreProblem.rawMembers === 1 ? '' : 's'} inside) — fix or remove it; saved lists are unavailable until then`
                 : '⚠ ~/.config/codev/session-lists.json is not valid JSON — fix or remove it; saved lists are unavailable until then'}
             </div>
           )}
           {listsNotice && (
-            <div style={{ margin: '4px 15px 0', color: '#e07a5f', fontSize: '11px' }}>
+            <div style={{ margin: '4px 15px 0', color: STATE.danger.text, fontSize: FONT.sm }}>
               ⚠ {listsNotice}
             </div>
           )}
           {pinsUndo && (
-            <div style={{ margin: '4px 15px 0', color: '#c9a227', fontSize: '11px' }}>
+            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
               📌 Unpinned {pinsUndo.count} session{pinsUndo.count === 1 ? '' : 's'} ·{' '}
               <span
                 role="button"
@@ -4446,7 +4446,7 @@ function SwitcherApp() {
                         openRenameListPrompt(viewingList.id);
                       }
                     }}
-                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: '11px' }}
+                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: FONT.sm }}
                   >
                     ✎
                   </span>
@@ -4506,8 +4506,8 @@ function SwitcherApp() {
                         marginLeft: 'auto',
                         marginRight: '6px',
                         cursor: idle ? 'default' : 'pointer',
-                        color: idle ? '#666' : armed ? '#e0b060' : LISTS_CHIP_STYLE.color,
-                        border: `1px solid ${idle ? '#3a3a3a' : armed ? '#e0b060' : '#4a6a8a'}`,
+                        color: idle ? TEXT.hint : armed ? STATE.pin.text : LISTS_CHIP_STYLE.color,
+                        border: `1px solid ${idle ? '${LINE.default}' : armed ? '${STATE.pin.text}' : '${STATE.list.line}'}`,
                       }}
                     >
                       {label}
@@ -4571,7 +4571,7 @@ function SwitcherApp() {
                       }}
                       style={LIST_OPENER_STYLE}
                     >
-                      <span style={{ color: '#9DC8E0', fontWeight: 500, flexShrink: 0 }}>{l.name}</span>
+                      <span style={{ color: STATE.list.text, fontWeight: 500, flexShrink: 0 }}>{l.name}</span>
                       <span style={{ color: THEME.text.secondary, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {l.members.length} sessions · {formatRelativeTime(l.createdAt)}
                         {' · '}
@@ -4622,14 +4622,14 @@ function SwitcherApp() {
                       style={{
                         ...LIST_CONTROL_STYLE,
                         paddingRight: '10px',
-                        color: confirmDeleteListId === l.id ? '#e07a5f' : HINT_TEXT_COLOR,
+                        color: confirmDeleteListId === l.id ? STATE.danger.text : HINT_TEXT_COLOR,
                       }}
                     >
                       {confirmDeleteListId === l.id ? 'delete?' : '✕'}
                     </span>
                   </div>
                 ))}
-                <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
+                <div style={{ borderTop: `1px solid ${SURFACE.raised}`, margin: '4px 2px 3px' }} />
               </>
             )}
             {/* The header heads the pinned zone, so it shows where the zone
@@ -4743,7 +4743,7 @@ function SwitcherApp() {
                   .filter((sec) => sec.group !== null && sec.headerIndex === index)
                   .map(renderPinGroupHeader)}
                 {pinSections.length > 0 && index === visiblePinnedRows.length && (
-                  <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
+                  <div style={{ borderTop: `1px solid ${SURFACE.raised}`, margin: '4px 2px 3px' }} />
                 )}
                 {projectGroups
                   .filter((g) => g.headerIndex === index)
@@ -4780,7 +4780,7 @@ function SwitcherApp() {
                     display: 'flex',
                     padding: '6px 10px',
                     margin: '1px 0',
-                    borderRadius: '3px',
+                    borderRadius: RADIUS.chip,
                     backgroundColor: 'transparent',
                     borderLeft: index === selectedSessionIndex ? `3px solid ${THEME.primary}` : '3px solid transparent',
                     cursor: 'pointer',
@@ -4805,14 +4805,14 @@ function SwitcherApp() {
                           data-tip="Running, but its terminal is closed — right-click to stop the process"
                           style={{
                             width: '6px', height: '6px', borderRadius: '50%',
-                            backgroundColor: '#777', display: 'inline-block',
+                            backgroundColor: LINE.strong, display: 'inline-block',
                           }}
                         />;
                       }
                       const color = status === 'working' ? '#E8956A'
-                        : status === 'idle' ? '#66BB6A'
-                        : status === 'needs-attention' ? '#F06856'
-                        : '#CE93D8'; // no status data yet
+                        : status === 'idle' ? STATE.live.text
+                        : status === 'needs-attention' ? STATE.danger.text
+                        : STATE.lineage.text; // no status data yet
                       const animation = status === 'working' ? 'statusPulse 2.5s ease-in-out infinite'
                         : status === 'needs-attention' ? 'statusBlink 1s ease-in-out infinite'
                         : 'none';
@@ -4829,12 +4829,12 @@ function SwitcherApp() {
                     <div style={{ display: 'flex', alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }}>
                       <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {sessionMarks.pins[session.sessionId] && (
-                          <span style={{ color: '#f5b942', fontSize: '12px', marginRight: '3px' }}>★</span>
+                          <span style={{ color: STATE.pin.fill, fontSize: FONT.md, marginRight: '3px' }}>★</span>
                         )}
                         {hiddenSet.has(session.sessionId) && (
-                          <span data-tip="Hidden session" style={{ color: '#e07a5f', fontSize: '11px', marginRight: '3px' }}>⊘</span>
+                          <span data-tip="Hidden session" style={{ color: STATE.danger.text, fontSize: FONT.sm, marginRight: '3px' }}>⊘</span>
                         )}
-                        <span style={{ fontWeight: '500', fontSize: '15px', color: THEME.text.primary }}>
+                        <span style={{ fontWeight: '500', fontSize: FONT.lg, color: THEME.text.primary }}>
                           <Highlighter
                             searchWords={searchHighlightWords}
                             autoEscape
@@ -4849,8 +4849,8 @@ function SwitcherApp() {
                           <span
                             data-tip={customTitles[session.sessionId] || session.__listMember?.title}
                             style={{
-                              color: '#7ec87e',
-                              fontSize: '13px',
+                              color: STATE.live.text,
+                              fontSize: FONT.heading,
                               fontWeight: '500',
                             }}
                           >
@@ -4877,7 +4877,7 @@ function SwitcherApp() {
                                 return tag ? (
                                   <span
                                     data-tip="Two or more running sessions share this title; this is the one on this terminal"
-                                    style={{ color: '#888', fontSize: '10px', fontWeight: 'normal' }}
+                                    style={{ color: TEXT.hint, fontSize: FONT.xs, fontWeight: 'normal' }}
                                   >
                                     {' '}·{tag}
                                   </span>
@@ -4886,7 +4886,7 @@ function SwitcherApp() {
                           </span>
                         )}
                         {(branches[session.sessionId] || session.__listMember?.branch) && (
-                          <span style={{ color: '#888', fontSize: '11px', fontStyle: 'italic' }}>
+                          <span style={{ color: TEXT.hint, fontSize: FONT.sm, fontStyle: 'italic' }}>
                             {' '}[<Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -4906,7 +4906,7 @@ function SwitcherApp() {
                               data-tip={sessionMarks.pins[session.sessionId] ? 'Unpin (⌘D)' : 'Pin (⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); togglePin(session); }}
-                              style={{ cursor: 'pointer', fontSize: '11px', color: sessionMarks.pins[session.sessionId] ? '#f5b942' : '#777' }}
+                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: sessionMarks.pins[session.sessionId] ? STATE.pin.fill : LINE.strong }}
                             >
                               📌
                             </span>
@@ -4914,7 +4914,7 @@ function SwitcherApp() {
                               data-tip={hiddenSet.has(session.sessionId) ? 'Unhide' : session.__pinnedRow ? 'Unpin & hide into minor sessions (⇧⌘D)' : 'Hide into minor sessions (⇧⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); toggleHide(session); }}
-                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : HINT_TEXT_COLOR }}
+                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: hiddenSet.has(session.sessionId) ? STATE.danger.text : HINT_TEXT_COLOR }}
                             >
                               ⊘
                             </span>
@@ -4931,7 +4931,7 @@ function SwitcherApp() {
                         {isExpiredRow(session, expiredSessions) && (
                           <span
                             data-tip={EXPIRED_HINT}
-                            style={{ color: '#777', fontSize: '10px', border: '1px solid #555', borderRadius: '3px', padding: '0 4px' }}
+                            style={{ color: TEXT.hint, fontSize: FONT.xs, border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
                           >
                             expired
                           </span>
@@ -4939,7 +4939,7 @@ function SwitcherApp() {
                         {isExpiredRow(session, archivedSessions) && (
                           <span
                             data-tip={ARCHIVED_HINT}
-                            style={{ color: '#8a8', fontSize: '10px', border: '1px solid #575', borderRadius: '3px', padding: '0 4px' }}
+                            style={{ color: STATE.live.text, fontSize: FONT.xs, border: `1px solid ${STATE.live.dim}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
                           >
                             archived
                           </span>
@@ -4997,14 +4997,14 @@ function SwitcherApp() {
                           parsedSearch.words.some((w) => matchesSessionId(session.sessionId, w)) && (
                             <span
                               style={{
-                                fontSize: '10px',
+                                fontSize: FONT.xs,
                                 // Amber like the other match markers, but the
                                 // 3px corner of the badges it sits among on
                                 // this line (PR, account, terminal) rather
                                 // than the snippet lines' pill.
                                 color: SNIPPET_MARKER_STYLE.color,
                                 border: SNIPPET_MARKER_STYLE.border,
-                                borderRadius: '3px',
+                                borderRadius: RADIUS.chip,
                                 padding: '1px 5px',
                                 fontFamily: 'Menlo, monospace',
                               }}
@@ -5026,10 +5026,10 @@ function SwitcherApp() {
                           return (
                             <span
                               style={{
-                                fontSize: '10px',
+                                fontSize: FONT.xs,
                                 color: urlMatch ? '#b0e0f0' : '#7ec8e3',
                                 border: `1px solid ${urlMatch ? '#7ec8e3' : '#4a8a9e'}`,
-                                borderRadius: '3px',
+                                borderRadius: RADIUS.chip,
                                 padding: '1px 5px',
                                 cursor: 'pointer',
                                 backgroundColor: urlMatch ? 'rgba(126, 200, 227, 0.2)' : 'transparent',
@@ -5052,10 +5052,10 @@ function SwitcherApp() {
                         {session.accountLabel && !session.accountIsAnchor && (
                           <span
                             style={{
-                              fontSize: '9px',
-                              color: '#c9a0e8',
-                              border: '1px solid #7a5a9e',
-                              borderRadius: '3px',
+                              fontSize: FONT.xs,
+                              color: STATE.lineage.text,
+                              border: `1px solid ${STATE.lineage.line}`,
+                              borderRadius: RADIUS.chip,
                               padding: '1px 4px',
                               textTransform: 'uppercase',
                             }}
@@ -5073,10 +5073,10 @@ function SwitcherApp() {
                             return (
                               <span
                                 style={{
-                                  fontSize: '9px',
+                                  fontSize: FONT.xs,
                                   color: '#e8a283',
-                                  border: '1px solid #b5654a',
-                                  borderRadius: '3px',
+                                  border: `1px solid ${STATE.danger.line}`,
+                                  borderRadius: RADIUS.chip,
                                   padding: '1px 4px',
                                   textTransform: 'uppercase',
                                 }}
@@ -5101,10 +5101,10 @@ function SwitcherApp() {
                           const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
                           return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
-                              fontSize: '9px',
-                              color: '#aaa',
-                              border: '1px solid #555',
-                              borderRadius: '3px',
+                              fontSize: FONT.xs,
+                              color: TEXT.secondary,
+                              border: `1px solid ${LINE.strong}`,
+                              borderRadius: RADIUS.chip,
                               padding: '1px 4px',
                               textTransform: 'uppercase',
                             }}>
@@ -5117,10 +5117,10 @@ function SwitcherApp() {
                             </span>
                           ) : null;
                         })()}
-                        <span style={{ color: THEME.text.secondary, fontSize: '12px' }}>
+                        <span style={{ color: THEME.text.secondary, fontSize: FONT.md }}>
                           {session.messageCount ?? '…'} msgs
                         </span>
-                        <span style={{ color: THEME.text.secondary, fontSize: '12px', minWidth: '50px', textAlign: 'right' }}>
+                        <span style={{ color: THEME.text.secondary, fontSize: FONT.md, minWidth: '50px', textAlign: 'right' }}>
                           {formatRelativeTime(session.lastTimestamp)}
                         </span>
                       </div>
@@ -5139,7 +5139,7 @@ function SwitcherApp() {
                       return (
                       <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '2px' }}>
                         {promptLines.first && (
-                          <span style={{ color: '#999', fontSize: '12px' }}>
+                          <span style={{ color: TEXT.raisedHint, fontSize: FONT.md }}>
                             <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -5152,7 +5152,7 @@ function SwitcherApp() {
                           </span>
                         )}
                         {promptLines.last && !both && (
-                          <span style={{ color: '#c89030', fontSize: '12px' }}>
+                          <span style={{ color: STATE.warn.line, fontSize: FONT.md }}>
                             <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -5165,7 +5165,7 @@ function SwitcherApp() {
                           </span>
                         )}
                         {promptLines.last && both && (
-                          <span style={{ color: '#c89030', fontSize: '12px' }}>
+                          <span style={{ color: STATE.warn.line, fontSize: FONT.md }}>
                             {'  →  '}
                             <Highlighter
                               searchWords={searchHighlightWords}
@@ -5281,7 +5281,7 @@ function SwitcherApp() {
                               <span style={SNIPPET_LINE_STYLE}>
                                 <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
                                 {hits.length > 1 && (
-                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
+                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: FONT.xs }} onClick={stop} onMouseDown={keepFocus}>
                                     {' '}
                                     <span
                                       role="button"
@@ -5315,7 +5315,7 @@ function SwitcherApp() {
                                     aria-expanded={expanded}
                                     aria-label={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
                                     data-tip={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    style={{ color: HINT_TEXT_COLOR, fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
+                                    style={{ color: HINT_TEXT_COLOR, fontSize: FONT.xs, cursor: 'pointer', padding: '0 3px' }}
                                     onMouseDown={keepFocus}
                                     onClick={(e) => {
                                       stop(e);
@@ -5430,7 +5430,7 @@ function SwitcherApp() {
                       if (blocked) {
                         return (
                           <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                            <span style={{ color: '#F0A090', fontSize: '11px' }} data-tip={programStatusTip(statusEntries[session.sessionId]) || undefined}>
+                            <span style={{ color: STATE.danger.text, fontSize: FONT.sm }} data-tip={programStatusTip(statusEntries[session.sessionId]) || undefined}>
                               ⏸ {fitToRow(blocked, 110)}
                             </span>
                           </div>
@@ -5447,7 +5447,7 @@ function SwitcherApp() {
                         const stale = lagMs > 30 * 60 * 1000;
                         return (
                           <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                            <span style={{ color: '#9DC8E0', fontSize: '11px' }}>
+                            <span style={{ color: STATE.list.text, fontSize: FONT.sm }}>
                               <span
                                 style={RECAP_MARKER_STYLE}
                                 data-tip={
@@ -5473,7 +5473,7 @@ function SwitcherApp() {
                       if (!reply) return null;
                       return (
                         <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                          <span style={{ color: '#9DC8E0', fontSize: '11px' }}>
+                          <span style={{ color: STATE.list.text, fontSize: FONT.sm }}>
                             ◀ <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -5509,7 +5509,7 @@ function SwitcherApp() {
                       setMinorsExpanded(true);
                     }
                   }}
-                  style={{ padding: '6px 10px 8px 24px', color: HINT_TEXT_COLOR, fontSize: '12px', cursor: 'pointer' }}
+                  style={{ padding: '6px 10px 8px 24px', color: HINT_TEXT_COLOR, fontSize: FONT.md, cursor: 'pointer' }}
                 >
                   ▸ {minorSessions.length} minor sessions {minorFoldSuffix}
                 </div>
@@ -5636,7 +5636,7 @@ function SwitcherApp() {
               // to show a literal "\u2325\u2318". A JS string in braces does.
               data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
               // Inside the #2d2d2d search field: the raised-surface hint grey.
-              style={{ fontSize: '11px', color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
+              style={{ fontSize: FONT.sm, color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
               {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>
@@ -5676,7 +5676,7 @@ function SwitcherApp() {
 
           const nameStyle: any = {
             fontWeight: '500',
-            fontSize: '15px',
+            fontSize: FONT.lg,
             paddingRight: '6px',
             flexShrink: 0,
             color: everOpened ? THEME.text.primary : THEME.text.newItem,
@@ -5694,7 +5694,7 @@ function SwitcherApp() {
             >
               <div style={{ width: '14px', marginRight: '4px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 {isActiveInIDE && (
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#CE93D8', display: 'inline-block' }} />
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: STATE.lineage.text, display: 'inline-block' }} />
                 )}
               </div>
               <div style={nameStyle}>
@@ -5704,37 +5704,37 @@ function SwitcherApp() {
                   textToHighlight={name}
                   highlightStyle={{
                     backgroundColor: 'rgba(0, 188, 212, 0.2)',
-                    color: '#fff',
+                    color: TEXT.bright,
                     padding: '0 2px',
-                    borderRadius: '2px',
+                    borderRadius: RADIUS.mark,
                   }}
                 />
               </div>
               {liveCount > 0 && (
                 <span
                   data-tip={`${liveCount} Claude Code session${liveCount > 1 ? 's' : ''} running in this folder${liveReport ? ` · as of ${formatRelativeTime(liveReport.measuredAt)}, when the Sessions tab last loaded` : ''}`}
-                  style={{ color: '#7cb87c', fontSize: '11px', flexShrink: 0, paddingRight: '8px' }}
+                  style={{ color: STATE.live.text, fontSize: FONT.sm, flexShrink: 0, paddingRight: '8px' }}
                 >
                   ● {liveCount}
                 </span>
               )}
               {branch && (
-                <span style={{ color: '#888', fontSize: '13px', fontStyle: 'italic', flexShrink: 0, paddingRight: '10px' }}>
+                <span style={{ color: TEXT.hint, fontSize: FONT.heading, fontStyle: 'italic', flexShrink: 0, paddingRight: '10px' }}>
                   [<Highlighter
                     searchWords={searchWords}
                     autoEscape
                     textToHighlight={branch}
                     highlightStyle={{
                       backgroundColor: 'rgba(200, 200, 200, 0.15)',
-                      color: '#bbb',
+                      color: TEXT.muted,
                       padding: '0 2px',
-                      borderRadius: '2px',
+                      borderRadius: RADIUS.mark,
                     }}
                   />]
                 </span>
               )}
               <div style={{
-                fontSize: '13px',
+                fontSize: FONT.heading,
                 color: THEME.text.secondary,
                 flex: 1,
                 textOverflow: 'ellipsis',
@@ -5748,9 +5748,9 @@ function SwitcherApp() {
                   textToHighlight={pathPart}
                   highlightStyle={{
                     backgroundColor: 'rgba(0, 188, 212, 0.1)',
-                    color: '#ccc',
+                    color: TEXT.body,
                     padding: '0 2px',
-                    borderRadius: '2px',
+                    borderRadius: RADIUS.mark,
                   }}
                 />
               </div>
@@ -5761,9 +5761,9 @@ function SwitcherApp() {
         styles={{
           control: (base) => ({
             ...base,
-            backgroundColor: '#2d2d2d',
-            borderColor: '#444',
-            borderRadius: '4px',
+            backgroundColor: SURFACE.field,
+            borderColor: LINE.default,
+            borderRadius: RADIUS.control,
             boxShadow: 'none',
             '&:hover': {
               borderColor: THEME.primary,
@@ -5774,7 +5774,7 @@ function SwitcherApp() {
           input: (base) => ({
             ...base,
             color: THEME.text.primary,
-            fontSize: '14px',
+            fontSize: FONT.lg,
           }),
           menu: (base) => ({
             ...base,
@@ -5849,15 +5849,15 @@ function SwitcherApp() {
             style={{
               marginTop: '120px',
               minWidth: '320px',
-              background: '#252526',
-              border: '1px solid #454545',
-              borderRadius: '8px',
+              background: SURFACE.panel,
+              border: `1px solid ${LINE.default}`,
+              borderRadius: RADIUS.window,
               padding: '8px',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
               outline: 'none',
             }}
           >
-            <div style={{ fontSize: '11px', color: '#888', padding: '2px 8px 6px' }}>
+            <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 8px 6px' }}>
               New Claude in {launchPicker.path.split('/').pop()} as… (↑↓ · Enter · Esc)
             </div>
             {launchPicker.accounts.map((a, i) => (
@@ -5867,23 +5867,23 @@ function SwitcherApp() {
                 onMouseEnter={() => setLaunchPickerIndex(i)}
                 style={{
                   padding: '6px 8px',
-                  borderRadius: '4px',
+                  borderRadius: RADIUS.control,
                   cursor: 'pointer',
-                  backgroundColor: i === launchPickerIndex ? '#094771' : 'transparent',
+                  backgroundColor: i === launchPickerIndex ? SURFACE.cursor : 'transparent',
                   display: 'flex',
                   justifyContent: 'space-between',
                   gap: '12px',
                 }}
               >
-                <span style={{ color: '#e9e9e9', fontSize: '13px' }}>
+                <span style={{ color: TEXT.primary, fontSize: FONT.heading }}>
                   {a.label}
                   {a.isCurrentDefault && (
-                    <span style={{ color: '#00BCD4', fontSize: '10px', marginLeft: '6px' }}>
+                    <span style={{ color: ACCENT.base, fontSize: FONT.xs, marginLeft: '6px' }}>
                       default
                     </span>
                   )}
                 </span>
-                <span style={{ color: '#888', fontSize: '11px' }}>
+                <span style={{ color: TEXT.hint, fontSize: FONT.sm }}>
                   {a.loggedIn ? a.email || '' : 'not logged in'}
                 </span>
               </div>
@@ -5929,14 +5929,14 @@ function SwitcherApp() {
             style={{
               marginTop: '120px',
               minWidth: '360px',
-              background: '#252526',
-              border: '1px solid #454545',
-              borderRadius: '8px',
+              background: SURFACE.panel,
+              border: `1px solid ${LINE.default}`,
+              borderRadius: RADIUS.window,
               padding: '10px',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
             }}
           >
-            <div style={{ fontSize: '11px', color: '#888', padding: '2px 4px 8px' }}>
+            <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 4px 8px' }}>
               {saveListPrompt.renameId
                 ? `Rename this list (${saveListPrompt.count} session${saveListPrompt.count === 1 ? '' : 's'}) — Enter · Esc`
                 : `Save ${saveListPrompt.count} session${saveListPrompt.count === 1 ? '' : 's'} as a list (Enter · Esc)`}
@@ -5954,12 +5954,12 @@ function SwitcherApp() {
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
-                backgroundColor: '#2d2d2d',
-                border: '1px solid #444',
-                borderRadius: '4px',
+                backgroundColor: SURFACE.field,
+                border: `1px solid ${LINE.default}`,
+                borderRadius: RADIUS.control,
                 padding: '8px 10px',
                 color: THEME.text.primary,
-                fontSize: '13px',
+                fontSize: FONT.heading,
                 outline: 'none',
               }}
             />
@@ -6037,14 +6037,14 @@ function SwitcherApp() {
                 marginTop: '120px',
                 minWidth: '360px',
                 maxWidth: '460px',
-                background: '#252526',
-                border: '1px solid #454545',
-                borderRadius: '8px',
+                background: SURFACE.panel,
+                border: `1px solid ${LINE.default}`,
+                borderRadius: RADIUS.window,
                 padding: '10px',
                 boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
               }}
             >
-              <div style={{ fontSize: '11px', color: '#888', padding: '2px 4px 8px' }}>{title}</div>
+              <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 4px 8px' }}>{title}</div>
               <input
                 autoFocus
                 value={groupPrompt.name}
@@ -6061,17 +6061,17 @@ function SwitcherApp() {
                 style={{
                   width: '100%',
                   boxSizing: 'border-box',
-                  backgroundColor: '#2d2d2d',
-                  border: `1px solid ${groupPrompt.active < 0 ? '#007fd4' : '#444'}`,
-                  borderRadius: '4px',
+                  backgroundColor: SURFACE.field,
+                  border: `1px solid ${groupPrompt.active < 0 ? '${ACCENT.base}' : '${LINE.default}'}`,
+                  borderRadius: RADIUS.control,
                   padding: '8px 10px',
                   color: THEME.text.primary,
-                  fontSize: '13px',
+                  fontSize: FONT.heading,
                   outline: 'none',
                 }}
               />
               {enterSays && (
-                <div style={{ fontSize: '11px', color: '#888', padding: '6px 4px 0' }}>{enterSays}</div>
+                <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '6px 4px 0' }}>{enterSays}</div>
               )}
               {options.length > 0 && (
                 <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto' }}>
@@ -6085,11 +6085,11 @@ function SwitcherApp() {
                       onClick={() => submitGroupPrompt({ value: o.value })}
                       style={{
                         padding: '4px 8px',
-                        borderRadius: '4px',
+                        borderRadius: RADIUS.control,
                         cursor: 'pointer',
-                        fontSize: '12px',
-                        color: o.value === null ? '#999' : '#e0c060',
-                        backgroundColor: i === groupPrompt.active ? '#094771' : 'transparent',
+                        fontSize: FONT.md,
+                        color: o.value === null ? TEXT.raisedHint : STATE.pin.text,
+                        backgroundColor: i === groupPrompt.active ? SURFACE.cursor : 'transparent',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
