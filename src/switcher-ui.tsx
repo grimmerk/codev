@@ -4478,7 +4478,14 @@ function SwitcherApp() {
                 <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
               </>
             )}
-            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive && (
+            {/* The header heads the pinned zone, so it shows where the zone
+                is, plus in the pinned-only scope (its "only" chip is the way
+                out). While searching everywhere the pins are among the
+                results, not under it: an empty "Pinned (5)" above project
+                groups, or above no result at all, read as a section that had
+                lost its rows (QA). */}
+            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive &&
+              (!isSearchingSessions || pinnedOnlyActive) && (
               <div style={PINNED_HEADER_STYLE}>
                 <span
                   role="button"
@@ -4501,7 +4508,8 @@ function SwitcherApp() {
                   }}
                   style={{ cursor: canGroupPins ? 'pointer' : 'default' }}
                 >
-                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned ({pinnedRows.length})
+                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned (
+                  {isSearchingSessions ? `${displayedSessions.length} of ${pinnedRows.length}` : pinnedRows.length})
                 </span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <span
