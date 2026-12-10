@@ -39,6 +39,7 @@
  */
 import type { LiveSession } from './live-sessions';
 import type { SessionStatus } from './session-status-hooks';
+import { findCmuxSurfaceByTty } from './cmux-tree';
 import { escapeAppleScript } from './terminal-switch';
 
 export interface ReplyTarget {
@@ -227,27 +228,9 @@ export const buildTerminalAppReplyScript = (tty: string, text: string): string =
   return "not found"
 end tell`;
 
-/**
- * The cmux surface whose tty is exactly `tty`, from `cmux tree --all`
- * (workspace lines, then their surfaces with `tty=`). Pure.
- */
-export const findCmuxSurfaceByTty = (
-  tree: string,
-  tty: string,
-): { workspace: string; surface: string } | null => {
-  const want = devTty(tty);
-  let workspace: string | null = null;
-  for (const line of tree.split('\n')) {
-    const ws = line.match(/workspace (workspace:\d+)/);
-    if (ws) workspace = ws[1];
-    const sf = line.match(/surface (surface:\d+)/);
-    const t = line.match(/tty=(\S+)/);
-    if (sf && t && workspace && devTty(t[1]) === want) {
-      return { workspace, surface: sf[1] };
-    }
-  }
-  return null;
-};
+// The cmux surface by tty: the shared parser (cmux-tree.ts) reads the tty
+// field only after the title, so a terminal title cannot name another tty.
+export { findCmuxSurfaceByTty };
 
 // ---------------------------------------------------------------------------
 // Routing

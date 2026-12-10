@@ -13,7 +13,6 @@ import {
   buildTerminalAppReplyScript,
   checkReplyText,
   deliverReply,
-  findCmuxSurfaceByTty,
   planLiveReply,
   ReplyDeps,
 } from './session-reply';
@@ -129,21 +128,6 @@ describe('reply scripts', () => {
     expect(g).not.toMatch(/name of|working directory|contains/);
     const t = buildTerminalAppReplyScript('ttys012', 'hi');
     expect(t).toContain('if (tty of t) is "/dev/ttys012" then');
-  });
-});
-
-describe('findCmuxSurfaceByTty', () => {
-  const tree = [
-    'window window:1',
-    '├── workspace workspace:1 "one"',
-    '│   └── surface surface:1 [terminal] "a" tty=ttys0120',
-    '├── workspace workspace:2 "two"',
-    '│   ├── surface surface:2 [terminal] "b"',
-    '│   └── surface surface:3 [terminal] "c" tty=/dev/ttys012',
-  ].join('\n');
-  it('finds the surface by its exact tty, not a prefix', () => {
-    expect(findCmuxSurfaceByTty(tree, 'ttys012')).toEqual({ workspace: 'workspace:2', surface: 'surface:3' });
-    expect(findCmuxSurfaceByTty(tree, 'ttys01')).toBeNull();
   });
 });
 
