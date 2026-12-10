@@ -49,6 +49,8 @@ import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import { blockedLineOf, programStatusTip } from './program-status';
+import { formatAccelerator } from './key-labels';
+import { sessionsEmptyMessage } from './sessions-empty-state';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
@@ -493,13 +495,7 @@ const THEME = {
 
 /** Enhanced option label formatter - horizontal layout for higher information density */
 /** Convert Electron accelerator to macOS symbol string (e.g. "Command+Control+R" → "⌃⌘R") */
-const acceleratorToSymbols = (acc: string): string =>
-  acc
-    .replace(/Command/g, '⌘')
-    .replace(/Control/g, '⌃')
-    .replace(/Alt/g, '⌥')
-    .replace(/Shift/g, '⇧')
-    .replace(/\+/g, '');
+const acceleratorToSymbols = (acc: string): string => formatAccelerator(acc);
 
 let _homeDir = '';
 let _homePrefix = '';
@@ -780,6 +776,9 @@ function SwitcherApp() {
   const [projectBranches, setProjectBranches] = useState<Record<string, string>>({});
   const [activeIDEFolders, setActiveIDEFolders] = useState<Set<string>>(new Set());
   const [allSessions, setAllSessions] = useState<ListViewSession[]>([]);
+  // False until the first read of the session list returns, so an empty
+  // list says "Reading sessions…" rather than "no sessions".
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessions, setSessions] = useState<ListViewSession[]>([]);
   const [selectedSessionIndex, setSelectedSessionIndex] = useState(-1);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -2447,6 +2446,7 @@ function SwitcherApp() {
           .slice(0, 100)
       : fromHistory;
     setAllSessions(newSessions);
+    setSessionsLoaded(true);
     allSessionsRef.current = newSessions;
     // Read via ref, not state: this runs from persistent callbacks (window
     // focus, mode toggle) whose closure would hold a stale sessionSearchValue.
@@ -3400,7 +3400,11 @@ function SwitcherApp() {
               role="button"
               tabIndex={0}
               aria-pressed={searchHelpOpen}
-              data-tip={searchHelpOpen ? 'Hide search syntax' : 'Search syntax: title: branch: msg: has:pr is:live after:7d #147 …'}
+              data-tip={
+                searchHelpOpen
+                  ? 'Hide search syntax and keys'
+                  : 'Search syntax (title: branch: text: #147 …) and the keys for the selected row'
+              }
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setSearchHelpOpen((v) => !v)}
               onKeyDown={(e) => {
@@ -3573,7 +3577,10 @@ function SwitcherApp() {
                     isSearchingSessions
                     ? `${displayedSessions.length} of ${liveCount} · ${formatMb(displayedRssKb)}`
                     : formatMb(displayedRssKb)
-                  : `${pinnedOnlyActive ? displayedSessions.length : sessions.length} sessions`}
+                  : (() => {
+                      const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;
+                      return `${n} session${n === 1 ? '' : 's'}`;
+                    })()}
             </span>
           </div>
           {searchHelpOpen && (
@@ -3622,6 +3629,30 @@ function SwitcherApp() {
                 <span style={{ color: '#ddd' }}>text:"two words"</span>
                 {'  '}— full text: everything you and Claude SAID in every transcript (English, 中文, 日本語),
                 best match first; the other terms still filter
+              </div>
+              {/* The selected-row keys added after the query language had no
+                  place on screen but a row's tooltip; this sheet is where a
+                  user already looks for "what can I type". Settings →
+                  Shortcuts has the full table. */}
+              <div style={{ borderTop: '1px solid #333', marginTop: '4px', paddingTop: '4px' }}>
+                keys on the selected row:{' '}
+                {[
+                  ['↩', 'open'],
+                  ['⌘O', 'conversation'],
+                  ['⌘I', 'details'],
+                  ['⌘→', 'details under the row'],
+                  ['⌘D', 'pin'],
+                  ['⌘G', 'pin to a group'],
+                  ['⇧⌘D', 'hide'],
+                  ['⇧⌘C', 'copy reference'],
+                  ['right-click', 'copy menu'],
+                ].map(([k, what], i) => (
+                  <Fragment key={k}>
+                    {i > 0 && ' · '}
+                    <span style={{ color: '#ddd' }}>{k}</span> {what}
+                  </Fragment>
+                ))}
+                {' '}— every key: Settings → Shortcuts
               </div>
             </div>
           )}
@@ -3982,21 +4013,21 @@ function SwitcherApp() {
             )}
             {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
-                {listViewActive
-                  ? sessionSearchValue
-                    ? '⚠️ No session in this list matches'
-                    : '🗂 This list is empty'
-                  : liveOnlyActive
-                    ? liveReport
-                      ? sessionSearchValue
-                        ? '⚠️ No running session matches'
-                        : '● No running Claude Code session'
-                      : '● Looking for running sessions…'
-                    : pinnedOnlyActive
-                      ? '⚠️ No pinned session matches — click "only" above to leave pinned-only'
-                      : sessionSearchValue
-                        ? '⚠️ No matching sessions found'
-                        : '🤖 No Claude Code sessions found'}
+                {sessionsEmptyMessage({
+                  loaded: sessionsLoaded,
+                  query: sessionSearchValue,
+                  viewingList: listViewActive,
+                  liveOnly: liveOnlyActive,
+                  liveMeasured: !!liveReport,
+                  pinnedOnly: pinnedOnlyActive,
+                  fullText: !isFullTextSearch
+                    ? null
+                    : !fullText?.response || fullText.pending
+                      ? { kind: 'pending' }
+                      : fullText.response.ok === false
+                        ? { kind: fullText.response.reason === 'unavailable' ? 'unavailable' : 'failed' }
+                        : { kind: 'done' },
+                })}
               </div>
             ) : (<>
               {displayedSessions.map((session, index) => (
@@ -4793,9 +4824,9 @@ function SwitcherApp() {
         ref={ref}
         noOptionsMessage={() => {
           if (pathArray.length > 0) {
-            return '⚠️ No matching projects found';
+            return 'No project matches — try fewer letters';
           }
-          return '📂 No projects available';
+          return '📂 No projects yet — choose a Working Dir or an IDE in Settings → General';
         }}
         menuIsOpen={true}
         autoFocus={true}
@@ -4869,12 +4900,12 @@ function SwitcherApp() {
           IndicatorSeparator: () => null,
           DropdownIndicator: () => (
             <div
-              data-tip="\u2325\u2318+Enter: choose the account first"
+              // A JSX attribute string does not read \u escapes: this tip used
+              // to show a literal "\u2325\u2318". A JS string in braces does.
+              data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
               style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
-              {isMultiAccountUI
-                ? '\u2318+Enter: New Claude \u00b7 \u2325\u2318+Enter: pick account'
-                : '\u2318+Enter: New Claude'}
+              {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>
           ),
           Option: (props) => OptionUI(props, onDeleteClick, (path: string) => {

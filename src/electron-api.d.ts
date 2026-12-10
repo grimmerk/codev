@@ -178,6 +178,15 @@ interface IElectronAPI {
   ) => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
   getSessionStatuses: () => Promise<Record<string, string | null>>;
   onSessionStatusesUpdated: (callback: IpcCallback) => void;
+  // Notch pill (issue #118)
+  getNotchPillEnabled: () => Promise<boolean>;
+  setNotchPillEnabled: (enabled: boolean) => void;
+  notchPill: {
+    onState: (callback: (view: import('./notch-pill').PillView) => void) => void;
+    onPlacement: (callback: (p: { notched: boolean }) => void) => void;
+    open: (sessionId: string) => void;
+    setInteractive: (on: boolean) => void;
+  };
 
   // Session pin/hide marks
   getSessionMarks: () => Promise<{
@@ -387,6 +396,19 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /**
+   * Conversation view: the commits memsaga made for this session (its
+   * `Session:` line), newest first. Null: memsaga's data repository is not
+   * there (or the id is not a session id) — hide the tab.
+   */
+  memsagaChanges: (
+    sessionId: string,
+  ) => Promise<import('./cli/memsaga-changes').MemoryChangesResult | null>;
+  /** One of this session's memsaga commits as a patch, capped; null when refused or failed. */
+  memsagaDiff: (
+    sessionId: string,
+    sha: string,
+  ) => Promise<import('./cli/memsaga-changes').CommitDiff | null>;
   /** Remote access over Tailscale Serve (src/remote-access/). */
   getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   enableRemoteAccess: (opts: {

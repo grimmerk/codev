@@ -129,6 +129,15 @@ const config: ForgeConfig = {
               config: preloadConfig,
             },
           },
+          {
+            html: './src/notch-pill.html',
+            js: './src/notch-pill-renderer.ts',
+            name: 'notch_pill_window',
+            preload: {
+              js: './src/preload.ts',
+              config: preloadConfig,
+            },
+          },
         ],
       },
     }),
