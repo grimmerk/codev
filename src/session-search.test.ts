@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   compileQuery,
+  effectiveStatus,
   emptyQuery,
   explainMatch,
   findPromptHits,
@@ -723,6 +724,13 @@ describe('compileQuery', () => {
   };
   const matches = (query: string, t = target) =>
     compileQuery(parseQuery(query, now)).test(t);
+
+  it('a terminal-gone session is not waiting — the same rule as the chip', () => {
+    expect(effectiveStatus('needs-attention', false)).toBe('needs-attention');
+    expect(effectiveStatus('needs-attention', true)).toBeUndefined();
+    const gone = { ...target, status: effectiveStatus('needs-attention', true) };
+    expect(matches('is:waiting', gone)).toBe(false);
+  });
 
   it('is:waiting / working / idle read a live session\'s status', () => {
     const waiting = { ...target, status: 'needs-attention' };

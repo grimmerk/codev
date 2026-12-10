@@ -539,6 +539,17 @@ export const findPrRef = (
     repos?.map((r) => r.toLowerCase()),
   );
 
+/**
+ * The status the search and the `N waiting` chip both judge by: what the
+ * status hook said, except that a session whose terminal is gone has none —
+ * its dot is grey and nobody can answer it. One rule, so the chip's count and
+ * the rows `is:waiting` lists cannot disagree.
+ */
+export const effectiveStatus = (
+  status: string | undefined,
+  terminalGone: boolean,
+): string | undefined => (terminalGone ? undefined : status);
+
 /** One `is:` value against a target. Status values need a live session. */
 const matchesIs = (value: string, t: QueryTarget): boolean => {
   switch (value) {

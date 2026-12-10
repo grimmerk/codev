@@ -8,7 +8,8 @@
 // passes over does not open: moving the pointer selects rows, and a row that
 // grew under a still pointer would push the next row under it and reflow the
 // list on every move (the reason P7 of the December review was not done).
-// A search shows every row's lines, since they say why the row matched.
+// A search does not open every row either: a closed row shows its first
+// "why it matched" line and a `+N`, the open row shows everything.
 
 export type RowDensity = 'compact' | 'comfortable';
 
@@ -27,8 +28,6 @@ export const readRowDensity = (storage: Pick<Storage, 'getItem'> | undefined): R
 /** Does this row show its preview lines (prompt, last reply)? */
 export const showsPreviewLines = (opts: {
   density: RowDensity;
-  searching: boolean;
   keyboardSelected: boolean;
   waiting: boolean;
-}): boolean =>
-  opts.density === 'comfortable' || opts.searching || opts.keyboardSelected || opts.waiting;
+}): boolean => opts.density === 'comfortable' || opts.keyboardSelected || opts.waiting;

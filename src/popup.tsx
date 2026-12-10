@@ -989,7 +989,7 @@ const PopupDefaultExample = ({
                 style={selectStyle}
               >
                 <option value="shown">Shown</option>
-                <option value="hidden">Hidden (⌘1 still opens it)</option>
+                <option value="hidden">Hidden</option>
               </select>
             </div>
             <div style={{ ...rowStyle, gap: '8px' }}>

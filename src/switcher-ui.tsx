@@ -25,6 +25,7 @@ import {
   compileQuery,
   emptyQuery,
   hasFullText,
+  effectiveStatus,
   highlightNeedles,
   isEmptyQuery,
   matchedInTitle,
@@ -413,6 +414,15 @@ const globalStyles = `
     width: 100vw;
     padding: 0;
     margin: 0;
+  }
+
+  /* The status dots pulse and blink; a user who asked the system for
+     reduced motion gets them still. */
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation: none !important;
+      transition: none !important;
+    }
   }
 
   /* One keyboard focus ring for every control: buttons, chips acting as
@@ -920,6 +930,14 @@ function SwitcherApp() {
     if (hovered === selectedSessionIndex) return;
     setExpandedIndex(selectedSessionIndex);
   }, [selectedSessionIndex]);
+  // Clearing the search closes the open row: the list underneath is a
+  // different list, and its first row was not chosen with the keyboard.
+  const searchingForExpandRef = useRef(false);
+  useEffect(() => {
+    const searching = sessionSearchValue.trim().length > 0;
+    if (searchingForExpandRef.current && !searching) setExpandedIndex(-1);
+    searchingForExpandRef.current = searching;
+  }, [sessionSearchValue]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const [customTitles, setCustomTitles] = useState<Record<string, string>>({});
   const [branches, setBranches] = useState<Record<string, string>>({});
@@ -1259,6 +1277,22 @@ function SwitcherApp() {
     if (!liveReport) for (const id of Object.keys(activeStateRef.current)) ids.add(id);
     return ids;
   };
+  // Sessions whose every running process has lost its terminal (the grey
+  // dot). Cached per live report: the search filter asks once per row.
+  const terminalGoneCacheRef = useRef<{ report: unknown; ids: Set<string> }>({ report: null, ids: new Set() });
+  const terminalGoneIds = (): Set<string> => {
+    if (terminalGoneCacheRef.current.report !== liveReport) {
+      const gone = new Set<string>();
+      const alive = new Set<string>();
+      for (const p of liveReport?.live ?? []) {
+        if (!p.sessionId) continue;
+        (p.terminalGone ? gone : alive).add(p.sessionId);
+      }
+      for (const id of alive) gone.delete(id);
+      terminalGoneCacheRef.current = { report: liveReport, ids: gone };
+    }
+    return terminalGoneCacheRef.current.ids;
+  };
   const isRunning = (s: { sessionId: string; isActive?: boolean }, liveIds: Set<string>) =>
     liveIds.has(s.sessionId) || (!liveReport && !!s.isActive);
 
@@ -1321,7 +1355,7 @@ function SwitcherApp() {
         repos: sessionRepos(prInfo?.prUrl),
         isLive: isRunning(s, liveIds),
         isPinned: id in sessionMarks.pins,
-        status: sessionStatusesRef.current[id],
+        status: effectiveStatus(sessionStatusesRef.current[id], terminalGoneIds().has(id)),
         group: groupKeyOf(sessionMarks.pins[id]?.group) ?? undefined,
         lastTimestamp: s.lastTimestamp,
       });
@@ -1358,7 +1392,7 @@ function SwitcherApp() {
               text: '',
               isLive: isRunning(s, liveIds),
               isPinned: s.sessionId in sessionMarks.pins,
-              status: sessionStatusesRef.current[s.sessionId],
+              status: effectiveStatus(sessionStatusesRef.current[s.sessionId], terminalGoneIds().has(s.sessionId)),
             }),
         );
     }
@@ -1450,7 +1484,7 @@ function SwitcherApp() {
             text: '',
             isLive: isRunning(s, liveIds),
             isPinned: s.sessionId in sessionMarks.pins,
-            status: sessionStatusesRef.current[s.sessionId],
+            status: effectiveStatus(sessionStatusesRef.current[s.sessionId], terminalGoneIds().has(s.sessionId)),
             group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
           }),
       );
@@ -1662,7 +1696,7 @@ function SwitcherApp() {
   // nobody can answer it). One rule for the chip, the live-scope order and
   // compact rows.
   const isWaitingId = (id: string) =>
-    sessionStatuses[id] === 'needs-attention' && !liveBySession[id]?.terminalGone;
+    effectiveStatus(sessionStatuses[id], terminalGoneIds().has(id)) === 'needs-attention';
   const liveOrphans: ListViewSession[] = [];
   const knownById = new Map<string, ListViewSession>();
   for (const s of allSessions) knownById.set(s.sessionId, s);
@@ -1830,7 +1864,6 @@ function SwitcherApp() {
   const previewOpenFor = (session: any, index: number) =>
     showsPreviewLines({
       density: rowDensity,
-      searching: isSearchingSessions,
       keyboardSelected: index === expandedIndex,
       waiting: !!session.isActive && isWaitingId(session.sessionId),
     });
@@ -3903,6 +3936,8 @@ function SwitcherApp() {
             </span>
           )}
           <div
+            role="tablist"
+            aria-label="CodeV tabs"
             style={{
               display: 'flex',
               gap: '2px',
@@ -3915,6 +3950,8 @@ function SwitcherApp() {
           >
             {(showProjectsTab || mode === 'projects') && (
             <button
+              role="tab"
+              aria-selected={mode === 'projects'}
               onClick={() => { modeRef.current = 'projects'; setMode('projects'); }}
               style={{
                 padding: '4px 12px',
@@ -3922,7 +3959,6 @@ function SwitcherApp() {
                 fontWeight: mode === 'projects' ? 600 : 'normal',
                 border: 'none',
                 borderRadius: RADIUS.control,
-                outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'projects' ? ACCENT.base : 'transparent',
                 color: mode === 'projects' ? TEXT.onAccent : TEXT.secondary,
@@ -3935,6 +3971,8 @@ function SwitcherApp() {
             </button>
             )}
             <button
+              role="tab"
+              aria-selected={mode === 'sessions'}
               onClick={() => { modeRef.current = 'sessions'; setMode('sessions'); fetchClaudeSessions(); }}
               style={{
                 padding: '4px 12px',
@@ -3942,7 +3980,6 @@ function SwitcherApp() {
                 fontWeight: mode === 'sessions' ? 600 : 'normal',
                 border: 'none',
                 borderRadius: RADIUS.control,
-                outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'sessions' ? ACCENT.base : 'transparent',
                 color: mode === 'sessions' ? TEXT.onAccent : TEXT.secondary,
@@ -3954,6 +3991,8 @@ function SwitcherApp() {
               Sessions
             </button>
             <button
+              role="tab"
+              aria-selected={mode === 'terminal'}
               onClick={() => { modeRef.current = 'terminal'; setMode('terminal'); }}
               style={{
                 padding: '4px 12px',
@@ -3961,7 +4000,6 @@ function SwitcherApp() {
                 fontWeight: mode === 'terminal' ? 600 : 'normal',
                 border: 'none',
                 borderRadius: RADIUS.control,
-                outline: 'none',
                 cursor: 'pointer',
                 backgroundColor: mode === 'terminal' ? ACCENT.base : 'transparent',
                 color: mode === 'terminal' ? TEXT.onAccent : TEXT.secondary,
@@ -4372,15 +4410,21 @@ function SwitcherApp() {
                     toggleWaitingScope();
                   }
                 }}
-                style={{
-                  ...SCOPE_CHIP_STYLE,
-                  color: sessionSearchValue.trim() === 'is:waiting' ? TEXT.onHighlight : STATE.attention.text,
-                  backgroundColor: sessionSearchValue.trim() === 'is:waiting' ? STATE.attention.text : 'transparent',
-                  border: `1px solid ${STATE.attention.text}`,
-                  fontWeight: 600,
-                }}
+                style={
+                  waitingCount === 0
+                    ? // Its filter is on but nothing waits: a plain chip, not
+                      // the loud orange that means "someone needs you".
+                      { ...SCOPE_CHIP_STYLE, color: TEXT.secondary, border: `1px solid ${LINE.default}` }
+                    : {
+                        ...SCOPE_CHIP_STYLE,
+                        color: sessionSearchValue.trim() === 'is:waiting' ? TEXT.onHighlight : STATE.attention.text,
+                        backgroundColor: sessionSearchValue.trim() === 'is:waiting' ? STATE.attention.text : 'transparent',
+                        border: `1px solid ${STATE.attention.text}`,
+                        fontWeight: 600,
+                      }
+                }
               >
-                {waitingCount} waiting
+                {waitingCount > 0 ? `${waitingCount} waiting` : 'none waiting'}
               </span>
             )}
             {/* Machine-wide memory, shown only when it is a problem: swap is
@@ -5034,9 +5078,10 @@ function SwitcherApp() {
                       const animation = status === 'working' ? 'statusPulse 2.5s ease-in-out infinite'
                         : status === 'needs-attention' ? 'statusBlink 1s ease-in-out infinite'
                         : 'none';
-                      // Waiting for you is the one state that asks for action:
-                      // a larger dot, so it is found by size as well as hue.
-                      const size = status === 'needs-attention' ? '8px' : '6px';
+                      // Waiting and working are the two states that change by
+                      // themselves: a larger dot, found by size as well as hue.
+                      // Working is 8px too: it is the other state that moves.
+                      const size = status === 'needs-attention' || status === 'working' ? '8px' : '6px';
                       return <span style={{
                         width: size, height: size, borderRadius: '50%',
                         backgroundColor: color, display: 'inline-block',
@@ -5473,12 +5518,17 @@ function SwitcherApp() {
                         return words.some((w) => lower.includes(w.toLowerCase()));
                       };
                       const id = session.sessionId;
-                      // What the row renders, not what the setting asks for.
-                      const onRow = userPromptLines(
-                        sessionPreview.userPrompt,
-                        session.firstUserMessage,
-                        session.lastUserMessage,
-                      );
+                      // What the row renders, not what the setting asks for. A
+                      // compact row that is not open renders no prompt or reply
+                      // line, so a match there is named on a line of its own.
+                      const previewOpen = previewOpenFor(session, index);
+                      const onRow = previewOpen
+                        ? userPromptLines(
+                            sessionPreview.userPrompt,
+                            session.firstUserMessage,
+                            session.lastUserMessage,
+                          )
+                        : { first: false, last: false };
                       let hitLineShown = false;
                       const hits = m?.hits ?? [];
                       const k = Math.min(hitIndex[id] ?? 0, Math.max(0, hits.length - 1));
@@ -5643,7 +5693,7 @@ function SwitcherApp() {
                       // search has no reply text, so it never reports it.
                       // The filter searches both the current reply and a
                       // list member's captured one, so either can be the match.
-                      if (hasRecapLine || !sessionPreview.assistantReply) {
+                      if (hasRecapLine || !sessionPreview.assistantReply || !previewOpen) {
                         const replyText = matchingReply(words, [
                           assistantResponses[id],
                           session.__listMember?.lastAssistantMessage,
