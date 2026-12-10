@@ -5,7 +5,11 @@ import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
 const SRC = __dirname;
-const files = readdirSync(SRC).filter((f) => f.endsWith('.tsx'));
+// Every renderer-side source under src/, tests excluded: the remote page
+// (src/remote-access/page.ts) builds its CSS in a .ts template too.
+const files = (readdirSync(SRC, { recursive: true }) as string[]).filter(
+  (f) => /\.(tsx?|html)$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.includes('node_modules'),
+);
 const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 
 /** Every `line:col  text` in the renderer files that matches `re`. */
@@ -18,7 +22,7 @@ const hits = (re: RegExp): string[] =>
       .map(({ line, i }) => `${f}:${i + 1}  ${line.trim()}`),
   );
 
-describe('token usage in src/*.tsx', () => {
+describe('token usage in src/', () => {
   it('reads the renderer files', () => {
     expect(files.length).toBeGreaterThan(5);
   });
