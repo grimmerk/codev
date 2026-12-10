@@ -34,7 +34,41 @@ const hoisted = vi.hoisted(() => {
   const realHome = process.env.HOME;
   const home = `${process.env.TMPDIR || '/tmp'}/codev-detect-home-${process.pid}-${Date.now()}`;
   process.env.HOME = home;
-  return { realHome, home, accountDir: '' };
+  return {
+    realHome,
+    home,
+    accountDir: '',
+    // What the mocked `ps` sees: the running pids (the same set the
+    // process.kill stub answers from), a start per pid when it differs from
+    // the one `register` writes, and whether `ps` fails outright.
+    alive: new Set<number>(),
+    starts: new Map<number, string>(),
+    psFails: false,
+  };
+});
+
+vi.mock('./cli/session-self', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cli/session-self')>();
+  return {
+    ...actual,
+    readProcessesAsync: async (pids: number[]) => {
+      if (hoisted.psFails) return { processes: new Map(), failed: true };
+      const processes = new Map(
+        pids
+          .filter((pid) => hoisted.alive.has(pid))
+          .map((pid) => [
+            pid,
+            {
+              pid,
+              ppid: 1,
+              startUtc: hoisted.starts.get(pid) ?? 'Tue Jan 1 09:00:00 2030',
+              command: 'claude',
+            },
+          ]),
+      );
+      return { processes, failed: false };
+    },
+  };
 });
 
 vi.mock('./accounts', async (importOriginal) => {
@@ -179,6 +213,9 @@ beforeEach(() => {
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(accountDir, { recursive: true });
   alive = new Set();
+  hoisted.alive = alive;
+  hoisted.starts.clear();
+  hoisted.psFails = false;
   vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
     if (alive.has(pid)) return true;
     throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
@@ -337,6 +374,28 @@ describe('detectActiveSessions — a running session history does not list (#149
     const { activeMap, vscodeSessions } = await detect();
     expect(activeMap.size).toBe(0);
     expect(vscodeSessions).toEqual([]);
+  });
+
+  it('a registration whose pid a later process holds gives no live dot — the shared rule (#175)', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    register(PID_A, PARENT);
+    // The pid exists (process.kill says so) but started after the file was
+    // written: it is another process that got the same number.
+    hoisted.starts.set(PID_A, 'Wed Jan 2 11:00:00 2030');
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.size).toBe(0);
+    expect(vscodeSessions).toEqual([]);
+  });
+
+  it('when ps cannot answer, the pid existing decides — never "everything stopped"', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    register(PID_A, PARENT);
+    hoisted.psFails = true;
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const { activeMap } = await detect();
+    expect(activeMap.get(PARENT)).toBe(PID_A);
   });
 
   it('a registration whose body names another pid than its file gives no row', async () => {

@@ -319,6 +319,9 @@ const LIVE_INFO_STYLE = {
   whiteSpace: 'nowrap',
 } as const;
 
+/** The row chip of a session whose terminal is closed (#94). */
+const TERMINAL_GONE_HINT =
+  'Running, but the terminal it was started in is closed — nothing can type into it, and switching cannot find a window. Right-click → Stop process… (asks first), then resume it.';
 const LIVE_WARN_STYLE = {
   ...LIVE_INFO_STYLE,
   color: '#e0b060',
@@ -1060,10 +1063,15 @@ function SwitcherApp() {
   // the pin state and handlers it needs, so it reads the latest assignment
   // (made further down in this render) rather than closing over them.
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // The same for "Stop process…" on a session whose terminal is gone (#94).
+  const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
-    extraItems: (target) => pinGroupMenuItemsRef.current(target),
+    extraItems: (target) => [
+      ...pinGroupMenuItemsRef.current(target),
+      ...terminalGoneMenuItemsRef.current(target),
+    ],
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -1511,6 +1519,7 @@ function SwitcherApp() {
       tty: p.tty,
       uptimeSec: p.uptimeSec,
       registered: p.registered,
+      ...(p.terminalGone ? { terminalGone: true } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -1956,6 +1965,45 @@ function SwitcherApp() {
     } catch {
       showListsNotice('Removing the group failed');
     }
+  };
+  // A session whose terminal is gone (#94): one item per such process of
+  // the row's session. The main process asks for confirmation and checks a
+  // fresh report before and after; nothing here stops anything by itself.
+  terminalGoneMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const gone = (liveReport?.live ?? []).filter(
+      (p) => p.terminalGone && p.sessionId === target.sessionId,
+    );
+    if (gone.length === 0) return [];
+    return [
+      { kind: 'separator' },
+      ...gone.map(
+        (p): MenuItem => ({
+          kind: 'action',
+          label: 'Stop process (terminal closed)…',
+          preview: `pid ${p.pid}`,
+          run: async () => {
+            try {
+              const r = await window.electronAPI.stopTerminalGoneSession(
+                p.pid,
+                target.sessionId,
+                customTitles[target.sessionId] || target.fallbackTitle,
+              );
+              if (!('reason' in r)) {
+                flashBanner(`Stopped pid ${p.pid}; the session can be resumed`);
+              } else if (r.reason === 'changed' || r.reason === 'not-terminal-gone') {
+                flashBanner('Not stopped: that process is no longer a session without a terminal');
+              } else if (r.reason === 'failed') {
+                flashBanner(`Not stopped: ${r.error || 'unknown error'}`);
+              }
+            } catch {
+              flashBanner('Not stopped: the request failed');
+            }
+            refreshLiveReport();
+            fetchClaudeSessions();
+          },
+        }),
+      ),
+    ];
   };
   pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const pin = sessionMarks.pins[target.sessionId];
@@ -4385,6 +4433,17 @@ function SwitcherApp() {
                   >
                     {session.isActive && (() => {
                       const status = sessionStatuses[session.sessionId];
+                      // Its terminal is closed (#94): grey and still, whatever
+                      // the hook last said — nothing can type into it.
+                      if ((session.__live || liveBySession[session.sessionId])?.terminalGone) {
+                        return <span
+                          data-tip="Running, but its terminal is closed — right-click to stop the process"
+                          style={{
+                            width: '6px', height: '6px', borderRadius: '50%',
+                            backgroundColor: '#777', display: 'inline-block',
+                          }}
+                        />;
+                      }
                       const color = status === 'working' ? '#E8956A'
                         : status === 'idle' ? '#66BB6A'
                         : status === 'needs-attention' ? '#F06856'
@@ -4495,6 +4554,14 @@ function SwitcherApp() {
                               ⊘
                             </span>
                           </>
+                        )}
+                        {session.isActive && (session.__live || liveBySession[session.sessionId])?.terminalGone && (
+                          <span
+                            data-tip={TERMINAL_GONE_HINT}
+                            style={LIVE_WARN_STYLE}
+                          >
+                            terminal closed
+                          </span>
                         )}
                         {isExpiredRow(session, expiredSessions) && (
                           <span

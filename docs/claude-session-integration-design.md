@@ -242,7 +242,7 @@ flowchart TB
   end
   subgraph det["Running? — detectActiveSessions()"]
     REG["~/.claude/sessions/PID.json<br/>written at start, deleted at exit — best-effort"]
-    ALIVE{"pid alive?"}
+    ALIVE{"running? — isLive<br/>pid runs AND started at procStart"}
     KNOWN{"sessionId in history?"}
     EXACT["row.activePid = pid<br/>EXACT"]
     GUESS["one same-cwd candidate, or a terminal-tab title<br/>row.activePid = pid — GUESSED"]
@@ -256,9 +256,9 @@ flowchart TB
     GUESS --> DOT
   end
   subgraph live["Live view — live-sessions.ts, PR 147"]
-    PS["ps: every live claude process<br/>pid · tty · RSS · uptime"]
-    JOIN["registrations ⋈ processes, by pid<br/>registered or not · stale registration"]
-    CHIP["● live N · ttysNNN tag on same-titled rows<br/>⚠ unregistered · swap chip"]
+    PS["ps: every live claude process<br/>pid · tty · RSS · uptime · start"]
+    JOIN["registrations ⋈ processes, by pid AND start (isLive)<br/>registered or not · stale registration"]
+    CHIP["● live N · ttysNNN tag on same-titled rows<br/>⚠ unregistered · terminal closed · swap chip"]
     PS --> JOIN --> CHIP
   end
   R -.-> KNOWN
@@ -266,8 +266,10 @@ flowchart TB
 ```
 
 - **Rows** come from every account's `history.jsonl`; enrichment reads each transcript later (title, branch, PR badge, recap, PR refs mined from the assistant's text) and is persisted in `~/.config/codev/enrichment-cache`. Hook status files (`session-status-hooks.ts`) colour the dot: working (orange pulse), idle (green), needs-attention (blink); a `working` untouched for 10 minutes shows idle (#110).
-- **Detection** trusts every registration whose process is alive and whose body names the pid its file is named after: that pid is *exact* — as far as the registration can say. Known limit: the start time (`procStart`) is not compared with the process table here, so the leftover file of a crashed session whose pid a new process now holds still reads as live (the same limit `readRegisteredStart` in `src/terminal-detect.ts` documents). A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
+- **One rule for "running" (#175).** A registration describes a running process only when `isLive` (`src/cli/session-self.ts`) says so: the pid is running **and** started exactly when the file's `procStart` says (`ps -o lstart=` under `TZ=UTC LC_ALL=C`). A file without `procStart` (Claude Code before it wrote one) is not tied to any process. The `codev session` CLI (`list --live`, `show`, `self`), the live view (`joinLiveSessions`), detection (`detectActiveSessions`, so the dot and the notch pill) and *open N* of a saved list all ask this one function, over files read by one reader (`readAllRegistrations`); a parity test runs one fixture set through the CLI's path and the app's and requires the same running set. A one-shot's registration — `claude -p` registers while it runs (`entrypoint: sdk-cli`), the Agent SDK's processes too (`sdk-ts`, `sdk-py`) — names no session to list on either side (`isInteractiveRegistration`). Measured on one machine before the change: 50 sessions running per the app, 51 per the CLI (the extra one a `claude -p`); after it, 50 and 50. Before this, the app took "the pid is a `claude` process" (live view) or "the pid exists" (detection) as running, so the leftover file of a crashed session whose pid a later process held read as live. When `ps` cannot answer at all (it timed out or could not start), detection falls back to "the pid exists" rather than reporting every session stopped; the live view keeps its last good report.
+- **Detection** trusts every registration that rule calls running and whose body names the pid its file is named after: that pid is *exact* — as far as the registration can say. A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
 - **The live view** joins the registrations with the process table, so it also shows processes that never registered, registrations whose process is gone, per-process tty / RSS / uptime, and the machine's swap and memory-pressure figures (`sysctl`); the swap chip appears past 8GB or at warn / critical.
+- **A session whose terminal is closed (#94).** A registered terminal session (`entrypoint: cli`) whose process has no controlling terminal any more is `terminalGone` in the live report (`isTerminalGone`). Measured on macOS with a process that ignores the hang-up signal: while the shell that owns its tty is alive the process keeps the tty; once that shell is gone, `ps` shows `??` and parent 1. Such a row gets a grey, still dot (whatever the hook last wrote — the hook says idle, but nothing can type into it) and a `terminal closed` chip, in every scope. Right-click → **Stop process (terminal closed)…** asks in a native dialog whose default button is Cancel; the main process (`src/terminal-gone.ts`) checks a fresh live report before asking and again after the answer — the same pid, the same session, still without a terminal — and only then sends one `SIGTERM`. Nothing stops a process automatically. VS Code and Claude Desktop sessions never had a tty and are never marked; a session inside `tmux` or over `ssh` has a tty and is not marked either. The `codev session` CLI does not report it yet (its `ps` reads no tty).
 
 ### 2. Open — a row that is not running
 
@@ -398,7 +400,7 @@ Detection Flow:
 ┌─────────────────────────────────────────────────────────────────────┐
 │ 1. Read ~/.claude/sessions/*.json                        (~5ms)    │
 │    → PID, sessionId, cwd, entrypoint, name                        │
-│    → Verify PID alive (process.kill(pid, 0))                      │
+│    → Running? isLive: pid runs AND started at procStart (#175)    │
 ├─────────────────────────────────────────────────────────────────────┤
 │ 2. Match sessionId against history.jsonl                           │
 │    ├─ Match found → that row is live, pid exact ✓  (most cases)   │

@@ -70,6 +70,7 @@ import {
 import {
   isSessionArgs,
   readSessionRegistrations,
+  runningCheck,
   sessionIdFromArgs,
 } from './live-sessions';
 import {
@@ -883,6 +884,37 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     const historyIds = new Set(
       readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => s.sessionId),
     );
+    // Which registered processes run: the rule the live report and the
+    // `codev session` CLI use (#175) — the pid runs AND started when its file
+    // says — asked of one `ps` for every registered pid. When `ps` cannot
+    // answer, fall back to "the pid exists" (what this used before) rather
+    // than reporting every session stopped.
+    const registeredPids: number[] = [];
+    for (const account of getScannableAccounts()) {
+      try {
+        for (const f of fs.readdirSync(path.join(account.dir, 'sessions'))) {
+          if (/^\d+\.json$/.test(f)) registeredPids.push(Number(f.slice(0, -5)));
+        }
+      } catch {
+        // no sessions/ dir for this account
+      }
+    }
+    const running = await runningCheck(registeredPids);
+    if (!running && registeredPids.length > 0) {
+      console.warn('[detect-active] process listing failed; using pid existence');
+    }
+    const isRunning = (pid: number, procStart: unknown): boolean => {
+      if (running) {
+        return running({ pid, procStart: typeof procStart === 'string' ? procStart : '' });
+      }
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     // Multi-account: scan every configured account's sessions/ dir for PID files.
     let anySessionsDir = false;
     for (const account of getScannableAccounts()) {
@@ -908,9 +940,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
             continue;
           }
 
-          // Verify process is still alive
-          try { process.kill(pid, 0); } catch {
-            console.log(`[detect-active] PID ${pid} (${sessionId}) not alive, skipping`);
+          // Is this file's process the one running under the pid now?
+          if (!isRunning(pid, data.procStart)) {
+            console.log(`[detect-active] PID ${pid} (${sessionId}) not running, skipping`);
             continue;
           }
 
@@ -2505,9 +2537,16 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // know that) must not launch the same session again before it registers.
 const membersInFlight = new Set<string>();
 
-const runningSessionIds = (): Set<string> => {
+const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
-  for (const reg of readSessionRegistrations()) {
+  const regs = readSessionRegistrations();
+  // The shared rule (#175); when `ps` cannot answer, "the pid exists".
+  const check = await runningCheck(regs.map((r) => r.pid));
+  for (const reg of regs) {
+    if (check) {
+      if (check(reg)) running.add(reg.sessionId);
+      continue;
+    }
     try {
       process.kill(reg.pid, 0);
       running.add(reg.sessionId);
@@ -2539,7 +2578,7 @@ export const openSessionListMembers = async (
     const id = m.sessionId;
     const skip = (reason: string) => result.skipped.push({ sessionId: id, reason });
     // Re-read per launch: the previous launch may have registered by now.
-    if (runningSessionIds().has(id) || membersInFlight.has(id)) {
+    if ((await runningSessionIds()).has(id) || membersInFlight.has(id)) {
       skip('already running');
       continue;
     }

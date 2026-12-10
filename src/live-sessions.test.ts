@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectLiveSessions,
   isSessionProcess,
+  isTerminalGone,
   joinLiveSessions,
   parseEtime,
   parseMemoryPressure,
@@ -34,21 +35,26 @@ describe('parseMemoryPressure', () => {
 
 // Captured from `ps -Ao pid=,rss=,tty=,etime=,args=` on 2026-09-05, trimmed
 // to the shapes that matter: sessions with a tty, the daemon family without
-// one, a versioned binary path, and an unrelated process.
+// one, a versioned binary path, and an unrelated process. The `lstart`
+// column (`ps -Ao pid=,rss=,tty=,etime=,lstart=,args=` since #175) is added
+// by hand, the same start for every process: `START` below.
 const PS_SAMPLE = `
- 19560 309248 ttys033    02:50:59 claude -r
- 33624 292864 ttys052 17-05:40:45 claude -r
- 22290 202752 ttys041 02-12:14:50 /Users/g/.local/share/claude/versions/2.1.260 --session-id b7f7c407-1557-4a74-9d4e-36d5db401157 --fork-session
- 67810 130048 ttys055 10-06:28:52 claude --resume f339c186-ba82-4362-a901-2938323c0198
- 99578 112640 ttys017 02-12:36:52 claude -r
- 93499 131072 ttys034    01:25:04 claude -n branch-test-a
- 22140  27648 ??       02:44:24 /Users/g/.local/bin/claude daemon run --origin transient --spawn
- 22197  16384 ??       02:44:47 claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/x/spare/59423203
- 22211  33792 ??       02:44:46 claude bg-spare --bg-spare /tmp/cc-daemon-501/x/spare/59423203.cla
- 22198  16384 ??       03:13:44 /Users/g/.local/share/claude/ClaudeCode.app/Contents/MacOS/claude --helper
- 44444 100000 ??       01:00:00 claude --session-id 11111111-2222-4333-8444-555555555555
-  1447 376832 ??    03-01:02:03 /Applications/iTerm.app/Contents/MacOS/iTerm2
+ 19560 309248 ttys033    02:50:59 Tue Dec  8 01:00:00 2026 claude -r
+ 33624 292864 ttys052 17-05:40:45 Tue Dec  8 01:00:00 2026 claude -r
+ 22290 202752 ttys041 02-12:14:50 Tue Dec  8 01:00:00 2026 /Users/g/.local/share/claude/versions/2.1.260 --session-id b7f7c407-1557-4a74-9d4e-36d5db401157 --fork-session
+ 67810 130048 ttys055 10-06:28:52 Tue Dec  8 01:00:00 2026 claude --resume f339c186-ba82-4362-a901-2938323c0198
+ 99578 112640 ttys017 02-12:36:52 Tue Dec  8 01:00:00 2026 claude -r
+ 93499 131072 ttys034    01:25:04 Tue Dec  8 01:00:00 2026 claude -n branch-test-a
+ 22140  27648 ??       02:44:24 Tue Dec  8 01:00:00 2026 /Users/g/.local/bin/claude daemon run --origin transient --spawn
+ 22197  16384 ??       02:44:47 Tue Dec  8 01:00:00 2026 claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/x/spare/59423203
+ 22211  33792 ??       02:44:46 Tue Dec  8 01:00:00 2026 claude bg-spare --bg-spare /tmp/cc-daemon-501/x/spare/59423203.cla
+ 22198  16384 ??       03:13:44 Tue Dec  8 01:00:00 2026 /Users/g/.local/share/claude/ClaudeCode.app/Contents/MacOS/claude --helper
+ 44444 100000 ??       01:00:00 Tue Dec  8 01:00:00 2026 claude --session-id 11111111-2222-4333-8444-555555555555
+  1447 376832 ??    03-01:02:03 Tue Dec  8 01:00:00 2026 /Applications/iTerm.app/Contents/MacOS/iTerm2
 `;
+
+/** The start every process of `PS_SAMPLE` has; a registration naming it is that process's. */
+const START = 'Tue Dec 8 01:00:00 2026';
 
 const reg = (
   pid: number,
@@ -59,6 +65,7 @@ const reg = (
   sessionId,
   cwd: `/Users/g/git/${sessionId.slice(0, 4)}`,
   entrypoint: 'cli',
+  procStart: START,
   accountLabel: 'main',
   accountDir: '/Users/g/.claude',
   ...over,
@@ -247,10 +254,99 @@ describe('joinLiveSessions', () => {
   });
 });
 
+describe('parsePsOutput — the start column (#175)', () => {
+  it('reads lstart into startUtc with spaces squashed, and keeps the args whole', () => {
+    const [p] = parsePsOutput(
+      ' 19560 309248 ttys033    02:50:59 Tue Dec  8 01:00:00 2026 claude --resume f339c186-ba82-4362-a901-2938323c0198',
+    );
+    expect(p).toMatchObject({
+      pid: 19560,
+      tty: 'ttys033',
+      startUtc: 'Tue Dec 8 01:00:00 2026',
+      args: 'claude --resume f339c186-ba82-4362-a901-2938323c0198',
+    });
+  });
+
+  it('still parses a line with no start column, with no start', () => {
+    const [p] = parsePsOutput(' 19560 1 ttys033 00:01 claude -r');
+    expect(p).toMatchObject({ pid: 19560, startUtc: '', args: 'claude -r' });
+  });
+});
+
+describe('joinLiveSessions — the shared running rule (#175)', () => {
+  const ID = 'aaaa0000-0000-4000-8000-000000000001';
+  const procs = parsePsOutput(PS_SAMPLE);
+
+  it('a leftover registration whose pid a later process holds is stale, and that process is listed on its own', () => {
+    // pid 19560 is running, but started at another time than the file says:
+    // the file belongs to an earlier process that had the same number.
+    const report = joinLiveSessions(procs, [
+      reg(19560, ID, { procStart: 'Mon Dec 7 09:00:00 2026' }),
+    ]);
+    const row = mustFind(report.live, (s) => s.pid === 19560, 'pid 19560');
+    expect(row.registered).toBe(false);
+    expect(row.sessionId).toBeNull();
+    expect(report.staleRegistrations).toEqual([
+      { pid: 19560, sessionId: ID, cwd: '/Users/g/git/aaaa' },
+    ]);
+  });
+
+  it('a registration with no start time is not tied to any process', () => {
+    const report = joinLiveSessions(procs, [reg(19560, ID, { procStart: '' })]);
+    expect(report.live.find((s) => s.pid === 19560)?.registered).toBe(false);
+    expect(report.staleRegistrations.map((r) => r.pid)).toEqual([19560]);
+  });
+
+  it('one pid filed under two accounts: the file that matches the process wins, the other is stale', () => {
+    const OTHER = 'bbbb0000-0000-4000-8000-000000000002';
+    const report = joinLiveSessions(procs, [
+      reg(19560, OTHER, {
+        procStart: 'Mon Dec 7 09:00:00 2026',
+        accountLabel: 'work',
+        accountDir: '/Users/g/.claude-work',
+      }),
+      reg(19560, ID),
+    ]);
+    expect(report.live.find((s) => s.pid === 19560)).toMatchObject({
+      sessionId: ID,
+      registered: true,
+      accountLabel: 'main',
+    });
+    expect(report.staleRegistrations.map((r) => r.sessionId)).toEqual([OTHER]);
+  });
+});
+
+describe('terminalGone — a terminal session whose terminal is gone (#94)', () => {
+  it('marks a registered terminal session with no tty, and nothing else', () => {
+    const lines = [
+      ' 501 1 ??      00:10 Tue Dec  8 01:00:00 2026 claude -r',
+      ' 502 1 ttys001 00:10 Tue Dec  8 01:00:00 2026 claude -r',
+      ' 503 1 ??      00:10 Tue Dec  8 01:00:00 2026 claude --output-format stream-json',
+      ' 504 1 ??      00:10 Tue Dec  8 01:00:00 2026 claude --output-format stream-json',
+    ].join('\n');
+    const report = joinLiveSessions(parsePsOutput(lines), [
+      reg(501, 'aaaa0000-0000-4000-8000-000000000501'),
+      reg(502, 'aaaa0000-0000-4000-8000-000000000502'),
+      reg(503, 'aaaa0000-0000-4000-8000-000000000503', { entrypoint: 'claude-vscode' }),
+      reg(504, 'aaaa0000-0000-4000-8000-000000000504', { entrypoint: 'sdk-ts' }),
+    ]);
+    const gone = report.live.filter((s) => s.terminalGone).map((s) => s.pid);
+    expect(gone).toEqual([501]);
+    // The flag is absent, not false, on every other row.
+    expect(report.live.filter((s) => s.pid !== 501).every((s) => !('terminalGone' in s))).toBe(true);
+  });
+
+  it('isTerminalGone: an unregistered process is never "gone" — it is not listed without a tty at all', () => {
+    expect(isTerminalGone({ registered: false, entrypoint: 'cli', tty: null })).toBe(false);
+    expect(isTerminalGone({ registered: true, entrypoint: undefined, tty: null })).toBe(false);
+    expect(isTerminalGone({ registered: true, entrypoint: 'cli', tty: null })).toBe(true);
+  });
+});
+
 describe('readSessionRegistrations (via collectLiveSessions deps)', () => {
   it('passes the anchor flag through so a synthetic row can hide the account badge', async () => {
     const report = await collectLiveSessions({
-      ps: async () => ' 19560 1 ttys033 00:01 claude -r',
+      ps: async () => ' 19560 1 ttys033 00:01 Tue Dec  8 01:00:00 2026 claude -r',
       readRegistrations: () => [
         reg(19560, 'aaaa0000-0000-4000-8000-000000000001', {
           accountIsAnchor: true,

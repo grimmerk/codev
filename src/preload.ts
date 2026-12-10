@@ -133,6 +133,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('session-lists-updated', callback);
   },
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
+  stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
+    ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),

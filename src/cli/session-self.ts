@@ -20,7 +20,7 @@
  * cannot be tied to its process is not used, and two that both can are a
  * refusal.
  */
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -46,6 +46,11 @@ export interface Registration {
   status: string;
   /** `interactive`, …; '' when the file has none. */
   kind: string;
+  /**
+   * What started the session: `cli` (a terminal), `claude-vscode`,
+   * `claude-desktop`, …; '' when the file has none.
+   */
+  entrypoint: string;
   /** Epoch ms; 0 when the file has none. */
   startedAt: number;
   /** Epoch ms of the registration's last write; 0 when the file has none. */
@@ -208,6 +213,7 @@ export const registrationFrom = (
     name: str(r.name),
     status: str(r.status),
     kind: str(r.kind),
+    entrypoint: str(r.entrypoint),
     startedAt: num(r.startedAt),
     updatedAt: num(r.updatedAt),
     messagingSocketPath: str(r.messagingSocketPath),
@@ -304,15 +310,78 @@ export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
   if (failed && !text.trim() && pids.length > 1) {
     text = pids.map((pid) => ps([pid]).text).join('\n');
   }
+  return processesFromPs(text, found);
+};
+
+/** Every `pid ppid lstart comm` line of a `ps` output, keyed by pid. Pure. */
+export const processesFromPs = (
+  text: string,
+  into: Map<number, ProcessInfo> = new Map(),
+): Map<number, ProcessInfo> => {
   for (const line of text.split('\n')) {
     const info = parsePsLine(line);
-    if (info) found.set(info.pid, info);
+    if (info) into.set(info.pid, info);
   }
-  return found;
+  return into;
+};
+
+/**
+ * `readProcesses` without blocking: for the app's main process, where a
+ * synchronous `ps` would freeze the window. `failed` is true only when `ps`
+ * could not answer at all (it could not start, or timed out) — then nobody
+ * knows which pids run, and the caller must not read the empty map as
+ * "nothing is running". A pid that is simply not running is absent, as in
+ * `readProcesses` (`ps` exits 1 for it and still prints the others).
+ */
+export const readProcessesAsync = async (
+  pids: number[],
+  timeoutMs = 5000,
+): Promise<{ processes: Map<number, ProcessInfo>; failed: boolean }> => {
+  if (pids.length === 0) return { processes: new Map(), failed: false };
+  const ps = (list: number[]): Promise<{ text: string; failed: boolean; exited: boolean }> =>
+    new Promise((resolve) => {
+      try {
+        execFile(
+          'ps',
+          ['-o', 'pid=,ppid=,lstart=,comm=', '-p', list.join(',')],
+          {
+            encoding: 'utf-8',
+            timeout: timeoutMs,
+            maxBuffer: 1024 * 1024,
+            env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
+          },
+          (err, stdout) => {
+            const text = typeof stdout === 'string' ? stdout : '';
+            const e = err as { killed?: boolean; code?: unknown } | null;
+            // A numeric exit code means `ps` ran and answered (1: some pid
+            // is not running). A kill (the timeout) or a string code (it
+            // could not be spawned) means it did not.
+            const exited = !e || (typeof e.code === 'number' && !e.killed);
+            resolve({ text, failed: !!e, exited });
+          },
+        );
+      } catch {
+        resolve({ text: '', failed: true, exited: false });
+      }
+    });
+  const first = await ps(pids);
+  if (!first.exited) return { processes: new Map(), failed: true };
+  let text = first.text;
+  // The same `process id too large` case as `readProcesses`.
+  if (first.failed && !text.trim() && pids.length > 1) {
+    const each = await Promise.all(pids.map((pid) => ps([pid])));
+    if (each.some((r) => !r.exited)) return { processes: new Map(), failed: true };
+    text = each.map((r) => r.text).join('\n');
+  }
+  return { processes: processesFromPs(text), failed: false };
 };
 
 /**
  * Is the process this registration describes still running? Pure.
+ *
+ * THE rule for "running" — the `codev session` CLI and the app's Sessions
+ * tab (`joinLiveSessions`, `detectActiveSessions`) all ask this function, so
+ * the two views cannot list different sessions as running (#175).
  *
  * The pid being alive is not enough: pids are reused, and a leftover file of
  * a dead session would then pass for a running one. The registration's
@@ -322,19 +391,30 @@ export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
  * which `self` can still satisfy through the environment.
  */
 export const isLive = (
-  reg: Registration,
-  proc: ProcessInfo | undefined,
+  reg: Pick<Registration, 'pid' | 'procStart'>,
+  proc: Pick<ProcessInfo, 'pid' | 'startUtc'> | undefined,
 ): boolean => {
   if (!proc || proc.pid !== reg.pid) return false;
   return !!reg.procStart && squash(reg.procStart) === squash(proc.startUtc);
 };
 
-/** The registrations whose process is running now. */
+/**
+ * Does this registration name a session a person works in? Not when Claude
+ * Code was started programmatically: a `claude -p` one-shot registers too
+ * (measured on 2.1.329: `entrypoint` `sdk-cli`, while it runs), as do the
+ * Agent SDK's processes (`sdk-ts`, `sdk-py`). The app's live view never
+ * listed a `-p` run (`isSessionArgs`); this is the same decision made from
+ * the file, so the CLI, which reads no command lines, makes it too. Pure.
+ */
+export const isInteractiveRegistration = (reg: { entrypoint: string }): boolean =>
+  !reg.entrypoint.startsWith('sdk-');
+
+/** The registrations whose process is running now, one-shots left out. */
 export const liveRegistrations = (
   accounts: IdentityAccount[],
   processes: (pids: number[]) => Map<number, ProcessInfo> = readProcesses,
 ): Registration[] => {
-  const all = readAllRegistrations(accounts);
+  const all = readAllRegistrations(accounts).filter(isInteractiveRegistration);
   const procs = processes([...new Set(all.map((r) => r.pid))]);
   return all.filter((r) => isLive(r, procs.get(r.pid)));
 };

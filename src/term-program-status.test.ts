@@ -18,6 +18,7 @@ const reg = (pid: number, sessionId: string): SessionRegistration => ({
   sessionId,
   cwd: '/work/repo',
   entrypoint: 'cli',
+  procStart: '',
   accountLabel: 'main',
   accountDir: '/accounts/main',
 });
