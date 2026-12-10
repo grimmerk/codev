@@ -72,13 +72,13 @@ To an authenticated request only:
 | `GET /`, `/app.js`, `/app.css` | The page |
 | `GET /api/sessions?q=` | Up to 60 rows (plus every running session): title, last prompt (300 chars), project folder name, account label, running or not, hook status, last activity time |
 | `GET /api/session?id=&limit=` | The last `limit` (≤ 400) spoken messages of one session — user and assistant text only, no tool calls, tool results or thinking (the rules of `src/cli/session-transcript.ts`); each message clipped to 8,000 characters |
-| `POST /api/reply` | Hands `{id, text, confirm?}` to the reply adapter; `confirm` is absent, `"busy"` or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
+| `POST /api/reply` | Hands `{id, text, confirm?, state?}` to the reply adapter; `confirm` is absent, `"busy"` with `state` (the `confirmKey` CodeV answered with) or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
 Not exposed: project paths, transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
 
 ### Replying
 
-A reply from the page goes through `deliverReply(target, text)` in `src/session-reply.ts`, the same function and the same dependencies (installed by `main.ts`) as the reply box of the Sessions tab's conversation view. So the rules are the same: the terminal is found by the process's tty and nothing else, control characters are refused, the text goes in as a bracketed paste followed by Enter, and two cases need a second, explicit confirmation. The design and the per-terminal details are in [docs/session-detail-view-design.md](session-detail-view-design.md) § Replying.
+A reply from the page goes through `deliverReply(target, text)` in `src/session-reply.ts`, the same function and the same dependencies (installed by `main.ts`) as the reply box of the Sessions tab's conversation view. So the rules are the same: the terminal is found by the process's tty and nothing else, the session's process must hold that terminal's foreground at the moment of typing (a suspended or exited claude leaves a shell there, and nothing is typed), control characters are refused, the text goes in as a bracketed paste followed by Enter, and two cases need a second, explicit confirmation. One rule is the page's own: text starting with `!` or `/` — which Claude Code runs as a shell command or a slash command — always needs the second tap (`confirmCommands`), because whoever holds a paired device's cookie could otherwise run shell commands in a session with one request. The design and the per-terminal details are in [docs/session-detail-view-design.md](session-detail-view-design.md) § Replying.
 
 Diagram D3 — a reply that needs a confirmation. Each arrow is one request or one answer.
 
@@ -86,26 +86,26 @@ Diagram D3 — a reply that needs a confirmation. Each arrow is one request or o
  page                                server / adapter                deliverReply (main process)
   │ ① POST {id, text}                       │                                │
   │────────────────────────────────────────▶│ ② confirm = {}                 │
-  │                                         │───────────────────────────────▶│ ③ status working / needs-attention /
-  │                                         │                                │   unknown → refuse confirm-busy;
+  │                                         │───────────────────────────────▶│ ③ not a backed idle, or command
+  │                                         │                                │   text → refuse confirm-busy + key;
   │                                         │◀───────────────────────────────│   not running → refuse confirm-resume
-  │◀──── ④ 409 {via: confirm-…, message} ───│                                │   (nothing typed, nothing started)
+  │◀─ ④ 409 {via: confirm-…, message, key} ─│                                │   (nothing typed, nothing started)
   │ ⑤ shows the message + one button
   │   ("Send anyway" / "Resume with this message") and Cancel
-  │ ⑥ that button: POST {id, same text, confirm: busy | resume}
-  │────────────────────────────────────────▶│ ⑦ {busy: true} | {resume: true}│
-  │                                         │───────────────────────────────▶│ ⑧ status read AGAIN, then type it,
-  │◀──────────── ⑨ 200 / 409 ───────────────│◀───────────────────────────────│   or resume with the text
+  │ ⑥ that button: POST {id, same text, confirm: busy + state: key | resume}
+  │────────────────────────────────────────▶│ ⑦ {busy: key} | {resume: true} │
+  │                                         │───────────────────────────────▶│ ⑧ state read AGAIN; the key must
+  │◀──────────── ⑨ 200 / 409 ───────────────│◀───────────────────────────────│   match it, then type, or resume
 ```
 
 | Step | Rule |
 |---|---|
 | ① | The first tap never carries `confirm`: Enter or **Send** always starts here, even while a confirmation is showing |
-| ② | `confirm` must be exactly `"busy"` or `"resume"`; the adapter passes on only `true` (`toReplyTarget`). The project path is dropped when it carries a quote, backslash, `$`, backtick or line break (`isSafeLaunchPath`, as the Sessions tab's handler does), so such a session cannot be resumed from the page. The pid and tty of the list's `ps` join are not passed: `deliverReply` looks the process up itself, at the moment of sending |
-| ③ | `deliverReply`'s own rules — a confirmation of `busy` does not confirm a resume, and the reverse |
+| ② | `confirm` must be exactly `"busy"` (with a `state` that is a valid `confirmKey`) or `"resume"`; the adapter passes on only the key string or `true` (`toReplyTarget`). The project path is dropped when it carries a quote, backslash, `$`, backtick or line break (`isSafeLaunchPath`, as the Sessions tab's handler does), so such a session cannot be resumed from the page. The pid and tty of the list's `ps` join are not passed: `deliverReply` looks the process up itself, at the moment of sending |
+| ③ | `deliverReply`'s own rules — a confirmation of `busy` does not confirm a resume, and the reverse. The key names the state: `working`, `needs-attention`, `unknown`, `idle-unverified` (the transcript does not show a finished turn), plus `+command` for `!` / `/` text |
 | ⑤ | The message is `deliverReply`'s sentence that names the risk ("is waiting on you, maybe at a permission prompt — typed text could ANSWER that prompt"). Editing the text withdraws the button; Cancel withdraws it and says "Not sent."; leaving the session withdraws it |
 | ⑥ | The page sends the text it showed the warning for, and only if the box still holds exactly that text |
-| ⑧ | The state is read again, so a session that finished meanwhile is sent to as idle, and one that stopped meanwhile asks for the resume confirmation instead |
+| ⑧ | The state is read again, and a `busy` confirmation covers only the key it names: confirmed for `working`, a session now at a permission prompt is refused with a new `confirm-busy` ("The session changed since you confirmed"), so an Enter never picks the prompt's default. A session that finished meanwhile is sent to as idle (if no command confirmation is due), and one that stopped meanwhile asks for the resume confirmation instead |
 
 ## 4. Threat model
 
@@ -114,10 +114,12 @@ Diagram D3 — a reply that needs a confirmation. Each arrow is one request or o
 | Anyone on the internet | No | The server binds `127.0.0.1`; Serve (not Funnel) publishes only to the tailnet |
 | Another device on your tailnet owned by someone else (a shared node, a tagged server) | No | Its `Tailscale-User-Login` is not on the allowed list, and it has no token |
 | Your own other device, not paired | No | Needs the token once |
-| A web page you visit (CSRF, DNS rebinding) | No | `Host` must be the expected name; cookie is `SameSite=Strict`; POSTs need a custom header and a same-origin `Origin` |
-| Another macOS user on the same Mac | No | Can reach the loopback port and forge headers, but cannot read the 0600 config holding the token |
+| A web page you visit (CSRF, DNS rebinding) | No | `Host` must be the expected name; cookie is `SameSite=Strict`; POSTs need a custom header and a same-origin `Origin`; a repeated `Host`, login, `Origin`, `Sec-Fetch-Site` or page header is refused (the server reads `req.headersDistinct`) |
+| Another macOS user on the same Mac, while CodeV runs | No | Can reach the loopback port and forge headers, but cannot read the 0600 config holding the token, and cannot listen on the port CodeV holds |
+| Another macOS user (or any local process) while CodeV is **not** running | No, after a normal quit; **yes after a crash** until CodeV starts or quits again | Serve proxies the tailnet to `127.0.0.1:<local port>`, which anyone on the Mac may listen on once CodeV is gone — and would then receive paired devices' cookies and a pairing link's token. So CodeV removes its Serve entry when it quits and adds it again at start, once its own server listens (§6). A crash, `kill -9` or a signal (SIGTERM / SIGINT do not run Electron's quit handlers — measured) skips the removal |
+| Another HTTPS service on the same host name (a different Serve port, e.g. `:443`) | Gets the cookie | Browsers do not isolate cookies by port, so every HTTPS request to `<host>:<any port>` carries `__Host-codev_remote`. Whoever runs a service on another port of this tailnet name can read it and replay it to CodeV (with the allowed login, which Serve sets for the same user). The `__Host-` prefix only stops such a service from planting a sub-path copy; any copy is accepted only if it equals the HMAC of the token. Do not serve untrusted software on other ports of this Mac's tailnet name, or rotate the token after it ran |
 | A process running as **you** on the Mac | Yes — out of scope | It can read the token file, and it can read the transcripts directly anyway |
-| Someone holding your unlocked phone | Yes, until you rotate the token | The cookie is the credential; Settings → Remote → Rotate token revokes every device |
+| Someone holding your unlocked phone, or a stolen cookie | Yes, until you rotate the token | The cookie is the credential; Settings → Remote → Rotate token revokes every device. With it, a reply to a running session can run shell commands (`!…`) in that session, after one extra confirmation tap — treat a paired device like shell access to this Mac |
 
 Transcripts contain private work text, so the page sends `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, a CSP of `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, and no CORS headers at all. Session text is inserted with `textContent` only.
 
@@ -155,7 +157,8 @@ D2 — Auth order (`authorize()` in `src/remote-access/auth.ts`):
 | D2-3 | Allowed hosts: `<tailnet name>:<https port>`, `127.0.0.1:<local port>`, `localhost:<local port>` |
 | D2-4 | Allowed logins: default the Mac's own login (`tailscale status --json` → `.Self.UserID` → `.User[id].LoginName`), editable in Settings; case-insensitive exact match; a repeated header is refused |
 | D2-6 | Pairing link `https://<host>:<port>/?t=<token>`; the token is 32 random bytes (base64url) |
-| D2-7 | Cookie `codev_remote` = HMAC-SHA256 keyed by the token; `HttpOnly; Secure; SameSite=Strict; Path=/`, 180 days. Rotating the token changes the HMAC, so every cookie stops working at once |
+| D2-6 (redirect) | The redirect after pairing collapses leading slashes, so a path that normalises to `//host/` (`/.//host/`) cannot become a protocol-relative `Location` to another site |
+| D2-7 | Cookie `__Host-codev_remote` = HMAC-SHA256 keyed by the token; `HttpOnly; Secure; SameSite=Strict; Path=/`, 180 days. Rotating the token changes the HMAC, so every cookie stops working at once. Several cookies of that name (another app on the host set one) pass if any one equals the HMAC; a cookie split over HTTP/2 fields is joined |
 
 All comparisons of secrets are constant-time. The unit tests in `auth.test.ts` and `server.test.ts` cover each refusal, and were mutation-checked: each check disabled in turn (13 mutations of `auth.ts` and `server.ts`, including binding `0.0.0.0`, skipping the auth call and dropping the reply rate limit) turned the suite red; so did loosening the Serve-entry ownership rule, showing a dead session's status, and writing the config without mode 0600.
 
@@ -166,8 +169,10 @@ CodeV owns at most **one** Serve entry: the HTTPS port chosen in Settings (defau
 - Enable: `tailscale serve --bg --yes --https=<port> http://127.0.0.1:<local>`, only when nothing holds that port; then it re-reads `tailscale serve status --json` to confirm.
 - Disable: `tailscale serve --https=<port> off`, **only if** that port's entry still proxies to exactly CodeV's target. Anything else on the port is left alone and reported.
 - Never used: `tailscale serve reset`, `funnel`, any other port. HTTPS port 443 and 17800–17849 (another tool on the same Mac) are refused.
-- At app start only the loopback server comes back. `--bg` entries survive restarts in tailscaled; if the entry is gone (someone ran `serve reset`), Settings says so and turning the toggle off and on re-creates it. CodeV does not change tailnet configuration without a click.
-- When CodeV quits, the entry stays and answers 502 until CodeV runs again.
+- The entry exists only while CodeV runs. At quit (`before-quit`, synchronous) CodeV removes it — only if it is still ours — and keeps remote access on in its config; at start, once the loopback server listens, it adds the entry again (only on a port nothing else holds; if the local port is taken, the entry is not added and Settings shows the error). This changes the tailnet configuration without a click, but only to restore what the person turned on. Verified with a test instance on a throwaway HTTPS port: start added it, a quit through the Cocoa quit event removed it, and `tailscale serve status --json` was byte-identical to before. A crash, `kill -9` or a signal skips the quit handler and leaves the entry until the next start or quit (§4).
+- Why not keep the entry and close the gap another way: serving to a unix socket in a 0700 directory (`tailscale serve unix:<path>`, documented for macOS) would leave nothing for another user to bind, but on Tailscale 1.106.4 (the macOS app, whose daemon is a sandboxed network extension) every `unix:` target answered 502 — even a socket in a world-accessible directory — while a TCP target on the same throwaway port answered 200.
+- A `tailscale serve` run in the foreground (without `--bg`) is listed under `Foreground.<session>` in `serve status --json`; on CodeV's port it counts as another owner's entry.
+- Known limit (not engineered around): between reading `serve status` and running `serve --https=<port> off`, another tool could replace the entry, and CodeV would then remove it. The window is one CLI call; Tailscale's CLI offers no compare-and-delete.
 - The CLI is looked up at `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, then `/Applications/Tailscale.app/Contents/MacOS/Tailscale` (a Finder-launched app has no shell `PATH`).
 
 ## 7. How to enable and pair a device
@@ -181,6 +186,7 @@ For a development run against a separate config file: `CODEV_REMOTE_ACCESS_CONFI
 
 ## 8. Limits and follow-ups
 
+- **Reading a session** reads at most the last 16 MB of its transcript per request (a phone polls every 4 s); older messages are not reachable from the page — "Load older" stops there. Session metadata by id is cached for 20 s.
 - **Reply** has the limits of `deliverReply`: a session in VS Code, Claude Desktop, tmux or a terminal CodeV does not know cannot be typed into, and the page says why. What is already typed in the session's prompt box is sent with the reply. Not verified end to end from a phone against a real session; the delivery paths themselves were verified in the real terminal apps for the conversation view, and the page's two-tap flow by running the page script against a fake DOM (`page.test.ts`).
 - No QR code: no QR library is in the dependencies; Settings shows the link with a copy button.
 - Polling, not push: every 4 s while the page is visible, one request at a time. A backgrounded phone tab stops polling and refreshes when it comes back.
