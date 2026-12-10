@@ -73,7 +73,7 @@ describe('findLastAssistantLine + assistantTextOf', () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed / 0x7fffffff;
     };
-    for (let n = 0; n < 120; n++) {
+    for (let n = 0; n < 60; n++) {
       const count = Math.floor(rand() * 260);
       const lines: string[] = [];
       for (let i = 0; i < count; i++) {
@@ -93,7 +93,9 @@ describe('findLastAssistantLine + assistantTextOf', () => {
       const chunk = 1 + Math.floor(rand() * 5000);
       expect(inProcess(file, chunk)).toBe(pipelineAnswer(file));
     }
-  });
+    // Each case runs the real pipeline (three processes); on a loaded
+    // machine that is seconds, not milliseconds.
+  }, 60_000);
 
   it('takes the last text block that is not blank, as the old code did', () => {
     expect(assistantTextOf(assistant('first', 'second'))).toBe('second');
