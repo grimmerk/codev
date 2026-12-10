@@ -169,6 +169,89 @@ describe('codev-status-hook.sh', () => {
     );
   });
 
+  // A needs-attention used to last until the turn ended: nothing cleared it
+  // when the request was answered. PostToolBatch fires once the batch that
+  // asked has resolved — approved and run, or denied (measured on Claude
+  // Code 2.1.341: PreToolUse → PermissionRequest → PostToolUse →
+  // PostToolBatch, and PreToolUse → PermissionRequest → PostToolBatch).
+  describe('PostToolBatch', () => {
+    const ev = (sid: string, event: string, agent?: string) => ({
+      session_id: sid,
+      cwd: '/p',
+      permission_mode: 'default',
+      ...(agent ? { agent_id: agent, agent_type: 'general-purpose' } : {}),
+      hook_event_name: event,
+    });
+    const file = (sid: string) => path.join(statusDir(), `${sid}.json`);
+
+    it('clears a needs-attention raised by the main thread', () => {
+      run(ev('m1', 'PermissionRequest'));
+      expect(status('m1')).toMatchObject({
+        status: 'needs-attention',
+        agent: '',
+      });
+      run({ ...ev('m1', 'PostToolBatch'), tool_calls: [] });
+      expect(status('m1')).toMatchObject({ status: 'working', cwd: '/p' });
+      expect(status('m1')).not.toHaveProperty('agent');
+    });
+
+    it('clears only the needs-attention of the agent that raised it', () => {
+      run(ev('a1', 'PermissionRequest', 'agentA'));
+      expect(status('a1')).toMatchObject({
+        status: 'needs-attention',
+        agent: 'agentA',
+      });
+      // The main thread, or another subagent, carries on meanwhile.
+      run(ev('a1', 'PostToolBatch'));
+      run(ev('a1', 'PostToolBatch', 'agentB'));
+      expect(status('a1').status).toBe('needs-attention');
+      run(ev('a1', 'PostToolBatch', 'agentA'));
+      expect(status('a1').status).toBe('working');
+
+      // And a subagent's batch does not clear the main thread's request.
+      run(ev('a2', 'PermissionRequest'));
+      run(ev('a2', 'PostToolBatch', 'agentA'));
+      expect(status('a2').status).toBe('needs-attention');
+    });
+
+    it('reads agent_id only before hook_event_name, not from a tool input', () => {
+      run(ev('t1', 'PermissionRequest'));
+      run({
+        ...ev('t1', 'PostToolBatch'),
+        tool_calls: [{ tool_name: 'X', tool_input: { agent_id: 'zzz' } }],
+      });
+      expect(status('t1').status).toBe('working');
+    });
+
+    it('clears a needs-attention written without an agent (the app, an older hook)', () => {
+      fs.mkdirSync(statusDir(), { recursive: true });
+      fs.writeFileSync(
+        file('o1'),
+        JSON.stringify({ status: 'needs-attention', timestamp: 1, cwd: '' }),
+      );
+      run(ev('o1', 'PostToolBatch'));
+      expect(status('o1').status).toBe('working');
+    });
+
+    it('leaves every other status, or no file, untouched and starts no process', () => {
+      run(ev('w1', 'UserPromptSubmit'));
+      run(ev('i1', 'Stop'));
+      const before = ['w1', 'i1'].map((s) => fs.readFileSync(file(s), 'utf-8'));
+      // An empty PATH: any command the script started would fail.
+      const none = onlyOnPath();
+      for (const sid of ['w1', 'i1', 'n1']) {
+        expect(run(ev(sid, 'PostToolBatch'), none)).toBe('');
+        // A late batch from a background subagent does not undo a Stop.
+        expect(run(ev(sid, 'PostToolBatch', 'agentA'), none)).toBe('');
+      }
+      expect(['w1', 'i1'].map((s) => fs.readFileSync(file(s), 'utf-8'))).toEqual(
+        before,
+      );
+      expect(fs.existsSync(file('n1'))).toBe(false);
+      expect(fs.readdirSync(statusDir()).sort()).toEqual(['i1.json', 'w1.json']);
+    });
+  });
+
   it('SessionEnd starts no process but rm', () => {
     run({ session_id: 's6', cwd: '/q', hook_event_name: 'Stop' });
     expect(
