@@ -261,7 +261,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
               minWidth: '52px',
               textAlign: 'center',
               fontSize: '11px',
-              color: searchQuery && searchResult && searchResult.resultCount === 0 ? STATE.danger.text : LINE.strong,
+              color: searchQuery && searchResult && searchResult.resultCount === 0 ? STATE.danger.text : TEXT.hint,
             }}
           >
             {searchQuery
