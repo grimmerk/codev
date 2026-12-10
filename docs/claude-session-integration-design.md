@@ -301,6 +301,7 @@ flowchart TB
 ```
 
 - A row marked `expired` (its transcript is gone, see "Data Retention") never reaches this flow: the renderer shows a hint instead.
+- A Claude Desktop row does not reach this flow either: running or not, it opens in Desktop through its deep link, so one row always goes to one place (#111). The exception is explicit (#167): `⌘↩` or `⌘`-click on a Desktop row, or the palette's *Resume in <terminal> instead of Claude Desktop*, sends `resume-session-in-terminal`, which takes this flow with the same command a closed CLI session gets. It is refused while Desktop is running the session (the green dot): Desktop's `claude` process would keep appending to the same transcript, so a terminal beside it would make two writers of one file. The renderer says so in a banner, and `openSession` refuses it again whatever the renderer sent. On any other row `⌘↩` and `⌘`-click do what `↩` and a click do. The decisions live in `src/desktop-terminal-resume.ts`, shared by the key, the click, the palette and the main process.
 - The IPC layer refuses a project path that could end a shell or AppleScript string literal, drops an account label no configured account carries, and — for `▶ open N` — resumes only the members that are not running, 700 ms apart, reporting each failure.
 - The command is `cd "<project>" && CLAUDE_CONFIG_DIR='<dir>' command claude --resume <id>` when the session belongs to a non-anchor account (multi-account, PR #122), and `cd "<project>" && env -u CLAUDE_CONFIG_DIR claude --resume <id>` for the anchor account. Both skip the shell's `claude` dispatcher (`command` skips shell functions; `env` runs the binary from `PATH`). The anchor's form unsets the variable rather than leaving it to the shell: a shell started inside another account's Claude Code session has that account's `CLAUDE_CONFIG_DIR`, and with it Claude Code looks for the session in the wrong account (#172). It does not set `~/.claude` explicitly either — that is not the same login (multi-account design doc §3.4). VS Code opens the project (`open -b <ide>`) and fires the extension's URI handler once the IDE lock file says the extension is ready.
 
@@ -561,6 +562,7 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 | `↑` / `↓` | Navigate session list |
 | `Page Up` / `Page Down` | Jump 5 items |
 | `Enter` | Open/resume selected session |
+| `⌘Enter` / `⌘`-click | A Claude Desktop session: resume it in the terminal instead of Desktop (not while Desktop runs it, #167); any other row: as `Enter` |
 | `Esc` | Clear search, or hide window |
 | `⌘O` | Conversation of the selected session, with a reply box |
 | `⌘I` / `⌘→` | Details of the selected session, as an overlay / under the row |

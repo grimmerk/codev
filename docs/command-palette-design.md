@@ -64,6 +64,7 @@ palette.
 | Command | Key elsewhere | Needs |
 |---|---|---|
 | Open the selected session | `↩` | a selected row; not an expired one |
+| Resume in *terminal* instead of Claude Desktop (the title names the Launch Terminal) | `⌘↩` / `⌘`-click | a selected Claude Desktop row that Desktop is not running, and not expired (#167) |
 | Show the conversation | `⌘O` | a selected row |
 | Show session details | `⌘I` | a selected row |
 | Copy session reference | `⇧⌘C` | a selected row |
