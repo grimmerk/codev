@@ -24,6 +24,7 @@ import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
+import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -39,7 +40,7 @@ export interface ConversationTarget {
 }
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
-const DIM = '#888';
+const DIM = HINT_TEXT_COLOR;
 const TEXT = '#e0e0e0';
 const POLL_MS = 1500;
 /** While new messages arrive, the memory list is asked for again at most this often. */
@@ -161,7 +162,7 @@ const ToolRow: FC<{
       <span style={{ width: '10px', flexShrink: 0 }}>{open ? '▾' : '▸'}</span>
       <span style={{ color: '#c8a2ff', flexShrink: 0 }}>{item.name}</span>
       <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.summary}</span>
-      {!result && <span style={{ color: '#666', flexShrink: 0 }}>…</span>}
+      {!result && <span style={{ color: HINT_TEXT_COLOR, flexShrink: 0 }}>…</span>}
     </div>
     {open && (
       <div style={{ padding: '2px 10px 6px 26px' }}>
@@ -245,7 +246,7 @@ const MemoryCommit: FC<{
           {change.event && change.event !== 'Stop' ? ` · ${change.event}` : ''}
         </span>
         <span style={{ flex: 1 }} />
-        <span style={{ fontFamily: MONO, color: '#666' }}>{change.sha.slice(0, 8)}</span>
+        <span style={{ fontFamily: MONO, color: HINT_TEXT_COLOR }}>{change.sha.slice(0, 8)}</span>
       </div>
       <div style={{ paddingLeft: '18px', marginTop: '2px' }}>
         {change.files.map((f) => (
@@ -553,7 +554,7 @@ export const SessionConversation: FC<{
     }
     if (item.kind === 'note') {
       return (
-        <div key={item.id} data-conv-item={item.id} style={{ fontSize: '11px', color: '#777', textAlign: 'center', margin: '8px 0', fontStyle: 'italic' }}>
+        <div key={item.id} data-conv-item={item.id} style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textAlign: 'center', margin: '8px 0', fontStyle: 'italic' }}>
           {item.text}
         </div>
       );
@@ -645,7 +646,7 @@ export const SessionConversation: FC<{
                 borderBottom: 'none',
                 borderRadius: '4px 4px 0 0',
                 background: tab === t ? '#1e1e1e' : '#2a2a2a',
-                color: tab === t ? TEXT : DIM,
+                color: tab === t ? TEXT : RAISED_HINT_TEXT_COLOR,
                 padding: '3px 10px',
                 marginBottom: '-1px',
                 borderColor: tab === t ? '#333' : '#2a2a2a',
@@ -682,7 +683,7 @@ export const SessionConversation: FC<{
             <Fragment>
               <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
                 {atStart ? (
-                  <span style={{ fontSize: '10px', color: '#666' }}>Start of the session</span>
+                  <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Start of the session</span>
                 ) : (
                   <button onClick={loadEarlier} disabled={loadingEarlier} style={{ ...navButton, padding: '2px 10px' }}>
                     {loadingEarlier ? 'Loading…' : 'Load earlier'}
@@ -759,7 +760,7 @@ export const SessionConversation: FC<{
             {sending ? 'Sending…' : 'Send'}
           </button>
         </div>
-        <div style={{ fontSize: '10px', color: '#666', marginTop: '4px' }}>
+        <div style={{ fontSize: '10px', color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
             : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}

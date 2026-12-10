@@ -21,6 +21,7 @@ There are no diagrams; the surfaces are described in words, because the screensh
 | Findings | 24 | § 4 |
 | Fixed in this pull request (small, easy to revert) | 11 | § 5 |
 | Proposals that need a decision (layout, visual direction, navigation) | 13 | § 6 |
+| Proposals done since, in a follow-up pull request (P1, P4, P5, P6, P8, P9) | 6 | § 6, each marked **Done** |
 
 The app works and the new features are solid; the problems are mostly **consistency** (three ways to write a shortcut, 86 colour values, 11 font sizes, three chip shapes) and **discoverability** (the keys added this round were listed only in a row's tooltip, and `text:` only in the search cheat sheet). The fixes in § 5 remove the inconsistencies that cost nothing to remove. The proposals in § 6 are the ones where a choice of taste is involved; each says what it costs and what could go wrong.
 
@@ -103,6 +104,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Hint text uses `#888` at the least; `#666` stays for decoration only (borders, rules). The conversation footer, the detail-view hint, the Settings version link and the remaining `(in …)` labels change.
 - **Effort.** S: about ten style values.
 - **Risk.** Taste: hints become a step brighter and compete a little more with content. Not done in this pull request for that reason.
+- **Done** in the follow-up (grimmerk/codev#227), one step stricter than proposed. `#888` clears 4.5:1 on the switcher list (4.9) and the conversation view (4.7) but not on the header, Settings and detail panels (`#252525`, 4.3), so the shared value is `HINT_TEXT_COLOR` = `#8c8c8c`, the darkest grey that clears 4.5:1 on all four panel backgrounds (`src/ui-tokens.ts`, with a test that checks it against each). About 50 text colours moved to it: `#555`/`#666`/`#777` hints and `#888` text on the `#252525` panels. Inside the search field and on the conversation view's inactive tab (`#2d2d2d`, `#2a2a2a`) it would be 4.1–4.3, so those use `RAISED_HINT_TEXT_COLOR` = `#999`; the search placeholder too. Measured afterwards over CDP on Sessions, the detail panel, the conversation view and four Settings tabs (all but Remote): no hint text under 4.5:1. Still under it and left alone: the active tab label (white on the brand turquoise, 2.3:1 — a colour-token question, P3), `Quit` (`#cc6666`, 4.1, P12) and `Remove` on Settings → Accounts (`#e05252` on `#333`, 3.3).
 
 ### P2. A four-step type scale
 
@@ -124,6 +126,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Show the terminal badge only when the visible rows use more than one terminal (or only for the rows that differ from the most common one); write badges in sentence case at 10px like the other chips.
 - **Effort.** S–M.
 - **Risk.** Low. A user who reads "which terminal" at a glance would look at the tooltip instead.
+- **Done** in part (grimmerk/codev#227): the terminal badge shows only when the rows on screen name more than one terminal, and on a row whose badge the search matched (`src/terminal-badge.ts`, tested). The badge never carried liveness — the status dot does — so hiding it loses no state. With one terminal in use, the `GHOSTTY` badges (50 in this review's count) are gone and long titles get the width back. Not done: sentence case and 10px for the badges, which belongs with the type scale (P2).
 
 ### P5. Group actions on demand
 
@@ -131,6 +134,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Show a group's actions on hover or when its first row is selected, or move them into a `⋯` chip and the header's right-click menu. Keep `only` visible.
 - **Effort.** M.
 - **Risk.** Medium: the actions become less discoverable; the tooltip and the Settings → Shortcuts table must carry them.
+- **Done** for the group headers (grimmerk/codev#227): `rename`, `ungroup` and `unpin N` appear when the pointer is over the header or one of them has keyboard focus, and stay up while armed (`ungroup?`). They are faded with opacity, so they keep their place and their tab stop; the header's tooltip names them. The pinned zone's own header (`unpin all` beside `only`) is unchanged.
 
 ### P6. A steady search row
 
@@ -138,6 +142,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Reserve the chips' width (render them hidden), or move `by match` and `save list…` to the status line under the box, which already appears while searching.
 - **Effort.** M.
 - **Risk.** Medium: it touches the busiest line of the app; check the narrow menu-bar width.
+- **Done** with the first option (grimmerk/codev#227): `by match` and `save list…` sit together after `?` and keep their width while hidden (`visibility: hidden`, which also drops them from the tab order). Measured at 800px wide with every chip present: the box was 394px empty and 258px after the first letter; it is now 258px in both. The trade-off is that the empty box is narrower: by the same 136px at any window width, so at the 640px minimum it is about 100px, which is what it already shrank to on the first letter. Moving the two chips to the status line under the box would avoid that, but is a layout change and stays open.
 
 ### P7. One match line per row
 
@@ -145,6 +150,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Show one match line only, with a `+3` chip; show all of them on the selected row.
 - **Effort.** M.
 - **Risk.** Medium: pull request #152 chose to show them all so a user can see why a row matched. The selected-row expansion keeps that answer one key away.
+- **Not done** in the follow-up (grimmerk/codev#227). Moving the pointer selects rows, so a row that grows by three lines when selected pushes the rows below it under a still pointer; the row under the pointer then changes, and the list can reflow on every move. It needs a design that does not tie height to the hovered row (for example, expansion on `→` only), not a small change.
 
 ### P8. The cheat sheet as a table
 
@@ -152,6 +158,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** A two-column table, "type / finds", in groups: Fields, Filters, Pull requests and issues, Full text, Keys. Values in monospace, explanations in the UI font.
 - **Effort.** S–M, local to the cheat-sheet block.
 - **Risk.** Low.
+- **Done** (grimmerk/codev#227): a grid, what to type in monospace on the left and what it finds in the UI font on the right, in groups separated by a rule — fields, filters, pull requests and issues, words and full text, commands — with the selected-row keys underneath. Some explanations were shortened to fit one or two lines. It is taller than the old block (336px against 227px at 800px wide), the price of not wrapping mid-sentence.
 
 ### P9. A placeholder that teaches
 
@@ -159,6 +166,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** Placeholder "Search sessions — text: searches every message, ? for more".
 - **Effort.** S.
 - **Risk.** Taste: a longer placeholder; it disappears on the first key.
+- **Done** in a shorter form (grimmerk/codev#227): "Search · text: full text · > commands", which also names the `>` command prefix and fits the box at 800px with every chip present (224px of text in 232px; the proposed wording is 275px). `?` beside the box covers the rest. The placeholder grey moved from Chromium's default (3.5:1 on the field) to `#999` (4.8:1), since it now carries instructions.
 
 ### P10. One name per idea
 

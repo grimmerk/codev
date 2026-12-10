@@ -57,6 +57,8 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
+import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
+import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
@@ -148,7 +150,7 @@ const SNIPPET_MARKER_STYLE = {
 // requires scrolling back to the boundary row.
 const MINOR_FOLD_HEADER_STYLE = {
   padding: '6px 10px 4px 24px',
-  color: '#777',
+  color: HINT_TEXT_COLOR,
   fontSize: '12px',
   cursor: 'pointer',
   position: 'sticky',
@@ -266,6 +268,12 @@ const LISTS_CHIP_STYLE = {
   border: '1px solid #4a6a8a',
   color: '#9DC8E0',
 } as const;
+
+// A search-row chip that is not in use keeps its width, so the search box
+// does not change size when it appears (docs/ui-ux-review-2026-12.md, P6).
+// `visibility: hidden` also takes it out of the tab order and the
+// accessibility tree.
+const RESERVED_CHIP_HIDDEN = { visibility: 'hidden', pointerEvents: 'none' } as const;
 
 const LISTS_CHIP_ACTIVE_STYLE = {
   ...LISTS_CHIP_STYLE,
@@ -395,6 +403,25 @@ const globalStyles = `
     width: 100vw;
     padding: 0;
     margin: 0;
+  }
+
+  /* The search placeholder teaches the text: and > prefixes, so it has to
+     be readable: Chromium's default grey is 3.5:1 on the #2d2d2d field. */
+  input::placeholder {
+    color: ${RAISED_HINT_TEXT_COLOR};
+  }
+
+  /* A pin group's rename / ungroup / unpin chips appear on hover or when one
+     of them has keyboard focus (review P5): three chips on every group header
+     competed with the rows. An armed chip ("unpin 3?") stays up. Opacity, not
+     display, so they keep their place and stay in the tab order. */
+  .codev-pin-group-actions {
+    opacity: 0;
+  }
+  .codev-pin-group-header:hover .codev-pin-group-actions,
+  .codev-pin-group-actions:focus-within,
+  .codev-pin-group-actions[data-armed] {
+    opacity: 1;
   }
 
   /* The whole saved-list row is the click target; say so on hover. */
@@ -1700,6 +1727,11 @@ function SwitcherApp() {
     }
     return new Set([...seen].filter(([, n]) => n > 1).map(([t]) => t));
   })();
+  // The terminal badge only when the rows on screen use more than one
+  // terminal (src/terminal-badge.ts).
+  const terminalBadgesDiffer = terminalsDiffer(
+    displayedSessions.map((s) => terminalBadgeOf(s, terminalApps[s.sessionId])),
+  );
   const staleCount = liveReport?.staleRegistrations.length ?? 0;
   // Memory of the rows on screen — not of every live process — so the figure
   // beside a search result describes the result.
@@ -2196,7 +2228,7 @@ function SwitcherApp() {
     >
       <span style={{ width: '10px', color: '#777' }}>{g.collapsed ? '▸' : '▾'}</span>
       <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
-      <span style={{ color: '#777' }}>
+      <span style={{ color: HINT_TEXT_COLOR }}>
         · {g.count}
         {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
       </span>
@@ -2212,12 +2244,12 @@ function SwitcherApp() {
     const n = section.sessionIds.length;
     const armed = confirmGroupAction?.group === group ? confirmGroupAction.action : null;
     return (
-      <div key={`pin-group:${group}`} style={PIN_GROUP_HEADER_STYLE}>
+      <div key={`pin-group:${group}`} className="codev-pin-group-header" style={PIN_GROUP_HEADER_STYLE}>
         <span
           role="button"
           tabIndex={0}
           aria-expanded={!section.collapsed}
-          data-tip={section.collapsed ? 'Show this group' : 'Fold this group'}
+          data-tip={`${section.collapsed ? 'Show' : 'Fold'} this group · rename, ungroup and unpin appear on hover`}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => togglePinGroupCollapsed(group)}
           onKeyDown={(e) => {
@@ -2237,7 +2269,11 @@ function SwitcherApp() {
           {section.collapsed ? '▸ ' : '▾ '}
           {group} ({n})
         </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+        <span
+          className="codev-pin-group-actions"
+          data-armed={armed ? '' : undefined}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+        >
           {headerChip('rename', 'Rename this group (a name in use merges the two)', () => openRenamePinGroup(group), PINNED_ONLY_CHIP_STYLE)}
           {headerChip(
             armed === 'ungroup' ? 'ungroup?' : 'ungroup',
@@ -3685,9 +3721,9 @@ function SwitcherApp() {
           </span>
           CodeV
           <span style={{ display: 'inline-flex', flexDirection: 'column', marginLeft: '8px', lineHeight: 1.2 }}>
-            <span style={{ fontSize: '11px', color: '#888', fontWeight: 'normal' }}>Dev Hub</span>
+            <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
             {currentAppMode && (
-              <span style={{ fontSize: '9px', color: '#555', fontWeight: 'normal' }}>
+              <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
                 {currentAppMode === 'normal' ? 'normal mode' : 'menu bar mode'}
               </span>
             )}
@@ -3699,9 +3735,9 @@ function SwitcherApp() {
             <span
               onClick={() => setSettingsOpenToTab('shortcuts')}
               data-tip="Click to customize shortcuts"
-              style={{ fontSize: '10px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               {quickSwitcherShortcut}
             </span>
@@ -3720,9 +3756,9 @@ function SwitcherApp() {
                   void resetWindowBounds();
                 }
               }}
-              style={{ fontSize: '11px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               ⤢
             </span>
@@ -3837,7 +3873,7 @@ function SwitcherApp() {
         }}>
           <span>{modeBanner}</span>
           <span
-            style={{ cursor: 'pointer', color: '#666', marginLeft: '8px' }}
+            style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, marginLeft: '8px' }}
             onClick={() => setModeBanner(null)}
           >
             x
@@ -3989,7 +4025,9 @@ function SwitcherApp() {
                 }
               }
             }}
-              placeholder="Search sessions..."
+              // The two prefixes nothing else on screen mentions (review P9).
+              // Fits the box at 800px wide with every chip in the row.
+              placeholder="Search · text: full text · > commands"
               autoFocus
               style={{
                 backgroundColor: '#2d2d2d',
@@ -4031,34 +4069,65 @@ function SwitcherApp() {
               ?
             </span>
             {/* Issue #146: order a search by when the match happened. Only
-                while searching — it has no meaning for the timeline. */}
-            {isSearchingSessions && (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-pressed={sortByMatch}
-                data-tip={
-                  sortByMatch
-                    ? 'Ordered by when the match happened; click for last activity'
-                    : 'Order by when the match happened instead of the session’s last activity'
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
+                while searching — it has no meaning for the timeline.
+                It and `save list…` keep their place while hidden
+                (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
+                they took a third of the search box's width and moved the
+                caret (docs/ui-ux-review-2026-12.md, P6). */}
+            <span
+              role="button"
+              tabIndex={0}
+              aria-pressed={sortByMatch}
+              data-tip={
+                sortByMatch
+                  ? 'Ordered by when the match happened; click for last activity'
+                  : 'Order by when the match happened instead of the session’s last activity'
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                sortByMatchRef.current = !sortByMatch;
+                setSortByMatch(!sortByMatch);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
                   sortByMatchRef.current = !sortByMatch;
                   setSortByMatch(!sortByMatch);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    sortByMatchRef.current = !sortByMatch;
-                    setSortByMatch(!sortByMatch);
-                  }
-                }}
-                style={sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-              >
-                by match
-              </span>
-            )}
+                }
+              }}
+              style={{
+                ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
+                ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              by match
+            </span>
+            <span
+              role="button"
+              tabIndex={0}
+              data-tip="Save the sessions shown as a named list"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                // The document-level click handler refocuses the search box
+                // (forceFocusOnInput); let the dialog's input keep focus.
+                e.stopPropagation();
+                openSaveListPrompt();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openSaveListPrompt();
+                }
+              }}
+              style={{
+                ...LISTS_CHIP_STYLE,
+                ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
+                  ? null
+                  : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              save list…
+            </span>
             {/* #153: group the list by project, inside whatever scope or
                 search is active. Not a scope: it changes the order, not
                 which sessions show. */}
@@ -4147,29 +4216,6 @@ function SwitcherApp() {
                 stats
               </span>
             )}
-            {(liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive && (
-              <span
-                role="button"
-                tabIndex={0}
-                data-tip="Save the sessions shown as a named list"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  // The document-level click handler refocuses the search box
-                  // (forceFocusOnInput); let the dialog's input keep focus.
-                  e.stopPropagation();
-                  openSaveListPrompt();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    openSaveListPrompt();
-                  }
-                }}
-                style={LISTS_CHIP_STYLE}
-              >
-                save list…
-              </span>
-            )}
             <span
               role="button"
               tabIndex={0}
@@ -4196,7 +4242,9 @@ function SwitcherApp() {
             >
               🗂 {sessionLists.length}
             </span>
-            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap' }}>
+            {/* Tabular digits: a count that changes while typing does not
+                nudge the search box. */}
+            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
               {/* Rows folded under a project header count as listed (#153
@@ -4218,6 +4266,9 @@ function SwitcherApp() {
             </span>
           </div>
           {searchHelpOpen && (
+            // A two-column table, "type" and "finds" (review P8): it was
+            // seven lines of monospace that wrapped mid-sentence. What to
+            // type stays monospace; what it does is in the UI font.
             <div
               style={{
                 margin: '4px 15px 0',
@@ -4226,49 +4277,59 @@ function SwitcherApp() {
                 borderRadius: '4px',
                 color: THEME.text.secondary,
                 fontSize: '11px',
-                lineHeight: '17px',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                lineHeight: '16px',
+                display: 'grid',
+                gridTemplateColumns: 'fit-content(45%) 1fr',
+                columnGap: '14px',
+                rowGap: '1px',
               }}
             >
-              <div>
-                <span style={{ color: '#ddd' }}>title:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>branch:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>msg:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>project:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>account:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>recap:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>group:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>"two words"</span>
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>has:</span>pr|title|branch|recap{'  '}
-                <span style={{ color: '#ddd' }}>is:</span>live|pinned{'  '}
-                <span style={{ color: '#ddd' }}>after:</span>7d|2026-09-01|today{'  '}
-                <span style={{ color: '#ddd' }}>before:</span>…
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>pr:147</span>{'  '}
-                <span style={{ color: '#ddd' }}>owner/repo#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>https://github.com/…/pull/147</span>{'  '}
-                <span style={{ color: '#ddd' }}>…/issues/147</span>
-                {'  '}— a pull request or an issue; any spelling finds the others, in prompts and in what the assistant said;
-                #N is broad, pr:N and a repo are strict (badge or a mention naming the repo)
-              </div>
-              <div>
-                bare words search everything; a session id matches by prefix (4+ hex chars); every term must hold
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>text:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>text:"two words"</span>
-                {'  '}— full text: everything you and Claude SAID in every transcript (English, 中文, 日本語),
-                best match first; the other terms still filter
-              </div>
+              {(
+                [
+                  [['title:x', 'branch:x', 'msg:x', 'project:x', 'account:x', 'recap:x', 'group:x'], 'x in that field only'],
+                  [['"two words"'], 'the words together, in that order'],
+                  null,
+                  [['has:pr|title|branch|recap'], 'sessions that have one'],
+                  [['is:live|pinned'], 'running now / pinned'],
+                  [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
+                  null,
+                  [
+                    ['#147', 'pr:147', 'owner/repo#147', '…/pull/147', '…/issues/147'],
+                    'a pull request or issue, also in what Claude said; any spelling finds the others. #N is broad; pr:N and a repo are strict',
+                  ],
+                  null,
+                  [['bare words'], 'everything; every term must hold; a session id by prefix (4+ hex)'],
+                  [
+                    ['text:x', 'text:"two words"'],
+                    'full text: everything you and Claude said, in any language, best match first; other terms still filter',
+                  ],
+                  null,
+                  [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
+                  [['>$ git status'], 'runs a shell command in the Term tab'],
+                  [['\\>'], 'searches for a literal >'],
+                ] as ([string[], string] | null)[]
+              ).map((row, i) =>
+                row === null ? (
+                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', margin: '3px 0' }} />
+                ) : (
+                  <Fragment key={i}>
+                    <span style={{ color: '#ddd', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                      {row[0].map((t, j) => (
+                        <Fragment key={t}>
+                          {j > 0 && ' '}
+                          <span style={{ whiteSpace: 'nowrap' }}>{t}</span>
+                        </Fragment>
+                      ))}
+                    </span>
+                    <span>{row[1]}</span>
+                  </Fragment>
+                ),
+              )}
               {/* The selected-row keys added after the query language had no
                   place on screen but a row's tooltip; this sheet is where a
                   user already looks for "what can I type". Settings →
                   Shortcuts has the full table. */}
-              <div style={{ borderTop: '1px solid #333', marginTop: '4px', paddingTop: '4px' }}>
+              <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', marginTop: '2px', paddingTop: '4px' }}>
                 keys on the selected row:{' '}
                 {[
                   ['↩', 'open'],
@@ -4284,19 +4345,10 @@ function SwitcherApp() {
                 ].map(([k, what], i) => (
                   <Fragment key={k}>
                     {i > 0 && ' · '}
-                    <span style={{ color: '#ddd' }}>{k}</span> {what}
+                    <span style={{ color: '#ddd', whiteSpace: 'nowrap' }}>{k}</span> {what}
                   </Fragment>
                 ))}
                 {' '}— every key: Settings → Shortcuts
-              </div>
-              {/* Command mode (commands.ts): the other thing this box does. */}
-              <div>
-                commands: <span style={{ color: '#ddd' }}>&gt;</span> as the first character, or{' '}
-                <span style={{ color: '#ddd' }}>⌘K</span> here,{' '}
-                <span style={{ color: '#ddd' }}>{commandPaletteShortcut || '⌃⌘K'}</span> from anywhere
-                {' '}— Tab completes, ↩ runs, Esc comes back here;{' '}
-                <span style={{ color: '#ddd' }}>&gt;$ git status</span> runs a shell command in the Term tab;{' '}
-                <span style={{ color: '#ddd' }}>\&gt;</span> searches for a literal &gt;
               </div>
             </div>
           )}
@@ -4394,7 +4446,7 @@ function SwitcherApp() {
                         openRenameListPrompt(viewingList.id);
                       }
                     }}
-                    style={{ cursor: 'pointer', color: '#666', fontSize: '11px' }}
+                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: '11px' }}
                   >
                     ✎
                   </span>
@@ -4544,7 +4596,7 @@ function SwitcherApp() {
                           openRenameListPrompt(l.id);
                         }
                       }}
-                      style={{ ...LIST_CONTROL_STYLE, color: '#666' }}
+                      style={{ ...LIST_CONTROL_STYLE, color: HINT_TEXT_COLOR }}
                     >
                       ✎
                     </span>
@@ -4570,7 +4622,7 @@ function SwitcherApp() {
                       style={{
                         ...LIST_CONTROL_STYLE,
                         paddingRight: '10px',
-                        color: confirmDeleteListId === l.id ? '#e07a5f' : '#666',
+                        color: confirmDeleteListId === l.id ? '#e07a5f' : HINT_TEXT_COLOR,
                       }}
                     >
                       {confirmDeleteListId === l.id ? 'delete?' : '✕'}
@@ -4862,7 +4914,7 @@ function SwitcherApp() {
                               data-tip={hiddenSet.has(session.sessionId) ? 'Unhide' : session.__pinnedRow ? 'Unpin & hide into minor sessions (⇧⌘D)' : 'Hide into minor sessions (⇧⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); toggleHide(session); }}
-                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : '#666' }}
+                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : HINT_TEXT_COLOR }}
                             >
                               ⊘
                             </span>
@@ -5044,11 +5096,10 @@ function SwitcherApp() {
                               </span>
                             );
                           }
-                          // Only show terminal/IDE badge for active sessions
-                          const badge = session.isActive
-                            ? (terminalApps[session.sessionId] && terminalApps[session.sessionId] !== 'unknown' ? terminalApps[session.sessionId] : null)
-                            : null;
-                          return badge ? (
+                          // Only show terminal/IDE badge for active sessions,
+                          // and only when it tells this row from another.
+                          const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
+                          return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
                               fontSize: '9px',
                               color: '#aaa',
@@ -5230,7 +5281,7 @@ function SwitcherApp() {
                               <span style={SNIPPET_LINE_STYLE}>
                                 <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
                                 {hits.length > 1 && (
-                                  <span style={{ color: '#777', fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
+                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
                                     {' '}
                                     <span
                                       role="button"
@@ -5264,7 +5315,7 @@ function SwitcherApp() {
                                     aria-expanded={expanded}
                                     aria-label={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
                                     data-tip={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    style={{ color: '#777', fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
+                                    style={{ color: HINT_TEXT_COLOR, fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
                                     onMouseDown={keepFocus}
                                     onClick={(e) => {
                                       stop(e);
@@ -5287,7 +5338,7 @@ function SwitcherApp() {
                           if (expanded && hit.before) {
                             lines.push(
                               <div key="before" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↑ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.before, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -5297,7 +5348,7 @@ function SwitcherApp() {
                           if (expanded && hit.after) {
                             lines.push(
                               <div key="after" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↓ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.after, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -5458,7 +5509,7 @@ function SwitcherApp() {
                       setMinorsExpanded(true);
                     }
                   }}
-                  style={{ padding: '6px 10px 8px 24px', color: '#777', fontSize: '12px', cursor: 'pointer' }}
+                  style={{ padding: '6px 10px 8px 24px', color: HINT_TEXT_COLOR, fontSize: '12px', cursor: 'pointer' }}
                 >
                   ▸ {minorSessions.length} minor sessions {minorFoldSuffix}
                 </div>
@@ -5584,7 +5635,8 @@ function SwitcherApp() {
               // A JSX attribute string does not read \u escapes: this tip used
               // to show a literal "\u2325\u2318". A JS string in braces does.
               data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
-              style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
+              // Inside the #2d2d2d search field: the raised-surface hint grey.
+              style={{ fontSize: '11px', color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
               {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>

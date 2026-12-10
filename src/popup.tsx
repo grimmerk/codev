@@ -18,6 +18,7 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
+import { HINT_TEXT_COLOR } from './ui-tokens';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
@@ -783,7 +784,7 @@ const PopupDefaultExample = ({
                 href="https://github.com/grimmerk/codev/releases"
                 target="_blank"
                 rel="noreferrer"
-                style={{ fontSize: '11px', color: '#666', textDecorationColor: '#444' }}
+                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textDecorationColor: '#444' }}
                 title="View release notes"
               >v{appVersion}</a>
               {updateStatus === 'idle' && (
@@ -795,10 +796,10 @@ const PopupDefaultExample = ({
                 </span>
               )}
               {updateStatus === 'checking' && (
-                <span style={{ fontSize: '10px', color: '#888' }}>Checking...</span>
+                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Checking...</span>
               )}
               {updateStatus === 'downloading' && (
-                <span style={{ fontSize: '10px', color: '#888' }}>Downloading...</span>
+                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Downloading...</span>
               )}
               {updateStatus === 'ready' && (
                 <span
@@ -811,7 +812,7 @@ const PopupDefaultExample = ({
               {updateStatus === 'up-to-date' && (
                 <span
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: '10px', color: '#888', cursor: 'pointer' }}
+                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
                 >
                   Latest ↻
                 </span>
@@ -857,7 +858,7 @@ const PopupDefaultExample = ({
                   // focus is.
                   cursor: 'pointer',
                   backgroundColor: 'transparent',
-                  color: settingsTab === tab ? THEME.primary : '#888',
+                  color: settingsTab === tab ? THEME.primary : HINT_TEXT_COLOR,
                   borderBottom: settingsTab === tab ? `2px solid ${THEME.primary}` : '2px solid transparent',
                   transition: 'color 0.2s',
                   textTransform: 'capitalize' as const,
@@ -930,7 +931,7 @@ const PopupDefaultExample = ({
               </select>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Left-Click <span style={{ fontSize: '9px', color: '#666' }}>(tray)</span></span>
+              <span style={labelStyle}>Left-Click <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(tray)</span></span>
               <select
                 value={leftClickBehavior}
                 onChange={(e) => {
@@ -962,7 +963,7 @@ const PopupDefaultExample = ({
               </select>
             </div>
             <div style={{ ...rowStyle, gap: '8px' }}>
-              <span style={labelStyle}>Working Dir <span style={{ fontSize: '9px', color: '#666' }}>(projects/term)</span></span>
+              <span style={labelStyle}>Working Dir <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/term)</span></span>
                 <div style={{ color: '#aaa', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'right' }}>
                   {workingFolderPath || 'None'}
                 </div>
@@ -975,7 +976,7 @@ const PopupDefaultExample = ({
                 </button>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: '9px', color: '#666' }}>(projects/sessions)</span></span>
+              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/sessions)</span></span>
               <select
                 value={sessionTerminalApp}
                 onChange={(e) => {
@@ -1010,7 +1011,7 @@ const PopupDefaultExample = ({
               </div>
             )}
             <div style={{ ...rowStyle, gap: '6px' }}>
-              <span style={labelStyle}>IDE <span style={{ fontSize: '9px', color: '#666' }}>(projects)</span></span>
+              <span style={labelStyle}>IDE <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects)</span></span>
               <select
                 value={idePreference}
                 onChange={(e) => {
@@ -1052,7 +1053,7 @@ const PopupDefaultExample = ({
           {/* Sessions tab */}
           {settingsTab === 'sessions' && (
           <div style={{ padding: '4px 0' }}>
-            <div style={{ padding: '4px 16px 0', fontSize: '11px', color: '#888' }}>
+            <div style={{ padding: '4px 16px 0', fontSize: '11px', color: HINT_TEXT_COLOR }}>
               Session Preview — the lines under each row's title
             </div>
             <div style={rowStyle}>
@@ -1122,11 +1123,11 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
               None + off shows the title only. A search still shows the line it matched.
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: '10px', color: '#888' }}>(hooks)</span></span>
+              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>(hooks)</span></span>
               <label
                 style={{
                   position: 'relative',
@@ -1217,7 +1218,7 @@ const PopupDefaultExample = ({
                       Check again
                     </button>
                     {(hookHealthNote || view.reinstall.why) && (
-                      <span style={{ color: '#888' }}>{hookHealthNote || view.reinstall.why}</span>
+                      <span style={{ color: HINT_TEXT_COLOR }}>{hookHealthNote || view.reinstall.why}</span>
                     )}
                   </div>
                 </div>
@@ -1275,7 +1276,7 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
               Needs Session Status on. Click switches to the newest waiting session; hover lists them.
             </div>
             <div style={rowStyle}>
@@ -1333,7 +1334,7 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
               Copies every transcript idle for 7+ days into ~/.config/codev/transcript-archive, zstd-compressed
               (about a fifth of the original size), so a session can still be resumed and read after Claude Code
               deletes it. The archive only grows: plan on roughly 1 GB per 4.5 GB of transcripts.
@@ -1403,7 +1404,7 @@ const PopupDefaultExample = ({
                     {/* Name and folder can diverge (rename never moves
                         folders) — surface the folder when they do. */}
                     {!a.dir.endsWith(`/.claude-${a.label}`) && (
-                      <span style={{ color: '#777' }}>
+                      <span style={{ color: HINT_TEXT_COLOR }}>
                         {` · folder: ${a.dir.replace(/^\/Users\/[^/]+/, '~')}`}
                       </span>
                     )}
@@ -1562,7 +1563,7 @@ const PopupDefaultExample = ({
                     </span>
                   </label>
                   {!shareStatus && (
-                    <div style={{ fontSize: '11px', color: '#777' }}>
+                    <div style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
                       Loading…
                     </div>
                   )}
@@ -1597,7 +1598,7 @@ const PopupDefaultExample = ({
                               {item}
                               <span
                                 style={{
-                                  color: '#777',
+                                  color: HINT_TEXT_COLOR,
                                   marginLeft: '8px',
                                   fontSize: '11px',
                                 }}
@@ -1662,7 +1663,7 @@ const PopupDefaultExample = ({
                               )}
                               {st.state.kind === 'mixed' && (
                                 <span
-                                  style={{ fontSize: '10px', color: '#777' }}
+                                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}
                                 >
                                   per-entry — manage via codev account share
                                   --entry
@@ -1686,7 +1687,7 @@ const PopupDefaultExample = ({
                         settings
                         <span
                           style={{
-                            color: '#777',
+                            color: HINT_TEXT_COLOR,
                             marginLeft: '8px',
                             fontSize: '11px',
                           }}
@@ -1748,7 +1749,7 @@ const PopupDefaultExample = ({
                 Add account
               </button>
             </div>
-            <div style={{ padding: '0 16px 4px', fontSize: '10px', color: '#777' }}>
+            <div style={{ padding: '0 16px 4px', fontSize: '10px', color: HINT_TEXT_COLOR }}>
               Add creates or attaches the folder ~/.claude-&lt;name&gt; — to
               attach an existing custom folder: codev account add &lt;name&gt;
               --dir &lt;folder&gt;
@@ -1844,7 +1845,7 @@ const PopupDefaultExample = ({
               <span style={{ fontSize: '13px', fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
               <span
                 onClick={handleResetShortcuts}
-                style={{ fontSize: '11px', color: '#888', cursor: 'pointer', textDecoration: 'underline' }}
+                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer', textDecoration: 'underline' }}
               >
                 Reset
               </span>
@@ -1916,13 +1917,13 @@ const PopupDefaultExample = ({
                 key={section.title}
                 style={{ borderTop: '1px solid #333', marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
               >
-                <span style={{ fontSize: '11px', color: '#888' }}>
-                  {section.title} {section.where && <span style={{ color: '#777' }}>({section.where})</span>}
+                <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
+                  {section.title} {section.where && <span style={{ color: HINT_TEXT_COLOR }}>({section.where})</span>}
                 </span>
                 {section.rows.map((row) => (
                   <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '1px 0' }}>
                     <span style={{ fontSize: '11px', color: '#bbb', whiteSpace: 'nowrap' }}>{row.keys}</span>
-                    <span style={{ fontSize: '11px', color: '#888', textAlign: 'right' }}>{row.label}</span>
+                    <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textAlign: 'right' }}>{row.label}</span>
                   </div>
                 ))}
               </div>
