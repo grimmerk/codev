@@ -187,6 +187,7 @@ Ordered by value for effort. Each has a problem, a proposal, an effort and a ris
 - **Proposal.** `⌘K` opens a small list of the actions for the selected row, filtered as you type, each with its key on the right — the pattern editors use. It replaces nothing; it is a second way in, and the place a new action becomes discoverable on the day it ships.
 - **Effort.** L.
 - **Risk.** Medium: a new surface to keep in step with the handlers. Worth it only if more row actions are coming.
+- **Built** after this review, wider than proposed (every CodeV action, not only the row's): `docs/command-palette-design.md`. The commands call the same functions as the keys, so the "keep in step" risk is one registry, `src/commands.ts`.
 
 ## 7. Not reviewed, and why
 

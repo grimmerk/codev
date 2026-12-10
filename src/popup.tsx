@@ -10,6 +10,13 @@ import {
 } from './session-preview';
 import RemoteAccessSettings from './RemoteAccessSettings';
 import { formatAccelerator } from './key-labels';
+import {
+  BASE_SHORTCUTS,
+  SHORTCUT_KEYS,
+  SHORTCUT_LABELS,
+  ShortcutSettings,
+  withShortcutDefaults,
+} from './shortcut-defaults';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -27,8 +34,9 @@ const THEME = {
 
 // Settings → Shortcuts: the in-app keys (not editable), one section per
 // place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
-// Enter, ⌘D, ⌘G), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C) and
-// session-conversation-ui.tsx (the conversation view).
+// Enter, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
+// session-conversation-ui.tsx (the conversation view) and
+// command-palette-ui.tsx (the palette).
 const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
   {
     title: 'Tab Switching',
@@ -63,6 +71,19 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '↩', label: 'Send the Reply' },
       { keys: '⇧↩', label: 'New Line in the Reply' },
       { keys: 'Esc', label: 'Close' },
+    ],
+  },
+  {
+    title: 'Command Palette',
+    where: 'in Projects and Sessions',
+    rows: [
+      { keys: '> (first)', label: 'Command Mode in the Search Box' },
+      { keys: '⌘K', label: 'Open / Close the Palette' },
+      { keys: 'Tab', label: 'Complete (or Next Argument)' },
+      { keys: '↩', label: 'Run' },
+      { keys: 'Esc', label: 'Back, Then Back to Search' },
+      { keys: '>$ cmd', label: 'Run a Shell Command in the Term Tab' },
+      { keys: '\\>', label: 'Search for a Literal >' },
     ],
   },
   {
@@ -124,7 +145,7 @@ const PopupDefaultExample = ({
   saveCallback?: (key: string, value: string | boolean) => void;
   openCallback?: any;
   switcherMode?: string;
-  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | null;
+  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote' | null;
   onOpenToTabConsumed?: () => void;
   onClosed?: () => void;
 }) => {
@@ -147,13 +168,7 @@ const PopupDefaultExample = ({
   const [appModeState, setAppModeState] = useState('normal');
   const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
-  const [shortcuts, setShortcuts] = useState({
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-    copySession: 'Command+Control+I',
-  });
+  const [shortcuts, setShortcuts] = useState<ShortcutSettings>({ ...BASE_SHORTCUTS });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
   const [shortcutError, setShortcutError] = useState('');
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'up-to-date' | 'error'>('idle');
@@ -535,7 +550,7 @@ const PopupDefaultExample = ({
       }
     });
     window.electronAPI.getShortcuts().then((s: typeof shortcuts) => {
-      if (s) setShortcuts(s);
+      if (s) setShortcuts(withShortcutDefaults(s));
     });
     window.electronAPI.getSessionStatusHooksEnabled().then((enabled: boolean) => {
       setSessionStatusHooks(enabled);
@@ -662,13 +677,7 @@ const PopupDefaultExample = ({
   const handleResetShortcuts = async () => {
     const defaults = await window.electronAPI.resetShortcuts();
     if (defaults) {
-      setShortcuts({
-        quickSwitcher: defaults.quickSwitcher,
-        aiInsight: defaults.aiInsight,
-        aiChat: defaults.aiChat,
-        terminal: defaults.terminal,
-        copySession: defaults.copySession,
-      });
+      setShortcuts(withShortcutDefaults(defaults));
     }
     setEditingShortcut(null);
     setShortcutError('');
@@ -682,13 +691,7 @@ const PopupDefaultExample = ({
     window.electronAPI.checkForUpdate();
   };
 
-  const shortcutRows = [
-    { key: 'quickSwitcher', label: 'Quick Switcher' },
-    { key: 'aiInsight', label: 'AI Insight' },
-    { key: 'aiChat', label: 'AI Chat' },
-    { key: 'terminal', label: 'Terminal' },
-    { key: 'copySession', label: "Copy Front Tab's Session" },
-  ];
+  const shortcutRows = SHORTCUT_KEYS.map((key) => ({ key, label: SHORTCUT_LABELS[key] }));
 
   return (
     <Popup

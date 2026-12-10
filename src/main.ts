@@ -33,7 +33,13 @@ import {
   instanceShortcuts,
   instanceTitle,
 } from './instance';
-import { isMAS, ShortcutSettings, TrayGenerator } from './TrayGenerator';
+import { isMAS, TrayGenerator } from './TrayGenerator';
+import {
+  BASE_SHORTCUTS,
+  SHORTCUT_KEYS,
+  ShortcutSettings,
+  withShortcutDefaults,
+} from './shortcut-defaults';
 import { bootstrap } from './server/server';
 import { AIAssistantUIMode, isDebug } from './utility';
 import {
@@ -142,7 +148,10 @@ import {
   stopTranscriptIndexer,
   transcriptIndexStatus,
 } from './transcript-index-service';
+import { isLaunchTerminal } from './launch-terminals';
+import { planTermRun, shellSettled, TermRunResult } from './term-run';
 import {
+  runTranscriptArchiveNow,
   setTranscriptArchiveEnabled,
   startTranscriptArchiver,
   stopTranscriptArchiver,
@@ -2011,14 +2020,9 @@ const trayToggleEvtHandler = async () => {
 
   // Default shortcut accelerators. A test instance adds ⌥ to each
   // (⌃⌥⌘R …) so the installed app keeps ⌃⌘R and both sets work.
+  // The list itself lives in shortcut-defaults.ts (also read by Settings).
   const DEFAULT_SHORTCUTS: Record<string, string> = instanceShortcuts(
-    {
-      quickSwitcher: 'Command+Control+R',
-      aiInsight: 'Command+Control+E',
-      aiChat: 'Command+Control+C',
-      terminal: 'Command+Control+T',
-      copySession: 'Command+Control+I',
-    },
+    { ...BASE_SHORTCUTS },
     INSTANCE_NAME,
   );
 
@@ -2482,6 +2486,42 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
+  // Shortcut callback: the switcher with its command palette open (⌃⌘K).
+  // Same show / bring-to-front / hide branches as the Quick Switcher; the
+  // renderer opens the palette (and leaves the Term tab for the default tab,
+  // since the palette lives in the search box). Pressed again while the
+  // window is in front, the renderer hides it if the palette is open, and
+  // opens the palette otherwise — so ⌃⌘K ⌃⌘K is a toggle, like ⌃⌘R.
+  const commandPaletteCallback = async () => {
+    const defaultTab = await readDefaultTab();
+    const openPalette = (w: BrowserWindow | null, toggle: boolean) =>
+      w?.webContents.send('command-palette-shortcut', { defaultTab, toggle });
+    let window = BrowserWindow.getAllWindows().length === 0 ? null : getSwitcherWindow();
+    if (!window) {
+      switcherWindow = createSwitcherWindow(defaultTab);
+      window = switcherWindow;
+      // A new page has no listener yet: send once it has loaded.
+      window.webContents.once('did-finish-load', () => openPalette(window, false));
+      showSwitcherWindow();
+      return;
+    }
+    if (window.isVisible() && !window.isMinimized()) {
+      if (window.isFocused()) {
+        openPalette(window, true);
+        return;
+      }
+      if (appMode === 'normal') {
+        app.focus({ steal: true });
+      }
+      openPalette(window, false);
+      window.show();
+      window.focus();
+      return;
+    }
+    openPalette(window, false);
+    showSwitcherWindow();
+  };
+
   // Map shortcut keys to their callbacks
   const shortcutCallbacks: Record<string, () => void> = {
     quickSwitcher: quickSwitcherCallback,
@@ -2489,6 +2529,7 @@ const trayToggleEvtHandler = async () => {
     aiChat: aiChatCallback,
     terminal: terminalCallback,
     copySession: copySessionCallback,
+    commandPalette: commandPaletteCallback,
   };
 
   // Register all shortcuts from settings (or defaults)
@@ -2506,13 +2547,11 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
-  const getCurrentShortcuts = async (): Promise<ShortcutSettings> => ({
-    quickSwitcher: ((await settings.get('shortcut-quickSwitcher')) as string) || DEFAULT_SHORTCUTS.quickSwitcher,
-    aiInsight: ((await settings.get('shortcut-aiInsight')) as string) || DEFAULT_SHORTCUTS.aiInsight,
-    aiChat: ((await settings.get('shortcut-aiChat')) as string) || DEFAULT_SHORTCUTS.aiChat,
-    terminal: ((await settings.get('shortcut-terminal')) as string) || DEFAULT_SHORTCUTS.terminal,
-    copySession: ((await settings.get('shortcut-copySession')) as string) || DEFAULT_SHORTCUTS.copySession,
-  });
+  const getCurrentShortcuts = async (): Promise<ShortcutSettings> => {
+    const stored: Record<string, unknown> = {};
+    for (const key of SHORTCUT_KEYS) stored[key] = await settings.get(`shortcut-${key}`);
+    return withShortcutDefaults(stored, DEFAULT_SHORTCUTS as ShortcutSettings);
+  };
 
   const syncTrayShortcuts = async () => {
     if (tray) tray.updateShortcuts(await getCurrentShortcuts());
@@ -2650,6 +2689,11 @@ ipcMain.on('switcher-mode', (_event, mode: unknown) => {
 let ptyProcess: any = null;
 let ptyBuffer: string[] = []; // Buffer output until renderer connects
 let ptyRendererReady = false;
+// When the pty last printed (0 = not yet since this spawn). "Run in Term
+// tab" waits for a printed-then-quiet shell: bytes written while a login
+// shell is still starting are lost (measured: the first run after the Term
+// tab's first show typed nothing).
+let ptyLastOutputAt = 0;
 
 const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: number } = {}) => {
   if (ptyProcess) {
@@ -2684,7 +2728,9 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
       cwd,
       env: spawnPlan.env,
     });
+    ptyLastOutputAt = 0;
     ptyProcess.onData((data: string) => {
+      ptyLastOutputAt = Date.now();
       if (ptyRendererReady) {
         switcherWindow?.webContents.send('terminal-data', data);
       } else {
@@ -2751,6 +2797,24 @@ ipcMain.on('terminal-resize', (_event, cols: number, rows: number) => {
 
 ipcMain.handle('terminal-is-spawned', () => {
   return ptyProcess !== null;
+});
+
+// The command palette's "Run in Term tab": one line, typed at the shell
+// prompt only (see term-run.ts for why a running program refuses it).
+ipcMain.handle('terminal-run-command', (_event, text: unknown): TermRunResult => {
+  let program: unknown = null;
+  try {
+    program = ptyProcess?.process;
+  } catch {
+    program = null;
+  }
+  const plan = planTermRun(text, {
+    spawned: ptyProcess !== null,
+    program,
+    ready: shellSettled(ptyLastOutputAt, Date.now()),
+  });
+  if (plan.write !== null) ptyProcess?.write(plan.write);
+  return plan.result;
 });
 
 ipcMain.on('terminal-kill', () => {
@@ -2918,6 +2982,13 @@ const initSessionStatusHooks = async () => {
 
 // Transcript archive (Settings → Sessions). Off by default.
 ipcMain.handle('get-transcript-archive-status', () => transcriptArchiveStatus());
+
+// "Archive transcripts now" (command palette): start a run in the background
+// (a no-op while one is going or the setting is off) and answer at once.
+ipcMain.handle('run-transcript-archive-now', () => {
+  void runTranscriptArchiveNow();
+  return transcriptArchiveStatus();
+});
 
 ipcMain.handle('set-transcript-archive-enabled', async (_event, on: unknown) => {
   const enabled = on === true;
@@ -3628,12 +3699,16 @@ ipcMain.handle(
   },
 );
 
-ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string) => {
+ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string, terminalOverride?: unknown) => {
   if (!existsSync(projectPath)) {
     console.log('[launch-new-claude-session] path does not exist:', projectPath);
     return;
   }
-  const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
+  // The command palette may name a terminal for this one launch; anything
+  // not on the list falls back to the setting.
+  const terminalApp = isLaunchTerminal(terminalOverride)
+    ? terminalOverride
+    : (((await settings.get('session-terminal-app')) || 'iterm2') as string);
   const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
   launchNewClaudeSession(projectPath, terminalApp, terminalMode, accountLabel);
 });

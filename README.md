@@ -340,6 +340,20 @@ CodeV supports two window modes, configurable in Settings → General → App Mo
 | `⌘+[` / `⌘+]` | Cycle all tabs backward / forward |
 | `⌘+1` / `⌘+2` / `⌘+3` | Jump to Projects / Sessions / Terminal |
 
+### Command Palette
+
+The Projects / Sessions search box is also a command input, like the command palette in VS Code or Raycast. Type **`>`** as the first character, press **`⌘K`** in the window (not on the Term tab, where `⌘K` clears the terminal), or press **`⌃⌘K`** from any app (global, configurable in Settings → Shortcuts; pressed again with the palette open, it hides CodeV). The box lists CodeV's actions, filtered as you type: `↑↓` move, `Tab` completes, `↩` runs, `Esc` goes back to the search with your text as it was.
+
+- **On the selected session:** open it, show the conversation (`⌘O`), details (`⌘I`), copy its reference (`⇧⌘C`), pin or unpin (`⌘D`), move to a pin group (`⌘G`). Each row shows its key, so the palette is also where the keys are learned.
+- **New session in a project…** asks for the project, then (after `Tab`) a terminal for this one launch: iTerm2, Terminal.app, Ghostty, cmux, VS Code or the Term tab. `↩` on the project uses the Launch Terminal setting.
+- **The list:** unpin all (asks first; Undo as usual), save the list, live only, pinned only, full-text search (adds `text:`), the search syntax, reload.
+- **Tabs and settings:** go to a tab, open any Settings tab, turn remote access on or off (the title says which), archive transcripts now (when the archive is on).
+- **Run in Term tab:** `>$ git status` runs a one-line shell command in CodeV's Term tab. Without the `$`, the "Run in Term tab" row is listed last and never runs on `↩` by default, so a misspelt command never becomes a shell command. It types only at a shell prompt: with Claude Code or another program in front of the Term tab, it refuses and says what is running.
+- A command that cannot run now stays in the list with the reason ("Select a session first", "Nothing is pinned"). Recently used commands come first.
+- To search for text that starts with `>`, type `\>`.
+
+Design, keys and edge cases: [docs/command-palette-design.md](docs/command-palette-design.md).
+
 ### AI Assistant feature
 
 #### Insight Chat mode
@@ -454,7 +468,7 @@ CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged tes
 | Account registry `~/.config/codev/accounts.json` | read and written | read only — account changes in Settings are refused |
 | `~/.config/codev/accounts.sh` (the `codev` shell launcher) | rewritten at start | not written |
 | Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only (it creates the empty `~/.claude/codev-status/` if it is missing; statuses it derives from transcripts stay in memory) |
-| Global shortcuts | `⌃⌘R/T/E/C/I` | the same with `⌥` added: `⌃⌥⌘R` … |
+| Global shortcuts | `⌃⌘R/T/E/C/I/K` | the same with `⌥` added: `⌃⌥⌘R` … |
 | Tray and window titles | `CodeV` | `CodeV [<name>]` |
 | Auto-update (packaged build) | on (not in the Mac App Store build, which the App Store updates) | off, so a test build is never replaced by the release |
 

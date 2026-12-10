@@ -51,6 +51,17 @@ import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
 import { sessionsEmptyMessage } from './sessions-empty-state';
+import { CommandPalette } from './command-palette-ui';
+import {
+  COMMAND_IDS,
+  CommandActions,
+  CommandState,
+  interpretSearchBox,
+  MRU_KEY,
+  parseMru,
+  pushMru,
+  SettingsSection,
+} from './commands';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
@@ -743,9 +754,13 @@ function SwitcherApp() {
   const ref = useRef(null);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
   const ignoreMouseEnterRef = useRef(false);
+  // The command palette's input (command-palette-ui.tsx), while it is open.
+  const paletteInputRef = useRef<HTMLInputElement>(null);
   const forceFocusOnInput = () => {
     if (modeRef.current === 'terminal') return; // terminal handles its own focus
-    if (modeRef.current === 'sessions') {
+    if (paletteInputRef.current) {
+      paletteInputRef.current.focus();
+    } else if (modeRef.current === 'sessions') {
       sessionSearchRef.current?.focus();
     } else {
       ref.current?.focus();
@@ -956,6 +971,24 @@ function SwitcherApp() {
   } | null>(null);
   // The query-language cheat sheet under the search box (issue #140).
   const [searchHelpOpen, setSearchHelpOpen] = useState(false);
+  // Command mode of the search box (commands.ts, command-palette-ui.tsx).
+  // `key` remounts the palette, so a second ⌘K / > starts it afresh. The
+  // search text is never touched on the way in, so leaving restores it.
+  const [palette, setPalette] = useState<{ query: string; key: number } | null>(null);
+  const paletteOpenRef = useRef(false);
+  const [commandMru, setCommandMru] = useState<string[]>(() => {
+    try {
+      return parseMru(localStorage.getItem(MRU_KEY), COMMAND_IDS);
+    } catch {
+      return [];
+    }
+  });
+  // What the palette shows that lives in main: read each time it opens.
+  const [paletteInfo, setPaletteInfo] = useState<{
+    remoteAccess: CommandState['remoteAccess'];
+    archive: CommandState['archive'];
+    defaultTerminal: string;
+  }>({ remoteAccess: 'unknown', archive: 'unknown', defaultTerminal: 'iterm2' });
   // Width of the sessions list, for width-aware line caps (issue #148).
   // 0 until measured, which the cap scale treats as the default width.
   const sessionListRef = useRef<HTMLDivElement | null>(null);
@@ -1014,7 +1047,8 @@ function SwitcherApp() {
   const [currentAppMode, setCurrentAppMode] = useState('menubar');
   const [modeBanner, setModeBanner] = useState<string | null>(null);
   const [quickSwitcherShortcut, setQuickSwitcherShortcut] = useState('');
-  const [settingsOpenToTab, setSettingsOpenToTab] = useState<'general' | 'sessions' | 'shortcuts' | null>(null);
+  const [commandPaletteShortcut, setCommandPaletteShortcut] = useState('');
+  const [settingsOpenToTab, setSettingsOpenToTab] = useState<SettingsSection | null>(null);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
   const flashBanner = useCallback((msg: string) => {
@@ -2612,6 +2646,29 @@ function SwitcherApp() {
       if (e.keyCode === OPTION_KEY) {
         optionPress.current = true;
       }
+      // ⌘K: the command palette. Only from the search box (or nothing
+      // focused) — a reply box, a dialog or Settings keeps its own keys —
+      // and never on the Term tab, where ⌘K clears the terminal.
+      if (
+        e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        (e.key === 'k' || e.key === 'K') &&
+        modeRef.current !== 'terminal'
+      ) {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.('[data-command-palette]')) {
+          e.preventDefault();
+          paletteActionsRef.current.close();
+          return;
+        }
+        const inSearchBox =
+          !t || t === document.body || t === sessionSearchRef.current ||
+          !!t.closest?.('.codev-select__control');
+        if (inSearchBox && !identityUiRef.current.hasOpenLayer()) {
+          e.preventDefault();
+          paletteActionsRef.current.open('');
+          return;
+        }
+      }
       // Tab (without modifiers) to toggle between Projects and Sessions
       // - Switching to sessions: refetch sessions (projects rely on window-focus refresh)
       // - Switching to projects: no refetch (projects already refreshed on window focus)
@@ -2780,6 +2837,7 @@ function SwitcherApp() {
         setQuickSwitcherShortcut(display);
         shortcutDisplay = display;
       }
+      if (s?.commandPalette) setCommandPaletteShortcut(acceleratorToSymbols(s.commandPalette));
     });
 
     const showBanner = (msg: string, durationMs = 5000) => {
@@ -2813,6 +2871,7 @@ function SwitcherApp() {
         shortcutDisplay = acceleratorToSymbols(s.quickSwitcher);
         setQuickSwitcherShortcut(shortcutDisplay);
       }
+      if (s?.commandPalette) setCommandPaletteShortcut(acceleratorToSymbols(s.commandPalette));
     });
     window.electronAPI.onAppModeChanged((_event: any, mode: string) => {
       setCurrentAppMode(mode);
@@ -2822,6 +2881,28 @@ function SwitcherApp() {
       } else {
         showBanner(`Switched to Menu Bar mode — window auto-hides. Use ${key} to toggle.`);
       }
+    });
+
+    // ⌃⌘K (global): open the palette; pressed again while it is open and the
+    // window is in front, hide the window, as ⌃⌘R does.
+    window.electronAPI.onCommandPaletteShortcut((_e: unknown, payload: any) => {
+      if (payload?.toggle && paletteOpenRef.current) {
+        paletteActionsRef.current.close();
+        hideApp();
+        return;
+      }
+      if (modeRef.current === 'terminal') {
+        const target: SwitcherMode = payload?.defaultTab === 'projects' ? 'projects' : 'sessions';
+        modeRef.current = target;
+        setMode(target);
+        if (target === 'sessions') fetchClaudeSessions();
+      }
+      paletteActionsRef.current.open('');
+    });
+    // The palette is a moment's tool: leaving the window (or hiding it)
+    // closes it, so the next ⌃⌘R shows the search box, as VS Code's does.
+    window.addEventListener('blur', (e) => {
+      if (e.target === window && paletteOpenRef.current) paletteActionsRef.current.close();
     });
 
     window.electronAPI.onCheckTerminalAndHide(() => {
@@ -3039,6 +3120,201 @@ function SwitcherApp() {
       }
     }
     return true;
+  };
+
+  // --- Command palette (commands.ts, command-palette-ui.tsx) ---
+  // The Sessions search box's text, as typing it does (also the palette's
+  // "Full-text search" and leaving the palette with text after the `>`).
+  const setSessionSearchText = (val: string) => {
+    setSessionSearchValue(val);
+    sessionSearchRef2.current = val;
+    scheduleDeepSearch(val);
+    setSessions(applySearchFilter(allSessions, val));
+    setSelectedSessionIndex(0);
+  };
+  // Open a row: switch to its terminal, or resume it. Enter in the search
+  // box and the palette's "Open the selected session" both come here.
+  const openSessionRow = (s: any) => {
+    if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
+      flashBanner(EXPIRED_HINT);
+    } else if (s && !s.__liveOrphan) {
+      // Arm before opening, in case the bridge triggers the focus cycle synchronously.
+      clearSessionSearchOnShowRef.current = true;
+      window.electronAPI.openClaudeSession(
+        s.sessionId,
+        s.project,
+        s.isActive,
+        s.activePid,
+        customTitles[s.sessionId],
+        // A list member's captured account, when the row itself has none.
+        s.accountLabel ?? s.__listMember?.accountLabel,
+        switchStamp('enter', displayedSessions.length),
+      );
+    }
+  };
+  const openPalette = (query: string) => {
+    if (modeRef.current === 'terminal') return;
+    paletteOpenRef.current = true;
+    setPalette({ query, key: Date.now() });
+    // State that lives in main, read fresh each time (cheap: no I/O beyond
+    // the settings file and the controllers' own memory).
+    Promise.all([
+      window.electronAPI.getRemoteAccessState().catch((): null => null),
+      window.electronAPI.getTranscriptArchiveStatus().catch((): null => null),
+      window.electronAPI.getSessionTerminalApp().catch((): null => null),
+    ]).then(([remote, archive, terminal]) => {
+      setPaletteInfo({
+        remoteAccess: remote ? (remote.enabled ? 'on' : 'off') : 'unknown',
+        archive: archive ? (archive.running ? 'running' : archive.enabled ? 'on' : 'off') : 'unknown',
+        defaultTerminal: typeof terminal === 'string' && terminal ? terminal : 'iterm2',
+      });
+    });
+  };
+  const closePalette = (search?: string) => {
+    paletteOpenRef.current = false;
+    setPalette(null);
+    if (search !== undefined) {
+      if (modeRef.current === 'sessions') setSessionSearchText(search);
+      else setInputValue(search);
+    }
+    setTimeout(forceFocusOnInput, 0);
+  };
+  const recordCommandUse = (id: string) => {
+    setCommandMru((prev) => {
+      const next = pushMru(prev, id);
+      try {
+        localStorage.setItem(MRU_KEY, JSON.stringify(next));
+      } catch {
+        // Best effort, same as the other UI toggles.
+      }
+      return next;
+    });
+  };
+  // For the listeners registered once at mount (stale-closure trap).
+  const paletteActionsRef = useRef({ open: openPalette, close: () => closePalette() });
+  paletteActionsRef.current = { open: openPalette, close: () => closePalette() };
+  const identityUiRef = useRef(identityUi);
+  identityUiRef.current = identityUi;
+  // The Term tab has no palette: switching there closes it.
+  useEffect(() => {
+    if (mode === 'terminal' && paletteOpenRef.current) closePalette();
+  }, [mode]);
+
+  const paletteRow =
+    mode === 'sessions' && selectedSessionIndex >= 0 ? displayedSessions[selectedSessionIndex] : undefined;
+  const paletteSession = paletteRow && !paletteRow.__liveOrphan ? paletteRow : null;
+  const commandState: CommandState = {
+    tab: mode === 'projects' ? 'projects' : 'sessions',
+    selected: paletteSession
+      ? {
+          title:
+            customTitles[paletteSession.sessionId] ||
+            paletteSession.__listMember?.title ||
+            paletteSession.firstUserMessage ||
+            paletteSession.projectName ||
+            paletteSession.sessionId,
+          pinned: paletteSession.sessionId in sessionMarks.pins,
+          expired: isExpiredRow(paletteSession, expiredSessions),
+        }
+      : null,
+    pinCount: Object.keys(sessionMarks.pins).length,
+    canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
+    liveOnly: liveOnlyActive,
+    pinnedOnly,
+    remoteAccess: paletteInfo.remoteAccess,
+    archive: paletteInfo.archive,
+    projects: pathArray.map((o) => ({
+      path: o.value,
+      name: (o.value.split('/').filter(Boolean).pop() || o.value).replace(/\.code-workspace$/, ' (Workspace)'),
+    })),
+    defaultTerminal: paletteInfo.defaultTerminal,
+  };
+  const switchTab = (tab: SwitcherMode) => {
+    if (modeRef.current === tab) return;
+    modeRef.current = tab;
+    setMode(tab);
+    if (tab === 'sessions') fetchClaudeSessions();
+  };
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles);
+  const commandActions: CommandActions = {
+    switchTab,
+    openSettings: (section) => setSettingsOpenToTab(section),
+    openConversation: () => identityUi.runAction('conversation', paletteTarget()),
+    openDetails: () => identityUi.runAction('details', paletteTarget()),
+    copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
+    resumeSelected: () => openSessionRow(paletteSession),
+    newSession: (path, terminal) => {
+      if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
+      else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
+    },
+    togglePin: () => paletteSession && togglePin(paletteSession),
+    moveToGroup: () => paletteSession && openGroupPicker(paletteSession),
+    unpinAll,
+    saveList: openSaveListPrompt,
+    toggleLiveOnly: () => {
+      switchTab('sessions');
+      toggleLiveOnly();
+    },
+    togglePinnedOnly: () => {
+      switchTab('sessions');
+      togglePinnedOnly();
+    },
+    fullTextSearch: () => {
+      switchTab('sessions');
+      const current = sessionSearchRef2.current.trim();
+      // Added, not replacing: the other terms keep filtering (see ?).
+      if (!/(^|\s)text:/.test(current)) setSessionSearchText(current ? `${current} text:` : 'text:');
+    },
+    setRemoteAccess: (on) => {
+      flashBanner(on ? 'Turning remote access on…' : 'Turning remote access off…');
+      (on ? window.electronAPI.enableRemoteAccess({}) : window.electronAPI.disableRemoteAccess())
+        .then((st) => flashBanner(st?.error ? `Remote access: ${st.error}` : `Remote access: ${st?.message || (st?.enabled ? 'on' : 'off')}`))
+        .catch((err: any) => flashBanner(`Remote access: ${err?.message || err}`));
+    },
+    archiveNow: () => {
+      window.electronAPI
+        .runTranscriptArchiveNow()
+        .then((st) =>
+          flashBanner(
+            st?.running
+              ? 'Archiving transcripts in the background — progress in Settings → Sessions'
+              : 'The archive did not start — is it on in Settings → Sessions?',
+          ),
+        )
+        .catch(() => flashBanner('The archive did not start'));
+    },
+    reloadSessions: () => {
+      if (modeRef.current !== 'sessions') switchTab('sessions');
+      else fetchClaudeSessions();
+    },
+    showCheatSheet: () => {
+      switchTab('sessions');
+      setSearchHelpOpen(true);
+    },
+    runInTerm: (text) => {
+      switchTab('terminal');
+      // The Term tab spawns its shell when first shown; give it a moment.
+      const attempt = async (triesLeft: number): Promise<void> => {
+        const r = await window.electronAPI.terminalRunCommand(text);
+        if (r.ok) return;
+        // (No strict null checks here, so the union does not narrow on `ok`.)
+        const reason = 'reason' in r ? r.reason : 'invalid';
+        const program = 'program' in r ? r.program : '';
+        if (reason === 'not-started' && triesLeft > 0) {
+          await new Promise((res) => setTimeout(res, 150));
+          return attempt(triesLeft - 1);
+        }
+        flashBanner(
+          reason === 'busy'
+            ? `Not typed: the Term tab is running ${program || 'a program'} — quit it, or type the command yourself`
+            : reason === 'not-started'
+              ? 'Not typed: the Term tab’s shell is not ready yet — try again'
+              : 'Not typed: the command must be one line',
+        );
+      };
+      // Up to ~6 s: a first show spawns a login shell, which takes a moment.
+      attempt(40).catch(() => flashBanner('Not typed: the Term tab did not answer'));
+    },
   };
 
   return (
@@ -3268,19 +3544,31 @@ function SwitcherApp() {
         </div>
       )}
 
-      {mode !== 'terminal' && (mode === 'sessions' ? (
+      {mode !== 'terminal' && palette ? (
+        <CommandPalette
+          key={palette.key}
+          initialQuery={palette.query}
+          state={commandState}
+          actions={commandActions}
+          mru={commandMru}
+          onRan={recordCommandUse}
+          onClose={closePalette}
+          inputRef={paletteInputRef}
+        />
+      ) : mode !== 'terminal' && (mode === 'sessions' ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 15px 0' }}>
             <input
               ref={sessionSearchRef}
               value={sessionSearchValue}
             onChange={(e) => {
-              const val = e.target.value;
-              setSessionSearchValue(val);
-              sessionSearchRef2.current = val;
-              scheduleDeepSearch(val);
-              setSessions(applySearchFilter(allSessions, val));
-              setSelectedSessionIndex(0);
+              // `>` first = command mode; `\>` = a literal `>` (commands.ts).
+              const change = interpretSearchBox(sessionSearchValue, e.target.value);
+              if (change.kind === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
+                openPalette(change.query);
+                return;
+              }
+              setSessionSearchText(change.kind === 'search' ? change.value : e.target.value);
             }}
             onKeyDown={(e) => {
               if (
@@ -3332,23 +3620,7 @@ function SwitcherApp() {
                 });
               } else if (e.key === 'Enter') {
                 const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
-                const s = displayedSessions[idx];
-                if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
-                  flashBanner(EXPIRED_HINT);
-                } else if (s && !s.__liveOrphan) {
-                  // Arm before opening, in case the bridge triggers the focus cycle synchronously.
-                  clearSessionSearchOnShowRef.current = true;
-                  window.electronAPI.openClaudeSession(
-                    s.sessionId,
-                    s.project,
-                    s.isActive,
-                    s.activePid,
-                    customTitles[s.sessionId],
-                    // A list member's captured account, when the row itself has none.
-                    s.accountLabel ?? s.__listMember?.accountLabel,
-                    switchStamp('enter', displayedSessions.length),
-                  );
-                }
+                openSessionRow(displayedSessions[idx]);
               } else if (
                 (e.metaKey || e.ctrlKey) &&
                 !e.shiftKey &&
@@ -3653,6 +3925,15 @@ function SwitcherApp() {
                   </Fragment>
                 ))}
                 {' '}— every key: Settings → Shortcuts
+              </div>
+              {/* Command mode (commands.ts): the other thing this box does. */}
+              <div>
+                commands: <span style={{ color: '#ddd' }}>&gt;</span> as the first character, or{' '}
+                <span style={{ color: '#ddd' }}>⌘K</span> here,{' '}
+                <span style={{ color: '#ddd' }}>{commandPaletteShortcut || '⌃⌘K'}</span> from anywhere
+                {' '}— Tab completes, ↩ runs, Esc comes back here;{' '}
+                <span style={{ color: '#ddd' }}>&gt;$ git status</span> runs a shell command in the Term tab;{' '}
+                <span style={{ color: '#ddd' }}>\&gt;</span> searches for a literal &gt;
               </div>
             </div>
           )}
@@ -4873,7 +5154,19 @@ function SwitcherApp() {
                   : 'external';
           }
         }}
-        onInputChange={(evt) => {
+        onInputChange={(evt, meta) => {
+          // Opening the palette unmounts this box; its blur must not wipe
+          // the text that Esc in the palette comes back to.
+          if (paletteOpenRef.current) return;
+          if (meta?.action === 'input-change') {
+            const change = interpretSearchBox(inputValue, evt);
+            if (change.kind === 'command') {
+              openPalette(change.query);
+              return;
+            }
+            setInputValue(change.value);
+            return;
+          }
           setInputValue(evt);
         }}
         onChange={(evt: any) => {
