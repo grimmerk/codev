@@ -321,6 +321,73 @@ describe('generateAccountsSh', () => {
     }
   });
 
+  // #161: cmux's shell integration loads after ~/.zshrc and replaces
+  // claude() with its own wrapper. An interactive zsh runs preexec hooks the
+  // way a terminal does; the replacement below is cmux's own form.
+  describe('the replaced-dispatcher warning, in an interactive zsh (#161)', () => {
+    const CMUX_FORM =
+      'eval "claude() { _cmux_claude_wrapper_command \\"\\$@\\"; }"; _cmux_claude_wrapper_command() { echo "RAN:$*"; }';
+    const interactive = (lines: string[]): { out: string; err: string } => {
+      const dir = fs.realpathSync(makeTempDir('codev-161-'));
+      const file = path.join(dir, 'accounts.sh');
+      writeFileSync(file, generateAccountsSh(reg()));
+      const errFile = path.join(dir, 'err');
+      // Each line is read and run as a typed command would be, so preexec
+      // fires for each; stderr goes to a file, apart from the prompts.
+      const out = execFileSync('zsh', ['-f', '-i'], {
+        encoding: 'utf-8',
+        env: { PATH: '/usr/bin:/bin', HOME: dir, TERM: 'dumb', PS1: '' },
+        stdio: ['pipe', 'pipe', 'ignore'],
+        input: [`exec 2>"${errFile}"`, `. "${file}"`, ...lines, 'exit', ''].join('\n'),
+      });
+      return { out, err: fs.readFileSync(errFile, 'utf-8') };
+    };
+
+    it('warns before `claude <account>` once claude() was replaced', () => {
+      const { out, err } = interactive([CMUX_FORM, 'claude work -r']);
+      // The replacement still runs (the warning does not fight it)...
+      expect(out).toContain('RAN:work -r');
+      // ...and the user is told, naming the form that works.
+      expect(err).toContain("'claude work' starts the default account");
+      expect(err).toContain('Use claude-work instead.');
+    });
+
+    it('stays quiet for a prompt that is not an account name', () => {
+      const { out, err } = interactive([CMUX_FORM, 'claude hello there']);
+      expect(out).toContain('RAN:hello there');
+      expect(err).not.toContain('codev:');
+    });
+
+    it('stays quiet while claude() is still the dispatcher', () => {
+      // `claude work` reaches the dispatcher, which runs `env … claude` —
+      // not on this PATH, so it fails; only the absence of the line matters.
+      const { err } = interactive(['claude work -r; true']);
+      expect(err).not.toContain('codev:');
+    });
+
+    it('treats an alias over claude as replaced too', () => {
+      const { err } = interactive(["alias claude='echo ALIASED'", 'claude work']);
+      expect(err).toContain('Use claude-work instead.');
+    });
+
+    it('claude-whoami says the dispatcher answer no longer holds', () => {
+      const { out } = interactive([CMUX_FORM, 'claude-whoami; true']);
+      expect(out).toContain('warning: claude() was replaced');
+    });
+
+    it('bash sources the file without the hook or an error', () => {
+      const dir = makeTempDir('codev-161b-');
+      const file = path.join(dir, 'accounts.sh');
+      writeFileSync(file, generateAccountsSh(reg()));
+      expect(
+        execFileSync('bash', ['-c', `. "${file}"; echo "ok:$?"; type _codev_claude_check >/dev/null 2>&1 || echo no-hook`], {
+          encoding: 'utf-8',
+          env: { PATH: '/usr/bin:/bin', HOME: dir },
+        }),
+      ).toBe('ok:0\nno-hook\n');
+    });
+  });
+
   it('rejects a shell-unsafe label (hand-edited registry)', () => {
     const bad = reg({
       defaultAccount: 'x',
