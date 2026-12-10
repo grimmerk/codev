@@ -115,6 +115,12 @@ export interface CommandDef {
   /** Why it cannot run now, or null when it can. */
   when?: (state: CommandState) => string | null;
   /**
+   * Works on the Sessions tab only (a selected session, the list). On the
+   * Projects tab such commands rank below the rest: they can only say
+   * "only in the Sessions tab" there.
+   */
+  sessionsOnly?: true;
+  /**
    * A second Enter is needed; the text says what will happen. null: not in
    * this state (a toggle may ask only one way).
    */
@@ -192,6 +198,7 @@ export const COMMANDS: CommandDef[] = [
   // --- The selected session ---
   {
     id: 'session.resume',
+    sessionsOnly: true,
     title: 'Open the selected session',
     description: 'Switch to its terminal tab, or resume it',
     keywords: ['resume', 'switch', 'open', 'enter'],
@@ -205,6 +212,7 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.conversation',
+    sessionsOnly: true,
     title: 'Show the conversation',
     description: 'Read the selected session and reply to it',
     keywords: ['conversation', 'reply', 'read', 'transcript'],
@@ -214,6 +222,7 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.details',
+    sessionsOnly: true,
     title: 'Show session details',
     description: 'Title, id, account, paths and resume command',
     keywords: ['identity', 'id', 'info', 'details'],
@@ -223,6 +232,7 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.copyReference',
+    sessionsOnly: true,
     title: 'Copy session reference',
     description: 'The selected session’s title and full id',
     keywords: ['copy', 'id', 'reference', 'clipboard'],
@@ -232,9 +242,13 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.pin',
+    sessionsOnly: true,
     title: (state) =>
       state.selected?.pinned ? 'Unpin session' : 'Pin session',
-    description: 'Keep the selected session at the top of the list',
+    description: (state) =>
+      state.selected?.pinned
+        ? 'Take the selected session out of the pinned sessions (and its group)'
+        : 'Keep the selected session at the top of the list',
     keywords: ['pin', 'unpin', 'favorite'],
     shortcut: '⌘D',
     when: needsSelection,
@@ -242,9 +256,12 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.group',
-    title: 'Move to a pin group…',
-    description: 'Pin the selected session into a named group',
-    keywords: ['group', 'pin', 'folder'],
+    sessionsOnly: true,
+    // The same names as the row's right-click menu.
+    title: (state) =>
+      state.selected?.pinned ? 'Move to group…' : 'Pin to group…',
+    description: 'Pin the selected session into a named group, or move its pin to another',
+    keywords: ['group', 'pin', 'folder', 'move'],
     shortcut: '⌘G',
     when: needsSelection,
     run: ({ actions }) => actions.moveToGroup(),
@@ -274,6 +291,7 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'list.save',
+    sessionsOnly: true,
     title: 'Save the list…',
     description:
       'Save the sessions shown (live, only or a search) as a named list',
@@ -546,7 +564,8 @@ export interface RankedCommand extends EvaluatedCommand {
 /**
  * The palette's list for a query. A command matches on its title or on a
  * keyword (a keyword match ranks a band below the same title match). Order:
- * score, then recently used first, then registry order. With no query the
+ * on the Projects tab, Sessions-only commands last; then score, then
+ * recently used first, then registry order. With no query the
  * recently used come first, then the registry order. Disabled commands stay
  * in the list — with their reason — so "why can't I" has an answer.
  */
@@ -581,7 +600,12 @@ export const rankCommands = (
       order,
     });
   });
+  // On Projects, commands that only work on Sessions go below the rest.
+  const demoted = (c: RankedCommand) =>
+    state.tab === 'projects' && c.def.sessionsOnly ? 1 : 0;
   scored.sort((a, b) => {
+    const d = demoted(a.cmd) - demoted(b.cmd);
+    if (d !== 0) return d;
     if (q && b.score !== a.score) return b.score - a.score;
     const ma = mruRank(a.cmd.def.id);
     const mb = mruRank(b.cmd.def.id);

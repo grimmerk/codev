@@ -130,16 +130,16 @@ export function describeAIError(err: unknown, modelId: string): string {
     const suffix = detail ? ` (${scrubSecrets(detail)})` : '';
     const type = err.type ?? undefined;
     if (type === 'authentication_error' || err.status === 401) {
-      return 'The Anthropic API key was rejected. Set a valid key in Settings → API Key.';
+      return 'The Anthropic API key was rejected. Set a valid key in the tray menu → Settings → API Key Settings.';
     }
     if (type === 'billing_error' || err.status === 402) {
       return `The Anthropic account has a billing problem${suffix}.`;
     }
     if (type === 'permission_error' || err.status === 403) {
-      return `This API key is not allowed to use model "${modelId}"${suffix}. Pick another model in Settings → AI Assistant.`;
+      return `This API key is not allowed to use model "${modelId}"${suffix}. Pick another model in the tray menu → Settings → AI Assistant Settings.`;
     }
     if (type === 'not_found_error' || err.status === 404) {
-      return `Model "${modelId}" was not found — it may be retired or misspelled. Pick a current model in Settings → AI Assistant.`;
+      return `Model "${modelId}" was not found — it may be retired or misspelled. Pick a current model in the tray menu → Settings → AI Assistant Settings.`;
     }
     if (type === 'rate_limit_error' || err.status === 429) {
       return `Rate limited by the Anthropic API${suffix}. Wait a moment and try again.`;
@@ -200,4 +200,4 @@ export function describeRefusal(category: string | null | undefined): string {
 }
 
 export const MISSING_API_KEY_MESSAGE =
-  'No Anthropic API key. Set one in Settings → API Key, or export ANTHROPIC_API_KEY before starting CodeV.';
+  'No Anthropic API key. Set one in the tray menu → Settings → API Key Settings, or export ANTHROPIC_API_KEY before starting CodeV.';

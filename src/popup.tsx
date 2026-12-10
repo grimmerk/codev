@@ -57,10 +57,11 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '⌘I', label: 'Details Overlay' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌘D', label: 'Pin / Unpin' },
-      { keys: '⌘G', label: 'Move to a Pin Group' },
+      { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
       { keys: '⇧⌘D', label: 'Hide / Unhide' },
       { keys: '⇧⌘C', label: 'Copy Reference (title + id)' },
       { keys: 'Right-click', label: 'Copy Menu' },
+      { keys: '← / →', label: 'Fold / Unfold Its Project (by project, empty search)' },
     ],
   },
   {

@@ -4175,7 +4175,7 @@ function SwitcherApp() {
                   ['⌘I', 'details'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
-                  ['⌘G', 'pin to a group'],
+                  ['⌘G', 'pin to group / move'],
                   ['⇧⌘D', 'hide'],
                   ['⇧⌘C', 'copy reference'],
                   ['right-click', 'copy menu'],
@@ -4492,7 +4492,7 @@ function SwitcherApp() {
                   tabIndex={0}
                   data-tip={
                     canGroupPins
-                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G move to a group · ⇧⌘D hide'
+                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G pin to group / move · ⇧⌘D hide'
                       : 'Grouping applies while browsing every session'
                   }
                   onMouseDown={(e) => e.preventDefault()}
@@ -5830,8 +5830,8 @@ function SwitcherApp() {
           groupPrompt.mode === 'rename'
             ? `Rename the group “${groupPrompt.from}” — a name in use merges the two (Enter · Esc)`
             : groupPrompt.pinned
-              ? 'Move to a group — type a new name or pick one (↑↓ Enter · Esc)'
-              : 'Pin into a group — type a new name or pick one (↑↓ Enter · Esc)';
+              ? 'Move to group — type a new name or pick one (↑↓ Enter · Esc)'
+              : 'Pin to group — type a new name or pick one (↑↓ Enter · Esc)';
         // What Enter will do, said before it is pressed.
         const enterSays =
           groupPrompt.mode === 'rename'
@@ -5864,7 +5864,13 @@ function SwitcherApp() {
             <div
               role="dialog"
               aria-modal="true"
-              aria-label={groupPrompt.mode === 'rename' ? 'Rename the group' : 'Pin to group'}
+              aria-label={
+                groupPrompt.mode === 'rename'
+                  ? 'Rename the group'
+                  : groupPrompt.pinned
+                    ? 'Move to group'
+                    : 'Pin to group'
+              }
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();

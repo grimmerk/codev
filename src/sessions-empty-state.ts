@@ -51,6 +51,7 @@ export const sessionsEmptyMessage = (s: SessionsEmptyInput): string => {
     return searching ? 'No running session matches' : '● No running Claude Code session';
   }
   if (s.pinnedOnly) return 'No pinned session matches — click "only" above to leave pinned-only';
-  if (searching) return 'No session matches — try fewer words, or ? for the search syntax';
+  // Typing ? searches for a literal "?"; the syntax is behind the ? chip.
+  if (searching) return 'No session matches — try fewer words, or the ? chip beside the search box for the search syntax';
   return 'No Claude Code sessions yet — start one from Projects with ⌘Enter';
 };
