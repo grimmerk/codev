@@ -48,6 +48,7 @@ import {
   findPromptHits,
   fullTextQueryOf,
   hasFullText,
+  linkValuesOf,
   isEmptyQuery,
   mainSideQuery,
   MatchField,
@@ -414,6 +415,7 @@ export const searchClaudeSessions = (
 export interface FullTextSessionMatch {
   score: number;
   hits: number;
+  hitsByField?: FullTextSession['hitsByField'];
   lastHitAt: string | null;
   snippets: FullTextSession['snippets'];
 }
@@ -443,6 +445,7 @@ export const searchTranscriptSessions = async (
   runIndex: (
     q: string,
     limit: number,
+    links: string[],
   ) => Promise<
     | { ok: true; result: FullTextResult }
     | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string }
@@ -451,13 +454,13 @@ export const searchTranscriptSessions = async (
 ): Promise<TranscriptSearchResponse> => {
   const parsed = parseQuery(query);
   if (!hasFullText(parsed)) {
-    return { ok: false, reason: 'error', message: 'no text: term in the query' };
+    return { ok: false, reason: 'error', message: 'no text: or link: term in the query' };
   }
-  const outcome = await runIndex(fullTextQueryOf(parsed), limit);
+  const outcome = await runIndex(fullTextQueryOf(parsed), limit, linkValuesOf(parsed));
   if (outcome.ok === false) return outcome;
   const res = outcome.result;
   ensureEnrichmentLoaded();
-  const rest = { ...parsed, is: [], text: [] };
+  const rest = { ...parsed, is: [], text: [], link: [] };
   const matcher = isEmptyQuery(rest) ? null : compileQuery(rest);
   const byId = new Map(
     readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => [s.sessionId, s]),
@@ -490,6 +493,7 @@ export const searchTranscriptSessions = async (
     matches[s.sessionId] = {
       score: hit.score,
       hits: hit.hits,
+      hitsByField: hit.hitsByField,
       lastHitAt: hit.lastHitAt,
       snippets: hit.snippets,
     };

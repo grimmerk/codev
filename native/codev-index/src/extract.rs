@@ -48,6 +48,9 @@ pub struct Extracted {
     pub cwd: Option<String>,
     /// `forkedFrom.sessionId`: the line is a `/branch` copy of that session's.
     pub forked_from: Option<String>,
+    /// The record's `timestamp`, when it is a string — kept even when the
+    /// record says nothing, for the line's link document (links.rs).
+    pub timestamp: Option<String>,
 }
 
 /// ECMAScript WhiteSpace + LineTerminator — what JS `\s` and `trim()` mean.
@@ -380,10 +383,14 @@ fn message_of(r: Record) -> Extracted {
         .and_then(|f| f.get("sessionId"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    let timestamp = match &r.timestamp {
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
     let role: &'static str = match r.ty.as_ref().and_then(|v| v.as_str()) {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return Extracted { message: None, cwd, forked_from },
+        _ => return Extracted { message: None, cwd, forked_from, timestamp },
     };
     let message = (|| {
         if r.sidechain || r.meta || r.compact {
@@ -405,7 +412,7 @@ fn message_of(r: Record) -> Extracted {
         };
         Some(Message { role, timestamp, text: text.to_owned() })
     })();
-    Extracted { message, cwd, forked_from }
+    Extracted { message, cwd, forked_from, timestamp }
 }
 
 /// The same cheap reject the TypeScript does before parsing: neither kind of

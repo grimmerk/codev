@@ -122,6 +122,13 @@ Usage:
                                      "quoted words" must be adjacent. Works for
                                      English and Chinese / Japanese. Refreshes the
                                      index first when it is over 5 minutes old.
+  codev session search --link <link | fragment> [<words>]
+                                     Sessions with that link ANYWHERE in the transcript
+                                     — tool calls and results too. A pasted Slack or
+                                     GitHub link, or owner/repo#N, matches exactly (a
+                                     Slack thread read only through a tool call, with
+                                     no URL, included); anything else is a substring
+                                     (--link slack, --link C0123ABCD).
   codev session self                 The session this command is being run from
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
@@ -335,7 +342,7 @@ const COMMANDS: Record<
   show: { value: [], bool: [], positional: true, pretty: true },
   view: { value: ['--last'], bool: [], positional: true, pretty: true },
   self: { value: [], bool: [], positional: false, pretty: true },
-  search: { value: ['--limit'], bool: [], positional: true, pretty: true },
+  search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
   // Run by runArchiveCli (async); listed here for parsing and help.
@@ -396,6 +403,20 @@ const parseArgs = (
     }
   }
   return { flags, positional };
+};
+
+/** The 9-column label in front of a `--pretty` search snippet. Pure. */
+export const snippetLabel = (sn: { field?: string; role: string }): string => {
+  if (sn.field === 'link') {
+    const where: Record<string, string> = {
+      user: 'link·user',
+      assistant: 'link·asst',
+      tool_use: 'link·call',
+      tool_result: 'link·tool',
+    };
+    return (where[sn.role] ?? 'link     ').padEnd(9);
+  }
+  return sn.role === 'user' ? 'user     ' : 'assistant';
 };
 
 const accountDirsFor = (
@@ -1110,7 +1131,12 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
 
       case 'search': {
         const query = positional.join(' ').trim();
-        if (!query) return fail(2, 'search: give the words to look for');
+        const linkFlag = flags.get('--link');
+        const links = typeof linkFlag === 'string' && linkFlag.trim() ? [linkFlag.trim()] : [];
+        if (!query && links.length === 0) {
+          return fail(2, 'search: give the words to look for (or --link <link>)');
+        }
+        const asked = [query, ...links.map((l) => `link:${l}`)].filter(Boolean).join(' ');
         const limit = positiveInt('--limit', 20);
         if (limit === null) {
           return fail(2, 'search: --limit needs a positive whole number');
@@ -1158,7 +1184,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             }
           }
         }
-        const sr = ft.run(searchArgs(dir, query, limit), 30_000);
+        const sr = ft.run(searchArgs(dir, query, limit, 3, links), 30_000);
         const res: FullTextResult | null = sr.status === 0 ? json(sr.stdout) : null;
         if (!res) return fail(1, `search: ${reason(sr.stderr)}`);
         if (!refreshed && !note) {
@@ -1220,11 +1246,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           () => {
             if (note) out(`note: ${note}`);
             if (rows.length === 0) {
-              out(`Nothing said "${query}" (index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))})`);
+              out(`Nothing matched "${asked}" (index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))})`);
               return;
             }
             out(
-              `${res.totalSessions} session${res.totalSessions === 1 ? '' : 's'} · ${res.totalHits} message${res.totalHits === 1 ? '' : 's'}` +
+              `${res.totalSessions} session${res.totalSessions === 1 ? '' : 's'} · ${res.totalHits} ${links.length ? 'line' : 'message'}${res.totalHits === 1 ? '' : 's'}` +
                 (res.totalSessions > rows.length ? ` · best ${rows.length} shown (--limit)` : '') +
                 ` · index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))}`,
             );
@@ -1236,7 +1262,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 `${clip(what, 70)}  ·  ${s.sessionId.slice(0, 8)}  ·  ${s.accountLabel}  ·  ${clip(tildify(s.project), 40)}`,
               );
               out(
-                `  ${h.hits} matching message${h.hits === 1 ? '' : 's'}` +
+                `  ${h.hits} matching ${links.length ? 'line' : 'message'}${h.hits === 1 ? '' : 's'}` +
                   (h.lastHitAt ? ` · last ${localTime(Date.parse(h.lastHitAt))}` : '') +
                   (s.live ? ' · running' : ''),
               );
@@ -1244,7 +1270,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 const marked = snippetPieces(sn.text, sn.highlights)
                   .map((p) => (p.hit ? `«${p.text}»` : p.text))
                   .join('');
-                out(`  ${sn.role === 'user' ? 'user     ' : 'assistant'} ${marked}`);
+                out(`  ${snippetLabel(sn)} ${marked}`);
               }
             });
           },

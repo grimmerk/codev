@@ -21,9 +21,10 @@ import remarkGfm from 'remark-gfm';
 
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ReplyResult } from './session-reply';
-import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
+import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
+import { itemAtOffset, itemAtTime, JumpTo } from './search-result-snippets';
 import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 
 export interface ConversationTarget {
@@ -37,7 +38,16 @@ export interface ConversationTarget {
    * it, and the resume would fail — so there is no reply box.
    */
   expired?: boolean;
+  /**
+   * Open at this message rather than at the end: a full-text search hit
+   * (search-result-snippets.ts). Earlier pages are read until the line is
+   * loaded; the item is outlined and its words go in the Find box.
+   */
+  jumpTo?: JumpTo;
 }
+
+/** A jump stops reading earlier pages after this many (a runaway guard). */
+const MAX_JUMP_PAGES = 400;
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
@@ -472,6 +482,92 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, load, loadMemory]);
 
+  // A jump (target.jumpTo): read earlier pages until its line is loaded,
+  // then outline the item and put the searched words in Find.
+  const [jumpHit, setJumpHit] = useState<string | null>(null);
+  const jumpDone = useRef(false);
+  const jumpPages = useRef(0);
+  // Bumped after each read for the jump: a read the tail poll kept out
+  // (it holds the same busy flag) changes nothing else, and would stall it.
+  const [jumpTick, setJumpTick] = useState(0);
+  /**
+   * Read earlier pages until `reached` says so, and render them ONCE: a
+   * page at a time re-rendered the whole growing list per page, and reached
+   * a prompt 8 MB back in a 46 MB transcript only after ~15 s (measured on
+   * a test instance). False when the tail poll held the reader.
+   */
+  const readBackFor = useCallback(
+    async (reached: (start: number, firstAt: number) => boolean): Promise<boolean> => {
+      if (!path || busy.current) return false;
+      busy.current = true;
+      setLoadingEarlier(true);
+      try {
+        let start = cursor.current.start;
+        let done = atStart;
+        const pages: TranscriptPage[] = [];
+        while (!done && jumpPages.current < MAX_JUMP_PAGES) {
+          jumpPages.current += 1;
+          const page = await window.electronAPI.transcriptEarlier(path, start);
+          if (!alive.current || !page) break;
+          pages.unshift(page);
+          start = page.start;
+          done = page.atStart;
+          const first = page.items.find((i) => Number.isFinite(Date.parse(i.timestamp)));
+          if (reached(start, first ? Date.parse(first.timestamp) : NaN)) break;
+        }
+        if (!alive.current || pages.length === 0) return true;
+        cursor.current.start = start;
+        setAtStart(done);
+        setResults((r) => Object.assign({}, ...pages.map((p) => p.results), r));
+        setItems((cur) => {
+          const seen = new Set(cur.map((i) => i.id));
+          return [...pages.flatMap((p) => p.items).filter((i) => !seen.has(i.id)), ...cur];
+        });
+        return true;
+      } finally {
+        busy.current = false;
+        if (alive.current) setLoadingEarlier(false);
+      }
+    },
+    [path, atStart],
+  );
+  useEffect(() => {
+    const j = target.jumpTo;
+    if (!j || jumpDone.current || loadState !== 'ready' || !path || loadingEarlier) return;
+    // Loaded far enough? By offset (a full-text hit) or by time (a prompt).
+    const firstAt = items.length ? Date.parse(items[0].timestamp) : NaN;
+    const needEarlier =
+      j.offset !== undefined
+        ? cursor.current.start > j.offset
+        : j.at !== undefined && (!Number.isFinite(firstAt) || firstAt > j.at);
+    if (needEarlier && !atStart && jumpPages.current < MAX_JUMP_PAGES) {
+      const reached = (start: number, first: number) =>
+        j.offset !== undefined ? start <= j.offset : j.at !== undefined && Number.isFinite(first) && first <= j.at;
+      readBackFor(reached).then((read) => {
+        setTimeout(() => alive.current && setJumpTick((t) => t + 1), read ? 0 : 50);
+      });
+      return;
+    }
+    jumpDone.current = true;
+    const id =
+      (j.offset !== undefined
+        ? itemAtOffset(items.map((i) => i.id), j.offset)
+        : j.at !== undefined
+          ? itemAtTime(items, j.at)
+          : null) ?? items[0]?.id ?? null;
+    if (!id) return;
+    // The tail poll must not pull the view back to the end.
+    stickToBottom.current = false;
+    setJumpHit(id);
+    const item = items.find((i) => i.id === id);
+    if (item?.kind === 'tool') setOpen((o) => ({ ...o, [id]: true }));
+    if (j.find) setFind(j.find);
+    // After loadEarlier's own scroll fix-up (a 0 ms timeout).
+    setTimeout(() => {
+      listRef.current?.querySelector(`[data-conv-item="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+    }, 30);
+  }, [target.jumpTo, loadState, path, loadingEarlier, atStart, items, readBackFor, jumpTick]);
+
   // Find: items whose text contains the query (loaded pages only).
   const matches = useMemo(() => {
     const q = find.trim().toLowerCase();
@@ -479,6 +575,14 @@ export const SessionConversation: FC<{
     return items.filter((i) => itemText(i).toLowerCase().includes(q)).map((i) => i.id);
   }, [items, find]);
   const currentMatch = matches.length ? matches[Math.min(findAt, matches.length - 1)] : null;
+  // Find starts at the jumped-to item when it is one of the matches.
+  useEffect(() => {
+    if (!jumpHit) return;
+    const at = matches.indexOf(jumpHit);
+    if (at >= 0) setFindAt(at);
+    // Only when the jump lands (or Find changes), not on every new message.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpHit, find]);
   useEffect(() => {
     if (!currentMatch) return;
     listRef.current
@@ -539,7 +643,7 @@ export const SessionConversation: FC<{
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
 
   const rows = items.map((item) => {
-    const current = item.id === currentMatch;
+    const current = item.id === (currentMatch ?? jumpHit);
     if (item.kind === 'tool') {
       return (
         <ToolRow

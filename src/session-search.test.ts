@@ -11,6 +11,7 @@ import {
   fullTextQueryOf,
   hasFullText,
   highlightNeedles,
+  linkValuesOf,
   isEmptyQuery,
   isImageMarkerHash,
   isMinorSession,
@@ -968,6 +969,44 @@ describe('text: (full-text index term)', () => {
     expect(fullTextQueryOf(parseQuery('text:a text:"b c" text:上限'))).toBe('a "b c" 上限');
     // A stray quote inside a value cannot break the phrase syntax.
     expect(fullTextQueryOf({ ...parseQuery(''), text: ['say "hi" now'] })).toBe('"say  hi  now"');
+  });
+});
+
+describe('link: (links anywhere in a transcript)', () => {
+  it('collects link: values, lowercased, as a full-text mode the matcher never sees', () => {
+    const q = parseQuery('link:C0123ABCD account:work');
+    expect(q.link).toEqual(['c0123abcd']);
+    expect(q.fields).toEqual([{ field: 'account', value: 'work' }]);
+    expect(hasFullText(q)).toBe(true);
+    expect(isEmptyQuery(parseQuery('link:slack'))).toBe(true);
+    expect(linkValuesOf(q)).toEqual(['c0123abcd']);
+  });
+
+  it('keeps a pasted GitHub link as the value, not as a PR reference', () => {
+    const q = parseQuery('link:https://github.com/acme/app/pull/12');
+    expect(q.link).toEqual(['https://github.com/acme/app/pull/12']);
+    expect(q.prRefs).toEqual([]);
+    expect(parseQuery('link:acme/app#12').prRefs).toEqual([]);
+    expect(parseQuery('link:acme/app#12').link).toEqual(['acme/app#12']);
+  });
+
+  it('keeps a pasted Slack thread link whole, query string included', () => {
+    const url = 'https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF';
+    expect(parseQuery(`link:${url}`).link).toEqual([url.toLowerCase()]);
+  });
+
+  it('takes a spaced value and reports an empty one', () => {
+    expect(parseQuery('link: slack').link).toEqual(['slack']);
+    const empty = parseQuery('link:');
+    expect(empty.link).toEqual([]);
+    expect(empty.ignored).toEqual(['link:']);
+  });
+
+  it('leaves text: alone, and both can be combined', () => {
+    const q = parseQuery('text:retry link:example.com');
+    expect(q.text).toEqual(['retry']);
+    expect(q.link).toEqual(['example.com']);
+    expect(fullTextQueryOf(q)).toBe('retry');
   });
 });
 
