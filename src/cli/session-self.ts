@@ -398,12 +398,23 @@ export const isLive = (
   return !!reg.procStart && squash(reg.procStart) === squash(proc.startUtc);
 };
 
-/** The registrations whose process is running now. */
+/**
+ * Does this registration name a session a person works in? Not when Claude
+ * Code was started programmatically: a `claude -p` one-shot registers too
+ * (measured on 2.1.329: `entrypoint` `sdk-cli`, while it runs), as do the
+ * Agent SDK's processes (`sdk-ts`, `sdk-py`). The app's live view never
+ * listed a `-p` run (`isSessionArgs`); this is the same decision made from
+ * the file, so the CLI, which reads no command lines, makes it too. Pure.
+ */
+export const isInteractiveRegistration = (reg: { entrypoint: string }): boolean =>
+  !reg.entrypoint.startsWith('sdk-');
+
+/** The registrations whose process is running now, one-shots left out. */
 export const liveRegistrations = (
   accounts: IdentityAccount[],
   processes: (pids: number[]) => Map<number, ProcessInfo> = readProcesses,
 ): Registration[] => {
-  const all = readAllRegistrations(accounts);
+  const all = readAllRegistrations(accounts).filter(isInteractiveRegistration);
   const procs = processes([...new Set(all.map((r) => r.pid))]);
   return all.filter((r) => isLive(r, procs.get(r.pid)));
 };

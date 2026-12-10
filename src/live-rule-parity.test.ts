@@ -49,7 +49,13 @@ const START = 'Tue Dec 8 01:00:00 2026';
 const LATER = 'Wed Dec 9 07:30:00 2026';
 const id = (n: number) => `aaaa0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-const register = (dir: string, pid: number, sessionId: string, procStart?: string) => {
+const register = (
+  dir: string,
+  pid: number,
+  sessionId: string,
+  procStart?: string,
+  entrypoint = 'cli',
+) => {
   fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
   fs.writeFileSync(
     path.join(dir, 'sessions', `${pid}.json`),
@@ -59,7 +65,7 @@ const register = (dir: string, pid: number, sessionId: string, procStart?: strin
       cwd: '/work/repo',
       ...(procStart === undefined ? {} : { procStart }),
       kind: 'interactive',
-      entrypoint: 'cli',
+      entrypoint,
     }),
   );
 };
@@ -71,6 +77,7 @@ const running = new Map<number, string>([
   [704, START], // its file has no procStart
   [705, START], // filed under BOTH accounts, only the work file matches
   [706, START], // a running session with no file at all
+  [707, START], // a `claude -p` one-shot: registered, but not a session to list
 ]);
 register(hoisted.main, 701, id(1), START);
 register(hoisted.main, 702, id(2), START);
@@ -78,6 +85,7 @@ register(hoisted.main, 703, id(3), START); // pid not running
 register(hoisted.main, 704, id(4));
 register(hoisted.main, 705, id(51), LATER);
 register(hoisted.work, 705, id(52), START);
+register(hoisted.main, 707, id(7), START, 'sdk-cli');
 
 /** The table as the app's `ps -Ao pid=,rss=,tty=,etime=,lstart=,args=` prints it. */
 const appPs = (): string =>

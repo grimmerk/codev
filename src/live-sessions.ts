@@ -23,6 +23,7 @@ import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
 import {
+  isInteractiveRegistration,
   isLive,
   readAllRegistrations,
   readProcessesAsync,
@@ -278,10 +279,13 @@ export const joinLiveSessions = (
   const byPid = new Map<number, ClaudeProcess>();
   for (const p of procs) byPid.set(p.pid, p);
   // One pid can have a file under two accounts (a leftover in one); only
-  // the one that describes the running process counts.
+  // the one that describes the running process counts. A one-shot's file
+  // (`claude -p`, the Agent SDK) is neither live nor stale: it names no
+  // session to list, as the CLI decides too.
+  const sessionRegs = regs.filter(isInteractiveRegistration);
   const regByPid = new Map<number, SessionRegistration>();
   const liveRegs = new Set<SessionRegistration>();
-  for (const r of regs) {
+  for (const r of sessionRegs) {
     const p = byPid.get(r.pid);
     if (!p || !isLive(r, { pid: p.pid, startUtc: p.startUtc })) continue;
     liveRegs.add(r);
@@ -310,7 +314,7 @@ export const joinLiveSessions = (
   }
   live.sort((a, b) => b.rssKb - a.rssKb);
 
-  const staleRegistrations = regs
+  const staleRegistrations = sessionRegs
     .filter((r) => !liveRegs.has(r))
     .map((r) => ({ pid: r.pid, sessionId: r.sessionId, cwd: r.cwd }));
 
