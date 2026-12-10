@@ -1780,6 +1780,12 @@ function SwitcherApp() {
   const waitingCount = [...liveSessionIds()].filter(
     (id) => sessionStatuses[id] === 'needs-attention',
   ).length;
+  // Width the in-box chips need (see the search box): `by match` while
+  // searching, `save list…` while a scope or a search is on.
+  const searchBoxPadRight =
+    12 +
+    (isSearchingSessions ? 70 : 0) +
+    ((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive ? 74 : 0);
   const previewOpenFor = (session: any, index: number) =>
     showsPreviewLines({
       density: rowDensity,
@@ -4001,151 +4007,234 @@ function SwitcherApp() {
       ) : mode !== 'terminal' && (mode === 'sessions' ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 15px 0' }}>
-            <input
-              ref={sessionSearchRef}
-              value={sessionSearchValue}
-            onChange={(e) => {
-              // `>` first = command mode; `\>` = a literal `>` (commands.ts).
-              const change = interpretSearchBox(sessionSearchValue, e.target.value);
-              if (change.kind === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
-                openPalette(change.query);
-                return;
-              }
-              setSessionSearchText(change.kind === 'search' ? change.value : e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (
-                identityUi.handleKey(
-                  e,
-                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
-                )
-              ) {
-                return;
-              }
-              // A layer is open but the key landed here: it is the layer's.
-              // Nothing below may act on the list hidden under it.
-              if (layerOwnsKeyboard()) {
-                e.preventDefault();
-                focusOpenLayer();
-                return;
-              }
-              if (e.key === 'Escape') {
-                if (sessionSearchValue) {
-                  setSessionSearchValue('');
-                  sessionSearchRef2.current = '';
-                  scheduleDeepSearch('');
-                  setSessions(allSessions);
-                } else {
-                  hideApp();
+            {/* The box keeps one width (review P6): `by match` and
+                `save list…` sit INSIDE its right end while they apply,
+                instead of reserving width beside it — which made the
+                empty box ~130px narrower and cut its placeholder at the
+                640px minimum width. */}
+            <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+              <input
+                ref={sessionSearchRef}
+                value={sessionSearchValue}
+              onChange={(e) => {
+                // `>` first = command mode; `\>` = a literal `>` (commands.ts).
+                const change = interpretSearchBox(sessionSearchValue, e.target.value);
+                if (change.kind === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
+                  openPalette(change.query);
+                  return;
                 }
-              } else if (
-                // #153: ← folds the selected row's project, → unfolds the
-                // folded project right above it. Only with an empty box —
-                // with text, the arrows move the caret.
-                (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
-                !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey &&
-                !sessionSearchValue &&
-                projectGroups.length > 0
-              ) {
-                const g =
-                  e.key === 'ArrowLeft'
-                    ? groupAtRow(projectGroups, selectedSessionIndex)
-                    : collapsedGroupAbove(projectGroups, selectedSessionIndex, displayedSessions.length);
-                if (g) {
-                  e.preventDefault();
-                  setProjectCollapsed(g.key, e.key === 'ArrowLeft');
-                  if (e.key === 'ArrowLeft') {
-                    setSelectedSessionIndex(
-                      Math.max(0, Math.min(g.headerIndex, displayedSessions.length - g.count - 1)),
-                    );
-                  }
-                }
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSelectedSessionIndex((i) => {
-                  const next = Math.min(i + 1, displayedSessions.length - 1);
-                  setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                  return next;
-                });
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSelectedSessionIndex((i) => {
-                  const next = i <= 0 ? -1 : i - 1;
-                  if (next >= 0) {
-                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                  }
-                  return next;
-                });
-              } else if (e.key === 'PageDown') {
-                e.preventDefault();
-                setSelectedSessionIndex((i) => {
-                  const next = Math.min(i + 5, displayedSessions.length - 1);
-                  setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                  return next;
-                });
-              } else if (e.key === 'PageUp') {
-                e.preventDefault();
-                setSelectedSessionIndex((i) => {
-                  const next = Math.max(i - 5, 0);
-                  setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                  return next;
-                });
-              } else if (e.key === 'Enter') {
-                const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
-                // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
-                if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
-                  e.preventDefault();
-                  openSessionRowModified(displayedSessions[idx], 'enter');
-                } else {
-                  openSessionRow(displayedSessions[idx]);
-                }
-              } else if (
-                (e.metaKey || e.ctrlKey) &&
-                !e.shiftKey &&
-                !e.altKey &&
-                (e.key === 'g' || e.key === 'G')
-              ) {
-                // ⌘G: move the selected pin to a group — or pin an unpinned
-                // row straight into one. Same explicit-selection rule as ⌘D.
-                e.preventDefault();
-                if (selectedSessionIndex < 0) return;
-                const s = displayedSessions[selectedSessionIndex];
-                if (s && !s.__liveOrphan) openGroupPicker(s);
-              } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
-                // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
-                // Requires an EXPLICIT selection (hover or arrow keys):
-                // defaulting to row 0 — unlike Enter, which opens the top
-                // result — made a bare ⌘D after a tab switch silently toggle
-                // the first pinned-zone row (user-reported footgun).
-                e.preventDefault();
-                if (selectedSessionIndex < 0) return;
-                const s = displayedSessions[selectedSessionIndex];
-                // A process with no session id has nothing to pin or hide.
-                if (s && !s.__liveOrphan) {
-                  // ⇧⌘D on a zone row = unpin + fold (pin/hide are exclusive)
-                  if (e.shiftKey) {
-                    toggleHide(s);
-                  } else {
-                    togglePin(s);
-                  }
-                }
-              }
-            }}
-              // The two prefixes nothing else on screen mentions (review P9).
-              // Fits the box at 800px wide with every chip in the row.
-              placeholder="Search · text: full text · > commands"
-              autoFocus
-              style={{
-                backgroundColor: SURFACE.field,
-                border: `1px solid ${LINE.default}`,
-                borderRadius: RADIUS.control,
-                padding: '10px 12px',
-                flex: 1,
-                color: THEME.text.primary,
-                fontSize: FONT.lg,
-                outline: 'none',
+                setSessionSearchText(change.kind === 'search' ? change.value : e.target.value);
               }}
-            />
+              onKeyDown={(e) => {
+                if (
+                  identityUi.handleKey(
+                    e,
+                    identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                  )
+                ) {
+                  return;
+                }
+                // A layer is open but the key landed here: it is the layer's.
+                // Nothing below may act on the list hidden under it.
+                if (layerOwnsKeyboard()) {
+                  e.preventDefault();
+                  focusOpenLayer();
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  if (sessionSearchValue) {
+                    setSessionSearchValue('');
+                    sessionSearchRef2.current = '';
+                    scheduleDeepSearch('');
+                    setSessions(allSessions);
+                  } else {
+                    hideApp();
+                  }
+                } else if (
+                  // #153: ← folds the selected row's project, → unfolds the
+                  // folded project right above it. Only with an empty box —
+                  // with text, the arrows move the caret.
+                  (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+                  !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey &&
+                  !sessionSearchValue &&
+                  projectGroups.length > 0
+                ) {
+                  const g =
+                    e.key === 'ArrowLeft'
+                      ? groupAtRow(projectGroups, selectedSessionIndex)
+                      : collapsedGroupAbove(projectGroups, selectedSessionIndex, displayedSessions.length);
+                  if (g) {
+                    e.preventDefault();
+                    setProjectCollapsed(g.key, e.key === 'ArrowLeft');
+                    if (e.key === 'ArrowLeft') {
+                      setSelectedSessionIndex(
+                        Math.max(0, Math.min(g.headerIndex, displayedSessions.length - g.count - 1)),
+                      );
+                    }
+                  }
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSelectedSessionIndex((i) => {
+                    const next = Math.min(i + 1, displayedSessions.length - 1);
+                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+                    return next;
+                  });
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSelectedSessionIndex((i) => {
+                    const next = i <= 0 ? -1 : i - 1;
+                    if (next >= 0) {
+                      setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+                    }
+                    return next;
+                  });
+                } else if (e.key === 'PageDown') {
+                  e.preventDefault();
+                  setSelectedSessionIndex((i) => {
+                    const next = Math.min(i + 5, displayedSessions.length - 1);
+                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+                    return next;
+                  });
+                } else if (e.key === 'PageUp') {
+                  e.preventDefault();
+                  setSelectedSessionIndex((i) => {
+                    const next = Math.max(i - 5, 0);
+                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+                    return next;
+                  });
+                } else if (e.key === 'Enter') {
+                  const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
+                  // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
+                  if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+                    e.preventDefault();
+                    openSessionRowModified(displayedSessions[idx], 'enter');
+                  } else {
+                    openSessionRow(displayedSessions[idx]);
+                  }
+                } else if (
+                  (e.metaKey || e.ctrlKey) &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  (e.key === 'g' || e.key === 'G')
+                ) {
+                  // ⌘G: move the selected pin to a group — or pin an unpinned
+                  // row straight into one. Same explicit-selection rule as ⌘D.
+                  e.preventDefault();
+                  if (selectedSessionIndex < 0) return;
+                  const s = displayedSessions[selectedSessionIndex];
+                  if (s && !s.__liveOrphan) openGroupPicker(s);
+                } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
+                  // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
+                  // Requires an EXPLICIT selection (hover or arrow keys):
+                  // defaulting to row 0 — unlike Enter, which opens the top
+                  // result — made a bare ⌘D after a tab switch silently toggle
+                  // the first pinned-zone row (user-reported footgun).
+                  e.preventDefault();
+                  if (selectedSessionIndex < 0) return;
+                  const s = displayedSessions[selectedSessionIndex];
+                  // A process with no session id has nothing to pin or hide.
+                  if (s && !s.__liveOrphan) {
+                    // ⇧⌘D on a zone row = unpin + fold (pin/hide are exclusive)
+                    if (e.shiftKey) {
+                      toggleHide(s);
+                    } else {
+                      togglePin(s);
+                    }
+                  }
+                }
+              }}
+                // The two prefixes nothing else on screen mentions (review P9).
+                // Fits the box at 800px wide with every chip in the row.
+                placeholder="Search · text: full text · > commands"
+                autoFocus
+                style={{
+                  backgroundColor: SURFACE.field,
+                  border: `1px solid ${LINE.default}`,
+                  borderRadius: RADIUS.control,
+                  // Room on the right for the chips that sit inside the box
+                  // while searching; the text stays left-aligned, so the
+                  // caret never moves when they appear.
+                  padding: `10px ${searchBoxPadRight}px 10px 12px`,
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  color: THEME.text.primary,
+                  fontSize: FONT.lg,
+                  outline: 'none',
+                }}
+              />
+              <span
+                style={{
+                  position: 'absolute',
+                  right: '8px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                {/* Issue #146: order a search by when the match happened. Only
+                    while searching — it has no meaning for the timeline.
+                    It and `save list…` keep their place while hidden
+                    (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
+                    they took a third of the search box's width and moved the
+                    caret (docs/ui-ux-review-2026-12.md, P6). */}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={sortByMatch}
+                  data-tip={
+                    sortByMatch
+                      ? 'Ordered by when the match happened; click for last activity'
+                      : 'Order by when the match happened instead of the session’s last activity'
+                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    sortByMatchRef.current = !sortByMatch;
+                    setSortByMatch(!sortByMatch);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      sortByMatchRef.current = !sortByMatch;
+                      setSortByMatch(!sortByMatch);
+                    }
+                  }}
+                  style={{
+                    ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
+                    ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
+                  }}
+                >
+                  by match
+                </span>
+                <span
+                  role="button"
+                  tabIndex={0}
+                  data-tip="Save the sessions shown as a named list"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    // The document-level click handler refocuses the search box
+                    // (forceFocusOnInput); let the dialog's input keep focus.
+                    e.stopPropagation();
+                    openSaveListPrompt();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openSaveListPrompt();
+                    }
+                  }}
+                  style={{
+                    ...LISTS_CHIP_STYLE,
+                    ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
+                      ? null
+                      : RESERVED_CHIP_HIDDEN),
+                  }}
+                >
+                  save list…
+                </span>
+              </span>
+            </div>
             {/* The query language (issue #140) has no discoverability of its
                 own; one chip opens the cheat sheet. */}
             <span
@@ -4173,66 +4262,6 @@ function SwitcherApp() {
               }}
             >
               ?
-            </span>
-            {/* Issue #146: order a search by when the match happened. Only
-                while searching — it has no meaning for the timeline.
-                It and `save list…` keep their place while hidden
-                (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
-                they took a third of the search box's width and moved the
-                caret (docs/ui-ux-review-2026-12.md, P6). */}
-            <span
-              role="button"
-              tabIndex={0}
-              aria-pressed={sortByMatch}
-              data-tip={
-                sortByMatch
-                  ? 'Ordered by when the match happened; click for last activity'
-                  : 'Order by when the match happened instead of the session’s last activity'
-              }
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                sortByMatchRef.current = !sortByMatch;
-                setSortByMatch(!sortByMatch);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  sortByMatchRef.current = !sortByMatch;
-                  setSortByMatch(!sortByMatch);
-                }
-              }}
-              style={{
-                ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
-                ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
-              }}
-            >
-              by match
-            </span>
-            <span
-              role="button"
-              tabIndex={0}
-              data-tip="Save the sessions shown as a named list"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                // The document-level click handler refocuses the search box
-                // (forceFocusOnInput); let the dialog's input keep focus.
-                e.stopPropagation();
-                openSaveListPrompt();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  openSaveListPrompt();
-                }
-              }}
-              style={{
-                ...LISTS_CHIP_STYLE,
-                ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
-                  ? null
-                  : RESERVED_CHIP_HIDDEN),
-              }}
-            >
-              save list…
             </span>
             {/* #153: group the list by project, inside whatever scope or
                 search is active. Not a scope: it changes the order, not
@@ -5302,7 +5331,11 @@ function SwitcherApp() {
                       // A first prompt that is a slash command (`/effort`,
                       // `/rename …`) or repeats the title says nothing new.
                       const rowTitle = (customTitles[session.sessionId] || session.__listMember?.title || '').trim();
-                      if (promptLines.first && !isSearchingSessions && isQuietPrompt(session.firstUserMessage, rowTitle)) {
+                      // While searching, it stays when it holds a query word.
+                      const firstHoldsWord = isSearchingSessions && searchHighlightWords.some((w: string) =>
+                        (session.firstUserMessage || '').toLowerCase().includes(w.toLowerCase()),
+                      );
+                      if (promptLines.first && !firstHoldsWord && isQuietPrompt(session.firstUserMessage, rowTitle)) {
                         promptLines.first = false;
                       }
                       if (!promptLines.first && !promptLines.last) return null;
@@ -5592,6 +5625,24 @@ function SwitcherApp() {
                               <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(text, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                             </span>
                           </div>,
+                        );
+                      }
+                      // Review P7: a hit could take four lines per row, so
+                      // three rows filled the window. Compact rows show the
+                      // first and a `+N`; the keyboard-selected row shows all
+                      // (a hover does not, so nothing reflows under the
+                      // pointer — what stopped P7 in the review).
+                      if (rowDensity === 'compact' && index !== expandedIndex && lines.length > 1) {
+                        return (
+                          <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>{lines[0]}</div>
+                            <span
+                              data-tip={`${lines.length - 1} more match line${lines.length > 2 ? 's' : ''} — select the row with ↑↓ to see ${lines.length > 2 ? 'them' : 'it'}`}
+                              style={{ ...chipStyle('pin'), flexShrink: 0 }}
+                            >
+                              +{lines.length - 1}
+                            </span>
+                          </div>
                         );
                       }
                       return lines.length > 0 ? <>{lines}</> : null;
