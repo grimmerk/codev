@@ -76,9 +76,13 @@ const markdownComponents = {
         border: `1px solid ${LINE.subtle}`,
         borderRadius: RADIUS.control,
         padding: '6px 8px',
-        overflowX: 'auto',
+        // Wrapped rather than scrolled sideways: a horizontal scrollbar per
+        // code block was the noisiest thing in the view, and a reader here
+        // skims rather than edits.
+        overflowX: 'hidden',
         margin: '4px 0',
-        whiteSpace: 'pre',
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
       }}
     >
       {children}
@@ -171,7 +175,7 @@ const ToolRow: FC<{
         </pre>
         <div style={{ fontSize: FONT.xs, color: DIM }}>{result ? (result.isError ? 'result (error)' : 'result') : 'no result yet'}</div>
         {result && (
-          <pre style={{ fontFamily: MONO, fontSize: FONT.sm, color: result.isError ? STATE.danger.text : '#ccc', background: SURFACE.list, padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: RADIUS.chip, maxHeight: '300px', overflowY: 'auto' }}>
+          <pre style={{ fontFamily: MONO, fontSize: FONT.sm, color: result.isError ? STATE.danger.text : TEXT.body, background: SURFACE.list, padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: RADIUS.chip, maxHeight: '300px', overflowY: 'auto' }}>
             {result.text || '(empty)'}
           </pre>
         )}
@@ -662,7 +666,7 @@ export const SessionConversation: FC<{
       <div style={{ flex: 1, position: 'relative', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {/* Memory changes: laid over the conversation, which keeps its place and scroll */}
         {tab === 'memory' && memory && (
-          <div style={{ position: 'absolute', inset: 0, zIndex: 1, background: SURFACE.base, overflowY: 'auto', padding: '6px 10px' }}>
+          <div style={{ position: 'absolute', inset: 0, zIndex: 1, background: SURFACE.base, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px' }}>
             <MemoryChanges sessionId={target.sessionId} result={memory} refreshing={memoryLoading} onRefresh={loadMemory} />
           </div>
         )}
@@ -673,7 +677,7 @@ export const SessionConversation: FC<{
           onScroll={(e) => {
             if (e.currentTarget.scrollTop < 60) loadEarlier();
           }}
-          style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}
+          style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px' }}
         >
           {loadState === 'loading' && <div style={centerNote}>Reading the transcript…</div>}
           {loadState === 'missing' && <div style={centerNote}>No transcript was found for this session.</div>}

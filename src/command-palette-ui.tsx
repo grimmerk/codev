@@ -474,6 +474,7 @@ export const CommandPalette = ({
         style={{
           flex: 1,
           overflowY: 'auto',
+          overflowX: 'hidden',
           margin: '6px 8px 0',
           paddingBottom: '8px',
         }}

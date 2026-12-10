@@ -403,6 +403,10 @@ const globalStyles = `
     50% { opacity: 0.2; }
   }
 
+:root {
+    color-scheme: dark;
+  }
+
   #switcher-root {
     height: 100vh;
     width: 100vw;
@@ -4337,7 +4341,9 @@ function SwitcherApp() {
             </span>
             {/* Tabular digits: a count that changes while typing does not
                 nudge the search box. */}
-            <span style={{ color: THEME.text.secondary, fontSize: FONT.md, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            {/* The count is the one item here that may shrink: at the 640px
+                minimum width it used to push past the window's edge. */}
+            <span style={{ color: TEXT.hint, fontSize: FONT.sm, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
               {/* Rows folded under a project header count as listed (#153
@@ -6197,7 +6203,7 @@ function SwitcherApp() {
                 <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '6px 4px 0' }}>{enterSays}</div>
               )}
               {options.length > 0 && (
-                <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto', overflowX: 'hidden' }}>
                   {options.map((o, i) => (
                     <div
                       key={o.value === null ? 'none' : `group:${o.value}`}

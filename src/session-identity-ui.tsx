@@ -395,6 +395,7 @@ const SessionDetailOverlay: FC<{
           // the keyboard scrolls the focused row into view.
           maxHeight: 'calc(100vh - 110px)',
           overflowY: 'auto',
+          overflowX: 'hidden',
           boxSizing: 'border-box',
         }}
       >
