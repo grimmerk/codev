@@ -545,6 +545,8 @@ None + Off is a title-only row: a line is rendered only when it has content, so 
 
 **Note:** the user prompts come from `history.jsonl`; the assistant reply is read from the session transcript.
 
+**When the assistant line updates.** On window open (the whole list), when a session goes idle (its `Stop` hook, together with the last prompt and a re-sort), and — since #105 — **while a session works**: one timer for the whole list (`LIVE_PREVIEW_INTERVAL_MS`, 4 s, in `src/live-preview.ts`) re-reads the line for the sessions whose dot is `working`, at most 25, newest first, through the same `loadLastAssistantResponses` the list uses. That read is in-process and kept per file until its size or mtime changes, so an unchanged transcript costs one `stat`; with no session working, the timer asks for nothing. An answer is merged only when it changed (so React skips re-rendering the rows) and never blanks the line: when the last assistant record is a tool call, the previous text stays. The last *user* prompt still updates only at idle — it comes from a `tail` per session, and the prompt you just typed is in your terminal anyway.
+
 ### Search
 
 Multi-word AND search runs **locally in renderer** (not IPC) to include all displayed fields: `projectName + project path + firstUserMessage + lastUserMessage + customTitle + branch + assistantResponse`. Search highlight via `react-highlight-words` with color-coded styles matching each field type.
