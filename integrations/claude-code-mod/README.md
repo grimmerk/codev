@@ -27,6 +27,7 @@ A Claude Code mod (a plugin with a function-hooks module, Claude Code 2.1.287 or
    | `/codev find <text>` | Runs `codev session search <text>` (full-text search over transcripts) and prints the top 8 sessions. |
    | `/codev copy` | Copies this session's reference, `title (full id)`, to the clipboard — the same text as CodeV's ⌃⌘I. |
    | `/codev waiting` | The sessions waiting for you: each with its last reply on one line and its reference to copy. The band says `→ /codev waiting` when any wait. |
+   | `/codev orchestrate <goal>` | Starts a **watch-only** run: a ledger file in `.codev-orchestrator/` records every session's state on each poll, and a toast names each session that starts waiting for you. `/codev orchestrate` shows the run; `/codev orchestrate stop` ends it. It spawns and sends nothing. See [ORCHESTRATOR.md](ORCHESTRATOR.md). |
    | `/codev ask <title\|id> <question>` | Asks one running session a question and tells you its answer. See below. A title with spaces goes in quotes. |
 
 ## `/codev ask` — asking another session

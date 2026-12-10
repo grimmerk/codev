@@ -19,6 +19,9 @@ import {
   cliShell,
   decideAsk,
   formatWaiting,
+  formatLedger,
+  newLedger,
+  tickLedger,
   lastAssistant,
   parseShow,
   appFromAccountsSh,
@@ -34,7 +37,7 @@ import {
   sameValue,
   summarize,
 } from './core.ts'
-import type { CliCommand, LiveSession, SelfIdentity } from './core.ts'
+import type { CliCommand, Ledger, LiveSession, SelfIdentity } from './core.ts'
 
 const BASE_MS = 15_000
 const MAX_MS = 120_000
@@ -53,6 +56,24 @@ let running = false
 let pendingPrompt: string | null = null
 // Last /codev ask submit outcome, shown by `/codev` help (debugging aid).
 let lastSubmit = ''
+// The watch-only orchestrator run, if one is on. Module state: a hot reload
+// ends it (the ledger file stays). See ORCHESTRATOR.md §9.
+let run: { ledger: Ledger; path: string } | null = null
+
+// One watch-only tick: record the fleet in the ledger file, toast who newly
+// needs the person. No spawning, no sending.
+async function tickRun($: EngineInterface, sessions: LiveSession[]): Promise<void> {
+  if (!run) return
+  const now = new Date(await $.clock.now()).toISOString()
+  const { ledger, newlyWaiting } = tickLedger(run.ledger, sessions, statusOf, selfId, now)
+  run = { ...run, ledger }
+  try {
+    await $.fs.write(run.path, `${JSON.stringify(ledger, null, 2)}\n`)
+  } catch (err) {
+    $.ui.toast(`codev orchestrate: could not write the ledger: ${String(err).slice(0, 120)}`)
+  }
+  if (newlyWaiting.length) $.ui.toast(`Needs you: ${newlyWaiting.join(', ')} — /codev waiting`, { timeoutMs: 15000 })
+}
 let delay = BASE_MS
 let timer: { cancel: () => void } | null = null
 let lastSessions: LiveSession[] = []
@@ -159,6 +180,10 @@ async function poll($: EngineInterface): Promise<boolean> {
       const summary = summarize(sessions, statusOf, selfId)
       if (summary.self?.title) selfTitle = summary.self.title
       next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false, self: '' }
+      if (run) {
+        await tickRun($, sessions)
+        next = { ...next, text: `${next.text} · orchestrating (watch-only)` }
+      }
     }
     // This session's identity rides at the band's end, dim. (A `$.ui.status`
     // line is drawn as a pinned notice with a warning mark: too loud for it.)
@@ -256,6 +281,27 @@ export const register: Register = on => {
       const text = formatReference(id)
       const copied = await $.ui.copy({ text })
       return { text: copied.isCopied ? `Copied: ${text}` : `${text}  (copy it by hand: ${copied.reason ?? 'no clipboard'})` }
+    }
+    if (parsed.cmd === 'orchestrate') {
+      const now = new Date(await $.clock.now()).toISOString()
+      const ledger = newLedger(parsed.goal, selfId, now)
+      run = { ledger, path: `.codev-orchestrator/${ledger.runId}.json` }
+      await poll($)
+      return {
+        text: `Watch-only orchestrator on: ${parsed.goal}\nLedger: ${run.path} (updated every poll). It spawns nothing and sends nothing; it reports sessions that need you. /codev orchestrate — status · /codev orchestrate stop`,
+      }
+    }
+    if (parsed.cmd === 'orchestrate-status') {
+      if (!run) return { text: 'No orchestrator run. Start one: /codev orchestrate <goal>' }
+      await poll($)
+      return { text: formatLedger(run.ledger, run.path) }
+    }
+    if (parsed.cmd === 'orchestrate-stop') {
+      if (!run) return { text: 'No orchestrator run.' }
+      const path = run.path
+      run = null
+      await poll($)
+      return { text: `Orchestrator run stopped. The ledger stays at ${path}.` }
     }
     if (parsed.cmd === 'waiting') {
       await poll($)

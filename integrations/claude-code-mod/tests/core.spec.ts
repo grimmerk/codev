@@ -10,6 +10,9 @@ import {
   cliShell,
   decideAsk,
   formatWaiting,
+  formatLedger,
+  newLedger,
+  tickLedger,
   lastAssistant,
   parseAsk,
   parseShow,
@@ -255,5 +258,45 @@ describe('/codev waiting', () => {
     const text = JSON.stringify({ messages: [{ role: 'assistant', text: 'a' }, { role: 'user', text: 'u' }, { role: 'assistant', text: 'b' }, { role: 'user', text: 'u2' }] });
     expect(lastAssistant(text)).toBe('b');
     expect(lastAssistant('nope')).toBeNull();
+  });
+});
+
+describe('watch-only orchestrator ledger', () => {
+  const t0 = '2026-01-01T00:00:00.000Z';
+  const t1 = '2026-01-01T00:01:00.000Z';
+  const t2 = '2026-01-01T00:02:00.000Z';
+
+  it('parses orchestrate, status and stop', () => {
+    expect(parseArgs('orchestrate "ship the fix"')).toEqual({ cmd: 'orchestrate', goal: 'ship the fix' });
+    expect(parseArgs('orchestrate')).toEqual({ cmd: 'orchestrate-status' });
+    expect(parseArgs('orchestrate stop')).toEqual({ cmd: 'orchestrate-stop' });
+  });
+
+  it('records every other session, escalates once per wait, and logs changes', () => {
+    let l = newLedger('ship the fix', SELF, t0);
+    expect(l.runId).toBe('2026-01-01T00-00-00-000Z-ship-the-fix');
+    expect(l.mode).toBe('watch-only');
+    const fleet = [row(SELF, 'me', 'busy'), row(id(1), 'w', 'idle'), row(id(2), 'b', 'busy')];
+    const waitOn = (ids: string[]) => (sid: string) => (ids.includes(sid) ? 'needs-attention' : null);
+
+    let r = tickLedger(l, fleet, waitOn([id(1)]), SELF, t1);
+    expect(Object.keys(r.ledger.sessions).sort()).toEqual([id(1), id(2)]);
+    expect(r.newlyWaiting).toEqual(['w']);
+    expect(r.ledger.escalations).toHaveLength(1);
+    l = r.ledger;
+
+    // Still waiting: no second escalation; `since` keeps the first time.
+    r = tickLedger(l, fleet, waitOn([id(1)]), SELF, t2);
+    expect(r.newlyWaiting).toEqual([]);
+    expect(r.ledger.escalations).toHaveLength(1);
+    expect(r.ledger.sessions[id(1)]?.since).toBe(t1);
+    expect(r.ledger.ticks).toBe(2);
+
+    // Answered and one session gone: a change line and a stopped line.
+    r = tickLedger(r.ledger, [row(id(1), 'w', 'busy')], () => null, SELF, t2);
+    const texts = r.ledger.events.map((e) => e.text);
+    expect(texts).toContain('w: waiting → working');
+    expect(texts).toContain('b: stopped running');
+    expect(formatLedger(r.ledger, 'x.json')).toContain('nothing needs you');
   });
 });

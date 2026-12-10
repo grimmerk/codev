@@ -223,6 +223,9 @@ export type Parsed =
   | { cmd: 'copy' }
   | { cmd: 'waiting' }
   | { cmd: 'ask'; target: string; question: string }
+  | { cmd: 'orchestrate'; goal: string }
+  | { cmd: 'orchestrate-status' }
+  | { cmd: 'orchestrate-stop' }
   | { cmd: 'help' };
 
 export const parseArgs = (args: string): Parsed => {
@@ -231,6 +234,11 @@ export const parseArgs = (args: string): Parsed => {
   const [head, ...rest] = text.split(/\s+/);
   if (head === 'copy') return { cmd: 'copy' };
   if (head === 'waiting') return { cmd: 'waiting' };
+  if (head === 'orchestrate') {
+    const goal = unquote(rest.join(' '));
+    if (goal === 'stop') return { cmd: 'orchestrate-stop' };
+    return goal ? { cmd: 'orchestrate', goal } : { cmd: 'orchestrate-status' };
+  }
   if (head === 'ask') {
     const ask = parseAsk(text.slice(head.length));
     return ask ? { cmd: 'ask', ...ask } : { cmd: 'help' };
@@ -248,6 +256,7 @@ export const HELP = [
   '/codev ask <title|id> <question> — ask a running session (via SendMessage)',
   '/codev find <text> — search transcripts',
   "/codev copy — copy this session's reference",
+  '/codev orchestrate <goal> — WATCH-ONLY run: a ledger of every session, reports what needs you (stop: /codev orchestrate stop)',
   'A title with spaces goes in quotes: /codev ask "release notes" is it done?',
 ].join('\n');
 
@@ -394,4 +403,95 @@ export const lastAssistant = (text: string): string | null => {
     // Not the CLI's shape.
   }
   return null;
+};
+
+
+// ---- Watch-only orchestrator prototype (ORCHESTRATOR.md §9) ----
+// No spawning, no sending: it records the fleet in a ledger and reports the
+// sessions that need the person. Everything else needs their approval first.
+
+export type LedgerSession = { title: string; account: string; state: Bucket; since: string; lastActivity: string | null };
+
+export type Ledger = {
+  schema: 1;
+  mode: 'watch-only';
+  runId: string;
+  goal: string;
+  orchestrator: { sessionId: string | null };
+  startedAt: string;
+  updatedAt: string;
+  ticks: number;
+  sessions: Record<string, LedgerSession>;
+  escalations: { at: string; sessionId: string; title: string; why: string }[];
+  events: { at: string; text: string }[];
+};
+
+export const newLedger = (goal: string, selfId: string | null, nowIso: string): Ledger => ({
+  schema: 1,
+  mode: 'watch-only',
+  runId: `${nowIso.replace(/[:.]/g, '-')}-${goal.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'run'}`,
+  goal,
+  orchestrator: { sessionId: selfId },
+  startedAt: nowIso,
+  updatedAt: nowIso,
+  ticks: 0,
+  sessions: {},
+  escalations: [],
+  events: [{ at: nowIso, text: 'run started (watch-only: no spawning, no sending)' }],
+});
+
+/**
+ * One tick: every running session's state into the ledger, a line per
+ * change, and an escalation for each session that newly waits on the person.
+ * Sessions that stopped running are dropped with a line. Pure.
+ */
+export const tickLedger = (
+  ledger: Ledger,
+  sessions: LiveSession[],
+  hookStatus: (sessionId: string) => string | null,
+  selfId: string | null,
+  nowIso: string,
+): { ledger: Ledger; newlyWaiting: string[] } => {
+  const next: Ledger = { ...ledger, sessions: {}, events: [...ledger.events], escalations: [...ledger.escalations] };
+  const newlyWaiting: string[] = [];
+  for (const s of sessions) {
+    if (s.sessionId === selfId) continue;
+    const state = bucketOf(s, hookStatus(s.sessionId));
+    const before = ledger.sessions[s.sessionId];
+    const name = displayName(s);
+    if (!before) next.events.push({ at: nowIso, text: `${name}: seen, ${state}` });
+    else if (before.state !== state) next.events.push({ at: nowIso, text: `${name}: ${before.state} → ${state}` });
+    if (state === 'waiting' && before?.state !== 'waiting') {
+      newlyWaiting.push(name);
+      next.escalations.push({ at: nowIso, sessionId: s.sessionId, title: name, why: 'waiting for you (permission prompt or question)' });
+    }
+    next.sessions[s.sessionId] = {
+      title: s.title,
+      account: s.account,
+      state,
+      since: before && before.state === state ? before.since : nowIso,
+      lastActivity: s.lastActivity,
+    };
+  }
+  for (const [id, old] of Object.entries(ledger.sessions)) {
+    if (!next.sessions[id]) next.events.push({ at: nowIso, text: `${old.title || id.slice(0, 8)}: stopped running` });
+  }
+  next.events = next.events.slice(-200);
+  next.ticks = ledger.ticks + 1;
+  next.updatedAt = nowIso;
+  return { ledger: next, newlyWaiting };
+};
+
+/** `/codev orchestrate` with no goal: what the run is and who needs the person. */
+export const formatLedger = (l: Ledger, path: string): string => {
+  const rows = Object.entries(l.sessions);
+  const waiting = rows.filter(([, s]) => s.state === 'waiting');
+  const working = rows.filter(([, s]) => s.state === 'working').length;
+  return [
+    `orchestrating (watch-only): ${l.goal}`,
+    `ledger: ${path} · ${l.ticks} ticks · ${rows.length} sessions (${waiting.length} waiting, ${working} working)`,
+    ...(waiting.length
+      ? ['needs you:', ...waiting.map(([id, s]) => `  ${s.title || '(untitled)'}  ${id.slice(0, 8)} ${s.account} since ${s.since.slice(11, 16)}`)]
+      : ['nothing needs you']),
+  ].join('\n');
 };

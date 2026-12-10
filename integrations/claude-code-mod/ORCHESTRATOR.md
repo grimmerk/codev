@@ -231,7 +231,14 @@ Not built yet:
 | Consistency check | pure function over the ledger, unit-tested like `core.ts` |
 | CodeV panel | the app reads the ledger file (§11) |
 
-A watch-only `/codev orchestrate <goal>` (creates the ledger, then each tick scans and records every session's state, and reports only what needs you, with **no sending and no starting**) is the next step. It is not in this PR.
+**Watch-only prototype, built:** `/codev orchestrate <goal>`.
+- It creates a ledger at `<project>/.codev-orchestrator/<run-id>.json`, a reduced form of §7 with no plan or subtasks yet, only `sessions`, `escalations` and `events`.
+- On every mod poll (15 s to 2 min) it records each running session's state, logs every change, and adds an escalation, with a toast, the first time a session starts waiting for you.
+- `/codev orchestrate` shows the run and who needs you; `/codev orchestrate stop` ends it.
+- It **spawns nothing and sends nothing**. Those steps wait for your decisions in §12.
+- A tick costs no model tokens: the mod does it, not the model.
+- A hot reload of the mod ends the run; the file stays.
+- Verified in nested sessions: a worker's permission prompt appeared as a toast and an escalation in the ledger (`idle → waiting`).
 
 ## 10. Failure modes
 
