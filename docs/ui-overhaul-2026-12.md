@@ -141,6 +141,8 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 - **Quieter second line.** A first prompt that is a slash command (`/effort`, `/rename …`) or repeats the title is not shown; a search still shows it.
 - **`N msgs` left the row**; it is in the time's tooltip. The time uses tabular digits.
 - **The selected row** has a graphite fill (`#222628`) as well as the turquoise edge. Every text colour on it clears 4.5:1 (hint text is 4.54).
+- **`unpin all`** in the pinned zone's header now behaves like a group's actions (review P5, the half grimmerk/codev#227 left): shown on hover over the header, on keyboard focus and while armed, so the destructive chip no longer sits at rest beside `only`. Measured live: opacity 0 at rest, 1 under the pointer.
+- **One name per idea** (review P10): the line that explains a match says `claude said` / `you said`, the words a `text:` search uses, instead of `match assistant` / `match reply` / `match prompt`.
 - **Chips** in the search row share one shape (`chipStyle`): 3px corners, 10px text, the state's hue.
 - **The count** ("100 sessions") is quieter and is the one item in the search row that may shrink; at the 640px minimum width it used to run past the window's edge.
 

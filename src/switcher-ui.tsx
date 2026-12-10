@@ -447,6 +447,19 @@ const globalStyles = `
     opacity: 1;
   }
 
+  /* The pinned zone's own "unpin all" follows its groups (review P5, the
+     half #227 left): shown on hover over the header, on keyboard focus and
+     while armed, so the destructive chip no longer sits at rest beside the
+     harmless "only" toggle. The palette's "Unpin all" is always there. */
+  .codev-pinned-unpin-all {
+    opacity: 0;
+  }
+  .codev-pinned-header:hover .codev-pinned-unpin-all,
+  .codev-pinned-unpin-all:focus-visible,
+  .codev-pinned-unpin-all[data-armed] {
+    opacity: 1;
+  }
+
   /* The whole saved-list row is the click target; say so on hover. */
   .codev-list-row:hover {
     background-color: ${SURFACE.raised};
@@ -4765,7 +4778,7 @@ function SwitcherApp() {
                 lost its rows (QA). */}
             {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive &&
               (!isSearchingSessions || pinnedOnlyActive) && (
-              <div style={PINNED_HEADER_STYLE}>
+              <div className="codev-pinned-header" style={PINNED_HEADER_STYLE}>
                 <span
                   role="button"
                   tabIndex={0}
@@ -4794,6 +4807,8 @@ function SwitcherApp() {
                   <span
                     role="button"
                     tabIndex={0}
+                    className="codev-pinned-unpin-all"
+                    data-armed={confirmUnpinAll || undefined}
                     data-tip={
                       confirmUnpinAll
                         ? `Click again to unpin all ${pinnedRows.length} — you can undo it for a few seconds`
@@ -5564,7 +5579,16 @@ function SwitcherApp() {
                         lines.push(
                           <div key={`why-${field}`} style={lineStyle}>
                             <span style={SNIPPET_LINE_STYLE}>
-                              <span style={SNIPPET_MARKER_STYLE}>match {field}</span>{' '}
+                              <span style={SNIPPET_MARKER_STYLE}>
+                                {/* One name per idea (review P10): a text:
+                                    search already says "claude said" /
+                                    "you said" for the same thing. */}
+                                {field === 'assistant' || field === 'reply'
+                                  ? 'claude said'
+                                  : field === 'prompt'
+                                    ? 'you said'
+                                    : `match ${field}`}
+                              </span>{' '}
                               <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(text, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                             </span>
                           </div>,
