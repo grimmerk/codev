@@ -154,7 +154,9 @@ proposal, which is kept below as the rejected-options record):
 - Hovering a session row reveals a 📌 button on the right; click toggles; pinned rows show a
   persistent small ★.
 - Top of the Sessions list: a "📌 Pinned (N)" header, rows fully reuse the existing session
-  row (status dot / badges / PR / title all intact).
+  row (status dot / badges / PR / title all intact). The header heads the zone: while a
+  search covers the whole list (pins inline among the results) it is not shown; in the
+  pinned-only scope it stays and counts the matches, `Pinned (2 of 5)` (QA, 2026-12).
 - **Zone-only, not dual placement**: pinning MOVES the session into the zone; the timeline
   keeps no duplicate. (User verdict during PR #136 live testing: the duplicate was more noise
   than signal. The original proposal — and Notion's favorites — kept both.)
