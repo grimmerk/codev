@@ -129,6 +129,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 ### 5.1 Header
 
 - "Dev Hub" and "normal mode / menu bar mode" are gone; the mode is in the `CodeV` and `⤢` tooltips. The header is 4px shorter.
+- The tabs are a `tablist` of `tab`s with `aria-selected` for screen readers, and lost their inline `outline: none`, so the shared focus ring shows on them.
 - The tabs are a segmented control on the list colour, with the active tab filled turquoise and dark ink (7.4:1, was 2.3:1).
 - Settings was the heaviest thing in the header (bold 14px, filled). It is now a quiet outlined control the height of the tabs, `⚙ Settings`, filled only while open (review P11).
 - With Projects hidden (§ 6), the tab control shows Sessions and Term only.
@@ -136,14 +137,15 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 ### 5.2 Sessions list
 
 - **Title first.** A row with a custom title reads `title  project [branch]`: the title in primary 14px, the project after it in secondary 12px. A row without a title shows the project as its title, as before. The title is no longer green, so green means only "live".
-- **Status dots.** Working is blue, waiting is orange and 8px (bigger than the others, so it is found by size as well as hue), idle is green, no status yet is grey (it was purple). The dot centres on the title line.
+- **Status dots.** Working is blue and waiting is orange, both 8px (the two states that change by themselves, found by size as well as hue), idle is green, no status yet is grey (it was purple). The dot centres on the title line. With the system's *Reduce motion* on, the dots no longer pulse or blink.
 - **The waiting chip.** When a running session waits for you, the search row shows `N waiting` in orange. A click (or Enter on it) searches `is:waiting`; again shows every session.
 - **Waiting first in the live scope.** With `● live` on, sessions waiting for you come first; each half keeps its order (`isWaiting` in `src/session-list-view.ts`, tested and mutation-checked).
+- **One waiting rule.** The chip's count, `is:waiting`, waiting-first and compact rows all use `effectiveStatus` (`src/session-search.ts`): needs-attention, unless the session's terminal is gone. A second review found the chip said "2 waiting" while its click listed 3; that cannot happen now (tested, mutation-checked). With its filter on and nothing waiting, the chip reads `none waiting` in plain grey, and the empty list says *Nothing is waiting for you* (likewise for `is:working` and `is:idle`) instead of "try fewer words".
 - **`is:waiting`, `is:working`, `is:idle`** join the search syntax (`src/session-search.ts`, same single compiled matcher; aliases `is:attention`, `is:busy`). Only a running session matches them; the list re-filters when a status changes. The `?` cheat sheet lists them.
-- **Compact rows (default).** A row is its title line only. The prompt and reply lines open on the keyboard-selected row, on a waiting session, and on every row while searching (they say why a row matched). Moving the mouse selects rows but does not open them, so the list does not reflow under the pointer — the problem that stopped P7 in the review. 13–14 rows fit at 800×600, against 6–7. Settings → Sessions → Rows → *Comfortable* brings back the old rows. Logic: `src/row-density.ts` (tested).
+- **Compact rows (default).** A row is its title line only. The prompt and reply lines open on the keyboard-selected row and on a waiting session. While searching, a closed row shows its first "why it matched" line and a `+N` (a prompt or reply that matched is named on that line, since the row does not show it); the open row shows everything. Clearing the search closes the open row. Moving the mouse selects rows but does not open them, so the list does not reflow under the pointer — the problem that stopped P7 in the review. 13–14 rows fit at 800×600, against 6–7. Settings → Sessions → Rows → *Comfortable* brings back the old rows. Logic: `src/row-density.ts` (tested).
 - **Quieter second line.** A first prompt that is a slash command (`/effort`, `/rename …`) or repeats the title is not shown; while searching it stays only when it holds a query word.
-- **One match line per row** (review P7). In compact mode a search hit shows its first explanation line (`match #N`, `match path`, `claude said`, …) and a `+N` chip; the keyboard-selected row shows them all. The review left P7 because a row that grew on hover would reflow the list under the pointer; opening only on a keyboard selection removes that problem.
-- **The search box keeps one width, and a wide one** (review P6, second option). `by match` and `save list…` now sit inside the right end of the box while they apply, instead of reserving width beside it. Measured at 800px: the box is 397px empty and 397px after the first letter (it was 258px both ways after #227, and 394 → 258 before that); at 640px, 237 and 244px (the count beside it changes width).
+- **One match line per row** (review P7). In compact mode a closed search hit shows its first explanation line (`match #N`, `match path`, `claude said`, …) and a `+N` chip; the keyboard-selected row shows them all. The review left P7 because a row that grew on hover would reflow the list under the pointer; opening only on a keyboard selection removes that problem.
+- **The search box keeps one width, and a wide one** (review P6, second option). `by match` and `save list…` now sit inside the right end of the box while they apply, instead of reserving width beside it. What is fixed is that typing does not change it: measured at 800px, 397px empty and 397px after the first letter (258px both ways after #227, and 394 → 258 before that). Its width does still follow the chips beside it — a second reviewer measured 405px and 344px in other states (the `N waiting` chip, the count's text) — so it is not a fixed size; a fixed flex-basis would be the next step if that drift bothers.
 - **`N msgs` left the row**; it is in the time's tooltip. The time uses tabular digits.
 - **The selected row** has a graphite fill (`#222628`) as well as the turquoise edge. Every text colour on it clears 4.5:1 (hint text is 4.54).
 - **`unpin all`** in the pinned zone's header now behaves like a group's actions (review P5, the half grimmerk/codev#227 left): shown on hover over the header, on keyboard focus and while armed, so the destructive chip no longer sits at rest beside `only`. Measured live: opacity 0 at rest, 1 under the pointer.
@@ -202,7 +204,7 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 **Proposals left for grimmer** (each changes muscle memory, so it is his call):
 
 - Order the tabs Sessions · Term · Projects. This would make the visual order disagree with `⌘1/⌘2/⌘3` unless those change too; the keys were kept.
-- Make Sessions the default tab for a fresh install (`readDefaultTab` in `src/main.ts` falls back to Projects).
+- Make Sessions the default tab (`readDefaultTab` in `src/main.ts` falls back to Projects). The second independent reviewer recommends it; it is grimmer's call.
 - Search and tabs on one line, which would give the list ~50px more.
 
 ## 7. Tray menu, tray windows, notch pill and remote page
