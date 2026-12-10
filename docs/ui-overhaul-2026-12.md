@@ -234,4 +234,5 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 - **The search row at 640px.** The box is 237px there, so its placeholder is still cut after "text: full text"; the chips beside it (`by project`, `live`, swap, lists) take the rest. Folding them into one `⋯` chip would be the next step.
 - **Spacing.** `SPACE` exists for new code; existing paddings were not moved onto it, since most are already on the 2px grid and a mass change would shift every row a pixel for no visible gain.
 - **The component split** (grimmerk/codev#208) is untouched; this work changed styles, small markup and three small modules, not component boundaries.
+- **Not seen with a real waiting session:** none waited during the run, so the `N waiting` chip, the 8px orange dot and waiting-first were checked by tests and code only.
 - **Not seen on screen:** the tray-only settings windows, the native tray menu, the notch pill, the remote page as § 7 says. Projects was seen with `~/git` as its Working Dir, but not with an IDE's recent list.
