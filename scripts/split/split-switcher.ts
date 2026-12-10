@@ -390,6 +390,9 @@ const wrap = (s: string, width: number): string[] => {
   return out;
 };
 
+/** Lines as `wc -l` counts them. */
+const lineCount = (s: string) => (s.match(/\n/g) ?? []).length;
+
 const formatTs = async (code: string, filePath: string): Promise<string> => {
   // prettier 3 is a CommonJS-compatible async API; format only text we generate.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -722,7 +725,7 @@ async function main() {
       before.set(diagKey(d), (before.get(diagKey(d)) ?? 0) + 1);
 
   // ---- 4. build new modules -------------------------------------------------------
-  const linesBefore = text.split('\n').length;
+  const linesBefore = lineCount(text);
   const ranges: [number, number][] = [];
   const created: SourceFile[] = [];
   for (const p of todo) {
@@ -836,11 +839,11 @@ async function main() {
       `the split would add TypeScript errors; nothing written:\n  - ${fresh.join('\n  - ')}`,
     );
 
-  const linesAfter = source.getFullText().split('\n').length;
+  const linesAfter = lineCount(source.getFullText());
   console.log(`\n${SOURCE}: ${linesBefore} -> ${linesAfter} lines`);
   for (const sf of created)
     console.log(
-      `  + ${path.relative(root, sf.getFilePath())}: ${sf.getFullText().split('\n').length} lines`,
+      `  + ${path.relative(root, sf.getFilePath())}: ${lineCount(sf.getFullText())} lines`,
     );
 
   if (args.dryRun) {
