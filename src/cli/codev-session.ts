@@ -1323,7 +1323,8 @@ export const runArchiveCli = async (
     o(`Archive: ${tildify(report.root)}${dryRun ? '   (dry run — nothing written)' : ''}`);
     o(
       `Transcripts: ${report.scanned} seen · ${report.upToDate} already archived · ` +
-        `${report.tooRecent} modified in the last ${ARCHIVE_MIN_AGE_DAYS} days (left for later)`,
+        `${report.tooRecent} modified too recently (left for later: ${ARCHIVE_MIN_AGE_DAYS} days, ` +
+        'or one less than cleanupPeriodDays when that is shorter)',
     );
     if (dryRun) {
       o(
@@ -1337,6 +1338,9 @@ export const runArchiveCli = async (
         `Archived ${report.archived} (${mb(report.sourceBytes)} → ${mb(report.archiveBytes)}) in ` +
           `${(report.ms / 1000).toFixed(1)} s`,
       );
+    }
+    for (const k of report.keptAside ?? []) {
+      o(`Kept a longer older copy aside (its transcript is now shorter): ${tildify(k)}`);
     }
     o(`Archive size now: ${mb(report.totalArchiveBytes)}`);
     for (const f of report.failed) deps.err(`failed: ${tildify(f.source)}: ${f.error}`);

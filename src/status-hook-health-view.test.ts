@@ -52,6 +52,23 @@ describe('hookHealthView', () => {
     ]);
   });
 
+  it('names each script that is not ok: the main one and the batch one', () => {
+    const v = hookHealthView(
+      input({
+        healthy: false,
+        script: { path: '/h/.claude/codev-status-hook.sh', state: 'outdated' },
+        scripts: [
+          { path: '/h/.claude/codev-status-hook.sh', state: 'outdated' },
+          { path: '/h/.claude/codev-status-hook-batch.sh', state: 'missing' },
+        ],
+      }),
+    );
+    expect(v.lines).toEqual([
+      '✗ The hook script is not the one this version installs (/h/.claude/codev-status-hook.sh)',
+      '✗ The hook script is missing (/h/.claude/codev-status-hook-batch.sh)',
+    ]);
+  });
+
   it('a test instance shows the state but cannot reinstall', () => {
     const v = hookHealthView(input({}, { testInstance: true }));
     expect(v.reinstall.enabled).toBe(false);

@@ -91,8 +91,12 @@ export const runTranscriptArchiveNow = (): Promise<ArchiveReport | null> => {
       console.log(
         `[transcript-archive] ${report.busy ? 'another run holds the lock' : `archived ${report.archived}`}` +
           `, ${report.upToDate} up to date, ${report.tooRecent} too recent, ${report.failed.length} failed` +
+          (report.tempsRemoved ? `, ${report.tempsRemoved} leftover temp files removed` : '') +
           `, ${(report.totalArchiveBytes / 1048576).toFixed(1)} MB in ${report.root} (${report.ms} ms)`,
       );
+      for (const k of report.keptAside) {
+        console.warn(`[transcript-archive] its transcript got shorter; kept the longer copy as ${k}`);
+      }
       for (const f of report.failed.slice(0, 5)) {
         console.warn(`[transcript-archive] ${f.source}: ${f.error}`);
       }

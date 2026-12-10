@@ -15,17 +15,22 @@
  * 1. **The source is never written.** The archiver only reads under
  *    `<config dir>/projects/`; the one write there is a restore, which
  *    creates a file that is absent and never replaces one (`link`, which
- *    fails on an existing name, not `rename`, which would replace it).
+ *    fails on an existing name, not `rename`, which would replace it). The
+ *    one delete there is a restore's own leftover temp file, matched by its
+ *    exact name (`RESTORE_TEMP`) and over a day old.
  * 2. **A copy is verified before it counts.** The compressed file is
  *    decompressed again and its SHA-256 compared with the source's before it
  *    is renamed into place — once Claude Code has deleted the source, the
- *    archive is the only copy.
+ *    archive is the only copy. It carries zstd's content checksum, so a copy
+ *    damaged later fails to decompress instead of restoring other bytes.
  * 3. **Live files are left alone.** Only transcripts not modified for
- *    `ARCHIVE_MIN_AGE_DAYS` are archived; a source that changes while it is
- *    read is discarded and picked up by a later run.
+ *    `minAgeDaysFor` the account (`ARCHIVE_MIN_AGE_DAYS`, or less under a
+ *    short `cleanupPeriodDays`) are archived; a source that changes while it
+ *    is read is discarded and picked up by a later run.
  * 4. **Freshness needs no index.** The archive file's mtime is set to the
  *    source's, and zstd records the uncompressed size in its frame header;
- *    a copy whose mtime (to the second) and size both match is up to date.
+ *    a copy whose mtime (to the second) and size both match, and that has a
+ *    checksum, is up to date.
  *
  * Sub-agent transcripts (`<slug>/<id>/subagents/`) and persisted tool
  * results (`<slug>/<id>/tool-results/`) are not archived: `claude --resume`
@@ -35,10 +40,13 @@
  * fs/zlib, no native dependency (zstd is built into Node 23.8+ — Electron
  * 41 ships Node 24).
  */
+import { execFileSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Transform, Writable } from 'stream';
+import { pipeline } from 'stream/promises';
 import * as zlib from 'zlib';
 
 // @types/node here predates zstd (Node 23.8); declare what is used.
@@ -52,7 +60,7 @@ interface ZstdZlib {
   }): NodeJS.ReadWriteStream;
   createZstdDecompress(): NodeJS.ReadWriteStream;
   zstdDecompressSync(buf: Buffer): Buffer;
-  constants: { ZSTD_c_compressionLevel: number };
+  constants: { ZSTD_c_compressionLevel: number; ZSTD_c_checksumFlag: number };
 }
 const zstd = zlib as unknown as ZstdZlib;
 
@@ -270,6 +278,15 @@ export const zstdContentSize = (head: Buffer): number | null => {
   }
 };
 
+/**
+ * Whether a zstd frame header says the frame ends with a content checksum
+ * (Content_Checksum_flag, bit 2 of the Frame_Header_Descriptor, RFC 8878
+ * §3.1.1.1.1). With it, decompression fails on a damaged copy; without it, a
+ * changed byte can decompress to other bytes of the right length.
+ */
+export const zstdHasChecksum = (head: Buffer): boolean =>
+  head.length >= 5 && head.readUInt32LE(0) === 0xfd2fb528 && ((head[4] >> 2) & 1) === 1;
+
 const readHead = (file: string): Buffer | null => {
   let fd: number | null = null;
   try {
@@ -289,8 +306,10 @@ const sameSecond = (a: number, b: number): boolean =>
 
 /**
  * Whether `archivePath` is an up-to-date copy of a source of this size and
- * mtime: same mtime to the second (the archiver sets it) and the size its
- * frame header records.
+ * mtime: same mtime to the second (the archiver sets it), the size its frame
+ * header records, and a content checksum. A copy written before copies
+ * carried one (the first nightly builds) counts as stale, so it is written
+ * again while its source still exists.
  */
 export const isArchiveFresh = (
   archivePath: string,
@@ -304,7 +323,7 @@ export const isArchiveFresh = (
   }
   if (!sameSecond(st.mtimeMs, source.mtimeMs)) return false;
   const head = readHead(archivePath);
-  return !!head && zstdContentSize(head) === source.size;
+  return !!head && zstdContentSize(head) === source.size && zstdHasChecksum(head);
 };
 
 // ---------------------------------------------------------------------------
@@ -327,22 +346,51 @@ export interface ArchivePlan {
   /** Top-level transcripts seen, in every account. */
   scanned: number;
   upToDate: number;
-  /** Modified within `ARCHIVE_MIN_AGE_DAYS`: left for a later run. */
+  /** Modified more recently than the account's minimum age: left for a later run. */
   tooRecent: number;
   /** Bytes the candidates hold uncompressed. */
   candidateBytes: number;
+  /**
+   * Temp files a restore left beside a transcript (it crashed between write
+   * and link): exactly `<id>.jsonl.codev-restore-<pid>-<hex>.tmp`, nothing else.
+   */
+  restoreTemps: string[];
 }
 
 /**
+ * How long an account's transcript must sit unmodified before it is archived:
+ * `ARCHIVE_MIN_AGE_DAYS`, or one day less than the account's
+ * `cleanupPeriodDays` when that is shorter, so a copy is made before Claude
+ * Code's cleanup deletes the file (with `cleanupPeriodDays` 7 or less, a
+ * 7-day wait would archive nothing). Never below 0.
+ */
+export const minAgeDaysFor = (accountDir: string): number => {
+  let days: unknown;
+  try {
+    days = JSON.parse(fs.readFileSync(path.join(accountDir, 'settings.json'), 'utf-8'))
+      ?.cleanupPeriodDays;
+  } catch {
+    return ARCHIVE_MIN_AGE_DAYS;
+  }
+  if (typeof days !== 'number' || !Number.isFinite(days)) return ARCHIVE_MIN_AGE_DAYS;
+  return Math.max(0, Math.min(ARCHIVE_MIN_AGE_DAYS, days - 1));
+};
+
+/** `tempName(<dir>/<id>.jsonl, 'codev-restore')`, and nothing else. */
+const RESTORE_TEMP =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl\.codev-restore-\d+-[0-9a-f]{8}\.tmp$/i;
+
+/**
  * What a run would do: every top-level `<config>/projects/<slug>/<id>.jsonl`
- * of every account, older than `minAgeMs`, whose archive copy is missing or
- * stale. Reads directory listings and stats only.
+ * of every account, older than `minAgeMs` (by default each account's
+ * `minAgeDaysFor`), whose archive copy is missing or stale. Reads directory
+ * listings and stats only.
  */
 export const planArchive = (
   accounts: ArchiveAccount[],
   root: string,
   now: number,
-  minAgeMs: number = ARCHIVE_MIN_AGE_DAYS * DAY_MS,
+  minAgeMs?: number,
 ): ArchivePlan => {
   const plan: ArchivePlan = {
     candidates: [],
@@ -350,6 +398,7 @@ export const planArchive = (
     upToDate: 0,
     tooRecent: 0,
     candidateBytes: 0,
+    restoreTemps: [],
   };
   const known = readArchiveAccounts(root);
   const seen = new Set<string>();
@@ -363,6 +412,7 @@ export const planArchive = (
     } catch {
       continue;
     }
+    const minAge = minAgeMs ?? minAgeDaysFor(account.dir) * DAY_MS;
     const accountArchive = known.get(account.dir);
     for (const slug of slugs) {
       if (!slug.isDirectory()) continue;
@@ -373,6 +423,10 @@ export const planArchive = (
         continue;
       }
       for (const f of files) {
+        if (f.isFile() && RESTORE_TEMP.test(f.name)) {
+          plan.restoreTemps.push(path.join(projects, slug.name, f.name));
+          continue;
+        }
         if (!f.isFile() || !f.name.endsWith('.jsonl')) continue;
         const sessionId = f.name.slice(0, -'.jsonl'.length);
         if (!SESSION_ID.test(sessionId)) continue;
@@ -384,7 +438,7 @@ export const planArchive = (
           continue;
         }
         plan.scanned++;
-        if (now - st.mtimeMs < minAgeMs) {
+        if (now - st.mtimeMs < minAge) {
           plan.tooRecent++;
           continue;
         }
@@ -415,60 +469,116 @@ export const planArchive = (
 // Archive one
 // ---------------------------------------------------------------------------
 
-const hashStream = (
-  input: NodeJS.ReadableStream,
-): Promise<{ hash: string; bytes: number }> =>
-  new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    let bytes = 0;
-    input.on('data', (d: Buffer) => {
-      h.update(u8(d));
-      bytes += d.length;
-    });
-    input.on('error', reject);
-    input.on('end', () => resolve({ hash: h.digest('hex'), bytes }));
+/** A pass-through stage that hashes what flows through it. */
+const hashingTap = () => {
+  const h = crypto.createHash('sha256');
+  let bytes = 0;
+  const stream = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      h.update(u8(chunk));
+      bytes += chunk.length;
+      cb(null, chunk);
+    },
   });
+  return { stream, digest: () => ({ hash: h.digest('hex'), bytes }) };
+};
+
+/** The end of a pipeline whose bytes are only hashed. */
+const discard = (): Writable =>
+  new Writable({
+    write(_chunk, _enc, cb) {
+      cb();
+    },
+  });
+
+/** `<id>.jsonl.<seconds>.zst`: a longer older copy, kept aside (see archiveOne). */
+const keptAsideName = (target: string, mtimeMs: number, n: number): string =>
+  `${target.slice(0, -ARCHIVE_SUFFIX.length)}.jsonl.${Math.floor(mtimeMs / 1000)}${n > 1 ? `-${n}` : ''}.zst`;
+
+/**
+ * When the copy in place holds MORE bytes than the one about to replace it
+ * (the transcript was cut short or rewritten), move it aside under
+ * `keptAsideName` instead of losing it: the archive exists to outlive the
+ * source. Lookups go by `<id>.jsonl.zst` only, so the kept copy is never
+ * restored by itself; it is there to recover by hand. Returns its path.
+ */
+const setAsideLongerCopy = (target: string, newSize: number): string | null => {
+  const head = readHead(target);
+  const old = head ? zstdContentSize(head) : null;
+  if (old === null || old <= newSize) return null;
+  const mtimeMs = fs.statSync(target).mtimeMs;
+  for (let n = 1; ; n++) {
+    const kept = keptAsideName(target, mtimeMs, n);
+    try {
+      fs.linkSync(target, kept); // never replaces an earlier kept copy
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw e;
+    }
+    fs.unlinkSync(target);
+    return kept;
+  }
+};
+
+export interface ArchiveOneResult {
+  /** The copy's size on disk. */
+  bytes: number;
+  /** A longer older copy moved aside rather than replaced, if any. */
+  keptAside: string | null;
+}
 
 /**
  * Compress `c.source` into `target` and verify it. Resolves with the archive's
- * size; rejects (leaving nothing behind) when the source changed while it was
- * read, or the copy does not decompress to the same bytes.
+ * size; rejects (leaving nothing behind) when the source changed or vanished
+ * while it was read, or the copy does not decompress to the same bytes.
  */
-export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<number> => {
+export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<ArchiveOneResult> => {
   mkdirPrivate(path.dirname(target));
   const tmp = tempName(target, 'archive');
   try {
-    const src = fs.createReadStream(c.source);
-    const comp = zstd.createZstdCompress({
-      params: { [zstd.constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL },
-      // Recorded in the frame header — the freshness check reads it back —
-      // and enforced: a source that grows while it is read fails here.
-      pledgedSrcSize: c.size,
-    });
-    const out = fs.createWriteStream(tmp, { flags: 'wx', mode: FILE_MODE });
-    const sourceHash = hashStream(src);
-    await new Promise<void>((resolve, reject) => {
-      src.on('error', reject);
-      comp.on('error', reject);
-      out.on('error', reject);
-      out.on('finish', () => resolve());
-      src.pipe(comp).pipe(out);
-    });
-    const read = await sourceHash;
+    // One pipeline: an error anywhere (the source deleted by Claude Code's
+    // cleanup between the plan and this read, a full disk) rejects this one
+    // promise and destroys every stage — nothing is left unhandled.
+    const source = hashingTap();
+    await pipeline(
+      fs.createReadStream(c.source),
+      source.stream,
+      zstd.createZstdCompress({
+        params: {
+          [zstd.constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL,
+          // A checksum of the content, checked by every decompression: a
+          // damaged copy fails instead of restoring other bytes.
+          [zstd.constants.ZSTD_c_checksumFlag]: 1,
+        },
+        // Recorded in the frame header — the freshness check reads it back —
+        // and enforced: a source that grows while it is read fails here.
+        pledgedSrcSize: c.size,
+      }),
+      fs.createWriteStream(tmp, { flags: 'wx', mode: FILE_MODE }),
+    );
+    const read = source.digest();
     const after = fs.statSync(c.source);
     if (read.bytes !== c.size || after.size !== c.size || after.mtimeMs !== c.mtimeMs) {
       throw new Error('source changed while it was read');
     }
-    const back = await hashStream(fs.createReadStream(tmp).pipe(zstd.createZstdDecompress()));
+    const copy = hashingTap();
+    await pipeline(fs.createReadStream(tmp), zstd.createZstdDecompress(), copy.stream, discard());
+    const back = copy.digest();
     if (back.hash !== read.hash || back.bytes !== read.bytes) {
       throw new Error('archive copy does not decompress to the source');
     }
     const mtime = new Date(c.mtimeMs);
     fs.utimesSync(tmp, mtime, mtime);
+    const keptAside = setAsideLongerCopy(target, c.size);
     // Replacing an older copy of the archive's own file is fine; the source
     // is never a rename target.
-    fs.renameSync(tmp, target);
-    return fs.statSync(target).size;
+    try {
+      fs.renameSync(tmp, target);
+    } catch (e) {
+      if (keptAside) fs.renameSync(keptAside, target); // put it back
+      throw e;
+    }
+    return { bytes: fs.statSync(target).size, keptAside };
   } catch (e) {
     unlinkQuiet(tmp);
     throw e;
@@ -488,6 +598,10 @@ export interface ArchiveReport {
   /** Copies written (or, on a dry run, that would be). */
   archived: number;
   failed: { source: string; error: string }[];
+  /** Longer older copies moved aside instead of replaced by a shorter source. */
+  keptAside: string[];
+  /** Leftover temp files of a crashed run or restore, older than a day, deleted. */
+  tempsRemoved: number;
   /** Uncompressed bytes of what was (or would be) archived. */
   sourceBytes: number;
   /** Compressed bytes written; on a dry run, a projection at MEASURED_RATIO. */
@@ -523,6 +637,47 @@ const treeBytes = (dir: string): number => {
   return total;
 };
 
+/** A temp file older than this is a crashed run's leftover, not one being written. */
+const TEMP_MAX_AGE_MS = DAY_MS;
+/** `tempName(…, 'archive' | 'view')` in the archive. */
+const ARCHIVE_TEMP = /\.(archive|view)-\d+-[0-9a-f]{8}\.tmp$/;
+
+/** Delete `file` when it is a regular file last modified over a day before `now`. */
+const removeIfOld = (file: string, now: number): boolean => {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || now - st.mtimeMs < TEMP_MAX_AGE_MS) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The archive's own leftover temp files (a run or a view killed mid-write),
+ * in `<root>/<account>/<slug>/` and `<root>/.view-cache/`. Returns how many
+ * were deleted.
+ */
+const sweepArchiveTemps = (root: string, now: number): number => {
+  let removed = 0;
+  const sweep = (dir: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && depth > 0) sweep(p, depth - 1);
+      else if (e.isFile() && ARCHIVE_TEMP.test(e.name) && removeIfOld(p, now)) removed++;
+    }
+  };
+  sweep(root, 2);
+  return removed;
+};
+
 const pidAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -533,41 +688,163 @@ const pidAlive = (pid: number): boolean => {
 };
 
 /**
- * One run at a time across processes (the app and `codev session archive`):
- * a lock file holding the owner's pid. A lock whose pid is gone is stale and
- * taken over. Returns a release function, or null when another run holds it.
+ * When a process started (ms since the epoch, to the second), from `ps`'s
+ * elapsed time; null when `ps` cannot tell (no such process, no `ps`).
+ * Run only when a lock's owner is alive, so not on the normal path.
  */
-export const acquireLock = (root: string): (() => void) | null => {
+export const processStartMs = (pid: number, now: number = Date.now()): number | null => {
+  let out: string;
+  try {
+    out = execFileSync('ps', ['-o', 'etime=', '-p', String(pid)], {
+      encoding: 'utf-8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+  // [[dd-]hh:]mm:ss
+  const m = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(out);
+  if (!m) return null;
+  const [, d, h, min, s] = m;
+  const secs = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(min)) * 60 + Number(s);
+  return now - secs * 1000;
+};
+
+/** When the machine booted (ms since the epoch, to about a second). */
+const bootTimeMs = (): number => Date.now() - os.uptime() * 1000;
+/** When this process started. */
+const ownStartMs = (): number => Date.now() - process.uptime() * 1000;
+
+/** How far apart two readings of one start time may be (ps reports whole seconds). */
+const START_SLACK_MS = 5000;
+const BOOT_SLACK_MS = 60_000;
+
+/** The tokens of the locks this process holds now. */
+const heldLocks = new Set<string>();
+
+interface LockOwner {
+  pid: number;
+  /** The owner's process start, to tell a reused pid. */
+  start?: number;
+  /** The machine's boot time when written: a lock from before a reboot is stale. */
+  boot?: number;
+  /** Random, per acquisition: tells this process's own live lock from a dead one with its pid. */
+  token?: string;
+}
+
+const parseLock = (text: string): LockOwner | null => {
+  try {
+    const o = JSON.parse(text);
+    if (o && Number.isInteger(o.pid) && o.pid > 0) return o as LockOwner;
+  } catch {
+    // a plain pid (the first nightly builds)
+  }
+  const pid = parseInt(text, 10);
+  return Number.isInteger(pid) && pid > 0 ? { pid } : null;
+};
+
+export interface LockDeps {
+  /** `processStartMs` by default. */
+  processStart?: (pid: number) => number | null;
+  /** The boot time now; `bootTimeMs` by default. */
+  bootTime?: () => number;
+}
+
+/**
+ * Whether a lock's owner still holds it. A pid alone is not enough: after a
+ * crash or a reboot the pid can belong to another process — or to this one,
+ * restarted — and a lock trusted on its pid alone stops archiving for good.
+ */
+const ownerHoldsLock = (owner: LockOwner | null, deps: LockDeps): boolean => {
+  if (!owner) return false;
+  if (owner.pid === process.pid) return !!owner.token && heldLocks.has(owner.token);
+  if (!pidAlive(owner.pid)) return false;
+  if (owner.boot !== undefined && Math.abs(owner.boot - (deps.bootTime ?? bootTimeMs)()) > BOOT_SLACK_MS) {
+    return false;
+  }
+  if (owner.start !== undefined) {
+    const start = (deps.processStart ?? processStartMs)(owner.pid);
+    // When ps cannot tell, the live pid wins: a skipped run costs less than two at once.
+    if (start !== null && Math.abs(start - owner.start) > START_SLACK_MS) return false;
+  }
+  return true;
+};
+
+/**
+ * One run at a time across processes (the app and `codev session archive`):
+ * a lock file naming the owner — pid, process start, boot time and a token.
+ * A lock whose owner is gone (dead pid, a pid reused by another process or by
+ * this one, a lock from before a reboot) is stale and taken over. Returns a
+ * release function, or null when another run holds it.
+ */
+export const acquireLock = (root: string, deps: LockDeps = {}): (() => void) | null => {
   mkdirPrivate(root);
   const lock = path.join(root, LOCK_FILE);
   for (let attempt = 0; attempt < 2; attempt++) {
+    const token = crypto.randomBytes(8).toString('hex');
+    const text = JSON.stringify({
+      pid: process.pid,
+      start: Math.round(ownStartMs()),
+      boot: Math.round((deps.bootTime ?? bootTimeMs)()),
+      token,
+    });
     try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: FILE_MODE });
+      fs.writeFileSync(lock, text, { flag: 'wx', mode: FILE_MODE });
+      heldLocks.add(token);
       return () => {
+        heldLocks.delete(token);
         try {
-          if (fs.readFileSync(lock, 'utf-8') === String(process.pid)) fs.unlinkSync(lock);
+          if (fs.readFileSync(lock, 'utf-8') === text) fs.unlinkSync(lock);
         } catch {
           // already gone
         }
       };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      let owner = NaN;
+      let seen: string | null = null;
       try {
-        owner = parseInt(fs.readFileSync(lock, 'utf-8'), 10);
+        seen = fs.readFileSync(lock, 'utf-8');
       } catch {
         // vanished between the two calls: retry
       }
-      if (Number.isFinite(owner) && owner > 0 && pidAlive(owner)) return null;
+      if (seen !== null) {
+        if (ownerHoldsLock(parseLock(seen), deps)) return null;
+        // Still the same stale lock (not one another run just took over)?
+        try {
+          if (fs.readFileSync(lock, 'utf-8') !== seen) continue;
+        } catch {
+          continue;
+        }
+      }
       unlinkQuiet(lock);
     }
   }
   return null;
 };
 
-const isInside = (child: string, parent: string): boolean => {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+/**
+ * The real path of `p`, resolving symlinks; for a path that does not exist
+ * yet (an archive root not created), its nearest existing ancestor's real
+ * path joined with the rest.
+ */
+const realpathLoose = (p: string): string => {
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(realpathLoose(parent), path.basename(abs));
+  }
+};
+
+/** Whether `child` is `parent` or under it, after symlinks on both sides. */
+export const isInside = (child: string, parent: string): boolean => {
+  const rel = path.relative(realpathLoose(parent), realpathLoose(child));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+  );
 };
 
 /**
@@ -587,6 +864,7 @@ export interface RunArchiveOptions {
   accounts: ArchiveAccount[];
   root?: string;
   now?: number;
+  /** One minimum age for every account, instead of each account's `minAgeDaysFor`. */
   minAgeMs?: number;
   dryRun?: boolean;
   /** Checked between files; true stops the run (the app quitting, the setting turned off). */
@@ -595,13 +873,16 @@ export interface RunArchiveOptions {
   pauseMs?: number;
   /** Called after each file. */
   onProgress?: (done: number, total: number) => void;
+  /** The lock's process checks; tests stand them in. */
+  lock?: LockDeps;
 }
 
 /** Archive every transcript that needs it, one file at a time. Never throws for one file. */
 export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport> => {
   const started = Date.now();
   const root = opts.root ?? archiveRoot();
-  const plan = planArchive(opts.accounts, root, opts.now ?? Date.now(), opts.minAgeMs);
+  const now = opts.now ?? Date.now();
+  const plan = planArchive(opts.accounts, root, now, opts.minAgeMs);
   const report: ArchiveReport = {
     root,
     dryRun: !!opts.dryRun,
@@ -610,6 +891,8 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
     tooRecent: plan.tooRecent,
     archived: 0,
     failed: [],
+    keptAside: [],
+    tempsRemoved: 0,
     sourceBytes: 0,
     archiveBytes: 0,
     totalArchiveBytes: 0,
@@ -627,7 +910,7 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
   }
   if (!zstdAvailable()) throw new Error('this Node has no zstd (needs Node 23.8 or later)');
   assertOutsideAccounts(root, opts.accounts);
-  const release = acquireLock(root);
+  const release = acquireLock(root, opts.lock);
   if (!release) {
     report.busy = true;
     report.stopped = true;
@@ -635,6 +918,8 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
     return report;
   }
   try {
+    report.tempsRemoved = sweepArchiveTemps(root, now);
+    for (const t of plan.restoreTemps) if (removeIfOld(t, now)) report.tempsRemoved++;
     let done = 0;
     for (const c of plan.candidates) {
       if (opts.shouldStop?.()) {
@@ -644,7 +929,9 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
       try {
         const accountDir = ensureAccountDir(root, c.account);
         const target = path.join(accountDir, c.slug, c.sessionId + ARCHIVE_SUFFIX);
-        report.archiveBytes += await archiveOne(c, target);
+        const r = await archiveOne(c, target);
+        report.archiveBytes += r.bytes;
+        if (r.keptAside) report.keptAside.push(r.keptAside);
         report.archived++;
         report.sourceBytes += c.size;
       } catch (e) {

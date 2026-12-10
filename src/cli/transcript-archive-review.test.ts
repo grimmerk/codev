@@ -1,0 +1,335 @@
+/**
+ * Findings of an independent review of the transcript archive (#204, #215):
+ * a source that vanishes mid-run, a stale lock whose pid is alive, damaged
+ * copies, a short cleanupPeriodDays, root/config-dir overlap through `..foo`
+ * and symlinks, leftover temp files, and a source that got shorter.
+ * Temp dirs only; synthetic transcripts.
+ */
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as zlib from 'zlib';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  acquireLock,
+  ARCHIVE_SUFFIX,
+  ArchiveAccount,
+  archiveOne,
+  assertOutsideAccounts,
+  createArchiveIndex,
+  isArchiveFresh,
+  materializeForView,
+  minAgeDaysFor,
+  planArchive,
+  processStartMs,
+  restoreTranscript,
+  runArchive,
+  viewCacheDir,
+  zstdHasChecksum,
+} from './transcript-archive';
+
+const ID_A = 'bbbbbbbb-0000-4000-8000-000000000001';
+const ID_B = 'bbbbbbbb-0000-4000-8000-000000000002';
+const SLUG = '-Users-someone-acme-app';
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 11, 10);
+
+let tmp: string;
+let root: string;
+let main: ArchiveAccount;
+
+const lines = (id: string, n: number): string =>
+  Array.from({ length: n }, (_, i) =>
+    JSON.stringify({ type: i % 2 ? 'assistant' : 'user', uuid: `u${i}`, sessionId: id, message: { content: `line ${i}` } }),
+  ).join('\n') + '\n';
+
+const writeSource = (id: string, body: string | Buffer, ageDays: number, account = main): string => {
+  const dir = path.join(account.dir, 'projects', SLUG);
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, `${id}.jsonl`);
+  fs.writeFileSync(p, body as any);
+  const t = new Date(NOW - ageDays * DAY);
+  fs.utimesSync(p, t, t);
+  return p;
+};
+const archivePathOf = (id: string) => path.join(root, 'main', SLUG, id + ARCHIVE_SUFFIX);
+const setAge = (p: string, ageMs: number) => {
+  const t = new Date(NOW - ageMs);
+  fs.utimesSync(p, t, t);
+};
+
+beforeEach(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-archive-review-')));
+  root = path.join(tmp, 'archive');
+  main = { label: 'main', dir: path.join(tmp, 'claude') };
+});
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// Finding 1: the source hash promise was left unhandled when the read failed
+// first, and plain Node exits on an unhandled rejection — with the lock held.
+describe('a source that disappears mid-run', () => {
+  it('fails that file only: no unhandled rejection, the lock released, nothing left behind', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const a = writeSource(ID_A, lines(ID_A, 50), 30);
+      const b = writeSource(ID_B, lines(ID_B, 50), 30);
+      // Claude Code's cleanup deletes the other one between the plan and its read.
+      const r = await runArchive({
+        accounts: [main],
+        root,
+        now: NOW,
+        onProgress: (done) => {
+          if (done === 1) for (const p of [a, b]) if (fs.existsSync(p) && !fs.existsSync(archivePathOf(path.basename(p, '.jsonl')))) fs.unlinkSync(p);
+        },
+      });
+      await new Promise((res) => setTimeout(res, 50));
+      expect(unhandled).toEqual([]);
+      expect(r.archived).toBe(1);
+      expect(r.failed).toHaveLength(1);
+      expect(r.failed[0].error).toMatch(/ENOENT/);
+      expect(fs.existsSync(path.join(root, '.lock'))).toBe(false);
+      const slugDir = path.join(root, 'main', SLUG);
+      expect(fs.readdirSync(slugDir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('archiveOne rejects for a missing source and leaves no temp file', async () => {
+    const gone = path.join(main.dir, 'projects', SLUG, `${ID_A}.jsonl`);
+    const target = archivePathOf(ID_A);
+    await expect(
+      archiveOne({ account: main, slug: SLUG, sessionId: ID_A, source: gone, size: 10, mtimeMs: NOW, reason: 'missing' }, target),
+    ).rejects.toThrow(/ENOENT/);
+    expect(fs.readdirSync(path.dirname(target))).toEqual([]);
+  });
+});
+
+// Finding 2: a lock whose pid is alive was never taken over, so a pid reused
+// after a crash or a reboot (this process's own included) stopped archiving.
+describe('the lock', () => {
+  const lockFile = () => path.join(root, '.lock');
+  const writeLock = (v: unknown) => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(lockFile(), typeof v === 'string' ? v : JSON.stringify(v));
+  };
+
+  it('takes over a lock naming this process that this process does not hold', () => {
+    writeLock({ pid: process.pid, start: 1, token: 'from-before-a-restart' });
+    const release = acquireLock(root);
+    expect(release).toBeTypeOf('function');
+    release!();
+    writeLock(String(process.pid)); // the first nightly builds wrote a bare pid
+    expect(acquireLock(root)).toBeTypeOf('function');
+  });
+
+  it('still refuses while this process holds it', () => {
+    const release = acquireLock(root)!;
+    expect(acquireLock(root)).toBeNull();
+    release();
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
+
+  it('takes over a live pid whose process started at another time (a reused pid)', () => {
+    const other = process.ppid;
+    const started = 1_700_000_000_000;
+    writeLock({ pid: other, start: started, token: 't' });
+    expect(acquireLock(root, { processStart: () => started + 2000 })).toBeNull(); // the same process
+    const release = acquireLock(root, { processStart: () => started + 3_600_000 });
+    expect(release).toBeTypeOf('function');
+    expect(JSON.parse(fs.readFileSync(lockFile(), 'utf-8')).pid).toBe(process.pid);
+    release!();
+  });
+
+  it('takes over a lock written before a reboot', () => {
+    writeLock({ pid: process.ppid, boot: NOW - 10 * DAY, token: 't' });
+    expect(acquireLock(root, { bootTime: () => NOW - 10 * DAY })).toBeNull();
+    expect(acquireLock(root, { bootTime: () => NOW - DAY })).toBeTypeOf('function');
+  });
+
+  it('a live owner with its real start time keeps the lock (real ps)', () => {
+    const start = processStartMs(process.ppid);
+    expect(start).not.toBeNull();
+    writeLock({ pid: process.ppid, start, token: 't' });
+    expect(acquireLock(root)).toBeNull();
+  });
+
+  it('processStartMs agrees with this process’s own start, and is null for no process', () => {
+    const own = Date.now() - process.uptime() * 1000;
+    expect(Math.abs(processStartMs(process.pid)! - own)).toBeLessThan(5000);
+    expect(processStartMs(999_999_999)).toBeNull();
+  });
+});
+
+// Finding 4: without a content checksum a changed byte can decompress to
+// other bytes of the right length, and would be restored into ~/.claude.
+describe('damaged copies', () => {
+  // Random bytes do not compress: zstd stores them raw, so a flipped byte
+  // in the middle decodes to a flipped byte of output — only a checksum sees it.
+  const randomBody = crypto.randomBytes(64 * 1024);
+
+  it('new copies carry a checksum, and a flipped byte is refused on restore and view', async () => {
+    const src = writeSource(ID_A, randomBody, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    const zst = archivePathOf(ID_A);
+    const buf = fs.readFileSync(zst);
+    expect(zstdHasChecksum(buf.subarray(0, 18))).toBe(true);
+    buf[Math.floor(buf.length / 2)] ^= 0xff;
+    fs.writeFileSync(zst, buf as any);
+    fs.unlinkSync(src);
+    const archived = createArchiveIndex(root).find([main.dir], ID_A)!;
+    expect(restoreTranscript(archived)).toMatchObject({ ok: false, reason: 'error' });
+    expect(fs.existsSync(src)).toBe(false);
+    expect(fs.readdirSync(path.dirname(src))).toEqual([]);
+    expect(() => materializeForView(archived, root)).toThrow();
+    expect(fs.readdirSync(viewCacheDir(root))).toEqual([]);
+  });
+
+  it('a copy without a checksum (written before) is stale and archived again', async () => {
+    const src = writeSource(ID_A, lines(ID_A, 100), 30);
+    const st = fs.statSync(src);
+    const zst = archivePathOf(ID_A);
+    await runArchive({ accounts: [main], root, now: NOW });
+    // Replace it with what the first nightly builds wrote: same size and mtime, no checksum.
+    const z = zlib as any;
+    fs.writeFileSync(
+      zst,
+      z.zstdCompressSync(fs.readFileSync(src), { pledgedSrcSize: st.size }) as any,
+    );
+    fs.utimesSync(zst, st.mtime, st.mtime);
+    expect(zstdHasChecksum(fs.readFileSync(zst).subarray(0, 18))).toBe(false);
+    expect(isArchiveFresh(zst, st)).toBe(false);
+    expect(planArchive([main], root, NOW).candidates.map((c) => c.reason)).toEqual(['stale']);
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.archived).toBe(1);
+    expect(zstdHasChecksum(fs.readFileSync(zst).subarray(0, 18))).toBe(true);
+    expect(isArchiveFresh(zst, st)).toBe(true);
+  });
+});
+
+// Finding 5: with cleanupPeriodDays 7 or less, a 7-day wait archived nothing.
+describe('minimum age per account', () => {
+  const settings = (v: unknown) => {
+    fs.mkdirSync(main.dir, { recursive: true });
+    fs.writeFileSync(path.join(main.dir, 'settings.json'), JSON.stringify(v));
+  };
+
+  it('is 7 days, or one less than cleanupPeriodDays, never below 0', () => {
+    expect(minAgeDaysFor(main.dir)).toBe(7); // no settings.json
+    const cases: [unknown, number][] = [
+      [30, 7], [8, 7], [7, 6], [5, 4], [1, 0], [0, 0], [-3, 0], ['5', 7], [null, 7],
+    ];
+    for (const [days, want] of cases) {
+      settings({ cleanupPeriodDays: days });
+      expect([days, minAgeDaysFor(main.dir)]).toEqual([days, want]);
+    }
+    settings({});
+    expect(minAgeDaysFor(main.dir)).toBe(7);
+  });
+
+  it('archives a 5-day-old transcript before a 6-day cleanup would delete it', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 5);
+    expect((await runArchive({ accounts: [main], root, now: NOW, dryRun: true })).archived).toBe(0);
+    settings({ cleanupPeriodDays: 6 });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r).toMatchObject({ archived: 1, tooRecent: 0 });
+  });
+});
+
+// Finding 6: `rel.startsWith('..')` took a directory named `..foo` inside the
+// config dir for one outside it, and symlinks were not resolved.
+describe('archive root overlap', () => {
+  it('refuses a root inside a directory named ..foo in the config dir', () => {
+    expect(() => assertOutsideAccounts(path.join(main.dir, '..foo'), [main])).toThrow(/overlaps/);
+    expect(() => assertOutsideAccounts(path.join(main.dir, '..foo', 'archive'), [main])).toThrow(/overlaps/);
+  });
+
+  it('allows a sibling whose name starts with ..', () => {
+    expect(() => assertOutsideAccounts(path.join(tmp, '..archive'), [main])).not.toThrow();
+  });
+
+  it('refuses a root that reaches the config dir through a symlink, on either side', () => {
+    fs.mkdirSync(path.join(main.dir, 'projects'), { recursive: true });
+    const link = path.join(tmp, 'link-to-claude');
+    fs.symlinkSync(main.dir, link);
+    expect(() => assertOutsideAccounts(path.join(link, 'archive'), [main])).toThrow(/overlaps/);
+    // The account named through the link, the root through the real path.
+    const viaLink = { label: 'main', dir: link };
+    expect(() => assertOutsideAccounts(path.join(main.dir, 'archive'), [viaLink])).toThrow(/overlaps/);
+    // A root not created yet under a symlinked parent.
+    expect(() => assertOutsideAccounts(path.join(link, 'not', 'yet'), [main])).toThrow(/overlaps/);
+  });
+});
+
+describe('leftover temp files', () => {
+  it('removes our own temp files older than a day, in the archive and beside transcripts, and nothing else', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    const slugArchive = path.join(root, 'main', SLUG);
+    const projects = path.join(main.dir, 'projects', SLUG);
+    fs.mkdirSync(viewCacheDir(root), { recursive: true });
+    const make = (p: string, ageMs: number) => {
+      fs.writeFileSync(p, 'partial');
+      setAge(p, ageMs);
+      return p;
+    };
+    const removed = [
+      make(path.join(slugArchive, `${ID_B}.jsonl.zst.archive-123-deadbeef.tmp`), 2 * DAY),
+      make(path.join(viewCacheDir(root), `${ID_B}.jsonl.view-9-0badf00d.tmp`), 3 * DAY),
+      make(path.join(projects, `${ID_B}.jsonl.codev-restore-77-cafebabe.tmp`), 2 * DAY),
+    ];
+    const kept = [
+      make(path.join(slugArchive, `${ID_B}.jsonl.zst.archive-124-deadbeef.tmp`), 60 * 60 * 1000), // being written
+      make(path.join(projects, `${ID_B}.jsonl.codev-restore-78-cafebabe.tmp`), 60 * 60 * 1000),
+      make(path.join(projects, `${ID_B}.jsonl.other-1-cafebabe.tmp`), 9 * DAY), // not ours
+      make(path.join(projects, 'notes.jsonl.codev-restore-1-cafebabe.tmp'), 9 * DAY), // not a session id
+      make(path.join(projects, `${ID_B}.jsonl.codev-restore-1-cafebabe.tmp.bak`), 9 * DAY),
+    ];
+    const dry = await runArchive({ accounts: [main], root, now: NOW, dryRun: true });
+    expect(dry.tempsRemoved).toBe(0);
+    expect([...removed, ...kept].every((p) => fs.existsSync(p))).toBe(true);
+
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.tempsRemoved).toBe(3);
+    expect(removed.filter((p) => fs.existsSync(p))).toEqual([]);
+    expect(kept.filter((p) => !fs.existsSync(p))).toEqual([]);
+  });
+});
+
+describe('a source that got shorter', () => {
+  it('keeps the longer older copy aside instead of replacing it', async () => {
+    const long = lines(ID_A, 200);
+    const src = writeSource(ID_A, long, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    const firstMtime = fs.statSync(archivePathOf(ID_A)).mtimeMs;
+
+    const short = lines(ID_A, 40);
+    writeSource(ID_A, short, 20);
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.archived).toBe(1);
+    expect(r.keptAside).toEqual([
+      path.join(root, 'main', SLUG, `${ID_A}.jsonl.${Math.floor(firstMtime / 1000)}.zst`),
+    ]);
+    const z = zlib as any;
+    expect(z.zstdDecompressSync(fs.readFileSync(r.keptAside[0])).toString()).toBe(long);
+    expect(z.zstdDecompressSync(fs.readFileSync(archivePathOf(ID_A))).toString()).toBe(short);
+    // The kept copy is not what a lookup or a restore finds.
+    fs.unlinkSync(src);
+    const found = createArchiveIndex(root).find([main.dir], ID_A)!;
+    expect(found.archivePath).toBe(archivePathOf(ID_A));
+
+    // A longer source replaces the copy as before, keeping nothing aside.
+    writeSource(ID_A, long + lines(ID_A, 5), 10);
+    const again = await runArchive({ accounts: [main], root, now: NOW });
+    expect(again).toMatchObject({ archived: 1, keptAside: [] });
+    expect(fs.readdirSync(path.join(root, 'main', SLUG)).sort()).toEqual(
+      [`${ID_A}.jsonl.${Math.floor(firstMtime / 1000)}.zst`, `${ID_A}${ARCHIVE_SUFFIX}`].sort(),
+    );
+  });
+});

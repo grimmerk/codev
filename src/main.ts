@@ -2957,7 +2957,7 @@ ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
 const installStatusHooks = () => {
   if (INSTANCE_NAME) {
     console.log(
-      '[instance] test instance: not writing ~/.claude/codev-status-hook.sh or its settings.json registration',
+      '[instance] test instance: not writing ~/.claude/codev-status-hook*.sh or their settings.json registration',
     );
     return;
   }
