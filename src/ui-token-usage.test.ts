@@ -7,8 +7,12 @@ import { describe, expect, it } from 'vitest';
 const SRC = __dirname;
 // Every renderer-side source under src/, tests excluded: the remote page
 // (src/remote-access/page.ts) builds its CSS in a .ts template too.
-const files = (readdirSync(SRC, { recursive: true }) as string[]).filter(
-  (f) => /\.(tsx?|html)$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.includes('node_modules'),
+const walk = (dir: string): string[] =>
+  readdirSync(join(SRC, dir), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+  );
+const files = walk('').filter(
+  (f) => /\.(tsx?|html)$/.test(f) && !/\.test\.tsx?$/.test(f),
 );
 const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 
