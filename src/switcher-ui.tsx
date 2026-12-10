@@ -1121,6 +1121,8 @@ function SwitcherApp() {
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // The same for "Stop process…" on a session whose terminal is gone (#94).
   const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // "Branched from" in the details (#142 C1) selects the parent's row.
+  const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
@@ -1128,6 +1130,7 @@ function SwitcherApp() {
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
     ],
+    showSession: (sessionId) => showSessionRef.current(sessionId),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -2065,6 +2068,23 @@ function SwitcherApp() {
         }),
       ),
     ];
+  };
+  showSessionRef.current = (sessionId: string): boolean => {
+    const index = displayedSessions.findIndex(
+      (s: any) => s.sessionId === sessionId && !s.__liveOrphan,
+    );
+    if (index < 0) {
+      flashBanner(
+        `The session it was branched from (${sessionId.slice(0, 8)}) is not in the list now — clear the search or the scope to see it`,
+      );
+      return false;
+    }
+    setSelectedSessionIndex(index);
+    setTimeout(
+      () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
+      0,
+    );
+    return true;
   };
   pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const pin = sessionMarks.pins[target.sessionId];

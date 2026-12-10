@@ -86,6 +86,7 @@ import {
 import { noteSwitchKilled } from './switch-notice';
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
+import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -174,6 +175,7 @@ export const invalidateSessionCache = () => {
   cachedPRLinks = null;
   cachedRecaps = null;
   cachedPRRefs = null;
+  cachedForkedFrom = null;
   enrichedFileState.clear();
   prRefBytes.clear();
   historyScanner.clear();
@@ -1937,6 +1939,10 @@ let cachedBranches: Map<string, string> | null = null;
 let cachedPRLinks: Map<string, PRLinkInfo> | null = null;
 let cachedRecaps: Map<string, RecapInfo> | null = null;
 let cachedPRRefs: Map<string, string[]> | null = null;
+// A `/branch` copy's parent id, '' for a session that is not a copy (#142
+// C1). Read from the transcript's HEAD (cli/forked-from.ts), which never
+// changes, so it is read once per session — not on every changed scan.
+let cachedForkedFrom: Map<string, string> | null = null;
 
 // Per-file enrichment scan state: a transcript unchanged since its last scan
 // (same mtime+size) is never re-grepped — the stat check IS the freshness
@@ -1969,6 +1975,7 @@ const currentEnrichmentState = (): EnrichmentState => ({
   recaps: (cachedRecaps ??= new Map()),
   prRefs: (cachedPRRefs ??= new Map()),
   prRefBytes,
+  forkedFrom: (cachedForkedFrom ??= new Map()),
 });
 
 const ensureEnrichmentLoaded = (): void => {
@@ -1988,6 +1995,7 @@ const ensureEnrichmentLoaded = (): void => {
   fill(mem.recaps, disk.recaps);
   fill(mem.prRefs, disk.prRefs);
   fill(mem.prRefBytes, disk.prRefBytes);
+  fill(mem.forkedFrom, disk.forkedFrom);
   if (disk.fileState.size > 0) {
     console.log(
       `[enrichment] cache loaded: ${disk.fileState.size} sessions in ${Date.now() - t0}ms`,
@@ -2136,6 +2144,7 @@ export const loadSessionEnrichment = async (
   const prLinks = (cachedPRLinks ??= new Map());
   const recaps = (cachedRecaps ??= new Map());
   const prRefs = (cachedPRRefs ??= new Map());
+  const forkedFrom = (cachedForkedFrom ??= new Map());
 
   const { execFile } = require('child_process');
   // Shell-free (no interpolated paths anywhere near a shell). Resolves null
@@ -2181,6 +2190,8 @@ export const loadSessionEnrichment = async (
       mtimeMs: number;
       size: number;
     }[] = [];
+    // Transcripts whose `/branch` parent is not known yet (one head read each).
+    const toReadHead: { id: string; jsonlPath: string }[] = [];
     for (const session of sessions) {
       const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
       const jsonlPath = path.join(
@@ -2214,6 +2225,11 @@ export const loadSessionEnrichment = async (
       }
       expired.set(session.sessionId, false);
       archived.set(session.sessionId, false);
+      // Outside the freshness check: an unchanged transcript whose parent was
+      // never read (a cache from before #142 C1) still gets its head read once.
+      if (!forkedFrom.has(session.sessionId)) {
+        toReadHead.push({ id: session.sessionId, jsonlPath });
+      }
       const prev = enrichedFileState.get(session.sessionId);
       // A file whose miner pass failed has state but no offset; it is
       // re-read rather than skipped forever.
@@ -2329,6 +2345,15 @@ export const loadSessionEnrichment = async (
         }
       },
     );
+    await runInBatches(toReadHead, 25, async ({ id, jsonlPath }) => {
+      const parent = await readForkedFromAsync(jsonlPath);
+      // null: unreadable, or no whole line yet — asked again next scan.
+      if (parent === null) return;
+      forkedFrom.set(id, parent === id ? '' : parent);
+      // Persisted only with the session's scan state (serializeEnrichment);
+      // marking dirty covers the unchanged transcripts of an older cache.
+      changed = true;
+    });
     if (changed) scheduleEnrichmentSave();
   };
 
@@ -2515,7 +2540,7 @@ export const getSessionIdentity = async (
   fallbackTitle?: string,
 ): Promise<SessionIdentity> => {
   const { account } = resumeAccountFor(sessionId, accountLabel);
-  return resolveSessionIdentity({
+  const identity = resolveSessionIdentity({
     sessionId,
     project,
     account,
@@ -2529,6 +2554,29 @@ export const getSessionIdentity = async (
     resumeCommand: buildResumeCommand(sessionId, accountLabel, project),
     anchorDir: getAnchorDir(),
   });
+  const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
+  return branchedFrom ? { ...identity, branchedFrom } : identity;
+};
+
+/**
+ * The `/branch` parent of a session, with its title (#142 C1): the
+ * enrichment's answer when the Sessions tab has scanned it, else one read of
+ * the transcript's head (≤64 KB). The parent is looked for under the child's
+ * project, where `/branch` leaves both; its title is '' when it has none or
+ * its transcript is gone.
+ */
+const branchedFromOf = (
+  sessionId: string,
+  project: string,
+  transcriptPath: string | null,
+  accountLabel?: string,
+): { sessionId: string; title: string } | null => {
+  let parent = cachedForkedFrom?.get(sessionId);
+  if (parent === undefined && transcriptPath) {
+    parent = readForkedFrom(transcriptPath) ?? undefined;
+  }
+  if (!parent || parent === sessionId) return null;
+  return { sessionId: parent, title: sessionTitleOf(parent, project, accountLabel) };
 };
 
 export interface OpenListMember {

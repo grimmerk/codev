@@ -43,6 +43,12 @@ export interface CachedSessionEnrichment {
   prRefs?: string[];
   /** How far the miner has read (whole lines only); the next pass starts here. */
   prRefsScannedBytes?: number;
+  /**
+   * The session a `/branch` copy was made from (#142 C1); '' for a session
+   * that is not a copy. Absent: not read yet. Optional without a version
+   * bump: an older cache simply has no answer, and the head is read once.
+   */
+  forkedFrom?: string;
 }
 
 export interface EnrichmentCacheFile {
@@ -60,6 +66,8 @@ export interface EnrichmentState {
   prRefs: Map<string, string[]>;
   /** sessionId -> bytes of the transcript already mined for PR references. */
   prRefBytes: Map<string, number>;
+  /** sessionId -> its `/branch` parent's id, or '' when it is not a copy (#142 C1). */
+  forkedFrom: Map<string, string>;
 }
 
 /**
@@ -88,10 +96,17 @@ export const serializeEnrichment = (
     if (refs && refs.length > 0) entry.prRefs = refs;
     const bytes = state.prRefBytes.get(id);
     if (bytes !== undefined && bytes > 0) entry.prRefsScannedBytes = bytes;
+    // '' is written too: it is the answer "not a copy", which spares the
+    // next launch a read of the head.
+    const parent = state.forkedFrom.get(id);
+    if (parent !== undefined) entry.forkedFrom = parent;
     sessions[id] = entry;
   }
   return { version: ENRICHMENT_CACHE_VERSION, sessions };
 };
+
+const SESSION_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isFiniteNumber = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v);
@@ -110,6 +125,7 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
     recaps: new Map(),
     prRefs: new Map(),
     prRefBytes: new Map(),
+    forkedFrom: new Map(),
   };
   if (!raw || typeof raw !== 'object') return state;
   const file = raw as Partial<EnrichmentCacheFile>;
@@ -161,6 +177,14 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
       (e.prRefsScannedBytes as number) <= e.size
     ) {
       state.prRefBytes.set(id, e.prRefsScannedBytes as number);
+    }
+    // A session id, or '' (not a copy). Anything else is dropped, so the
+    // head is read again rather than a hand-edited value being trusted.
+    if (
+      e.forkedFrom === '' ||
+      (typeof e.forkedFrom === 'string' && SESSION_ID_RE.test(e.forkedFrom) && e.forkedFrom !== id)
+    ) {
+      state.forkedFrom.set(id, e.forkedFrom);
     }
   }
   return state;
