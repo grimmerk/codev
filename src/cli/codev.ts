@@ -70,7 +70,10 @@ export const runCodev = (argv: string[], deps: CodevDeps): number => {
   if (first === 'session') {
     const code = deps.session(rest);
     // `resume --help` prints usage, not a command: no hint about "the line above".
-    const help = rest.includes('--help') || rest.includes('-h');
+    // After `--` the session parser reads `--help` as a name, so only look before it.
+    const end = rest.indexOf('--');
+    const options = end === -1 ? rest : rest.slice(0, end);
+    const help = options.includes('--help') || options.includes('-h');
     if (rest[0] === 'resume' && code === 0 && deps.stdoutIsTTY && !help) {
       deps.err(RESUME_HINT);
     }

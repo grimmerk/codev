@@ -199,7 +199,10 @@ if (!gotInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    // Before startup finishes there is no tray yet and nothing to show.
+    // The tray is made last in startup, after the local server is up. The
+    // window exists before that, but its first API calls would fail, so a
+    // relaunch during startup shows nothing (normal mode shows the window
+    // once startup is done anyway).
     if (tray) showSwitcherWindow();
   });
 }
@@ -2607,7 +2610,8 @@ ipcMain.handle('get-app-version', () => {
 
 // Auto-update IPC handlers
 ipcMain.on('check-for-update', () => {
-  if (!isMAS()) {
+  // A test instance never set up the updater (see the auto-update block).
+  if (!isMAS() && !INSTANCE_NAME) {
     try {
       autoUpdater.checkForUpdates();
     } catch (e) {
@@ -2685,12 +2689,14 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     });
     const spawned = ptyProcess;
     ptyProcess.onExit(() => {
+      // A kill-and-respawn fires this after the new pty exists: the handle,
+      // the exit notice and the program status are the new pty's, so leave
+      // them alone. After a plain kill (`terminal-kill` nulls the handle
+      // first) this is still the current pty's exit.
+      if (ptyProcess !== null && ptyProcess !== spawned) return;
       switcherWindow?.webContents.send('terminal-exit');
-      // A kill-and-respawn fires this after the new pty exists: its
-      // program status is the new pty's, so leave it alone.
-      const current = ptyProcess === spawned;
       ptyProcess = null;
-      if (current && termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
+      if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
     });
   } catch (e) {
     if (isDebug) {

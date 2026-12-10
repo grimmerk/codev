@@ -43,7 +43,7 @@ const world = () => {
     isAlive: (pid) => state.alive.has(pid),
     now: () => state.clock++,
   };
-  return { state, tps: new TermProgramStatus(deps) };
+  return { state, deps, tps: new TermProgramStatus(deps) };
 };
 
 describe('TermProgramStatus', () => {
@@ -64,9 +64,30 @@ describe('TermProgramStatus', () => {
   it('follows the process to its new session id after /clear', async () => {
     const { tps, state } = world();
     await tps.report('state=idle');
-    state.regs = [reg(200, 's-2')];
+    state.regs = [reg(200, 's-2'), reg(300, 's-other')];
     await tps.report('state=working');
     expect(tps.current()?.sessionId).toBe('s-2');
+  });
+
+  it('resolves again when a second claude registers on the tty (the first one suspended)', async () => {
+    const { tps, state } = world();
+    await tps.report('state=idle');
+    // ⌃Z, then `claude` again in the same shell: two processes on ttys009.
+    state.alive.add(201);
+    state.sessions.push(live(201, 'ttys009', 's-nested'));
+    state.regs.push(reg(201, 's-nested'));
+    await tps.report('state=working');
+    expect(tps.current()).toBeNull();
+    expect(state.psCalls).toBe(2);
+  });
+
+  it("resolves again when the bound process's registration is gone", async () => {
+    const { tps, state } = world();
+    await tps.report('state=idle');
+    state.regs = [reg(300, 's-other')];
+    state.sessions = [live(200, 'ttys009', 's-1', false), live(300, 'ttys002', 's-other')];
+    await tps.report('state=working');
+    expect(tps.current()).toBeNull();
   });
 
   it('never guesses: two claude processes on the tty leave it unbound', async () => {
@@ -78,7 +99,9 @@ describe('TermProgramStatus', () => {
 
   it('ignores an unregistered process on the tty', async () => {
     const { tps, state } = world();
-    state.sessions = [live(200, 'ttys009', null, false)];
+    // A `--resume` process carries its id in its arguments but has not registered.
+    state.sessions = [live(200, 'ttys009', 's-1', false)];
+    state.regs = [];
     await tps.report('state=working');
     expect(tps.current()).toBeNull();
   });
@@ -143,6 +166,28 @@ describe('TermProgramStatus', () => {
     expect(await inFlight).toBe(false);
     expect(tps.current()).toBeNull();
     expect(tps.reset()).toBe(false);
+  });
+
+  it('keeps no binding from a ps that finished after reset', async () => {
+    const { tps, state, deps } = world();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const liveSessions = deps.liveSessions;
+    deps.liveSessions = async () => {
+      await gate;
+      return liveSessions();
+    };
+    const inFlight = tps.report('state=working');
+    await Promise.resolve();
+    tps.reset();
+    // The new pty: shell 101 on ttys010, where no claude runs; 200 lives on.
+    state.shell = 101;
+    deps.ttyOfPid = async (pid) => (pid === 101 ? 'ttys010' : null);
+    release();
+    expect(await inFlight).toBe(false);
+    deps.liveSessions = liveSessions;
+    await tps.report('state=idle');
+    expect(tps.current()).toBeNull();
   });
 
   it('applies reports in arrival order even when binding waits on ps', async () => {

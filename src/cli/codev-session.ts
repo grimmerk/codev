@@ -258,7 +258,10 @@ const clip = (s: string, max: number): string => {
  * The accounts of a machine with no CodeV registry — a user of the standalone
  * CLI who never ran the app, or one with a single account: `~/.claude`, plus
  * the account `CLAUDE_CONFIG_DIR` names when it is set to another directory
- * (the shell is inside that account). Pure; the caller drops missing dirs.
+ * (the shell is inside that account). Writes nothing, but reads the file
+ * system: both paths are resolved with realpath, so a `CLAUDE_CONFIG_DIR`
+ * that links to `~/.claude` is not listed twice. The caller drops missing
+ * dirs.
  */
 export const fallbackAccounts = (
   home: string,

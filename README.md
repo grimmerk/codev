@@ -86,7 +86,7 @@ Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the
 
 **Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
 
-**Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are not guessed between), then to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
+**Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are reported as ambiguous, not guessed between), then, only when no title matches, to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
 
 #### Live view and saved session lists
 
@@ -308,7 +308,7 @@ Design, threat model and limits: [docs/remote-access-design.md](docs/remote-acce
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
 
 - Pre-spawned on app start for instant access
-- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do (for zsh, bash, fish, sh, ksh and csh-family shells; any other shell starts without `-l`, so its login files are not read), so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
+- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do (for zsh, bash, fish, sh, dash, ksh, mksh and csh-family shells; any other shell starts without `-l`, so its login files are not read), so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
 - Default working directory: Settings → General → Working Dir (fallback to home)
 - Terminal state preserved when switching tabs
 - `⌘+K` clears screen, `Shift+Enter` for multi-line input (Claude Code compatible)
@@ -438,7 +438,7 @@ Database models and their current usage:
 
 ### Running a second CodeV beside the installed app (test instance)
 
-Set `CODEV_INSTANCE=<name>` (1–32 characters of `a-z`, `0-9`, `-`) to start a test instance that runs next to the installed app without changing it:
+Set `CODEV_INSTANCE=<name>` (1–32 characters of `a-z`, `0-9`, `-`, starting with `a-z` or `0-9`) to start a test instance that runs next to the installed app without changing it:
 
 ```sh
 CODEV_INSTANCE=test yarn start                                  # dev
@@ -447,16 +447,16 @@ CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged tes
 
 | | Installed app (no `CODEV_INSTANCE`) | Test instance `<name>` |
 |---|---|---|
-| Local server port | 55688 | 55700 + a hash of the name (55700–55799), or `CODEV_SERVER_PORT` |
+| Local server port | 55688 | 55700 + a hash of the name (55700–55799, except Remote Access's 55790, which becomes 55800), or `CODEV_SERVER_PORT`. Two names can get the same port (about once in 100 pairs); then give one of them `CODEV_SERVER_PORT` |
 | `yarn start` dev-server ports | 3000 / 9000 | 3100 / 9100 + the same hash, or `CODEV_DEV_PORT` / `CODEV_DEV_LOGGER_PORT` |
 | Electron userData (settings, packaged DB) | `~/Library/Application Support/CodeV` | `~/Library/Application Support/CodeV-<name>` |
 | Session marks, saved lists, enrichment cache, switch-timing log, remote-access config, full-text `transcript-index/` | `~/.config/codev/` | `~/.config/codev-<name>/`; marks, lists and the cache are copied from `~/.config/codev/` the first time (never overwritten; delete the directory to copy again); the full-text index is built anew there (`CODEV_INDEX_DIR` still overrides it) |
 | Account registry `~/.config/codev/accounts.json` | read and written | read only — account changes in Settings are refused |
 | `~/.config/codev/accounts.sh` (the `codev` shell launcher) | rewritten at start | not written |
-| Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only |
+| Claude Code status hook (`~/.claude/codev-status-hook.sh`, its `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only (it creates the empty `~/.claude/codev-status/` if it is missing; statuses it derives from transcripts stay in memory) |
 | Global shortcuts | `⌃⌘R/T/E/C/I` | the same with `⌥` added: `⌃⌥⌘R` … |
 | Tray and window titles | `CodeV` | `CodeV [<name>]` |
-| Auto-update (packaged build) | on | off, so a test build is never replaced by the release |
+| Auto-update (packaged build) | on (not in the Mac App Store build, which the App Store updates) | off, so a test build is never replaced by the release |
 
 Each instance (the installed app, and each name) allows one process: a second launch of the same one shows the first one's switcher and quits (issue #150). A test instance starts with Remote Access off. Turned on, it uses the same default local port (55790) and this Mac's Tailscale Serve, so turn it on in only one of the two (or give the test instance other ports in its Settings → Remote).
 
