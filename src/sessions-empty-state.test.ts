@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { sessionsEmptyMessage, SessionsEmptyInput } from './sessions-empty-state';
+
+const base: SessionsEmptyInput = {
+  loaded: true,
+  query: '',
+  viewingList: false,
+  liveOnly: false,
+  liveMeasured: true,
+  pinnedOnly: false,
+  fullText: null,
+};
+
+describe('sessionsEmptyMessage', () => {
+  it('does not claim "no sessions" before the first read has finished', () => {
+    expect(sessionsEmptyMessage({ ...base, loaded: false })).toBe('Reading sessions…');
+    expect(sessionsEmptyMessage({ ...base, loaded: false, query: 'x' })).toBe('Reading sessions…');
+  });
+
+  it('blames a missing full-text index, not the transcripts, in every scope', () => {
+    const unavailable = { kind: 'unavailable' } as const;
+    for (const scope of [{}, { liveOnly: true }, { viewingList: true }, { pinnedOnly: true }]) {
+      const msg = sessionsEmptyMessage({ ...base, ...scope, query: 'text:foo', fullText: unavailable });
+      expect(msg).toMatch(/^Full-text search is not in this build/);
+    }
+  });
+
+  it('says a full-text search is still running instead of reporting a miss', () => {
+    expect(sessionsEmptyMessage({ ...base, query: 'text:foo', fullText: { kind: 'pending' } })).toBe(
+      'Searching every transcript…',
+    );
+    expect(sessionsEmptyMessage({ ...base, query: 'text:foo', fullText: { kind: 'failed' } })).toMatch(/failed/);
+  });
+
+  it('reports a finished full-text search with no hit as an ordinary miss', () => {
+    const msg = sessionsEmptyMessage({ ...base, query: 'text:foo', fullText: { kind: 'done' } });
+    expect(msg).toMatch(/^No session matches/);
+  });
+
+  it('names the scope that emptied the list', () => {
+    expect(sessionsEmptyMessage({ ...base, viewingList: true })).toBe('🗂 This list is empty');
+    expect(sessionsEmptyMessage({ ...base, viewingList: true, query: 'x' })).toBe('No session in this list matches');
+    expect(sessionsEmptyMessage({ ...base, liveOnly: true, liveMeasured: false })).toBe('● Looking for running sessions…');
+    expect(sessionsEmptyMessage({ ...base, liveOnly: true })).toBe('● No running Claude Code session');
+    expect(sessionsEmptyMessage({ ...base, liveOnly: true, query: 'x' })).toBe('No running session matches');
+    expect(sessionsEmptyMessage({ ...base, pinnedOnly: true, query: 'x' })).toMatch(/^No pinned session matches/);
+  });
+
+  it('never dresses a plain miss as a warning, and points at a next step', () => {
+    const miss = sessionsEmptyMessage({ ...base, query: 'x' });
+    expect(miss).not.toMatch(/⚠/);
+    expect(miss).toMatch(/\?/);
+    expect(sessionsEmptyMessage(base)).toMatch(/⌘Enter/);
+  });
+
+  it('treats a whitespace-only query as no query', () => {
+    expect(sessionsEmptyMessage({ ...base, query: '   ' })).toBe(sessionsEmptyMessage(base));
+  });
+});
