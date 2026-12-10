@@ -8,6 +8,7 @@ Status: **design for review, nothing built beyond the primitives in §9.** Writt
 2. [Sessions, not sub-agents](#2-sessions-not-sub-agents)
 3. [Glossary](#3-glossary)
 4. [Levels: who owns what](#4-levels-who-owns-what) — **Diagram A**: the levels and who owns each
+   - [4b. Principles the orchestrator follows](#4b-principles-the-orchestrator-follows)
 5. [Architecture](#5-architecture) — **Diagram B**: the parts and how they talk
 6. [The tick loop](#6-the-tick-loop) — **Diagram C**: one tick, step by step
 7. [The ledger](#7-the-ledger)
@@ -92,6 +93,16 @@ Rules that follow from this:
 - **It can nest.** A worker can itself be an orchestrator, for example a per-repository lead. Its plan then serves one step of the parent's plan.
 - Directing a worker session is the same skill as directing a colleague: define the work, delegate it, decide how much to verify, and know when to look yourself.
 
+## 4b. Principles the orchestrator follows
+
+1. **Autonomy follows the checker.** The orchestrator acts alone only where something checks the result: continuous integration (CI), tests, or a probe anyone can re-run. Where nothing checks (a design choice, a product call), it escalates. A new checker widens what it may do alone, so adding checkers is how this mode grows.
+2. **Your review time is the bottleneck, not generation.** Several workers can produce more than you can read. So the orchestrator sends **one ranked summary per round**. Each item names the part its worker is least sure about. Review depth follows risk: something reversible or behind a flag gets a glance; a shared contract gets a read; a one-way door (a data migration, a wire format) gets the full review. A **work-in-progress (WIP) limit** caps unreviewed output: past it, no new subtask starts.
+3. **A fresh context reviews the work.** The author is the worst checker of its own work. Before a result is reported as done, it goes to a different session, or a fresh sub-agent, for review.
+4. **Re-plan between turns, and detect spinning.** A tick that changed nothing in the plan was not progress. After two such ticks on one subtask, it is flagged. Each subtask records its estimate and its actual time, so plans can be scored afterwards.
+5. **Escalation triggers are set in advance**, per subtask ("if not past X by T, flag it"), and written in the brief and the ledger. They are not judged in the moment.
+6. **Briefs are written for the reader with the least context**: the goal, the principles, which plan step it serves, the done criteria, and what the worker cannot work out on its own.
+7. **Rules have a half-life.** Each rule the orchestrator follows names the goal it serves and a date to review it.
+
 ## 5. Architecture
 
 ```
@@ -170,6 +181,8 @@ One JSON file per run: `~/.config/codev/orchestrator/<run-id>.json`. Only the or
   "subtasks": [
     { "id": "T3", "serves": "P2", "owner": { "sessionId": "…", "title": "fix-worker", "sendTo": "uds:…" },
       "brief": "…", "done": "test X passes", "state": "running",
+      "escalateIf": "no passing test by 15:30", "estimateMin": 20, "actualMin": null,
+      "reviewer": { "sessionId": "…" }, "leastSure": null,
       "attempts": 1, "lastUpdate": "2026-12-10T14:41:02+08:00", "result": null }
   ],
   "findings": [ { "at": "…", "kind": "orphan|unassigned|conflict|replan", "text": "…" } ],

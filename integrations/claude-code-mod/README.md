@@ -9,7 +9,7 @@ A Claude Code mod (a plugin with a function-hooks module, Claude Code 2.1.287 or
 1. **A band above the prompt**, one line:
 
    ```
-   CodeV · 2 waiting: release notes, api review · 3 working · 41 idle  ·  this: my session · 1a2b3c4d
+   CodeV · 2 waiting: release notes, api review → /codev waiting · 3 working · 41 idle  ·  this: my session · 1a2b3c4d
    ```
 
    - **waiting** — another running session asked for you: a permission prompt or a question. These are named (up to three, then `+N`), because they are the ones that need you. The line turns yellow when any session waits.
@@ -26,6 +26,20 @@ A Claude Code mod (a plugin with a function-hooks module, Claude Code 2.1.287 or
    | `/codev` | Lists running sessions grouped waiting → working → idle (idle capped at 8), with short id, account and time since last activity. Also refreshes the band. |
    | `/codev find <text>` | Runs `codev session search <text>` (full-text search over transcripts) and prints the top 8 sessions. |
    | `/codev copy` | Copies this session's reference, `title (full id)`, to the clipboard — the same text as CodeV's ⌃⌘I. |
+   | `/codev waiting` | The sessions waiting for you: each with its last reply on one line and its reference to copy. The band says `→ /codev waiting` when any wait. |
+   | `/codev ask <title\|id> <question>` | Asks one running session a question and tells you its answer. See below. A title with spaces goes in quotes. |
+
+## `/codev ask` — asking another session
+
+`/codev ask "release notes" is the changelog done?` does this:
+
+1. The mod resolves the target with `codev session show`. It **refuses** when nothing matches, when several sessions match (it lists them; use an id prefix), when the target is this session, and when the target is **waiting for you** (a permission prompt or a question). It never answers another session's prompt.
+2. If the target is not running, it prints the target's one-turn command (`claude -p --resume …`) and runs nothing.
+3. Otherwise it hands this session's model a prompt with fixed steps. The model re-checks the target's status file, reads the target's last 6 messages (`codev session view`), and sends the question with Claude Code's `SendMessage` tool to the target's `sendTo` socket, with `notify_when_idle: true`. When the idle notice arrives, it reads the reply (`view --last 2`) and summarises it for you.
+
+Safety: the prompt allows one message to one session and nothing else. The mod cannot start sessions. `/codev ask` and `/codev waiting` are manual remote controls: you decide each step. A real orchestrator mode, where a main session plans and dispatches work across sessions within limits you set, is designed in [ORCHESTRATOR.md](ORCHESTRATOR.md) and not built.
+
+Two engine rules this depends on, measured on Claude Code 2.1.341: a prompt submitted from inside a `command.run` hook is refused, because it would wait on the turn the hook holds; and a prompt starting with `/` would run as a command. So the mod submits from a timer, 0.3 s later, and the prompt starts with words.
 
 ## How it works
 
