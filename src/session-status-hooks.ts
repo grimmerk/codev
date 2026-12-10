@@ -21,6 +21,9 @@ const HOOK_EVENTS = [
   'PermissionRequest',
   'SubagentStart',
   'SessionEnd',
+  // Clears a needs-attention once the batch that asked has resolved. Added
+  // after 1.0.102; installHooks adds it to an existing install at app start.
+  'PostToolBatch',
 ];
 
 const VSCODE_INDEX_PATH = path.join(STATUS_DIR, 'vscode-sessions.jsonl');
@@ -34,7 +37,13 @@ export const HOOK_SCRIPT = `#!/bin/bash
 # parses with bash builtins and starts only two processes, date and mv: on
 # a machine short of memory each process start can take hundreds of ms.
 # Written for /bin/bash 3.2 (macOS): no $EPOCHSECONDS, no printf %(%s)T.
-IFS= read -r -d '' INPUT
+#
+# Only the first 16 KB is read. Every field used here comes before the end
+# of hook_event_name (paths are at most 1 KB on macOS), and read takes one
+# byte per system call from a pipe: a PostToolBatch carries its tools'
+# output, and reading 1 MB of it took ~0.6 s. Claude Code does not mind a
+# hook that leaves the rest unread.
+IFS= read -r -n 16384 -d '' INPUT
 NOW=''  # set once, below; never taken from the environment
 
 # The first "name":"value" in the input, as a whole JSON string: an escaped
@@ -52,7 +61,31 @@ field cwd; CWD=$VALUE  # still JSON-escaped (see field)
 
 if [ -z "$SESSION_ID" ]; then exit 0; fi
 
+# Set only for an event from inside a subagent (empty for the main thread).
+# Claude Code puts it before hook_event_name; a tool's own input, after it,
+# may hold a key of the same name, so only that first part is searched.
+HEAD=\${INPUT%%'"hook_event_name"'*}
+re='"agent_id":"([^"]*)"'
+if [[ $HEAD =~ $re ]]; then AGENT=\${BASH_REMATCH[1]}; else AGENT=''; fi
+
 STATUS_DIR="$HOME/.claude/codev-status"
+STATUS_FILE="$STATUS_DIR/$SESSION_ID.json"
+
+# PostToolBatch runs after every batch of tool calls, so it must cost almost
+# nothing: it reads the status file with bash's own read (no process) and
+# writes only to clear a needs-attention that the same agent raised — the
+# main thread, or one subagent. That batch has now resolved: the request was
+# approved and the tool ran, or it was denied. Any other status is left as
+# it is; a late batch from a background subagent must not undo a Stop.
+if [ "$EVENT" = PostToolBatch ]; then
+  LINE=''
+  [ -f "$STATUS_FILE" ] && IFS= read -r LINE < "$STATUS_FILE"
+  case "$LINE" in '{"status":"needs-attention",'*) ;; *) exit 0 ;; esac
+  re='"agent":"([^"]*)"'
+  if [[ $LINE =~ $re ]]; then OWNER=\${BASH_REMATCH[1]}; else OWNER=''; fi
+  [ "$OWNER" = "$AGENT" ] || exit 0
+fi
+
 [ -d "$STATUS_DIR" ] || mkdir -p "$STATUS_DIR"
 
 # Track VS Code sessions in index file (for CodeV to discover closed sessions)
@@ -66,7 +99,7 @@ if [ "$CLAUDE_CODE_ENTRYPOINT" = "claude-vscode" ]; then
 fi
 
 case "$EVENT" in
-  UserPromptSubmit|SubagentStart) STATUS="working" ;;
+  UserPromptSubmit|SubagentStart|PostToolBatch) STATUS="working" ;;
   Stop)                          STATUS="idle" ;;
   PermissionRequest)             STATUS="needs-attention" ;;
   SessionEnd)
@@ -78,10 +111,14 @@ esac
 # Atomic write via temp file + mv (the VS Code branch may have read the time)
 [ -n "$NOW" ] || NOW=$(date +%s)
 TMPFILE="$STATUS_DIR/.$SESSION_ID.tmp"
+# A needs-attention names the agent that raised it, right after the status,
+# so that only that agent's PostToolBatch clears it (see above).
+OWNER_FIELD=''
+[ "$STATUS" = needs-attention ] && OWNER_FIELD=",\\"agent\\":\\"$AGENT\\""
 # printf, not echo: an echo that expands backslash escapes (xpg_echo, as in
 # sh mode) would turn the cwd's \\\\ into one backslash.
-printf '%s\\n' "{\\"status\\":\\"$STATUS\\",\\"timestamp\\":$NOW,\\"cwd\\":\\"$CWD\\"}" > "$TMPFILE"
-mv -f "$TMPFILE" "$STATUS_DIR/$SESSION_ID.json"
+printf '%s\\n' "{\\"status\\":\\"$STATUS\\"$OWNER_FIELD,\\"timestamp\\":$NOW,\\"cwd\\":\\"$CWD\\"}" > "$TMPFILE"
+mv -f "$TMPFILE" "$STATUS_FILE"
 `;
 
 /**

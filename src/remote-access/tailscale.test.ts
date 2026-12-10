@@ -62,6 +62,23 @@ describe('classifyServeEntry', () => {
     expect(classifyServeEntry(extraPath, 8443, 55790).kind).toBe('other');
     expect(classifyServeEntry({ TCP: { '8443': { TCPForward: '127.0.0.1:22' } } }, 8443, 55790).kind).toBe('other');
   });
+
+  it('a foreground `tailscale serve` on the port is other, even to our target', () => {
+    // Shape of `tailscale serve status --json` while `tailscale serve
+    // --https=8443 <target>` runs without --bg (measured, Tailscale 1.106.4).
+    const fg = (target: string) => ({
+      ...existing443,
+      Foreground: {
+        a1b2c3d4e5f60718: {
+          TCP: { '8443': { HTTPS: true } },
+          Web: { [`${DNS}:8443`]: { Handlers: { '/': { Proxy: target } } } },
+        },
+      },
+    });
+    expect(classifyServeEntry(fg('http://127.0.0.1:3000'), 8443, 55790)).toMatchObject({ kind: 'other' });
+    expect(classifyServeEntry(fg('http://127.0.0.1:55790'), 8443, 55790)).toMatchObject({ kind: 'other' });
+    expect(classifyServeEntry(fg('http://127.0.0.1:3000'), 8444, 55790)).toEqual({ kind: 'absent' });
+  });
 });
 
 describe('plans', () => {

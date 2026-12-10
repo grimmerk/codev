@@ -128,14 +128,15 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
+import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
-  isReadableTranscriptPath,
+  isReadableTranscriptFile,
   readTranscriptPage,
   readTranscriptTail,
 } from './transcript-pages';
-import { initRemoteAccess } from './remote-access/main-wiring';
+import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   searchTranscriptIndex,
@@ -2604,6 +2605,9 @@ app.once('before-quit', () => {
   // An archive run stops between files; a half-written copy is a temp file
   // that is never renamed into place.
   stopTranscriptArchiver();
+  // Nothing on the tailnet may reach the loopback port once CodeV is not the
+  // one listening on it (docs/remote-access-design.md § Threat model).
+  shutdownRemoteAccess();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -3705,7 +3709,7 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
 // ── Conversation view (⌘O): transcript pages and replies ──────────────────
 // The renderer gets the transcript path from the first page and passes it
 // back for "load earlier" and the tail poll; every read re-checks that the
-// path is a transcript (isReadableTranscriptPath), so these are not
+// path is a transcript (isReadableTranscriptFile, symlinks resolved), so these are not
 // read-any-file calls.
 const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
 
@@ -3734,7 +3738,7 @@ ipcMain.handle(
           archived = true;
         }
       }
-      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) {
+      if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
         return { path: null, page: null };
       }
       return { path: file, page: readTranscriptPage(file), archived };
@@ -3746,7 +3750,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
   try {
     return readTranscriptPage(file, { before });
@@ -3757,7 +3761,7 @@ ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) =>
 });
 
 ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
   try {
     return readTranscriptTail(file, after);
@@ -3816,6 +3820,15 @@ setReplyDeps(
         } catch {
           // pgrep exits 1 when nothing matches
         }
+        // And type only at the shell's own prompt: the command line goes to
+        // the tab's foreground process, which may be an editor, a REPL, ssh
+        // or a claude pgrep does not know by name (tty-foreground.ts).
+        try {
+          const shellPid = ptyProcess?.pid;
+          if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
+        } catch {
+          return false;
+        }
       }
       showSwitcherWindow();
       switcherWindow?.webContents.send('switch-to-terminal');
@@ -3848,7 +3861,8 @@ ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) =
       // The resume path embeds it in launch commands (see isSafeLaunchPath).
       project: project && isSafeLaunchPath(project) ? project : undefined,
       accountLabel: str(t.accountLabel),
-      confirmBusy: t.confirmBusy === true,
+      // The state the person confirmed (a confirmKey), never a bare `true`.
+      confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
     },
     typeof text === 'string' ? text : '',
