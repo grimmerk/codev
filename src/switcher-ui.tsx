@@ -3041,6 +3041,12 @@ function SwitcherApp() {
         hideApp();
         return;
       }
+      // A dialog, the conversation or Settings is open: the window comes
+      // forward with it as it was, and the palette does not open over it.
+      if (layerOwnsKeyboard()) {
+        setTimeout(focusOpenLayer, 50);
+        return;
+      }
       if (modeRef.current === 'terminal') {
         const target: SwitcherMode = payload?.defaultTab === 'projects' ? 'projects' : 'sessions';
         modeRef.current = target;
