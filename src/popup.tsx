@@ -18,7 +18,9 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
-import { HINT_TEXT_COLOR } from './ui-tokens';
+import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
+import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
+import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
@@ -27,15 +29,15 @@ import {
 
 // Brand color theme matching app.tsx
 const THEME = {
-  primary: '#00BCD4',
+  primary: ACCENT.base,
   text: {
-    primary: '#E9E9E9',
-    secondary: '#A0A0A0',
-    folder: '#6A9955',
+    primary: TEXT.primary,
+    secondary: TEXT.secondary,
+    folder: STATE.fresh.text,
   },
   button: {
-    primary: '#00BCD4',
-    warning: '#e05252',
+    primary: ACCENT.base,
+    warning: STATE.danger.text,
   },
 };
 
@@ -108,12 +110,12 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
 ];
 
 const selectStyle: React.CSSProperties = {
-  backgroundColor: '#333',
+  backgroundColor: SURFACE.control,
   color: THEME.text.primary,
-  border: '1px solid #555',
-  borderRadius: '4px',
+  border: `1px solid ${LINE.strong}`,
+  borderRadius: RADIUS.control,
   padding: '4px 8px',
-  fontSize: '13px',
+  fontSize: FONT.heading,
   cursor: 'pointer',
   outline: 'none',
 };
@@ -126,17 +128,17 @@ const rowStyle: React.CSSProperties = {
 };
 
 const labelStyle: React.CSSProperties = {
-  fontSize: '14px',
+  fontSize: FONT.lg,
   color: THEME.text.primary,
 };
 
 const smallButtonStyle: React.CSSProperties = {
-  backgroundColor: '#333',
+  backgroundColor: SURFACE.control,
   color: THEME.text.primary,
-  border: '1px solid #555',
-  borderRadius: '4px',
+  border: `1px solid ${LINE.strong}`,
+  borderRadius: RADIUS.control,
   padding: '3px 10px',
-  fontSize: '12px',
+  fontSize: FONT.md,
   cursor: 'pointer',
   outline: 'none',
 };
@@ -171,6 +173,8 @@ const PopupDefaultExample = ({
   const [sessionTerminalMode, setSessionTerminalMode] = useState('tab');
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const [defaultSwitcherMode, setDefaultSwitcherMode] = useState('projects');
+  const [showProjectsTab, setShowProjectsTabSetting] = useState(() => readShowProjectsTab(window.localStorage));
+  const [rowDensity, setRowDensitySetting] = useState<RowDensity>(() => readRowDensity(window.localStorage));
   const [idePreference, setIdePreference] = useState('VSCode');
   const [leftClickBehavior, setLeftClickBehavior] =
     useState('switcher_window');
@@ -665,6 +669,16 @@ const PopupDefaultExample = ({
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = isOpen;
+    // Opened: the keyboard starts on the current tab's button, so Tab and
+    // arrows move through Settings rather than from the panel itself.
+    if (!wasOpen && isOpen) {
+      const t = setTimeout(() => {
+        document
+          .querySelector<HTMLElement>(`[data-settings-panel] [data-settings-tab="${settingsTab}"]`)
+          ?.focus({ preventScroll: true });
+      }, 50);
+      return () => clearTimeout(t);
+    }
     if (!wasOpen || isOpen || !onClosed) return;
     const timer = setTimeout(onClosed, 0);
     return () => clearTimeout(timer);
@@ -707,6 +721,13 @@ const PopupDefaultExample = ({
       window.electronAPI.resumeShortcut(editingShortcut);
       setEditingShortcut(null);
       setShortcutError('');
+      // The capture field unmounts: keep focus inside Settings, so the next
+      // Esc reaches the panel and closes it.
+      setTimeout(() => {
+        document
+          .querySelector<HTMLElement>('[data-settings-panel] [data-settings-tab="shortcuts"]')
+          ?.focus({ preventScroll: true });
+      }, 0);
       return;
     }
 
@@ -766,45 +787,56 @@ const PopupDefaultExample = ({
       content={() => (
         <div
           data-settings-panel
+          // Esc closes Settings first (focus goes back to the search box);
+          // only the next Esc, from there, hides the window. A shortcut
+          // being edited takes its own Esc (cancel) and keeps the panel.
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || editingShortcut) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setIsOpen(false);
+          }}
           style={{
             width: 420,
             maxHeight: 560,
             overflowY: 'auto',
-            backgroundColor: '#252525',
-            borderRadius: '6px',
+            overflowX: 'hidden',
+            backgroundColor: SURFACE.panel,
+            borderRadius: RADIUS.panel,
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
-            border: '1px solid #3a3a3a',
+            border: `1px solid ${LINE.default}`,
           }}
         >
           <style>{`@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }`}</style>
           {/* Version + Update + Quit — compact top bar */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 16px', borderBottom: '1px solid #333' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 16px', borderBottom: `1px solid ${LINE.subtle}` }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <a
                 href="https://github.com/grimmerk/codev/releases"
                 target="_blank"
                 rel="noreferrer"
-                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textDecorationColor: '#444' }}
+                style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textDecorationColor: SURFACE.hover }}
                 title="View release notes"
               >v{appVersion}</a>
               {updateStatus === 'idle' && (
-                <span
+                <button
+                  type="button"
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: '10px', color: THEME.primary, cursor: 'pointer' }}
+                  style={{ ...buttonStyle('quiet'), color: ACCENT.text, fontSize: FONT.xs, padding: '0 4px' }}
                 >
-                  Check for Update
-                </span>
+                  Check for update
+                </button>
               )}
               {updateStatus === 'checking' && (
-                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Checking...</span>
+                <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Checking...</span>
               )}
               {updateStatus === 'downloading' && (
-                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Downloading...</span>
+                <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Downloading...</span>
               )}
               {updateStatus === 'ready' && (
                 <span
                   onClick={() => window.electronAPI.installUpdate()}
-                  style={{ fontSize: '10px', color: '#4CAF50', cursor: 'pointer', fontWeight: 600 }}
+                  style={{ fontSize: FONT.xs, color: STATE.live.text, cursor: 'pointer', fontWeight: 600 }}
                 >
                   {updateReleaseName ? `${updateReleaseName} ready — ` : ''}Install & Restart
                 </span>
@@ -812,7 +844,7 @@ const PopupDefaultExample = ({
               {updateStatus === 'up-to-date' && (
                 <span
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+                  style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
                 >
                   Latest ↻
                 </span>
@@ -820,25 +852,28 @@ const PopupDefaultExample = ({
               {updateStatus === 'error' && (
                 <span
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: '10px', color: '#e05252', cursor: 'pointer' }}
+                  style={{ fontSize: FONT.xs, color: STATE.danger.text, cursor: 'pointer' }}
                 >
                   Retry
                 </span>
               )}
             </div>
-            <span
+            <button
+              type="button"
               onClick={() => closeAppClick()}
-              style={{ fontSize: '11px', color: '#CC6666', cursor: 'pointer', textDecoration: 'underline' }}
+              title="Quit CodeV"
+              style={{ ...buttonStyle('quiet'), color: STATE.danger.text, padding: '1px 6px' }}
             >
-              Quit
-            </span>
+              Quit CodeV
+            </button>
           </div>
 
           {/* Settings tabs */}
-          <div style={{ display: 'flex', borderBottom: '1px solid #333', padding: '0 16px' }}>
+          <div style={{ display: 'flex', borderBottom: `1px solid ${LINE.subtle}`, padding: '0 16px' }}>
             {(['general', 'sessions', 'accounts', 'shortcuts', 'remote'] as const).map((tab) => (
               <button
                 key={tab}
+                data-settings-tab={tab}
                 onClick={() => {
                   if (tab === settingsTab) return;
                   // Resume any paused shortcut when switching away from Shortcuts tab
@@ -851,7 +886,7 @@ const PopupDefaultExample = ({
                 }}
                 style={{
                   padding: '6px 12px',
-                  fontSize: '12px',
+                  fontSize: FONT.md,
                   border: 'none',
                   // No `outline: none`: a mouse click shows no ring
                   // (:focus-visible), and a keyboard user needs to see where
@@ -896,8 +931,8 @@ const PopupDefaultExample = ({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    backgroundColor: launchAtLogin ? THEME.primary : '#555',
-                    borderRadius: '11px',
+                    backgroundColor: launchAtLogin ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
                     transition: 'background-color 0.2s',
                   }}
                 />
@@ -908,7 +943,7 @@ const PopupDefaultExample = ({
                     left: launchAtLogin ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
-                    backgroundColor: '#fff',
+                    backgroundColor: TEXT.bright,
                     borderRadius: '50%',
                     transition: 'left 0.2s',
                   }}
@@ -931,7 +966,7 @@ const PopupDefaultExample = ({
               </select>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Left-Click <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(tray)</span></span>
+              <span style={labelStyle}>Left-Click <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(tray)</span></span>
               <select
                 value={leftClickBehavior}
                 onChange={(e) => {
@@ -962,21 +997,43 @@ const PopupDefaultExample = ({
                 <option value="terminal">Terminal</option>
               </select>
             </div>
+            <div style={rowStyle}>
+              <span style={labelStyle} title="Hidden: no Projects button in the header, and Tab / ⌃Tab pass it by. ⌘1 and the palette's Go to Projects still open it.">
+                Projects Tab
+              </span>
+              <select
+                value={showProjectsTab ? 'shown' : 'hidden'}
+                onChange={(e) => {
+                  const show = e.target.value === 'shown';
+                  setShowProjectsTabSetting(show);
+                  try {
+                    localStorage.setItem(SHOW_PROJECTS_TAB_KEY, show ? '1' : '0');
+                  } catch {
+                    // Best effort, like the switcher's own chips.
+                  }
+                  window.dispatchEvent(new CustomEvent(SHOW_PROJECTS_TAB_EVENT, { detail: show }));
+                }}
+                style={selectStyle}
+              >
+                <option value="shown">Shown</option>
+                <option value="hidden">Hidden</option>
+              </select>
+            </div>
             <div style={{ ...rowStyle, gap: '8px' }}>
-              <span style={labelStyle}>Working Dir <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/term)</span></span>
-                <div style={{ color: '#aaa', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'right' }}>
+              <span style={labelStyle}>Working Dir <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(projects/term)</span></span>
+                <div style={{ color: TEXT.secondary, fontSize: FONT.md, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'right' }}>
                   {workingFolderPath || 'None'}
                 </div>
                 <button
                   onClick={() => openFolderSelector()}
-                  style={{ backgroundColor: 'transparent', border: '1px solid #555', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '12px', color: THEME.text.primary, flexShrink: 0 }}
+                  style={{ backgroundColor: 'transparent', border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.control, padding: '2px 6px', cursor: 'pointer', fontSize: FONT.md, color: THEME.text.primary, flexShrink: 0 }}
                   title="Change Folder"
                 >
                   📁
                 </button>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/sessions)</span></span>
+              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(projects/sessions)</span></span>
               <select
                 value={sessionTerminalApp}
                 onChange={(e) => {
@@ -995,7 +1052,7 @@ const PopupDefaultExample = ({
             </div>
             {(sessionTerminalApp === 'iterm2' || sessionTerminalApp === 'terminal' || sessionTerminalApp === 'ghostty') && (
               <div style={rowStyle}>
-                <span style={{ ...labelStyle, paddingLeft: '12px', fontSize: '13px', color: '#aaa' }}>{'\u21B3'} Open In</span>
+                <span style={{ ...labelStyle, paddingLeft: '12px', fontSize: FONT.heading, color: TEXT.secondary }}>{'\u21B3'} Open In</span>
                 <select
                   value={sessionTerminalMode}
                   onChange={(e) => {
@@ -1011,7 +1068,7 @@ const PopupDefaultExample = ({
               </div>
             )}
             <div style={{ ...rowStyle, gap: '6px' }}>
-              <span style={labelStyle}>IDE <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects)</span></span>
+              <span style={labelStyle}>IDE <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(projects)</span></span>
               <select
                 value={idePreference}
                 onChange={(e) => {
@@ -1033,12 +1090,12 @@ const PopupDefaultExample = ({
                 <button
                   onClick={() => window.electronAPI.openIDEDataSelector(idePreference)}
                   style={{
-                    backgroundColor: ideDataAccessGranted ? '#28a745' : THEME.primary,
+                    backgroundColor: ideDataAccessGranted ? STATE.live.line : THEME.primary,
                     color: 'white',
                     border: 'none',
-                    borderRadius: '3px',
+                    borderRadius: RADIUS.chip,
                     padding: '3px 6px',
-                    fontSize: '10px',
+                    fontSize: FONT.xs,
                     cursor: 'pointer',
                     flexShrink: 0,
                   }}
@@ -1053,7 +1110,32 @@ const PopupDefaultExample = ({
           {/* Sessions tab */}
           {settingsTab === 'sessions' && (
           <div style={{ padding: '4px 0' }}>
-            <div style={{ padding: '4px 16px 0', fontSize: '11px', color: HINT_TEXT_COLOR }}>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="Compact: one line per row; the preview lines below open on the row you select with the keyboard, on a session waiting for you, and on every row while searching. Comfortable: every row shows them."
+              >
+                Rows
+              </span>
+              <select
+                value={rowDensity}
+                onChange={(e) => {
+                  const value: RowDensity = e.target.value === 'comfortable' ? 'comfortable' : 'compact';
+                  setRowDensitySetting(value);
+                  try {
+                    localStorage.setItem(ROW_DENSITY_KEY, value);
+                  } catch {
+                    // Best effort, like the switcher's own chips.
+                  }
+                  window.dispatchEvent(new CustomEvent(ROW_DENSITY_EVENT, { detail: value }));
+                }}
+                style={selectStyle}
+              >
+                <option value="compact">Compact — preview on the selected row</option>
+                <option value="comfortable">Comfortable — preview on every row</option>
+              </select>
+            </div>
+            <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
               Session Preview — the lines under each row's title
             </div>
             <div style={rowStyle}>
@@ -1104,8 +1186,8 @@ const PopupDefaultExample = ({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    backgroundColor: sessionPreview.assistantReply ? THEME.primary : '#555',
-                    borderRadius: '11px',
+                    backgroundColor: sessionPreview.assistantReply ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
                     transition: 'background-color 0.2s',
                   }}
                 />
@@ -1116,18 +1198,18 @@ const PopupDefaultExample = ({
                     left: sessionPreview.assistantReply ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
-                    backgroundColor: '#fff',
+                    backgroundColor: TEXT.bright,
                     borderRadius: '50%',
                     transition: 'left 0.2s',
                   }}
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
+            <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
               None + off shows the title only. A search still shows the line it matched.
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>(hooks)</span></span>
+              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(hooks)</span></span>
               <label
                 style={{
                   position: 'relative',
@@ -1158,8 +1240,8 @@ const PopupDefaultExample = ({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    backgroundColor: sessionStatusHooks ? THEME.primary : '#555',
-                    borderRadius: '11px',
+                    backgroundColor: sessionStatusHooks ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
                     transition: 'background-color 0.2s',
                   }}
                 />
@@ -1170,7 +1252,7 @@ const PopupDefaultExample = ({
                     left: sessionStatusHooks ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
-                    backgroundColor: '#fff',
+                    backgroundColor: TEXT.bright,
                     borderRadius: '50%',
                     transition: 'left 0.2s',
                   }}
@@ -1180,11 +1262,11 @@ const PopupDefaultExample = ({
             {sessionStatusHooks && hookHealth && (() => {
               const view = hookHealthView(hookHealth);
               return (
-                <div style={{ padding: '0 16px 6px', fontSize: '11px' }}>
+                <div style={{ padding: '0 16px 6px', fontSize: FONT.sm }}>
                   {view.lines.map((line) => (
                     <div
                       key={line}
-                      style={{ color: view.tone === 'ok' ? '#8a8' : '#e0b060', overflowWrap: 'anywhere' }}
+                      style={{ color: view.tone === 'ok' ? STATE.live.text : STATE.pin.text, overflowWrap: 'anywhere' }}
                     >
                       {line}
                     </div>
@@ -1257,8 +1339,8 @@ const PopupDefaultExample = ({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    backgroundColor: notchPill ? THEME.primary : '#555',
-                    borderRadius: '11px',
+                    backgroundColor: notchPill ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
                     transition: 'background-color 0.2s',
                   }}
                 />
@@ -1269,14 +1351,14 @@ const PopupDefaultExample = ({
                     left: notchPill ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
-                    backgroundColor: '#fff',
+                    backgroundColor: TEXT.bright,
                     borderRadius: '50%',
                     transition: 'left 0.2s',
                   }}
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
+            <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
               Needs Session Status on. Click switches to the newest waiting session; hover lists them.
             </div>
             <div style={rowStyle}>
@@ -1315,8 +1397,8 @@ const PopupDefaultExample = ({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    backgroundColor: transcriptArchive?.enabled ? THEME.primary : '#555',
-                    borderRadius: '11px',
+                    backgroundColor: transcriptArchive?.enabled ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
                     transition: 'background-color 0.2s',
                   }}
                 />
@@ -1327,14 +1409,14 @@ const PopupDefaultExample = ({
                     left: transcriptArchive?.enabled ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
-                    backgroundColor: '#fff',
+                    backgroundColor: TEXT.bright,
                     borderRadius: '50%',
                     transition: 'left 0.2s',
                   }}
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
+            <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
               Copies every transcript idle for 7+ days into ~/.config/codev/transcript-archive, zstd-compressed
               (about a fifth of the original size), so a session can still be resumed and read after Claude Code
               deletes it. The archive only grows: plan on roughly 1 GB per 4.5 GB of transcripts.
@@ -1353,7 +1435,7 @@ const PopupDefaultExample = ({
             <div
               style={{
                 padding: '2px 16px 6px',
-                fontSize: '11px',
+                fontSize: FONT.sm,
                 color: THEME.text.secondary,
               }}
             >
@@ -1361,7 +1443,7 @@ const PopupDefaultExample = ({
               own config dir. Names are renameable labels; folders never move.
             </div>
             {accountsReadOnly && (
-              <div style={{ padding: '0 16px 6px', fontSize: '11px', color: '#c89030' }}>
+              <div style={{ padding: '0 16px 6px', fontSize: FONT.sm, color: STATE.warn.text }}>
                 {accountsLockTip}.
               </div>
             )}
@@ -1371,7 +1453,7 @@ const PopupDefaultExample = ({
               <div
                 style={{
                   padding: '4px 16px',
-                  fontSize: '12px',
+                  fontSize: FONT.md,
                   color: THEME.text.secondary,
                 }}
               >
@@ -1388,12 +1470,12 @@ const PopupDefaultExample = ({
                   <span style={labelStyle} title={`Config dir: ${a.dir}`}>
                     {a.label}
                     {a.isCurrentDefault && (
-                      <span style={{ color: THEME.primary, fontSize: '11px', marginLeft: '6px' }}>
+                      <span style={{ color: THEME.primary, fontSize: FONT.sm, marginLeft: '6px' }}>
                         default
                       </span>
                     )}
                   </span>
-                  <span style={{ fontSize: '11px', color: THEME.text.secondary }}>
+                  <span style={{ fontSize: FONT.sm, color: THEME.text.secondary }}>
                     {a.loggedIn
                       ? `${a.email || 'logged in'} — launch: ${
                           a.isCurrentDefault
@@ -1500,7 +1582,7 @@ const PopupDefaultExample = ({
                 <div style={{ padding: '0 16px 8px 28px' }}>
                   <div
                     style={{
-                      fontSize: '11px',
+                      fontSize: FONT.sm,
                       color: THEME.text.secondary,
                       paddingBottom: '4px',
                     }}
@@ -1513,7 +1595,7 @@ const PopupDefaultExample = ({
                       display: 'flex',
                       alignItems: 'flex-start',
                       gap: '6px',
-                      fontSize: '11px',
+                      fontSize: FONT.sm,
                       // The panel sets no colour, so an unstyled label inherits
                       // the platform default — black on this dark background.
                       color: THEME.text.primary,
@@ -1563,7 +1645,7 @@ const PopupDefaultExample = ({
                     </span>
                   </label>
                   {!shareStatus && (
-                    <div style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
+                    <div style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
                       Loading…
                     </div>
                   )}
@@ -1594,13 +1676,13 @@ const PopupDefaultExample = ({
                               padding: '3px 0',
                             }}
                           >
-                            <span style={{ fontSize: '12px', color: '#ccc' }}>
+                            <span style={{ fontSize: FONT.md, color: TEXT.body }}>
                               {item}
                               <span
                                 style={{
                                   color: HINT_TEXT_COLOR,
                                   marginLeft: '8px',
-                                  fontSize: '11px',
+                                  fontSize: FONT.sm,
                                 }}
                               >
                                 {desc}
@@ -1663,7 +1745,7 @@ const PopupDefaultExample = ({
                               )}
                               {st.state.kind === 'mixed' && (
                                 <span
-                                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}
+                                  style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}
                                 >
                                   per-entry — manage via codev account share
                                   --entry
@@ -1683,13 +1765,13 @@ const PopupDefaultExample = ({
                         padding: '3px 0',
                       }}
                     >
-                      <span style={{ fontSize: '12px', color: '#ccc' }}>
+                      <span style={{ fontSize: FONT.md, color: TEXT.body }}>
                         settings
                         <span
                           style={{
                             color: HINT_TEXT_COLOR,
                             marginLeft: '8px',
-                            fontSize: '11px',
+                            fontSize: FONT.sm,
                           }}
                         >
                           copy a key from the anchor (one-time)
@@ -1717,7 +1799,7 @@ const PopupDefaultExample = ({
 
             {accountsLoaded && accounts.length === 0 && (
               <div style={rowStyle}>
-                <span style={{ fontSize: '12px', color: THEME.text.secondary }}>
+                <span style={{ fontSize: FONT.md, color: THEME.text.secondary }}>
                   …and your existing ~/.claude login will be named
                 </span>
                 <input
@@ -1749,7 +1831,7 @@ const PopupDefaultExample = ({
                 Add account
               </button>
             </div>
-            <div style={{ padding: '0 16px 4px', fontSize: '10px', color: HINT_TEXT_COLOR }}>
+            <div style={{ padding: '0 16px 4px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
               Add creates or attaches the folder ~/.claude-&lt;name&gt; — to
               attach an existing custom folder: codev account add &lt;name&gt;
               --dir &lt;folder&gt;
@@ -1778,7 +1860,7 @@ const PopupDefaultExample = ({
                 <div
                   style={{
                     padding: '4px 16px',
-                    fontSize: '11px',
+                    fontSize: FONT.sm,
                     color:
                       n.level === 'warning'
                         ? THEME.button.warning
@@ -1818,14 +1900,14 @@ const PopupDefaultExample = ({
               <div
                 style={{
                   padding: '4px 16px',
-                  fontSize: '11px',
+                  fontSize: FONT.sm,
                   color: accountsError ? THEME.button.warning : THEME.text.folder,
                 }}
               >
                 {accountsError || accountsNotice}
               </div>
             )}
-            <div style={{ padding: '4px 16px', fontSize: '11px', color: THEME.text.secondary }}>
+            <div style={{ padding: '4px 16px', fontSize: FONT.sm, color: THEME.text.secondary }}>
               Registry: ~/.config/codev/accounts.json
               {accounts.length > 0 &&
                 (accountsShellInstalled
@@ -1842,13 +1924,19 @@ const PopupDefaultExample = ({
           {settingsTab === 'shortcuts' && (
           <div style={{ padding: '10px 16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
-              <span
+              <span style={{ fontSize: FONT.heading, fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
+              {/* Review P12: real buttons, so they are in the tab order and
+                  answer Enter / Space. A mouse press keeps focus where it
+                  was, as the plain text did. */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={handleResetShortcuts}
-                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer', textDecoration: 'underline' }}
+                title="Reset every global shortcut to its default"
+                style={{ ...buttonStyle('quiet'), padding: '0 4px' }}
               >
                 Reset
-              </span>
+              </button>
             </div>
             {shortcutRows.map((row) => (
               <div
@@ -1867,12 +1955,12 @@ const PopupDefaultExample = ({
                     onKeyDown={handleShortcutKeyDown}
                     ref={(el) => el?.focus()}
                     style={{
-                      fontSize: '12px',
+                      fontSize: FONT.md,
                       fontFamily: 'monospace',
-                      color: shortcutError ? '#e05252' : THEME.primary,
-                      backgroundColor: '#333',
-                      border: `1px solid ${shortcutError ? '#e05252' : THEME.primary}`,
-                      borderRadius: '3px',
+                      color: shortcutError ? STATE.danger.text : THEME.primary,
+                      backgroundColor: SURFACE.control,
+                      border: `1px solid ${shortcutError ? STATE.danger.line : THEME.primary}`,
+                      borderRadius: RADIUS.chip,
                       padding: '2px 6px',
                       minWidth: '90px',
                       textAlign: 'center',
@@ -1883,12 +1971,14 @@ const PopupDefaultExample = ({
                     {shortcutError || 'Press keys...'}
                   </div>
                 ) : (
-                  <span style={{ fontSize: '12px', color: THEME.text.secondary, minWidth: '52px' }}>
+                  <span style={{ fontSize: FONT.md, color: THEME.text.secondary, minWidth: '52px' }}>
                     {acceleratorToDisplay(shortcuts[row.key as keyof typeof shortcuts])}
                   </span>
                 )}
-                <span style={{ fontSize: '12px', color: THEME.text.secondary, flex: 1 }}>{row.label}</span>
-                <span
+                <span style={{ fontSize: FONT.md, color: THEME.text.secondary, flex: 1 }}>{row.label}</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (editingShortcut === row.key) {
                       window.electronAPI.resumeShortcut(row.key);
@@ -1903,10 +1993,10 @@ const PopupDefaultExample = ({
                       setShortcutError('');
                     }
                   }}
-                  style={{ fontSize: '11px', color: editingShortcut === row.key ? '#e05252' : THEME.primary, cursor: 'pointer', flexShrink: 0 }}
+                  style={{ ...buttonStyle('quiet'), color: editingShortcut === row.key ? STATE.danger.text : ACCENT.text, padding: '0 4px', flexShrink: 0 }}
                 >
                   {editingShortcut === row.key ? 'Cancel' : 'Edit'}
-                </span>
+                </button>
               </div>
             ))}
             {/* Every in-app key, one table per place it works. Keys are
@@ -1915,15 +2005,15 @@ const PopupDefaultExample = ({
             {KEY_SECTIONS.map((section, i) => (
               <div
                 key={section.title}
-                style={{ borderTop: '1px solid #333', marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
+                style={{ borderTop: `1px solid ${LINE.subtle}`, marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
               >
-                <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
+                <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
                   {section.title} {section.where && <span style={{ color: HINT_TEXT_COLOR }}>({section.where})</span>}
                 </span>
                 {section.rows.map((row) => (
                   <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '1px 0' }}>
-                    <span style={{ fontSize: '11px', color: '#bbb', whiteSpace: 'nowrap' }}>{row.keys}</span>
-                    <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textAlign: 'right' }}>{row.label}</span>
+                    <span style={{ fontSize: FONT.sm, color: TEXT.muted, whiteSpace: 'nowrap' }}>{row.keys}</span>
+                    <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textAlign: 'right' }}>{row.label}</span>
                   </div>
                 ))}
               </div>
@@ -1938,7 +2028,7 @@ const PopupDefaultExample = ({
           <Button
             {...triggerProps}
             data-settings-panel
-            appearance="primary"
+            appearance="subtle"
             isSelected={isOpen}
             onClick={() => {
               if (openCallback) {
@@ -1946,21 +2036,27 @@ const PopupDefaultExample = ({
               }
               setIsOpen(!isOpen);
             }}
+            aria-label="Settings"
             style={{
-              backgroundColor: isOpen ? THEME.primary : '#444',
-              border: 'none',
-              fontSize: '14px',
-              fontWeight: 'bold',
-              color: '#ffffff',
-              padding: '6px 12px',
-              borderRadius: '4px',
-              transition: 'background-color 0.2s',
+              // Review P11: a control the height of the tabs, not the
+              // heaviest thing in the header. Filled only while open.
+              backgroundColor: isOpen ? ACCENT.base : 'transparent',
+              border: `1px solid ${isOpen ? ACCENT.base : LINE.default}`,
+              fontSize: FONT.md,
+              fontWeight: isOpen ? 600 : 'normal',
+              color: isOpen ? TEXT.onAccent : TEXT.secondary,
+              padding: '5px 10px',
+              height: 'auto',
+              borderRadius: RADIUS.panel,
+              transition: 'background-color 0.15s',
               display: 'flex',
               alignItems: 'center',
-              lineHeight: '1',
+              gap: '5px',
+              lineHeight: '16px',
             }}
           >
-            Settings
+            <span aria-hidden="true" style={{ fontSize: FONT.lg, lineHeight: '14px', marginRight: '5px', color: isOpen ? TEXT.onAccent : TEXT.secondary }}>⚙</span>
+            <span style={{ color: isOpen ? TEXT.onAccent : TEXT.secondary }}>Settings</span>
           </Button>
           {updateStatus === 'ready' && !isOpen && (
             <span
@@ -1970,9 +2066,9 @@ const PopupDefaultExample = ({
                 right: '-2px',
                 width: '8px',
                 height: '8px',
-                backgroundColor: '#4CAF50',
+                backgroundColor: STATE.live.line,
                 borderRadius: '50%',
-                border: '1.5px solid #1e1e1e',
+                border: `1.5px solid ${SURFACE.base}`,
               }}
             />
           )}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isQuietPrompt,
   legacyModeFor,
   resolveSessionPreview,
   matchingReply,
@@ -139,5 +140,24 @@ describe('matchingReply', () => {
   it('is undefined when no source matches or there is no query word', () => {
     expect(matchingReply(['needle'], ['a', 'b'])).toBeUndefined();
     expect(matchingReply([], ['a needle'])).toBeUndefined();
+  });
+});
+
+describe('isQuietPrompt', () => {
+  it('hides slash commands, with or without arguments', () => {
+    expect(isQuietPrompt('/effort', 'x')).toBe(true);
+    expect(isQuietPrompt('/rename new relic -> tracing', 'x')).toBe(true);
+    expect(isQuietPrompt('  /clear ', '')).toBe(true);
+  });
+
+  it('hides a prompt that repeats the title, ignoring case and spaces', () => {
+    expect(isQuietPrompt('Home agent brief', ' home agent brief ')).toBe(true);
+  });
+
+  it('keeps a real prompt, a path, and an empty title match', () => {
+    expect(isQuietPrompt('fix the login bug', 'login')).toBe(false);
+    expect(isQuietPrompt('/Users/me/file.ts is broken', 'x')).toBe(false);
+    expect(isQuietPrompt('anything', '')).toBe(false);
+    expect(isQuietPrompt(undefined, 'x')).toBe(false);
   });
 });
