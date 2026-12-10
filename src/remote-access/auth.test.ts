@@ -5,6 +5,7 @@ import {
   authorize,
   COOKIE_NAME,
   cookieValueFor,
+  pairingCookie,
   readCookie,
   RequestLike,
   safeEqual,
@@ -60,7 +61,33 @@ describe('authorize', () => {
   });
 
   it('refuses a repeated login header instead of picking one', () => {
+    // As the server passes it (req.headersDistinct): one array per header.
     expect(denied(req({ headers: { 'tailscale-user-login': [LOGIN, LOGIN] } }))).toBe(401);
+    // As plain req.headers would: Node joins a repeated header into one string.
+    expect(denied(req({ headers: { 'tailscale-user-login': `${LOGIN}, ${LOGIN}` } }))).toBe(403);
+    expect(denied(req({ headers: { host: [HOST, HOST] } }))).toBe(403);
+    // Checked only when present: a repeated one must not read as absent.
+    const post = (h: RequestLike['headers']) =>
+      req({ method: 'POST', url: '/api/reply', headers: { 'x-codev-remote': '1', ...h } });
+    expect(authorize(post({ origin: 'https://' + HOST }), cfg).kind).toBe('allow');
+    expect(denied(post({ origin: ['https://evil.example', 'https://' + HOST] }))).toBe(403);
+    expect(denied(post({ 'sec-fetch-site': ['cross-site', 'same-origin'] }))).toBe(403);
+    expect(denied(post({ 'x-codev-remote': ['1', '1'] }))).toBe(403);
+  });
+
+  it('a cookie split over several fields (HTTP/2) is joined, and any copy of ours passes', () => {
+    expect(authorize(req({ headers: { cookie: ['a=1', goodCookie] } }), cfg).kind).toBe('allow');
+    // Another app on this host set a cookie of the same name: ours still counts.
+    expect(authorize(req({ headers: { cookie: `${COOKIE_NAME}=forged; ${goodCookie}` } }), cfg).kind).toBe('allow');
+    expect(denied(req({ headers: { cookie: `${COOKIE_NAME}=forged; ${COOKIE_NAME}=` } }))).toBe(401);
+    // A cookie with the old name is not ours.
+    expect(denied(req({ headers: { cookie: `codev_remote=${cookieValueFor(TOKEN)}` } }))).toBe(401);
+  });
+
+  it('names the cookie with the __Host- prefix, so a browser keeps it at Path=/ and never takes a sub-path copy', () => {
+    expect(COOKIE_NAME.startsWith('__Host-')).toBe(true);
+    expect(pairingCookie(TOKEN)).toMatch(/; Path=\/;/);
+    expect(pairingCookie(TOKEN)).not.toMatch(/Domain=/i);
   });
 
   it('never matches an empty allowed-login entry', () => {
@@ -101,6 +128,12 @@ describe('authorize', () => {
     if (d.kind !== 'pair') return;
     expect(d.location).toBe('/?x=1');
     expect(d.location).not.toContain(TOKEN);
+    // A path that normalises to `//host` must not become a protocol-relative redirect.
+    for (const url of ['/.//evil.example/?t=', '/a/..//evil.example/?t=', '/.///evil.example?t=']) {
+      const p = authorize(req({ url: url + TOKEN, headers: { cookie: undefined } }), cfg);
+      expect(p.kind).toBe('pair');
+      if (p.kind === 'pair') expect(p.location).toMatch(/^\/[^/\\]/);
+    }
     expect(d.setCookie).toContain(`${COOKIE_NAME}=${cookieValueFor(TOKEN)}`);
     for (const attr of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/']) {
       expect(d.setCookie).toContain(attr);

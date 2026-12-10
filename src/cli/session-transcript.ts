@@ -98,15 +98,23 @@ const TAIL_CHUNK = 1024 * 1024;
  * transcript can be hundreds of MB and what is wanted is almost always in
  * its last chunk. Lines are cut on the newline byte, so a multi-byte
  * character split by a chunk boundary is never decoded in halves.
+ *
+ * `maxBytes` (0: no limit) stops the scan once that many bytes have been
+ * read, for callers that run often (a phone polling every few seconds)
+ * and must not walk a whole tool-heavy transcript to find a few messages.
+ * Returns how it ended: `visit` said stop, the start was reached, or the
+ * byte limit was.
  */
 export const scanLinesBackward = (
   file: string,
   visit: (line: string) => boolean,
   chunkBytes = TAIL_CHUNK,
-): void => {
+  maxBytes = 0,
+): 'stopped' | 'start' | 'limit' => {
   const fd = fs.openSync(file, 'r');
   try {
     let end = fs.fstatSync(fd).size;
+    let scanned = 0;
     // The tail of a line whose beginning lies before what has been read, as
     // the chunks it spans (in file order). They are joined ONCE, when the
     // line's start is finally found: joining on every chunk would copy a
@@ -119,10 +127,12 @@ export const scanLinesBackward = (
       // Casts: this repo's @types/node and TS lib disagree on Buffer vs Uint8Array.
       fs.readSync(fd, chunk as unknown as Uint8Array, 0, chunk.length, start);
       end = start;
+      scanned += chunk.length;
       // `pending` never contains a newline, so the first one — if any — is in
       // this chunk. Before it: the rest of a line that began even earlier.
       const nl = start > 0 ? chunk.indexOf(10) : -1;
       if (start > 0 && nl < 0) {
+        if (maxBytes > 0 && scanned >= maxBytes) return 'limit';
         pending.unshift(chunk); // still the same line
         continue;
       }
@@ -130,19 +140,25 @@ export const scanLinesBackward = (
       pending = start > 0 ? [chunk.subarray(0, nl)] : [];
       const lines = whole.toString('utf-8').split('\n');
       for (let i = lines.length - 1; i >= 0; i--) {
-        if (visit(lines[i])) return;
+        if (visit(lines[i])) return 'stopped';
       }
+      if (maxBytes > 0 && scanned >= maxBytes && end > 0) return 'limit';
     }
+    return 'start';
   } finally {
     fs.closeSync(fd);
   }
 };
 
-/** The last `n` messages of a transcript, oldest first. */
+/**
+ * The last `n` messages of a transcript, oldest first. With `maxBytes`, only
+ * that much of the file's end is read (see `scanLinesBackward`).
+ */
 export const readLastMessages = (
   file: string,
   n: number,
   chunkBytes = TAIL_CHUNK,
+  maxBytes = 0,
 ): TranscriptMessage[] => {
   const out: TranscriptMessage[] = [];
   if (n <= 0) return out;
@@ -154,6 +170,7 @@ export const readLastMessages = (
       return out.length >= n;
     },
     chunkBytes,
+    maxBytes,
   );
   return out;
 };
@@ -204,4 +221,49 @@ export const readLastActivity = (
     return 0;
   }
   return found;
+};
+
+/**
+ * What the end of a transcript says about the last turn, for reply delivery
+ * (session-reply.ts `isIdleBacked`): the `stop_reason` of the last assistant
+ * record and the time of the last user or assistant record. Null when no
+ * assistant record is found in the last `maxBytes`, or the file cannot be
+ * read — the caller then treats an `idle` status as unconfirmed.
+ */
+export const readTurnEvidence = (
+  file: string,
+  maxBytes = 4 * 1024 * 1024,
+  chunkBytes = TAIL_CHUNK,
+): { lastAssistantStop: string | null; lastConversationMs: number } | null => {
+  let lastConversationMs = 0;
+  let lastAssistantStop: string | null | undefined;
+  try {
+    scanLinesBackward(
+      file,
+      (line) => {
+        if (!line.includes('"type":"assistant"') && !line.includes('"type":"user"')) return false;
+        let r: any;
+        try {
+          r = JSON.parse(line);
+        } catch {
+          return false;
+        }
+        if (!r || (r.type !== 'assistant' && r.type !== 'user')) return false;
+        if (!lastConversationMs) {
+          const t = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) : NaN;
+          if (Number.isFinite(t)) lastConversationMs = t;
+        }
+        if (r.type !== 'assistant') return false;
+        const stop = r.message?.stop_reason;
+        lastAssistantStop = typeof stop === 'string' ? stop : null;
+        return true;
+      },
+      chunkBytes,
+      maxBytes,
+    );
+  } catch {
+    return null;
+  }
+  if (lastAssistantStop === undefined) return null;
+  return { lastAssistantStop, lastConversationMs };
 };

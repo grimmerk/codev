@@ -4,6 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  isReadableTranscriptFile,
   isReadableTranscriptPath,
   itemsFromRecord,
   MAX_PARSE_BYTES,
@@ -235,5 +236,51 @@ describe('isReadableTranscriptPath', () => {
     expect(
       isReadableTranscriptPath('/Users/u/.config/codev/transcript-archive/.view-cache/../s.jsonl', accounts, view),
     ).toBe(false);
+  });
+});
+
+describe('isReadableTranscriptFile (symlinks resolved)', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-real-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('accepts a real transcript, refuses a .jsonl symlink that points outside', () => {
+    // os.tmpdir() is itself behind a symlink on macOS (/var → /private/var),
+    // which is the case of an account directory reached through a link.
+    const account = path.join(tmp, 'account');
+    const proj = path.join(account, 'projects', '-p');
+    fs.mkdirSync(proj, { recursive: true });
+    const real = path.join(proj, 's.jsonl');
+    fs.writeFileSync(real, '{}\n');
+    const secret = path.join(tmp, 'secret.txt');
+    fs.writeFileSync(secret, 'private');
+    const link = path.join(proj, 'evil.jsonl');
+    fs.symlinkSync(secret, link);
+    expect(isReadableTranscriptPath(link, [account])).toBe(true); // the textual check alone passes it
+    expect(isReadableTranscriptFile(real, [account])).toBe(true);
+    expect(isReadableTranscriptFile(link, [account])).toBe(false);
+    // A linked directory under projects/ that leads out is refused too.
+    fs.mkdirSync(path.join(tmp, 'elsewhere'));
+    fs.writeFileSync(path.join(tmp, 'elsewhere', 'x.jsonl'), '{}\n');
+    fs.symlinkSync(path.join(tmp, 'elsewhere'), path.join(account, 'projects', '-q'));
+    expect(isReadableTranscriptFile(path.join(account, 'projects', '-q', 'x.jsonl'), [account])).toBe(false);
+    // Missing files are refused.
+    expect(isReadableTranscriptFile(path.join(proj, 'missing.jsonl'), [account])).toBe(false);
+  });
+
+  it('follows a link between two allowed places', () => {
+    const account = path.join(tmp, 'account');
+    const view = path.join(tmp, 'view');
+    fs.mkdirSync(path.join(account, 'projects', '-p'), { recursive: true });
+    fs.mkdirSync(view);
+    fs.writeFileSync(path.join(view, 'a.jsonl'), '{}\n');
+    const link = path.join(account, 'projects', '-p', 'a.jsonl');
+    fs.symlinkSync(path.join(view, 'a.jsonl'), link);
+    expect(isReadableTranscriptFile(link, [account], [view])).toBe(true);
+    expect(isReadableTranscriptFile(link, [account])).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import * as http from 'http';
+import * as net from 'net';
 import { AddressInfo } from 'net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -179,17 +180,24 @@ describe('remote server', () => {
     expect(deps.reply).toHaveBeenCalledWith(ID, 'hello', {});
   });
 
-  it('passes the second tap through: confirm busy or resume, and nothing else', async () => {
+  it('passes the second tap through: confirm busy with its state, or resume, and nothing else', async () => {
     const { deps, port } = await setup();
-    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy' })).status).toBe(200);
-    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: true });
+    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'working' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'working' });
+    expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'needs-attention+command' })).status).toBe(200);
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'needs-attention+command' });
     expect((await postReply(port, { id: ID, text: 'b', confirm: 'resume' })).status).toBe(200);
     expect(deps.reply).toHaveBeenLastCalledWith(ID, 'b', { resume: true });
     for (const confirm of ['yes', true, 1, ['busy'], { busy: true }, 'BUSY', '']) {
       const r = await postReply(port, { id: ID, text: 'c', confirm });
       expect([confirm, r.status]).toEqual([confirm, 400]);
     }
-    expect(deps.reply).toHaveBeenCalledTimes(2);
+    // A busy confirmation without the state it was shown for, or with a made-up one.
+    for (const state of [undefined, '', 'idle', 'anything', 'working+working', true, ['working']]) {
+      const r = await postReply(port, { id: ID, text: 'c', confirm: 'busy', state });
+      expect([state, r.status]).toEqual([state, 400]);
+    }
+    expect(deps.reply).toHaveBeenCalledTimes(3);
   });
 
   it('a confirmation still needs the page header, like every POST', async () => {
@@ -197,7 +205,7 @@ describe('remote server', () => {
     const r = await call(port, '/api/reply', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: ID, text: 'x', confirm: 'busy' }),
+      body: JSON.stringify({ id: ID, text: 'x', confirm: 'busy', state: 'working' }),
     });
     expect(r.status).toBe(403);
     expect(deps.reply).not.toHaveBeenCalled();
@@ -271,5 +279,42 @@ describe('clipMessage', () => {
   it('leaves short messages alone', () => {
     const m = { role: 'user' as const, timestamp: '', text: 'hi' };
     expect(clipMessage(m)).toBe(m);
+  });
+});
+
+/** One raw HTTP/1.1 request, so a header can be sent twice exactly as written. */
+const rawRequest = (port: number, lines: string[], body = ''): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.end([...lines, `content-length: ${Buffer.byteLength(body)}`, 'connection: close', '', body].join('\r\n'));
+    });
+    let data = '';
+    sock.on('data', (c) => (data += c));
+    sock.on('end', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0)));
+    sock.on('error', reject);
+  });
+
+describe('remote server: repeated headers on the wire', () => {
+  it('refuses a repeated identity, host or page header; joins a split cookie', async () => {
+    const { deps, port } = await setup();
+    const host = `host: 127.0.0.1:${port}`;
+    const login = `tailscale-user-login: ${LOGIN}`;
+    const cookie = `cookie: ${COOKIE_NAME}=${cookieValueFor(TOKEN)}`;
+    const get = (...h: string[]) => rawRequest(port, ['GET /api/sessions HTTP/1.1', ...h]);
+    expect(await get(host, login, cookie)).toBe(200);
+    // Node would join these to "owner@example.com, owner@example.com", or keep the first Host.
+    expect(await get(host, login, login, cookie)).toBe(401);
+    expect(await get(host, 'host: evil.example', login, cookie)).toBe(403);
+    expect(await get(host, login, 'cookie: a=1', cookie)).toBe(200);
+    const post = (...h: string[]) =>
+      rawRequest(
+        port,
+        ['POST /api/reply HTTP/1.1', host, login, cookie, 'content-type: application/json', ...h],
+        JSON.stringify({ id: ID, text: 'hi' }),
+      );
+    expect(await post('x-codev-remote: 1', 'x-codev-remote: 1')).toBe(403);
+    expect(await post('x-codev-remote: 1', 'origin: https://evil.example', `origin: http://127.0.0.1:${port}`)).toBe(403);
+    expect(deps.reply).not.toHaveBeenCalled();
+    expect(await post('x-codev-remote: 1')).toBe(200);
   });
 });
