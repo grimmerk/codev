@@ -126,6 +126,8 @@ Claude Code deletes a session's transcript once it is older than `cleanupPeriodD
 
 #### Notch pill: a session needs you
 
+The dot colours come from a Claude Code hook that CodeV installs (Settings → Sessions → **Session Status**, on by default). Under that toggle, Settings says whether the hook is in place for every account and has a **Reinstall** button for when another tool removed it — before, that took a restart of CodeV.
+
 Turn on Settings → Sessions → **Notch pill when a session needs you** (off by default) to see waiting sessions without opening CodeV. While at least one running session needs you (a permission prompt, or a Term-tab session that Claude Code reports as blocked), a small pill appears at the top centre of the screen, right under the notch on a MacBook with one (on other displays: under the menu bar of the main display): `● 2 need you · <newest session title>`. Click it to switch to the newest waiting session, the same switch as clicking its row; hover to list up to five, each with how long it has waited, and click one. It never takes focus, does not appear in the Dock, ⌘-Tab or Mission Control, shows over full-screen apps too, lets clicks through everywhere except on itself, and disappears when nothing waits. It needs **Session Status** on. After you answer its prompt, a session leaves the pill when the approved tool has finished (the first hook Claude Code fires after an approval), not the moment you click. Design: [`docs/session-status-hooks-design.md`](docs/session-status-hooks-design.md) § "Notch pill".
 
 #### Keeping the machine responsive
