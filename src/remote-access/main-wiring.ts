@@ -10,7 +10,6 @@ import settings from 'electron-settings';
 
 import {
   getSessionIdentity,
-  getSessionsByIds,
   loadSessionEnrichment,
   readClaudeSessions,
   searchClaudeSessions,
@@ -34,6 +33,17 @@ const ENRICH_TTL_MS = 30_000;
 // A cold scan took 18 s on the first request (measured); the list does not
 // wait that long — rows fall back to the first prompt until titles arrive.
 const ENRICH_FIRST_WAIT_MS = 1500;
+// A phone polls a session every 4 s. Its last messages are almost always in
+// the transcript's last megabyte, but a tool-heavy turn can push them far
+// back, and without a limit every poll would walk the whole file (hundreds
+// of MB) to find them. Older messages than this are not reachable from the
+// page; the Sessions tab's conversation view still reads all of it.
+const READ_SESSION_MAX_BYTES = 16 * 1024 * 1024;
+// Session metadata by id (project, account, first prompt) from the merged
+// history.jsonl files — a full parse of every account's history (13 MB here)
+// on each poll otherwise. A session new since the last build is found by its
+// running process (`locate` falls back to the ps join) until the next one.
+const KNOWN_TTL_MS = 20_000;
 
 let live: { at: number; report: LiveSessionsReport | null; pending: Promise<void> | null } = {
   at: 0,
@@ -93,6 +103,18 @@ const titlesFor = async (sessions: ClaudeSession[]): Promise<Map<string, string>
 const hooksEnabled = async (): Promise<boolean> =>
   (await settings.get('session-status-hooks')) !== false;
 
+let known: { at: number; byId: Map<string, ClaudeSession> } = { at: 0, byId: new Map() };
+
+/** `getSessionsByIds`, from a map rebuilt at most every KNOWN_TTL_MS. */
+const knownSessions = (ids: string[]): ClaudeSession[] => {
+  if (ids.length === 0) return [];
+  if (Date.now() - known.at >= KNOWN_TTL_MS) {
+    const all = readClaudeSessions(Number.MAX_SAFE_INTEGER);
+    known = { at: Date.now(), byId: new Map(all.map((s) => [s.sessionId, s])) };
+  }
+  return ids.map((id) => known.byId.get(id)).filter((s): s is ClaudeSession => !!s);
+};
+
 const liveIdsOf = (r: LiveSessionsReport | null): Set<string> | null =>
   r ? new Set(r.live.map((l) => l.sessionId).filter((x): x is string => !!x)) : null;
 
@@ -106,7 +128,7 @@ const listSessions = async (query: string) => {
     // Every running session belongs on the remote list, even one older than the window.
     const have = new Set(base.map((s) => s.sessionId));
     const missing = [...liveIds].filter((id) => !have.has(id));
-    if (missing.length) sessions = [...base, ...getSessionsByIds(missing)];
+    if (missing.length) sessions = [...base, ...knownSessions(missing)];
   }
   const titles = await titlesFor(sessions);
   const statuses = (await hooksEnabled()) ? readAllStatuses() : new Map();
@@ -114,10 +136,10 @@ const listSessions = async (query: string) => {
 };
 
 const locate = async (id: string) => {
-  const known = getSessionsByIds([id])[0];
+  const session = knownSessions([id])[0];
   const report = await liveReport();
   const proc: LiveSession | undefined = report?.live.find((l) => l.sessionId === id);
-  return { known, proc, report };
+  return { known: session, proc, report };
 };
 
 const readSession = async (id: string, limit: number): Promise<RemoteTranscript | null> => {
@@ -130,7 +152,9 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     known?.accountLabel ?? proc?.accountLabel,
     known?.firstUserMessage,
   );
-  const msgs = identity.transcriptPath ? readLastMessages(identity.transcriptPath, limit + 1) : [];
+  const msgs = identity.transcriptPath
+    ? readLastMessages(identity.transcriptPath, limit + 1, undefined, READ_SESSION_MAX_BYTES)
+    : [];
   const isLive = report ? !!proc : null;
   let status: RemoteStatus = null;
   if (isLive !== false && (await hooksEnabled())) {
@@ -171,6 +195,12 @@ export const remoteAccess = createRemoteAccessController({
     replyAvailable: () => REPLY_AVAILABLE,
   },
 });
+
+/**
+ * At app quit: take CodeV's Serve entry down (it is added again at the next
+ * start). Synchronous; never throws.
+ */
+export const shutdownRemoteAccess = (): void => remoteAccess.shutdownSync();
 
 /** Register the Settings IPC and bring an enabled setup back up. Call once at startup. */
 export const initRemoteAccess = (): void => {

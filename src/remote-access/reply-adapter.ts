@@ -6,13 +6,18 @@
  * a reply typed in CodeV: the session's terminal is found by its tty only,
  * a session that is not waiting for input needs a second confirmation
  * (`confirm-busy`), and a session that is not running is resumed only after
- * one (`confirm-resume`).
+ * one (`confirm-resume`). One rule is the page's own: text starting with
+ * `!` or `/` (a shell or slash command in Claude Code) needs the second tap
+ * too (`confirmCommands`) — whoever holds a paired device's cookie can
+ * otherwise run shell commands in a session with one request.
  *
  * The two confirmations are the PAGE's second tap: the first POST carries
- * neither flag, `deliverReply` refuses with `confirm-busy` /
- * `confirm-resume` and a sentence that names the risk, the page shows it
- * with a button, and only that button sends the same text again with
- * `confirm: 'busy'` or `confirm: 'resume'` (server.ts parses it).
+ * neither flag, `deliverReply` refuses with `confirm-busy` (with the
+ * `confirmKey` of the state it saw) or `confirm-resume` and a sentence that
+ * names the risk, the page shows it with a button, and only that button
+ * sends the same text again with `confirm: 'busy', state: <confirmKey>` or
+ * `confirm: 'resume'` (server.ts parses it). A `busy` confirmation covers
+ * the state it names only.
  */
 import { isSafeLaunchPath } from '../claude-session-utility';
 import { deliverReply, ReplyResult, ReplyTarget } from '../session-reply';
@@ -29,8 +34,8 @@ export interface RemoteReplyTarget {
 
 /** What the person confirmed with the page's second tap. */
 export interface RemoteReplyConfirm {
-  /** The session is working, at a prompt, or of unknown state: send anyway. */
-  busy?: boolean;
+  /** The `confirmKey` of the state the person was warned about and accepted. */
+  busy?: string;
   /** The session is not running: resume it with this text as its first prompt. */
   resume?: boolean;
 }
@@ -40,7 +45,8 @@ export type RemoteReplyResult = ReplyResult;
 export const REPLY_AVAILABLE = true;
 
 /**
- * The target `deliverReply` acts on. Pure. Only `true` confirms; the
+ * The target `deliverReply` acts on. Pure. Only a string (a confirmKey)
+ * confirms a busy state, only `true` a resume; the
  * project is dropped when it could break out of a launch command (the
  * resume path embeds it), as the Sessions tab's IPC handler does. The
  * pid and tty are not passed: `deliverReply` looks the process up itself,
@@ -53,8 +59,9 @@ export const toReplyTarget = (
   sessionId: target.sessionId,
   project: target.project && isSafeLaunchPath(target.project) ? target.project : undefined,
   accountLabel: target.accountLabel || undefined,
-  confirmBusy: confirm.busy === true,
+  confirmBusy: typeof confirm.busy === 'string' && confirm.busy ? confirm.busy : undefined,
   resumeIfNotRunning: confirm.resume === true,
+  confirmCommands: true,
 });
 
 export const deliverRemoteReply = (

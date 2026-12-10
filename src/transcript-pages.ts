@@ -521,3 +521,37 @@ export const isReadableTranscriptPath = (
     viewDirs.some((dir) => path.dirname(file) === path.normalize(dir))
   );
 };
+
+const realOrNull = (p: string, realpath: (p: string) => string): string | null => {
+  try {
+    return realpath(p);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * `isReadableTranscriptPath`, and the same rule again on the file's real
+ * path (symlinks resolved, in the file and in the directories): a symlink
+ * under `projects/` named `x.jsonl` that points at another file must not
+ * turn the transcript IPC into a way to read that file. A file that does
+ * not exist is refused. Reads the file system (realpath only).
+ */
+export const isReadableTranscriptFile = (
+  file: unknown,
+  accountDirs: string[],
+  viewDirs: string[] = [],
+  realpath: (p: string) => string = fs.realpathSync.native,
+): file is string => {
+  if (!isReadableTranscriptPath(file, accountDirs, viewDirs)) return false;
+  const real = realOrNull(file, realpath);
+  if (!real) return false;
+  // Resolve each allowed directory the same way, so an account directory
+  // that is itself a symlink still matches its own files.
+  const realAccounts = accountDirs
+    .map((d) => realOrNull(path.join(d, 'projects'), realpath))
+    .filter((d): d is string => !!d)
+    .map((d) => path.dirname(d));
+  const realViews = viewDirs.map((d) => realOrNull(d, realpath)).filter((d): d is string => !!d);
+  return isReadableTranscriptPath(real, realAccounts, realViews);
+};

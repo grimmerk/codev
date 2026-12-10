@@ -146,7 +146,8 @@ export const PAGE_JS = `
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
     detailKey: '', busy: false, lastOk: 0, error: '', pending: null };
-  // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume' }.
+  // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
+  // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
   var CONFIRM_OF = { 'confirm-busy': 'busy', 'confirm-resume': 'resume' };
   var CONFIRM_LABEL = { busy: 'Send anyway', resume: 'Resume with this message' };
@@ -328,14 +329,16 @@ export const PAGE_JS = `
     $('replyConfirm').hidden = false;
   }
 
-  // One POST. confirm is undefined on the first tap, 'busy' or 'resume' on the second.
-  function sendReply(text, confirm) {
+  // One POST. confirm is undefined on the first tap, 'busy' (with the state it
+  // confirms) or 'resume' on the second.
+  function sendReply(text, confirm, confirmState) {
     var id = state.id;
     if (!text.trim() || !id || state.busy) return Promise.resolve();
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var body = { id: id, text: text };
     if (confirm) body.confirm = confirm;
+    if (confirm === 'busy') body.state = confirmState || '';
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       if (id !== state.id) return;
       var d = r.data || {};
@@ -343,7 +346,7 @@ export const PAGE_JS = `
       if (ask) {
         // Not sent: CodeV wants a second, explicit tap. Say why, plainly.
         note.textContent = 'Not sent yet.';
-        showPending({ id: id, text: text, confirm: ask }, d.message || '');
+        showPending({ id: id, text: text, confirm: ask, state: d.confirmKey || '' }, d.message || '');
         return;
       }
       clearPending();
@@ -386,7 +389,7 @@ export const PAGE_JS = `
     $('replyConfirmBtn').addEventListener('click', function () {
       var p = state.pending;
       if (!p || p.id !== state.id || p.text !== $('replyText').value) { clearPending(); return; }
-      sendReply(p.text, p.confirm);
+      sendReply(p.text, p.confirm, p.state);
     });
     $('replyCancel').addEventListener('click', function () {
       clearPending(); $('replyNote').textContent = 'Not sent.';
