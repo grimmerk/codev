@@ -319,6 +319,41 @@ export function generateAccountsSh(reg: Registry): string {
   L.push('  esac');
   L.push('}');
   L.push('');
+  // #161: a shell integration that loads after ~/.zshrc can replace the
+  // dispatcher above — cmux's does — and then `claude work` hands "work" to
+  // Claude Code as the first prompt, under the default account, silently.
+  // Re-defining claude() would fight that integration, so this only warns:
+  // a preexec hook that, when claude() is no longer the function defined
+  // here and the command line is `claude <account> …`, prints one line
+  // before it runs. Costs one string compare per command otherwise. zsh only
+  // (the body is parsed but never run by bash).
+  const caseLabels = accounts.map((a) => a.label).join('|');
+  if (caseLabels) {
+    L.push('# --- warn when something replaced the dispatcher (e.g. cmux, #161) ---');
+    L.push('if [ -n "${ZSH_VERSION:-}" ]; then');
+    L.push('  typeset -g _codev_claude_fn="${functions[claude]-}"');
+    L.push('  _codev_claude_replaced() {');
+    L.push(
+      '    [[ "${functions[claude]-}" != "$_codev_claude_fn" || -n "${aliases[claude]-}" ]]',
+    );
+    L.push('  }');
+    L.push('  _codev_claude_check() {');
+    L.push('    _codev_claude_replaced || return 0');
+    L.push('    local -a _w');
+    L.push('    _w=(${(z)1})');
+    L.push('    [[ "${_w[1]-}" == claude ]] || return 0');
+    L.push('    case "${_w[2]-}" in');
+    L.push(
+      `      ${caseLabels}) print -u2 -r -- "codev: 'claude' in this shell is not CodeV's account dispatcher (something loaded after ~/.zshrc replaced it; cmux does), so 'claude \${_w[2]}' starts the default account with '\${_w[2]}' as its first prompt. Use claude-\${_w[2]} instead." ;;`,
+    );
+    L.push('    esac');
+    L.push('  }');
+    L.push(
+      '  autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook preexec _codev_claude_check',
+    );
+    L.push('fi');
+    L.push('');
+  }
   L.push(
     '# claude-whoami: which account bare `claude` resolves to here (the default).',
   );
@@ -333,6 +368,17 @@ export function generateAccountsSh(reg: Registry): string {
     '    echo "  note: shell exports CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR (affects command claude, not the dispatcher)"',
   );
   L.push('  fi');
+  if (caseLabels) {
+    // The line above is the dispatcher's answer; with it replaced (#161),
+    // bare claude goes wherever the replacement sends it.
+    L.push(
+      '  if [ -n "${ZSH_VERSION:-}" ] && _codev_claude_replaced 2>/dev/null; then',
+    );
+    L.push(
+      '    echo "  warning: claude() was replaced after accounts.sh loaded (cmux does this), so claude <account> does not switch accounts here; use claude-<account>"',
+    );
+    L.push('  fi');
+  }
   L.push(`  ${launchCmd(defaultAccount)}auth status 2>/dev/null`);
   L.push('}');
   L.push('');

@@ -665,6 +665,18 @@ No CLI/PATH helper exists today; the hook installer is the reference pattern.
 - **`.claude.json` must never be symlinked** across accounts (identity + trust).
 - **Hook registration per dir** or symlinked settings — don't forget account-2's
   `settings.json`, or its sessions get no status dots.
+- **Something can replace the dispatcher after `accounts.sh` loads** (#161). cmux's
+  zsh integration runs after `~/.zshrc` and re-defines `claude()` as its own wrapper
+  (once at load, again at its first `precmd`), so `claude work` there passes `work`
+  to Claude Code as the first prompt under the default account. `claude-<name>` and
+  CodeV's own launches are unaffected. The generated file does **not** re-assert the
+  dispatcher (that would fight cmux's integration, which its own agent features rely
+  on); it records the body of `claude()` it defined (`_codev_claude_fn`) and adds a
+  zsh `preexec` hook, `_codev_claude_check`: when `claude()` no longer has that body,
+  or an alias shadows it, and the typed command is `claude <registered label> …`, it
+  prints one line naming `claude-<label>` before the command runs. `claude-whoami`
+  adds the same warning, since its "bare `claude` here → X" line is the dispatcher's
+  answer. zsh only; bash parses the block but never runs it.
 - **`~/.claude.json` at the old path:** some third-party tools still read
   `~/.claude.json` directly; with per-dir `.claude.json`, only the default account's is
   at the legacy path. Low impact for CodeV (we read per dir), but worth noting.
