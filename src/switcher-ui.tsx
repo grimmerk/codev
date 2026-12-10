@@ -2,8 +2,7 @@ import { VSWindow as VSWindowModel } from '@prisma/client';
 import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
 import Highlighter from 'react-highlight-words';
-import Select, { components, OptionProps } from 'react-select';
-import { HoverButton } from './HoverButton';
+import Select from 'react-select';
 import PopupDefaultExample from './popup';
 import {
   identityTargetOf,
@@ -49,402 +48,71 @@ import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import { blockedLineOf, programStatusTip } from './program-status';
-
-type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
-/** One session's search result detail: hits, their time, and which fields matched. */
-type SearchHit = Awaited<
-  ReturnType<Window['electronAPI']['searchClaudeSessions']>
->['snippets'][string];
-/** A `text:` search's answer, for the query that asked it. */
-type FullTextState = {
-  query: string;
-  pending: boolean;
-  response: Awaited<ReturnType<Window['electronAPI']['searchTranscripts']>> | null;
-};
-type ListsResponse = Awaited<ReturnType<Window['electronAPI']['getSessionLists']>>;
-/** Shape every list mutation returns (save / delete / rename). */
-type ListsWriteResult = {
-  ok: boolean;
-  error?: string;
-  lists?: { lists: SessionList[] };
-};
-
-type SwitcherMode = 'projects' | 'sessions' | 'terminal';
-// import { fetchVSCodeBasedOpenedWindows, SERVER_URL, deleteRecentProjectRecord } from "./vscode-based-ide-utility"
-// The local server's URL, from main via the preload (src/instance.ts).
-export const SERVER_URL = window.electronAPI.serverUrl;
-
-// The matched-prompt line answers "why is this row here". It used to be #999
-// with a U+2315 marker unreadable at 11px (reported as "•" and then "ρ" by the
-// person who asked for the feature), so it read as a second copy of the
-// first-message line — issue #138. The identity now lives in the chip below
-// rather than in the line's colour: an amber line body sat too close to the
-// orange last-message line, and the snippet IS a user prompt, so the neutral
-// prompt grey is also the honest colour for its text.
-const SNIPPET_LINE_STYLE = { color: '#999', fontSize: '11px' } as const;
-
-// Unified search-match highlight — high contrast on every row color scheme
-// (the previous per-site translucent styles were near-invisible on colored text).
-const SEARCH_HIGHLIGHT_STYLE = {
-  backgroundColor: '#f5b942',
-  color: '#1a1a1a',
-  padding: '0 2px',
-  borderRadius: '2px',
-  fontWeight: 600,
-} as const;
-
-// The label naming what a snippet line is (`match #N`, `match path`, …).
-//
-// It used to be FILLED with the same amber as SEARCH_HIGHLIGHT_STYLE, which
-// was right while a row carried at most one of them (#139): one chip and the
-// highlighted words read as a single "search found this here" system. PR #152
-// made a row carry up to four — `match #N` plus path, assistant, and recap or
-// reply — and at that count the filled amber competes with the thing it points
-// at, since the label and the matched words are then the same solid block of
-// colour. Reported as noise, and as "I cannot tell a field label from matched
-// text".
-//
-// So the hue stays (the label is still part of the search system) and the
-// weight goes: an outlined pill, which is what every other badge on the row
-// already is (PR, account, terminal). Filled amber now means exactly one
-// thing: text the query actually matched.
-//
-// `display` is deliberately left at inline. An inline border costs no line
-// height and is not clipped by the line's `overflow: hidden`; inline-block
-// adds 2–8px per row, measured 2026-09-08 across four rows of chips.
-const SNIPPET_MARKER_STYLE = {
-  // The highlight amber, dimmed for text and at half strength for the border.
-  color: '#e0b060',
-  border: '1px solid rgba(245, 185, 66, 0.5)',
-  borderRadius: '9px',
-  padding: '0 6px',
-  fontSize: '10px',
-  fontWeight: 600,
-} as const;
-
-// Boundary header of the expanded minor-sessions group. Sticky: it pins to
-// the top while scrolled inside the minors zone, so collapsing never
-// requires scrolling back to the boundary row.
-const MINOR_FOLD_HEADER_STYLE = {
-  padding: '6px 10px 4px 24px',
-  color: '#777',
-  fontSize: '12px',
-  cursor: 'pointer',
-  position: 'sticky',
-  top: 0,
-  zIndex: 1,
-  backgroundColor: '#1a1a1a',
-} as const;
-
-// Always-visible fold bar below the scroll area while minors are expanded.
-const MINOR_FOLD_BAR_STYLE = {
-  padding: '6px 15px 8px',
-  color: '#888',
-  fontSize: '12px',
-  cursor: 'pointer',
-  borderTop: '1px solid #2e2e2e',
-  flexShrink: 0,
-} as const;
-
-// Referenced by style constants declared above THEME (which is defined later
-// in this file); the value is THEME.text.primary.
-const THEME_TEXT_PRIMARY = '#E9E9E9';
-
-// Header row of the pinned zone at the top of the Sessions list. It carries
-// two independent toggles on one line — the label groups/ungroups the zone,
-// the "only" chip scopes browsing and search to pins — so neither costs
-// vertical space, which is the scarce resource in a menu-bar popup.
-const PINNED_HEADER_STYLE = {
-  padding: '6px 10px 2px 24px',
-  color: '#c9a227',
-  fontSize: '12px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-} as const;
-
-const PINNED_ONLY_CHIP_STYLE = {
-  fontSize: '10px',
-  borderRadius: '3px',
-  padding: '1px 6px',
-  cursor: 'pointer',
-  border: '1px solid #6b5a1e',
-  color: '#c9a227',
-  backgroundColor: 'transparent',
-} as const;
-
-// "unpin all" once armed: the same chip in the destructive colour the
-// saved-list delete uses, so the second click reads as the dangerous one.
-const UNPIN_ALL_CONFIRM_STYLE = {
-  ...PINNED_ONLY_CHIP_STYLE,
-  border: '1px solid #e07a5f',
-  color: '#e07a5f',
-} as const;
-
-// Sub-header of a named pin group inside the pinned zone (item 18): the
-// pinned header's colour, one step quieter and indented under it.
-const PIN_GROUP_HEADER_STYLE = {
-  ...PINNED_HEADER_STYLE,
-  padding: '4px 10px 1px 34px',
-  color: '#b0913a',
-  fontSize: '11px',
-} as const;
-
-// localStorage key: the names of the pin groups folded under their header.
-const PIN_GROUPS_COLLAPSED_KEY = 'codev-pin-groups-collapsed';
-
-// How long "Unpinned N sessions · Undo" stays up after an unpin-all.
-const UNPIN_ALL_UNDO_MS = 10_000;
-
-const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
-  ...PINNED_ONLY_CHIP_STYLE,
-  border: '1px solid #c9a227',
-  color: '#1e1e1e',
-  backgroundColor: '#c9a227',
-} as const;
-
-// Scope chips in the search row (issues #94 / #145). They sit beside the
-// session count because that row has spare width and the list has none —
-// every scope is one click away without costing a line.
-const SCOPE_CHIP_STYLE = {
-  fontSize: '10px',
-  borderRadius: '3px',
-  padding: '1px 6px',
-  cursor: 'pointer',
-  border: '1px solid #3f5f4a',
-  color: '#7ec87e',
-  backgroundColor: 'transparent',
-  whiteSpace: 'nowrap',
-} as const;
-
-const SCOPE_CHIP_ACTIVE_STYLE = {
-  ...SCOPE_CHIP_STYLE,
-  border: '1px solid #7ec87e',
-  color: '#1e1e1e',
-  backgroundColor: '#7ec87e',
-} as const;
-
-const LISTS_CHIP_STYLE = {
-  ...SCOPE_CHIP_STYLE,
-  border: '1px solid #4a6a8a',
-  color: '#9DC8E0',
-} as const;
-
-const LISTS_CHIP_ACTIVE_STYLE = {
-  ...LISTS_CHIP_STYLE,
-  border: '1px solid #9DC8E0',
-  color: '#1e1e1e',
-  backgroundColor: '#9DC8E0',
-} as const;
-
-// Header of the saved-lists zone and of a list being viewed. Same geometry as
-// the pinned header so the two zones read as siblings.
-const LISTS_HEADER_STYLE = {
-  ...PINNED_HEADER_STYLE,
-  color: '#9DC8E0',
-} as const;
-
-const LIST_ROW_STYLE = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '4px 10px 4px 24px',
-  margin: '1px 0',
-  borderRadius: '3px',
-  cursor: 'pointer',
-  fontSize: '12px',
-  color: THEME_TEXT_PRIMARY,
-} as const;
-
-// A saved-list row is three SIBLINGS in a plain wrapper: the opener (a
-// labelled button that fills the row, so a click on the padding opens it and
-// it is the row's first Tab stop) and the rename / delete controls beside it.
-// Nothing interactive sits inside a button — interactive descendants of a
-// button are not reliably exposed by assistive tech.
-// The wrapper carries NO gap or padding of its own: every pixel of the row
-// belongs to the opener or to a control, so there is no dead area to click.
-// (It still delegates a direct click, should one ever land on it.)
-const LIST_WRAPPER_STYLE = {
-  display: 'flex',
-  alignItems: 'stretch',
-  margin: '1px 0',
-  borderRadius: '3px',
-  fontSize: '12px',
-  color: THEME_TEXT_PRIMARY,
-} as const;
-
-const LIST_OPENER_STYLE = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  flex: 1,
-  minWidth: 0,
-  padding: '4px 8px 4px 24px',
-  cursor: 'pointer',
-  outlineOffset: '-2px',
-} as const;
-
-// Each control pads itself; the last one carries the row's right edge.
-const LIST_CONTROL_STYLE = {
-  display: 'flex',
-  alignItems: 'center',
-  padding: '4px 4px',
-  cursor: 'pointer',
-  fontSize: '11px',
-  flexShrink: 0,
-} as const;
-
-// Per-row process facts in the live scope: memory, uptime, terminal. Muted —
-// the row is still a session row first.
-const LIVE_INFO_STYLE = {
-  fontSize: '10px',
-  color: '#8fbc8f',
-  border: '1px solid #3f5f4a',
-  borderRadius: '3px',
-  padding: '1px 5px',
-  whiteSpace: 'nowrap',
-} as const;
-
-const LIVE_WARN_STYLE = {
-  ...LIVE_INFO_STYLE,
-  color: '#e0b060',
-  border: '1px solid #8a6a2a',
-} as const;
-
-// The recap line on a saved-list member. Its own marker, its own colour
-// family (the list blue), so it is never mistaken for the amber search
-// snippet or the grey message lines.
-const RECAP_MARKER_STYLE = {
-  color: '#1e1e1e',
-  backgroundColor: '#9DC8E0',
-  borderRadius: '2px',
-  padding: '0 4px',
-  fontSize: '10px',
-  fontWeight: 600,
-} as const;
-
-// Global styles for the switcher UI (moved from index.css)
-const globalStyles = `
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica,
-      Arial, sans-serif;
-    margin: 0;
-    padding: 0;
-    width: 100vw;
-    height: 100vh;
-    overflow: hidden;
-  }
-
-  @keyframes blink {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0; }
-  }
-
-  @keyframes statusPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.85); }
-  }
-
-  @keyframes statusBlink {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.2; }
-  }
-
-  #switcher-root {
-    height: 100vh;
-    width: 100vw;
-    padding: 0;
-    margin: 0;
-  }
-
-  /* The whole saved-list row is the click target; say so on hover. */
-  .codev-list-row:hover {
-    background-color: #2a2a2a;
-  }
-`;
+import {
+  OPTION_KEY,
+  PIN_GROUPS_COLLAPSED_KEY,
+  UNPIN_ALL_UNDO_MS,
+} from './switcher/constants';
+import {
+  deleteVSCodeBasedIDESqliteRecord,
+  fetchVSCodeBasedIDESqlite,
+  fetchWorkingFolder,
+  hideApp,
+  invokeVSCode,
+  saveWorkingFolder,
+  searchWorkingFolder,
+} from './switcher/electron-actions';
+import {
+  acceleratorToSymbols,
+  formatMb,
+  formatRelativeTime,
+  formatUptime,
+  isTranscriptOnlySession,
+  nextListName,
+  switchStamp,
+} from './switcher/format';
+import { getHomeDir, shortenPath } from './switcher/home-dir';
+import { OptionUI } from './switcher/OptionUI';
+import {
+  globalStyles,
+  LIST_CONTROL_STYLE,
+  LIST_OPENER_STYLE,
+  LIST_ROW_STYLE,
+  LIST_WRAPPER_STYLE,
+  LISTS_CHIP_ACTIVE_STYLE,
+  LISTS_CHIP_STYLE,
+  LISTS_HEADER_STYLE,
+  LIVE_INFO_STYLE,
+  LIVE_WARN_STYLE,
+  MINOR_FOLD_BAR_STYLE,
+  MINOR_FOLD_HEADER_STYLE,
+  PIN_GROUP_HEADER_STYLE,
+  PINNED_HEADER_STYLE,
+  PINNED_ONLY_CHIP_ACTIVE_STYLE,
+  PINNED_ONLY_CHIP_STYLE,
+  RECAP_MARKER_STYLE,
+  SCOPE_CHIP_ACTIVE_STYLE,
+  SCOPE_CHIP_STYLE,
+  SEARCH_HIGHLIGHT_STYLE,
+  SNIPPET_LINE_STYLE,
+  SNIPPET_MARKER_STYLE,
+  THEME,
+  UNPIN_ALL_CONFIRM_STYLE,
+} from './switcher/styles';
+import { TooltipLayer } from './switcher/TooltipLayer';
+import type {
+  FullTextState,
+  ListsResponse,
+  ListsWriteResult,
+  LiveReport,
+  SearchHit,
+  SwitcherMode,
+} from './switcher/types';
 
 // Apply global styles
 const styleElement = document.createElement('style');
 styleElement.innerHTML = globalStyles;
 document.head.appendChild(styleElement);
-
-/** A VS Code or Claude Desktop session: listed from its transcript, never from history.jsonl. */
-const isTranscriptOnlySession = (s: { entrypoint?: string }): boolean =>
-  s.entrypoint === 'claude-vscode' || s.entrypoint === 'claude-desktop';
-
-function invokeVSCode(path: string, optionPress = false) {
-  // press option for VSCode -r --reuse-window
-  // Force to open a file or folder in an already opened window.
-  const option = `${optionPress ? '-r ' : ''}`;
-  window.electronAPI.invokeVSCode(`${path}`, option);
-}
-
-function hideApp() {
-  window.electronAPI.hideApp();
-}
-
-function searchWorkingFolder(path: string) {
-  window.electronAPI.searchWorkingFolder(path);
-}
-
-export function openFolderSelector() {
-  window.electronAPI.openFolderSelector();
-}
-
-export function closeAppClick() {
-  window.electronAPI.closeAppClick();
-}
-
-export function fetchVSCodeBasedIDESqlite() {
-  window.electronAPI.fetchVSCodeBasedIDESqlite();
-}
-export function deleteVSCodeBasedIDESqliteRecord(path: string) {
-  console.log('ui deleteVSCodeBasedIDESqliteRecord:');
-
-  window.electronAPI.deleteVSCodeBasedIDESqliteRecord(path);
-}
-
-// When a switch was asked for, for main's switch timing log (switch-timing.ts):
-// the wall clock, and this process's high-resolution clock as epoch ms so main
-// can subtract its own. The stamp itself carries a time and a row count;
-// which session it was, main already knows from the call's other arguments.
-const switchStamp = (via: 'enter' | 'click', rows: number) => ({
-  wallMs: Date.now(),
-  perfEpochMs: performance.timeOrigin + performance.now(),
-  via,
-  rows,
-});
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-const fetchWorkingFolder = async (): Promise<{
-  id: number;
-  workingFolder?: string;
-}> => {
-  const url = `${SERVER_URL}/user`;
-  const resp = await fetch(url);
-  const json = await resp.json();
-  return json;
-};
-
-const saveWorkingFolder = async (workingFolder: string) => {
-  const url = `${SERVER_URL}/user`;
-  const headers = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-
-  const resp = await fetch(url, {
-    body: JSON.stringify({ workingFolder }),
-    method: 'POST',
-    headers,
-  });
-  const json = await resp.json();
-  return json;
-};
 
 // const retryFetchRecentProjectRecord = async (): Promise<void> => {
 //   if (isDebug) {
@@ -475,226 +143,11 @@ const saveWorkingFolder = async (workingFolder: string) => {
 // return json;
 // };
 
-const OPTION_KEY = 18;
-
-// Brand color theme - Based on CodeV app icon's turquoise color
-const THEME = {
-  primary: '#00BCD4', // Turquoise, main brand color
-  text: {
-    primary: '#E9E9E9', // Light text for dark background
-    secondary: '#A0A0A0', // Grey text for paths
-    newItem: '#6A9955', // Green for unopened items
-  },
-  background: {
-    hover: '#3a3a3a', // Hover background color
-    selected: '#064f61', // Selected item background color
-  },
-};
-
-/** Enhanced option label formatter - horizontal layout for higher information density */
-/** Convert Electron accelerator to macOS symbol string (e.g. "Command+Control+R" → "⌃⌘R") */
-const acceleratorToSymbols = (acc: string): string =>
-  acc
-    .replace(/Command/g, '⌘')
-    .replace(/Control/g, '⌃')
-    .replace(/Alt/g, '⌥')
-    .replace(/Shift/g, '⇧')
-    .replace(/\+/g, '');
-
-let _homeDir = '';
-let _homePrefix = '';
-// Fetch home dir async on load, cache for sync access
-window.electronAPI?.getHomeDir?.().then((dir: string) => {
-  _homeDir = dir || '';
-  _homePrefix = _homeDir ? _homeDir + '/' : '';
-});
-const getHomeDir = (): string => _homeDir;
-
-/** Replace /Users/<user>/ with ~/ for display */
-const shortenPath = (p: string): string => {
-  const home = getHomeDir();
-  if (!home) return p;
-  if (p === home) return '~';
-  const prefix = _homePrefix;
-  return p?.startsWith(prefix) ? '~/' + p.slice(prefix.length) : p;
-};
-
 // Note: the unused formatOptionLabel was removed — the inline version
 // in the Select component (with branch display + IDE dot) is the one used.
 
-export interface SelectInputOptionInterface {
-  readonly value: string;
-  readonly label: string;
-  isDisabled: boolean;
-  isSelected: boolean;
-}
-
-// Enhanced Option component with improved styling and hover effects
-const OptionUI = (
-  props: OptionProps<SelectInputOptionInterface>,
-  onDeleteClick?: (data: any) => void,
-  onCmdClick?: (path: string) => void,
-) => {
-  const { selectOption, selectProps, data, isSelected, isFocused } = props;
-  const { value, label } = data;
-
-  return (
-    <div
-      key={value}
-      onClickCapture={(e) => {
-        if (e.metaKey && onCmdClick) {
-          e.stopPropagation();
-          e.preventDefault();
-          onCmdClick(value);
-        }
-      }}
-      style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        padding: '6px 10px',
-        margin: '1px 0',
-        borderRadius: '3px',
-        borderLeft: isFocused
-          ? `3px solid ${THEME.primary}`
-          : '3px solid transparent',
-        backgroundColor: isFocused
-          ? 'rgba(0, 188, 212, 0.08)'
-          : 'transparent',
-        transition: 'background-color 0.15s',
-        cursor: 'pointer',
-        height: '34px', // Match item height
-      }}
-    >
-      <components.Option {...props} />
-      <div>
-        <HoverButton
-          width={22}
-          height={22}
-          onClick={(e) => {
-            e.stopPropagation(); // Prevent triggering selection
-            if (onDeleteClick) {
-              onDeleteClick(data);
-            }
-          }}
-        >
-          ✕
-        </HoverButton>
-      </div>
-    </div>
-  );
-};
-
-/** Format relative time for session display */
-// Sessions carry epoch-ms numbers; the old `string` annotation only survived
-// because every caller went through an `any` row. `new Date()` takes both.
-const formatRelativeTime = (timestamp: number | string): string => {
-  if (!timestamp) return '';
-  const diff = Date.now() - new Date(timestamp).getTime();
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
-};
-
-/** `17d` / `2d13h` / `3h05m` / `12m` — how long a process has been up. */
-const formatUptime = (sec: number): string => {
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  if (d >= 3) return `${d}d`;
-  if (d > 0) return `${d}d${h}h`;
-  if (h > 0) return `${h}h${String(m).padStart(2, '0')}m`;
-  return `${m}m`;
-};
-
-const formatMb = (kb: number): string => {
-  const mb = kb / 1024;
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)}GB` : `${Math.round(mb)}MB`;
-};
-
-/**
- * Default name for a saved list: today's `MMDD`, the way the user names
- * them, and `MMDD-2`, `MMDD-3`… once that is taken. A name is a label, not
- * an identity (lists are keyed by a generated id), so duplicates are legal —
- * they are just not what a second save in one day usually means.
- */
-const nextListName = (existing: string[]): string => {
-  const d = new Date();
-  const base = `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  const taken = new Set(existing);
-  if (!taken.has(base)) return base;
-  for (let n = 2; ; n++) {
-    if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
-  }
-};
-
 /** Caution it will be invoked twice due to <React.StrictMode> !! */
 let loadTimes = 0;
-/**
- * One tooltip for the whole window, drawn by us. Native `title` tooltips are
- * painted by Chromium only while the window is the key window, and a
- * frameless popup that the pointer merely crosses usually is not — measured
- * in the first live test as "the tooltip almost never shows". Elements carry
- * `data-tip` instead; this layer reads it on hover and positions a box under
- * the element, clamped to the viewport.
- */
-function TooltipLayer() {
-  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
-  useEffect(() => {
-    const onOver = (e: MouseEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
-      const text = el?.getAttribute('data-tip');
-      if (!el || !text) {
-        setTip(null);
-        return;
-      }
-      const r = el.getBoundingClientRect();
-      setTip({ text, x: r.left, y: r.bottom + 6 });
-    };
-    const onLeave = () => setTip(null);
-    document.addEventListener('mouseover', onOver);
-    document.addEventListener('mousedown', onLeave);
-    document.addEventListener('mouseleave', onLeave);
-    window.addEventListener('blur', onLeave);
-    return () => {
-      document.removeEventListener('mouseover', onOver);
-      document.removeEventListener('mousedown', onLeave);
-      document.removeEventListener('mouseleave', onLeave);
-      window.removeEventListener('blur', onLeave);
-    };
-  }, []);
-  if (!tip) return null;
-  const maxWidth = 360;
-  const left = Math.max(8, Math.min(tip.x, window.innerWidth - maxWidth - 8));
-  return (
-    <div
-      role="tooltip"
-      style={{
-        position: 'fixed',
-        left,
-        top: Math.min(tip.y, window.innerHeight - 60),
-        maxWidth,
-        padding: '5px 8px',
-        backgroundColor: '#3a3a3a',
-        color: '#e6e6e6',
-        border: '1px solid #555',
-        borderRadius: '4px',
-        fontSize: '11px',
-        lineHeight: '15px',
-        whiteSpace: 'pre-wrap',
-        pointerEvents: 'none',
-        zIndex: 10000,
-        boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
-      }}
-    >
-      {tip.text}
-    </div>
-  );
-}
 
 function SwitcherApp() {
   const optionPress = useRef(false);
