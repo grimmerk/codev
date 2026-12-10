@@ -4314,6 +4314,10 @@ function SwitcherApp() {
                     ['text:x', 'text:"two words"'],
                     'full text: everything you and Claude said, in any language, best match first; other terms still filter',
                   ],
+                  [
+                    ['link:<pasted link>', 'link:slack', 'link:owner/repo#12'],
+                    'a link anywhere in the transcript, tool calls and results too; a pasted Slack or GitHub link finds its thread or PR exactly',
+                  ],
                   null,
                   [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
                   [['>$ git status'], 'runs a shell command in the Term tab'],

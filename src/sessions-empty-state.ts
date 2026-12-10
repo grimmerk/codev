@@ -40,7 +40,7 @@ export const sessionsEmptyMessage = (s: SessionsEmptyInput): string => {
   // reason nothing is listed is then the index, not the scope.
   if (searching && s.fullText) {
     if (s.fullText.kind === 'unavailable') {
-      return 'Full-text search is not in this build — remove text: to search titles, prompts and replies';
+      return 'Full-text search is not in this build — remove text: / link: to search titles, prompts and replies';
     }
     if (s.fullText.kind === 'failed') return 'Full-text search failed — the reason is above';
     if (s.fullText.kind === 'pending') return 'Searching every transcript…';
