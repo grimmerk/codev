@@ -167,6 +167,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 - Accounts → Remove was 3.3:1 on its button; it is 5.2:1.
 - Shortcuts → *Edit* / *Cancel* and *Reset* were clickable text with no keyboard access (review P12); they are buttons now. Checked live: *Edit* puts focus in the key-capture field, Esc cancels it.
 - New: General → **Projects Tab** (Shown / Hidden), Sessions → **Rows** (Compact / Comfortable).
+- **Keyboard:** opening Settings puts focus on the current tab's button (it was on the panel itself), and **Esc closes Settings first**, handing focus back to the search box; only the next Esc hides the window. While a shortcut is being edited, Esc cancels the edit and Settings stays open. Checked live over CDP: open → focus on `general`; Esc → panel closed, window visible, focus in the search box; Edit, Esc, Esc → edit cancelled, then panel closed.
 - One keyboard focus ring for every button, chip and select: 2px turquoise, keyboard only (`:focus-visible`). Fifteen inline `outline: none` in these files had removed it, for the mouse and the keyboard alike; text fields keep their caret and border instead of the ring.
 
 ### 5.5 Projects tab

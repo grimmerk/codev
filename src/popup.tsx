@@ -669,6 +669,16 @@ const PopupDefaultExample = ({
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = isOpen;
+    // Opened: the keyboard starts on the current tab's button, so Tab and
+    // arrows move through Settings rather than from the panel itself.
+    if (!wasOpen && isOpen) {
+      const t = setTimeout(() => {
+        document
+          .querySelector<HTMLElement>(`[data-settings-panel] [data-settings-tab="${settingsTab}"]`)
+          ?.focus({ preventScroll: true });
+      }, 50);
+      return () => clearTimeout(t);
+    }
     if (!wasOpen || isOpen || !onClosed) return;
     const timer = setTimeout(onClosed, 0);
     return () => clearTimeout(timer);
@@ -711,6 +721,13 @@ const PopupDefaultExample = ({
       window.electronAPI.resumeShortcut(editingShortcut);
       setEditingShortcut(null);
       setShortcutError('');
+      // The capture field unmounts: keep focus inside Settings, so the next
+      // Esc reaches the panel and closes it.
+      setTimeout(() => {
+        document
+          .querySelector<HTMLElement>('[data-settings-panel] [data-settings-tab="shortcuts"]')
+          ?.focus({ preventScroll: true });
+      }, 0);
       return;
     }
 
@@ -770,6 +787,15 @@ const PopupDefaultExample = ({
       content={() => (
         <div
           data-settings-panel
+          // Esc closes Settings first (focus goes back to the search box);
+          // only the next Esc, from there, hides the window. A shortcut
+          // being edited takes its own Esc (cancel) and keeps the panel.
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || editingShortcut) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setIsOpen(false);
+          }}
           style={{
             width: 420,
             maxHeight: 560,
@@ -847,6 +873,7 @@ const PopupDefaultExample = ({
             {(['general', 'sessions', 'accounts', 'shortcuts', 'remote'] as const).map((tab) => (
               <button
                 key={tab}
+                data-settings-tab={tab}
                 onClick={() => {
                   if (tab === settingsTab) return;
                   // Resume any paused shortcut when switching away from Shortcuts tab
