@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as fs from 'fs';
 import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
 import { parseCmuxTree } from './cmux-tree';
+import { lastTimestampOfLines } from './idle-refresh';
 import {
   CodevAccount,
   getAccounts,
@@ -1332,7 +1333,7 @@ export const openSession = async (
  */
 export const refreshSessionPreview = async (
   sessions: { sessionId: string; project: string; accountDir?: string }[]
-): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string }>> => {
+): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>> => {
   const { exec } = require('child_process');
   const execPromise = (cmd: string): Promise<string> =>
     new Promise((resolve) => {
@@ -1341,7 +1342,7 @@ export const refreshSessionPreview = async (
       });
     });
 
-  const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string }>();
+  const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>();
   const promises = sessions.map(async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
     const jsonlPath = path.join(
@@ -1357,9 +1358,11 @@ export const refreshSessionPreview = async (
     const lines = output.split('\n').filter(Boolean);
     const lastUserMessage = parseUserMessageFromLines(lines, true);
     const lastAssistantMessage = parseAssistantMessageFromLines(lines);
+    // When the transcript last moved — what the row's time should say.
+    const lastTimestamp = lastTimestampOfLines(lines);
 
     if (lastUserMessage || lastAssistantMessage) {
-      results.set(session.sessionId, { lastUserMessage, lastAssistantMessage });
+      results.set(session.sessionId, { lastUserMessage, lastAssistantMessage, lastTimestamp });
     }
   });
 

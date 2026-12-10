@@ -372,7 +372,7 @@ interface IElectronAPI {
   }>;
   detectTerminalApps: (pidMap: Record<string, number>, entrypointMap?: Record<string, string>) => Promise<Record<string, string>>;
   scanClosedVSCodeSessions: (activeSessionIds: string[]) => Promise<any[]>;
-  refreshSessionPreview: (sessions: any[]) => Promise<Record<string, { lastUserMessage: string; lastAssistantMessage: string }>>;
+  refreshSessionPreview: (sessions: any[]) => Promise<Record<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>>;
   /** `accountLabel` resolves the account for a session no history knows (a saved-list member). */
   openClaudeSession: (
     sessionId: string,

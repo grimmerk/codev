@@ -12,6 +12,7 @@ import {
   sessionRowKey,
   useSessionIdentityUi,
 } from './session-identity-ui';
+import { IdleSeen, sessionsTurnedIdle } from './idle-refresh';
 import type { LiveRowInfo, PinSection } from './session-list-view';
 import { collapsedGroupAbove, groupAtRow, type RowGroup } from './row-groups';
 import type { SessionList, SessionListMember } from './session-lists';
@@ -1061,7 +1062,9 @@ function SwitcherApp() {
   const modeRef = useRef<SwitcherMode>(initialMode);
   const activeStateRef = useRef<Record<string, number>>({});
   const allSessionsRef = useRef<ListViewSession[]>([]);
-  const lastAssistantFetchRef = useRef<Record<string, number>>({});
+  // The idle timestamp last seen per session (idle-refresh.ts); null until
+  // the first status snapshot is the baseline.
+  const idleSeenRef = useRef<IdleSeen | null>(null);
   const sessionSearchRef2 = useRef(''); // tracks current search value for use in closures
   const deepSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepSearchSeqRef = useRef(0);
@@ -2915,28 +2918,27 @@ function SwitcherApp() {
     window.electronAPI.getSessionStatuses().then((rawStatuses: Record<string, any>) => {
       if (!rawStatuses) return;
       applyStatuses(rawStatuses);
+      // The baseline, unless a push already set one.
+      if (idleSeenRef.current === null) {
+        idleSeenRef.current = sessionsTurnedIdle(null, rawStatuses).seen;
+      }
     });
     window.electronAPI.onSessionStatusesUpdated((_event: any, rawStatuses: Record<string, any>) => {
       applyStatuses(rawStatuses);
 
-      // Auto-refresh preview (user msg + assistant msg + order) for idle sessions
+      // Refresh the preview (last prompt, last reply, position) of a session
+      // whose turn just ENDED — its idle timestamp moved — not of every idle
+      // session in the push: that stamped them all "just now" and reshuffled
+      // the list after every start.
       const currentSessions = allSessionsRef.current;
       const sessionsToRefresh: any[] = [];
-      for (const [id, v] of Object.entries(rawStatuses)) {
-        const status = typeof v === 'object' ? v.status : v;
-        const ts = typeof v === 'object' ? (v.timestamp || 0) : 0;
-        if (status !== 'idle' || !ts) continue;
-        const lastFetched = lastAssistantFetchRef.current[id] || 0;
-        if (ts * 1000 > lastFetched) {
-          const s = currentSessions.find((s: any) => s.sessionId === id);
-          if (s?.project) sessionsToRefresh.push(s);
-        }
+      const { turned, seen } = sessionsTurnedIdle(idleSeenRef.current, rawStatuses);
+      idleSeenRef.current = seen;
+      for (const id of turned) {
+        const s = currentSessions.find((s: any) => s.sessionId === id);
+        if (s?.project) sessionsToRefresh.push(s);
       }
       if (sessionsToRefresh.length > 0) {
-        const now = Date.now();
-        for (const s of sessionsToRefresh) {
-          lastAssistantFetchRef.current[s.sessionId] = now;
-        }
         // Small delay to ensure JSONL is fully flushed after Stop hook
         setTimeout(() => {
           window.electronAPI.refreshSessionPreview(sessionsToRefresh).then((previews: Record<string, any>) => {
@@ -2955,10 +2957,13 @@ function SwitcherApp() {
               const updated = list.map((s: any) => {
                 if (!refreshedIds.has(s.sessionId)) return s;
                 const p = previews[s.sessionId];
+                // The transcript's own last time (else the Stop hook's);
+                // never earlier than what the row already had.
+                const idleAt = (seen[s.sessionId] || 0) * 1000;
                 return {
                   ...s,
                   lastUserMessage: p.lastUserMessage || s.lastUserMessage,
-                  lastTimestamp: now,
+                  lastTimestamp: Math.max(s.lastTimestamp || 0, p.lastTimestamp || idleAt),
                 };
               });
               updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
