@@ -81,15 +81,32 @@ export const findIndexBinary = (
 export const rootArgs = (accounts: { label: string; dir: string }[]): string[] =>
   accounts.flatMap((a) => ['--root', `${a.label}=${path.join(a.dir, 'projects')}`]);
 
+/**
+ * `--archive <label>=<dir>` for every account that has a directory in the
+ * transcript archive (`archiveDirs`: config dir → that directory, from
+ * `readArchiveAccounts`). With it, a transcript Claude Code deleted stays
+ * searchable while its archived copy exists. Pure.
+ */
+export const archiveArgs = (
+  accounts: { label: string; dir: string }[],
+  archiveDirs: ReadonlyMap<string, string>,
+): string[] =>
+  accounts.flatMap((a) => {
+    const dir = archiveDirs.get(a.dir);
+    return dir ? ['--archive', `${a.label}=${dir}`] : [];
+  });
+
 export const updateArgs = (
   indexDir: string,
   accounts: { label: string; dir: string }[],
   maxSeconds?: number,
+  archiveDirs: ReadonlyMap<string, string> = new Map(),
 ): string[] => [
   'update',
   '--index',
   indexDir,
   ...rootArgs(accounts),
+  ...archiveArgs(accounts, archiveDirs),
   ...(maxSeconds !== undefined ? ['--max-seconds', String(maxSeconds)] : []),
 ];
 

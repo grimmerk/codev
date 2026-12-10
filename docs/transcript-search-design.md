@@ -12,7 +12,8 @@
 3. [Architecture](#3-architecture) — diagram D1
 4. [What is indexed, and what is not](#4-what-is-indexed-and-what-is-not)
 5. [Tokenizer: English and Chinese / Japanese](#5-tokenizer-english-and-chinese--japanese)
-6. [Incremental updates and crash safety](#6-incremental-updates-and-crash-safety) — diagram D2
+6. [Incremental updates and crash safety](#6-incremental-updates-and-crash-safety) — diagrams D2, D2a
+   - 6.1 [Archived transcripts (`--archive`)](#61-archived-transcripts---archive) — diagram D2a
 7. [How `text:` fits the query language](#7-how-text-fits-the-query-language)
 8. [Where this differs from the plan §5.2, and why](#8-where-this-differs-from-the-plan-52-and-why)
 9. [Measurements, and what Rust bought](#9-measurements-and-what-rust-bought)
@@ -21,7 +22,8 @@
 12. [Known limits and follow-ups](#12-known-limits-and-follow-ups)
 
 Diagrams: **D1** (§3) shows the processes and files involved; **D2** (§6) shows how one
-update decides what to read in each transcript. D2 zooms into the `update` box of D1.
+update decides what to read in each transcript. D2 zooms into the `update` box of D1; **D2a**
+(§6.1) replaces D2's step ⑦ for a transcript that is gone from disk when `--archive` is given.
 
 ## 1. What the user gets
 
@@ -141,7 +143,8 @@ D2 — per transcript, on every update
      yes → APPEND: read from the indexed offset
      no  → REINDEX
 ⑥ read whole lines only; a last line without its newline is left for next time
-⑦ state on disk but file gone ............. delete its documents
+⑦ state on disk but file gone ............. delete its documents,
+     unless an archived copy exists (--archive, §6.1)
 ```
 
 - **State lives in tantivy's commit payload**, so documents and the offsets that say which
@@ -158,6 +161,50 @@ D2 — per transcript, on every update
   in the same `sessionId` / `version` / `gitBranch` keys.
 - Invalid UTF-8 is replaced with U+FFFD (as Node does); multi-MB lines are read with a growing
   buffer and parsed without copying the parts that are skipped.
+
+### 6.1 Archived transcripts (`--archive`)
+
+CodeV can keep a compressed copy of every transcript in its transcript archive (Settings →
+Sessions, off by default; `src/cli/transcript-archive.ts`): `<archive root>/<account
+dir>/<slug>/<sessionId>.jsonl.zst`, where the archive root is `~/.config/codev/transcript-archive`
+(or `$CODEV_ARCHIVE_DIR`) and each account directory has an `account.json` naming the config dir
+it mirrors. Without `--archive`, a transcript that Claude Code deletes leaves the index at the
+next update (⑦), although the archive can still show and resume the session.
+
+`update --archive <label>=<account's archive dir>` (repeatable) changes ⑦: the index holds what
+is **on disk or in the archive**. The app's background update and `codev session search` pass it
+for every account that has an archive directory, found with `readArchiveAccounts` — the same
+`account.json` lookup the viewer and resume use, so the Rust side does not repeat it.
+
+```text
+D2a — a transcript that is not on disk, with --archive
+① no archived copy ....................................... delete its documents (⑦)
+② copy found: read the uncompressed size from its zstd frame header (18 bytes, no decompression)
+③ indexed from the transcript, and that size equals the size the index last read
+     → KEPT: documents stay, nothing is read; the state now points at the copy
+④ indexed from this same copy (same inode, mtime, size) .. UNCHANGED
+⑤ never indexed .......................................... NEW: decompress and read it whole
+⑥ anything else (other bytes, no size in the header, the copy replaced)
+     → REINDEX: delete its documents, decompress and read it whole
+```
+
+- **Why the size from the frame header, not existence alone.** Existence would keep documents
+  for text the copy may not hold: a transcript that grew after it was archived, then was deleted
+  before the next archive run, has more indexed text than its copy. The archiver pledges the
+  size, so its files always record it (the same field it uses to tell a fresh copy, rule 4 of
+  `transcript-archive.ts`); a copy without one is read rather than trusted. Equality, not
+  "at least", because a copy larger than what was indexed holds lines the index has not seen.
+- **Reading a copy** uses the `zstd` crate's streaming decoder. tantivy already depends on that
+  crate (through `tantivy-sstable`), so it adds no new C build and no new package to
+  `Cargo.lock`; the release binary grew by 66 KB (6.09 → 6.15 MB).
+- A copy is read only while its transcript is absent: when a resume puts the transcript back,
+  the file on disk is read again from byte 0 (its inode differs from the copy's), once.
+- Documents of an archived transcript keep the transcript's own path, account and session id, so
+  a search hit opens it the way any other hit is opened (the viewer and resume already fall back
+  to the archive). A session only in the archive also counts as "on disk" for the `/branch` rule
+  of §4.
+- Deleting a copy, or turning the archive's directory away (no `--archive`), removes the
+  documents at the next update, as ⑦ always did.
 
 ## 7. How `text:` fits the query language
 
@@ -186,7 +233,7 @@ So `text:` is a **separate result mode**:
 | Plan §5.2 said | Built | Why |
 |---|---|---|
 | better-sqlite3 + FTS5 in the main process | `codev-index`, a Rust (tantivy) sidecar | The corpus grew from 894 MB (2026-07) to 7.2 GB of top-level transcripts (10.4 GB with sub-agent files); grimmer asked for the search in Rust; and a separate process keeps the parse off Electron's main thread. §9 says honestly what Rust bought |
-| "the index doubles as a permanent text archive" for expired sessions | a deleted transcript is **removed** from the index | Privacy: the index should not quietly keep text that Claude Code's retention (`cleanupPeriodDays`) deleted. An opt-in archive mode is a follow-up if wanted |
+| "the index doubles as a permanent text archive" for expired sessions | a deleted transcript is **removed** from the index, unless CodeV's transcript archive holds a copy of it (§6.1) | Privacy: the index should not quietly keep text that Claude Code's retention (`cleanupPeriodDays`) deleted. The archive is opt-in and is itself a copy of that text, so the index keeps exactly what the archive keeps, and forgets it when the copy is deleted |
 | bm25 × recency | bm25 of the best message, newer latest hit wins ties | Simple and predictable first; a recency boost is a follow-up once real queries show the need |
 | pre-segment CJK into bigrams in JS | a tokenizer that emits bigrams, used at index and query time | The same idea, inside the engine |
 | dedupe `/branch` copies via `forkedFrom` | done (§4) | — |
@@ -212,6 +259,19 @@ transcripts, not indexed).
 | Search, inside the binary (English: `billing`, `error handling`, `"pull request"`, `the`; Chinese: `上限`, `測試`, `設定檔`) | 7–20 ms; the commonest word (`the`, 8,452 messages in 310 sessions) 10–17 ms |
 | `codev session search` end to end (dev, via ts-node) | ≈ 1.3 s, mostly ts-node start-up and reading `history.jsonl` |
 
+With the archive (§6.1), measured on a separate sample: the 198 oldest top-level transcripts of
+one account (999 MB), copied to a scratch directory and archived with `zstd -9` (231 MB, as the
+archiver does), 1-minute load 60–150 during the run, so read the ratios rather than the times:
+
+| What (`update`, median of 7 for the no-ops) | Result |
+|---|---|
+| Full build from disk, before / after this change | 1.33 s / 1.52 s (noise: the same work) |
+| Nothing changed, no `--archive`, before / after | 13.8 ms / 14.4 ms |
+| Nothing changed, `--archive`, every transcript still on disk | 20.7 ms (one more directory walk) |
+| All 198 transcripts deleted, all kept from the archive | 108 ms, 0 bytes read |
+| Nothing changed, `--archive`, all 198 archived-only | 24.5 ms (one 18-byte header read per copy) |
+| Fresh index, all 198 read from the archive | 1.84 s (decompression adds about a fifth to a build) |
+
 **What Rust bought, honestly.** The expensive part is reading 7 GB of JSON, not the index:
 65 MB of text is small for any engine, and SQLite FTS5 would index it in seconds too (not
 measured). On the parse, Rust is 1.8× faster than Node on one thread (13.6 s vs 23.9 s) and
@@ -228,7 +288,8 @@ release build, a second language for contributors, and one more binary to sign.
   it, and a test checks it). It holds the same text as the transcripts, which are themselves
   local and owner-readable.
 - Nothing is sent anywhere: the binary has no network code, and the app and CLI only run it.
-- A transcript deleted by Claude Code is removed from the index at the next update (§8).
+- A transcript deleted by Claude Code is removed from the index at the next update (§8), unless
+  the opt-in transcript archive has a copy; then it stays as long as the copy does (§6.1).
 - Nothing indexed may be quoted into this public repository: the test fixtures are synthetic,
   and the measurements above are counts, not contents.
 
@@ -246,7 +307,7 @@ release build, a second language for contributors, and one more binary to sign.
   universal app would need `rustup target add x86_64-apple-darwin`, a second
   `cargo build --target x86_64-apple-darwin`, and `lipo -create` of the two.
 - `test_ci.yaml` has a `rust` job (`cargo test`) next to the Node job. The Node tests never
-  need the binary: the one end-to-end test that runs the real binary skips when it is not built.
+  need the binary: the end-to-end tests that run the real binary skip when it is not built.
 - **Dev mode without cargo:** the app logs one line
   (`[transcript-search] codev-index binary not found … full-text search (text:) is disabled`)
   and a `text:` query shows "not available in this build" under the search box.
@@ -256,7 +317,10 @@ release build, a second language for contributors, and one more binary to sign.
 
 - A one-character Chinese / Japanese query only matches the character standing alone (§5).
 - A `/branch` copy whose source transcript is deleted later stays unindexed until the copy's
-  own file is rewritten (its copied lines were skipped while the source existed).
+  own file is rewritten (its copied lines were skipped while the source existed). With the
+  archive, a source whose copy is kept keeps its own documents, so nothing is lost.
+- An archived copy that fails to decompress is reported in `failures` and tried again at every
+  update. An archive directory whose label has no `--root` is ignored.
 - No recency boost in ranking; no "jump to the match" in a reader yet (the byte offset is stored
   for it); Bash commands from tool calls are not searchable.
 - The Sessions tab shows at most 100 sessions per `text:` query.
