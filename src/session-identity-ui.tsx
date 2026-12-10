@@ -609,6 +609,38 @@ export const useSessionIdentityUi = (opts: {
   );
 
   /**
+   * ⌘O / ⌘I / ⇧⌘C by name — the keys below and the command palette
+   * (commands.ts) both come here, so the two cannot drift.
+   */
+  const runAction = useCallback(
+    (action: 'conversation' | 'details' | 'copyReference', target: IdentityTarget | null) => {
+      if (!target) {
+        notify('Select a session first (↑↓ or hover)');
+        return;
+      }
+      if (action === 'copyReference') {
+        fetchIdentity(target).then((identity) => {
+          if (identity) copy('Reference', identity.reference);
+        });
+      } else if (action === 'details') {
+        openOverlay(target); // HOST B
+      } else {
+        openConversation(target);
+      }
+    },
+    [copy, fetchIdentity, notify, openConversation, openOverlay],
+  );
+
+  /** A menu, overlay or conversation is open (the palette's ⌘K stays out). */
+  const hasOpenLayer = useCallback(
+    () =>
+      layerOpenRef.current.menu ||
+      layerOpenRef.current.overlay ||
+      layerOpenRef.current.conversation,
+    [],
+  );
+
+  /**
    * Search-box `onKeyDown`, called before the box's own handling. Returns true
    * when the key was one of ours. `target` is the keyboard-selected row, or
    * null when no row is explicitly selected.
@@ -696,13 +728,11 @@ export const useSessionIdentityUi = (opts: {
         return true;
       }
       if (e.shiftKey && key === 'c') {
-        fetchIdentity(target).then((identity) => {
-          if (identity) copy('Reference', identity.reference);
-        });
+        runAction('copyReference', target);
       } else if (key === 'i') {
-        openOverlay(target); // HOST B
+        runAction('details', target); // HOST B
       } else if (key === 'o') {
-        openConversation(target);
+        runAction('conversation', target);
       } else if (inlineRef.current?.rowKey === target.rowKey) {
         // HOST C: ⌘↓ again on the open row closes it; ⌘→ on an open row
         // leaves it open, as → does on an expanded Finder folder.
@@ -712,7 +742,7 @@ export const useSessionIdentityUi = (opts: {
       }
       return true;
     },
-    [closeConversation, closeMenu, closeOverlay, copy, fetchIdentity, notify, openConversation, openInline, openOverlay],
+    [closeConversation, closeMenu, closeOverlay, notify, openInline, runAction],
   );
 
   /** HOST C: place right after a row; renders only under the expanded one. */
@@ -802,5 +832,5 @@ export const useSessionIdentityUi = (opts: {
     </>
   );
 
-  return { openMenu, handleKey, inlineFor, layer };
+  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer };
 };

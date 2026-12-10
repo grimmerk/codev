@@ -89,11 +89,14 @@ CodeV is an Electron menu bar app with three main features:
 - `src/terminal-tab.tsx` — Embedded terminal component
 - `src/electron-api.d.ts` — IPC type definitions (replaces `(window as any).electronAPI`)
 - `src/epipe-fix.ts` — EPIPE crash prevention for Node 24 dev mode
+- `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
+- `src/shortcut-defaults.ts` — Every global shortcut and its default
 - `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents
 - `docs/claude-session-integration-design.md` — Session detection, switching, data sources
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
+- `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas
@@ -112,6 +115,7 @@ CodeV is an Electron menu bar app with three main features:
 | `⌃+⌘+T` | Terminal tab (toggle) |
 | `⌃+⌘+E` | AI Insight |
 | `⌃+⌘+C` | AI Chat |
+| `⌃+⌘+K` | Command palette (also `>` in the search box, `⌘K` in the window) |
 | `⌃+⌘+I` | Copy the front terminal tab's session reference (no window) |
 
 All customizable in Settings → Shortcuts.

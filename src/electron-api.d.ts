@@ -200,6 +200,7 @@ interface IElectronAPI {
   >;
   setSessionStatusHooksEnabled: (enabled: boolean) => void;
   getTranscriptArchiveStatus: () => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
+  runTranscriptArchiveNow: () => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
   setTranscriptArchiveEnabled: (
     enabled: boolean,
   ) => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
@@ -382,7 +383,8 @@ interface IElectronAPI {
     /** Set when nothing could be attempted at all (e.g. the embedded terminal is selected). */
     error?: string;
   }>;
-  launchNewClaudeSession: (projectPath: string, accountLabel?: string) => void;
+  /** `terminalApp`: one launch in another terminal than the setting (command palette). */
+  launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) => void;
   launchNewClaudeSessionInCodev: (projectPath: string) => void;
   copyClaudeSessionCommand: (sessionId: string, projectPath: string) => void;
   /** null when the id is unusable or the lookup failed. */
@@ -477,6 +479,8 @@ interface IElectronAPI {
   /** Quick Switcher was shown: if the window sits on Term, go to the default tab. */
   onQuickSwitcherLeaveTerminal: (callback: IpcCallback) => void;
   onCheckTerminalAndHide: (callback: IpcCallback) => void;
+  /** ⌃⌘K: open the command palette; `toggle` = the window was already in front. */
+  onCommandPaletteShortcut: (callback: IpcCallback) => void;
   onXWinNotFound: (callback: IpcCallback) => void;
 
   // AI Assistant insight events
@@ -532,9 +536,9 @@ interface IElectronAPI {
   searchConversations: (searchTerm: string) => Promise<any>;
 
   // Keyboard shortcuts
-  getShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
+  getShortcuts: () => Promise<import('./shortcut-defaults').ShortcutSettings>;
   setShortcut: (key: string, accelerator: string) => Promise<{ success: boolean; error?: string }>;
-  resetShortcuts: () => Promise<{ quickSwitcher: string; aiInsight: string; aiChat: string; terminal: string; copySession: string }>;
+  resetShortcuts: () => Promise<import('./shortcut-defaults').ShortcutSettings>;
   pauseShortcut: (key: string) => Promise<void>;
   resumeShortcut: (key: string) => Promise<void>;
 
@@ -547,6 +551,7 @@ interface IElectronAPI {
   terminalProgramStatus: (payload: string) => void;
   terminalResize: (cols: number, rows: number) => void;
   terminalIsSpawned: () => Promise<boolean>;
+  terminalRunCommand: (text: string) => Promise<import('./term-run').TermRunResult>;
   terminalKill: () => void;
   onTerminalData: (callback: IpcCallback) => void;
   onTerminalExit: (callback: IpcCallback) => void;
