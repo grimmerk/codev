@@ -31,6 +31,7 @@ const reg = (over: Partial<Registration> = {}): Registration => ({
   name: 'billing fix',
   status: 'busy',
   kind: 'interactive',
+  entrypoint: 'cli',
   startedAt: 1793527200000,
   updatedAt: 1793527500000,
   messagingSocketPath: '/tmp/cc-socks/800.sock',
