@@ -13,6 +13,7 @@ import {
   buildTerminalAppReplyScript,
   checkReplyText,
   deliverReply,
+  isIdleBacked,
   planLiveReply,
   ReplyDeps,
 } from './session-reply';
@@ -128,6 +129,20 @@ describe('reply scripts', () => {
     expect(g).not.toMatch(/name of|working directory|contains/);
     const t = buildTerminalAppReplyScript('ttys012', 'hi');
     expect(t).toContain('if (tty of t) is "/dev/ttys012" then');
+  });
+});
+
+describe('isIdleBacked', () => {
+  const at = 1_000_000; // status timestamp, seconds
+  it('needs a finished turn and nothing said after the status', () => {
+    expect(isIdleBacked(at, { lastAssistantStop: 'end_turn', lastConversationMs: at * 1000 + 900 })).toBe(true);
+    // An open tool call (a dialog may be up), even if nothing came after.
+    expect(isIdleBacked(at, { lastAssistantStop: 'tool_use', lastConversationMs: at * 1000 - 5000 })).toBe(false);
+    expect(isIdleBacked(at, { lastAssistantStop: null, lastConversationMs: at * 1000 - 5000 })).toBe(false);
+    // A turn that began after the status was written.
+    expect(isIdleBacked(at, { lastAssistantStop: 'end_turn', lastConversationMs: at * 1000 + 60_000 })).toBe(false);
+    expect(isIdleBacked(at, null)).toBe(false);
+    expect(isIdleBacked(0, { lastAssistantStop: 'end_turn', lastConversationMs: 1 })).toBe(false);
   });
 });
 
