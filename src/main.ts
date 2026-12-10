@@ -2898,6 +2898,9 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
         publishStatuses(withTermStatus(obj));
       });
     }
+    // The watcher speaks only on the next change; the pill needs the current
+    // state now (the Sessions tab asks for it itself).
+    notchPill.update(withTermStatus(readStatusesObject()));
   } else {
     if (INSTANCE_NAME) {
       console.log('[instance] test instance: not removing the Claude Code status hook');

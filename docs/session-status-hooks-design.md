@@ -134,6 +134,7 @@ In popup.tsx, under General:
 - **Session Status** toggle (default: ON)
   - ON: installs hooks + hook script, starts fs.watch
   - OFF: removes hooks + hook script, stops fs.watch, all dots revert to current behavior (purple = active)
+- **Notch pill when a session needs you** toggle (default: OFF; Settings → Sessions) — see "Notch pill" below
 
 ## Relationship with `detectActiveSessions`
 
@@ -298,6 +299,36 @@ The **Session Status** toggle in Settings still switches every dot off, this one
 ### When 7501 never arrives
 
 Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environment or in `settings.json` `env`), Claude Code does not send the probe and does not report. The hooks then remain the only source, as before. An environment variable exported in the Term tab does not override a `settings.json` `env` entry; a per-run `claude --settings '{"env":{"CLAUDE_CODE_DISABLE_TERMINAL_TITLE":"0"}}'` does. The same applies to older Claude Code (before 2.1.295) and to `claude -p`, which never reports.
+
+## Notch pill (issue #118)
+
+**What it is.** An opt-in pill at the top centre of the screen while at least one running session needs the user (Settings → Sessions → "Notch pill when a session needs you", off by default). It reads `● 2 need you · <newest title>`. A click switches to the newest waiting session; hovering lists up to five (title, how long it has waited, and for a Term-tab session the program's own line, such as the question it asks), each clickable. It disappears when nothing waits. It needs **Session Status** on: with it off there are no statuses, and the pill hides.
+
+**Where the statuses come from.** Exactly what the dots are drawn from: the hook status files merged with the Term tab's OSC 7501 record (`mergeTermStatus`, above), and the JSONL scan's statuses when the Sessions tab asks for them. Every place in `main.ts` that sends `session-statuses-updated` now goes through `publishStatuses`, which also hands the statuses to the pill, so the two cannot disagree. Like the renderer, the pill merges each update into what it knows (a watcher update does not carry the scanned statuses).
+
+**Which sessions count.** `status === 'needs-attention'` **and** the session's process is running (`detectActiveSessions`, the same detection as the Sessions tab, cached for 5 s). A status file outlives a session that ended without its SessionEnd hook, and a test instance never cleans the directory, so a file alone is not enough. Newest first by the status timestamp (the moment the session started waiting); equal timestamps are ordered by id, so the text does not flip between two updates. The running-session check spawns `ps`, so it runs only when some status says `needs-attention`, and while the pill is up it repeats every 10 s, to drop a session that was killed while it waited (no hook fires for that).
+
+**The title.** The first non-blank of: the custom or AI title (enrichment cache, else read back from the end of the transcript), the first prompt, the project folder, the id's first 8 characters. Shortened by code points (an emoji or CJK title is never cut in half): 40 characters in the pill, 60 in the list. Only the waiting sessions' titles are read.
+
+**The click.** The Sessions tab's own switch path (`handleOpenClaudeSession`, the `open-claude-session` handler, now a named function both callers use), with the session's pid, so the terminal is detected from the process exactly as for a click in the list. The renderer sends only a session id, and main acts only on an id the pill is currently showing.
+
+**The window.**
+
+| Requirement | How |
+|---|---|
+| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV |
+| Not in the Dock, ⌘-Tab or Mission Control | a panel; `hiddenInMissionControl: true`; `skipTaskbar` |
+| Above other windows, on every Space | `setAlwaysOnTop(true, 'status')` (the menu bar's level); `setVisibleOnAllWorkspaces(true, …)` |
+| Shown over full-screen apps | `visibleOnFullScreen: true`. Decided yes: a full-screen terminal or editor is where a session waiting in another terminal goes unnoticed, which is the pill's whole purpose. It covers a strip at the top centre of a full-screen app only while something waits. `skipTransformProcessType: true`, because without it Electron hides the Dock icon to get there, which would change the normal app mode |
+| Ignores the mouse outside the pill | the window (420 × 210, room for a five-row list) calls `setIgnoreMouseEvents(true, { forward: true })`; the page reports when the pointer enters and leaves the pill or its list, and main turns mouse input on and off accordingly |
+| Follows display changes | repositioned on `display-added`, `display-removed` and `display-metrics-changed` |
+| Text is never markup | the page builds text nodes only (titles and the program's line come from transcripts and terminals) |
+
+**Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill goes on the built-in display when its menu bar is 30 pt or taller, otherwise on the main display; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Measured in a test instance on a 16-inch MacBook Pro (built-in 1710 × 1107 at the left of a 4K main display): the window landed centred on the built-in display (centre x −855 = −1710 + 1710/2) at y = 157, right under its 38 pt menu bar.
+
+**Known limit (inherited from the hooks).** Approving a permission prompt fires no hook, so the session stays `needs-attention` (dot and pill) until its turn ends (Stop) or the next prompt. A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+
+**Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
 
 ## Phase Plan
 
