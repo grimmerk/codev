@@ -32,6 +32,7 @@
  */
 
 import type { SessionList, SessionListMember } from './session-lists';
+import { groupRowsBy, projectGroupKey, RowGroup } from './row-groups';
 import { compareGroupNames, groupKeyOf } from './pin-groups';
 import { isMinorSession } from './session-search';
 
@@ -40,6 +41,8 @@ import { isMinorSession } from './session-search';
  * is declared; the index signature is `unknown` so anything undeclared has to
  * be narrowed at the use site rather than silently typed as `any`.
  */
+export type { RowGroup } from './row-groups';
+
 export interface ListViewSession {
   sessionId: string;
   project?: string;
@@ -143,6 +146,14 @@ export interface BuildListViewArgs {
   viewingList?: SessionList | null;
   /** List members resolved by id because they fall outside `allSessions`. */
   extraListSessions?: ListViewSession[];
+  /**
+   * The `by project` chip (#153): group the rows of the timeline, a search,
+   * the live scope or a saved list by project. Never the pinned zone or the
+   * pinned-only scope (pins are cross-project by nature), never the minor fold.
+   */
+  groupByProject?: boolean;
+  /** Project groups folded under their header (for the app run). */
+  collapsedProjects?: ReadonlySet<string>;
 }
 
 export interface ListView {
@@ -166,6 +177,11 @@ export interface ListView {
   groupPinned: boolean;
   /** Grouping is meaningless while searching or inside any scope — the header hides its arrow. */
   canGroupPins: boolean;
+  /**
+   * Project groups (#153), with `headerIndex` into `displayedSessions`; empty
+   * unless `groupByProject` is on and the list is groupable.
+   */
+  projectGroups: RowGroup[];
 }
 
 /**
@@ -360,6 +376,8 @@ export const buildSessionListView = ({
   collapsedPinGroups,
   viewingList = null,
   extraListSessions = [],
+  groupByProject = false,
+  collapsedProjects,
 }: BuildListViewArgs): ListView => {
   const hiddenSet = new Set(hidden);
   const hasPins = Object.keys(pins).length > 0;
@@ -463,6 +481,22 @@ export const buildSessionListView = ({
       ? pinnedRows.filter((s) => !timelineIds.has(s.sessionId))
       : [];
   const timelineRows = [...majorSessions, ...ungroupedPins];
+  // The timeline as rendered: grouped by project when the chip is on.
+  let groupedTimeline = timelineRows;
+
+  // `by project` (#153): one grouping over the rows a branch below produces,
+  // placed after `offset` rows that stay ungrouped (the pinned zone).
+  let projectGroups: RowGroup[] = [];
+  const byProject = (rows: ListViewSession[], offset = 0): ListViewSession[] => {
+    // Pins are cross-project by nature: the pinned-only scope stays flat.
+    if (!groupByProject || pinnedOnlyActive) return rows;
+    const grouped = groupRowsBy<ListViewSession>(rows, projectGroupKey, {
+      collapsed: collapsedProjects,
+      isLive: (s) => !!s.isActive || !!s.__live,
+    });
+    projectGroups = grouped.groups.map((g) => ({ ...g, headerIndex: g.headerIndex + offset }));
+    return grouped.rows;
+  };
 
   let displayedSessions: ListViewSession[];
   if (listViewActive && viewingList) {
@@ -478,9 +512,11 @@ export const buildSessionListView = ({
     const matched = isSearching
       ? new Set(sessions.map((s) => s.sessionId))
       : null;
-    displayedSessions = viewingList.members
-      .filter((m) => !matched || matched.has(m.sessionId))
-      .map((m) => resolveMemberRow(m, byId, activePids, liveBySession));
+    displayedSessions = byProject(
+      viewingList.members
+        .filter((m) => !matched || matched.has(m.sessionId))
+        .map((m) => resolveMemberRow(m, byId, activePids, liveBySession)),
+    );
   } else if (liveOnlyActive) {
     // Synthetic rows have nothing a query could match, so they step aside
     // while searching rather than sitting under every result as noise. A
@@ -494,17 +530,20 @@ export const buildSessionListView = ({
       shownPid.has(s.sessionId) &&
       (s.__live?.pid === undefined ||
         s.__live.pid === shownPid.get(s.sessionId));
-    displayedSessions = isSearching
-      ? majorSessions
-      : [...majorSessions, ...liveOrphans.filter((s) => !covered(s))];
+    displayedSessions = byProject(
+      isSearching
+        ? majorSessions
+        : [...majorSessions, ...liveOrphans.filter((s) => !covered(s))],
+    );
   } else if (pinnedOnlyActive && !isSearching) {
     // Same reason: scope to the resolved pin set rather than filtering
     // `sessions`, which would silently drop the out-of-window ones.
     displayedSessions = pinnedRows;
   } else {
+    groupedTimeline = byProject(timelineRows, visiblePinnedRows.length);
     displayedSessions = [
       ...visiblePinnedRows,
-      ...(minorsExpanded ? [...timelineRows, ...minorSessions] : timelineRows),
+      ...(minorsExpanded ? [...groupedTimeline, ...minorSessions] : groupedTimeline),
     ];
   }
 
@@ -515,12 +554,13 @@ export const buildSessionListView = ({
     majorSessions,
     minorSessions,
     displayedSessions,
-    minorFoldHeaderIndex: visiblePinnedRows.length + timelineRows.length,
+    minorFoldHeaderIndex: visiblePinnedRows.length + groupedTimeline.length,
     hiddenMinorCount,
     pinnedOnlyActive,
     liveOnlyActive,
     listViewActive,
     groupPinned,
     canGroupPins,
+    projectGroups,
   };
 };

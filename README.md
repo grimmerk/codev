@@ -42,6 +42,8 @@ Every term must hold. A space after the colon is fine — `title: ci` reads the 
 
 A result also says **why and when**: the `match #N` line steps through a session's prompt hits, up to 20 of them (`‹ 2/12 ›`) and unfolds (`▸`) the prompt before and after the hit; a `by match` chip orders results by when the match happened rather than by the session's last activity; and when the matching field is not on the row — the project path, something the assistant said, a recap the row is not showing — a `match path` / `match assistant` / `match recap` / `match reply` line names it. Fields that are on the row (title, branch, project name, PR badge, first/last prompt) already carry the highlight and add no line.
 
+The **`by project`** chip groups the list under one header per project (folder name · sessions · last activity · running), newest project first, inside a search, the live scope or a saved list as well; pinned sessions stay on top. Click a header, or press `←` / `→` on a row with the search box empty, to fold or unfold a project. Design: [`docs/session-finding-plan.md`](docs/session-finding-plan.md) §4.9.
+
 #### Finding a pull request or issue
 
 An **issue** is found exactly like a pull request. GitHub numbers issues and pull requests in one sequence, so `#137`, `owner/repo#137` and `pr:137` never told them apart; the URL is the only form that differs, and both `/pull/137` and `/issues/137` are parsed from a query, matched in a session's text, and mined from what the assistant wrote. The one asymmetry: `has:pr` and the `PR #137` badge come from Claude Code's own `pr-link` record, which it writes only for a pull request, so there is no issue equivalent of either. The rest of this section says "PR" for both.
