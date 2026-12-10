@@ -4622,7 +4622,7 @@ function SwitcherApp() {
                       style={{
                         ...LIST_CONTROL_STYLE,
                         paddingRight: '10px',
-                        color: confirmDeleteListId === l.id ? '#e07a5f' : '#666',
+                        color: confirmDeleteListId === l.id ? '#e07a5f' : HINT_TEXT_COLOR,
                       }}
                     >
                       {confirmDeleteListId === l.id ? 'delete?' : '✕'}

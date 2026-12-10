@@ -253,7 +253,7 @@ const SessionDetail: FC<{
               style={{
                 flex: 1,
                 minWidth: 0,
-                color: empty ? '#666' : TEXT,
+                color: empty ? DIM : TEXT,
                 fontSize: '11px',
                 fontFamily:
                   row.key === 'title' || row.key === 'account' || row.key === 'branchedFrom'
