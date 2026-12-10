@@ -410,6 +410,19 @@ const globalStyles = `
     color: ${RAISED_HINT_TEXT_COLOR};
   }
 
+  /* A pin group's rename / ungroup / unpin chips appear on hover or when one
+     of them has keyboard focus (review P5): three chips on every group header
+     competed with the rows. An armed chip ("unpin 3?") stays up. Opacity, not
+     display, so they keep their place and stay in the tab order. */
+  .codev-pin-group-actions {
+    opacity: 0;
+  }
+  .codev-pin-group-header:hover .codev-pin-group-actions,
+  .codev-pin-group-actions:focus-within,
+  .codev-pin-group-actions[data-armed] {
+    opacity: 1;
+  }
+
   /* The whole saved-list row is the click target; say so on hover. */
   .codev-list-row:hover {
     background-color: #2a2a2a;
@@ -2210,12 +2223,12 @@ function SwitcherApp() {
     const n = section.sessionIds.length;
     const armed = confirmGroupAction?.group === group ? confirmGroupAction.action : null;
     return (
-      <div key={`pin-group:${group}`} style={PIN_GROUP_HEADER_STYLE}>
+      <div key={`pin-group:${group}`} className="codev-pin-group-header" style={PIN_GROUP_HEADER_STYLE}>
         <span
           role="button"
           tabIndex={0}
           aria-expanded={!section.collapsed}
-          data-tip={section.collapsed ? 'Show this group' : 'Fold this group'}
+          data-tip={`${section.collapsed ? 'Show' : 'Fold'} this group · rename, ungroup and unpin appear on hover`}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => togglePinGroupCollapsed(group)}
           onKeyDown={(e) => {
@@ -2235,7 +2248,11 @@ function SwitcherApp() {
           {section.collapsed ? '▸ ' : '▾ '}
           {group} ({n})
         </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+        <span
+          className="codev-pin-group-actions"
+          data-armed={armed ? '' : undefined}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+        >
           {headerChip('rename', 'Rename this group (a name in use merges the two)', () => openRenamePinGroup(group), PINNED_ONLY_CHIP_STYLE)}
           {headerChip(
             armed === 'ungroup' ? 'ungroup?' : 'ungroup',
