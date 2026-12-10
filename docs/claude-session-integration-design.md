@@ -791,6 +791,16 @@ reference of the selected row), and a detail view shows the same fields (`⌘I` 
   cwd**, not under the git common directory that auto-memory is keyed on (measured
   2026-11-20; counts are in that header).
 - `src/session-identity-ui.tsx` — the menu and the detail component with its two hosts.
+- **Branched from** (#142 step C1). For a session made by `/branch`, the detail view
+  has one more line under the title: the parent's title and id. A click selects the
+  parent's row in the list (or says it is not in the list now). The parent comes from
+  the `forkedFrom` mark Claude Code puts on every copied line, read from the first
+  64 KB of the child's transcript (`src/cli/forked-from.ts`) — never the whole file.
+  The enrichment scan reads each transcript's head once and keeps the answer in the
+  enrichment cache (`forkedFrom`, `''` for "not a copy"); the detail view uses that,
+  or reads the head itself when the scan has not reached the session. The menu, the
+  copy actions and `codev session` are unchanged. Showing the chain in the list itself
+  (C2/C3) is not built.
 - `src/cli/codev-session.ts` — `codev session list | show | view | self | resume`,
   dispatched by the `codev()` function that `account-manager.ts` generates. JSON by
   default with `--pretty` for people — except `resume`, which prints the shell command

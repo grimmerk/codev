@@ -417,6 +417,16 @@ Claude Code records the link itself on every copied line:
 A root transcript has zero such lines, so a single extra grep pattern in the enrichment
 scan yields an exact child → parent map. No heuristics.
 
+**Step C1 is built (2026-12-10, refs #142): the relation is shown, nothing is migrated.**
+The mark is in the head of a child transcript — measured over 440 transcripts in both
+accounts: 96 carry it, its first occurrence at most 4.6 KB into the file (median
+1.9 KB) — so the enrichment scan reads the first 64 KB once per session rather than
+grepping the file, and caches the parent (`src/cli/forked-from.ts`). The **first** mark
+is the direct parent: 37 grandchildren name their own parent at the head, not the root;
+2 of 96 files carry a different id further down, which is ignored. The details view
+(`⌘I` / `⌘→`) shows "Branched from <parent title> (<id>)", and a click selects the parent.
+Pins, counts and the list's order are untouched (C2/C3 are still open).
+
 **The part that breaks CodeV: the transcript is copied, `history.jsonl` is not.** The
 child's pre-branch prompts exist only in the transcript, while the session list is built
 from `history.jsonl`. Four consequences:
