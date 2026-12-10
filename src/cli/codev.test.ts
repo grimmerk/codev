@@ -87,6 +87,10 @@ describe('runCodev — session resume', () => {
     }
   });
 
+  it('still hints for a session named --help, given after --', () => {
+    expect(route(['session', 'resume', '--', '--help'], { stdoutIsTTY: true }).err).toEqual([RESUME_HINT]);
+  });
+
   it('gives no hint for other session commands', () => {
     expect(route(['session', 'list'], { stdoutIsTTY: true }).err).toEqual([]);
   });

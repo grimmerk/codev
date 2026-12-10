@@ -476,10 +476,10 @@ function* lastRecord(
  * 255 MB transcript carried 2,727 of them), so the last one is almost always
  * in the final chunk and the read stops there — measured 2026-12-10 on the 53
  * transcripts of 30 MB or more on this machine: the last one sat at most
- * 34 KB from the end of every one of them. Only a session that was never
- * renamed is read to its start, which is what proves there is no custom
- * title in front of a generated one; one whose last custom title is empty
- * is read back to its last `ai-title` (to its start if it has none).
+ * 34 KB from the end of every one of them. A session that was never renamed
+ * is read to its start, which is what proves there is no custom title in
+ * front of a generated one; one whose last custom title is empty is read
+ * back to its last `ai-title`, or to its start if it has none.
  *
  * Why not `grep`: measured 2026-11-20, macOS's own `/usr/bin/grep` needs
  * ~1.5 s per 255 MB and 40 s for 200 transcripts, where this takes ~0.55 s
