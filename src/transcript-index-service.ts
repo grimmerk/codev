@@ -102,7 +102,9 @@ export const runTranscriptIndexUpdate = (
           summary = r.locked
             ? 'skipped: another update holds the lock'
             : `${r.files?.new ?? 0} new, ${r.files?.appended ?? 0} grown, ${r.files?.reindexed ?? 0} re-read, ` +
-              `${r.files?.deleted ?? 0} removed, +${r.messagesAdded ?? 0} messages in ${r.tookMs} ms`;
+              `${r.files?.deleted ?? 0} removed, +${r.messagesAdded ?? 0} messages in ${r.tookMs} ms` +
+              (r.files?.failed ? `, ${r.files.failed} failed` : '') +
+              (r.files?.unscanned ? `, ${r.files.unscanned} not listable` : '');
         } catch {
           summary = (stderr || error?.message || 'no output').trim().split('\n').pop() ?? '';
         }

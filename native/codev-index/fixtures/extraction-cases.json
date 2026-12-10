@@ -343,5 +343,32 @@
     "name": "plain garbage",
     "line": "garbage line",
     "expect": null
+  },
+  {
+    "name": "a timestamp that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"timestamp\":1e400,\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "a cwd that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"cwd\":-1e999,\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "a forkedFrom that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"forkedFrom\":1e400,\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
   }
 ]

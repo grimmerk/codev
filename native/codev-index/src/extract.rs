@@ -327,9 +327,9 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 "isMeta" => r.meta = truthy(&map.next_value::<Value>()?),
                 "isCompactSummary" => r.compact = truthy(&map.next_value::<Value>()?),
                 "message" => r.message = Some(map.next_value_seed(MessageSeed)?),
-                "timestamp" => r.timestamp = Some(map.next_value()?),
-                "cwd" => r.cwd = Some(map.next_value()?),
-                "forkedFrom" => r.forked_from = Some(map.next_value()?),
+                "timestamp" => r.timestamp = lenient(map.next_value()?),
+                "cwd" => r.cwd = lenient(map.next_value()?),
+                "forkedFrom" => r.forked_from = lenient(map.next_value()?),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -337,6 +337,16 @@ impl<'de> Visitor<'de> for RecordVisitor {
         }
         Ok(r)
     }
+}
+
+/// A field that is read only when it has the expected type. JSON allows a
+/// number too large for an f64 (`1e400`, `Infinity` to `JSON.parse`), which
+/// serde_json refuses to decode: for these fields that would drop the whole
+/// record, where the TypeScript just ignores the value. So the raw text is
+/// taken and decoded separately; a value that will not decode counts as
+/// "not a string / not an object", as in the TypeScript.
+fn lenient(raw: Box<serde_json::value::RawValue>) -> Option<Value> {
+    serde_json::from_str(raw.get()).ok()
 }
 
 fn parse_record(line: &str) -> Option<Record> {

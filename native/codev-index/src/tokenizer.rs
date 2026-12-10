@@ -10,10 +10,16 @@
 //!   dependency that still guesses. A query of two or more CJK characters
 //!   becomes a phrase of its bigrams, so it matches exactly that run. A run of
 //!   ONE character (`改` between punctuation) is indexed as that unigram; a
-//!   one-character query therefore only finds it standing alone.
+//!   one-character query therefore only finds it standing alone. Two separate
+//!   runs are one position apart (`上限，限值` is `上限` then, after a gap,
+//!   `限值`), so a phrase never joins them into a run the text does not have.
+//!   The katakana middle dot `・` and double hyphen `゠` are punctuation, not
+//!   kana: they separate runs.
 //! - Tokens longer than `MAX_TOKEN_BYTES` are dropped: in this corpus they are
 //!   base64, minified code or hashes pasted into a prompt, never something a
-//!   person types into a search box, and they bloat the term dictionary.
+//!   person types into a search box, and they bloat the term dictionary. A
+//!   dropped token still takes its position, so the words on either side of
+//!   it are not adjacent to a phrase.
 
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 
@@ -21,6 +27,9 @@ pub const MAX_TOKEN_BYTES: usize = 64;
 
 /// Scripts written without spaces between words.
 pub fn is_cjk(c: char) -> bool {
+    if matches!(c, '\u{30A0}' | '\u{30FB}') {
+        return false; // ゠ ・ — punctuation inside the Katakana block
+    }
     matches!(c as u32,
         0x3040..=0x309F     // Hiragana
         | 0x30A0..=0x30FF   // Katakana
@@ -44,15 +53,27 @@ fn is_word_char(c: char) -> bool {
 
 /// Cut `text` into tokens. Pure; `offset_from`/`offset_to` are byte offsets.
 pub fn tokenize(text: &str) -> Vec<Token> {
+    tokenize_counting_dropped(text).0
+}
+
+/// `tokenize`, plus how many tokens were dropped for their length — a query
+/// word that was dropped can match nothing.
+pub fn tokenize_counting_dropped(text: &str) -> (Vec<Token>, usize) {
     let mut out: Vec<Token> = Vec::new();
     let mut position = 0usize;
-    let mut push = |out: &mut Vec<Token>, from: usize, to: usize, t: String| {
+    let mut dropped = 0usize;
+    // `gap`: positions to leave empty before this token.
+    let mut push = |out: &mut Vec<Token>, gap: usize, from: usize, to: usize, t: String| {
+        position += gap;
         if t.len() > MAX_TOKEN_BYTES {
-            return;
+            dropped += 1;
+        } else {
+            out.push(Token { offset_from: from, offset_to: to, position, text: t, position_length: 1 });
         }
-        out.push(Token { offset_from: from, offset_to: to, position, text: t, position_length: 1 });
         position += 1;
     };
+    // Whether the last token pushed came from a CJK run.
+    let mut after_cjk = false;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end_of = |i: usize| -> usize { chars.get(i + 1).map(|(o, _)| *o).unwrap_or(text.len()) };
     let mut i = 0;
@@ -63,14 +84,17 @@ pub fn tokenize(text: &str) -> Vec<Token> {
             while j + 1 < chars.len() && is_cjk(chars[j + 1].1) {
                 j += 1;
             }
+            // One empty position between two separate runs.
+            let gap = usize::from(after_cjk);
+            after_cjk = true;
             if j == i {
-                push(&mut out, start, end_of(i), c.to_string());
+                push(&mut out, gap, start, end_of(i), c.to_string());
             } else {
                 for k in i..j {
                     let mut t = String::with_capacity(8);
                     t.push(chars[k].1);
                     t.push(chars[k + 1].1);
-                    push(&mut out, chars[k].0, end_of(k + 1), t);
+                    push(&mut out, if k == i { gap } else { 0 }, chars[k].0, end_of(k + 1), t);
                 }
             }
             i = j + 1;
@@ -80,13 +104,14 @@ pub fn tokenize(text: &str) -> Vec<Token> {
                 j += 1;
             }
             let word = &text[start..end_of(j)];
-            push(&mut out, start, end_of(j), word.to_lowercase());
+            push(&mut out, 0, start, end_of(j), word.to_lowercase());
+            after_cjk = false;
             i = j + 1;
         } else {
             i += 1;
         }
     }
-    out
+    (out, dropped)
 }
 
 #[derive(Clone, Default)]
@@ -160,8 +185,26 @@ mod tests {
     fn over_long_tokens_are_dropped() {
         let junk = "A".repeat(MAX_TOKEN_BYTES + 1);
         assert_eq!(texts(&format!("keep {junk} this")), ["keep", "this"]);
-        // Positions stay consecutive across a dropped token.
+        // The dropped token keeps its position: `keep` and `this` are not
+        // adjacent, as they are not in the text.
         let toks = tokenize(&format!("keep {junk} this"));
-        assert_eq!(toks[1].position, 1);
+        assert_eq!(toks[1].position, 2);
+        assert_eq!(tokenize_counting_dropped(&format!("keep {junk} this")).1, 1);
+    }
+
+    #[test]
+    fn separate_cjk_runs_are_not_adjacent() {
+        let pos = |s: &str| tokenize(s).into_iter().map(|t| (t.text, t.position)).collect::<Vec<_>>();
+        assert_eq!(pos("上限值"), [("上限".into(), 0), ("限值".into(), 1)]);
+        assert_eq!(pos("上限，限值"), [("上限".into(), 0), ("限值".into(), 2)]);
+        assert_eq!(pos("上限 限值"), [("上限".into(), 0), ("限值".into(), 2)]);
+        // Only between CJK runs: a Latin word in between already separates.
+        assert_eq!(pos("上限 x 限值"), [("上限".into(), 0), ("x".into(), 1), ("限值".into(), 2)]);
+    }
+
+    #[test]
+    fn the_katakana_middle_dot_separates() {
+        assert_eq!(texts("猫・犬"), ["猫", "犬"]);
+        assert_eq!(texts("コーヒー"), ["コー", "ーヒ", "ヒー"], "the long-vowel mark is kana");
     }
 }
