@@ -987,6 +987,14 @@ const refuseInTestInstance = (what: string) => ({
  * covers the fresh-install case where the registry is first created by an
  * "Add account" while the app is already running.
  */
+/**
+ * What the launch-time self-check found (#163): accounts.sh as this app
+ * found it, before rewriting it. `differs` means another CodeV build (or a
+ * hand edit) had written it, so shells opened before this launch still run
+ * that version's functions. Null until a packaged launch has checked.
+ */
+let accountsShAtLaunch: accountManager.AccountsShCheck | null = null;
+
 const syncAccountsAppPath = () => {
   if (INSTANCE_NAME) {
     // accounts.sh is the real shell's `codev` launcher: a test instance must
@@ -1012,21 +1020,53 @@ const syncAccountsAppPath = () => {
       accountManager.regenerate();
       return;
     }
+    // Before writing: did the file say what the registry says? Checked
+    // against the registry as it stands, so a moved app (which changes the
+    // recorded path below) does not count as another build's file.
+    const before = accountManager.readAccountsShCheck();
     // process.execPath = …/CodeV.app/Contents/MacOS/CodeV → bundle root.
     // Record the exec path too — it survives .app renames.
     const bundle = path.resolve(process.execPath, '..', '..', '..');
     accountManager.setAppPath(bundle, process.execPath);
     accountManager.regenerate();
+    // Read back what was just written; a mismatch now is a write problem,
+    // and the Accounts tab shows the live check either way.
+    const after = accountManager.readAccountsShCheck();
+    if (accountsShAtLaunch === null) accountsShAtLaunch = before;
+    if (before.state !== 'ok') {
+      console.log(`[accounts] accounts.sh was ${before.state} before this launch rewrote it`);
+    }
+    if (after.state !== 'ok') {
+      console.error(`[accounts] accounts.sh is ${after.state} right after rewriting it`);
+    }
   } catch (e) {
     console.error('[accounts] accounts.sh app-path sync failed:', e);
   }
 };
+/** The live self-check, or null when there is nothing to check or it fails. */
+const accountsShCheckNow = (): accountManager.AccountsShCheck | null => {
+  try {
+    if (!require('fs').existsSync(accountManager.REGISTRY_PATH)) return null;
+    return accountManager.readAccountsShCheck();
+  } catch {
+    return null;
+  }
+};
+
 ipcMain.handle('accounts-get', () => {
   try {
     return {
       ok: true,
       accounts: accountManager.listAccounts(),
       shellInstalled: accountManager.isShellHookInstalled(),
+      // #163: what the shell gets vs what the registry (and so this tab)
+      // says, read fresh on every load — another build can rewrite the
+      // file while this one runs.
+      shellFile: accountsShCheckNow(),
+      shellFileAtLaunch: accountsShAtLaunch,
+      // Whether this app rewrites the file at launch (packaged, not a test
+      // instance), which decides what the warning tells the user to do.
+      shellFileManaged: app.isPackaged && !INSTANCE_NAME,
     };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
@@ -1053,6 +1093,18 @@ ipcMain.handle('accounts-add', (_event, label: string, anchorName?: string) => {
     // freshly generated accounts.sh already contains the codev() launcher.
     syncAccountsAppPath();
     return { ok: true, account };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+});
+
+// #163: rewrite accounts.sh from this build on request — the same write
+// every account change already makes, for when another build wrote it.
+ipcMain.handle('accounts-regenerate', () => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
+  try {
+    accountManager.regenerate();
+    return { ok: true };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }

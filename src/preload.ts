@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('accounts-set-default', label),
   setAccountsShellHook: (action: 'install' | 'uninstall') =>
     ipcRenderer.invoke('accounts-shell-hook', action),
+  regenerateAccountsSh: () => ipcRenderer.invoke('accounts-regenerate'),
   setAccountShareMemory: (label: string, on: boolean) =>
     ipcRenderer.invoke('accounts-share-memory', label, on),
   getAccountShareStatus: (label: string) =>

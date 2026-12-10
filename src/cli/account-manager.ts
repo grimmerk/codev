@@ -508,6 +508,64 @@ export function regenerate(reg?: Registry): string {
 }
 
 // ---------------------------------------------------------------------------
+// self-check: does accounts.sh on disk say what the registry says? (#163)
+// ---------------------------------------------------------------------------
+
+/**
+ * How accounts.sh on disk compares with what this build generates for the
+ * registry. Another build can write the file (an older installed CodeV
+ * rewrites it at every launch), and the registry alone cannot tell: the
+ * Settings checkbox reads the registry, the shell reads the file.
+ * - `ok`: byte for byte what `generateAccountsSh(registry)` gives.
+ * - `missing`: no file (or unreadable).
+ * - `differs`: anything else — another generator wrote it, or it was edited.
+ *   `memoryNotApplied` names the accounts whose memory sharing the registry
+ *   turns on and whose launcher in the file does not carry it: the one
+ *   difference that silently changes what a new shell does today.
+ */
+export type AccountsShCheck =
+  | { state: 'ok' }
+  | { state: 'missing' }
+  | { state: 'differs'; memoryNotApplied: string[] };
+
+/** The accounts whose memory sharing `onDisk` does not implement. Pure. */
+export function memoryNotAppliedIn(reg: Registry, onDisk: string): string[] {
+  const lines = onDisk.split('\n');
+  const hasHelper = lines.some((l) => l.startsWith('_codev_memory_settings() {'));
+  return (reg.accounts || [])
+    .filter((a) => a.shareMemoryWithAnchor === true && a.configDirEnv)
+    .filter((a) => {
+      const launcher = lines.find((l) => l.startsWith(`claude-${a.label}() {`));
+      return !hasHelper || !launcher || !launcher.includes('_codev_memory_settings');
+    })
+    .map((a) => a.label);
+}
+
+/** Compare a file's contents (null = no file) with the registry. Pure. */
+export function checkAccountsSh(
+  reg: Registry,
+  onDisk: string | null,
+): AccountsShCheck {
+  if (onDisk === null) return { state: 'missing' };
+  if (onDisk === generateAccountsSh(reg)) return { state: 'ok' };
+  return { state: 'differs', memoryNotApplied: memoryNotAppliedIn(reg, onDisk) };
+}
+
+/** `checkAccountsSh` on the real file. Reads only; never writes. */
+export function readAccountsShCheck(
+  reg?: Registry,
+  file: string = ACCOUNTS_SH_PATH,
+): AccountsShCheck {
+  let onDisk: string | null;
+  try {
+    onDisk = fs.readFileSync(file, 'utf-8');
+  } catch {
+    onDisk = null;
+  }
+  return checkAccountsSh(reg || readRegistry(), onDisk);
+}
+
+// ---------------------------------------------------------------------------
 // mutations
 // ---------------------------------------------------------------------------
 
