@@ -6,8 +6,10 @@ import * as path from 'path';
 import { afterAll, describe, it, expect } from 'vitest';
 
 import {
+  checkAccountsSh,
   generateAccountsSh,
   normalizeRegistry,
+  readAccountsShCheck,
   resolveDefaultLabel,
   type Registry,
 } from './account-manager';
@@ -427,5 +429,104 @@ describe('resolveDefaultLabel', () => {
     expect(resolveDefaultLabel(reg({ defaultAccount: 'ghost' }))).toBe(
       'personal',
     );
+  });
+});
+
+describe('checkAccountsSh — the file on disk vs the registry (#163)', () => {
+  const sharing = () => {
+    const r = reg();
+    r.accounts[1].shareMemoryWithAnchor = true;
+    return r;
+  };
+
+  it('is ok when the file is what this build generates', () => {
+    expect(checkAccountsSh(sharing(), generateAccountsSh(sharing()))).toEqual({
+      state: 'ok',
+    });
+  });
+
+  it('is missing when there is no file', () => {
+    expect(checkAccountsSh(sharing(), null)).toEqual({ state: 'missing' });
+  });
+
+  it('names the account whose sharing an older template dropped', () => {
+    // A build from before memory sharing ignores the flag: its output is the
+    // registry rendered without it — no helper, no --settings (the measured
+    // incident: the dispatcher line back to its pre-sharing form).
+    const older = generateAccountsSh(reg());
+    expect(older).toContain(
+      'work) shift; env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude "$@" ;;',
+    );
+    expect(checkAccountsSh(sharing(), older)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('names an account whose own launcher lost the redirect', () => {
+    // The helper is there (another account could still use it), but this
+    // launcher line does not call it.
+    const edited = generateAccountsSh(sharing()).replace(
+      'claude-work() { env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude --settings "$(_codev_memory_settings)" "$@"; }',
+      'claude-work() { env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude "$@"; }',
+    );
+    expect(edited).toContain('_codev_memory_settings() {');
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('reports a difference that does not touch memory with no names', () => {
+    const edited = generateAccountsSh(sharing()) + '# a hand edit\n';
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('does not ask for memory where the registry does not share it', () => {
+    // A newer file that shares memory, read against a registry that does
+    // not: different, but nothing the registry promises is missing.
+    expect(checkAccountsSh(reg(), generateAccountsSh(sharing()))).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('names an account whose launcher calls a helper the file no longer defines', () => {
+    // The call alone would fail in the shell (`command not found` inside
+    // the $(...)), so the redirect is not applied either.
+    const sh = generateAccountsSh(sharing());
+    const start = sh.indexOf('_codev_memory_settings() {');
+    const end = sh.indexOf('\n}\n', start) + 3;
+    const edited = sh.slice(0, start) + sh.slice(end);
+    expect(edited).not.toContain('_codev_memory_settings() {');
+    expect(edited).toContain('claude --settings "$(_codev_memory_settings)"');
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('names nobody for memory when no account shares it', () => {
+    const edited = generateAccountsSh(reg()) + '# a hand edit\n';
+    expect(checkAccountsSh(reg(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('reads the real file, and treats an absent one as missing', () => {
+    const dir = makeTempDir('codev-accounts-sh-');
+    const file = path.join(dir, 'accounts.sh');
+    expect(readAccountsShCheck(sharing(), file)).toEqual({ state: 'missing' });
+    writeFileSync(file, generateAccountsSh(sharing()));
+    expect(readAccountsShCheck(sharing(), file)).toEqual({ state: 'ok' });
+    writeFileSync(file, generateAccountsSh(reg()));
+    expect(readAccountsShCheck(sharing(), file)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
   });
 });

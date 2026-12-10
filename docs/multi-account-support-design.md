@@ -571,6 +571,20 @@ and **(d)** for CodeV, backed by the same `projectMap` in the registry so both a
     real `.app` location in the registry (`appPath`) on every launch and refreshes
     accounts.sh, so app moves and generator updates self-heal. CLI is tsc-compiled
     into `resources/cli` (extraResource) at build time.
+    *Self-check (#163):* the registry and the file can still disagree — the last
+    build to launch writes the file, so an older installed app replaces a newer
+    template, and the Sharing panel's memory checkbox reads the registry, not the
+    file. `checkAccountsSh(registry, onDisk)` (account-manager.ts) compares the file
+    with `generateAccountsSh(registry)`: `ok` / `missing` / `differs`, and for
+    `differs` it names each account whose memory sharing the registry turns on but
+    whose `claude-<label>()` line (or the `_codev_memory_settings` helper) is absent.
+    `accounts-get` returns the live check on every load, plus what a packaged launch
+    found *before* its rewrite; the Accounts tab turns that into one line
+    (`src/accounts-sh-notice.ts`) and a "not applied" mark under the memory checkbox,
+    with a **Rewrite accounts.sh** button (the same `regenerate()` every account
+    change runs; refused in a test instance). Rejected: a version stamp in the file —
+    a template can change without a version bump (a dev checkout), and a byte compare
+    with the one generator answers the real question directly.
   - *2c-lite (✅, branch `feat/new-session-account-picker`):* NEW-session account
     picker — ⌥⌘+Enter on a project opens a picker (⌘+Enter unchanged → global
     default; single-account setups never see it); launches with explicit

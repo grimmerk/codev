@@ -18,6 +18,11 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
+import {
+  memoryNotAppliedLabels,
+  shellFileNotice,
+  ShellFileCheck,
+} from './accounts-sh-notice';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -225,6 +230,12 @@ const PopupDefaultExample = ({
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [accountsShellInstalled, setAccountsShellInstalled] = useState(false);
+  // #163: accounts.sh on disk vs the registry this tab shows.
+  const [shellFile, setShellFile] = useState<{
+    now: ShellFileCheck | null;
+    atLaunch: ShellFileCheck | null;
+    managed: boolean;
+  }>({ now: null, atLaunch: null, managed: false });
   const [accountsError, setAccountsError] = useState('');
   const [accountsNotice, setAccountsNotice] = useState('');
   const [newAccountLabel, setNewAccountLabel] = useState('');
@@ -282,6 +293,11 @@ const PopupDefaultExample = ({
         setAccountsLoaded(true);
         setAccountsShellInstalled(!!r.shellInstalled);
         setAccountsReadOnly(r.readOnlyInstance || null);
+        setShellFile({
+          now: r.shellFile || null,
+          atLaunch: r.shellFileAtLaunch || null,
+          managed: !!r.shellFileManaged,
+        });
         setAccountsError('');
         // Tell the surrounding switcher UI (same window) accounts changed,
         // e.g. so the ⌥⌘+Enter hint updates without an app restart.
@@ -1515,6 +1531,19 @@ const PopupDefaultExample = ({
                     />
                     <span>
                       Memory: share with the anchor, per project
+                      {memoryNotAppliedLabels(shellFile.now).has(a.label) && (
+                        <span
+                          style={{
+                            color: THEME.button.warning,
+                            display: 'block',
+                          }}
+                        >
+                          Not applied: ~/.config/codev/accounts.sh on disk has
+                          no memory redirect for "{a.label}" (another CodeV
+                          build wrote it). See the note under Shell
+                          integration.
+                        </span>
+                      )}
                       <span
                         style={{ color: THEME.text.secondary, display: 'block' }}
                       >
@@ -1736,6 +1765,53 @@ const PopupDefaultExample = ({
               </button>
             </div>
 
+            {(() => {
+              const n = shellFileNotice(
+                shellFile.now,
+                shellFile.atLaunch,
+                shellFile.managed,
+              );
+              if (!n) return null;
+              return (
+                <div
+                  style={{
+                    padding: '4px 16px',
+                    fontSize: '11px',
+                    color:
+                      n.level === 'warning'
+                        ? THEME.button.warning
+                        : THEME.text.secondary,
+                  }}
+                >
+                  {n.text}
+                  {n.offerRewrite && (
+                    <button
+                      style={{ ...smallButtonStyle, marginLeft: '8px' }}
+                      disabled={accountsBusy}
+                      onClick={() =>
+                        runAccountOp(async () => {
+                          const r =
+                            await window.electronAPI.regenerateAccountsSh();
+                          if (!r.ok) {
+                            setAccountsNotice('');
+                            setAccountsError(
+                              r.error || 'Failed to rewrite accounts.sh',
+                            );
+                            return;
+                          }
+                          await refreshAccounts();
+                          setAccountsNotice(
+                            'Rewrote ~/.config/codev/accounts.sh — open a new terminal tab for it to take effect.',
+                          );
+                        })
+                      }
+                    >
+                      Rewrite accounts.sh
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {(accountsError || accountsNotice) && (
               <div
                 style={{

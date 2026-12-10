@@ -78,7 +78,12 @@ interface IElectronAPI {
     shellInstalled?: boolean;
     /** Set in a test instance (its name): account changes are refused there. */
     readOnlyInstance?: string;
+    // #163: accounts.sh on disk vs the registry, now and at launch.
+    shellFile?: import('./accounts-sh-notice').ShellFileCheck | null;
+    shellFileAtLaunch?: import('./accounts-sh-notice').ShellFileCheck | null;
+    shellFileManaged?: boolean;
   }>;
+  regenerateAccountsSh: () => Promise<{ ok: boolean; error?: string }>;
   addAccount: (label: string, anchorName?: string) => Promise<{
     ok: boolean;
     error?: string;
