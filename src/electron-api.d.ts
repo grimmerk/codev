@@ -391,6 +391,19 @@ interface IElectronAPI {
     /** When the switch was asked for; feeds the switch timing log only. */
     stamp?: { wallMs: number; perfEpochMs: number; via: 'enter' | 'click'; rows: number },
   ) => void;
+  /**
+   * Resume a Claude Desktop session with `claude --resume` in the configured
+   * terminal instead of opening it in Desktop (issue #167). Refused in main
+   * when `isActive` (Desktop's process would be a second writer).
+   */
+  resumeSessionInTerminal: (
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: { wallMs: number; perfEpochMs: number; via: 'enter' | 'click'; rows: number },
+  ) => void;
   /** Resume the given saved-list members that are not running; staggered, skips report why. */
   openSessionListMembers: (
     members: {

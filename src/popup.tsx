@@ -59,6 +59,7 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
     where: 'in Sessions',
     rows: [
       { keys: '↩', label: 'Switch to it (or resume)' },
+      { keys: '⌘↩ / ⌘Click', label: 'Claude Desktop Session: Resume in a Terminal' },
       { keys: '⌘O', label: 'Conversation + Reply' },
       { keys: '⌘I', label: 'Details Overlay' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },

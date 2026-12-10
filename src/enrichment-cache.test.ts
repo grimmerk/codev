@@ -35,6 +35,7 @@ const state = (): EnrichmentState => ({
     ['a', 10],
     ['b', 0],
   ]),
+  forkedFrom: new Map(),
 });
 
 describe('serializeEnrichment / deserializeEnrichment', () => {
@@ -63,6 +64,34 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
     expect(back.recaps).toEqual(state().recaps);
     expect(back.prRefs).toEqual(new Map([['a', ['o/r#7', '#8']]]));
     expect(back.prRefBytes).toEqual(new Map([['a', 10]]));
+  });
+
+  it('keeps a /branch parent, and "not a copy" as an answer of its own (#142 C1)', () => {
+    const s = state();
+    s.forkedFrom.set('a', '11111111-2222-4333-8444-555555555555');
+    s.forkedFrom.set('b', '');
+    const file = serializeEnrichment(s);
+    expect(file.sessions.a.forkedFrom).toBe('11111111-2222-4333-8444-555555555555');
+    // '' is written: it spares the next launch a read of b's head.
+    expect(file.sessions.b.forkedFrom).toBe('');
+    // gone has no answer yet: absent, so it is read.
+    expect('forkedFrom' in file.sessions.gone).toBe(false);
+    const back = deserializeEnrichment(JSON.parse(JSON.stringify(file)));
+    expect(back.forkedFrom).toEqual(new Map([['a', '11111111-2222-4333-8444-555555555555'], ['b', '']]));
+  });
+
+  it('drops a forkedFrom that is not a session id, or is the session itself', () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    const back = deserializeEnrichment({
+      version: ENRICHMENT_CACHE_VERSION,
+      sessions: {
+        x: { mtimeMs: 1, size: 1, forkedFrom: 'not-an-id' },
+        y: { mtimeMs: 1, size: 1, forkedFrom: 42 },
+        [id]: { mtimeMs: 1, size: 1, forkedFrom: id },
+        z: { mtimeMs: 1, size: 1 },
+      },
+    });
+    expect(back.forkedFrom.size).toBe(0);
   });
 
   it('prunes sessions outside `keep`, so deleted sessions leave the cache', () => {

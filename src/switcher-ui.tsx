@@ -61,6 +61,7 @@ import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
   COMMAND_IDS,
   CommandActions,
@@ -1148,6 +1149,8 @@ function SwitcherApp() {
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // The same for "Stop process…" on a session whose terminal is gone (#94).
   const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // "Branched from" in the details (#142 C1) selects the parent's row.
+  const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
@@ -1155,6 +1158,7 @@ function SwitcherApp() {
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
     ],
+    showSession: (sessionId) => showSessionRef.current(sessionId),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -2097,6 +2101,23 @@ function SwitcherApp() {
         }),
       ),
     ];
+  };
+  showSessionRef.current = (sessionId: string): boolean => {
+    const index = displayedSessions.findIndex(
+      (s: any) => s.sessionId === sessionId && !s.__liveOrphan,
+    );
+    if (index < 0) {
+      flashBanner(
+        `The session it was branched from (${sessionId.slice(0, 8)}) is not in the list now — clear the search or the scope to see it`,
+      );
+      return false;
+    }
+    setSelectedSessionIndex(index);
+    setTimeout(
+      () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
+      0,
+    );
+    return true;
   };
   pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const pin = sessionMarks.pins[target.sessionId];
@@ -3374,6 +3395,51 @@ function SwitcherApp() {
       );
     }
   };
+  // ⌘↩ / ⌘-click (issue #167): a Claude Desktop row resumes in the
+  // terminal instead of opening in Desktop — unless Desktop is running it;
+  // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
+  const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
+    if (!s || s.__liveOrphan) return;
+    const expired = isExpiredRow(s, expiredSessions);
+    const action = modifiedOpenFor({ entrypoint: s.entrypoint, isActive: s.isActive, expired });
+    if (action.kind === 'open') {
+      if (via === 'enter') openSessionRow(s);
+      else openSessionRowByClick(s);
+      return;
+    }
+    if (action.kind === 'refuse') {
+      flashBanner(action.reason);
+      return;
+    }
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.resumeSessionInTerminal(
+      s.sessionId,
+      s.project,
+      !!s.isActive,
+      customTitles[s.sessionId],
+      s.accountLabel ?? s.__listMember?.accountLabel,
+      switchStamp(via, displayedSessions.length),
+    );
+  };
+  // A row's click (the same as ↩, timed as a click).
+  const openSessionRowByClick = (session: any) => {
+    // A running process with no session id has nothing to resume.
+    if (session.__liveOrphan) return;
+    if (isExpiredRow(session, expiredSessions)) {
+      flashBanner(EXPIRED_HINT);
+      return;
+    }
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.openClaudeSession(
+      session.sessionId,
+      session.project,
+      session.isActive,
+      session.activePid,
+      customTitles[session.sessionId],
+      session.accountLabel ?? session.__listMember?.accountLabel,
+      switchStamp('click', displayedSessions.length),
+    );
+  };
   const openPalette = (query: string) => {
     if (modeRef.current === 'terminal') return;
     paletteOpenRef.current = true;
@@ -3482,6 +3548,8 @@ function SwitcherApp() {
             paletteSession.sessionId,
           pinned: paletteSession.sessionId in sessionMarks.pins,
           expired: isExpiredRow(paletteSession, expiredSessions),
+          desktop: isDesktopSession(paletteSession),
+          running: !!paletteSession.isActive,
         }
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
@@ -3510,6 +3578,7 @@ function SwitcherApp() {
     openDetails: () => identityUi.runAction('details', paletteTarget()),
     copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
     resumeSelected: () => openSessionRow(paletteSession),
+    resumeSelectedInTerminal: () => openSessionRowModified(paletteSession, 'enter'),
     newSession: (path, terminal) => {
       if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
       else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
@@ -3917,7 +3986,13 @@ function SwitcherApp() {
                 });
               } else if (e.key === 'Enter') {
                 const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
-                openSessionRow(displayedSessions[idx]);
+                // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
+                if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+                  e.preventDefault();
+                  openSessionRowModified(displayedSessions[idx], 'enter');
+                } else {
+                  openSessionRow(displayedSessions[idx]);
+                }
               } else if (
                 (e.metaKey || e.ctrlKey) &&
                 !e.shiftKey &&
@@ -4258,6 +4333,7 @@ function SwitcherApp() {
                 keys on the selected row:{' '}
                 {[
                   ['↩', 'open'],
+                  ['⌘↩', 'Desktop session: resume in a terminal'],
                   ['⌘O', 'conversation'],
                   ['⌘I', 'details'],
                   ['⌘→', 'details under the row'],
@@ -4695,23 +4771,10 @@ function SwitcherApp() {
                 <div
                   data-session-index={index}
                   onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
-                  onClick={() => {
-                    // A running process with no session id has nothing to resume.
-                    if (session.__liveOrphan) return;
-                    if (isExpiredRow(session, expiredSessions)) {
-                      flashBanner(EXPIRED_HINT);
-                      return;
-                    }
-                    clearSessionSearchOnShowRef.current = true;
-                    window.electronAPI.openClaudeSession(
-                      session.sessionId,
-                      session.project,
-                      session.isActive,
-                      session.activePid,
-                      customTitles[session.sessionId],
-                      session.accountLabel ?? session.__listMember?.accountLabel,
-                      switchStamp('click', displayedSessions.length),
-                    );
+                  onClick={(e) => {
+                    // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
+                    if (e.metaKey) openSessionRowModified(session, 'click');
+                    else openSessionRowByClick(session);
                   }}
                   style={{
                     display: 'flex',
@@ -5017,7 +5080,11 @@ function SwitcherApp() {
                                   padding: '1px 4px',
                                   textTransform: 'uppercase',
                                 }}
-                                data-tip="Claude Desktop session — opens in Claude Desktop, running or not"
+                                data-tip={
+                                  session.isActive
+                                    ? 'Claude Desktop session — opens in Claude Desktop (Desktop is running it, so it cannot be resumed in a terminal now)'
+                                    : 'Claude Desktop session — opens in Claude Desktop · ⌘↩ or ⌘-click resumes it in a terminal instead'
+                                }
                               >
                                 ✳{' '}
                                 <Highlighter

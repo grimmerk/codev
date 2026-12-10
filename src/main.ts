@@ -3698,6 +3698,8 @@ const handleOpenClaudeSession = async (
     customTitle?: string,
     accountLabel?: string,
     stamp?: unknown,
+    // ⌘↩ on a Claude Desktop row (issue #167): resume in the terminal.
+    inTerminal = false,
   ) => {
     // The path is embedded in shell and AppleScript strings by every
     // launcher; refuse one that could end either literal (see isSafeLaunchPath).
@@ -3749,6 +3751,7 @@ const handleOpenClaudeSession = async (
       customTitle,
       label,
       timing,
+      inTerminal,
     )
       .then(() => timing?.settle(true))
       .catch((err) => {
@@ -3777,6 +3780,33 @@ ipcMain.on(
       customTitle,
       accountLabel,
       stamp,
+    ),
+);
+
+// ⌘↩ / ⌘-click on a Claude Desktop row, and the palette's "Resume in a
+// terminal" (issue #167): `claude --resume` in the configured terminal
+// instead of Desktop's deep link. `isActive` is passed so openSession can
+// refuse a session Desktop is running (two writers of one transcript).
+ipcMain.on(
+  'resume-session-in-terminal',
+  (
+    _event,
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    void handleOpenClaudeSession(
+      sessionId,
+      projectPath,
+      !!isActive,
+      undefined,
+      customTitle,
+      accountLabel,
+      stamp,
+      true,
     ),
 );
 

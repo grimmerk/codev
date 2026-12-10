@@ -21,6 +21,7 @@
 import { FC, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  formatReference,
   IDENTITY_FIELDS,
   IdentityFieldKey,
   identityFieldValue,
@@ -97,9 +98,16 @@ const EMPTY_NOTE: Partial<Record<IdentityFieldKey, string>> = {
 // The detail component — shared by both hosts
 // ---------------------------------------------------------------------------
 
-type DetailRow = { key: string; label: string; value: string; note?: string };
+type DetailRow = {
+  key: string;
+  label: string;
+  value: string;
+  note?: string;
+  /** The `/branch` parent's id, on the "Branched from" row only. */
+  sessionId?: string;
+};
 
-const detailRows = (identity: SessionIdentity): DetailRow[] => {
+export const detailRows = (identity: SessionIdentity): DetailRow[] => {
   const rows: DetailRow[] = IDENTITY_FIELDS.map(({ key, label }) => ({
     key,
     label,
@@ -120,6 +128,19 @@ const detailRows = (identity: SessionIdentity): DetailRow[] => {
     label: 'Account',
     value: identity.account,
   });
+  // #142 C1: the session this one was copied from by /branch, after the
+  // title it shares with it. Only when there is one — most sessions are not
+  // copies, and an empty line would read as missing data.
+  if (identity.branchedFrom) {
+    const { sessionId, title } = identity.branchedFrom;
+    rows.splice(1, 0, {
+      key: 'branchedFrom',
+      label: 'Branched from',
+      value: formatReference(title, sessionId),
+      note: title ? undefined : 'no title',
+      sessionId,
+    });
+  }
   return rows;
 };
 
@@ -130,7 +151,12 @@ const SessionDetail: FC<{
   activeIndex?: number;
   /** A row was hovered or took keyboard focus. */
   onActiveIndex?: (i: number) => void;
-}> = ({ identity, onCopy, activeIndex, onActiveIndex }) => {
+  /**
+   * "Branched from" selects the parent in the list instead of copying, when
+   * the host can do that (#142 C1).
+   */
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, activeIndex, onActiveIndex, onShowSession }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -140,8 +166,13 @@ const SessionDetail: FC<{
     <div>
       {detailRows(identity).map((row, i) => {
         const empty = !row.value;
+        const selects = !!(row.sessionId && onShowSession);
         const activate = () => {
           if (empty) return;
+          if (selects) {
+            onShowSession!(row.sessionId!);
+            return;
+          }
           onCopy(row.label, row.value);
           setCopiedKey(row.key);
           if (timer.current) clearTimeout(timer.current);
@@ -173,7 +204,13 @@ const SessionDetail: FC<{
                 activate();
               }
             }}
-            data-tip={empty ? undefined : `Click to copy the ${row.label.toLowerCase()}`}
+            data-tip={
+              empty
+                ? undefined
+                : selects
+                  ? 'Made from this session by /branch — click to select it in the list'
+                  : `Click to copy the ${row.label.toLowerCase()}`
+            }
             // A click copies without moving focus: inline, it stays in the
             // search box; in the overlay, on the row the keyboard is on.
             onMouseDown={(e) => e.preventDefault()}
@@ -218,7 +255,10 @@ const SessionDetail: FC<{
                 minWidth: 0,
                 color: empty ? '#666' : TEXT,
                 fontSize: '11px',
-                fontFamily: row.key === 'title' || row.key === 'account' ? undefined : MONO,
+                fontFamily:
+                  row.key === 'title' || row.key === 'account' || row.key === 'branchedFrom'
+                    ? undefined
+                    : MONO,
                 wordBreak: 'break-all',
                 whiteSpace: 'pre-wrap',
               }}
@@ -241,7 +281,8 @@ const SessionDetail: FC<{
 const SessionDetailInline: FC<{
   identity: SessionIdentity;
   onCopy: (label: string, value: string) => void;
-}> = ({ identity, onCopy }) => {
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, onShowSession }) => {
   // A row near the bottom of the list would open its panel below the fold.
   const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -258,7 +299,7 @@ const SessionDetailInline: FC<{
       borderRadius: '0 4px 4px 0',
     }}
   >
-    <SessionDetail identity={identity} onCopy={onCopy} />
+    <SessionDetail identity={identity} onCopy={onCopy} onShowSession={onShowSession} />
     <div style={{ color: HINT_TEXT_COLOR, fontSize: '10px', padding: '2px 8px 0' }}>
       click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access · ⌘O conversation
     </div>
@@ -274,7 +315,8 @@ const SessionDetailOverlay: FC<{
   onClose: () => void;
   /** ⌘O: the conversation of the same session (the row menu offers it too). */
   onOpenConversation: () => void;
-}> = ({ identity, onCopy, onClose, onOpenConversation }) => {
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, onClose, onOpenConversation, onShowSession }) => {
   const rows = detailRows(identity);
   const [active, setActive] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -365,6 +407,7 @@ const SessionDetailOverlay: FC<{
           onCopy={onCopy}
           activeIndex={active}
           onActiveIndex={setActive}
+          onShowSession={onShowSession}
         />
       </div>
     </div>
@@ -505,8 +548,13 @@ export const useSessionIdentityUi = (opts: {
    * may open a dialog of its own, so each one hands focus back itself.
    */
   extraItems?: (target: IdentityTarget) => MenuItem[];
+  /**
+   * Select a session's row in the list (the "Branched from" line, #142 C1).
+   * False when it is not in the list; the host says why.
+   */
+  showSession?: (sessionId: string) => boolean;
 }) => {
-  const { notify, restoreFocus, extraItems } = opts;
+  const { notify, restoreFocus, extraItems, showSession } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -777,7 +825,13 @@ export const useSessionIdentityUi = (opts: {
   const inlineFor = (target: IdentityTarget | null): ReactNode => {
     if (!target || !inline || inline.rowKey !== target.rowKey) return null;
     inlineShownRef.current = true;
-    return <SessionDetailInline identity={inline.identity} onCopy={copy} />;
+    return (
+      <SessionDetailInline
+        identity={inline.identity}
+        onCopy={copy}
+        onShowSession={showSession ? (id) => { showSession(id); } : undefined}
+      />
+    );
   };
 
   const menuItems = (): MenuItem[] => {
@@ -852,6 +906,17 @@ export const useSessionIdentityUi = (opts: {
           onCopy={copy}
           onClose={closeOverlay}
           onOpenConversation={() => openConversation(overlay.target)}
+          onShowSession={
+            showSession
+              ? (id) => {
+                  // The overlay covers the list: close it first, so the
+                  // selected parent is what the user sees.
+                  setOverlay(null);
+                  showSession(id);
+                  restoreFocus();
+                }
+              : undefined
+          }
         />
       )}
       {conversation && (
