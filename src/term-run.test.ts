@@ -7,7 +7,16 @@ describe('Run in Term tab', () => {
     for (const name of ['zsh', '-zsh', 'bash', '/bin/zsh', 'fish', ' zsh ']) {
       expect(isShellProgram(name)).toBe(true);
     }
-    for (const name of ['claude', 'node', 'vim', 'zsh-helper', '', null, undefined, 3]) {
+    for (const name of [
+      'claude',
+      'node',
+      'vim',
+      'zsh-helper',
+      '',
+      null,
+      undefined,
+      3,
+    ]) {
       expect(isShellProgram(name)).toBe(false);
     }
   });
@@ -18,7 +27,16 @@ describe('Run in Term tab', () => {
   });
 
   it('refuses text that is not a single line', () => {
-    for (const text of ['', '   ', 'ls\nrm -rf x', 'ls\r', 'a\u001b[A', 'a\u0003', 42, null]) {
+    for (const text of [
+      '',
+      '   ',
+      'ls\nrm -rf x',
+      'ls\r',
+      'a\u001b[A',
+      'a\u0003',
+      42,
+      null,
+    ]) {
       expect(termRunBytes(text)).toBeNull();
     }
   });
@@ -33,12 +51,16 @@ describe('Run in Term tab', () => {
       result: { ok: false, reason: 'busy', program: 'claude' },
     });
     // node-pty could not say: not a shell, so nothing is typed.
-    expect(planTermRun('ls', { spawned: true, program: undefined }).write).toBeNull();
+    expect(
+      planTermRun('ls', { spawned: true, program: undefined }).write,
+    ).toBeNull();
     expect(planTermRun('ls', { spawned: false, program: null })).toEqual({
       write: null,
       result: { ok: false, reason: 'not-started' },
     });
-    expect(planTermRun('a\nb', { spawned: true, program: 'zsh' }).result).toEqual({
+    expect(
+      planTermRun('a\nb', { spawned: true, program: 'zsh' }).result,
+    ).toEqual({
       ok: false,
       reason: 'invalid',
     });

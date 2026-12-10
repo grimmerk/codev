@@ -7,7 +7,19 @@
  * refuses unless it is a shell.
  */
 
-const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'elvish', 'xonsh']);
+const SHELLS = new Set([
+  'zsh',
+  'bash',
+  'sh',
+  'fish',
+  'dash',
+  'ksh',
+  'tcsh',
+  'csh',
+  'nu',
+  'elvish',
+  'xonsh',
+]);
 
 /**
  * Is node-pty's `process` (the foreground process name) a shell? A login
@@ -32,6 +44,7 @@ export type TermRunResult =
 export const termRunBytes = (text: unknown): string | null => {
   if (typeof text !== 'string') return null;
   // Checked before trimming: trim() would quietly drop a trailing newline.
+  // eslint-disable-next-line no-control-regex -- control bytes are the point
   if (/[\r\n\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) return null;
   const line = text.trim();
   if (!line) return null;
@@ -42,14 +55,22 @@ export const termRunBytes = (text: unknown): string | null => {
 export const planTermRun = (
   text: unknown,
   pty: { spawned: boolean; program: unknown },
-): { write: string; result: TermRunResult } | { write: null; result: TermRunResult } => {
+):
+  | { write: string; result: TermRunResult }
+  | { write: null; result: TermRunResult } => {
   const bytes = termRunBytes(text);
-  if (bytes === null) return { write: null, result: { ok: false, reason: 'invalid' } };
-  if (!pty.spawned) return { write: null, result: { ok: false, reason: 'not-started' } };
+  if (bytes === null)
+    return { write: null, result: { ok: false, reason: 'invalid' } };
+  if (!pty.spawned)
+    return { write: null, result: { ok: false, reason: 'not-started' } };
   if (!isShellProgram(pty.program)) {
     return {
       write: null,
-      result: { ok: false, reason: 'busy', program: typeof pty.program === 'string' ? pty.program : '' },
+      result: {
+        ok: false,
+        reason: 'busy',
+        program: typeof pty.program === 'string' ? pty.program : '',
+      },
     };
   }
   return { write: bytes, result: { ok: true } };

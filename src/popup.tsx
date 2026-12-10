@@ -34,8 +34,9 @@ const THEME = {
 
 // Settings → Shortcuts: the in-app keys (not editable), one section per
 // place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
-// Enter, ⌘D, ⌘G), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C) and
-// session-conversation-ui.tsx (the conversation view).
+// Enter, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
+// session-conversation-ui.tsx (the conversation view) and
+// command-palette-ui.tsx (the palette).
 const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
   {
     title: 'Tab Switching',
@@ -70,6 +71,19 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '↩', label: 'Send the Reply' },
       { keys: '⇧↩', label: 'New Line in the Reply' },
       { keys: 'Esc', label: 'Close' },
+    ],
+  },
+  {
+    title: 'Command Palette',
+    where: 'in Projects and Sessions',
+    rows: [
+      { keys: '> (first)', label: 'Command Mode in the Search Box' },
+      { keys: '⌘K', label: 'Open / Close the Palette' },
+      { keys: 'Tab', label: 'Complete (or Next Argument)' },
+      { keys: '↩', label: 'Run' },
+      { keys: 'Esc', label: 'Back, Then Back to Search' },
+      { keys: '>$ cmd', label: 'Run a Shell Command in the Term Tab' },
+      { keys: '\\>', label: 'Search for a Literal >' },
     ],
   },
   {
@@ -131,7 +145,7 @@ const PopupDefaultExample = ({
   saveCallback?: (key: string, value: string | boolean) => void;
   openCallback?: any;
   switcherMode?: string;
-  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | null;
+  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote' | null;
   onOpenToTabConsumed?: () => void;
   onClosed?: () => void;
 }) => {

@@ -22,7 +22,12 @@ import { LAUNCH_TERMINALS, launchTerminalLabel } from './launch-terminals';
 // Context: what the switcher tells a command
 // ---------------------------------------------------------------------------
 
-export type SettingsSection = 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote';
+export type SettingsSection =
+  | 'general'
+  | 'sessions'
+  | 'accounts'
+  | 'shortcuts'
+  | 'remote';
 
 export interface CommandState {
   /** The tab under the palette. */
@@ -119,16 +124,37 @@ const SELECT_FIRST = 'Select a session first (↑↓ or hover in the Sessions ta
 
 /** The `when` shared by every command on the selected session. */
 export const needsSelection = (state: CommandState): string | null => {
-  if (state.tab !== 'sessions') return 'Only in the Sessions tab — select a session there first';
+  if (state.tab !== 'sessions')
+    return 'Only in the Sessions tab — select a session there first';
   if (!state.selected) return SELECT_FIRST;
   return null;
 };
 
-const SETTINGS_SECTIONS: { section: SettingsSection; name: string; what: string }[] = [
-  { section: 'general', name: 'General', what: 'IDE, working folder, launch terminal, app mode' },
-  { section: 'sessions', name: 'Sessions', what: 'preview, status dots, notch pill, transcript archive' },
-  { section: 'accounts', name: 'Accounts', what: 'Claude Code accounts (CLAUDE_CONFIG_DIR)' },
-  { section: 'shortcuts', name: 'Shortcuts', what: 'global shortcuts and every in-app key' },
+const SETTINGS_SECTIONS: {
+  section: SettingsSection;
+  name: string;
+  what: string;
+}[] = [
+  {
+    section: 'general',
+    name: 'General',
+    what: 'IDE, working folder, launch terminal, app mode',
+  },
+  {
+    section: 'sessions',
+    name: 'Sessions',
+    what: 'preview, status dots, notch pill, transcript archive',
+  },
+  {
+    section: 'accounts',
+    name: 'Accounts',
+    what: 'Claude Code accounts (CLAUDE_CONFIG_DIR)',
+  },
+  {
+    section: 'shortcuts',
+    name: 'Shortcuts',
+    what: 'global shortcuts and every in-app key',
+  },
   { section: 'remote', name: 'Remote', what: 'remote access over Tailscale' },
 ];
 
@@ -136,8 +162,13 @@ const projectArg: ArgSpec = {
   prompt: 'New session in ›',
   placeholder: 'project — ↩ launch, Tab then pick a terminal',
   choices: (state) =>
-    state.projects.map((p) => ({ value: p.path, label: p.name, description: p.path })),
-  empty: 'No projects yet — choose a Working Dir or an IDE in Settings → General',
+    state.projects.map((p) => ({
+      value: p.path,
+      label: p.name,
+      description: p.path,
+    })),
+  empty:
+    'No projects yet — choose a Working Dir or an IDE in Settings → General',
 };
 
 const terminalArg: ArgSpec = {
@@ -199,7 +230,9 @@ export const COMMANDS: CommandDef[] = [
     shortcut: '↩',
     when: (state) =>
       needsSelection(state) ??
-      (state.selected?.expired ? 'Its transcript is gone (expired) — it cannot be resumed' : null),
+      (state.selected?.expired
+        ? 'Its transcript is gone (expired) — it cannot be resumed'
+        : null),
     run: ({ actions }) => actions.resumeSelected(),
   },
   {
@@ -231,7 +264,8 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'session.pin',
-    title: (state) => (state.selected?.pinned ? 'Unpin session' : 'Pin session'),
+    title: (state) =>
+      state.selected?.pinned ? 'Unpin session' : 'Pin session',
     description: 'Keep the selected session at the top of the list',
     keywords: ['pin', 'unpin', 'favorite'],
     shortcut: '⌘D',
@@ -273,7 +307,8 @@ export const COMMANDS: CommandDef[] = [
   {
     id: 'list.save',
     title: 'Save the list…',
-    description: 'Save the sessions shown (live, only or a search) as a named list',
+    description:
+      'Save the sessions shown (live, only or a search) as a named list',
     keywords: ['save', 'list', 'snapshot'],
     when: (state) =>
       state.tab !== 'sessions'
@@ -285,30 +320,37 @@ export const COMMANDS: CommandDef[] = [
   },
   {
     id: 'list.live',
-    title: (state) => (state.liveOnly ? 'Show every session' : 'Show only running sessions'),
+    title: (state) =>
+      state.liveOnly ? 'Show every session' : 'Show only running sessions',
     description: 'The ● live scope: sessions with a running process',
     keywords: ['live', 'running', 'scope', 'filter'],
     run: ({ actions }) => actions.toggleLiveOnly(),
   },
   {
     id: 'list.pinnedOnly',
-    title: (state) => (state.pinnedOnly ? 'Show unpinned sessions too' : 'Show only pinned sessions'),
+    title: (state) =>
+      state.pinnedOnly
+        ? 'Show unpinned sessions too'
+        : 'Show only pinned sessions',
     description: 'The only scope of the pinned zone',
     keywords: ['only', 'pinned', 'scope', 'filter'],
-    when: (state) => (state.pinCount === 0 && !state.pinnedOnly ? 'Nothing is pinned' : null),
+    when: (state) =>
+      state.pinCount === 0 && !state.pinnedOnly ? 'Nothing is pinned' : null,
     run: ({ actions }) => actions.togglePinnedOnly(),
   },
   {
     id: 'search.fullText',
     title: 'Full-text search',
-    description: 'Search everything you and Claude said (types text: in the box)',
+    description:
+      'Search everything you and Claude said (types text: in the box)',
     keywords: ['text', 'find', 'grep', 'transcript'],
     run: ({ actions }) => actions.fullTextSearch(),
   },
   {
     id: 'search.help',
     title: 'Show the search syntax',
-    description: 'The ? cheat sheet: title:, is:, text:, #147 … and the row keys',
+    description:
+      'The ? cheat sheet: title:, is:, text:, #147 … and the row keys',
     keywords: ['help', 'cheat', 'syntax', '?', 'keys'],
     run: ({ actions }) => actions.showCheatSheet(),
   },
@@ -324,20 +366,26 @@ export const COMMANDS: CommandDef[] = [
   {
     id: 'remote.toggle',
     title: (state) =>
-      state.remoteAccess === 'on' ? 'Remote access: turn off' : 'Remote access: turn on',
+      state.remoteAccess === 'on'
+        ? 'Remote access: turn off'
+        : 'Remote access: turn on',
     description: (state) =>
       state.remoteAccess === 'unknown'
         ? 'Remote access over Tailscale (Settings → Remote)'
         : `Remote access over Tailscale — now ${state.remoteAccess}`,
     keywords: ['remote', 'tailscale', 'phone', 'mobile'],
     when: (state) =>
-      state.remoteAccess === 'unknown' ? 'Its state could not be read — see Settings → Remote' : null,
-    run: ({ actions, state }) => actions.setRemoteAccess(state.remoteAccess !== 'on'),
+      state.remoteAccess === 'unknown'
+        ? 'Its state could not be read — see Settings → Remote'
+        : null,
+    run: ({ actions, state }) =>
+      actions.setRemoteAccess(state.remoteAccess !== 'on'),
   },
   {
     id: 'archive.now',
     title: 'Archive transcripts now',
-    description: 'Copy transcripts idle 7+ days into CodeV’s compressed archive',
+    description:
+      'Copy transcripts idle 7+ days into CodeV’s compressed archive',
     keywords: ['archive', 'backup', 'transcript', 'zstd'],
     when: (state) =>
       state.archive === 'off'
@@ -368,7 +416,10 @@ export type SearchBoxChange =
  * while a search that already starts with a literal `>` stays a search as
  * it is edited. `\>` at the start is the escape: it becomes a literal `>`.
  */
-export const interpretSearchBox = (prev: string, next: string): SearchBoxChange => {
+export const interpretSearchBox = (
+  prev: string,
+  next: string,
+): SearchBoxChange => {
   if (next.startsWith('\\>')) return { kind: 'search', value: next.slice(1) };
   if (next.startsWith('>') && !prev.startsWith('>')) {
     return { kind: 'command', query: next.slice(1) };
@@ -387,7 +438,9 @@ export interface FuzzyMatch {
 }
 
 const isWordStart = (text: string, i: number) =>
-  i === 0 || /[\s\-_:./…(]/.test(text[i - 1]) || (/[a-z]/.test(text[i - 1]) && /[A-Z]/.test(text[i]));
+  i === 0 ||
+  /[\s\-_:./…(]/.test(text[i - 1]) ||
+  (/[a-z]/.test(text[i - 1]) && /[A-Z]/.test(text[i]));
 
 /**
  * Score one query token against a text; null when it does not match.
@@ -398,11 +451,13 @@ const isWordStart = (text: string, i: number) =>
 const matchToken = (token: string, text: string): FuzzyMatch | null => {
   const lower = text.toLowerCase();
   const at = lower.indexOf(token);
-  const range = (start: number) => Array.from({ length: token.length }, (_, k) => start + k);
+  const range = (start: number) =>
+    Array.from({ length: token.length }, (_, k) => start + k);
   if (at === 0) return { score: 1000, indices: range(0) };
   // A word-start occurrence beats an earlier mid-word one.
   for (let i = lower.indexOf(token); i >= 0; i = lower.indexOf(token, i + 1)) {
-    if (isWordStart(text, i)) return { score: 800 - Math.min(i, 50), indices: range(i) };
+    if (isWordStart(text, i))
+      return { score: 800 - Math.min(i, 50), indices: range(i) };
   }
   if (at > 0) return { score: 500 - Math.min(at, 50), indices: range(at) };
   // Subsequence: prefer word starts (greedy, then a word-start pass).
@@ -459,10 +514,16 @@ export interface EvaluatedCommand {
   disabledReason: string | null;
 }
 
-export const evaluateCommand = (def: CommandDef, state: CommandState): EvaluatedCommand => ({
+export const evaluateCommand = (
+  def: CommandDef,
+  state: CommandState,
+): EvaluatedCommand => ({
   def,
   title: typeof def.title === 'function' ? def.title(state) : def.title,
-  description: typeof def.description === 'function' ? def.description(state) : def.description,
+  description:
+    typeof def.description === 'function'
+      ? def.description(state)
+      : def.description,
   disabledReason: def.when ? def.when(state) : null,
 });
 
@@ -496,13 +557,18 @@ export const rankCommands = (
     let best: { score: number; indices: number[] } | null = inTitle;
     for (const kw of def.keywords ?? []) {
       const m = fuzzyMatch(q, kw);
-      if (m && (!best || m.score - 150 > best.score)) best = { score: m.score - 150, indices: [] };
+      if (m && (!best || m.score - 150 > best.score))
+        best = { score: m.score - 150, indices: [] };
     }
     if (!best) return;
     // Recently used: a small lift inside a band, never across one (bands
     // are 150+ apart), so a recent command beats a peer, not a better match.
     const lift = q && mruRank(def.id) !== Infinity ? MRU_LIFT : 0;
-    scored.push({ cmd: { ...ev, indices: best.indices }, score: best.score + lift, order });
+    scored.push({
+      cmd: { ...ev, indices: best.indices },
+      score: best.score + lift,
+      order,
+    });
   });
   scored.sort((a, b) => {
     if (q && b.score !== a.score) return b.score - a.score;
@@ -521,12 +587,26 @@ export const rankChoices = (
 ): (ArgChoice & { indices: number[] })[] => {
   const q = query.trim();
   if (!q) return choices.map((c) => ({ ...c, indices: [] }));
-  const scored: { c: ArgChoice & { indices: number[] }; score: number; order: number }[] = [];
+  const scored: {
+    c: ArgChoice & { indices: number[] };
+    score: number;
+    order: number;
+  }[] = [];
   choices.forEach((c, order) => {
     const byLabel = fuzzyMatch(q, c.label);
     const byDesc = c.description ? fuzzyMatch(q, c.description) : null;
-    if (byLabel) scored.push({ c: { ...c, indices: byLabel.indices }, score: byLabel.score, order });
-    else if (byDesc) scored.push({ c: { ...c, indices: [] }, score: byDesc.score - 200, order });
+    if (byLabel)
+      scored.push({
+        c: { ...c, indices: byLabel.indices },
+        score: byLabel.score,
+        order,
+      });
+    else if (byDesc)
+      scored.push({
+        c: { ...c, indices: [] },
+        score: byDesc.score - 200,
+        order,
+      });
   });
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
   return scored.map((s) => s.c);
@@ -543,7 +623,9 @@ export const rankChoices = (
  * `$`, the explicit form (`>$ git status`). Returns the command line and
  * whether it is the explicit form, or null when there is nothing to run.
  */
-export const termCommandOf = (query: string): { text: string; explicit: boolean } | null => {
+export const termCommandOf = (
+  query: string,
+): { text: string; explicit: boolean } | null => {
   const q = query.trim();
   if (!q) return null;
   if (q.startsWith('$')) {
@@ -558,7 +640,10 @@ export const termCommandOf = (query: string): { text: string; explicit: boolean 
  * the Term entry only in its explicit `$` form. -1 = nothing (Enter does
  * nothing but say how to pick the Term entry).
  */
-export const defaultSelection = (commandCount: number, term: { explicit: boolean } | null): number => {
+export const defaultSelection = (
+  commandCount: number,
+  term: { explicit: boolean } | null,
+): number => {
   if (term?.explicit) return 0; // the Term entry is put first in this form
   return commandCount > 0 ? 0 : -1;
 };
@@ -581,7 +666,9 @@ export const parseMru = (raw: string | null, known: Set<string>): string[] => {
   try {
     const v = JSON.parse(raw);
     if (!Array.isArray(v)) return [];
-    return v.filter((x): x is string => typeof x === 'string' && known.has(x)).slice(0, MRU_MAX);
+    return v
+      .filter((x): x is string => typeof x === 'string' && known.has(x))
+      .slice(0, MRU_MAX);
   } catch {
     return [];
   }

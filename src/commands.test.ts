@@ -64,25 +64,53 @@ describe('the search box: command mode or search', () => {
   it('enters command mode when > is typed as the first character', () => {
     expect(interpretSearchBox('', '>')).toEqual({ kind: 'command', query: '' });
     // A paste that starts with > carries its query along.
-    expect(interpretSearchBox('', '>pin')).toEqual({ kind: 'command', query: 'pin' });
+    expect(interpretSearchBox('', '>pin')).toEqual({
+      kind: 'command',
+      query: 'pin',
+    });
     // > typed in front of an existing search: the rest is the query.
-    expect(interpretSearchBox('foo', '>foo')).toEqual({ kind: 'command', query: 'foo' });
+    expect(interpretSearchBox('foo', '>foo')).toEqual({
+      kind: 'command',
+      query: 'foo',
+    });
   });
 
   it('leaves the query language alone', () => {
-    for (const v of ['title:x', 'is:live', 'text:"two words"', 'group:work', 'a > b', '#147']) {
+    for (const v of [
+      'title:x',
+      'is:live',
+      'text:"two words"',
+      'group:work',
+      'a > b',
+      '#147',
+    ]) {
       expect(interpretSearchBox('', v)).toEqual({ kind: 'search', value: v });
     }
   });
 
   it('turns a leading \\> into a literal > search, which then stays a search', () => {
-    expect(interpretSearchBox('\\', '\\>')).toEqual({ kind: 'search', value: '>' });
-    expect(interpretSearchBox('', '\\>foo')).toEqual({ kind: 'search', value: '>foo' });
+    expect(interpretSearchBox('\\', '\\>')).toEqual({
+      kind: 'search',
+      value: '>',
+    });
+    expect(interpretSearchBox('', '\\>foo')).toEqual({
+      kind: 'search',
+      value: '>foo',
+    });
     // Editing that literal search does not re-enter command mode.
-    expect(interpretSearchBox('>', '>f')).toEqual({ kind: 'search', value: '>f' });
-    expect(interpretSearchBox('>foo', '>fo')).toEqual({ kind: 'search', value: '>fo' });
+    expect(interpretSearchBox('>', '>f')).toEqual({
+      kind: 'search',
+      value: '>f',
+    });
+    expect(interpretSearchBox('>foo', '>fo')).toEqual({
+      kind: 'search',
+      value: '>fo',
+    });
     // A backslash elsewhere is not an escape.
-    expect(interpretSearchBox('', 'a\\>b')).toEqual({ kind: 'search', value: 'a\\>b' });
+    expect(interpretSearchBox('', 'a\\>b')).toEqual({
+      kind: 'search',
+      value: 'a\\>b',
+    });
   });
 });
 
@@ -100,10 +128,16 @@ describe('fuzzy matching', () => {
   });
 
   it('needs every word to match, in any order, and reports what matched', () => {
-    expect(fuzzyMatch('settings remote', 'Open Settings: Remote')).not.toBeNull();
-    expect(fuzzyMatch('remote settings', 'Open Settings: Remote')).not.toBeNull();
+    expect(
+      fuzzyMatch('settings remote', 'Open Settings: Remote'),
+    ).not.toBeNull();
+    expect(
+      fuzzyMatch('remote settings', 'Open Settings: Remote'),
+    ).not.toBeNull();
     expect(fuzzyMatch('settings xyz', 'Open Settings: Remote')).toBeNull();
-    expect(fuzzyMatch('conv', 'Show the conversation')!.indices).toEqual([9, 10, 11, 12]);
+    expect(fuzzyMatch('conv', 'Show the conversation')!.indices).toEqual([
+      9, 10, 11, 12,
+    ]);
   });
 
   it('is case-insensitive and treats an empty query as a match of everything', () => {
@@ -119,9 +153,14 @@ describe('ranking commands', () => {
   it('lists every command, recently used first, with no query', () => {
     const all = ids('');
     expect(all).toHaveLength(COMMANDS.length);
-    expect(ids('', ['archive.now', 'tab.term']).slice(0, 2)).toEqual(['archive.now', 'tab.term']);
+    expect(ids('', ['archive.now', 'tab.term']).slice(0, 2)).toEqual([
+      'archive.now',
+      'tab.term',
+    ]);
     // The rest keep registry order.
-    expect(ids('', ['archive.now']).slice(1, 3)).toEqual(all.filter((x) => x !== 'archive.now').slice(0, 2));
+    expect(ids('', ['archive.now']).slice(1, 3)).toEqual(
+      all.filter((x) => x !== 'archive.now').slice(0, 2),
+    );
   });
 
   it('puts the obvious command first for a short query', () => {
@@ -142,7 +181,9 @@ describe('ranking commands', () => {
   it('lifts a recently used command over a peer, not over a better match', () => {
     // Two word-start matches for "show": MRU decides.
     const peers = ids('show', ['search.help']);
-    expect(peers.indexOf('search.help')).toBeLessThan(peers.indexOf('session.details'));
+    expect(peers.indexOf('search.help')).toBeLessThan(
+      peers.indexOf('session.details'),
+    );
     // A prefix match still beats a recently used substring match.
     expect(ids('pin', ['list.unpinAll'])[0]).toBe('session.pin');
   });
@@ -159,76 +200,146 @@ describe('ranking commands', () => {
 });
 
 describe('when a command can run', () => {
-  const reason = (id: string, s: CommandState) => evaluateCommand(byId(id), s).disabledReason;
+  const reason = (id: string, s: CommandState) =>
+    evaluateCommand(byId(id), s).disabledReason;
 
   it('says a session command needs a selection, and where', () => {
-    for (const id of ['session.conversation', 'session.details', 'session.copyReference', 'session.pin', 'session.group', 'session.resume']) {
+    for (const id of [
+      'session.conversation',
+      'session.details',
+      'session.copyReference',
+      'session.pin',
+      'session.group',
+      'session.resume',
+    ]) {
       expect(reason(id, state())).toBeNull();
-      expect(reason(id, state({ selected: null }))).toMatch(/Select a session first/);
-      expect(reason(id, state({ tab: 'projects', selected: null }))).toMatch(/Only in the Sessions tab/);
+      expect(reason(id, state({ selected: null }))).toMatch(
+        /Select a session first/,
+      );
+      expect(reason(id, state({ tab: 'projects', selected: null }))).toMatch(
+        /Only in the Sessions tab/,
+      );
     }
   });
 
   it('does not resume an expired session', () => {
-    const expired = state({ selected: { title: 't', pinned: false, expired: true } });
+    const expired = state({
+      selected: { title: 't', pinned: false, expired: true },
+    });
     expect(reason('session.resume', expired)).toMatch(/expired/);
     expect(reason('session.conversation', expired)).toBeNull();
   });
 
   it('gates the list commands on what is there', () => {
-    expect(reason('list.unpinAll', state({ pinCount: 0 }))).toBe('Nothing is pinned');
-    expect(reason('list.save', state())).toMatch(/live or only, or type a search/);
+    expect(reason('list.unpinAll', state({ pinCount: 0 }))).toBe(
+      'Nothing is pinned',
+    );
+    expect(reason('list.save', state())).toMatch(
+      /live or only, or type a search/,
+    );
     expect(reason('list.save', state({ canSaveList: true }))).toBeNull();
-    expect(reason('list.save', state({ canSaveList: true, tab: 'projects' }))).toMatch(/Sessions tab/);
+    expect(
+      reason('list.save', state({ canSaveList: true, tab: 'projects' })),
+    ).toMatch(/Sessions tab/);
     // "only" can always be turned OFF, even with no pins left.
-    expect(reason('list.pinnedOnly', state({ pinCount: 0 }))).toBe('Nothing is pinned');
-    expect(reason('list.pinnedOnly', state({ pinCount: 0, pinnedOnly: true }))).toBeNull();
+    expect(reason('list.pinnedOnly', state({ pinCount: 0 }))).toBe(
+      'Nothing is pinned',
+    );
+    expect(
+      reason('list.pinnedOnly', state({ pinCount: 0, pinnedOnly: true })),
+    ).toBeNull();
   });
 
   it('gates the archive and remote access on their settings', () => {
-    expect(reason('archive.now', state({ archive: 'off' }))).toMatch(/Settings → Sessions/);
-    expect(reason('archive.now', state({ archive: 'running' }))).toMatch(/going now/);
+    expect(reason('archive.now', state({ archive: 'off' }))).toMatch(
+      /Settings → Sessions/,
+    );
+    expect(reason('archive.now', state({ archive: 'running' }))).toMatch(
+      /going now/,
+    );
     expect(reason('archive.now', state({ archive: 'on' }))).toBeNull();
-    expect(reason('remote.toggle', state({ remoteAccess: 'unknown' }))).toMatch(/could not be read/);
+    expect(reason('remote.toggle', state({ remoteAccess: 'unknown' }))).toMatch(
+      /could not be read/,
+    );
   });
 
   it('names the state in a toggle’s title', () => {
-    const title = (id: string, s: CommandState) => evaluateCommand(byId(id), s).title;
+    const title = (id: string, s: CommandState) =>
+      evaluateCommand(byId(id), s).title;
     expect(title('session.pin', state())).toBe('Pin session');
-    expect(title('session.pin', state({ selected: { title: 't', pinned: true, expired: false } }))).toBe('Unpin session');
-    expect(title('remote.toggle', state({ remoteAccess: 'on' }))).toBe('Remote access: turn off');
-    expect(title('remote.toggle', state({ remoteAccess: 'off' }))).toBe('Remote access: turn on');
-    expect(title('list.live', state({ liveOnly: true }))).toBe('Show every session');
+    expect(
+      title(
+        'session.pin',
+        state({ selected: { title: 't', pinned: true, expired: false } }),
+      ),
+    ).toBe('Unpin session');
+    expect(title('remote.toggle', state({ remoteAccess: 'on' }))).toBe(
+      'Remote access: turn off',
+    );
+    expect(title('remote.toggle', state({ remoteAccess: 'off' }))).toBe(
+      'Remote access: turn on',
+    );
+    expect(title('list.live', state({ liveOnly: true }))).toBe(
+      'Show every session',
+    );
   });
 });
 
 describe('running commands', () => {
   it('calls the action, with the arguments the steps chose', () => {
     const actions = fakeActions();
-    byId('session.new').run({ state: state(), actions }, ['/Users/me/git/codev', 'ghostty']);
-    expect(actions.newSession).toHaveBeenCalledWith('/Users/me/git/codev', 'ghostty');
+    byId('session.new').run({ state: state(), actions }, [
+      '/Users/me/git/codev',
+      'ghostty',
+    ]);
+    expect(actions.newSession).toHaveBeenCalledWith(
+      '/Users/me/git/codev',
+      'ghostty',
+    );
     // The "Default" choice is an empty value: the setting decides.
-    byId('session.new').run({ state: state(), actions }, ['/Users/me/git/notes', '']);
-    expect(actions.newSession).toHaveBeenLastCalledWith('/Users/me/git/notes', undefined);
-    byId('session.new').run({ state: state(), actions }, ['/Users/me/git/notes']);
-    expect(actions.newSession).toHaveBeenLastCalledWith('/Users/me/git/notes', undefined);
+    byId('session.new').run({ state: state(), actions }, [
+      '/Users/me/git/notes',
+      '',
+    ]);
+    expect(actions.newSession).toHaveBeenLastCalledWith(
+      '/Users/me/git/notes',
+      undefined,
+    );
+    byId('session.new').run({ state: state(), actions }, [
+      '/Users/me/git/notes',
+    ]);
+    expect(actions.newSession).toHaveBeenLastCalledWith(
+      '/Users/me/git/notes',
+      undefined,
+    );
   });
 
   it('turns remote access the other way', () => {
     const actions = fakeActions();
-    byId('remote.toggle').run({ state: state({ remoteAccess: 'on' }), actions }, []);
+    byId('remote.toggle').run(
+      { state: state({ remoteAccess: 'on' }), actions },
+      [],
+    );
     expect(actions.setRemoteAccess).toHaveBeenCalledWith(false);
-    byId('remote.toggle').run({ state: state({ remoteAccess: 'off' }), actions }, []);
+    byId('remote.toggle').run(
+      { state: state({ remoteAccess: 'off' }), actions },
+      [],
+    );
     expect(actions.setRemoteAccess).toHaveBeenLastCalledWith(true);
   });
 
   it('asks before unpinning everything', () => {
-    expect(byId('list.unpinAll').confirm!(state({ pinCount: 1 }))).toMatch(/Unpin all 1 pinned session\?/);
+    expect(byId('list.unpinAll').confirm!(state({ pinCount: 1 }))).toMatch(
+      /Unpin all 1 pinned session\?/,
+    );
   });
 
   it('offers projects, then terminals with the setting first', () => {
     const [projects, terminals] = byId('session.new').args!;
-    expect(projects.choices(state()).map((c) => c.label)).toEqual(['codev', 'notes']);
+    expect(projects.choices(state()).map((c) => c.label)).toEqual([
+      'codev',
+      'notes',
+    ]);
     const t = terminals.choices(state());
     expect(t[0]).toMatchObject({ value: '', label: 'Default (Ghostty)' });
     expect(t.map((c) => c.value)).toContain('codev');
@@ -247,16 +358,32 @@ describe('argument choices', () => {
       { value: '/b/codev', label: 'codev', description: '/b/codev' },
       { value: '/c/x', label: 'x', description: '/c/codev-old/x' },
     ];
-    expect(rankChoices(choices, 'codev').map((c) => c.value)).toEqual(['/b/codev', '/c/x']);
-    expect(rankChoices(choices, '').map((c) => c.value)).toEqual(['/a/notes', '/b/codev', '/c/x']);
+    expect(rankChoices(choices, 'codev').map((c) => c.value)).toEqual([
+      '/b/codev',
+      '/c/x',
+    ]);
+    expect(rankChoices(choices, '').map((c) => c.value)).toEqual([
+      '/a/notes',
+      '/b/codev',
+      '/c/x',
+    ]);
   });
 });
 
 describe('Run in Term tab', () => {
   it('is explicit only with a leading $', () => {
-    expect(termCommandOf('$ git status')).toEqual({ text: 'git status', explicit: true });
-    expect(termCommandOf('$git status')).toEqual({ text: 'git status', explicit: true });
-    expect(termCommandOf('git status')).toEqual({ text: 'git status', explicit: false });
+    expect(termCommandOf('$ git status')).toEqual({
+      text: 'git status',
+      explicit: true,
+    });
+    expect(termCommandOf('$git status')).toEqual({
+      text: 'git status',
+      explicit: true,
+    });
+    expect(termCommandOf('git status')).toEqual({
+      text: 'git status',
+      explicit: false,
+    });
     expect(termCommandOf('$')).toBeNull();
     expect(termCommandOf('  ')).toBeNull();
   });
@@ -283,7 +410,10 @@ describe('recently used', () => {
 
   it('reads back only known ids, and survives a broken store', () => {
     const known = new Set(['tab.term', 'archive.now']);
-    expect(parseMru('["tab.term","gone","archive.now",3]', known)).toEqual(['tab.term', 'archive.now']);
+    expect(parseMru('["tab.term","gone","archive.now",3]', known)).toEqual([
+      'tab.term',
+      'archive.now',
+    ]);
     expect(parseMru('{not json', known)).toEqual([]);
     expect(parseMru('{"a":1}', known)).toEqual([]);
     expect(parseMru(null, known)).toEqual([]);
