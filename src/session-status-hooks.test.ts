@@ -223,6 +223,22 @@ describe('codev-status-hook.sh', () => {
       expect(status('t1').status).toBe('working');
     });
 
+    // A batch carries its tools' output; read takes a byte per system call
+    // from a pipe, so the script reads only the head it needs.
+    it('reads only the head of a large input, before and after the fields', () => {
+      run(ev('big', 'PermissionRequest'));
+      const out = 'x'.repeat(2_000_000);
+      run({
+        ...ev('big', 'PostToolBatch'),
+        tool_calls: [{ tool_name: 'Read', tool_response: out }],
+      });
+      expect(status('big').status).toBe('working');
+      // A prompt longer than the cap still leaves the fields readable.
+      run({ ...ev('big', 'UserPromptSubmit'), prompt: out });
+      run({ ...ev('big', 'Stop'), last_assistant_message: out });
+      expect(status('big')).toMatchObject({ status: 'idle', cwd: '/p' });
+    });
+
     it('clears a needs-attention written without an agent (the app, an older hook)', () => {
       fs.mkdirSync(statusDir(), { recursive: true });
       fs.writeFileSync(

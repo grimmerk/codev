@@ -37,7 +37,13 @@ export const HOOK_SCRIPT = `#!/bin/bash
 # parses with bash builtins and starts only two processes, date and mv: on
 # a machine short of memory each process start can take hundreds of ms.
 # Written for /bin/bash 3.2 (macOS): no $EPOCHSECONDS, no printf %(%s)T.
-IFS= read -r -d '' INPUT
+#
+# Only the first 16 KB is read. Every field used here comes before the end
+# of hook_event_name (paths are at most 1 KB on macOS), and read takes one
+# byte per system call from a pipe: a PostToolBatch carries its tools'
+# output, and reading 1 MB of it took ~0.6 s. Claude Code does not mind a
+# hook that leaves the rest unread.
+IFS= read -r -n 16384 -d '' INPUT
 NOW=''  # set once, below; never taken from the environment
 
 # The first "name":"value" in the input, as a whole JSON string: an escaped
