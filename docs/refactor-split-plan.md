@@ -310,7 +310,7 @@ yarn split:switcher --root ~/git/codev-split-target             # write
 
 `--root` needs that checkout's `node_modules` (for type checking).
 
-**B. Bring the script to the base:** merge or cherry-pick the two script commits of this branch (`package.json`, `yarn.lock`, `scripts/split/`), `yarn install`, then `yarn split:switcher`.
+**B. Bring the script to the base:** `git -C <target> checkout origin/refactor-split-plan -- scripts/split`, then in the target `yarn add -D ts-morph@^28.0.0` and run `npx ts-node --transpile-only scripts/split/split-switcher.ts` (or add the `split:switcher` line from this branch's `package.json`). Do not check out this branch's `package.json` or `yarn.lock` over the target's: they would drop the target's own changes.
 
 Flags: `--check` stops after the analysis and prints the plan; `--dry-run` also builds and type-checks the result, then prints line counts without writing; with no flag it writes.
 
