@@ -4,7 +4,7 @@ import AIAssistantSettingsForm from './AIAssistantSettingsForm';
 import ApiKeySettingsForm from './ApiKeySettingsForm';
 import IDESettingsForm from './IDESettingsForm';
 import LeftClickSettingsForm from './LeftClickSettingsForm';
-import { SCROLLBAR_CSS } from './ui-tokens';
+import { SCROLLBAR_CSS, SURFACE, TEXT } from './ui-tokens';
 
 enum SettingsType {
   AI_ASSISTANT_SETTING = 'ai_assistant_setting',
@@ -20,9 +20,9 @@ const styles = {
     flexDirection: 'column' as 'column',
     height: '100vh',
     width: '100vw',
-    backgroundColor: '#1a1a1a',
-    color: '#f8f8f2',
-    fontFamily: 'Arial, sans-serif',
+    backgroundColor: SURFACE.list,
+    color: TEXT.primary,
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
     padding: '20px',
     boxSizing: 'border-box' as 'border-box',
   },

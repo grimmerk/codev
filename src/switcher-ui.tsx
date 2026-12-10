@@ -253,16 +253,13 @@ const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
 // Scope chips in the search row (issues #94 / #145). They sit beside the
 // session count because that row has spare width and the list has none —
 // every scope is one click away without costing a line.
-const SCOPE_CHIP_STYLE = {
-  fontSize: FONT.xs,
-  borderRadius: RADIUS.chip,
-  padding: '1px 6px',
+// The search row's chips are the token chip (ui-tokens.ts chipStyle): one
+// shape for every chip, the hue naming the state it scopes to.
+const SCOPE_CHIP_STYLE: React.CSSProperties = {
+  ...chipStyle('live'),
   cursor: 'pointer',
-  border: `1px solid ${STATE.live.dim}`,
-  color: STATE.live.text,
   backgroundColor: 'transparent',
-  whiteSpace: 'nowrap',
-} as const;
+};
 
 const SCOPE_CHIP_ACTIVE_STYLE = {
   ...SCOPE_CHIP_STYLE,
@@ -411,6 +408,19 @@ const globalStyles = `
     width: 100vw;
     padding: 0;
     margin: 0;
+  }
+
+  /* One keyboard focus ring for every control: buttons, chips acting as
+     buttons, selects. Many controls set outline: none inline (it hid the
+     ring for mouse users too); :focus-visible shows it only for the
+     keyboard, so the !important does not bring back the mouse ring. */
+  button:focus-visible,
+  select:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="option"]:focus-visible {
+    outline: 2px solid ${ACCENT.base} !important;
+    outline-offset: 1px;
   }
 
   /* The search placeholder teaches the text: and > prefixes, so it has to
@@ -5883,6 +5893,11 @@ function SwitcherApp() {
             ...base,
             color: THEME.text.primary,
             fontSize: FONT.lg,
+          }),
+          // react-select's own grey is 3.5:1 on the field; same as Sessions.
+          placeholder: (base) => ({
+            ...base,
+            color: TEXT.raisedHint,
           }),
           menu: (base) => ({
             ...base,

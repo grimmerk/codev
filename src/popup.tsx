@@ -1965,7 +1965,7 @@ const PopupDefaultExample = ({
           <Button
             {...triggerProps}
             data-settings-panel
-            appearance="primary"
+            appearance="subtle"
             isSelected={isOpen}
             onClick={() => {
               if (openCallback) {
@@ -1992,8 +1992,8 @@ const PopupDefaultExample = ({
               lineHeight: '16px',
             }}
           >
-            <span aria-hidden="true" style={{ fontSize: FONT.lg, lineHeight: '14px' }}>⚙</span>
-            Settings
+            <span aria-hidden="true" style={{ fontSize: FONT.lg, lineHeight: '14px', marginRight: '5px', color: isOpen ? TEXT.onAccent : TEXT.secondary }}>⚙</span>
+            <span style={{ color: isOpen ? TEXT.onAccent : TEXT.secondary }}>Settings</span>
           </Button>
           {updateStatus === 'ready' && !isOpen && (
             <span

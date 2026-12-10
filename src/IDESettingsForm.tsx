@@ -1,22 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { IDEMode } from './ide-enum';
 import { isDebug } from './utility';
+import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
 const styles = {
   container: {
     display: 'flex',
     flexDirection: 'column' as 'column',
     padding: '20px',
-    backgroundColor: '#1e1e1e',
-    color: '#e1e1e1',
-    fontFamily: 'Arial, sans-serif',
-    borderRadius: '5px',
+    backgroundColor: SURFACE.base,
+    color: TEXT.primary,
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    borderRadius: RADIUS.panel,
     boxShadow: '0 4px 8px rgba(0, 0, 0, 0.2)',
     maxWidth: '800px',
     margin: '0 auto',
   },
   title: {
-    fontSize: '20px',
+    fontSize: FONT.display,
     fontWeight: 'bold' as 'bold',
     marginBottom: '20px',
     textAlign: 'center' as 'center',
@@ -39,11 +40,11 @@ const styles = {
     cursor: 'pointer',
   },
   radioLabel: {
-    fontSize: '14px',
+    fontSize: FONT.heading,
   },
   description: {
-    fontSize: '12px',
-    color: '#999',
+    fontSize: FONT.md,
+    color: TEXT.secondary,
     marginLeft: '26px',
   },
   buttonContainer: {
@@ -52,30 +53,32 @@ const styles = {
     marginTop: '20px',
   },
   button: {
-    backgroundColor: '#0078d7',
-    color: 'white',
+    // The filled accent carries dark ink (TEXT.onAccent, 7.4:1).
+    backgroundColor: ACCENT.base,
+    color: TEXT.onAccent,
+    fontWeight: 600,
     border: 'none',
-    borderRadius: '4px',
+    borderRadius: RADIUS.control,
     padding: '8px 16px',
-    fontSize: '14px',
+    fontSize: FONT.heading,
     cursor: 'pointer',
     transition: 'background-color 0.2s',
   },
   statusMessage: {
     marginTop: '10px',
     padding: '8px',
-    borderRadius: '4px',
+    borderRadius: RADIUS.control,
     textAlign: 'center' as 'center',
   },
   success: {
-    backgroundColor: 'rgba(40, 167, 69, 0.2)',
-    border: '1px solid rgba(40, 167, 69, 0.3)',
-    color: '#28a745',
+    backgroundColor: 'rgba(126, 200, 126, 0.1)',
+    border: `1px solid ${STATE.live.dim}`,
+    color: STATE.live.text,
   },
   error: {
-    backgroundColor: 'rgba(220, 53, 69, 0.2)',
-    border: '1px solid rgba(220, 53, 69, 0.3)',
-    color: '#dc3545',
+    backgroundColor: 'rgba(239, 138, 115, 0.1)',
+    border: `1px solid ${STATE.danger.line}`,
+    color: STATE.danger.text,
   },
 };
 
@@ -233,14 +236,14 @@ const IDESettingsForm: React.FC<IDESettingsFormProps> = ({ onClose }) => {
         {/* IDE Recent Projects Access Section */}
         <div style={{
           padding: '12px',
-          backgroundColor: '#252525',
-          borderRadius: '4px',
+          backgroundColor: SURFACE.panel,
+          borderRadius: RADIUS.control,
           marginBottom: '10px',
         }}>
-          <div style={{ fontSize: '14px', fontWeight: 'bold' as 'bold', marginBottom: '8px' }}>
+          <div style={{ fontSize: FONT.heading, fontWeight: 'bold' as 'bold', marginBottom: '8px' }}>
             Recent Projects Access
           </div>
-          <div style={{ fontSize: '12px', color: '#999', marginBottom: '12px' }}>
+          <div style={{ fontSize: FONT.md, color: TEXT.secondary, marginBottom: '12px' }}>
             Grant access to {ideName}&apos;s data folder so CodeV can read your
             recent projects list. A folder picker will open at the correct folder —
             just click &quot;Open&quot; directly without selecting any file or navigating elsewhere.
@@ -250,7 +253,7 @@ const IDESettingsForm: React.FC<IDESettingsFormProps> = ({ onClose }) => {
             onClick={handleGrantAccess}
             style={{
               ...styles.button,
-              backgroundColor: ideDataAccessGranted ? '#28a745' : '#00BCD4',
+              backgroundColor: ideDataAccessGranted ? STATE.live.line : ACCENT.base,
             }}
           >
             {ideDataAccessGranted ? `${ideName} Access Granted` : `Grant Access to ${ideName} Data`}
@@ -263,7 +266,9 @@ const IDESettingsForm: React.FC<IDESettingsFormProps> = ({ onClose }) => {
             onClick={onClose}
             style={{
               ...styles.button,
-              backgroundColor: '#6c757d',
+              backgroundColor: SURFACE.control,
+                color: TEXT.body,
+                border: `1px solid ${LINE.default}`,
               marginRight: '10px',
             }}
           >
@@ -289,12 +294,12 @@ const IDESettingsForm: React.FC<IDESettingsFormProps> = ({ onClose }) => {
 
       <div style={{
         marginTop: '15px',
-        fontSize: '12px',
-        color: '#999',
+        fontSize: FONT.md,
+        color: TEXT.secondary,
         textAlign: 'center' as 'center',
         padding: '8px',
-        border: '1px dashed #555',
-        borderRadius: '4px',
+        border: `1px dashed ${LINE.strong}`,
+        borderRadius: RADIUS.control,
       }}>
         Note: Changes to IDE preference will take effect immediately after saving.
       </div>

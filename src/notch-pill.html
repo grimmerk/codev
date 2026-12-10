@@ -15,6 +15,7 @@
       -webkit-user-select: none;
       user-select: none;
       cursor: default;
+      color-scheme: dark;
     }
 
     #hit {
@@ -43,7 +44,7 @@
       background: rgba(0, 0, 0, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #f2f2f2;
-      font-size: 12px;
+      font-size: 12px; /* FONT.md */
       line-height: 24px;
       white-space: nowrap;
       overflow: hidden;
@@ -59,8 +60,10 @@
       background: #000;
     }
 
+    /* Colours below are ui-tokens.ts values (a static page cannot import
+       them); keep them in step. */
     #pill .dot {
-      color: #ff9f0a;
+      color: #ff9f0a; /* STATE.attention — the Sessions list's waiting dot */
       animation: blink 1.6s ease-in-out infinite;
     }
 
@@ -111,12 +114,12 @@
     }
 
     .row .ago {
-      color: #999;
-      font-size: 11px;
+      color: #999999; /* TEXT.raisedHint: 4.7:1 on a hovered row */
+      font-size: 11px; /* FONT.sm */
     }
 
     .row .detail {
-      color: #aaa;
+      color: #a0a0a0; /* TEXT.secondary: 5.1:1 on a hovered row */
       font-size: 11px;
       white-space: nowrap;
       overflow: hidden;
@@ -125,7 +128,7 @@
 
     .more {
       padding: 2px 8px 3px;
-      color: #888;
+      color: #999999; /* TEXT.raisedHint (#888 was 3.8:1 at the list's lightest) */
       font-size: 11px;
     }
   </style>

@@ -11,13 +11,15 @@
  * template literal here.
  */
 
+import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from '../ui-tokens';
+
 export const PAGE_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#1e1e1e">
+<meta name="theme-color" content="${SURFACE.base}">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>CodeV</title>
 <link rel="stylesheet" href="/app.css">
@@ -77,8 +79,13 @@ export const UNPAIRED_HTML = `<!DOCTYPE html>
 `;
 
 export const PAGE_CSS = `
-:root { color-scheme: dark; --bg:#1e1e1e; --panel:#262626; --line:#333; --text:#e9e9e9; --dim:#a0a0a0;
-  --primary:#00bcd4; --working:#ff9800; --idle:#4caf50; --attn:#ff9800; --user:#0e3a40; }
+:root { color-scheme: dark; --bg:${SURFACE.base}; --panel:${SURFACE.panel}; --line:${LINE.subtle}; --text:${TEXT.primary};
+  --dim:${TEXT.secondary}; --border:${LINE.strong}; --field:${SURFACE.field}; --danger:${STATE.danger.text};
+  --primary:${ACCENT.base}; --on-primary:${TEXT.onAccent}; --working:${STATE.working.text}; --idle:${STATE.live.text};
+  --attn:${STATE.attention.text};
+  /* The user's bubble: darker than SURFACE.selected so its dim timestamp keeps 4.5:1. */
+  --user:#0e3a40; }
+${SCROLLBAR_CSS}
 * { box-sizing: border-box; }
 [hidden] { display:none !important; }
 html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
@@ -90,19 +97,19 @@ body { display:flex; flex-direction:column; height:100dvh; }
 #title { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #sub { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #conn { font-size:11px; color:var(--dim); flex:0 0 auto; }
-#conn.err { color:#e05252; }
-button { font:inherit; color:var(--text); background:#333; border:1px solid #555; border-radius:8px; padding:8px 12px; }
+#conn.err { color:var(--danger); }
+button { font:inherit; color:var(--text); background:${SURFACE.control}; border:1px solid var(--border); border-radius:8px; padding:8px 12px; }
 button:disabled { opacity:.5; }
 .icon { font-size:20px; padding:4px 12px; }
 main { flex:1 1 auto; overflow-y:auto; -webkit-overflow-scrolling:touch; }
 #searchWrap { padding:10px 12px 4px; position:sticky; top:0; background:var(--bg); z-index:1; }
-#q { width:100%; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid #555; background:#2b2b2b; color:var(--text); }
+#q { width:100%; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--field); color:var(--text); }
 h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--attn); margin:10px 12px 4px; }
 .rows { list-style:none; margin:0; padding:0; }
 .row { display:flex; gap:10px; padding:12px; border-bottom:1px solid var(--line); cursor:pointer; }
-.row:active { background:#2c2c2c; }
-.row.attn { background:rgba(255,152,0,.10); }
-.dot { flex:0 0 10px; width:10px; height:10px; border-radius:50%; margin-top:6px; border:1px solid #555; }
+.row:active { background:${SURFACE.field}; }
+.row.attn { background:rgba(255,159,10,.10); }
+.dot { flex:0 0 10px; width:10px; height:10px; border-radius:50%; margin-top:6px; border:1px solid var(--border); }
 .dot.live { background:var(--primary); border-color:var(--primary); }
 .dot.working { background:var(--working); border-color:var(--working); animation:pulse 1.4s infinite; }
 .dot.idle { background:var(--idle); border-color:var(--idle); }
@@ -113,7 +120,7 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .rtitle { font-weight:500; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
 .rprompt { font-size:13px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
 .meta { font-size:12px; color:var(--dim); margin-top:3px; display:flex; flex-wrap:wrap; gap:4px 8px; }
-.chip { border:1px solid #555; border-radius:6px; padding:0 5px; }
+.chip { border:1px solid var(--border); border-radius:6px; padding:0 5px; }
 .st-working { color:var(--working); } .st-idle { color:var(--idle); } .st-needs-attention { color:var(--attn); font-weight:600; }
 .note { color:var(--dim); font-size:13px; padding:8px 12px; margin:0; }
 .older { display:block; margin:10px auto; }
@@ -127,12 +134,12 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
   padding:8px 10px; padding-bottom:max(8px, env(safe-area-inset-bottom)); }
 #replyForm { display:flex; gap:8px; align-items:flex-end; }
 #replyText { flex:1; font:inherit; font-size:16px; resize:none; max-height:40vh; padding:8px 10px; border-radius:10px;
-  border:1px solid #555; background:#2b2b2b; color:var(--text); }
-#replySend { background:var(--primary); border-color:var(--primary); color:#000; font-weight:600; }
-#replyConfirm { margin-top:8px; padding:8px 10px; border:1px solid var(--attn); border-radius:10px; background:rgba(255,152,0,.10); }
+  border:1px solid var(--border); background:var(--field); color:var(--text); }
+#replySend { background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
+#replyConfirm { margin-top:8px; padding:8px 10px; border:1px solid var(--attn); border-radius:10px; background:rgba(255,159,10,.10); }
 #replyRisk { margin:0 0 8px; font-size:14px; }
 .confirmRow { display:flex; gap:8px; }
-#replyConfirmBtn { background:var(--attn); border-color:var(--attn); color:#000; font-weight:600; }
+#replyConfirmBtn { background:var(--attn); border-color:var(--attn); color:${SURFACE.list}; font-weight:600; }
 #replyNote { padding:4px 2px 0; }
 #replyNote:empty { display:none; }
 @media (min-width: 760px) { body { max-width:900px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); } }
