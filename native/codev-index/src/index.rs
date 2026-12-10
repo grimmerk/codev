@@ -130,6 +130,15 @@ pub struct FileState {
     pub account: String,
     pub project: String,
     pub messages: u64,
+    /// Read from the transcript archive (`--archive`): the transcript itself
+    /// is gone. `size` is then the archived copy's uncompressed size, and
+    /// `mtime_ms` / `ino` are the archive file's.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -252,17 +261,25 @@ pub struct UpdateOpts {
     pub index_dir: PathBuf,
     /// (account label, that account's `projects` directory)
     pub roots: Vec<(String, PathBuf)>,
+    /// (account label, that account's directory in the transcript archive:
+    /// `<slug>/<sessionId>.jsonl.zst`). A transcript Claude Code deleted is
+    /// kept in the index while its archived copy exists.
+    pub archives: Vec<(String, PathBuf)>,
     pub max_seconds: Option<f64>,
     pub threads: usize,
 }
 
 struct Candidate {
+    /// The transcript's path, also for an archived one (where it was, and
+    /// where a restore puts it back): documents are deleted by it.
     path: String,
     account: String,
     session_id: String,
     size: u64,
     mtime_ms: i64,
     ino: u64,
+    /// Set when the transcript is gone and this is its archived copy.
+    archive: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -337,11 +354,105 @@ fn walk(roots: &[(String, PathBuf)]) -> Vec<Candidate> {
                     size: meta.len(),
                     mtime_ms: mtime_ms(&meta),
                     ino: stat_ino(&meta),
+                    archive: None,
                 });
             }
         }
     }
     out
+}
+
+pub const ARCHIVE_SUFFIX: &str = ".jsonl.zst";
+
+/// The archived copies (`<archive>/<slug>/<sessionId>.jsonl.zst`) of
+/// transcripts that are not on disk, as candidates at the transcript's own
+/// path. `size` is the uncompressed size the zstd frame header records, or
+/// `u64::MAX` when it records none (never equal to an indexed size, so such
+/// a copy is read again rather than trusted).
+fn walk_archives(
+    roots: &[(String, PathBuf)],
+    archives: &[(String, PathBuf)],
+    on_disk: &HashSet<String>,
+) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for (label, archive) in archives {
+        // An archive with no root of the same label has nowhere to map to.
+        let Some((_, root)) = roots.iter().find(|(l, _)| l == label) else { continue };
+        let Ok(slugs) = fs::read_dir(archive) else { continue };
+        for slug in slugs.flatten() {
+            if !slug.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue; // account.json
+            }
+            let Ok(files) = fs::read_dir(slug.path()) else { continue };
+            for f in files.flatten() {
+                let name = f.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let Some(sid) = name.strip_suffix(ARCHIVE_SUFFIX) else { continue };
+                if sid.is_empty() || sid.contains('.') {
+                    continue; // not a session id
+                }
+                let path = root.join(slug.file_name()).join(format!("{sid}.jsonl")).to_string_lossy().into_owned();
+                if on_disk.contains(&path) {
+                    continue; // the transcript itself is read
+                }
+                let zst = f.path();
+                let Ok(meta) = fs::metadata(&zst) else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                out.push(Candidate {
+                    path,
+                    account: label.clone(),
+                    session_id: sid.to_string(),
+                    size: zstd_content_size(&zst).unwrap_or(u64::MAX),
+                    mtime_ms: mtime_ms(&meta),
+                    ino: stat_ino(&meta),
+                    archive: Some(zst.to_string_lossy().into_owned()),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The uncompressed size a zstd frame header records (Frame_Content_Size,
+/// RFC 8878 §3.1.1.1), or None when it records none or `head` is not a zstd
+/// frame. The archiver pledges the size, so its files always record it; the
+/// same parse is `zstdContentSize` in src/cli/transcript-archive.ts.
+pub fn zstd_frame_content_size(head: &[u8]) -> Option<u64> {
+    if head.len() < 6 || head[..4] != [0x28, 0xb5, 0x2f, 0xfd] {
+        return None;
+    }
+    let fhd = head[4];
+    let fcs_flag = fhd >> 6;
+    let single_segment = (fhd >> 5) & 1 == 1;
+    let dict_id_bytes = [0usize, 1, 2, 4][(fhd & 3) as usize];
+    let pos = 5 + usize::from(!single_segment) + dict_id_bytes;
+    let fcs_bytes = [usize::from(single_segment), 2, 4, 8][fcs_flag as usize];
+    if fcs_bytes == 0 || head.len() < pos + fcs_bytes {
+        return None;
+    }
+    let b = &head[pos..pos + fcs_bytes];
+    Some(match fcs_bytes {
+        1 => b[0] as u64,
+        2 => u16::from_le_bytes([b[0], b[1]]) as u64 + 256,
+        4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
+        _ => u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+    })
+}
+
+fn zstd_content_size(p: &Path) -> Option<u64> {
+    let mut head = [0u8; 18];
+    let mut f = File::open(p).ok()?;
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return None,
+        }
+    }
+    zstd_frame_content_size(&head[..n])
 }
 
 fn tail_matches(path: &str, prev: &FileState) -> bool {
@@ -387,10 +498,23 @@ fn index_file(
     let mut messages = prev.as_ref().map(|p| p.messages).unwrap_or(0);
     let (mut tail_len, mut tail_hash) = prev.as_ref().map(|p| (p.tail_len, p.tail_hash)).unwrap_or((0, 0));
 
-    let file = File::open(&c.path).map_err(err("open transcript"))?;
-    let meta = file.metadata().map_err(err("stat transcript"))?;
-    let mut reader = BufReader::with_capacity(1 << 20, file);
-    reader.seek(SeekFrom::Start(start)).map_err(err("seek transcript"))?;
+    let (mut reader, meta): (Box<dyn BufRead>, fs::Metadata) = match &c.archive {
+        None => {
+            let file = File::open(&c.path).map_err(err("open transcript"))?;
+            let meta = file.metadata().map_err(err("stat transcript"))?;
+            let mut reader = BufReader::with_capacity(1 << 20, file);
+            reader.seek(SeekFrom::Start(start)).map_err(err("seek transcript"))?;
+            (Box::new(reader), meta)
+        }
+        Some(zst) => {
+            // An archived copy is always read whole (New or Reindex).
+            debug_assert_eq!(start, 0);
+            let file = File::open(zst).map_err(err("open archived transcript"))?;
+            let meta = file.metadata().map_err(err("stat archived transcript"))?;
+            let dec = zstd::stream::read::Decoder::new(file).map_err(err("read archived transcript"))?;
+            (Box::new(BufReader::with_capacity(1 << 20, dec)), meta)
+        }
+    };
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
@@ -457,6 +581,7 @@ fn index_file(
             account: c.account.clone(),
             project,
             messages,
+            archived: c.archive.is_some(),
         },
         kind,
         added,
@@ -490,19 +615,46 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     };
     let (index, mut state, created) = open_for_update(&opts.index_dir)?;
     let f = fields_of(&index.schema())?;
-    let candidates = walk(&opts.roots);
+    let mut candidates = walk(&opts.roots);
+    let n_disk = candidates.len();
+    if !opts.archives.is_empty() {
+        let on_disk: HashSet<String> = candidates.iter().map(|c| c.path.clone()).collect();
+        candidates.extend(walk_archives(&opts.roots, &opts.archives, &on_disk));
+    }
     let all_ids: HashSet<String> = candidates.iter().map(|c| c.session_id.clone()).collect();
-    let on_disk: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+    let present: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+    // Gone from disk and, with --archive, from the archive too.
     let deleted: Vec<String> =
-        state.files.keys().filter(|p| !on_disk.contains(String::as_str(p))).cloned().collect();
+        state.files.keys().filter(|p| !present.contains(String::as_str(p))).cloned().collect();
 
     let mut work: Vec<Work> = Vec::new();
     let mut unchanged = 0usize;
+    let mut kept = 0usize;
     for c in &candidates {
+        if c.archive.is_some() {
+            // The transcript is gone; its archived copy is read whole, or not
+            // at all when the index already holds exactly its bytes.
+            match state.files.get_mut(&c.path) {
+                None => work.push(Work { c, kind: Kind::New, prev: None }),
+                Some(p) if p.archived && p.ino == c.ino && p.mtime_ms == c.mtime_ms && p.size == c.size => {
+                    unchanged += 1
+                }
+                Some(p) if !p.archived && p.size == c.size => {
+                    // Indexed from the transcript, which held the same bytes the
+                    // archive does: keep the documents, remember the copy.
+                    p.archived = true;
+                    p.ino = c.ino;
+                    p.mtime_ms = c.mtime_ms;
+                    kept += 1;
+                }
+                Some(p) => work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) }),
+            }
+            continue;
+        }
         match state.files.get(&c.path) {
             None => work.push(Work { c, kind: Kind::New, prev: None }),
             Some(p) => {
-                if p.ino != c.ino || c.size < p.offset {
+                if p.archived || p.ino != c.ino || c.size < p.offset {
                     work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) });
                 } else if c.size == p.size && c.mtime_ms == p.mtime_ms {
                     unchanged += 1;
@@ -518,12 +670,15 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     let roots_now: BTreeMap<String, String> =
         opts.roots.iter().map(|(l, p)| (l.clone(), p.to_string_lossy().into_owned())).collect();
 
-    if work.is_empty() && deleted.is_empty() && !created && state.roots == roots_now {
+    if work.is_empty() && deleted.is_empty() && kept == 0 && !created && state.roots == roots_now {
         // Nothing to commit; remember that the index was checked.
         let _ = fs::write(opts.index_dir.join("checked-at"), now_ms().to_string());
         return Ok(json!({
             "ok": true, "locked": false, "complete": state.complete,
-            "files": { "total": candidates.len(), "unchanged": unchanged, "new": 0, "appended": 0, "reindexed": 0, "deleted": 0 },
+            "files": {
+                "total": candidates.len(), "archived": candidates.len() - n_disk, "unchanged": unchanged,
+                "new": 0, "appended": 0, "reindexed": 0, "deleted": 0, "keptFromArchive": 0,
+            },
             "messagesAdded": 0, "bytesRead": 0, "commits": 0,
             "tookMs": t0.elapsed().as_millis() as u64,
         }));
@@ -613,7 +768,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
         commits += 1;
     }
     if commits == 0 {
-        // Only deletions (or a root change): still commit them.
+        // Only deletions, kept files or a root change: still commit them.
         state.updated_at = now_ms();
         state.complete = true;
         let payload = serde_json::to_string(&state).map_err(err("encode state"))?;
@@ -627,8 +782,9 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     Ok(json!({
         "ok": true, "locked": false, "complete": state.complete,
         "files": {
-            "total": candidates.len(), "unchanged": unchanged, "new": n_new, "appended": n_app,
-            "reindexed": n_re, "deleted": deleted.len(), "remaining": remaining, "failed": failures.len(),
+            "total": candidates.len(), "archived": candidates.len() - n_disk, "unchanged": unchanged,
+            "new": n_new, "appended": n_app, "reindexed": n_re, "deleted": deleted.len(),
+            "keptFromArchive": kept, "remaining": remaining, "failed": failures.len(),
         },
         "failures": failures,
         "messagesAdded": added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
@@ -1114,10 +1270,23 @@ mod tests {
         fn index_dir(&self) -> PathBuf {
             self.t.0.join("index")
         }
+        fn archived(&self, sid: &str) -> PathBuf {
+            self.t.0.join("archive/main/-w-acme").join(format!("{sid}{ARCHIVE_SUFFIX}"))
+        }
+        /// Archive the transcript as CodeV does: one frame recording its size.
+        fn archive(&self, sid: &str) {
+            let bytes = fs::read(self.file(sid)).unwrap();
+            fs::create_dir_all(self.archived(sid).parent().unwrap()).unwrap();
+            fs::write(self.archived(sid), zstd::bulk::compress(&bytes, 3).unwrap()).unwrap();
+        }
+        fn messages(&self) -> u64 {
+            stats(&self.index_dir()).unwrap()["messages"].as_u64().unwrap()
+        }
         fn update_with(&self, max_seconds: Option<f64>) -> Value {
             update(&UpdateOpts {
                 index_dir: self.index_dir(),
                 roots: vec![("main".into(), self.t.0.join("projects"))],
+                archives: vec![("main".into(), self.t.0.join("archive/main"))],
                 max_seconds,
                 threads: 2,
             })
@@ -1252,6 +1421,158 @@ mod tests {
         assert_eq!(r["files"]["deleted"], 1);
         assert_eq!(e.sessions("alpha"), ["s2"]);
         assert_eq!(stats(&e.index_dir()).unwrap()["files"], 1);
+    }
+
+    #[test]
+    fn a_deleted_transcript_with_an_archived_copy_stays_until_the_copy_goes() {
+        let e = Env::new("archive-keep");
+        e.write("s1", &lines(&[user("alpha"), assistant("bravo")]));
+        e.write("s2", &lines(&[user("alpha")]));
+        e.update();
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["keptFromArchive"], 1);
+        assert_eq!(r["files"]["deleted"], 0);
+        assert_eq!(r["bytesRead"], 0, "kept, not read again");
+        let mut found = e.sessions("alpha");
+        found.sort();
+        assert_eq!(found, ["s1", "s2"]);
+        assert_eq!(e.messages(), 3);
+        // Nothing changed since: nothing to commit.
+        let r = e.update();
+        assert_eq!(r["commits"], 0);
+        assert_eq!(r["files"]["unchanged"], 2);
+        // The copy is deleted too: so is its text.
+        fs::remove_file(e.archived("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["deleted"], 1);
+        assert_eq!(e.sessions("alpha"), ["s2"]);
+        assert_eq!(e.messages(), 1);
+    }
+
+    #[test]
+    fn without_the_archive_option_a_deleted_transcript_still_leaves() {
+        let e = Env::new("archive-off");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = update(&UpdateOpts {
+            index_dir: e.index_dir(),
+            roots: vec![("main".into(), e.t.0.join("projects"))],
+            archives: vec![],
+            max_seconds: None,
+            threads: 1,
+        })
+        .unwrap();
+        assert_eq!(r["files"]["deleted"], 1);
+        assert!(e.sessions("alpha").is_empty());
+    }
+
+    #[test]
+    fn an_archived_copy_never_indexed_is_read_from_the_archive() {
+        let e = Env::new("archive-new");
+        e.write("old", &lines(&[user("charlie words"), assistant("delta")]));
+        e.archive("old");
+        fs::remove_file(e.file("old")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["archived"], 1);
+        assert_eq!(r["files"]["new"], 1);
+        assert_eq!(r["messagesAdded"], 2);
+        let s = e.search("charlie");
+        assert_eq!(s["sessions"][0]["sessionId"], "old");
+        assert_eq!(s["sessions"][0]["account"], "main");
+        // Read once: the next run finds it unchanged.
+        let r = e.update();
+        assert_eq!(r["commits"], 0);
+        assert_eq!(r["files"]["unchanged"], 1);
+    }
+
+    #[test]
+    fn an_archived_copy_holding_other_bytes_is_read_again_whole() {
+        let e = Env::new("archive-other");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        // More was written after the last update, then archived, then deleted.
+        e.append("s1", &lines(&[assistant("bravo")]));
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert_eq!(r["files"]["keptFromArchive"], 0);
+        assert_eq!(e.sessions("bravo"), ["s1"]);
+        assert_eq!(e.messages(), 2, "read again, not appended twice");
+    }
+
+    #[test]
+    fn a_copy_that_records_no_size_is_read_rather_than_trusted() {
+        let e = Env::new("archive-nosize");
+        let body = lines(&[user("alpha")]);
+        e.write("s1", &body);
+        e.update();
+        // A streamed frame with no pledged size: the header has no size.
+        let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        enc.include_contentsize(false).unwrap();
+        enc.write_all(body.as_bytes()).unwrap();
+        let z = enc.finish().unwrap();
+        assert_eq!(zstd_frame_content_size(&z[..18.min(z.len())]), None);
+        fs::create_dir_all(e.archived("s1").parent().unwrap()).unwrap();
+        fs::write(e.archived("s1"), z).unwrap();
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert_eq!(e.sessions("alpha"), ["s1"]);
+        assert_eq!(e.messages(), 1);
+    }
+
+    #[test]
+    fn a_restored_transcript_is_read_from_disk_again_once() {
+        let e = Env::new("archive-restore");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        e.archive("s1");
+        let body = fs::read(e.file("s1")).unwrap();
+        fs::remove_file(e.file("s1")).unwrap();
+        e.update();
+        // CodeV's resume puts the transcript back at its path.
+        fs::write(e.file("s1"), &body).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert_eq!(r["files"]["archived"], 0, "on disk: the copy is not a candidate");
+        assert_eq!(e.messages(), 1);
+        assert_eq!(e.update()["commits"], 0);
+    }
+
+    #[test]
+    fn an_archive_whose_label_has_no_root_is_ignored() {
+        let e = Env::new("archive-label");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let none = walk_archives(
+            &[("other".into(), e.t.0.join("projects"))],
+            &[("main".into(), e.t.0.join("archive/main"))],
+            &HashSet::new(),
+        );
+        assert!(none.is_empty());
+        let some = walk_archives(
+            &[("main".into(), e.t.0.join("projects"))],
+            &[("main".into(), e.t.0.join("archive/main"))],
+            &HashSet::new(),
+        );
+        assert_eq!(some.len(), 1);
+        assert_eq!(some[0].path, e.file("s1").to_string_lossy());
+    }
+
+    #[test]
+    fn the_frame_header_size_matches_the_bytes() {
+        for n in [0usize, 1, 255, 256, 300, 65_791, 65_792, 70_000, 5_000_000] {
+            let z = zstd::bulk::compress(&vec![b'a'; n], 3).unwrap();
+            assert_eq!(zstd_frame_content_size(&z[..18.min(z.len())]), Some(n as u64), "{n} bytes");
+        }
+        assert_eq!(zstd_frame_content_size(b"{\"type\":\"user\"}"), None);
+        assert_eq!(zstd_frame_content_size(&[0x28, 0xb5, 0x2f]), None);
     }
 
     #[test]
