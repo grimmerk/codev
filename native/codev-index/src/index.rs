@@ -254,6 +254,27 @@ fn open_for_read(index_dir: &Path) -> Res<(Index, State)> {
     Ok((index, state))
 }
 
+/// The state and a searcher over the SAME commit. Opening a reader reads the
+/// index's metadata again, so an update that commits between reading the
+/// state and opening the reader would pair one commit's state with another
+/// commit's documents. The commit stamp is read before and after the reader
+/// opens; if it moved, try again (a few times — updates commit seconds apart).
+fn open_snapshot(index_dir: &Path) -> Res<(Index, State, tantivy::Searcher)> {
+    let (index, _) = open_for_read(index_dir)?;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let metas = index.load_metas().map_err(err("read index meta"))?;
+        let searcher = index.reader().map_err(err("open reader"))?.searcher();
+        let after = index.load_metas().map_err(err("read index meta"))?.opstamp;
+        if metas.opstamp == after || tries >= 3 {
+            let state: State =
+                metas.payload.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or_default();
+            return Ok((index, state, searcher));
+        }
+    }
+}
+
 fn read_checked_at(index_dir: &Path) -> i64 {
     fs::read_to_string(index_dir.join("checked-at")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
 }
@@ -840,7 +861,11 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     }
     state.roots = roots_now;
 
-    let deadline = opts.max_seconds.map(|s| t0 + std::time::Duration::from_secs_f64(s));
+    // A time too large to add to the clock is no limit at all.
+    let deadline = opts
+        .max_seconds
+        .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+        .and_then(|d| t0.checked_add(d));
     let stopped = AtomicBool::new(false);
     let (mut n_new, mut n_app, mut n_re) = (0usize, 0usize, 0usize);
     let (mut added, mut forks, mut bytes) = (0u64, 0u64, 0u64);
@@ -1123,13 +1148,14 @@ pub fn make_snippet(text: &str, highlights: &[std::ops::Range<usize>], before: u
     }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let char_at = |byte: usize| chars.partition_point(|(b, _)| *b < byte);
-    // Anchor on the highlight whose window holds the most highlights.
+    // Anchor on the highlight whose window — the one rendered below, starting
+    // `before` characters ahead of it — shows the most highlights whole.
     let mut anchor = 0usize;
     let mut best = 0usize;
-    for (k, r) in merged.iter().enumerate().take(200) {
+    for r in merged.iter().take(200) {
         let start_c = char_at(r.start);
-        let end_c = start_c + width;
-        let count = merged[k..].iter().take_while(|o| char_at(o.start) < end_c).count();
+        let (lo, hi) = (start_c.saturating_sub(before), start_c.saturating_sub(before) + width);
+        let count = merged.iter().filter(|o| char_at(o.start) >= lo && char_at(o.end) <= hi).count();
         if count > best {
             best = count;
             anchor = start_c;
@@ -1193,7 +1219,7 @@ pub struct SearchOpts {
 
 pub fn search(opts: &SearchOpts) -> Res<Value> {
     let t0 = Instant::now();
-    let (index, state) = open_for_read(&opts.index_dir)?;
+    let (index, state, searcher) = open_snapshot(&opts.index_dir)?;
     let f = fields_of(&index.schema())?;
     let freshness = json!({
         "indexUpdatedAt": iso(state.updated_at),
@@ -1210,8 +1236,6 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         merge_into(&mut v, freshness);
         return Ok(v);
     };
-    let reader = index.reader().map_err(err("open reader"))?;
-    let searcher = reader.searcher();
     let keep = opts.snippets.max(1);
     let groups = searcher.search(query.as_ref(), &BySession { keep }).map_err(err("search"))?;
     let total_hits: u64 = groups.values().map(|a| a.hits as u64).sum();
@@ -1226,15 +1250,19 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
     let mut sessions = Vec::new();
     for (sid, a) in ranked {
         let mut snippets = Vec::new();
+        // The session's account and project, from its best hit — read even
+        // when no snippets are asked for (`--snippets 0`).
         let (mut account, mut project) = (String::new(), String::new());
+        if let Some((_, addr)) = a.top.first() {
+            let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
+            let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            account = get(f.account);
+            project = get(f.project);
+        }
         for (score, addr) in a.top.iter().take(opts.snippets) {
             let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
             let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let text = get(f.text);
-            if account.is_empty() {
-                account = get(f.account);
-                project = get(f.project);
-            }
             let sn = gen.snippet(&text);
             let ranges: Vec<std::ops::Range<usize>> = sn
                 .highlighted()
@@ -1294,9 +1322,7 @@ fn dir_size(p: &Path) -> u64 {
 }
 
 pub fn stats(index_dir: &Path) -> Res<Value> {
-    let (index, state) = open_for_read(index_dir)?;
-    let reader = index.reader().map_err(err("open reader"))?;
-    let searcher = reader.searcher();
+    let (_, state, searcher) = open_snapshot(index_dir)?;
     let sessions: HashSet<&str> = state.files.values().map(|s| s.session_id.as_str()).collect();
     Ok(json!({
         "indexDir": index_dir.to_string_lossy(),
@@ -1325,7 +1351,7 @@ pub fn extract_only(roots: &[(String, PathBuf)], threads: usize) -> Res<Value> {
     let next = AtomicUsize::new(0);
     let totals = Mutex::new((0u64, 0u64, 0u64, 0u64)); // lines, messages, text bytes, file bytes
     std::thread::scope(|s| {
-        for _ in 0..threads.max(1) {
+        for _ in 0..threads.clamp(1, candidates.len().max(1)) {
             s.spawn(|| {
                 let mut buf = Vec::new();
                 let mut local = (0u64, 0u64, 0u64, 0u64);
@@ -2007,6 +2033,37 @@ mod tests {
         let s = e.search("needle --");
         assert_eq!(s["totalSessions"], 1);
         assert!(s.get("unsearchable").is_none());
+    }
+
+    #[test]
+    fn a_session_keeps_its_account_and_project_with_no_snippets() {
+        let e = Env::new("no-snippets");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        let s = search(&SearchOpts { index_dir: e.index_dir(), query: "alpha".into(), limit: 10, snippets: 0 }).unwrap();
+        let hit = &s["sessions"][0];
+        assert_eq!(hit["account"], "main");
+        assert_eq!(hit["project"], "/w/acme");
+        assert_eq!(hit["snippets"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_snippet_shows_the_window_that_holds_the_most_highlights() {
+        // Highlights at characters 300, 495 and 500; a 240-wide window that
+        // starts 60 before its anchor. Anchored at 300 it shows [240, 480):
+        // one. Anchored at 495 it shows [435, 675): two.
+        let text = "x".repeat(600);
+        let (s, hl) = make_snippet(&text, &[300..304, 495..499, 500..504], 60, 240);
+        assert_eq!(hl.len(), 2, "{s}");
+    }
+
+    #[test]
+    fn a_time_limit_too_large_for_the_clock_is_no_limit() {
+        let e = Env::new("huge-deadline");
+        e.write("s1", &lines(&[user("alpha")]));
+        let r = e.update_with(Some(1e300));
+        assert_eq!(r["complete"], true);
+        assert_eq!(e.sessions("alpha"), ["s1"]);
     }
 
     #[test]

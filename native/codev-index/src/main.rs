@@ -50,6 +50,10 @@ struct Args {
     words: Vec<String>,
 }
 
+/// The index writer's memory budget is capped at 512 MB and tantivy needs at
+/// least 15 MB per indexing thread (see `index::update`): 32 leaves room.
+const MAX_THREADS: usize = 32;
+
 fn parse(args: &[String]) -> Result<Args, String> {
     let default_threads =
         std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4)).unwrap_or(2);
@@ -84,9 +88,21 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--limit" => a.limit = value(&mut i, s)?.parse().map_err(|_| "--limit needs a number")?,
             "--snippets" => a.snippets = value(&mut i, s)?.parse().map_err(|_| "--snippets needs a number")?,
-            "--threads" => a.threads = value(&mut i, s)?.parse().map_err(|_| "--threads needs a number")?,
+            "--threads" => {
+                let n: usize = value(&mut i, s)?.parse().map_err(|_| "--threads needs a number")?;
+                if !(1..=MAX_THREADS).contains(&n) {
+                    return Err(format!("--threads needs a number from 1 to {MAX_THREADS}"));
+                }
+                a.threads = n;
+            }
             "--max-seconds" => {
-                a.max_seconds = Some(value(&mut i, s)?.parse().map_err(|_| "--max-seconds needs a number")?)
+                let secs: f64 = value(&mut i, s)?.parse().map_err(|_| "--max-seconds needs a number")?;
+                // Zero is valid (stop at once); negative, NaN and infinity
+                // are not a time.
+                if !secs.is_finite() || secs < 0.0 {
+                    return Err("--max-seconds needs a number of seconds, 0 or more".into());
+                }
+                a.max_seconds = Some(secs)
             }
             "--json" => {}
             "--" => {
@@ -147,5 +163,34 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(if e.contains("needs") || e.contains("required") { 2 } else { 1 }, &e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Result<Args, String> {
+        parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn threads_must_fit_the_writer() {
+        assert_eq!(args(&["--threads", "4"]).unwrap().threads, 4);
+        assert_eq!(args(&["--threads", "32"]).unwrap().threads, 32);
+        assert!(args(&["--threads", "0"]).is_err());
+        assert!(args(&["--threads", "33"]).is_err());
+        assert!(args(&["--threads", "1000000"]).is_err());
+    }
+
+    #[test]
+    fn max_seconds_must_be_a_time() {
+        assert_eq!(args(&["--max-seconds", "0"]).unwrap().max_seconds, Some(0.0));
+        assert_eq!(args(&["--max-seconds", "20"]).unwrap().max_seconds, Some(20.0));
+        for bad in ["-1", "NaN", "inf", "-inf"] {
+            let e = args(&["--max-seconds", bad]).err().unwrap_or_default();
+            // "needs": main() maps it to the usage status (2).
+            assert!(e.contains("needs"), "{bad}: {e}");
+        }
     }
 }
