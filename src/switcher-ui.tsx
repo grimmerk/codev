@@ -43,7 +43,7 @@ import {
   SessionPreviewSettings,
   userPromptLines,
 } from './session-preview';
-import { EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
+import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
@@ -908,6 +908,8 @@ function SwitcherApp() {
   // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
   // resume is refused with a hint instead of a terminal that errors out.
   const [expiredSessions, setExpiredSessions] = useState<Record<string, true>>({});
+  // Gone from Claude Code but kept in CodeV's transcript archive: resumable.
+  const [archivedSessions, setArchivedSessions] = useState<Record<string, true>>({});
   // Live scope (issue #94): only running sessions, with process facts. Not
   // persisted — it describes this moment, not a preference.
   const [liveOnly, setLiveOnly] = useState(false);
@@ -1265,9 +1267,13 @@ function SwitcherApp() {
     prLinks?: Record<string, { prNumber: number; prUrl: string }>;
     recaps?: Record<string, { text: string; at: string }>;
     expired?: Record<string, boolean>;
+    archived?: Record<string, boolean>;
   }) => {
     if (enrichment.expired) {
       setExpiredSessions((prev) => mergeExpired(prev, enrichment.expired));
+    }
+    if (enrichment.archived) {
+      setArchivedSessions((prev) => mergeExpired(prev, enrichment.archived));
     }
     if (enrichment.titles && Object.keys(enrichment.titles).length > 0) {
       setCustomTitles((prev: Record<string, string>) => ({ ...prev, ...enrichment.titles }));
@@ -4215,6 +4221,14 @@ function SwitcherApp() {
                             style={{ color: '#777', fontSize: '10px', border: '1px solid #555', borderRadius: '3px', padding: '0 4px' }}
                           >
                             expired
+                          </span>
+                        )}
+                        {isExpiredRow(session, archivedSessions) && (
+                          <span
+                            data-tip={ARCHIVED_HINT}
+                            style={{ color: '#8a8', fontSize: '10px', border: '1px solid #575', borderRadius: '3px', padding: '0 4px' }}
+                          >
+                            archived
                           </span>
                         )}
                         {/* Process facts, live scope only: memory · uptime · tty,

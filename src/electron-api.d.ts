@@ -172,8 +172,21 @@ interface IElectronAPI {
   // Session status hooks
   getSessionStatusHooksEnabled: () => Promise<boolean>;
   setSessionStatusHooksEnabled: (enabled: boolean) => void;
+  getTranscriptArchiveStatus: () => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
+  setTranscriptArchiveEnabled: (
+    enabled: boolean,
+  ) => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
   getSessionStatuses: () => Promise<Record<string, string | null>>;
   onSessionStatusesUpdated: (callback: IpcCallback) => void;
+  // Notch pill (issue #118)
+  getNotchPillEnabled: () => Promise<boolean>;
+  setNotchPillEnabled: (enabled: boolean) => void;
+  notchPill: {
+    onState: (callback: (view: import('./notch-pill').PillView) => void) => void;
+    onPlacement: (callback: (p: { notched: boolean }) => void) => void;
+    open: (sessionId: string) => void;
+    setInteractive: (on: boolean) => void;
+  };
 
   // Session pin/hide marks
   getSessionMarks: () => Promise<{
@@ -365,6 +378,8 @@ interface IElectronAPI {
   ) => Promise<{
     path: string | null;
     page: import('./transcript-pages').TranscriptPage | null;
+    /** Read from CodeV's transcript archive: Claude Code has deleted the original. */
+    archived?: boolean;
   } | null>;
   /** The page that ends at byte `before`; null when refused or failed. */
   transcriptEarlier: (
@@ -381,6 +396,19 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /**
+   * Conversation view: the commits memsaga made for this session (its
+   * `Session:` line), newest first. Null: memsaga's data repository is not
+   * there (or the id is not a session id) — hide the tab.
+   */
+  memsagaChanges: (
+    sessionId: string,
+  ) => Promise<import('./cli/memsaga-changes').MemoryChangesResult | null>;
+  /** One of this session's memsaga commits as a patch, capped; null when refused or failed. */
+  memsagaDiff: (
+    sessionId: string,
+    sha: string,
+  ) => Promise<import('./cli/memsaga-changes').CommitDiff | null>;
   /** Remote access over Tailscale Serve (src/remote-access/). */
   getRemoteAccessState: () => Promise<import('./remote-access/controller').RemoteAccessState>;
   enableRemoteAccess: (opts: {
@@ -398,6 +426,8 @@ interface IElectronAPI {
     recaps: Record<string, { text: string; at: string }>;
     /** Per session of the call: true when its transcript is gone (#135). */
     expired: Record<string, boolean>;
+    /** Per session of the call: true when it is gone but CodeV's archive has a copy (resumable). */
+    archived: Record<string, boolean>;
   }>;
   loadLastAssistantResponses: (sessions: any[]) => Promise<Record<string, string>>;
   loadProjectBranches: (paths: string[]) => Promise<Record<string, string>>;

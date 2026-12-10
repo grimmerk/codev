@@ -90,4 +90,37 @@ describe('loadSessionEnrichment expired marks', () => {
       'not-a-session-id': false,
     });
   });
+
+  it('marks a gone session archived (and not expired) when the transcript archive has it', async () => {
+    const archivedId = 'bbbbbbbb-0000-4000-8000-000000000004';
+    writeTranscript(OWN_SLUG, archivedId);
+    const file = path.join(home, '.claude', 'projects', OWN_SLUG, `${archivedId}.jsonl`);
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(file, old, old);
+    const { runArchive } = await import('./cli/transcript-archive');
+    // The default root, under the temporary HOME.
+    const report = await runArchive({ accounts: [{ label: 'main', dir: path.join(home, '.claude') }] });
+    expect(report.root.startsWith(home)).toBe(true);
+    expect(report.archived).toBe(1);
+    fs.unlinkSync(file);
+
+    const { flushEnrichmentCache, loadSessionEnrichment } = await import(
+      './claude-session-utility'
+    );
+    const { expired, archived } = await loadSessionEnrichment([
+      row(archivedId),
+      row(gone),
+    ] as never);
+    flushEnrichmentCache();
+    expect(Object.fromEntries(expired)).toEqual({ [archivedId]: false, [gone]: true });
+    expect(Object.fromEntries(archived)).toEqual({ [archivedId]: true, [gone]: false });
+
+    // The app's resume path puts it back first, byte for byte.
+    const { restoreArchivedBeforeResume } = await import('./claude-session-utility');
+    expect(restoreArchivedBeforeResume(archivedId, PROJECT)).toBe(true);
+    expect(fs.readFileSync(file, 'utf-8')).toContain(`"sessionId":"${archivedId}"`);
+    // Nothing to restore for a session that is gone from both.
+    expect(restoreArchivedBeforeResume(gone, PROJECT)).toBe(true);
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual([`${archivedId}.jsonl`]);
+  });
 });

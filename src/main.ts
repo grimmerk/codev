@@ -53,12 +53,16 @@ import {
   scanClosedVSCodeSessions,
   getSessionsByIds,
   getSessionIdentity,
+  invalidateArchiveIndex,
+  locateSessionTranscript,
   findAccountByLabel,
   flushEnrichmentCache,
   isSafeLaunchPath,
   openSessionListMembers,
   runBackgroundEnrichmentScan,
+  sessionTitleOf,
 } from './claude-session-utility';
+import { NotchPill, type PillSession } from './notch-pill-window';
 import {
   mutateSessionMarks,
   readSessionMarksResult,
@@ -122,6 +126,7 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { deliverReply, setReplyDeps } from './session-reply';
+import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
   isReadableTranscriptPath,
@@ -136,6 +141,14 @@ import {
   stopTranscriptIndexer,
   transcriptIndexStatus,
 } from './transcript-index-service';
+import {
+  setTranscriptArchiveEnabled,
+  startTranscriptArchiver,
+  stopTranscriptArchiver,
+  transcriptArchiveStatus,
+} from './transcript-archive-service';
+import { materializeForView, viewCacheDir } from './cli/transcript-archive';
+import { isLiveTranscript } from './cli/session-identity';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -157,6 +170,8 @@ declare const SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 declare const AI_ASSISTANT_WINDOW_WEBPACK_ENTRY: string;
 // Settings window entry point
 declare const SETTINGS_WINDOW_WEBPACK_ENTRY: string;
+// Notch pill window entry point (issue #118)
+declare const NOTCH_PILL_WINDOW_WEBPACK_ENTRY: string;
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (require('electron-squirrel-startup')) {
@@ -1752,6 +1767,15 @@ const trayToggleEvtHandler = async () => {
     getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
   );
 
+  // Transcript archive (Settings → Sessions, off by default): compressed
+  // copies of transcripts, so a session outlives Claude Code's cleanup.
+  startTranscriptArchiver({
+    enabled: (await settings.get('transcript-archive')) === true,
+    accounts: () => getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+    // New copies: the next lookup must see them.
+    finished: invalidateArchiveIndex,
+  });
+
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
     showSwitcherWindow();
@@ -1818,6 +1842,9 @@ const trayToggleEvtHandler = async () => {
 
   // Initialize session status hooks (install if enabled, start watching)
   initSessionStatusHooks();
+
+  // The notch pill, when turned on in Settings → Sessions (issue #118)
+  initNotchPill();
 
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
   initRemoteAccess();
@@ -2569,6 +2596,9 @@ app.once('before-quit', () => {
   flushEnrichmentCache();
   // An interrupted index update loses only its uncommitted batch.
   stopTranscriptIndexer();
+  // An archive run stops between files; a half-written copy is a temp file
+  // that is never renamed into place.
+  stopTranscriptArchiver();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2748,15 +2778,90 @@ const termProgramStatus = new TermProgramStatus({
 const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> =>
   mergeTermStatus(hookStatuses, termProgramStatus.current());
 
+// Notch pill (issue #118, Settings → Sessions, off by default): a small pill
+// at the top of the screen while a running session needs the user. It reads
+// the same statuses as the dots; src/notch-pill-window.ts.
+const notchPillLiveSessions = async (): Promise<Map<string, PillSession>> => {
+  const out = new Map<string, PillSession>();
+  const { activeMap, vscodeSessions } = await detectActiveSessions();
+  if (activeMap.size === 0) return out;
+  const rows = new Map<string, any>();
+  for (const s of [...getSessionsByIds(Array.from(activeMap.keys())), ...vscodeSessions]) {
+    if (!rows.has(s.sessionId)) rows.set(s.sessionId, s);
+  }
+  for (const [sessionId, pid] of activeMap) {
+    const row = rows.get(sessionId);
+    const project: string = row?.project ?? '';
+    out.set(sessionId, {
+      sessionId,
+      project,
+      pid,
+      accountLabel: row?.accountLabel,
+      titleCandidates: () => [
+        sessionTitleOf(sessionId, project, row?.accountLabel),
+        row?.firstUserMessage,
+        row?.projectName,
+      ],
+    });
+  }
+  return out;
+};
+
+const notchPill = new NotchPill({
+  url: NOTCH_PILL_WINDOW_WEBPACK_ENTRY,
+  preload: SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY,
+  title: instanceTitle('CodeV Notch Pill', INSTANCE_NAME),
+  liveSessions: notchPillLiveSessions,
+  // The Sessions tab's own switch path, for a running session.
+  open: (s, title) =>
+    void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
+});
+
+/** The statuses the dots are drawn from: to the Sessions tab and the pill. */
+const publishStatuses = (statuses: Record<string, any>) => {
+  switcherWindow?.webContents.send('session-statuses-updated', statuses);
+  notchPill.update(statuses);
+};
+
+const readStatusesObject = (): Record<string, any> => {
+  const obj: Record<string, any> = {};
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
+  return obj;
+};
+
+const initNotchPill = async () => {
+  try {
+    if ((await settings.get('notch-pill')) !== true) return; // default: off
+    notchPill.setEnabled(true);
+    if ((await settings.get('session-status-hooks')) !== false) {
+      notchPill.update(withTermStatus(readStatusesObject()));
+    }
+  } catch (err) {
+    console.error('[notch-pill] init failed:', err);
+  }
+};
+
+ipcMain.handle('get-notch-pill-enabled', async () => (await settings.get('notch-pill')) === true);
+
+ipcMain.on('set-notch-pill-enabled', async (_event, enabled: unknown) => {
+  const on = enabled === true;
+  await settings.set('notch-pill', on);
+  notchPill.setEnabled(on);
+  if (on && (await settings.get('session-status-hooks')) !== false) {
+    notchPill.update(withTermStatus(readStatusesObject()));
+  }
+});
+
+ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(sessionId));
+ipcMain.on('notch-pill-interactive', (_event, on: unknown) => notchPill.setInteractive(on));
+
 /**
  * Push the statuses after a Term-tab report. With Session Status off there
  * are no dots at all, the program-reported one included.
  */
 const pushTermStatusChange = async () => {
   if ((await settings.get('session-status-hooks')) === false) return;
-  const obj: Record<string, any> = {};
-  readAllStatuses().forEach((v, k) => { obj[k] = v; });
-  switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+  publishStatuses(withTermStatus(readStatusesObject()));
 };
 
 ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
@@ -2792,7 +2897,7 @@ const initSessionStatusHooks = async () => {
         statusWatcherCleanup = watchStatusDir((statuses) => {
           const obj: Record<string, any> = {};
           statuses.forEach((v, k) => { obj[k] = v; });
-          switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+          publishStatuses(withTermStatus(obj));
         });
       }
     }
@@ -2800,6 +2905,16 @@ const initSessionStatusHooks = async () => {
     if (isDebug) console.error('Failed to init session status hooks:', e);
   }
 };
+
+// Transcript archive (Settings → Sessions). Off by default.
+ipcMain.handle('get-transcript-archive-status', () => transcriptArchiveStatus());
+
+ipcMain.handle('set-transcript-archive-enabled', async (_event, on: unknown) => {
+  const enabled = on === true;
+  await settings.set('transcript-archive', enabled);
+  setTranscriptArchiveEnabled(enabled);
+  return transcriptArchiveStatus();
+});
 
 ipcMain.handle('get-session-status-hooks-enabled', async () => {
   return (await settings.get('session-status-hooks')) !== false;
@@ -2813,9 +2928,12 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
       statusWatcherCleanup = watchStatusDir((statuses) => {
         const obj: Record<string, any> = {};
         statuses.forEach((v, k) => { obj[k] = v; });
-        switcherWindow?.webContents.send('session-statuses-updated', withTermStatus(obj));
+        publishStatuses(withTermStatus(obj));
       });
     }
+    // The watcher speaks only on the next change; the pill needs the current
+    // state now (the Sessions tab asks for it itself).
+    notchPill.update(withTermStatus(readStatusesObject()));
   } else {
     if (INSTANCE_NAME) {
       console.log('[instance] test instance: not removing the Claude Code status hook');
@@ -2828,6 +2946,7 @@ ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) 
     }
     // Clear renderer dots immediately
     switcherWindow?.webContents.send('session-statuses-updated', {});
+    notchPill.clear();
   }
 });
 
@@ -2892,7 +3011,10 @@ ipcMain.handle('get-session-statuses', async () => {
     console.error('[session-status] Error during status scan:', err);
   }
 
-  return withTermStatus(obj);
+  const merged = withTermStatus(obj);
+  // The pill sees what the dots see, the JSONL scan's statuses included.
+  notchPill.update(merged);
+  return merged;
 });
 
 ipcMain.handle('get-app-mode', async () => {
@@ -3376,10 +3498,11 @@ ipcMain.handle('scan-closed-vscode-sessions', async (_event, activeSessionIds: s
   return scanClosedVSCodeSessions(new Set(activeSessionIds), vsCodeIndex);
 });
 
-ipcMain.on(
-  'open-claude-session',
-  async (
-    _event,
+/**
+ * Switch to a session (a running one) or resume it: the Sessions tab's
+ * click, and the notch pill's.
+ */
+const handleOpenClaudeSession = async (
     sessionId: string,
     projectPath: string,
     isActive: boolean,
@@ -3444,7 +3567,29 @@ ipcMain.on(
         timing?.settle(false);
         console.error('[open-claude-session] launch failed:', err);
       });
-  },
+  };
+
+ipcMain.on(
+  'open-claude-session',
+  (
+    _event,
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    activePid?: number,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    void handleOpenClaudeSession(
+      sessionId,
+      projectPath,
+      isActive,
+      activePid,
+      customTitle,
+      accountLabel,
+      stamp,
+    ),
 );
 
 // Resume every member of a saved list that is not running (issue #145).
@@ -3546,11 +3691,25 @@ ipcMain.handle(
         typeof project === 'string' ? project : '',
         typeof accountLabel === 'string' ? accountLabel : undefined,
       );
-      const file = identity?.transcriptPath;
-      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs())) {
+      let file = identity?.transcriptPath ?? null;
+      let archived = false;
+      if (!file) {
+        // Gone, but maybe archived: read a decompressed copy in the
+        // archive's view cache — nothing is restored for a read.
+        const loc = locateSessionTranscript(
+          sessionId,
+          typeof project === 'string' ? project : '',
+          typeof accountLabel === 'string' ? accountLabel : undefined,
+        );
+        if (loc && !isLiveTranscript(loc)) {
+          file = materializeForView(loc);
+          archived = true;
+        }
+      }
+      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) {
         return { path: null, page: null };
       }
-      return { path: file, page: readTranscriptPage(file) };
+      return { path: file, page: readTranscriptPage(file), archived };
     } catch (error) {
       console.error('[transcript-open]', error);
       return null;
@@ -3559,7 +3718,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
   try {
     return readTranscriptPage(file, { before });
@@ -3570,12 +3729,35 @@ ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) =>
 });
 
 ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs())) return null;
+  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
   try {
     return readTranscriptTail(file, after);
   } catch (error) {
     console.error('[transcript-tail]', error);
+    return null;
+  }
+});
+
+// ── Conversation view: memory changes (memsaga) ──────────────────────────
+// The commits memsaga made for one session, and one commit's diff. Both are
+// scoped to the session id (validated as a UUID in memsaga-changes.ts), and
+// a diff is only of a commit of that session. Null hides the tab. Nothing
+// here is logged: these are the user's private memory files.
+ipcMain.handle('memsaga-changes', async (_event, sessionId: unknown) => {
+  if (typeof sessionId !== 'string') return null;
+  try {
+    return await listSessionChanges(sessionId);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) => {
+  if (typeof sessionId !== 'string' || typeof sha !== 'string') return null;
+  try {
+    return await readSessionCommitDiff(sessionId, sha);
+  } catch {
     return null;
   }
 });
@@ -3646,13 +3828,14 @@ ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) =
 });
 
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
-  const { titles, branches, prLinks, recaps, expired } = await loadSessionEnrichment(sessions);
+  const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);
   return {
     titles: Object.fromEntries(titles),
     branches: Object.fromEntries(branches),
     prLinks: Object.fromEntries(prLinks),
     recaps: Object.fromEntries(recaps),
     expired: Object.fromEntries(expired),
+    archived: Object.fromEntries(archived),
   };
 });
 
