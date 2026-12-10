@@ -1,4 +1,5 @@
 import './epipe-fix'; // Must be first — wraps stdout/stderr before any module writes
+import './instance-setup'; // Second — test-instance userData before anything reads it
 
 import {
   app,
@@ -7,17 +8,44 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Notification,
   screen,
+  systemPreferences,
 } from 'electron';
 import settings from 'electron-settings';
+import {
+  AI_MODEL_OPTIONS,
+  DEFAULT_AI_MODEL,
+} from './ai-assistant-models';
+import {
+  AI_OPTION_KEYS,
+  AIAssistantOptions,
+  normalizeAIOptions,
+  positionNearCursor,
+} from './ai-assistant-options';
+import { captureSelection, CaptureOutcome } from './selection-capture';
+import { createMacCaptureDeps } from './selection-capture-macos';
 import { existsSync, readdirSync } from 'fs';
 import { DBPathMigrationManager } from './DBPathMigrationManager';
-import { isMAS, ShortcutSettings, TrayGenerator } from './TrayGenerator';
+import {
+  currentInstanceName,
+  currentServerUrl,
+  instanceShortcuts,
+  instanceTitle,
+} from './instance';
+import { isMAS, TrayGenerator } from './TrayGenerator';
+import {
+  BASE_SHORTCUTS,
+  SHORTCUT_KEYS,
+  ShortcutSettings,
+  withShortcutDefaults,
+} from './shortcut-defaults';
 import { bootstrap } from './server/server';
 import { AIAssistantUIMode, isDebug } from './utility';
 import {
   readClaudeSessions,
   searchClaudeSessions,
+  searchTranscriptSessions,
   detectActiveSessions,
   openSession,
   copyResumeCommand,
@@ -31,20 +59,29 @@ import {
   scanClosedVSCodeSessions,
   getSessionsByIds,
   getSessionIdentity,
+  invalidateArchiveIndex,
+  locateSessionTranscript,
   findAccountByLabel,
   flushEnrichmentCache,
   isSafeLaunchPath,
   openSessionListMembers,
   runBackgroundEnrichmentScan,
+  sessionTitleOf,
 } from './claude-session-utility';
+import { NotchPill, type PillSession } from './notch-pill-window';
 import {
   mutateSessionMarks,
   readSessionMarksResult,
+  restoreSessionPins,
+  unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
+  withoutGroup,
   withoutHidden,
   withoutPin,
   withPin,
+  withPinGroup,
+  withRenamedGroup,
 } from './session-marks';
 import {
   inspectSessionLists,
@@ -56,8 +93,18 @@ import {
   withoutList,
   withRenamedList,
 } from './session-lists';
-import { collectLiveSessions } from './live-sessions';
+import { collectLiveSessions, readSessionRegistrations } from './live-sessions';
+import { mergeTermStatus } from './program-status';
+import { pidAlive, TermProgramStatus } from './term-program-status';
+import {
+  execFileText,
+  FRONTMOST_APP_SCRIPT,
+  Notice,
+  noticeFor,
+  resolveForegroundOutcome,
+} from './foreground-session';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
+import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
 import {
   asUserPrompt,
@@ -80,10 +127,41 @@ import {
   cleanupStaleStatuses,
   readVSCodeIndex,
   SessionStatus,
+  checkHookHealth,
+  reinstallHooks,
 } from './session-status-hooks';
 import * as accountManager from './cli/account-manager';
+import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
-import { invalidateAccountsCache } from './accounts';
+import { getScannableAccounts, invalidateAccountsCache } from './accounts';
+import { deliverReply, setReplyDeps } from './session-reply';
+import { foregroundVerdict, readTtyProcs } from './tty-foreground';
+import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
+import { createReplyDeps } from './session-reply-deps';
+import {
+  isReadableTranscriptFile,
+  readTranscriptPage,
+  readTranscriptTail,
+} from './transcript-pages';
+import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
+import {
+  initTranscriptIndex,
+  searchTranscriptIndex,
+  startTranscriptIndexer,
+  stopTranscriptIndexer,
+  transcriptIndexStatus,
+} from './transcript-index-service';
+import { isLaunchTerminal } from './launch-terminals';
+import { planTermRun, shellSettled, TermRunResult } from './term-run';
+import {
+  runTranscriptArchiveNow,
+  setTranscriptArchiveEnabled,
+  startTranscriptArchiver,
+  stopTranscriptArchiver,
+  transcriptArchiveStatus,
+} from './transcript-archive-service';
+import { materializeForView, viewCacheDir } from './cli/transcript-archive';
+import { isLiveTranscript } from './cli/session-identity';
 import {
   deleteRecentProjectRecord,
   openVSCodeBasedIDE,
@@ -105,6 +183,8 @@ declare const SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 declare const AI_ASSISTANT_WINDOW_WEBPACK_ENTRY: string;
 // Settings window entry point
 declare const SETTINGS_WINDOW_WEBPACK_ENTRY: string;
+// Notch pill window entry point (issue #118)
+declare const NOTCH_PILL_WINDOW_WEBPACK_ENTRY: string;
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (require('electron-squirrel-startup')) {
@@ -114,6 +194,31 @@ if (require('electron-squirrel-startup')) {
 
 let tray: TrayGenerator = null;
 let switcherWindow: BrowserWindow = null;
+
+// Test-instance mode (src/instance.ts): null for the normal app.
+const INSTANCE_NAME = currentInstanceName();
+
+// One process per instance (issue #150): two copies of the same instance
+// would overwrite each other's marks and lists stores. Electron keys the
+// lock on the userData directory, which instance-setup.ts already made
+// per-instance — so the installed app and each CODEV_INSTANCE name hold
+// separate locks, and a second launch of the same one shows the first.
+const gotInstanceLock = app.requestSingleInstanceLock();
+if (!gotInstanceLock) {
+  console.log(
+    `[instance] another CodeV${INSTANCE_NAME ? ` "${INSTANCE_NAME}"` : ''} is already running; ` +
+      'showing it and quitting. To run beside it, set CODEV_INSTANCE=<name>.',
+  );
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    // The tray is made last in startup, after the local server is up. The
+    // window exists before that, but its first API calls would fail, so a
+    // relaunch during startup shows nothing (normal mode shows the window
+    // once startup is done anyway).
+    if (tray) showSwitcherWindow();
+  });
+}
 let lastUpdateStatus: Record<string, string> | null = null;
 let aiAssistantWindow: BrowserWindow = null; // Track the AI Assistant window
 let settingsWindow: BrowserWindow = null; // Track the settings window
@@ -278,8 +383,15 @@ const showSwitcherWindow = () => {
   else reveal();
 };
 
-const showAIAssistantWindow = () => {
-  const position = getWindowPosition();
+const showAIAssistantWindow = (nearCursor = false) => {
+  let position = getWindowPosition();
+  if (nearCursor) {
+    // Bob-style: open next to the pointer, on the display it is on.
+    const cursor = screen.getCursorScreenPoint();
+    const { workArea } = screen.getDisplayNearestPoint(cursor);
+    const [width, height] = aiAssistantWindow.getSize();
+    position = positionNearCursor(cursor, { width, height }, workArea);
+  }
   aiAssistantWindow.setPosition(position.x, position.y, false);
   aiAssistantWindow.show();
   // mainWindow.setVisibleOnAllWorkspaces(true);
@@ -456,6 +568,19 @@ const onFocus = (event: any) => {
   }
 };
 
+/**
+ * Test instance: append its name to the window title ("CodeV [test]"), which
+ * shows in Mission Control, the Window menu and screenshots. The page's
+ * <title> would otherwise replace the BrowserWindow title on every load.
+ */
+const tagInstanceTitle = (win: BrowserWindow): void => {
+  if (!INSTANCE_NAME) return;
+  win.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    win.setTitle(instanceTitle(title, INSTANCE_NAME));
+  });
+};
+
 const createAIAssistantWindow = (): BrowserWindow => {
   // If window already exists, just return it - visibility is handled by the caller
   if (aiAssistantWindow && !aiAssistantWindow.isDestroyed()) {
@@ -515,6 +640,7 @@ const createAIAssistantWindow = (): BrowserWindow => {
 
   /** TODO: add window.on('move', () => { */
 
+  tagInstanceTitle(aiAssistantWindow);
   return aiAssistantWindow;
 };
 
@@ -585,6 +711,7 @@ const createSettingsWindow = (
     settingsWindow = null;
   });
 
+  tagInstanceTitle(settingsWindow);
   return settingsWindow;
 };
 
@@ -676,6 +803,7 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
     showSwitcherWindow();
   });
 
+  tagInstanceTitle(window);
   return window;
 };
 
@@ -839,6 +967,16 @@ ipcMain.handle('get-home-dir', () => {
 });
 
 // --- codev multi-account management (Settings → Accounts, Batch 2b) ---
+
+/**
+ * A test instance reads the real account registry but never changes it:
+ * account changes rewrite accounts.sh, ~/.zshrc and other accounts' Claude
+ * Code config, all of which the installed app and the real shell use.
+ */
+const refuseInTestInstance = (what: string) => ({
+  ok: false as const,
+  error: `${what} are disabled in the test instance "${INSTANCE_NAME}" (CODEV_INSTANCE) — use the installed app`,
+});
 // Thin IPC wrappers over the shared manager (src/cli/account-manager.ts),
 // the same module the `codev account` CLI uses — one generator, no drift.
 
@@ -849,7 +987,21 @@ ipcMain.handle('get-home-dir', () => {
  * covers the fresh-install case where the registry is first created by an
  * "Add account" while the app is already running.
  */
+/**
+ * What the launch-time self-check found (#163): accounts.sh as this app
+ * found it, before rewriting it. `differs` means another CodeV build (or a
+ * hand edit) had written it, so shells opened before this launch still run
+ * that version's functions. Null until a packaged launch has checked.
+ */
+let accountsShAtLaunch: accountManager.AccountsShCheck | null = null;
+
 const syncAccountsAppPath = () => {
+  if (INSTANCE_NAME) {
+    // accounts.sh is the real shell's `codev` launcher: a test instance must
+    // not point it at the test build.
+    console.log('[instance] test instance: not rewriting ~/.config/codev/accounts.sh');
+    return;
+  }
   try {
     if (
       !app.isPackaged ||
@@ -868,21 +1020,55 @@ const syncAccountsAppPath = () => {
       accountManager.regenerate();
       return;
     }
+    // Before writing: did the file say what the registry says? Checked
+    // against the registry as it stands, so a moved app (which changes the
+    // recorded path below) does not count as another build's file.
+    const before = accountManager.readAccountsShCheck();
     // process.execPath = …/CodeV.app/Contents/MacOS/CodeV → bundle root.
     // Record the exec path too — it survives .app renames.
     const bundle = path.resolve(process.execPath, '..', '..', '..');
     accountManager.setAppPath(bundle, process.execPath);
     accountManager.regenerate();
+    // Read back what was just written; a mismatch now is a write problem,
+    // and the Accounts tab shows the live check either way.
+    const after = accountManager.readAccountsShCheck();
+    if (accountsShAtLaunch === null) accountsShAtLaunch = before;
+    if (before.state !== 'ok') {
+      console.log(`[accounts] accounts.sh was ${before.state} before this launch rewrote it`);
+    }
+    if (after.state !== 'ok') {
+      console.error(`[accounts] accounts.sh is ${after.state} right after rewriting it`);
+    }
   } catch (e) {
     console.error('[accounts] accounts.sh app-path sync failed:', e);
   }
 };
+/** The live self-check, or null when there is nothing to check or it fails. */
+const accountsShCheckNow = (): accountManager.AccountsShCheck | null => {
+  try {
+    if (!require('fs').existsSync(accountManager.REGISTRY_PATH)) return null;
+    return accountManager.readAccountsShCheck();
+  } catch {
+    return null;
+  }
+};
+
 ipcMain.handle('accounts-get', () => {
   try {
     return {
       ok: true,
       accounts: accountManager.listAccounts(),
       shellInstalled: accountManager.isShellHookInstalled(),
+      // Every change below is refused in a test instance: say so up front.
+      readOnlyInstance: INSTANCE_NAME || undefined,
+      // #163: what the shell gets vs what the registry (and so this tab)
+      // says, read fresh on every load — another build can rewrite the
+      // file while this one runs.
+      shellFile: accountsShCheckNow(),
+      shellFileAtLaunch: accountsShAtLaunch,
+      // Whether this app rewrites the file at launch (packaged, not a test
+      // instance), which decides what the warning tells the user to do.
+      shellFileManaged: app.isPackaged && !INSTANCE_NAME,
     };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
@@ -890,6 +1076,7 @@ ipcMain.handle('accounts-get', () => {
 });
 
 ipcMain.handle('accounts-add', (_event, label: string, anchorName?: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     const added = accountManager.addAccount(label, { anchorName });
     invalidateAccountsCache();
@@ -913,7 +1100,20 @@ ipcMain.handle('accounts-add', (_event, label: string, anchorName?: string) => {
   }
 });
 
+// #163: rewrite accounts.sh from this build on request — the same write
+// every account change already makes, for when another build wrote it.
+ipcMain.handle('accounts-regenerate', () => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
+  try {
+    accountManager.regenerate();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+});
+
 ipcMain.handle('accounts-remove', (_event, label: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     accountManager.removeAccount(label);
     invalidateAccountsCache();
@@ -927,6 +1127,7 @@ ipcMain.handle('accounts-remove', (_event, label: string) => {
 ipcMain.handle(
   'accounts-rename',
   (_event, oldLabel: string, newLabel: string) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       accountManager.renameAccount(oldLabel, newLabel);
       invalidateAccountsCache();
@@ -939,6 +1140,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('accounts-set-default', (_event, label: string) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {
     accountManager.setDefault(label);
     invalidateAccountsCache();
@@ -952,6 +1154,7 @@ ipcMain.handle('accounts-set-default', (_event, label: string) => {
 ipcMain.handle(
   'accounts-share-memory',
   (_event, label: string, on: boolean) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       accountManager.setShareMemory(label, on);
       invalidateAccountsCache();
@@ -980,6 +1183,7 @@ ipcMain.handle('accounts-share-status', (_event, label: string) => {
 ipcMain.handle(
   'accounts-share',
   (_event, label: string, item: string, mode: 'link' | 'copy') => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       // A malformed payload must fail, not silently fork a copy.
       if (mode !== 'link' && mode !== 'copy') {
@@ -1005,6 +1209,7 @@ ipcMain.handle(
     item: string,
     opts: { restoreBackup?: boolean; keepCopy?: boolean },
   ) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       const r = shareManager.unshareFor(
         label,
@@ -1021,6 +1226,7 @@ ipcMain.handle(
 ipcMain.handle(
   'accounts-sync-settings',
   (_event, label: string, keys: string[]) => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       if (!Array.isArray(keys)) {
         return { ok: false, error: 'keys must be an array' };
@@ -1036,6 +1242,7 @@ ipcMain.handle(
 ipcMain.handle(
   'accounts-shell-hook',
   (_event, action: 'install' | 'uninstall') => {
+    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
     try {
       // Validate: a malformed payload must fail, not silently uninstall.
       if (action !== 'install' && action !== 'uninstall') {
@@ -1099,7 +1306,11 @@ import axios from 'axios';
 import anthropicService from './AnthropicService';
 
 // API URL for the local NestJS server
-const API_URL = 'http://localhost:55688';
+const API_URL = currentServerUrl();
+// The preload asks once, synchronously, for window.electronAPI.serverUrl.
+ipcMain.on('get-server-url', (event) => {
+  event.returnValue = API_URL;
+});
 
 // Import the function to update IDE mode and IDE enum
 import { IDEMode } from './ide-enum';
@@ -1159,7 +1370,7 @@ ipcMain.on('ide-preference-changed', async (_event, preferredIDE: string) => {
   updateCurrentIDEMode(preferredIDE);
   console.log('IDE preference updated to:', preferredIDE);
   try {
-    await fetch('http://localhost:55688/ai-assistant-settings', {
+    await fetch(`${API_URL}/ai-assistant-settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ preferredIDE }),
@@ -1179,6 +1390,70 @@ ipcMain.handle('get-is-mas', () => {
   return isMAS();
 });
 
+// AI Assistant options kept in electron-settings (model, selection capture,
+// open near cursor). See ai-assistant-options.ts.
+const loadAIOptions = async (): Promise<AIAssistantOptions> => {
+  try {
+    return normalizeAIOptions({
+      model: await settings.get(AI_OPTION_KEYS.model),
+      captureSelection: await settings.get(AI_OPTION_KEYS.captureSelection),
+      openNearCursor: await settings.get(AI_OPTION_KEYS.openNearCursor),
+    });
+  } catch {
+    return normalizeAIOptions({});
+  }
+};
+
+const isAccessibilityTrusted = () =>
+  process.platform === 'darwin' &&
+  systemPreferences.isTrustedAccessibilityClient(false);
+
+ipcMain.handle('get-ai-assistant-options', async () => {
+  return {
+    options: await loadAIOptions(),
+    // The raw stored model: '' means "default", so the form can tell a
+    // free-text override from the default.
+    storedModel: ((await settings.get(AI_OPTION_KEYS.model)) as string) || '',
+    defaultModel: DEFAULT_AI_MODEL,
+    modelOptions: AI_MODEL_OPTIONS.map(({ id, label }) => ({ id, label })),
+    accessibilityTrusted: isAccessibilityTrusted(),
+    isMac: process.platform === 'darwin',
+  };
+});
+
+ipcMain.handle(
+  'set-ai-assistant-options',
+  async (
+    _event,
+    patch: { model?: string; captureSelection?: boolean; openNearCursor?: boolean },
+  ) => {
+    if (typeof patch?.model === 'string') {
+      await settings.set(AI_OPTION_KEYS.model, patch.model.trim());
+    }
+    if (typeof patch?.captureSelection === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.captureSelection, patch.captureSelection);
+    }
+    if (typeof patch?.openNearCursor === 'boolean') {
+      await settings.set(AI_OPTION_KEYS.openNearCursor, patch.openNearCursor);
+    }
+    return loadAIOptions();
+  },
+);
+
+// Ask macOS for Accessibility access: shows the system prompt the first
+// time, and opens the Accessibility pane so the user can tick CodeV.
+ipcMain.handle('request-accessibility-access', () => {
+  if (process.platform !== 'darwin') return false;
+  const trusted = systemPreferences.isTrustedAccessibilityClient(true);
+  if (!trusted) {
+    const { shell } = require('electron');
+    shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+    );
+  }
+  return trusted;
+});
+
 ipcMain.handle('get-left-click-behavior', () => {
   return userSettings.leftClickBehavior;
 });
@@ -1186,7 +1461,7 @@ ipcMain.handle('get-left-click-behavior', () => {
 ipcMain.on('set-left-click-behavior', async (_event, behavior: string) => {
   userSettings.leftClickBehavior = behavior;
   try {
-    await fetch('http://localhost:55688/ai-assistant-settings', {
+    await fetch(`${API_URL}/ai-assistant-settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ leftClickBehavior: behavior }),
@@ -1273,7 +1548,7 @@ const loadUserSettings = async () => {
       const timeoutId = setTimeout(() => controller.abort(), 3000);
 
       const response = await fetch(
-        'http://localhost:55688/ai-assistant-settings',
+        `${API_URL}/ai-assistant-settings`,
         {
           signal: controller.signal,
         },
@@ -1477,6 +1752,7 @@ const trayToggleEvtHandler = async () => {
  * what is the difference between whenReady & .on('ready)???
  */
 (async () => {
+  if (!gotInstanceLock) return;
   await app.whenReady();
 
   // Load app mode setting early (before window creation)
@@ -1487,8 +1763,11 @@ const trayToggleEvtHandler = async () => {
   // LSUIElement=true in Info.plist starts as accessory (no dock icon).
   // 'regular' adds dock icon + running dot + App Switcher.
 
-  // Auto-update: check for updates via update.electronjs.org (non-MAS only)
-  if (!isMAS()) {
+  // Auto-update: check for updates via update.electronjs.org (non-MAS only).
+  // Not in a test instance: it would replace the test build with the release.
+  if (INSTANCE_NAME) {
+    console.log('[instance] test instance: auto-update is off');
+  } else if (!isMAS()) {
     try {
       const { updateElectronApp, UpdateSourceType } = require('update-electron-app');
       updateElectronApp({
@@ -1545,6 +1824,27 @@ const trayToggleEvtHandler = async () => {
       console.error('[enrichment] background scan failed:', err);
     });
   }, 20000);
+
+  // Full-text transcript index (native/codev-index): kept fresh in the
+  // background at low priority; disabled, with one log line, when the binary
+  // is not there (a dev checkout without `cargo build`).
+  initTranscriptIndex({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+  });
+  startTranscriptIndexer(() =>
+    getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+  );
+
+  // Transcript archive (Settings → Sessions, off by default): compressed
+  // copies of transcripts, so a session outlives Claude Code's cleanup.
+  startTranscriptArchiver({
+    enabled: (await settings.get('transcript-archive')) === true,
+    accounts: () => getScannableAccounts().map((a) => ({ label: a.label, dir: a.dir })),
+    // New copies: the next lookup must see them.
+    finished: invalidateArchiveIndex,
+  });
 
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
@@ -1612,6 +1912,12 @@ const trayToggleEvtHandler = async () => {
 
   // Initialize session status hooks (install if enabled, start watching)
   initSessionStatusHooks();
+
+  // The notch pill, when turned on in Settings → Sessions (issue #118)
+  initNotchPill();
+
+  // Remote access over Tailscale Serve (off by default; Settings → Remote)
+  initRemoteAccess();
 
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
@@ -1756,6 +2062,8 @@ const trayToggleEvtHandler = async () => {
       title = `${title}${'u.'}`;
     }
   }
+  // Two tray icons side by side: the test instance's carries its name.
+  if (INSTANCE_NAME) title = instanceTitle(title, INSTANCE_NAME).trim();
 
   tray = new TrayGenerator(switcherWindow, title, trayToggleEvtHandler);
   tray.getAppMode = () => appMode;
@@ -1767,13 +2075,13 @@ const trayToggleEvtHandler = async () => {
 
   // https://www.electronjs.org/docs/latest/tutorial/keyboard-shortcuts#global-shortcuts
 
-  // Default shortcut accelerators
-  const DEFAULT_SHORTCUTS: Record<string, string> = {
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-  };
+  // Default shortcut accelerators. A test instance adds ⌥ to each
+  // (⌃⌥⌘R …) so the installed app keeps ⌃⌘R and both sets work.
+  // The list itself lives in shortcut-defaults.ts (also read by Settings).
+  const DEFAULT_SHORTCUTS: Record<string, string> = instanceShortcuts(
+    { ...BASE_SHORTCUTS },
+    INSTANCE_NAME,
+  );
 
   // Shortcut callback: Quick Switcher
   const quickSwitcherCallback = async () => {
@@ -1923,10 +2231,70 @@ const trayToggleEvtHandler = async () => {
     aiAssistantWindow.focus();
   };
 
+  // Capture the selection for ⌃⌘E (Accessibility, then a simulated ⌘C, then
+  // the clipboard as it is). Skipped when a CodeV window has focus: the
+  // selection would be our own, and pressing ⌃⌘E there means "toggle".
+  let captureInFlight = false;
+  const captureForInsight = async (
+    options: AIAssistantOptions,
+  ): Promise<CaptureOutcome> => {
+    const ownWindowFocused = BrowserWindow.getFocusedWindow() !== null;
+    try {
+      return await captureSelection(createMacCaptureDeps(), {
+        enabled:
+          options.captureSelection &&
+          process.platform === 'darwin' &&
+          !ownWindowFocused,
+      });
+    } catch (error) {
+      if (isDebug) console.error('Selection capture failed:', error);
+      return {
+        text: clipboard.readText().trim(),
+        source: 'clipboard',
+        permissionMissing: false,
+      };
+    }
+  };
+
+  // One-time hint when capture is on but Accessibility is not granted.
+  const maybeSendAccessibilityHint = async (outcome: CaptureOutcome) => {
+    if (!outcome.permissionMissing) return;
+    if (await settings.get(AI_OPTION_KEYS.captureHintShown)) return;
+    await settings.set(AI_OPTION_KEYS.captureHintShown, true);
+    const send = () =>
+      aiAssistantWindow?.webContents.send('ai-assistant-notice', {
+        kind: 'accessibility-hint',
+        text:
+          'Tip: CodeV can read the text you have selected, so you do not need to press ⌘C first. ' +
+          'Allow CodeV under System Settings → Privacy & Security → Accessibility, then press ⌃⌘E again. ' +
+          'Until then, ⌃⌘E uses what is on the clipboard.',
+      });
+    if (aiAssistantWindow?.webContents.isLoadingMainFrame()) {
+      aiAssistantWindow.webContents.once('did-finish-load', send);
+    } else {
+      send();
+    }
+  };
+
   // Shortcut callback: AI Insight (Ctrl+Cmd+E)
-  const aiInsightCallback = () => {
-    // Simplified approach: directly read clipboard content
-    const clipboardContent = clipboard.readText().trim();
+  const aiInsightCallback = async () => {
+    // A second press while a capture is running would snapshot the clipboard
+    // mid-copy and restore the wrong contents; ignore it.
+    if (captureInFlight) return;
+    captureInFlight = true;
+    let aiOptions: AIAssistantOptions;
+    let captured: CaptureOutcome;
+    try {
+      aiOptions = await loadAIOptions();
+      captured = await captureForInsight(aiOptions);
+    } finally {
+      captureInFlight = false;
+    }
+    if (isDebug) {
+      console.log(`AI Insight text source: ${captured.source}`);
+    }
+    // The captured selection (named for its original source, the clipboard)
+    const clipboardContent = captured.text;
 
     // Check if clipboard has content
     if (clipboardContent.length > 0) {
@@ -1955,7 +2323,7 @@ const trayToggleEvtHandler = async () => {
       const processCode = () => {
         // Show the window if not visible
         if (!aiAssistantWindow.isVisible()) {
-          showAIAssistantWindow();
+          showAIAssistantWindow(aiOptions.openNearCursor);
         }
 
         // First, try to load existing conversation with matching code content
@@ -2104,8 +2472,10 @@ const trayToggleEvtHandler = async () => {
       }
 
       // Show the window
-      showAIAssistantWindow();
+      showAIAssistantWindow(aiOptions.openNearCursor);
     }
+
+    void maybeSendAccessibilityHint(captured);
 
     // End of the new implementation
   };
@@ -2135,12 +2505,88 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
+  // Shortcut callback: copy the foreground terminal tab's session reference
+  // (Ctrl+Cmd+I). Shows no window and takes no focus: the answer is on the
+  // clipboard and in a notification. Design: src/foreground-session.ts.
+  let copySessionRunning = false;
+  const copySessionCallback = async () => {
+    if (copySessionRunning) return;
+    copySessionRunning = true;
+    let notice: Notice;
+    try {
+      const outcome = await resolveForegroundOutcome({
+        codevFocused: () => BrowserWindow.getFocusedWindow() !== null,
+        codevOnTermTab: () =>
+          !!switcherWindow &&
+          BrowserWindow.getFocusedWindow() === switcherWindow &&
+          switcherVisibleMode === 'terminal',
+        codevShellPid: () => ptyProcess?.pid ?? null,
+        ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+        frontmostBundleId: async () =>
+          (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
+        runScript: (source) => execFileText('osascript', ['-e', source], 5000),
+        liveSessions: async () => (await collectLiveSessions()).live,
+        titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+        referenceOf: async (s) =>
+          (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+      });
+      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      notice = noticeFor(outcome);
+    } catch (error) {
+      console.error('[copy-session]', error);
+      notice = { title: 'No session copied', body: String((error as Error)?.message || error) };
+    } finally {
+      copySessionRunning = false;
+    }
+    if (Notification.isSupported()) {
+      new Notification({ title: notice.title, body: notice.body, silent: true }).show();
+    }
+  };
+
+  // Shortcut callback: the switcher with its command palette open (⌃⌘K).
+  // Same show / bring-to-front / hide branches as the Quick Switcher; the
+  // renderer opens the palette (and leaves the Term tab for the default tab,
+  // since the palette lives in the search box). Pressed again while the
+  // window is in front, the renderer hides it if the palette is open, and
+  // opens the palette otherwise — so ⌃⌘K ⌃⌘K is a toggle, like ⌃⌘R.
+  const commandPaletteCallback = async () => {
+    const defaultTab = await readDefaultTab();
+    const openPalette = (w: BrowserWindow | null, toggle: boolean) =>
+      w?.webContents.send('command-palette-shortcut', { defaultTab, toggle });
+    let window = BrowserWindow.getAllWindows().length === 0 ? null : getSwitcherWindow();
+    if (!window) {
+      switcherWindow = createSwitcherWindow(defaultTab);
+      window = switcherWindow;
+      // A new page has no listener yet: send once it has loaded.
+      window.webContents.once('did-finish-load', () => openPalette(window, false));
+      showSwitcherWindow();
+      return;
+    }
+    if (window.isVisible() && !window.isMinimized()) {
+      if (window.isFocused()) {
+        openPalette(window, true);
+        return;
+      }
+      if (appMode === 'normal') {
+        app.focus({ steal: true });
+      }
+      openPalette(window, false);
+      window.show();
+      window.focus();
+      return;
+    }
+    openPalette(window, false);
+    showSwitcherWindow();
+  };
+
   // Map shortcut keys to their callbacks
   const shortcutCallbacks: Record<string, () => void> = {
     quickSwitcher: quickSwitcherCallback,
     aiInsight: aiInsightCallback,
     aiChat: aiChatCallback,
     terminal: terminalCallback,
+    copySession: copySessionCallback,
+    commandPalette: commandPaletteCallback,
   };
 
   // Register all shortcuts from settings (or defaults)
@@ -2158,12 +2604,11 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
-  const getCurrentShortcuts = async (): Promise<ShortcutSettings> => ({
-    quickSwitcher: ((await settings.get('shortcut-quickSwitcher')) as string) || DEFAULT_SHORTCUTS.quickSwitcher,
-    aiInsight: ((await settings.get('shortcut-aiInsight')) as string) || DEFAULT_SHORTCUTS.aiInsight,
-    aiChat: ((await settings.get('shortcut-aiChat')) as string) || DEFAULT_SHORTCUTS.aiChat,
-    terminal: ((await settings.get('shortcut-terminal')) as string) || DEFAULT_SHORTCUTS.terminal,
-  });
+  const getCurrentShortcuts = async (): Promise<ShortcutSettings> => {
+    const stored: Record<string, unknown> = {};
+    for (const key of SHORTCUT_KEYS) stored[key] = await settings.get(`shortcut-${key}`);
+    return withShortcutDefaults(stored, DEFAULT_SHORTCUTS as ShortcutSettings);
+  };
 
   const syncTrayShortcuts = async () => {
     if (tray) tray.updateShortcuts(await getCurrentShortcuts());
@@ -2235,7 +2680,7 @@ const trayToggleEvtHandler = async () => {
   });
 })();
 
-// use lsof -i:55688 to check server process
+// use lsof -i:55688 to check server process (a test instance logs its port)
 // ref:
 // 1. https://stackoverflow.com/questions/36031465/electron-kill-child-process-exec
 // 2. https://stackoverflow.com/questions/42141191/electron-and-node-on-windows-kill-a-spawned-process
@@ -2249,6 +2694,14 @@ app.once('before-quit', () => {
   // The enrichment cache is written a few seconds after a scan; do not lose
   // the last scan of the run to a quit that lands inside that window.
   flushEnrichmentCache();
+  // An interrupted index update loses only its uncommitted batch.
+  stopTranscriptIndexer();
+  // An archive run stops between files; a half-written copy is a temp file
+  // that is never renamed into place.
+  stopTranscriptArchiver();
+  // Nothing on the tailnet may reach the loopback port once CodeV is not the
+  // one listening on it (docs/remote-access-design.md § Threat model).
+  shutdownRemoteAccess();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2257,7 +2710,8 @@ ipcMain.handle('get-app-version', () => {
 
 // Auto-update IPC handlers
 ipcMain.on('check-for-update', () => {
-  if (!isMAS()) {
+  // A test instance never set up the updater (see the auto-update block).
+  if (!isMAS() && !INSTANCE_NAME) {
     try {
       autoUpdater.checkForUpdates();
     } catch (e) {
@@ -2280,10 +2734,23 @@ ipcMain.handle('get-update-status', () => {
   return lastUpdateStatus;
 });
 
+// Which tab the switcher shows ('projects' | 'sessions' | 'terminal'), as the
+// renderer reports it: the copy-session shortcut reads the Term tab's own
+// shell only when that tab is the one in front.
+let switcherVisibleMode: string | null = null;
+ipcMain.on('switcher-mode', (_event, mode: unknown) => {
+  if (typeof mode === 'string') switcherVisibleMode = mode;
+});
+
 // Terminal (node-pty) IPC handlers
 let ptyProcess: any = null;
 let ptyBuffer: string[] = []; // Buffer output until renderer connects
 let ptyRendererReady = false;
+// When the pty last printed (0 = not yet since this spawn). "Run in Term
+// tab" waits for a printed-then-quiet shell: bytes written while a login
+// shell is still starting are lost (measured: the first run after the Term
+// tab's first show typed nothing).
+let ptyLastOutputAt = 0;
 
 const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: number } = {}) => {
   if (ptyProcess) {
@@ -2291,36 +2758,52 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
     ptyProcess = null;
   }
   ptyBuffer = [];
+  if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
   try {
     const pty = require('node-pty');
-    const shell = process.env.SHELL || '/bin/zsh';
-    const homePath = require('os').homedir();
+    let accountShell: string | null = null;
+    try {
+      accountShell = os.userInfo().shell;
+    } catch {}
+    // A login shell, as Terminal.app and iTerm2 start: under launchd the app's
+    // PATH lacks /usr/local/bin and Homebrew, which only the login files add.
+    const spawnPlan = buildTerminalSpawn({ processEnv: process.env, accountShell });
+    const homePath = os.homedir();
     let cwd = options.cwd || homePath;
     // Try to read working folder from NestJS server
     if (!options.cwd) {
       try {
-        const resp = await fetch('http://localhost:55688/user');
+        const resp = await fetch(`${API_URL}/user`);
         const json = await resp.json();
         if (json?.workingFolder) cwd = json.workingFolder;
       } catch {}
     }
-    ptyProcess = pty.spawn(shell, [], {
+    ptyProcess = pty.spawn(spawnPlan.file, spawnPlan.args, {
       name: 'xterm-256color',
       cols: options.cols || 80,
       rows: options.rows || 24,
       cwd,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: spawnPlan.env,
     });
+    ptyLastOutputAt = 0;
     ptyProcess.onData((data: string) => {
+      ptyLastOutputAt = Date.now();
       if (ptyRendererReady) {
         switcherWindow?.webContents.send('terminal-data', data);
       } else {
         ptyBuffer.push(data);
       }
     });
+    const spawned = ptyProcess;
     ptyProcess.onExit(() => {
+      // A kill-and-respawn fires this after the new pty exists: the handle,
+      // the exit notice and the program status are the new pty's, so leave
+      // them alone. After a plain kill (`terminal-kill` nulls the handle
+      // first) this is still the current pty's exit.
+      if (ptyProcess !== null && ptyProcess !== spawned) return;
       switcherWindow?.webContents.send('terminal-exit');
       ptyProcess = null;
+      if (termProgramStatus.reset()) pushTermStatusChange().catch(() => undefined);
     });
   } catch (e) {
     if (isDebug) {
@@ -2373,6 +2856,24 @@ ipcMain.handle('terminal-is-spawned', () => {
   return ptyProcess !== null;
 });
 
+// The command palette's "Run in Term tab": one line, typed at the shell
+// prompt only (see term-run.ts for why a running program refuses it).
+ipcMain.handle('terminal-run-command', (_event, text: unknown): TermRunResult => {
+  let program: unknown = null;
+  try {
+    program = ptyProcess?.process;
+  } catch {
+    program = null;
+  }
+  const plan = planTermRun(text, {
+    spawned: ptyProcess !== null,
+    program,
+    ready: shellSettled(ptyLastOutputAt, Date.now()),
+  });
+  if (plan.write !== null) ptyProcess?.write(plan.write);
+  return plan.result;
+});
+
 ipcMain.on('terminal-kill', () => {
   if (ptyProcess) {
     ptyProcess.kill();
@@ -2392,17 +2893,142 @@ ipcMain.on('set-login-item-settings', (_event, openAtLogin: boolean) => {
 // Session status hooks
 let statusWatcherCleanup: (() => void) | null = null;
 
+// OSC 7501 (Program Status) from the Term tab: the program's own state for
+// the session running there, laid over the hook statuses. Precedence and
+// lifetime: src/program-status.ts (mergeTermStatus) and
+// src/term-program-status.ts; design: docs/session-status-hooks-design.md.
+const termProgramStatus = new TermProgramStatus({
+  shellPid: () => ptyProcess?.pid ?? null,
+  ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+  liveSessions: async () => (await collectLiveSessions()).live,
+  readRegistrations: readSessionRegistrations,
+  isAlive: pidAlive,
+  now: () => Date.now(),
+});
+
+const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> =>
+  mergeTermStatus(hookStatuses, termProgramStatus.current());
+
+// Notch pill (issue #118, Settings → Sessions, off by default): a small pill
+// at the top of the screen while a running session needs the user. It reads
+// the same statuses as the dots; src/notch-pill-window.ts.
+const notchPillLiveSessions = async (): Promise<Map<string, PillSession>> => {
+  const out = new Map<string, PillSession>();
+  const { activeMap, vscodeSessions } = await detectActiveSessions();
+  if (activeMap.size === 0) return out;
+  const rows = new Map<string, any>();
+  for (const s of [...getSessionsByIds(Array.from(activeMap.keys())), ...vscodeSessions]) {
+    if (!rows.has(s.sessionId)) rows.set(s.sessionId, s);
+  }
+  for (const [sessionId, pid] of activeMap) {
+    const row = rows.get(sessionId);
+    const project: string = row?.project ?? '';
+    out.set(sessionId, {
+      sessionId,
+      project,
+      pid,
+      accountLabel: row?.accountLabel,
+      titleCandidates: () => [
+        sessionTitleOf(sessionId, project, row?.accountLabel),
+        row?.firstUserMessage,
+        row?.projectName,
+      ],
+    });
+  }
+  return out;
+};
+
+const notchPill = new NotchPill({
+  url: NOTCH_PILL_WINDOW_WEBPACK_ENTRY,
+  preload: SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY,
+  title: instanceTitle('CodeV Notch Pill', INSTANCE_NAME),
+  liveSessions: notchPillLiveSessions,
+  // The Sessions tab's own switch path, for a running session.
+  open: (s, title) =>
+    void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
+});
+
+/** The statuses the dots are drawn from: to the Sessions tab and the pill. */
+const publishStatuses = (statuses: Record<string, any>) => {
+  switcherWindow?.webContents.send('session-statuses-updated', statuses);
+  notchPill.update(statuses);
+};
+
+const readStatusesObject = (): Record<string, any> => {
+  const obj: Record<string, any> = {};
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
+  return obj;
+};
+
+const initNotchPill = async () => {
+  try {
+    if ((await settings.get('notch-pill')) !== true) return; // default: off
+    notchPill.setEnabled(true);
+    if ((await settings.get('session-status-hooks')) !== false) {
+      notchPill.update(withTermStatus(readStatusesObject()));
+    }
+  } catch (err) {
+    console.error('[notch-pill] init failed:', err);
+  }
+};
+
+ipcMain.handle('get-notch-pill-enabled', async () => (await settings.get('notch-pill')) === true);
+
+ipcMain.on('set-notch-pill-enabled', async (_event, enabled: unknown) => {
+  const on = enabled === true;
+  await settings.set('notch-pill', on);
+  notchPill.setEnabled(on);
+  if (on && (await settings.get('session-status-hooks')) !== false) {
+    notchPill.update(withTermStatus(readStatusesObject()));
+  }
+});
+
+ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(sessionId));
+ipcMain.on('notch-pill-interactive', (_event, on: unknown) => notchPill.setInteractive(on));
+
+/**
+ * Push the statuses after a Term-tab report. With Session Status off there
+ * are no dots at all, the program-reported one included.
+ */
+const pushTermStatusChange = async () => {
+  if ((await settings.get('session-status-hooks')) === false) return;
+  publishStatuses(withTermStatus(readStatusesObject()));
+};
+
+ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
+  if (typeof payload !== 'string') return;
+  termProgramStatus
+    .report(payload)
+    .then((changed) => (changed ? pushTermStatusChange() : undefined))
+    .catch((err) => console.error('[program-status]', err));
+});
+
+/**
+ * The hook script and its registration in every account's settings.json are
+ * shared with the installed app; a test instance only reads the status files
+ * they produce.
+ */
+const installStatusHooks = () => {
+  if (INSTANCE_NAME) {
+    console.log(
+      '[instance] test instance: not writing ~/.claude/codev-status-hook*.sh or their settings.json registration',
+    );
+    return;
+  }
+  installHooks();
+};
+
 const initSessionStatusHooks = async () => {
   try {
     const enabled = (await settings.get('session-status-hooks')) !== false; // default: true
     if (enabled) {
-      installHooks();
+      installStatusHooks();
       // Start watching for status changes
       if (!statusWatcherCleanup) {
         statusWatcherCleanup = watchStatusDir((statuses) => {
           const obj: Record<string, any> = {};
           statuses.forEach((v, k) => { obj[k] = v; });
-          switcherWindow?.webContents.send('session-statuses-updated', obj);
+          publishStatuses(withTermStatus(obj));
         });
       }
     }
@@ -2411,6 +3037,43 @@ const initSessionStatusHooks = async () => {
   }
 };
 
+// Transcript archive (Settings → Sessions). Off by default.
+ipcMain.handle('get-transcript-archive-status', () => transcriptArchiveStatus());
+
+// "Archive transcripts now" (command palette): start a run in the background
+// (a no-op while one is going or the setting is off) and answer at once.
+ipcMain.handle('run-transcript-archive-now', () => {
+  void runTranscriptArchiveNow();
+  return transcriptArchiveStatus();
+});
+
+ipcMain.handle('set-transcript-archive-enabled', async (_event, on: unknown) => {
+  const enabled = on === true;
+  await settings.set('transcript-archive', enabled);
+  setTranscriptArchiveEnabled(enabled);
+  return transcriptArchiveStatus();
+});
+
+// Settings → Sessions: is the status hook in place (#93)? Read-only; the
+// Reinstall button goes through the start-up installer and nothing else, and
+// a test instance refuses it (the hook is the installed app's).
+const statusHooksEnabled = async () => (await settings.get('session-status-hooks')) !== false;
+ipcMain.handle('get-status-hook-health', async () => ({
+  health: checkHookHealth(),
+  enabled: await statusHooksEnabled(),
+  testInstance: !!INSTANCE_NAME,
+}));
+
+ipcMain.handle('reinstall-status-hooks', async () => {
+  const result = await reinstallHooks({
+    testInstance: !!INSTANCE_NAME,
+    enabled: statusHooksEnabled,
+    install: installHooks,
+  });
+  if (result.ok) console.log('[status-hooks] reinstalled from Settings');
+  return { ...result, enabled: await statusHooksEnabled(), testInstance: !!INSTANCE_NAME };
+});
+
 ipcMain.handle('get-session-status-hooks-enabled', async () => {
   return (await settings.get('session-status-hooks')) !== false;
 });
@@ -2418,22 +3081,30 @@ ipcMain.handle('get-session-status-hooks-enabled', async () => {
 ipcMain.on('set-session-status-hooks-enabled', async (_event, enabled: boolean) => {
   await settings.set('session-status-hooks', enabled);
   if (enabled) {
-    installHooks();
+    installStatusHooks();
     if (!statusWatcherCleanup) {
       statusWatcherCleanup = watchStatusDir((statuses) => {
         const obj: Record<string, any> = {};
         statuses.forEach((v, k) => { obj[k] = v; });
-        switcherWindow?.webContents.send('session-statuses-updated', obj);
+        publishStatuses(withTermStatus(obj));
       });
     }
+    // The watcher speaks only on the next change; the pill needs the current
+    // state now (the Sessions tab asks for it itself).
+    notchPill.update(withTermStatus(readStatusesObject()));
   } else {
-    removeHooks();
+    if (INSTANCE_NAME) {
+      console.log('[instance] test instance: not removing the Claude Code status hook');
+    } else {
+      removeHooks();
+    }
     if (statusWatcherCleanup) {
       statusWatcherCleanup();
       statusWatcherCleanup = null;
     }
     // Clear renderer dots immediately
     switcherWindow?.webContents.send('session-statuses-updated', {});
+    notchPill.clear();
   }
 });
 
@@ -2453,7 +3124,9 @@ ipcMain.handle('get-session-statuses', async () => {
       console.log('[session-status] activeMap keys:', Array.from(activeMap.keys()));
       console.log('[session-status] status files:', Object.keys(obj));
     }
-    cleanupStaleStatuses(new Set(activeMap.keys()));
+    // The status dir belongs to the installed app's hook; a test instance
+    // neither deletes from it nor writes to it (scanned statuses stay in memory).
+    if (!INSTANCE_NAME) cleanupStaleStatuses(new Set(activeMap.keys()));
     const allSessions = readClaudeSessions(500); // hoisted out of loop
     // Merge VS Code sessions for status scanning
     const allKnown = [...allSessions, ...vscodeSessions];
@@ -2489,14 +3162,17 @@ ipcMain.handle('get-session-statuses', async () => {
       scanned.forEach((v, k) => {
         obj[k] = { status: v, timestamp: Math.floor(Date.now() / 1000) };
         // Persist scanned status to file so fs.watch treats all statuses uniformly
-        writeStatusFile(k, v as string);
+        if (!INSTANCE_NAME) writeStatusFile(k, v as string);
       });
     }
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
   }
 
-  return obj;
+  const merged = withTermStatus(obj);
+  // The pill sees what the dots see, the JSONL scan's statuses included.
+  notchPill.update(merged);
+  return merged;
 });
 
 ipcMain.handle('get-app-mode', async () => {
@@ -2623,6 +3299,17 @@ ipcMain.handle('search-claude-sessions', (_event, query: string) => {
   return searchClaudeSessions(query);
 });
 
+// `text:` queries: the full-text index proposes and orders the sessions, the
+// rest of the query filters them (claude-session-utility.ts).
+ipcMain.handle('search-transcripts', (_event, query: string) => {
+  if (typeof query !== 'string') {
+    return { ok: false, reason: 'error', message: 'bad query' };
+  }
+  return searchTranscriptSessions(query, searchTranscriptIndex);
+});
+
+ipcMain.handle('get-transcript-index-status', () => transcriptIndexStatus());
+
 ipcMain.handle('get-sessions-by-ids', (_event, ids: string[]) => {
   if (!Array.isArray(ids)) return [];
   return getSessionsByIds(
@@ -2697,20 +3384,25 @@ ipcMain.handle('get-session-marks', () => {
   return { ...read.marks, known: read.known };
 });
 
-ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string }) => {
+ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) => {
   if (!sessionId || typeof sessionId !== 'string') {
     return { ok: false, error: 'invalid sessionId' };
   }
-  const res = mutateSessionMarks((prev) =>
-    withPin(prev, sessionId, {
+  const res = mutateSessionMarks((prev) => {
+    const pinned = withPin(prev, sessionId, {
       pinnedAt: new Date().toISOString(),
       cwd: typeof info?.cwd === 'string' ? info.cwd : '',
       accountLabel:
         typeof info?.accountLabel === 'string'
           ? info.accountLabel
           : undefined,
-    }),
-  );
+    });
+    // Pin straight into a group (⌘G on an unpinned row): one write, so a
+    // refusal cannot leave the session pinned but ungrouped.
+    return info?.group === undefined
+      ? pinned
+      : withPinGroup(pinned, [sessionId], info.group);
+  });
   if (!res.known) {
     // The store exists but could not be read. Writing now would overwrite it
     // with an empty set plus this one change, erasing every other mark.
@@ -2737,6 +3429,84 @@ ipcMain.handle('unpin-session', (_event, sessionId: string) => {
   const marks = res.marks;
   console.log('[session-marks] unpin', sessionId, 'pins:', Object.keys(marks.pins).length);
   return { ok: true, marks };
+});
+
+// "Unpin all": the renderer sends the ids it showed when the user confirmed,
+// and gets back the removed records, which it holds for the undo.
+ipcMain.handle('unpin-sessions', (_event, sessionIds: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0)
+  ) {
+    return { ok: false, error: 'invalid sessionIds' };
+  }
+  const res = unpinManySessionMarks(sessionIds as string[]);
+  if (!res.known) {
+    console.warn('[session-marks] unpin-all refused: store unreadable', sessionIds.length);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log(
+    '[session-marks] unpin-all',
+    Object.keys(res.removed).length,
+    'of',
+    sessionIds.length,
+    'pins left:',
+    Object.keys(res.marks.pins).length,
+  );
+  return { ok: true, marks: res.marks, removed: res.removed };
+});
+
+ipcMain.handle('restore-pins', (_event, removed: unknown) => {
+  const res = restoreSessionPins(removed);
+  if (!res.known) {
+    console.warn('[session-marks] restore-pins refused: store unreadable');
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
+});
+
+// Pin groups (item 18). A group is the name each pin carries; these three
+// rewrite that name and never add or remove a pin.
+const groupResult = (what: string, res: { marks: { pins: Record<string, unknown> }; known: boolean }) => {
+  if (!res.known) {
+    console.warn(`[session-marks] ${what} refused: store unreadable`);
+    return { ok: false, error: 'marks store unreadable' };
+  }
+  console.log('[session-marks]', what, 'pins:', Object.keys(res.marks.pins).length);
+  return { ok: true, marks: res.marks };
+};
+
+ipcMain.handle('set-pin-group', (_event, sessionIds: unknown, group: unknown) => {
+  if (
+    !Array.isArray(sessionIds) ||
+    !sessionIds.every((id) => typeof id === 'string' && id.length > 0) ||
+    (group !== null && typeof group !== 'string')
+  ) {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'set-pin-group',
+    mutateSessionMarks((prev) => withPinGroup(prev, sessionIds as string[], group)),
+  );
+});
+
+ipcMain.handle('rename-pin-group', (_event, from: unknown, to: unknown) => {
+  if (typeof from !== 'string' || typeof to !== 'string') {
+    return { ok: false, error: 'invalid arguments' };
+  }
+  return groupResult(
+    'rename-pin-group',
+    mutateSessionMarks((prev) => withRenamedGroup(prev, from, to)),
+  );
+});
+
+ipcMain.handle('delete-pin-group', (_event, group: unknown) => {
+  if (typeof group !== 'string') return { ok: false, error: 'invalid arguments' };
+  return groupResult(
+    'delete-pin-group',
+    mutateSessionMarks((prev) => withoutGroup(prev, group)),
+  );
 });
 
 ipcMain.handle('hide-session', (_event, sessionId: string) => {
@@ -2847,6 +3617,36 @@ ipcMain.handle('get-live-sessions', async () => {
   }
 });
 
+// A session whose terminal is gone (#94): stop its process, only after an
+// explicit "Stop" in a dialog, and only if a fresh report still says so
+// before and after the question (src/terminal-gone.ts).
+ipcMain.handle('stop-terminal-gone-session', async (_event, pid: unknown, sessionId: unknown, title: unknown) =>
+  stopTerminalGoneSession(pid, sessionId, {
+    collect: () => collectLiveSessions(),
+    confirm: async (target) => {
+      const label = typeof title === 'string' && title.trim() ? `"${title.trim().slice(0, 80)}"` : `in ${target.cwd || 'an unknown folder'}`;
+      const options = {
+        type: 'warning' as const,
+        buttons: ['Cancel', 'Stop process'],
+        defaultId: 0,
+        cancelId: 0,
+        message: `Stop the Claude Code process ${target.pid}?`,
+        detail:
+          `The session ${label} is running, but the terminal it was started in is closed, so nothing can type into it. ` +
+          'Stopping it sends SIGTERM, as closing a terminal does. The transcript is kept: you can resume the session afterwards.',
+      };
+      const window = getSwitcherWindow();
+      const { response } = window
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options);
+      return response === 1;
+    },
+    kill: (pid) => {
+      process.kill(pid, 'SIGTERM');
+    },
+  }),
+);
+
 ipcMain.handle('detect-active-sessions', async () => {
   const { activeMap, vscodeSessions, entrypoints } = await detectActiveSessions();
   return {
@@ -2886,10 +3686,11 @@ ipcMain.handle('scan-closed-vscode-sessions', async (_event, activeSessionIds: s
   return scanClosedVSCodeSessions(new Set(activeSessionIds), vsCodeIndex);
 });
 
-ipcMain.on(
-  'open-claude-session',
-  async (
-    _event,
+/**
+ * Switch to a session (a running one) or resume it: the Sessions tab's
+ * click, and the notch pill's.
+ */
+const handleOpenClaudeSession = async (
     sessionId: string,
     projectPath: string,
     isActive: boolean,
@@ -2897,6 +3698,8 @@ ipcMain.on(
     customTitle?: string,
     accountLabel?: string,
     stamp?: unknown,
+    // ⌘↩ on a Claude Desktop row (issue #167): resume in the terminal.
+    inTerminal = false,
   ) => {
     // The path is embedded in shell and AppleScript strings by every
     // launcher; refuse one that could end either literal (see isSafeLaunchPath).
@@ -2948,13 +3751,63 @@ ipcMain.on(
       customTitle,
       label,
       timing,
+      inTerminal,
     )
       .then(() => timing?.settle(true))
       .catch((err) => {
         timing?.settle(false);
         console.error('[open-claude-session] launch failed:', err);
       });
-  },
+  };
+
+ipcMain.on(
+  'open-claude-session',
+  (
+    _event,
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    activePid?: number,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    void handleOpenClaudeSession(
+      sessionId,
+      projectPath,
+      isActive,
+      activePid,
+      customTitle,
+      accountLabel,
+      stamp,
+    ),
+);
+
+// ⌘↩ / ⌘-click on a Claude Desktop row, and the palette's "Resume in a
+// terminal" (issue #167): `claude --resume` in the configured terminal
+// instead of Desktop's deep link. `isActive` is passed so openSession can
+// refuse a session Desktop is running (two writers of one transcript).
+ipcMain.on(
+  'resume-session-in-terminal',
+  (
+    _event,
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    void handleOpenClaudeSession(
+      sessionId,
+      projectPath,
+      !!isActive,
+      undefined,
+      customTitle,
+      accountLabel,
+      stamp,
+      true,
+    ),
 );
 
 // Resume every member of a saved list that is not running (issue #145).
@@ -2983,12 +3836,16 @@ ipcMain.handle(
   },
 );
 
-ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string) => {
+ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string, terminalOverride?: unknown) => {
   if (!existsSync(projectPath)) {
     console.log('[launch-new-claude-session] path does not exist:', projectPath);
     return;
   }
-  const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
+  // The command palette may name a terminal for this one launch; anything
+  // not on the list falls back to the setting.
+  const terminalApp = isLaunchTerminal(terminalOverride)
+    ? terminalOverride
+    : (((await settings.get('session-terminal-app')) || 'iterm2') as string);
   const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
   launchNewClaudeSession(projectPath, terminalApp, terminalMode, accountLabel);
 });
@@ -3039,13 +3896,178 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
   return true;
 });
 
+// ── Conversation view (⌘O): transcript pages and replies ──────────────────
+// The renderer gets the transcript path from the first page and passes it
+// back for "load earlier" and the tail poll; every read re-checks that the
+// path is a transcript (isReadableTranscriptFile, symlinks resolved), so these are not
+// read-any-file calls.
+const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
+
+ipcMain.handle(
+  'transcript-open',
+  async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    try {
+      const identity = await getSessionIdentity(
+        sessionId,
+        typeof project === 'string' ? project : '',
+        typeof accountLabel === 'string' ? accountLabel : undefined,
+      );
+      let file = identity?.transcriptPath ?? null;
+      let archived = false;
+      if (!file) {
+        // Gone, but maybe archived: read a decompressed copy in the
+        // archive's view cache — nothing is restored for a read.
+        const loc = locateSessionTranscript(
+          sessionId,
+          typeof project === 'string' ? project : '',
+          typeof accountLabel === 'string' ? accountLabel : undefined,
+        );
+        if (loc && !isLiveTranscript(loc)) {
+          file = materializeForView(loc);
+          archived = true;
+        }
+      }
+      if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
+        return { path: null, page: null };
+      }
+      return { path: file, page: readTranscriptPage(file), archived };
+    } catch (error) {
+      console.error('[transcript-open]', error);
+      return null;
+    }
+  },
+);
+
+ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
+  try {
+    return readTranscriptPage(file, { before });
+  } catch (error) {
+    console.error('[transcript-earlier]', error);
+    return null;
+  }
+});
+
+ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
+  try {
+    return readTranscriptTail(file, after);
+  } catch (error) {
+    console.error('[transcript-tail]', error);
+    return null;
+  }
+});
+
+// ── Conversation view: memory changes (memsaga) ──────────────────────────
+// The commits memsaga made for one session, and one commit's diff. Both are
+// scoped to the session id (validated as a UUID in memsaga-changes.ts), and
+// a diff is only of a commit of that session. Null hides the tab. Nothing
+// here is logged: these are the user's private memory files.
+ipcMain.handle('memsaga-changes', async (_event, sessionId: unknown) => {
+  if (typeof sessionId !== 'string') return null;
+  try {
+    return await listSessionChanges(sessionId);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) => {
+  if (typeof sessionId !== 'string' || typeof sha !== 'string') return null;
+  try {
+    return await readSessionCommitDiff(sessionId, sha);
+  } catch {
+    return null;
+  }
+});
+
+// The pty half of reply delivery: CodeV's own Term tab lives in this file.
+setReplyDeps(
+  createReplyDeps({
+    codevPtyTty: () => {
+      const name = ptyProcess?.ptsName;
+      return typeof name === 'string' && name ? name.replace(/^\/dev\//, '') : null;
+    },
+    writeCodevPty: (data: string) => {
+      if (!ptyProcess) return false;
+      ptyProcess.write(data);
+      return true;
+    },
+    runInCodevPty: async (command: string) => {
+      // Never interrupt a claude already running in the Term tab (the
+      // new-session launcher Ctrl-C's it; a reply must not).
+      const name = ptyProcess?.ptsName;
+      if (typeof name === 'string' && name) {
+        try {
+          const { execFileSync } = require('child_process');
+          const found = execFileSync('pgrep', ['-t', name.replace(/^\/dev\//, ''), '-x', 'claude'], {
+            encoding: 'utf-8',
+          }).trim();
+          if (found) return false;
+        } catch {
+          // pgrep exits 1 when nothing matches
+        }
+        // And type only at the shell's own prompt: the command line goes to
+        // the tab's foreground process, which may be an editor, a REPL, ssh
+        // or a claude pgrep does not know by name (tty-foreground.ts).
+        try {
+          const shellPid = ptyProcess?.pid;
+          if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
+        } catch {
+          return false;
+        }
+      }
+      showSwitcherWindow();
+      switcherWindow?.webContents.send('switch-to-terminal');
+      if (!ptyProcess) {
+        await spawnTerminal();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (!ptyProcess) return false;
+      ptyProcess.write(`${command}\n`);
+      return true;
+    },
+    terminalSettings: async () => ({
+      app: ((await settings.get('session-terminal-app')) || 'iterm2') as string,
+      mode: ((await settings.get('session-terminal-mode')) || 'tab') as string,
+    }),
+    hooksEnabled: async () => (await settings.get('session-status-hooks')) !== false,
+  }),
+);
+
+ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
+  if (!target || typeof target !== 'object') {
+    return { ok: false, via: 'error', message: 'No session.' };
+  }
+  const t = target as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const project = str(t.project);
+  return deliverReply(
+    {
+      sessionId: str(t.sessionId) ?? '',
+      // The resume path embeds it in launch commands (see isSafeLaunchPath).
+      project: project && isSafeLaunchPath(project) ? project : undefined,
+      accountLabel: str(t.accountLabel),
+      // The state the person confirmed (a confirmKey), never a bare `true`.
+      confirmBusy: str(t.confirmBusy),
+      resumeIfNotRunning: t.resumeIfNotRunning === true,
+    },
+    typeof text === 'string' ? text : '',
+  );
+});
+
 ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
-  const { titles, branches, prLinks, recaps } = await loadSessionEnrichment(sessions);
+  const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);
   return {
     titles: Object.fromEntries(titles),
     branches: Object.fromEntries(branches),
     prLinks: Object.fromEntries(prLinks),
     recaps: Object.fromEntries(recaps),
+    expired: Object.fromEntries(expired),
+    archived: Object.fromEntries(archived),
   };
 });
 

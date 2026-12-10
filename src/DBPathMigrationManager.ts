@@ -32,8 +32,31 @@ async function prisma(...args: any[]) {
 
   const env = { ...process.env, PATH: `${process.env.PATH}:/usr/local/bin` };
 
+  // Wait for it: the local server starts right after the migration, and a
+  // fresh database queried before `migrate` has made its tables fails every
+  // request ("The table `main.AIAssistantSettings` does not exist", seen in
+  // a fresh dev worktree). Bounded, so a migration that hangs cannot keep
+  // the app from starting; it then races as it always did.
   const child = fork(command, args, { env });
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      DBPathMigrationManager.migrateError += ';timed out waiting for prisma;';
+      resolve();
+    }, MIGRATION_WAIT_MS);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    child.once('exit', done);
+    child.once('error', (err) => {
+      DBPathMigrationManager.migrateError += `;${err};`;
+      done();
+    });
+  });
 }
+
+/** How long startup waits for `prisma migrate` before going on without it. */
+const MIGRATION_WAIT_MS = 60_000;
 
 /** NOTE: only use for packaged app */
 export class DBPathMigrationManager {

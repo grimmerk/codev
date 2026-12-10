@@ -121,10 +121,10 @@ Characteristics:
 When a session becomes idle (Stop hook → fs.watch → status update):
 1. fs.watch fires (debounced 50ms to avoid 3-6x duplicate triggers on macOS)
 2. Status update sent to renderer with `{status, timestamp}` per session
-3. Renderer compares status timestamp vs last fetch timestamp (avoids unreliable working→idle transition detection)
+3. Renderer compares each session's idle timestamp with the one it last saw (`sessionsTurnedIdle`, src/idle-refresh.ts): only a session whose idle time moved forward just ended a turn. The first snapshot is the baseline — every push carries every session, and comparing against "never fetched" once stamped every idle session "just now" (fixed 2026-12)
 4. After 300ms delay (ensures JSONL fully flushed): `refreshSessionPreview()` reads `tail -n 100`
 5. Single tail read extracts both last user message + last assistant message
-6. Updates `assistantResponses`, `lastUserMessage`, `lastTimestamp`, and re-sorts session list
+6. Updates `assistantResponses`, `lastUserMessage`, `lastTimestamp` (the transcript's last record time, else the Stop hook's; never earlier than before), and re-sorts session list
 
 ### Layer 9: Launch New Session
 

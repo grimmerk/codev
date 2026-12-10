@@ -1,5 +1,5 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
-import { FC, Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
 import Highlighter from 'react-highlight-words';
 import Select, { components, OptionProps } from 'react-select';
@@ -7,10 +7,14 @@ import { HoverButton } from './HoverButton';
 import PopupDefaultExample from './popup';
 import {
   identityTargetOf,
+  IdentityTarget,
+  MenuItem,
   sessionRowKey,
   useSessionIdentityUi,
 } from './session-identity-ui';
-import type { LiveRowInfo } from './session-list-view';
+import { IdleSeen, sessionsTurnedIdle } from './idle-refresh';
+import type { LiveRowInfo, PinSection } from './session-list-view';
+import { collapsedGroupAbove, groupAtRow, type RowGroup } from './row-groups';
 import type { SessionList, SessionListMember } from './session-lists';
 import {
   buildSessionListView,
@@ -20,14 +24,19 @@ import {
 import {
   compileQuery,
   emptyQuery,
+  hasFullText,
   highlightNeedles,
   isEmptyQuery,
+  matchedInTitle,
   matchesSessionId,
   parseQuery,
+  rendererOnlyQuery,
   sessionRepos,
+  titleMatchesFirst,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
+import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 import {
   asUserPrompt,
   DEFAULT_SESSION_PREVIEW,
@@ -36,13 +45,45 @@ import {
   SessionPreviewSettings,
   userPromptLines,
 } from './session-preview';
+import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
+import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
+import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
+import { deriveDotStatuses, sameStatuses } from './session-dot-status';
+import {
+  LIVE_PREVIEW_INTERVAL_MS,
+  mergeChangedResponses,
+  workingSessionsToRefresh,
+} from './live-preview';
+import { blockedLineOf, programStatusTip } from './program-status';
+import { formatAccelerator } from './key-labels';
+import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
+import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
+import { sessionsEmptyMessage } from './sessions-empty-state';
+import { CommandPalette } from './command-palette-ui';
+import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
+import {
+  COMMAND_IDS,
+  CommandActions,
+  CommandState,
+  interpretSearchBox,
+  MRU_KEY,
+  parseMru,
+  pushMru,
+  SettingsSection,
+} from './commands';
 
 type LiveReport = Awaited<ReturnType<Window['electronAPI']['getLiveSessions']>>;
 /** One session's search result detail: hits, their time, and which fields matched. */
 type SearchHit = Awaited<
   ReturnType<Window['electronAPI']['searchClaudeSessions']>
 >['snippets'][string];
+/** A `text:` search's answer, for the query that asked it. */
+type FullTextState = {
+  query: string;
+  pending: boolean;
+  response: Awaited<ReturnType<Window['electronAPI']['searchTranscripts']>> | null;
+};
 type ListsResponse = Awaited<ReturnType<Window['electronAPI']['getSessionLists']>>;
 /** Shape every list mutation returns (save / delete / rename). */
 type ListsWriteResult = {
@@ -53,7 +94,8 @@ type ListsWriteResult = {
 
 type SwitcherMode = 'projects' | 'sessions' | 'terminal';
 // import { fetchVSCodeBasedOpenedWindows, SERVER_URL, deleteRecentProjectRecord } from "./vscode-based-ide-utility"
-export const SERVER_URL = 'http://localhost:55688';
+// The local server's URL, from main via the preload (src/instance.ts).
+export const SERVER_URL = window.electronAPI.serverUrl;
 
 // The matched-prompt line answers "why is this row here". It used to be #999
 // with a U+2315 marker unreadable at 11px (reported as "•" and then "ρ" by the
@@ -108,7 +150,7 @@ const SNIPPET_MARKER_STYLE = {
 // requires scrolling back to the boundary row.
 const MINOR_FOLD_HEADER_STYLE = {
   padding: '6px 10px 4px 24px',
-  color: '#777',
+  color: HINT_TEXT_COLOR,
   fontSize: '12px',
   cursor: 'pointer',
   position: 'sticky',
@@ -155,6 +197,44 @@ const PINNED_ONLY_CHIP_STYLE = {
   backgroundColor: 'transparent',
 } as const;
 
+// "unpin all" once armed: the same chip in the destructive colour the
+// saved-list delete uses, so the second click reads as the dangerous one.
+const UNPIN_ALL_CONFIRM_STYLE = {
+  ...PINNED_ONLY_CHIP_STYLE,
+  border: '1px solid #e07a5f',
+  color: '#e07a5f',
+} as const;
+
+// Sub-header of a named pin group inside the pinned zone (item 18): the
+// pinned header's colour, one step quieter and indented under it.
+const PIN_GROUP_HEADER_STYLE = {
+  ...PINNED_HEADER_STYLE,
+  padding: '4px 10px 1px 34px',
+  color: '#b0913a',
+  fontSize: '11px',
+} as const;
+
+// localStorage key: the names of the pin groups folded under their header.
+const PIN_GROUPS_COLLAPSED_KEY = 'codev-pin-groups-collapsed';
+
+// localStorage key: the `by project` chip (#153), remembered across runs.
+// Which project groups are folded is remembered for the app run only.
+const BY_PROJECT_KEY = 'codev-sessions-by-project';
+
+const PROJECT_GROUP_HEADER_STYLE = {
+  padding: '6px 10px 1px 24px',
+  color: '#9aa8b8',
+  fontSize: '11px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  cursor: 'pointer',
+  userSelect: 'none',
+} as const;
+
+// How long "Unpinned N sessions · Undo" stays up after an unpin-all.
+const UNPIN_ALL_UNDO_MS = 10_000;
+
 const PINNED_ONLY_CHIP_ACTIVE_STYLE = {
   ...PINNED_ONLY_CHIP_STYLE,
   border: '1px solid #c9a227',
@@ -188,6 +268,12 @@ const LISTS_CHIP_STYLE = {
   border: '1px solid #4a6a8a',
   color: '#9DC8E0',
 } as const;
+
+// A search-row chip that is not in use keeps its width, so the search box
+// does not change size when it appears (docs/ui-ux-review-2026-12.md, P6).
+// `visibility: hidden` also takes it out of the tab order and the
+// accessibility tree.
+const RESERVED_CHIP_HIDDEN = { visibility: 'hidden', pointerEvents: 'none' } as const;
 
 const LISTS_CHIP_ACTIVE_STYLE = {
   ...LISTS_CHIP_STYLE,
@@ -264,6 +350,9 @@ const LIVE_INFO_STYLE = {
   whiteSpace: 'nowrap',
 } as const;
 
+/** The row chip of a session whose terminal is closed (#94). */
+const TERMINAL_GONE_HINT =
+  'Running, but the terminal it was started in is closed — nothing can type into it, and switching cannot find a window. Right-click → Stop process… (asks first), then resume it.';
 const LIVE_WARN_STYLE = {
   ...LIVE_INFO_STYLE,
   color: '#e0b060',
@@ -314,6 +403,25 @@ const globalStyles = `
     width: 100vw;
     padding: 0;
     margin: 0;
+  }
+
+  /* The search placeholder teaches the text: and > prefixes, so it has to
+     be readable: Chromium's default grey is 3.5:1 on the #2d2d2d field. */
+  input::placeholder {
+    color: ${RAISED_HINT_TEXT_COLOR};
+  }
+
+  /* A pin group's rename / ungroup / unpin chips appear on hover or when one
+     of them has keyboard focus (review P5): three chips on every group header
+     competed with the rows. An armed chip ("unpin 3?") stays up. Opacity, not
+     display, so they keep their place and stay in the tab order. */
+  .codev-pin-group-actions {
+    opacity: 0;
+  }
+  .codev-pin-group-header:hover .codev-pin-group-actions,
+  .codev-pin-group-actions:focus-within,
+  .codev-pin-group-actions[data-armed] {
+    opacity: 1;
   }
 
   /* The whole saved-list row is the click target; say so on hover. */
@@ -451,13 +559,7 @@ const THEME = {
 
 /** Enhanced option label formatter - horizontal layout for higher information density */
 /** Convert Electron accelerator to macOS symbol string (e.g. "Command+Control+R" → "⌃⌘R") */
-const acceleratorToSymbols = (acc: string): string =>
-  acc
-    .replace(/Command/g, '⌘')
-    .replace(/Control/g, '⌃')
-    .replace(/Alt/g, '⌥')
-    .replace(/Shift/g, '⇧')
-    .replace(/\+/g, '');
+const acceleratorToSymbols = (acc: string): string => formatAccelerator(acc);
 
 let _homeDir = '';
 let _homePrefix = '';
@@ -567,40 +669,6 @@ const formatUptime = (sec: number): string => {
   if (d > 0) return `${d}d${h}h`;
   if (h > 0) return `${h}h${String(m).padStart(2, '0')}m`;
   return `${m}m`;
-};
-
-// A `working` status file that no hook has touched for this long is a
-// session parked at a prompt Claude Code fires no hook for — the context-
-// limit "new task? /clear …" prompt (issue #110) is the known case. Ten
-// minutes is longer than any tool call this app has seen finish, and the
-// cost of being wrong is one dot that is green a little early.
-const STALE_WORKING_SEC = 10 * 60;
-
-/** The dot colour for one status entry, with the stale-working rule applied. */
-const dotStatus = (v: { status?: string; timestamp?: number } | string): string => {
-  if (typeof v !== 'object' || !v) return v as string;
-  const status = v.status ?? '';
-  if (
-    status === 'working' &&
-    typeof v.timestamp === 'number' &&
-    v.timestamp > 0 &&
-    Date.now() / 1000 - v.timestamp > STALE_WORKING_SEC
-  ) {
-    return 'idle';
-  }
-  return status;
-};
-
-/** Every status entry through `dotStatus`. */
-const deriveDotStatuses = (raw: Record<string, any>): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const [id, v] of Object.entries(raw)) out[id] = dotStatus(v);
-  return out;
-};
-
-const sameStatuses = (a: Record<string, string>, b: Record<string, string>): boolean => {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
 };
 
 const formatMb = (kb: number): string => {
@@ -739,9 +807,13 @@ function SwitcherApp() {
   const ref = useRef(null);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
   const ignoreMouseEnterRef = useRef(false);
+  // The command palette's input (command-palette-ui.tsx), while it is open.
+  const paletteInputRef = useRef<HTMLInputElement>(null);
   const forceFocusOnInput = () => {
     if (modeRef.current === 'terminal') return; // terminal handles its own focus
-    if (modeRef.current === 'sessions') {
+    if (paletteInputRef.current) {
+      paletteInputRef.current.focus();
+    } else if (modeRef.current === 'sessions') {
       sessionSearchRef.current?.focus();
     } else {
       ref.current?.focus();
@@ -756,6 +828,11 @@ function SwitcherApp() {
     return (m === 'sessions' || m === 'terminal') ? m : 'projects';
   })();
   const [mode, setMode] = useState<SwitcherMode>(initialMode);
+  // Main reads the Term tab's own shell for the copy-session shortcut only
+  // while Term is the tab on screen.
+  useEffect(() => {
+    window.electronAPI.reportSwitcherMode?.(mode);
+  }, [mode]);
   const [inputValue, setInputValue] = useState('');
   const [sessionSearchValue, setSessionSearchValue] = useState('');
   const [selectedOptions, setSelectedOptions] = useState([]);
@@ -767,6 +844,9 @@ function SwitcherApp() {
   const [projectBranches, setProjectBranches] = useState<Record<string, string>>({});
   const [activeIDEFolders, setActiveIDEFolders] = useState<Set<string>>(new Set());
   const [allSessions, setAllSessions] = useState<ListViewSession[]>([]);
+  // False until the first read of the session list returns, so an empty
+  // list says "Reading sessions…" rather than "no sessions".
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessions, setSessions] = useState<ListViewSession[]>([]);
   const [selectedSessionIndex, setSelectedSessionIndex] = useState(-1);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -779,12 +859,22 @@ function SwitcherApp() {
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
+  // `text:` mode (full-text index): a separate result set, best match first.
+  const [fullText, setFullText] = useState<FullTextState | null>(null);
+  const fullTextRef = useRef<FullTextState | null>(null);
+  // The query those snippets answer: while a new query's search is in
+  // flight they still belong to the previous one.
+  const searchSnippetsQueryRef = useRef('');
   // The hook statuses as last received. The dot colour is a function of the
   // clock as well (the stale-working rule, #110), so it is re-derived from
   // these on a timer — nothing else fires while a session just sits.
   const rawStatusesRef = useRef<Record<string, any>>({});
+  // The same entries, for what a row shows beyond the colour: the Term tab's
+  // program-reported state and line (OSC 7501, src/program-status.ts).
+  const [statusEntries, setStatusEntries] = useState<Record<string, any>>({});
   const applyStatuses = (rawStatuses: Record<string, any>) => {
     rawStatusesRef.current = rawStatuses;
+    setStatusEntries(rawStatuses);
     setSessionStatuses(deriveDotStatuses(rawStatuses));
   };
   useEffect(() => {
@@ -818,7 +908,7 @@ function SwitcherApp() {
   const [activeDetectionReady, setActiveDetectionReady] = useState(false);
   // Pin/hide marks (PR-2), pushed from main via fs.watch on session-marks.json
   const [sessionMarks, setSessionMarks] = useState<{
-    pins: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string }>;
+    pins: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string; group?: string | null }>;
     hidden: string[];
   }>({ pins: {}, hidden: [] });
   // False until the first getSessionMarks() response lands. Before that an
@@ -843,6 +933,43 @@ function SwitcherApp() {
       return false;
     }
   });
+  // `by project` (#153): off by default, remembered; folds for this run only.
+  const [groupByProject, setGroupByProject] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BY_PROJECT_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
+  // Named pin groups folded under their sub-header (item 18), by name.
+  // A name no pin carries any more is harmless here and simply never shown.
+  const [collapsedPinGroups, setCollapsedPinGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PIN_GROUPS_COLLAPSED_KEY) || '[]');
+      return new Set(Array.isArray(raw) ? raw.filter((x: unknown) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  });
+  // The "move to group" picker (⌘G, the row menu) and the group rename share
+  // one dialog. `active` is the highlighted option (-1 = the typed name).
+  const [groupPrompt, setGroupPrompt] = useState<
+    | {
+        mode: 'assign';
+        session: { sessionId: string; project?: string; accountLabel?: string };
+        pinned: boolean;
+        current: string | null;
+        name: string;
+        active: number;
+      }
+    | { mode: 'rename'; from: string; name: string; active: number }
+    | null
+  >(null);
+  // Group header actions armed by a first click (same two-step as unpin all).
+  const [confirmGroupAction, setConfirmGroupAction] = useState<
+    { group: string; action: 'ungroup' | 'unpin' } | null
+  >(null);
   // Pinned sessions living outside the loaded list (fetched by id)
   const [extraPinnedSessions, setExtraPinnedSessions] = useState<
     ListViewSession[]
@@ -855,6 +982,11 @@ function SwitcherApp() {
   const extraPinnedKeyRef = useRef('');
   // The transcript's recap line per session (enrichment), captured into lists.
   const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
+  // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
+  // resume is refused with a hint instead of a terminal that errors out.
+  const [expiredSessions, setExpiredSessions] = useState<Record<string, true>>({});
+  // Gone from Claude Code but kept in CodeV's transcript archive: resumable.
+  const [archivedSessions, setArchivedSessions] = useState<Record<string, true>>({});
   // Live scope (issue #94): only running sessions, with process facts. Not
   // persisted — it describes this moment, not a preference.
   const [liveOnly, setLiveOnly] = useState(false);
@@ -890,8 +1022,35 @@ function SwitcherApp() {
   // process is still staggering the launches.
   const [confirmOpenListId, setConfirmOpenListId] = useState<string | null>(null);
   const [openingList, setOpeningList] = useState(false);
+  // "Unpin all" in the pinned header: armed by a first click (disarms by
+  // itself after a few seconds), fired by the second. Then an Undo line holds
+  // the removed pin records for a short while.
+  const [confirmUnpinAll, setConfirmUnpinAll] = useState(false);
+  const [pinsUndo, setPinsUndo] = useState<{
+    removed: Record<string, { pinnedAt: string; cwd: string; accountLabel?: string; group: string | null }>;
+    count: number;
+    wasPinnedOnly: boolean;
+  } | null>(null);
   // The query-language cheat sheet under the search box (issue #140).
   const [searchHelpOpen, setSearchHelpOpen] = useState(false);
+  // Command mode of the search box (commands.ts, command-palette-ui.tsx).
+  // `key` remounts the palette, so a second ⌘K / > starts it afresh. The
+  // search text is never touched on the way in, so leaving restores it.
+  const [palette, setPalette] = useState<{ query: string; key: number } | null>(null);
+  const paletteOpenRef = useRef(false);
+  const [commandMru, setCommandMru] = useState<string[]>(() => {
+    try {
+      return parseMru(localStorage.getItem(MRU_KEY), COMMAND_IDS);
+    } catch {
+      return [];
+    }
+  });
+  // What the palette shows that lives in main: read each time it opens.
+  const [paletteInfo, setPaletteInfo] = useState<{
+    remoteAccess: CommandState['remoteAccess'];
+    archive: CommandState['archive'];
+    defaultTerminal: string;
+  }>({ remoteAccess: 'unknown', archive: 'unknown', defaultTerminal: 'iterm2' });
   // Width of the sessions list, for width-aware line caps (issue #148).
   // 0 until measured, which the cap scale treats as the default width.
   const sessionListRef = useRef<HTMLDivElement | null>(null);
@@ -936,7 +1095,30 @@ function SwitcherApp() {
   const modeRef = useRef<SwitcherMode>(initialMode);
   const activeStateRef = useRef<Record<string, number>>({});
   const allSessionsRef = useRef<ListViewSession[]>([]);
-  const lastAssistantFetchRef = useRef<Record<string, number>>({});
+  // The idle timestamp last seen per session (idle-refresh.ts); null until
+  // the first status snapshot is the baseline.
+  const idleSeenRef = useRef<IdleSeen | null>(null);
+  // #105: a working session's reply line follows its transcript — one timer
+  // for the list, reading only the working sessions (live-preview.ts).
+  useEffect(() => {
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      const working = workingSessionsToRefresh(rawStatusesRef.current, allSessionsRef.current);
+      if (working.length === 0) return;
+      inFlight = true;
+      window.electronAPI
+        .loadLastAssistantResponses(working)
+        .then((fresh: Record<string, string>) => {
+          setAssistantResponses((prev: Record<string, string>) => mergeChangedResponses(prev, fresh));
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, LIVE_PREVIEW_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
   const sessionSearchRef2 = useRef(''); // tracks current search value for use in closures
   const deepSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepSearchSeqRef = useRef(0);
@@ -950,7 +1132,10 @@ function SwitcherApp() {
   const [currentAppMode, setCurrentAppMode] = useState('menubar');
   const [modeBanner, setModeBanner] = useState<string | null>(null);
   const [quickSwitcherShortcut, setQuickSwitcherShortcut] = useState('');
-  const [settingsOpenToTab, setSettingsOpenToTab] = useState<'general' | 'sessions' | 'shortcuts' | null>(null);
+  const [commandPaletteShortcut, setCommandPaletteShortcut] = useState('');
+  const [settingsOpenToTab, setSettingsOpenToTab] = useState<SettingsSection | null>(null);
+  // Settings is a layer too (layerOwnsKeyboard).
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
   const flashBanner = useCallback((msg: string) => {
@@ -958,9 +1143,22 @@ function SwitcherApp() {
     setModeBanner(msg);
     bannerTimeoutRef.current = setTimeout(() => setModeBanner(null), 3000);
   }, []);
+  // Pin-group items for the row menu. Through a ref: the hook runs here, above
+  // the pin state and handlers it needs, so it reads the latest assignment
+  // (made further down in this render) rather than closing over them.
+  const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // The same for "Stop process…" on a session whose terminal is gone (#94).
+  const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // "Branched from" in the details (#142 C1) selects the parent's row.
+  const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
+    extraItems: (target) => [
+      ...pinGroupMenuItemsRef.current(target),
+      ...terminalGoneMenuItemsRef.current(target),
+    ],
+    showSession: (sessionId) => showSessionRef.current(sessionId),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -992,6 +1190,10 @@ function SwitcherApp() {
   // captured fields, and the two things only this side can judge — `is:live`
   // (the ps join) and `is:pinned` (the pin store). The session id is
   // searchable too, by the prefix rule in matchesSessionId (#142).
+  // The title a row is searched (and ranked) by: enrichment first, else what
+  // a saved list captured for a member whose session is gone.
+  const searchTitleOf = (s: any): string | undefined =>
+    customTitles[s.sessionId] || (s.__listMember as SessionListMember | undefined)?.title;
   const filterSessionsLocally = (allItems: any[], query: string) => {
     const parsed = parseQuery(query);
     if (isEmptyQuery(parsed)) return allItems;
@@ -1007,7 +1209,7 @@ function SwitcherApp() {
       // A saved-list member whose session is gone has only what was captured;
       // search those fields too, or a query on its captured title drops it.
       const captured = s.__listMember as SessionListMember | undefined;
-      const title = customTitles[id] || captured?.title;
+      const title = searchTitleOf(s);
       const branch = branches[id] || captured?.branch;
       const recap = recaps[id]?.text || captured?.recap?.text;
       const prompts = [s.firstUserMessage, s.lastUserMessage, captured?.lastUserMessage].filter(
@@ -1042,6 +1244,7 @@ function SwitcherApp() {
         repos: sessionRepos(prInfo?.prUrl),
         isLive: isRunning(s, liveIds),
         isPinned: id in sessionMarks.pins,
+        group: groupKeyOf(sessionMarks.pins[id]?.group) ?? undefined,
         lastTimestamp: s.lastTimestamp,
       });
     });
@@ -1049,8 +1252,52 @@ function SwitcherApp() {
 
   // Union of the local field filter and the latest main-side full-prompt search
   // results (issue #131). Deep matches outside the loaded list are appended,
-  // then everything re-sorts into the usual recency order.
+  // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
+    // `text:` mode: the index decides which sessions and in what order; the
+    // main side already applied every other term but `is:`, which only this
+    // side can judge (docs/transcript-search-design.md). Until the first
+    // answer for a new query lands, the previous answer stays on screen.
+    const parsedQ = parseQuery(query);
+    if (hasFullText(parsedQ)) {
+      const res = fullTextRef.current?.response;
+      if (!res || res.ok === false) return [];
+      const loaded = new Map(allItems.map((s: any) => [s.sessionId, s]));
+      const liveIds = liveSessionIds();
+      const isMatcher =
+        parsedQ.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsedQ.is }) : null;
+      return res.sessions
+        .map((s: any) => ({
+          ...(loaded.get(s.sessionId) ?? s),
+          isActive: s.sessionId in activeStateRef.current,
+          activePid: activeStateRef.current[s.sessionId],
+        }))
+        .filter(
+          (s: any) =>
+            !isMatcher ||
+            isMatcher.test({
+              sessionId: s.sessionId,
+              text: '',
+              isLive: isRunning(s, liveIds),
+              isPinned: s.sessionId in sessionMarks.pins,
+            }),
+        );
+    }
+    if (!query.trim()) return filterSessionsByQuery(allItems, query);
+    // Title hits first, each group in the order below
+    // produced (recency, or match time). A row counts as a title hit when
+    // this side sees the query in its title, or the main side said so (it
+    // knows titles of sessions this side has not enriched yet).
+    const parsed = parsedQ;
+    return titleMatchesFirst(
+      filterSessionsByQuery(allItems, query),
+      (s: any) =>
+        matchedInTitle(searchTitleOf(s), parsed, sessionRepos(prLinks[s.sessionId]?.prUrl)) ||
+        (searchSnippetsQueryRef.current === query &&
+          !!searchSnippetsRef.current[s.sessionId]?.reasons?.includes('title')),
+    );
+  };
+  const filterSessionsByQuery = (allItems: any[], query: string) => {
     // Pins outside the loaded window are only in the by-id fetch, and their
     // title / branch / PR live in renderer enrichment the main-side prompt
     // search cannot see — without widening the candidate set here, searching
@@ -1103,12 +1350,11 @@ function SwitcherApp() {
     const base = filterSessionsLocally(candidates, query);
     if (!query.trim() || deepMatchesRef.current.length === 0) return base;
     const seen = new Set(base.map((s: any) => s.sessionId));
-    // The main side judged every term it can see; `is:` it cannot (the ps
-    // join and the pin store live here), so a deep match still has to pass
-    // those before it is appended.
-    const parsed = parseQuery(query);
-    const isMatcher =
-      parsed.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsed.is }) : null;
+    // The main side judged every term it can see; `is:` and `group:` it
+    // cannot (the ps join and the pin store live here), so a deep match still
+    // has to pass those before it is appended.
+    const restQuery = rendererOnlyQuery(parseQuery(query));
+    const isMatcher = restQuery ? compileQuery(restQuery) : null;
     const liveIds = liveSessionIds();
     const extra = deepMatchesRef.current
       .filter((s: any) => !seen.has(s.sessionId))
@@ -1125,6 +1371,7 @@ function SwitcherApp() {
             text: '',
             isLive: isRunning(s, liveIds),
             isPinned: s.sessionId in sessionMarks.pins,
+            group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
           }),
       );
     // Base rows arrive in timeline order; only a merge or a match-time sort
@@ -1148,7 +1395,15 @@ function SwitcherApp() {
     branches?: Record<string, string>;
     prLinks?: Record<string, { prNumber: number; prUrl: string }>;
     recaps?: Record<string, { text: string; at: string }>;
+    expired?: Record<string, boolean>;
+    archived?: Record<string, boolean>;
   }) => {
+    if (enrichment.expired) {
+      setExpiredSessions((prev) => mergeExpired(prev, enrichment.expired));
+    }
+    if (enrichment.archived) {
+      setArchivedSessions((prev) => mergeExpired(prev, enrichment.archived));
+    }
     if (enrichment.titles && Object.keys(enrichment.titles).length > 0) {
       setCustomTitles((prev: Record<string, string>) => ({ ...prev, ...enrichment.titles }));
     }
@@ -1170,7 +1425,40 @@ function SwitcherApp() {
     const seq = ++deepSearchSeqRef.current;
     if (!query.trim()) {
       setSearchSnippets({});
+      fullTextRef.current = null;
+      setFullText(null);
       return;
+    }
+    if (hasFullText(parseQuery(query))) {
+      // Full-text mode: one index search per pause in typing. The main side
+      // kills a search still running when the next arrives, and the sequence
+      // check drops any answer that is no longer for the current query.
+      setSearchSnippets({});
+      searchSnippetsRef.current = {};
+      const pending = { query, pending: true, response: fullTextRef.current?.response ?? null };
+      fullTextRef.current = pending;
+      setFullText(pending);
+      deepSearchTimerRef.current = setTimeout(async () => {
+        const res = await window.electronAPI.searchTranscripts(query);
+        if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
+        if (res && res.ok === false && res.reason === 'cancelled') return;
+        const next = { query, pending: false, response: res ?? null };
+        fullTextRef.current = next;
+        setFullText(next);
+        setDeepSearchRev((r) => r + 1);
+        if (res?.ok) {
+          const loaded = new Set(allSessionsRef.current.map((s: any) => s.sessionId));
+          const appended = res.sessions.filter((s: any) => !loaded.has(s.sessionId));
+          if (appended.length > 0) {
+            window.electronAPI.loadSessionEnrichment(appended).then(applyEnrichment);
+          }
+        }
+      }, 250);
+      return;
+    }
+    if (fullTextRef.current) {
+      fullTextRef.current = null;
+      setFullText(null);
     }
     deepSearchTimerRef.current = setTimeout(async () => {
       const res = await window.electronAPI.searchClaudeSessions(query);
@@ -1178,6 +1466,7 @@ function SwitcherApp() {
       if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
       deepMatchesRef.current = res?.sessions || [];
       searchSnippetsRef.current = res?.snippets || {};
+      searchSnippetsQueryRef.current = query;
       setSearchSnippets(res?.snippets || {});
       // Bump a revision instead of filtering here. This callback was created
       // ~180ms + one IPC round-trip ago and closes over the enrichment maps of
@@ -1248,6 +1537,9 @@ function SwitcherApp() {
   const isSearchingSessions = sessionSearchValue.trim().length > 0;
   // One parse per render for everything that highlights or annotates a row.
   const parsedSearch = parseQuery(sessionSearchValue);
+  const isFullTextSearch = hasFullText(parsedSearch);
+  const fullTextMatches =
+    fullText?.response && fullText.response.ok ? fullText.response.matches : {};
   const searchHighlightWords = highlightNeedles(parsedSearch);
   const searchWordsLower = searchHighlightWords.map((w) => w.toLowerCase());
   // One rule for every length-capped line in a row: while searching, the window
@@ -1314,6 +1606,7 @@ function SwitcherApp() {
       tty: p.tty,
       uptimeSec: p.uptimeSec,
       registered: p.registered,
+      ...(p.terminalGone ? { terminalGone: true } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -1365,6 +1658,7 @@ function SwitcherApp() {
   const {
     pinnedRows,
     visiblePinnedRows,
+    pinSections,
     minorSessions,
     displayedSessions,
     minorFoldHeaderIndex,
@@ -1373,6 +1667,9 @@ function SwitcherApp() {
     liveOnlyActive,
     listViewActive,
     canGroupPins,
+    projectGroups,
+    listedCount,
+    foldedCount,
   } = buildSessionListView({
     sessions: scopedSessions,
     allSessions,
@@ -1390,8 +1687,11 @@ function SwitcherApp() {
     liveOnly,
     liveBySession,
     liveOrphans,
+    collapsedPinGroups,
     viewingList,
     extraListSessions: extraScopeSessions,
+    groupByProject,
+    collapsedProjects,
   });
   const liveCount = liveReport
     ? liveReport.live.length
@@ -1401,8 +1701,11 @@ function SwitcherApp() {
   // 8GB — the reference machine was stuttering at 13–18GB); the plain
   // figures live in the live chip's tooltip so the row stays quiet otherwise.
   const memory = liveReport?.memory;
+  // Both swap figures are the whole machine's (`vm.swapusage` has no
+  // per-process view), and beside `● N live` they read as Claude Code's own
+  // (#156), so the scope is stated, not left to be inferred.
   const memorySummary = memory
-    ? `swap ${formatMb(memory.swapUsedMb * 1024)} of ${formatMb(memory.swapTotalMb * 1024)} · pressure ${memory.level >= 4 ? 'critical' : memory.level >= 2 ? 'warn' : 'normal'}`
+    ? `machine swap ${formatMb(memory.swapUsedMb * 1024)} in use by every app, not only Claude Code (swap file ${formatMb(memory.swapTotalMb * 1024)}, grows on demand, not a limit) · pressure ${memory.level >= 4 ? 'critical' : memory.level >= 2 ? 'warn' : 'normal'}`
     : '';
   const memoryWarning =
     memory && (memory.level >= 2 || memory.swapUsedMb > 8 * 1024)
@@ -1424,6 +1727,11 @@ function SwitcherApp() {
     }
     return new Set([...seen].filter(([, n]) => n > 1).map(([t]) => t));
   })();
+  // The terminal badge only when the rows on screen use more than one
+  // terminal (src/terminal-badge.ts).
+  const terminalBadgesDiffer = terminalsDiffer(
+    displayedSessions.map((s) => terminalBadgeOf(s, terminalApps[s.sessionId])),
+  );
   const staleCount = liveReport?.staleRegistrations.length ?? 0;
   // Memory of the rows on screen — not of every live process — so the figure
   // beside a search result describes the result.
@@ -1537,6 +1845,455 @@ function SwitcherApp() {
   const togglePinnedOnly = () => {
     setPinnedOnly((prev) => !prev);
     setSelectedSessionIndex(0);
+  };
+  // Unpin every pinned session, every account, in one write — undoable for
+  // UNPIN_ALL_UNDO_MS. The ids sent are the ones on screen when the user
+  // confirmed; the store removes exactly those (a pin made meanwhile stays).
+  const unpinAllArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pinsUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armUnpinAll = () => {
+    setConfirmUnpinAll(true);
+    if (unpinAllArmTimerRef.current) clearTimeout(unpinAllArmTimerRef.current);
+    unpinAllArmTimerRef.current = setTimeout(() => setConfirmUnpinAll(false), 4000);
+  };
+  const marksRefusal = (what: string, error?: string) =>
+    error === 'marks store unreadable'
+      ? `${what}: ~/.config/codev/session-marks.json cannot be read as-is — fix or remove it`
+      : `${what}: ${error || 'unknown error'}`;
+  const unpinAll = () => unpinSessionIds(Object.keys(sessionMarks.pins));
+  // Shared by "unpin all" and a group's "unpin N": same write, same undo.
+  const unpinSessionIds = async (ids: string[]) => {
+    setConfirmUnpinAll(false);
+    if (unpinAllArmTimerRef.current) clearTimeout(unpinAllArmTimerRef.current);
+    if (ids.length === 0) return;
+    const wasPinnedOnly = pinnedOnly;
+    try {
+      const r = await window.electronAPI.unpinSessions(ids);
+      if (!r?.ok) {
+        showListsNotice(marksRefusal('Not unpinned', r?.error));
+        return;
+      }
+      applyMarksResult(r);
+      setSelectedSessionIndex(0);
+      const removed = r.removed ?? {};
+      const count = Object.keys(removed).length;
+      if (pinsUndoTimerRef.current) clearTimeout(pinsUndoTimerRef.current);
+      if (count === 0) return;
+      setPinsUndo({ removed, count, wasPinnedOnly });
+      pinsUndoTimerRef.current = setTimeout(() => setPinsUndo(null), UNPIN_ALL_UNDO_MS);
+    } catch {
+      showListsNotice('Unpin all failed');
+    }
+  };
+  const undoUnpinAll = async () => {
+    const undo = pinsUndo;
+    if (!undo) return;
+    setPinsUndo(null);
+    if (pinsUndoTimerRef.current) clearTimeout(pinsUndoTimerRef.current);
+    try {
+      const r = await window.electronAPI.restorePins(undo.removed);
+      if (!r?.ok) {
+        showListsNotice(marksRefusal('Pins not restored', r?.error));
+        return;
+      }
+      applyMarksResult(r);
+      // Emptying the pin set switched pinned-only off (see the effect
+      // above); the undo puts that back too.
+      if (undo.wasPinnedOnly) setPinnedOnly(true);
+    } catch {
+      showListsNotice('Restoring the pins failed');
+    }
+  };
+
+  // --- Pin groups (item 18) ---
+  // A group is the name each pin carries (see session-marks.ts); these
+  // handlers rewrite names through three small IPC calls and never add or
+  // remove a pin, except "pin to group" on an unpinned row, which pins.
+  useEffect(() => {
+    try {
+      localStorage.setItem(PIN_GROUPS_COLLAPSED_KEY, JSON.stringify([...collapsedPinGroups]));
+    } catch {
+      // Best effort, same as the pinned toggles.
+    }
+  }, [collapsedPinGroups]);
+  const pinGroupNames = groupNamesOf(sessionMarks.pins);
+  const setPinGroupCollapsed = (group: string, collapsed: boolean) =>
+    setCollapsedPinGroups((prev) => {
+      if (prev.has(group) === collapsed) return prev;
+      const next = new Set(prev);
+      if (collapsed) next.add(group);
+      else next.delete(group);
+      return next;
+    });
+  const togglePinGroupCollapsed = (group: string) => {
+    suppressHoverSelection();
+    setPinGroupCollapsed(group, !collapsedPinGroups.has(group));
+    // Rows above the selection may have folded away; same snap as the
+    // pinned header's own toggle.
+    setSelectedSessionIndex(0);
+  };
+  const refocusSearch = () => setTimeout(() => sessionSearchRef.current?.focus(), 0);
+  const openGroupPicker = (session: {
+    sessionId: string;
+    project?: string;
+    accountLabel?: string;
+    __liveOrphan?: boolean;
+    __listMember?: { accountLabel?: string };
+  }) => {
+    if (!session?.sessionId || session.__liveOrphan) return;
+    const pin = sessionMarks.pins[session.sessionId];
+    setGroupPrompt({
+      mode: 'assign',
+      session: {
+        sessionId: session.sessionId,
+        project: session.project,
+        accountLabel: session.accountLabel ?? session.__listMember?.accountLabel,
+      },
+      pinned: !!pin,
+      current: groupKeyOf(pin?.group),
+      name: '',
+      active: -1,
+    });
+  };
+  const openRenamePinGroup = (group: string) =>
+    setGroupPrompt({ mode: 'rename', from: group, name: group, active: -1 });
+  // Closing unmounts the focused input; hand focus back to the search box
+  // (the save-list dialog lesson: otherwise the arrow keys go nowhere).
+  const closeGroupPrompt = () => {
+    setGroupPrompt(null);
+    refocusSearch();
+  };
+  /** The picker's choices: other groups matching what is typed, then "No group". */
+  const groupPromptOptions = (
+    p: NonNullable<typeof groupPrompt>,
+  ): { label: string; value: string | null }[] => {
+    if (p.mode !== 'assign') return [];
+    const typed = p.name.trim().toLowerCase();
+    const options: { label: string; value: string | null }[] = pinGroupNames
+      .filter((g) => g !== p.current && (!typed || g.toLowerCase().includes(typed)))
+      .map((g) => ({ label: g, value: g }));
+    if (p.current) options.push({ label: 'No group', value: null });
+    return options;
+  };
+  const groupChangeResult = (r: any, failure: string, reanchorId?: string): boolean => {
+    if (!r?.ok) {
+      showListsNotice(marksRefusal(failure, r?.error));
+      return false;
+    }
+    applyMarksResult(r, reanchorId);
+    return true;
+  };
+  /** Move one pin, unfolding the group it lands in so the row stays in view. */
+  const movePinToGroup = async (sessionId: string, group: string | null) => {
+    refocusSearch();
+    try {
+      const r = await window.electronAPI.setPinGroup([sessionId], group);
+      if (!groupChangeResult(r, 'Group not changed', sessionId)) return;
+      const landed = groupKeyOf(r.marks?.pins?.[sessionId]?.group);
+      if (landed) setPinGroupCollapsed(landed, false);
+    } catch {
+      showListsNotice('Changing the group failed');
+    }
+  };
+  const submitGroupPrompt = async (choice?: { value: string | null }) => {
+    const p = groupPrompt;
+    if (!p) return;
+    closeGroupPrompt();
+    try {
+      if (p.mode === 'rename') {
+        const to = cleanGroupName(p.name);
+        if (!to || to === p.from) return;
+        const r = await window.electronAPI.renamePinGroup(p.from, to);
+        if (!groupChangeResult(r, 'Group not renamed')) return;
+        // The fold follows the group to its new name (or the one it merged into).
+        const landed =
+          groupNamesOf(r.marks?.pins ?? {}).find((g) => g.toLowerCase() === to.toLowerCase()) ?? to;
+        if (collapsedPinGroups.has(p.from)) {
+          setPinGroupCollapsed(p.from, false);
+          setPinGroupCollapsed(landed, true);
+        }
+        return;
+      }
+      const options = groupPromptOptions(p);
+      const picked = choice ?? (p.active >= 0 ? options[p.active] : undefined);
+      const group = picked ? picked.value : cleanGroupName(p.name);
+      if (!p.pinned) {
+        // Pin straight into the group, in one write.
+        const r = await window.electronAPI.pinSession(p.session.sessionId, {
+          cwd: p.session.project,
+          accountLabel: p.session.accountLabel,
+          ...(group ? { group } : {}),
+        });
+        if (!groupChangeResult(r, 'Not pinned', p.session.sessionId)) return;
+        const landed = groupKeyOf(r.marks?.pins?.[p.session.sessionId]?.group);
+        if (landed) setPinGroupCollapsed(landed, false);
+        return;
+      }
+      if (group === p.current) return;
+      await movePinToGroup(p.session.sessionId, group);
+    } catch {
+      showListsNotice('Changing the group failed');
+    }
+  };
+  // A group header's "ungroup" and "unpin N": armed by a first click, fired by
+  // the second, disarmed by themselves after a few seconds (as unpin all).
+  const groupActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armGroupAction = (group: string, action: 'ungroup' | 'unpin') => {
+    setConfirmGroupAction({ group, action });
+    if (groupActionTimerRef.current) clearTimeout(groupActionTimerRef.current);
+    groupActionTimerRef.current = setTimeout(() => setConfirmGroupAction(null), 4000);
+  };
+  const runGroupAction = async (section: PinSection, action: 'ungroup' | 'unpin') => {
+    const group = section.group;
+    if (!group) return;
+    if (confirmGroupAction?.group !== group || confirmGroupAction.action !== action) {
+      armGroupAction(group, action);
+      return;
+    }
+    setConfirmGroupAction(null);
+    if (groupActionTimerRef.current) clearTimeout(groupActionTimerRef.current);
+    if (action === 'unpin') {
+      await unpinSessionIds(section.sessionIds);
+      return;
+    }
+    try {
+      // Deleting a group ungroups its pins; it never unpins them.
+      groupChangeResult(await window.electronAPI.deletePinGroup(group), 'Group not removed');
+    } catch {
+      showListsNotice('Removing the group failed');
+    }
+  };
+  // A session whose terminal is gone (#94): one item per such process of
+  // the row's session. The main process asks for confirmation and checks a
+  // fresh report before and after; nothing here stops anything by itself.
+  terminalGoneMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const gone = (liveReport?.live ?? []).filter(
+      (p) => p.terminalGone && p.sessionId === target.sessionId,
+    );
+    if (gone.length === 0) return [];
+    return [
+      { kind: 'separator' },
+      ...gone.map(
+        (p): MenuItem => ({
+          kind: 'action',
+          label: 'Stop process (terminal closed)…',
+          preview: `pid ${p.pid}`,
+          run: async () => {
+            try {
+              const r = await window.electronAPI.stopTerminalGoneSession(
+                p.pid,
+                target.sessionId,
+                customTitles[target.sessionId] || target.fallbackTitle,
+              );
+              if (!('reason' in r)) {
+                flashBanner(`Stopped pid ${p.pid}; the session can be resumed`);
+              } else if (r.reason === 'changed' || r.reason === 'not-terminal-gone') {
+                flashBanner('Not stopped: that process is no longer a session without a terminal');
+              } else if (r.reason === 'failed') {
+                flashBanner(`Not stopped: ${r.error || 'unknown error'}`);
+              }
+            } catch {
+              flashBanner('Not stopped: the request failed');
+            }
+            refreshLiveReport();
+            fetchClaudeSessions();
+          },
+        }),
+      ),
+    ];
+  };
+  showSessionRef.current = (sessionId: string): boolean => {
+    const index = displayedSessions.findIndex(
+      (s: any) => s.sessionId === sessionId && !s.__liveOrphan,
+    );
+    if (index < 0) {
+      flashBanner(
+        `The session it was branched from (${sessionId.slice(0, 8)}) is not in the list now — clear the search or the scope to see it`,
+      );
+      return false;
+    }
+    setSelectedSessionIndex(index);
+    setTimeout(
+      () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
+      0,
+    );
+    return true;
+  };
+  pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const pin = sessionMarks.pins[target.sessionId];
+    const items: MenuItem[] = [
+      {
+        kind: 'action',
+        label: pin ? 'Move to group…' : 'Pin to group…',
+        hint: '⌘G',
+        run: () => openGroupPicker(target),
+      },
+    ];
+    if (!pin) return items;
+    const current = groupKeyOf(pin.group);
+    // A few one-click moves; the picker above has every group.
+    for (const g of pinGroupNames.filter((name) => name !== current).slice(0, 5)) {
+      items.push({
+        kind: 'action',
+        label: `Move to ${truncateMiddle(g, 36)}`,
+        run: () => movePinToGroup(target.sessionId, g),
+      });
+    }
+    if (current) {
+      items.push({
+        kind: 'action',
+        label: 'Remove from group',
+        preview: truncateMiddle(current, 30),
+        run: () => movePinToGroup(target.sessionId, null),
+      });
+    }
+    return items;
+  };
+  // One keyboard-reachable chip: Enter / Space act like a click, and a mouse
+  // press never takes focus from the search box. The click stops at the chip
+  // because `rename` opens a dialog: the document-level click handler would
+  // otherwise pull focus back to the search box (same as `save list…`).
+  const headerChip = (
+    label: string,
+    tip: string,
+    onActivate: () => void,
+    style: Record<string, string | number>,
+  ) => (
+    <span
+      role="button"
+      tabIndex={0}
+      data-tip={tip}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onActivate();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
+      style={style}
+    >
+      {label}
+    </span>
+  );
+  /** A named group's sub-header in the pinned zone: fold, rename, ungroup, unpin. */
+  // `by project` (#153): fold / unfold one project's rows. The selection
+  // moves to where the group's header sits, so `→` there opens it again.
+  const setProjectCollapsed = (key: string, collapsed: boolean) => {
+    suppressHoverSelection();
+    setCollapsedProjects((prev) => {
+      const next = new Set(prev);
+      if (collapsed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+  const toggleGroupByProject = () => {
+    const next = !groupByProject;
+    setGroupByProject(next);
+    try {
+      localStorage.setItem(BY_PROJECT_KEY, next ? '1' : '0');
+    } catch {
+      // Best effort, same as the other chips.
+    }
+    setSelectedSessionIndex(0);
+  };
+  const renderProjectGroupHeader = (g: RowGroup) => (
+    <div
+      key={`project-group:${g.key}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={!g.collapsed}
+      data-project-group={g.key}
+      data-tip={
+        g.collapsed
+          ? `Show ${g.count} session${g.count > 1 ? 's' : ''} of ${g.key} (→ on the row below)`
+          : `Fold ${g.key} (← on one of its rows)`
+      }
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        setProjectCollapsed(g.key, !g.collapsed);
+        setSelectedSessionIndex(Math.min(g.headerIndex, Math.max(displayedSessions.length - 1, 0)));
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setProjectCollapsed(g.key, !g.collapsed);
+        }
+      }}
+      style={PROJECT_GROUP_HEADER_STYLE}
+    >
+      <span style={{ width: '10px', color: '#777' }}>{g.collapsed ? '▸' : '▾'}</span>
+      <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
+      <span style={{ color: HINT_TEXT_COLOR }}>
+        · {g.count}
+        {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
+      </span>
+      {g.liveCount > 0 && (
+        <span style={{ color: '#66BB6A' }} data-tip={`${g.liveCount} running`}>
+          ● {g.liveCount}
+        </span>
+      )}
+    </div>
+  );
+  const renderPinGroupHeader = (section: PinSection) => {
+    const group = section.group as string;
+    const n = section.sessionIds.length;
+    const armed = confirmGroupAction?.group === group ? confirmGroupAction.action : null;
+    return (
+      <div key={`pin-group:${group}`} className="codev-pin-group-header" style={PIN_GROUP_HEADER_STYLE}>
+        <span
+          role="button"
+          tabIndex={0}
+          aria-expanded={!section.collapsed}
+          data-tip={`${section.collapsed ? 'Show' : 'Fold'} this group · rename, ungroup and unpin appear on hover`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePinGroupCollapsed(group)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              togglePinGroupCollapsed(group);
+            }
+          }}
+          style={{
+            cursor: 'pointer',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {section.collapsed ? '▸ ' : '▾ '}
+          {group} ({n})
+        </span>
+        <span
+          className="codev-pin-group-actions"
+          data-armed={armed ? '' : undefined}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+        >
+          {headerChip('rename', 'Rename this group (a name in use merges the two)', () => openRenamePinGroup(group), PINNED_ONLY_CHIP_STYLE)}
+          {headerChip(
+            armed === 'ungroup' ? 'ungroup?' : 'ungroup',
+            armed === 'ungroup'
+              ? `Click again: the ${n} pin${n === 1 ? '' : 's'} stay pinned, without a group`
+              : 'Remove the group — its sessions stay pinned (asks first)',
+            () => runGroupAction(section, 'ungroup'),
+            armed === 'ungroup' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
+          )}
+          {headerChip(
+            armed === 'unpin' ? `unpin ${n}?` : `unpin ${n}`,
+            armed === 'unpin'
+              ? `Click again to unpin the ${n} session${n === 1 ? '' : 's'} in this group — you can undo it for a few seconds`
+              : 'Unpin every session in this group (asks first)',
+            () => runGroupAction(section, 'unpin'),
+            armed === 'unpin' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
+          )}
+        </span>
+      </div>
+    );
   };
 
   // --- Live scope (issue #94) ---
@@ -1927,9 +2684,16 @@ function SwitcherApp() {
     // VS Code / Claude Desktop rows are not in history.jsonl; they arrive with
     // steps 3 and 5. Keep the previous ones meanwhile, or every refetch drops
     // them and they reappear a moment later, sliding the list under the user.
+    // Same for a running CLI session history does not list yet (#149) — while
+    // it is still running; once it has a prompt, its history row takes over.
     const historyIds = new Set(fromHistory.map((s: any) => s.sessionId));
     const carried = allSessionsRef.current
-      .filter((s: any) => isTranscriptOnlySession(s) && !historyIds.has(s.sessionId))
+      .filter(
+        (s: any) =>
+          (isTranscriptOnlySession(s) ||
+            (s.fromRegistration && s.sessionId in cachedActive)) &&
+          !historyIds.has(s.sessionId),
+      )
       .map((s: any) => ({
         ...s,
         isActive: s.sessionId in cachedActive,
@@ -1941,6 +2705,7 @@ function SwitcherApp() {
           .slice(0, 100)
       : fromHistory;
     setAllSessions(newSessions);
+    setSessionsLoaded(true);
     allSessionsRef.current = newSessions;
     // Read via ref, not state: this runs from persistent callbacks (window
     // focus, mode toggle) whose closure would hold a stale sessionSearchValue.
@@ -1966,21 +2731,40 @@ function SwitcherApp() {
       activeStateRef.current = activeMap;
       setActiveDetectionReady(true);
 
+      // A row listed from its registration (#149) exists only while this
+      // detection still lists it: once the process exits or moves to another
+      // id (a /clear, a further /branch) the row goes, not lingers unlit.
+      const fromRegistrationIds = new Set(
+        vscodeSessions
+          .filter((vs: any) => vs.fromRegistration)
+          .map((vs: any) => vs.sessionId),
+      );
       const updateActive = (list: any[]) => {
         // Mark existing sessions as active/inactive
-        const updated = list.map((s: any) => ({
-          ...s,
-          isActive: s.sessionId in activeMap,
-          activePid: activeMap[s.sessionId],
-          entrypoint: entrypointMap[s.sessionId] || s.entrypoint,
-        }));
-        // Merge VS Code / Claude Desktop sessions; a row carried over from the
-        // last fetch is replaced, so its prompts and time are current
+        const updated = list
+          .filter(
+            (s: any) =>
+              !s.fromRegistration || fromRegistrationIds.has(s.sessionId),
+          )
+          .map((s: any) => ({
+            ...s,
+            isActive: s.sessionId in activeMap,
+            activePid: activeMap[s.sessionId],
+            entrypoint: entrypointMap[s.sessionId] || s.entrypoint,
+          }));
+        // Merge VS Code / Claude Desktop sessions and CLI sessions history
+        // does not list yet; a row carried over from the last fetch is
+        // replaced, so its prompts and time are current
         for (const vs of vscodeSessions) {
           const fresh = { ...vs, entrypoint: vs.entrypoint || 'claude-vscode' };
           const at = updated.findIndex((s: any) => s.sessionId === vs.sessionId);
           if (at === -1) updated.push(fresh);
-          else if (isTranscriptOnlySession(updated[at])) updated[at] = fresh;
+          else if (
+            isTranscriptOnlySession(updated[at]) ||
+            updated[at].fromRegistration
+          ) {
+            updated[at] = fresh;
+          }
         }
         // Re-sort by lastTimestamp descending
         updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
@@ -2087,6 +2871,42 @@ function SwitcherApp() {
       if (e.keyCode === OPTION_KEY) {
         optionPress.current = true;
       }
+      // ⌘K: the command palette. Only from the search box (or nothing
+      // focused) — a reply box, a dialog or Settings keeps its own keys —
+      // and never on the Term tab, where ⌘K clears the terminal.
+      if (
+        e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        (e.key === 'k' || e.key === 'K') &&
+        modeRef.current !== 'terminal'
+      ) {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.('[data-command-palette]')) {
+          e.preventDefault();
+          paletteActionsRef.current.close();
+          return;
+        }
+        const inSearchBox =
+          !t || t === document.body || t === sessionSearchRef.current ||
+          !!t.closest?.('.codev-select__control');
+        if (inSearchBox && !layerOwnsKeyboard()) {
+          e.preventDefault();
+          paletteActionsRef.current.open('');
+          return;
+        }
+      }
+      // Tab switching below never happens under an open layer: a layer that
+      // has lost focus (a click on its background leaves it on <body>) still
+      // owns the keys. Tab from there goes back into the layer rather than
+      // walking the list hidden under it; inside a panel (Settings) it walks
+      // that panel as usual.
+      if (layerOwnsKeyboard()) {
+        const t = e.target as HTMLElement | null;
+        if (e.key === 'Tab' && !t?.closest?.('[data-settings-panel], [data-command-palette]')) {
+          e.preventDefault();
+          focusOpenLayer();
+        }
+        return;
+      }
       // Tab (without modifiers) to toggle between Projects and Sessions
       // - Switching to sessions: refetch sessions (projects rely on window-focus refresh)
       // - Switching to projects: no refetch (projects already refreshed on window focus)
@@ -2135,7 +2955,7 @@ function SwitcherApp() {
       // Don't steal focus from Settings panel interactions (dropdowns, buttons, etc.)
       const target = e.target as HTMLElement;
       if (target.closest('[data-settings-panel]')) return;
-      forceFocusOnInput();
+      refocusRespectingLayers();
     });
 
     window.electronAPI.onSwitchToTerminal(() => {
@@ -2183,28 +3003,27 @@ function SwitcherApp() {
     window.electronAPI.getSessionStatuses().then((rawStatuses: Record<string, any>) => {
       if (!rawStatuses) return;
       applyStatuses(rawStatuses);
+      // The baseline, unless a push already set one.
+      if (idleSeenRef.current === null) {
+        idleSeenRef.current = sessionsTurnedIdle(null, rawStatuses).seen;
+      }
     });
     window.electronAPI.onSessionStatusesUpdated((_event: any, rawStatuses: Record<string, any>) => {
       applyStatuses(rawStatuses);
 
-      // Auto-refresh preview (user msg + assistant msg + order) for idle sessions
+      // Refresh the preview (last prompt, last reply, position) of a session
+      // whose turn just ENDED — its idle timestamp moved — not of every idle
+      // session in the push: that stamped them all "just now" and reshuffled
+      // the list after every start.
       const currentSessions = allSessionsRef.current;
       const sessionsToRefresh: any[] = [];
-      for (const [id, v] of Object.entries(rawStatuses)) {
-        const status = typeof v === 'object' ? v.status : v;
-        const ts = typeof v === 'object' ? (v.timestamp || 0) : 0;
-        if (status !== 'idle' || !ts) continue;
-        const lastFetched = lastAssistantFetchRef.current[id] || 0;
-        if (ts * 1000 > lastFetched) {
-          const s = currentSessions.find((s: any) => s.sessionId === id);
-          if (s?.project) sessionsToRefresh.push(s);
-        }
+      const { turned, seen } = sessionsTurnedIdle(idleSeenRef.current, rawStatuses);
+      idleSeenRef.current = seen;
+      for (const id of turned) {
+        const s = currentSessions.find((s: any) => s.sessionId === id);
+        if (s?.project) sessionsToRefresh.push(s);
       }
       if (sessionsToRefresh.length > 0) {
-        const now = Date.now();
-        for (const s of sessionsToRefresh) {
-          lastAssistantFetchRef.current[s.sessionId] = now;
-        }
         // Small delay to ensure JSONL is fully flushed after Stop hook
         setTimeout(() => {
           window.electronAPI.refreshSessionPreview(sessionsToRefresh).then((previews: Record<string, any>) => {
@@ -2223,10 +3042,13 @@ function SwitcherApp() {
               const updated = list.map((s: any) => {
                 if (!refreshedIds.has(s.sessionId)) return s;
                 const p = previews[s.sessionId];
+                // The transcript's own last time (else the Stop hook's);
+                // never earlier than what the row already had.
+                const idleAt = (seen[s.sessionId] || 0) * 1000;
                 return {
                   ...s,
                   lastUserMessage: p.lastUserMessage || s.lastUserMessage,
-                  lastTimestamp: now,
+                  lastTimestamp: Math.max(s.lastTimestamp || 0, p.lastTimestamp || idleAt),
                 };
               });
               updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
@@ -2255,6 +3077,7 @@ function SwitcherApp() {
         setQuickSwitcherShortcut(display);
         shortcutDisplay = display;
       }
+      if (s?.commandPalette) setCommandPaletteShortcut(acceleratorToSymbols(s.commandPalette));
     });
 
     const showBanner = (msg: string, durationMs = 5000) => {
@@ -2288,6 +3111,7 @@ function SwitcherApp() {
         shortcutDisplay = acceleratorToSymbols(s.quickSwitcher);
         setQuickSwitcherShortcut(shortcutDisplay);
       }
+      if (s?.commandPalette) setCommandPaletteShortcut(acceleratorToSymbols(s.commandPalette));
     });
     window.electronAPI.onAppModeChanged((_event: any, mode: string) => {
       setCurrentAppMode(mode);
@@ -2297,6 +3121,34 @@ function SwitcherApp() {
       } else {
         showBanner(`Switched to Menu Bar mode — window auto-hides. Use ${key} to toggle.`);
       }
+    });
+
+    // ⌃⌘K (global): open the palette; pressed again while it is open and the
+    // window is in front, hide the window, as ⌃⌘R does.
+    window.electronAPI.onCommandPaletteShortcut((_e: unknown, payload: any) => {
+      if (payload?.toggle && paletteOpenRef.current) {
+        paletteActionsRef.current.close();
+        hideApp();
+        return;
+      }
+      // A dialog, the conversation or Settings is open: the window comes
+      // forward with it as it was, and the palette does not open over it.
+      if (layerOwnsKeyboard()) {
+        setTimeout(focusOpenLayer, 50);
+        return;
+      }
+      if (modeRef.current === 'terminal') {
+        const target: SwitcherMode = payload?.defaultTab === 'projects' ? 'projects' : 'sessions';
+        modeRef.current = target;
+        setMode(target);
+        if (target === 'sessions') fetchClaudeSessions();
+      }
+      paletteActionsRef.current.open('');
+    });
+    // The palette is a moment's tool: leaving the window (or hiding it)
+    // closes it, so the next ⌃⌘R shows the search box, as VS Code's does.
+    window.addEventListener('blur', (e) => {
+      if (e.target === window && paletteOpenRef.current) paletteActionsRef.current.close();
     });
 
     window.electronAPI.onCheckTerminalAndHide(() => {
@@ -2355,13 +3207,10 @@ function SwitcherApp() {
       ignoreMouseEnterRef.current = true;
       setTimeout(() => { ignoreMouseEnterRef.current = false; }, 300);
       // Re-focus search input so arrow keys work (not captured by scroll container)
+      // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
-        if (modeRef.current === 'terminal') return;
-        if (modeRef.current === 'sessions') {
-          sessionSearchRef.current?.focus();
-        } else {
-          ref.current?.focus();
-        }
+        if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
+        refocusRespectingLayers();
       }, 50);
     });
 
@@ -2447,39 +3296,21 @@ function SwitcherApp() {
     };
   }, []);
 
-  const openPathSet = new Set();
-  const openPathArray = pathInfoArray.map((pathInfo) => {
-    const { path } = pathInfo;
-    openPathSet.add(path);
-    return {
-      value: path,
-      label: path,
-      everOpened: true,
-    };
-  });
-
-  const workingInfoArray: Array<{
-    value: string;
-    label: string;
-    everOpened: boolean;
-  }> = [];
-  workingPathInfoArray.forEach((path: string) => {
-    if (!openPathSet.has(path)) {
-      workingInfoArray.push({
-        value: path,
-        label: path,
-        everOpened: false,
-      });
-    }
-  });
-  // if (openPathArray?.length) {
-  const pathArray = openPathArray.concat(workingInfoArray);
-  // console.log('before set pathArray:', pathArray.length);
-  // console.log({
-  //   openPathArray: openPathArray.length,
-  //   workingPathInfoArray: workingPathInfoArray.length,
-  //   pathArray: pathArray.length,
-  // });
+  // Same option objects across refetches (#108): react-select keeps the
+  // highlighted row only while that object is still in `options`.
+  const projectOptionsRef = useRef<ProjectOption[] | null>(null);
+  const pathArray = buildProjectOptions(
+    pathInfoArray.map((p) => p.path),
+    workingPathInfoArray,
+    projectOptionsRef.current,
+  );
+  projectOptionsRef.current = pathArray;
+  // Running sessions per project row, from the live report the Sessions tab
+  // already loads (one `ps` per session refetch); no scan of its own.
+  const projectLiveCounts = useMemo(
+    () => liveCountsByProject(pathArray.map((o) => o.value), liveReport?.live ?? []),
+    [pathArray, liveReport],
+  );
 
   const onDeleteClick = useCallback(
     async (data: { everOpened: boolean; label: string; value: string }) => {
@@ -2532,6 +3363,294 @@ function SwitcherApp() {
       }
     }
     return true;
+  };
+
+  // --- Command palette (commands.ts, command-palette-ui.tsx) ---
+  // The Sessions search box's text, as typing it does (also the palette's
+  // "Full-text search" and leaving the palette with text after the `>`).
+  const setSessionSearchText = (val: string) => {
+    setSessionSearchValue(val);
+    sessionSearchRef2.current = val;
+    scheduleDeepSearch(val);
+    setSessions(applySearchFilter(allSessions, val));
+    setSelectedSessionIndex(0);
+  };
+  // Open a row: switch to its terminal, or resume it. Enter in the search
+  // box and the palette's "Open the selected session" both come here.
+  const openSessionRow = (s: any) => {
+    if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
+      flashBanner(EXPIRED_HINT);
+    } else if (s && !s.__liveOrphan) {
+      // Arm before opening, in case the bridge triggers the focus cycle synchronously.
+      clearSessionSearchOnShowRef.current = true;
+      window.electronAPI.openClaudeSession(
+        s.sessionId,
+        s.project,
+        s.isActive,
+        s.activePid,
+        customTitles[s.sessionId],
+        // A list member's captured account, when the row itself has none.
+        s.accountLabel ?? s.__listMember?.accountLabel,
+        switchStamp('enter', displayedSessions.length),
+      );
+    }
+  };
+  // ⌘↩ / ⌘-click (issue #167): a Claude Desktop row resumes in the
+  // terminal instead of opening in Desktop — unless Desktop is running it;
+  // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
+  const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
+    if (!s || s.__liveOrphan) return;
+    const expired = isExpiredRow(s, expiredSessions);
+    const action = modifiedOpenFor({ entrypoint: s.entrypoint, isActive: s.isActive, expired });
+    if (action.kind === 'open') {
+      if (via === 'enter') openSessionRow(s);
+      else openSessionRowByClick(s);
+      return;
+    }
+    if (action.kind === 'refuse') {
+      flashBanner(action.reason);
+      return;
+    }
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.resumeSessionInTerminal(
+      s.sessionId,
+      s.project,
+      !!s.isActive,
+      customTitles[s.sessionId],
+      s.accountLabel ?? s.__listMember?.accountLabel,
+      switchStamp(via, displayedSessions.length),
+    );
+  };
+  // A row's click (the same as ↩, timed as a click).
+  const openSessionRowByClick = (session: any) => {
+    // A running process with no session id has nothing to resume.
+    if (session.__liveOrphan) return;
+    if (isExpiredRow(session, expiredSessions)) {
+      flashBanner(EXPIRED_HINT);
+      return;
+    }
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.openClaudeSession(
+      session.sessionId,
+      session.project,
+      session.isActive,
+      session.activePid,
+      customTitles[session.sessionId],
+      session.accountLabel ?? session.__listMember?.accountLabel,
+      switchStamp('click', displayedSessions.length),
+    );
+  };
+  const openPalette = (query: string) => {
+    if (modeRef.current === 'terminal') return;
+    paletteOpenRef.current = true;
+    setPalette({ query, key: Date.now() });
+    // State that lives in main, read fresh each time (cheap: no I/O beyond
+    // the settings file and the controllers' own memory).
+    Promise.all([
+      window.electronAPI.getRemoteAccessState().catch((): null => null),
+      window.electronAPI.getTranscriptArchiveStatus().catch((): null => null),
+      window.electronAPI.getSessionTerminalApp().catch((): null => null),
+    ]).then(([remote, archive, terminal]) => {
+      setPaletteInfo({
+        remoteAccess: remote ? (remote.enabled ? 'on' : 'off') : 'unknown',
+        archive: archive ? (archive.running ? 'running' : archive.enabled ? 'on' : 'off') : 'unknown',
+        defaultTerminal: typeof terminal === 'string' && terminal ? terminal : 'iterm2',
+      });
+    });
+  };
+  const closePalette = (search?: string) => {
+    paletteOpenRef.current = false;
+    setPalette(null);
+    if (search !== undefined) {
+      if (modeRef.current === 'sessions') setSessionSearchText(search);
+      else setInputValue(search);
+    }
+    setTimeout(forceFocusOnInput, 0);
+  };
+  const recordCommandUse = (id: string) => {
+    setCommandMru((prev) => {
+      const next = pushMru(prev, id);
+      try {
+        localStorage.setItem(MRU_KEY, JSON.stringify(next));
+      } catch {
+        // Best effort, same as the other UI toggles.
+      }
+      return next;
+    });
+  };
+  // For the listeners registered once at mount (stale-closure trap).
+  const paletteActionsRef = useRef({ open: openPalette, close: () => closePalette() });
+  paletteActionsRef.current = { open: openPalette, close: () => closePalette() };
+  const identityUiRef = useRef(identityUi);
+  identityUiRef.current = identityUi;
+  // The layers this file owns (the identity hook and the palette report
+  // their own): the ⌘G group picker / rename, the save-list dialog, the
+  // account picker and Settings. Mirrored for the listeners registered once.
+  const hostLayerOpenRef = useRef(false);
+  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen;
+  /**
+   * ONE answer to "does an open layer own the keyboard?" — the right-click
+   * menu, ⌘I details, ⌘O conversation, the palette, the ⌘G picker, the
+   * save-list dialog, the account picker, Settings. While one is open,
+   * nothing aimed at the list under it may act: the window-show refocus, a
+   * click's refocus, the search box's row keys (↑↓ ↩ ⌘D ⌘G …), tab
+   * switching, ⌘K and the global ⌃⌘K. QA found ⌘D unpinning a row behind the
+   * conversation after the window was shown again and the search box had
+   * taken focus back.
+   */
+  const layerOwnsKeyboard = (): boolean =>
+    paletteOpenRef.current ||
+    hostLayerOpenRef.current ||
+    identityUiRef.current.hasOpenLayer();
+  /**
+   * Put focus back INTO the open layer, when it is not there already: the
+   * palette's input, else the topmost dialog or menu — its reply box or
+   * text field first, else its first focusable row, else itself. Settings
+   * keeps focus with its own trap.
+   */
+  const focusOpenLayer = () => {
+    if (paletteOpenRef.current) {
+      paletteInputRef.current?.focus();
+      return;
+    }
+    const layers = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
+    const top = layers[layers.length - 1];
+    if (!top || top.contains(document.activeElement)) return;
+    const target =
+      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
+      top.querySelector<HTMLElement>('input:not([disabled])') ??
+      top.querySelector<HTMLElement>('[tabindex="0"]') ??
+      top;
+    target.focus({ preventScroll: true });
+  };
+  /** Window shown again, or a click outside any panel: the search box — unless a layer is open. */
+  const refocusRespectingLayers = () => {
+    if (layerOwnsKeyboard()) focusOpenLayer();
+    else forceFocusOnInput();
+  };
+  // The Term tab has no palette: switching there closes it.
+  useEffect(() => {
+    if (mode === 'terminal' && paletteOpenRef.current) closePalette();
+  }, [mode]);
+
+  const paletteRow =
+    mode === 'sessions' && selectedSessionIndex >= 0 ? displayedSessions[selectedSessionIndex] : undefined;
+  const paletteSession = paletteRow && !paletteRow.__liveOrphan ? paletteRow : null;
+  const commandState: CommandState = {
+    tab: mode === 'projects' ? 'projects' : 'sessions',
+    selected: paletteSession
+      ? {
+          title:
+            customTitles[paletteSession.sessionId] ||
+            paletteSession.__listMember?.title ||
+            paletteSession.firstUserMessage ||
+            paletteSession.projectName ||
+            paletteSession.sessionId,
+          pinned: paletteSession.sessionId in sessionMarks.pins,
+          expired: isExpiredRow(paletteSession, expiredSessions),
+          desktop: isDesktopSession(paletteSession),
+          running: !!paletteSession.isActive,
+        }
+      : null,
+    pinCount: Object.keys(sessionMarks.pins).length,
+    canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
+    liveOnly: liveOnlyActive,
+    pinnedOnly,
+    remoteAccess: paletteInfo.remoteAccess,
+    archive: paletteInfo.archive,
+    projects: pathArray.map((o) => ({
+      path: o.value,
+      name: (o.value.split('/').filter(Boolean).pop() || o.value).replace(/\.code-workspace$/, ' (Workspace)'),
+    })),
+    defaultTerminal: paletteInfo.defaultTerminal,
+  };
+  const switchTab = (tab: SwitcherMode) => {
+    if (modeRef.current === tab) return;
+    modeRef.current = tab;
+    setMode(tab);
+    if (tab === 'sessions') fetchClaudeSessions();
+  };
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions);
+  const commandActions: CommandActions = {
+    switchTab,
+    openSettings: (section) => setSettingsOpenToTab(section),
+    openConversation: () => identityUi.runAction('conversation', paletteTarget()),
+    openDetails: () => identityUi.runAction('details', paletteTarget()),
+    copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
+    resumeSelected: () => openSessionRow(paletteSession),
+    resumeSelectedInTerminal: () => openSessionRowModified(paletteSession, 'enter'),
+    newSession: (path, terminal) => {
+      if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
+      else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
+    },
+    togglePin: () => paletteSession && togglePin(paletteSession),
+    moveToGroup: () => paletteSession && openGroupPicker(paletteSession),
+    unpinAll,
+    saveList: openSaveListPrompt,
+    toggleLiveOnly: () => {
+      switchTab('sessions');
+      toggleLiveOnly();
+    },
+    togglePinnedOnly: () => {
+      switchTab('sessions');
+      togglePinnedOnly();
+    },
+    fullTextSearch: () => {
+      switchTab('sessions');
+      const current = sessionSearchRef2.current.trim();
+      // Added, not replacing: the other terms keep filtering (see ?).
+      if (!/(^|\s)text:/.test(current)) setSessionSearchText(current ? `${current} text:` : 'text:');
+    },
+    setRemoteAccess: (on) => {
+      flashBanner(on ? 'Turning remote access on…' : 'Turning remote access off…');
+      (on ? window.electronAPI.enableRemoteAccess({}) : window.electronAPI.disableRemoteAccess())
+        .then((st) => flashBanner(st?.error ? `Remote access: ${st.error}` : `Remote access: ${st?.message || (st?.enabled ? 'on' : 'off')}`))
+        .catch((err: any) => flashBanner(`Remote access: ${err?.message || err}`));
+    },
+    archiveNow: () => {
+      window.electronAPI
+        .runTranscriptArchiveNow()
+        .then((st) =>
+          flashBanner(
+            st?.running
+              ? 'Archiving transcripts in the background — progress in Settings → Sessions'
+              : 'The archive did not start — is it on in Settings → Sessions?',
+          ),
+        )
+        .catch(() => flashBanner('The archive did not start'));
+    },
+    reloadSessions: () => {
+      if (modeRef.current !== 'sessions') switchTab('sessions');
+      else fetchClaudeSessions();
+    },
+    showCheatSheet: () => {
+      switchTab('sessions');
+      setSearchHelpOpen(true);
+    },
+    runInTerm: (text) => {
+      switchTab('terminal');
+      // The Term tab spawns its shell when first shown; give it a moment.
+      const attempt = async (triesLeft: number): Promise<void> => {
+        const r = await window.electronAPI.terminalRunCommand(text);
+        if (r.ok) return;
+        // (No strict null checks here, so the union does not narrow on `ok`.)
+        const reason = 'reason' in r ? r.reason : 'invalid';
+        const program = 'program' in r ? r.program : '';
+        if (reason === 'not-started' && triesLeft > 0) {
+          await new Promise((res) => setTimeout(res, 150));
+          return attempt(triesLeft - 1);
+        }
+        flashBanner(
+          reason === 'busy'
+            ? `Not typed: the Term tab is running ${program || 'a program'} — quit it, or type the command yourself`
+            : reason === 'not-started'
+              ? 'Not typed: the Term tab’s shell is not ready yet — try again'
+              : 'Not typed: the command must be one line',
+        );
+      };
+      // Up to ~6 s: a first show spawns a login shell, which takes a moment.
+      attempt(40).catch(() => flashBanner('Not typed: the Term tab did not answer'));
+    },
   };
 
   return (
@@ -2602,9 +3721,9 @@ function SwitcherApp() {
           </span>
           CodeV
           <span style={{ display: 'inline-flex', flexDirection: 'column', marginLeft: '8px', lineHeight: 1.2 }}>
-            <span style={{ fontSize: '11px', color: '#888', fontWeight: 'normal' }}>Dev Hub</span>
+            <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
             {currentAppMode && (
-              <span style={{ fontSize: '9px', color: '#555', fontWeight: 'normal' }}>
+              <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
                 {currentAppMode === 'normal' ? 'normal mode' : 'menu bar mode'}
               </span>
             )}
@@ -2616,9 +3735,9 @@ function SwitcherApp() {
             <span
               onClick={() => setSettingsOpenToTab('shortcuts')}
               data-tip="Click to customize shortcuts"
-              style={{ fontSize: '10px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               {quickSwitcherShortcut}
             </span>
@@ -2637,9 +3756,9 @@ function SwitcherApp() {
                   void resetWindowBounds();
                 }
               }}
-              style={{ fontSize: '11px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               ⤢
             </span>
@@ -2707,6 +3826,7 @@ function SwitcherApp() {
             openToTab={settingsOpenToTab}
             onOpenToTabConsumed={() => setSettingsOpenToTab(null)}
             onClosed={forceFocusOnInput}
+            onOpenChange={setSettingsOpen}
             saveCallback={(key: string, value: string | boolean) => {
               if (key === 'sessionPreviewUserPrompt') {
                 const userPrompt = asUserPrompt(value);
@@ -2753,7 +3873,7 @@ function SwitcherApp() {
         }}>
           <span>{modeBanner}</span>
           <span
-            style={{ cursor: 'pointer', color: '#666', marginLeft: '8px' }}
+            style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, marginLeft: '8px' }}
             onClick={() => setModeBanner(null)}
           >
             x
@@ -2761,27 +3881,46 @@ function SwitcherApp() {
         </div>
       )}
 
-      {mode !== 'terminal' && (mode === 'sessions' ? (
+      {mode !== 'terminal' && palette ? (
+        <CommandPalette
+          key={palette.key}
+          initialQuery={palette.query}
+          state={commandState}
+          actions={commandActions}
+          mru={commandMru}
+          onRan={recordCommandUse}
+          onClose={closePalette}
+          inputRef={paletteInputRef}
+        />
+      ) : mode !== 'terminal' && (mode === 'sessions' ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 15px 0' }}>
             <input
               ref={sessionSearchRef}
               value={sessionSearchValue}
             onChange={(e) => {
-              const val = e.target.value;
-              setSessionSearchValue(val);
-              sessionSearchRef2.current = val;
-              scheduleDeepSearch(val);
-              setSessions(applySearchFilter(allSessions, val));
-              setSelectedSessionIndex(0);
+              // `>` first = command mode; `\>` = a literal `>` (commands.ts).
+              const change = interpretSearchBox(sessionSearchValue, e.target.value);
+              if (change.kind === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
+                openPalette(change.query);
+                return;
+              }
+              setSessionSearchText(change.kind === 'search' ? change.value : e.target.value);
             }}
             onKeyDown={(e) => {
               if (
                 identityUi.handleKey(
                   e,
-                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles),
+                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
                 )
               ) {
+                return;
+              }
+              // A layer is open but the key landed here: it is the layer's.
+              // Nothing below may act on the list hidden under it.
+              if (layerOwnsKeyboard()) {
+                e.preventDefault();
+                focusOpenLayer();
                 return;
               }
               if (e.key === 'Escape') {
@@ -2792,6 +3931,28 @@ function SwitcherApp() {
                   setSessions(allSessions);
                 } else {
                   hideApp();
+                }
+              } else if (
+                // #153: ← folds the selected row's project, → unfolds the
+                // folded project right above it. Only with an empty box —
+                // with text, the arrows move the caret.
+                (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+                !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey &&
+                !sessionSearchValue &&
+                projectGroups.length > 0
+              ) {
+                const g =
+                  e.key === 'ArrowLeft'
+                    ? groupAtRow(projectGroups, selectedSessionIndex)
+                    : collapsedGroupAbove(projectGroups, selectedSessionIndex, displayedSessions.length);
+                if (g) {
+                  e.preventDefault();
+                  setProjectCollapsed(g.key, e.key === 'ArrowLeft');
+                  if (e.key === 'ArrowLeft') {
+                    setSelectedSessionIndex(
+                      Math.max(0, Math.min(g.headerIndex, displayedSessions.length - g.count - 1)),
+                    );
+                  }
                 }
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -2825,21 +3986,25 @@ function SwitcherApp() {
                 });
               } else if (e.key === 'Enter') {
                 const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
-                const s = displayedSessions[idx];
-                if (s && !s.__liveOrphan) {
-                  // Arm before opening, in case the bridge triggers the focus cycle synchronously.
-                  clearSessionSearchOnShowRef.current = true;
-                  window.electronAPI.openClaudeSession(
-                    s.sessionId,
-                    s.project,
-                    s.isActive,
-                    s.activePid,
-                    customTitles[s.sessionId],
-                    // A list member's captured account, when the row itself has none.
-                    s.accountLabel ?? s.__listMember?.accountLabel,
-                    switchStamp('enter', displayedSessions.length),
-                  );
+                // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
+                if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+                  e.preventDefault();
+                  openSessionRowModified(displayedSessions[idx], 'enter');
+                } else {
+                  openSessionRow(displayedSessions[idx]);
                 }
+              } else if (
+                (e.metaKey || e.ctrlKey) &&
+                !e.shiftKey &&
+                !e.altKey &&
+                (e.key === 'g' || e.key === 'G')
+              ) {
+                // ⌘G: move the selected pin to a group — or pin an unpinned
+                // row straight into one. Same explicit-selection rule as ⌘D.
+                e.preventDefault();
+                if (selectedSessionIndex < 0) return;
+                const s = displayedSessions[selectedSessionIndex];
+                if (s && !s.__liveOrphan) openGroupPicker(s);
               } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
                 // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
                 // Requires an EXPLICIT selection (hover or arrow keys):
@@ -2860,7 +4025,9 @@ function SwitcherApp() {
                 }
               }
             }}
-              placeholder="Search sessions..."
+              // The two prefixes nothing else on screen mentions (review P9).
+              // Fits the box at 800px wide with every chip in the row.
+              placeholder="Search · text: full text · > commands"
               autoFocus
               style={{
                 backgroundColor: '#2d2d2d',
@@ -2879,7 +4046,11 @@ function SwitcherApp() {
               role="button"
               tabIndex={0}
               aria-pressed={searchHelpOpen}
-              data-tip={searchHelpOpen ? 'Hide search syntax' : 'Search syntax: title: branch: msg: has:pr is:live after:7d #147 …'}
+              data-tip={
+                searchHelpOpen
+                  ? 'Hide search syntax and keys'
+                  : 'Search syntax (title: branch: text: #147 …) and the keys for the selected row'
+              }
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setSearchHelpOpen((v) => !v)}
               onKeyDown={(e) => {
@@ -2898,34 +4069,89 @@ function SwitcherApp() {
               ?
             </span>
             {/* Issue #146: order a search by when the match happened. Only
-                while searching — it has no meaning for the timeline. */}
-            {isSearchingSessions && (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-pressed={sortByMatch}
-                data-tip={
-                  sortByMatch
-                    ? 'Ordered by when the match happened; click for last activity'
-                    : 'Order by when the match happened instead of the session’s last activity'
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
+                while searching — it has no meaning for the timeline.
+                It and `save list…` keep their place while hidden
+                (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
+                they took a third of the search box's width and moved the
+                caret (docs/ui-ux-review-2026-12.md, P6). */}
+            <span
+              role="button"
+              tabIndex={0}
+              aria-pressed={sortByMatch}
+              data-tip={
+                sortByMatch
+                  ? 'Ordered by when the match happened; click for last activity'
+                  : 'Order by when the match happened instead of the session’s last activity'
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                sortByMatchRef.current = !sortByMatch;
+                setSortByMatch(!sortByMatch);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
                   sortByMatchRef.current = !sortByMatch;
                   setSortByMatch(!sortByMatch);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    sortByMatchRef.current = !sortByMatch;
-                    setSortByMatch(!sortByMatch);
-                  }
-                }}
-                style={sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-              >
-                by match
-              </span>
-            )}
+                }
+              }}
+              style={{
+                ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
+                ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              by match
+            </span>
+            <span
+              role="button"
+              tabIndex={0}
+              data-tip="Save the sessions shown as a named list"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                // The document-level click handler refocuses the search box
+                // (forceFocusOnInput); let the dialog's input keep focus.
+                e.stopPropagation();
+                openSaveListPrompt();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openSaveListPrompt();
+                }
+              }}
+              style={{
+                ...LISTS_CHIP_STYLE,
+                ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
+                  ? null
+                  : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              save list…
+            </span>
+            {/* #153: group the list by project, inside whatever scope or
+                search is active. Not a scope: it changes the order, not
+                which sessions show. */}
+            <span
+              role="button"
+              tabIndex={0}
+              aria-pressed={groupByProject}
+              data-tip={
+                groupByProject
+                  ? 'Grouped by project (newest project first); click for one list by time. ← / → on a row folds / unfolds its project'
+                  : 'Group the sessions by project, newest project first; pinned sessions stay on top'
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleGroupByProject}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleGroupByProject();
+                }
+              }}
+              style={groupByProject ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+            >
+              by project
+            </span>
             {/* Scope chips: live processes (issue #94) and saved lists
                 (issue #145). Here, not in the list, because this row has
                 spare width and the list has no spare height. */}
@@ -2990,29 +4216,6 @@ function SwitcherApp() {
                 stats
               </span>
             )}
-            {(liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive && (
-              <span
-                role="button"
-                tabIndex={0}
-                data-tip="Save the sessions shown as a named list"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  // The document-level click handler refocuses the search box
-                  // (forceFocusOnInput); let the dialog's input keep focus.
-                  e.stopPropagation();
-                  openSaveListPrompt();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    openSaveListPrompt();
-                  }
-                }}
-                style={LISTS_CHIP_STYLE}
-              >
-                save list…
-              </span>
-            )}
             <span
               role="button"
               tabIndex={0}
@@ -3039,23 +4242,33 @@ function SwitcherApp() {
             >
               🗂 {sessionLists.length}
             </span>
-            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap' }}>
+            {/* Tabular digits: a count that changes while typing does not
+                nudge the search box. */}
+            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
+              {/* Rows folded under a project header count as listed (#153
+                  folds are a view, not a filter), and the fold is named. */}
               {listViewActive && viewingList
-                ? `${displayedSessions.length} of ${viewingList.members.length} in list`
+                ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
                 : liveOnlyActive
                   ? // The chip already carries the live count; repeating it
                     // here read as a second, disagreeing number. Show the
                     // memory of what is listed, and a count only when a
                     // search has narrowed the list.
                     isSearchingSessions
-                    ? `${displayedSessions.length} of ${liveCount} · ${formatMb(displayedRssKb)}`
+                    ? `${listedCount} of ${liveCount}${foldedCount ? ` (${foldedCount} folded)` : ''} · ${formatMb(displayedRssKb)}`
                     : formatMb(displayedRssKb)
-                  : `${pinnedOnlyActive ? displayedSessions.length : sessions.length} sessions`}
+                  : (() => {
+                      const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;
+                      return `${n} session${n === 1 ? '' : 's'}`;
+                    })()}
             </span>
           </div>
           {searchHelpOpen && (
+            // A two-column table, "type" and "finds" (review P8): it was
+            // seven lines of monospace that wrapped mid-sentence. What to
+            // type stays monospace; what it does is in the UI font.
             <div
               style={{
                 margin: '4px 15px 0',
@@ -3064,36 +4277,108 @@ function SwitcherApp() {
                 borderRadius: '4px',
                 color: THEME.text.secondary,
                 fontSize: '11px',
-                lineHeight: '17px',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                lineHeight: '16px',
+                display: 'grid',
+                gridTemplateColumns: 'fit-content(45%) 1fr',
+                columnGap: '14px',
+                rowGap: '1px',
               }}
             >
-              <div>
-                <span style={{ color: '#ddd' }}>title:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>branch:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>msg:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>project:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>account:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>recap:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>"two words"</span>
+              {(
+                [
+                  [['title:x', 'branch:x', 'msg:x', 'project:x', 'account:x', 'recap:x', 'group:x'], 'x in that field only'],
+                  [['"two words"'], 'the words together, in that order'],
+                  null,
+                  [['has:pr|title|branch|recap'], 'sessions that have one'],
+                  [['is:live|pinned'], 'running now / pinned'],
+                  [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
+                  null,
+                  [
+                    ['#147', 'pr:147', 'owner/repo#147', '…/pull/147', '…/issues/147'],
+                    'a pull request or issue, also in what Claude said; any spelling finds the others. #N is broad; pr:N and a repo are strict',
+                  ],
+                  null,
+                  [['bare words'], 'everything; every term must hold; a session id by prefix (4+ hex)'],
+                  [
+                    ['text:x', 'text:"two words"'],
+                    'full text: everything you and Claude said, in any language, best match first; other terms still filter',
+                  ],
+                  null,
+                  [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
+                  [['>$ git status'], 'runs a shell command in the Term tab'],
+                  [['\\>'], 'searches for a literal >'],
+                ] as ([string[], string] | null)[]
+              ).map((row, i) =>
+                row === null ? (
+                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', margin: '3px 0' }} />
+                ) : (
+                  <Fragment key={i}>
+                    <span style={{ color: '#ddd', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                      {row[0].map((t, j) => (
+                        <Fragment key={t}>
+                          {j > 0 && ' '}
+                          <span style={{ whiteSpace: 'nowrap' }}>{t}</span>
+                        </Fragment>
+                      ))}
+                    </span>
+                    <span>{row[1]}</span>
+                  </Fragment>
+                ),
+              )}
+              {/* The selected-row keys added after the query language had no
+                  place on screen but a row's tooltip; this sheet is where a
+                  user already looks for "what can I type". Settings →
+                  Shortcuts has the full table. */}
+              <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', marginTop: '2px', paddingTop: '4px' }}>
+                keys on the selected row:{' '}
+                {[
+                  ['↩', 'open'],
+                  ['⌘↩', 'Desktop session: resume in a terminal'],
+                  ['⌘O', 'conversation'],
+                  ['⌘I', 'details'],
+                  ['⌘→', 'details under the row'],
+                  ['⌘D', 'pin'],
+                  ['⌘G', 'pin to group / move'],
+                  ['⇧⌘D', 'hide'],
+                  ['⇧⌘C', 'copy reference'],
+                  ['right-click', 'copy menu'],
+                ].map(([k, what], i) => (
+                  <Fragment key={k}>
+                    {i > 0 && ' · '}
+                    <span style={{ color: '#ddd', whiteSpace: 'nowrap' }}>{k}</span> {what}
+                  </Fragment>
+                ))}
+                {' '}— every key: Settings → Shortcuts
               </div>
-              <div>
-                <span style={{ color: '#ddd' }}>has:</span>pr|title|branch|recap{'  '}
-                <span style={{ color: '#ddd' }}>is:</span>live|pinned{'  '}
-                <span style={{ color: '#ddd' }}>after:</span>7d|2026-09-01|today{'  '}
-                <span style={{ color: '#ddd' }}>before:</span>…
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>pr:147</span>{'  '}
-                <span style={{ color: '#ddd' }}>owner/repo#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>https://github.com/…/pull/147</span>
-                {'  '}— any spelling finds the others, in prompts and in what the assistant said;
-                #N is broad, pr:N and a repo are strict (badge or a mention naming the repo)
-              </div>
-              <div>
-                bare words search everything; a session id matches by prefix (4+ hex chars); every term must hold
-              </div>
+            </div>
+          )}
+          {isFullTextSearch && (
+            <div style={{ margin: '4px 15px 0', color: '#999', fontSize: '11px' }}>
+              {(() => {
+                const res = fullText?.response;
+                if (!res) return 'full text · searching…';
+                if (res.ok === false) {
+                  return res.reason === 'unavailable' ? (
+                    <span style={{ color: '#e0b060' }}>
+                      ⚠ full-text search is not available in this build (codev-index is missing)
+                    </span>
+                  ) : (
+                    <span style={{ color: '#e0b060' }}>⚠ full-text search failed: {res.message}</span>
+                  );
+                }
+                const age = describeAge(indexAgeMs(res.indexCheckedAt, Date.now()));
+                return (
+                  <>
+                    full text · {res.sessions.length} session{res.sessions.length === 1 ? '' : 's'}
+                    {res.totalSessions > res.sessions.length && res.sessions.length === 100
+                      ? ` (best 100 of ${res.totalSessions})`
+                      : ''}
+                    {' '}· best match first · index {age}
+                    {res.indexComplete ? '' : ' (still building)'}
+                    {fullText?.pending ? ' · searching…' : ''}
+                  </>
+                );
+              })()}
             </div>
           )}
           {parsedSearch.ignored.length > 0 && (
@@ -3118,6 +4403,27 @@ function SwitcherApp() {
               ⚠ {listsNotice}
             </div>
           )}
+          {pinsUndo && (
+            <div style={{ margin: '4px 15px 0', color: '#c9a227', fontSize: '11px' }}>
+              📌 Unpinned {pinsUndo.count} session{pinsUndo.count === 1 ? '' : 's'} ·{' '}
+              <span
+                role="button"
+                tabIndex={0}
+                data-tip="Pin them again, as they were"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={undoUnpinAll}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    undoUnpinAll();
+                  }
+                }}
+                style={{ textDecoration: 'underline', cursor: 'pointer' }}
+              >
+                Undo
+              </span>
+            </div>
+          )}
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', padding: '0 12px 8px' }}>
             {/* A list being viewed: its header replaces every other zone. */}
             {listViewActive && viewingList && (
@@ -3140,7 +4446,7 @@ function SwitcherApp() {
                         openRenameListPrompt(viewingList.id);
                       }
                     }}
-                    style={{ cursor: 'pointer', color: '#666', fontSize: '11px' }}
+                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: '11px' }}
                   >
                     ✎
                   </span>
@@ -3290,7 +4596,7 @@ function SwitcherApp() {
                           openRenameListPrompt(l.id);
                         }
                       }}
-                      style={{ ...LIST_CONTROL_STYLE, color: '#666' }}
+                      style={{ ...LIST_CONTROL_STYLE, color: HINT_TEXT_COLOR }}
                     >
                       ✎
                     </span>
@@ -3316,7 +4622,7 @@ function SwitcherApp() {
                       style={{
                         ...LIST_CONTROL_STYLE,
                         paddingRight: '10px',
-                        color: confirmDeleteListId === l.id ? '#e07a5f' : '#666',
+                        color: confirmDeleteListId === l.id ? '#e07a5f' : HINT_TEXT_COLOR,
                       }}
                     >
                       {confirmDeleteListId === l.id ? 'delete?' : '✕'}
@@ -3326,14 +4632,21 @@ function SwitcherApp() {
                 <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
               </>
             )}
-            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive && (
+            {/* The header heads the pinned zone, so it shows where the zone
+                is, plus in the pinned-only scope (its "only" chip is the way
+                out). While searching everywhere the pins are among the
+                results, not under it: an empty "Pinned (5)" above project
+                groups, or above no result at all, read as a section that had
+                lost its rows (QA). */}
+            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive &&
+              (!isSearchingSessions || pinnedOnlyActive) && (
               <div style={PINNED_HEADER_STYLE}>
                 <span
                   role="button"
                   tabIndex={0}
                   data-tip={
                     canGroupPins
-                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⇧⌘D hide'
+                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G pin to group / move · ⇧⌘D hide'
                       : 'Grouping applies while browsing every session'
                   }
                   onMouseDown={(e) => e.preventDefault()}
@@ -3349,52 +4662,76 @@ function SwitcherApp() {
                   }}
                   style={{ cursor: canGroupPins ? 'pointer' : 'default' }}
                 >
-                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned ({pinnedRows.length})
+                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned (
+                  {isSearchingSessions ? `${displayedSessions.length} of ${pinnedRows.length}` : pinnedRows.length})
                 </span>
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={pinnedOnlyActive}
-                  data-tip={
-                    pinnedOnlyActive
-                      ? 'Show every session again'
-                      : 'Show — and search — pinned sessions only'
-                  }
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={togglePinnedOnly}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      togglePinnedOnly();
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    data-tip={
+                      confirmUnpinAll
+                        ? `Click again to unpin all ${pinnedRows.length} — you can undo it for a few seconds`
+                        : 'Unpin every pinned session (asks first)'
                     }
-                  }}
-                  style={
-                    pinnedOnlyActive
-                      ? PINNED_ONLY_CHIP_ACTIVE_STYLE
-                      : PINNED_ONLY_CHIP_STYLE
-                  }
-                >
-                  only
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={confirmUnpinAll ? unpinAll : armUnpinAll}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (confirmUnpinAll) unpinAll();
+                        else armUnpinAll();
+                      }
+                    }}
+                    style={confirmUnpinAll ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE}
+                  >
+                    {confirmUnpinAll ? `unpin all ${pinnedRows.length}?` : 'unpin all'}
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={pinnedOnlyActive}
+                    data-tip={
+                      pinnedOnlyActive
+                        ? 'Show every session again'
+                        : 'Show — and search — pinned sessions only'
+                    }
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={togglePinnedOnly}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        togglePinnedOnly();
+                      }
+                    }}
+                    style={
+                      pinnedOnlyActive
+                        ? PINNED_ONLY_CHIP_ACTIVE_STYLE
+                        : PINNED_ONLY_CHIP_STYLE
+                    }
+                  >
+                    only
+                  </span>
                 </span>
               </div>
             )}
-            {displayedSessions.length === 0 && minorSessions.length === 0 ? (
+            {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
-                {listViewActive
-                  ? sessionSearchValue
-                    ? '⚠️ No session in this list matches'
-                    : '🗂 This list is empty'
-                  : liveOnlyActive
-                    ? liveReport
-                      ? sessionSearchValue
-                        ? '⚠️ No running session matches'
-                        : '● No running Claude Code session'
-                      : '● Looking for running sessions…'
-                    : pinnedOnlyActive
-                      ? '⚠️ No pinned session matches — click "only" above to leave pinned-only'
-                      : sessionSearchValue
-                        ? '⚠️ No matching sessions found'
-                        : '🤖 No Claude Code sessions found'}
+                {sessionsEmptyMessage({
+                  loaded: sessionsLoaded,
+                  query: sessionSearchValue,
+                  viewingList: listViewActive,
+                  liveOnly: liveOnlyActive,
+                  liveMeasured: !!liveReport,
+                  pinnedOnly: pinnedOnlyActive,
+                  fullText: !isFullTextSearch
+                    ? null
+                    : !fullText?.response || fullText.pending
+                      ? { kind: 'pending' }
+                      : fullText.response.ok === false
+                        ? { kind: fullText.response.reason === 'unavailable' ? 'unavailable' : 'failed' }
+                        : { kind: 'done' },
+                })}
               </div>
             ) : (<>
               {displayedSessions.map((session, index) => (
@@ -3402,9 +4739,15 @@ function SwitcherApp() {
                 // share one sessionId (a resumed copy, a /branch parent and
                 // child), and duplicate keys leave stale rows on screen.
                 <Fragment key={sessionRowKey(session)}>
-                {visiblePinnedRows.length > 0 && index === visiblePinnedRows.length && (
+                {pinSections
+                  .filter((sec) => sec.group !== null && sec.headerIndex === index)
+                  .map(renderPinGroupHeader)}
+                {pinSections.length > 0 && index === visiblePinnedRows.length && (
                   <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
                 )}
+                {projectGroups
+                  .filter((g) => g.headerIndex === index)
+                  .map(renderProjectGroupHeader)}
                 {minorsExpanded &&
                   minorSessions.length > 0 &&
                   index === minorFoldHeaderIndex && (
@@ -3427,20 +4770,11 @@ function SwitcherApp() {
                 )}
                 <div
                   data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles))}
-                  onClick={() => {
-                    // A running process with no session id has nothing to resume.
-                    if (session.__liveOrphan) return;
-                    clearSessionSearchOnShowRef.current = true;
-                    window.electronAPI.openClaudeSession(
-                      session.sessionId,
-                      session.project,
-                      session.isActive,
-                      session.activePid,
-                      customTitles[session.sessionId],
-                      session.accountLabel ?? session.__listMember?.accountLabel,
-                      switchStamp('click', displayedSessions.length),
-                    );
+                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
+                  onClick={(e) => {
+                    // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
+                    if (e.metaKey) openSessionRowModified(session, 'click');
+                    else openSessionRowByClick(session);
                   }}
                   style={{
                     display: 'flex',
@@ -3454,10 +4788,27 @@ function SwitcherApp() {
                   }}
                   onMouseEnter={() => { if (!ignoreMouseEnterRef.current) setSelectedSessionIndex(index); }}
                 >
-                  {/* Fixed-width dot container for alignment */}
-                  <div style={{ width: '14px', flexShrink: 0, paddingTop: '4px' }}>
+                  {/* Fixed-width dot container for alignment. Its tooltip,
+                      only for the Term tab's session while its program
+                      reports over OSC 7501: the state and the program's own
+                      line (the turn summary, the question it waits on). */}
+                  <div
+                    style={{ width: '14px', flexShrink: 0, paddingTop: '4px' }}
+                    data-tip={(session.isActive && programStatusTip(statusEntries[session.sessionId])) || undefined}
+                  >
                     {session.isActive && (() => {
                       const status = sessionStatuses[session.sessionId];
+                      // Its terminal is closed (#94): grey and still, whatever
+                      // the hook last said — nothing can type into it.
+                      if ((session.__live || liveBySession[session.sessionId])?.terminalGone) {
+                        return <span
+                          data-tip="Running, but its terminal is closed — right-click to stop the process"
+                          style={{
+                            width: '6px', height: '6px', borderRadius: '50%',
+                            backgroundColor: '#777', display: 'inline-block',
+                          }}
+                        />;
+                      }
                       const color = status === 'working' ? '#E8956A'
                         : status === 'idle' ? '#66BB6A'
                         : status === 'needs-attention' ? '#F06856'
@@ -3563,11 +4914,35 @@ function SwitcherApp() {
                               data-tip={hiddenSet.has(session.sessionId) ? 'Unhide' : session.__pinnedRow ? 'Unpin & hide into minor sessions (⇧⌘D)' : 'Hide into minor sessions (⇧⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); toggleHide(session); }}
-                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : '#666' }}
+                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : HINT_TEXT_COLOR }}
                             >
                               ⊘
                             </span>
                           </>
+                        )}
+                        {session.isActive && (session.__live || liveBySession[session.sessionId])?.terminalGone && (
+                          <span
+                            data-tip={TERMINAL_GONE_HINT}
+                            style={LIVE_WARN_STYLE}
+                          >
+                            terminal closed
+                          </span>
+                        )}
+                        {isExpiredRow(session, expiredSessions) && (
+                          <span
+                            data-tip={EXPIRED_HINT}
+                            style={{ color: '#777', fontSize: '10px', border: '1px solid #555', borderRadius: '3px', padding: '0 4px' }}
+                          >
+                            expired
+                          </span>
+                        )}
+                        {isExpiredRow(session, archivedSessions) && (
+                          <span
+                            data-tip={ARCHIVED_HINT}
+                            style={{ color: '#8a8', fontSize: '10px', border: '1px solid #575', borderRadius: '3px', padding: '0 4px' }}
+                          >
+                            archived
+                          </span>
                         )}
                         {/* Process facts, live scope only: memory · uptime · tty,
                             and a warning when the process is running but not
@@ -3705,7 +5080,11 @@ function SwitcherApp() {
                                   padding: '1px 4px',
                                   textTransform: 'uppercase',
                                 }}
-                                data-tip="Claude Desktop session — opens in Claude Desktop, running or not"
+                                data-tip={
+                                  session.isActive
+                                    ? 'Claude Desktop session — opens in Claude Desktop (Desktop is running it, so it cannot be resumed in a terminal now)'
+                                    : 'Claude Desktop session — opens in Claude Desktop · ⌘↩ or ⌘-click resumes it in a terminal instead'
+                                }
                               >
                                 ✳{' '}
                                 <Highlighter
@@ -3717,11 +5096,10 @@ function SwitcherApp() {
                               </span>
                             );
                           }
-                          // Only show terminal/IDE badge for active sessions
-                          const badge = session.isActive
-                            ? (terminalApps[session.sessionId] && terminalApps[session.sessionId] !== 'unknown' ? terminalApps[session.sessionId] : null)
-                            : null;
-                          return badge ? (
+                          // Only show terminal/IDE badge for active sessions,
+                          // and only when it tells this row from another.
+                          const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
+                          return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
                               fontSize: '9px',
                               color: '#aaa',
@@ -3803,6 +5181,36 @@ function SwitcherApp() {
                       </div>
                       );
                     })()}
+                    {/* Full-text (`text:`) hit: the best message's snippet, with
+                        who said it and how many messages in the session match. */}
+                    {isFullTextSearch && (() => {
+                      const ft = fullTextMatches[session.sessionId];
+                      const sn = ft?.snippets[0];
+                      if (!ft || !sn) return null;
+                      const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
+                      return (
+                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                          <span style={SNIPPET_LINE_STYLE}>
+                            <span
+                              style={SNIPPET_MARKER_STYLE}
+                              data-tip={`${ft.hits} matching message${ft.hits === 1 ? '' : 's'} in this session${Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : ''}`}
+                            >
+                              {sn.role === 'user' ? 'you said' : 'claude said'}
+                              {ft.hits > 1 ? ` · ${ft.hits}` : ''}
+                            </span>{' '}
+                            {snippetPieces(sn.text, sn.highlights).map((p, i) =>
+                              p.hit ? (
+                                <mark key={i} style={SEARCH_HIGHLIGHT_STYLE}>
+                                  {p.text}
+                                </mark>
+                              ) : (
+                                <span key={i}>{p.text}</span>
+                              ),
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {/* Matched-prompt snippet (main-side deep search) — shown when the
                         match isn't already visible in the first/last lines above */}
                     {(() => {
@@ -3873,7 +5281,7 @@ function SwitcherApp() {
                               <span style={SNIPPET_LINE_STYLE}>
                                 <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
                                 {hits.length > 1 && (
-                                  <span style={{ color: '#777', fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
+                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
                                     {' '}
                                     <span
                                       role="button"
@@ -3907,7 +5315,7 @@ function SwitcherApp() {
                                     aria-expanded={expanded}
                                     aria-label={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
                                     data-tip={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    style={{ color: '#777', fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
+                                    style={{ color: HINT_TEXT_COLOR, fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
                                     onMouseDown={keepFocus}
                                     onClick={(e) => {
                                       stop(e);
@@ -3930,7 +5338,7 @@ function SwitcherApp() {
                           if (expanded && hit.before) {
                             lines.push(
                               <div key="before" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↑ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.before, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -3940,7 +5348,7 @@ function SwitcherApp() {
                           if (expanded && hit.after) {
                             lines.push(
                               <div key="after" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↓ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.after, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -4013,8 +5421,21 @@ function SwitcherApp() {
                         next" line, which is what a snapshot is for. Otherwise
                         the last assistant response, unless Settings → Session
                         Preview turns it off (the recap is the list's own
-                        content and stays). One line either way. */}
+                        content and stays). One line either way. Ahead of
+                        both: while the Term tab's program is blocked and
+                        says on what (OSC 7501 — a question, a permission),
+                        that line, since it is the one waiting on you. */}
                     {(() => {
+                      const blocked = session.isActive ? blockedLineOf(statusEntries[session.sessionId]) : null;
+                      if (blocked) {
+                        return (
+                          <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
+                            <span style={{ color: '#F0A090', fontSize: '11px' }} data-tip={programStatusTip(statusEntries[session.sessionId]) || undefined}>
+                              ⏸ {fitToRow(blocked, 110)}
+                            </span>
+                          </div>
+                        );
+                      }
                       const captured = session.__listMember;
                       const recap = captured?.recap;
                       if (recap) {
@@ -4065,9 +5486,17 @@ function SwitcherApp() {
                     })()}
                   </div>
                 </div>
-                {identityUi.inlineFor(identityTargetOf(session, customTitles))}
+                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
                 </Fragment>
               ))}
+              {/* A folded group last in the zone, with no row after it. */}
+              {pinSections
+                .filter((sec) => sec.group !== null && sec.headerIndex >= displayedSessions.length)
+                .map(renderPinGroupHeader)}
+              {/* Folded projects with no row after them. */}
+              {projectGroups
+                .filter((g) => g.headerIndex >= displayedSessions.length)
+                .map(renderProjectGroupHeader)}
               {!isSearchingSessions && !minorsExpanded && minorSessions.length > 0 && (
                 <div
                   role="button"
@@ -4080,7 +5509,7 @@ function SwitcherApp() {
                       setMinorsExpanded(true);
                     }
                   }}
-                  style={{ padding: '6px 10px 8px 24px', color: '#777', fontSize: '12px', cursor: 'pointer' }}
+                  style={{ padding: '6px 10px 8px 24px', color: HINT_TEXT_COLOR, fontSize: '12px', cursor: 'pointer' }}
                 >
                   ▸ {minorSessions.length} minor sessions {minorFoldSuffix}
                 </div>
@@ -4115,9 +5544,9 @@ function SwitcherApp() {
         ref={ref}
         noOptionsMessage={() => {
           if (pathArray.length > 0) {
-            return '⚠️ No matching projects found';
+            return 'No project matches — try fewer letters';
           }
-          return '📂 No projects available';
+          return '📂 No projects yet — choose a Working Dir or an IDE in Settings → General';
         }}
         menuIsOpen={true}
         autoFocus={true}
@@ -4164,7 +5593,19 @@ function SwitcherApp() {
                   : 'external';
           }
         }}
-        onInputChange={(evt) => {
+        onInputChange={(evt, meta) => {
+          // Opening the palette unmounts this box; its blur must not wipe
+          // the text that Esc in the palette comes back to.
+          if (paletteOpenRef.current) return;
+          if (meta?.action === 'input-change') {
+            const change = interpretSearchBox(inputValue, evt);
+            if (change.kind === 'command') {
+              openPalette(change.query);
+              return;
+            }
+            setInputValue(change.value);
+            return;
+          }
           setInputValue(evt);
         }}
         onChange={(evt: any) => {
@@ -4191,12 +5632,13 @@ function SwitcherApp() {
           IndicatorSeparator: () => null,
           DropdownIndicator: () => (
             <div
-              data-tip="\u2325\u2318+Enter: choose the account first"
-              style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
+              // A JSX attribute string does not read \u escapes: this tip used
+              // to show a literal "\u2325\u2318". A JS string in braces does.
+              data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
+              // Inside the #2d2d2d search field: the raised-surface hint grey.
+              style={{ fontSize: '11px', color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
-              {isMultiAccountUI
-                ? '\u2318+Enter: New Claude \u00b7 \u2325\u2318+Enter: pick account'
-                : '\u2318+Enter: New Claude'}
+              {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>
           ),
           Option: (props) => OptionUI(props, onDeleteClick, (path: string) => {
@@ -4230,6 +5672,7 @@ function SwitcherApp() {
           const branch = projectBranches[value];
           const folderName = value?.split('/').pop() || '';
           const isActiveInIDE = activeIDEFolders.has(folderName);
+          const liveCount = projectLiveCounts[value] ?? 0;
 
           const nameStyle: any = {
             fontWeight: '500',
@@ -4267,6 +5710,14 @@ function SwitcherApp() {
                   }}
                 />
               </div>
+              {liveCount > 0 && (
+                <span
+                  data-tip={`${liveCount} Claude Code session${liveCount > 1 ? 's' : ''} running in this folder${liveReport ? ` · as of ${formatRelativeTime(liveReport.measuredAt)}, when the Sessions tab last loaded` : ''}`}
+                  style={{ color: '#7cb87c', fontSize: '11px', flexShrink: 0, paddingRight: '8px' }}
+                >
+                  ● {liveCount}
+                </span>
+              )}
               {branch && (
                 <span style={{ color: '#888', fontSize: '13px', fontStyle: 'italic', flexShrink: 0, paddingRight: '10px' }}>
                   [<Highlighter
@@ -4372,6 +5823,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pick the account"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -4459,6 +5913,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={saveListPrompt.renameId ? 'Rename the list' : 'Save the list'}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -4509,6 +5966,144 @@ function SwitcherApp() {
           </div>
         </div>
       )}
+      {/* Pin-group picker (⌘G, the row menu) and group rename (item 18).
+          Top level for the same reason as the save-list dialog above. */}
+      {groupPrompt && (() => {
+        const options = groupPromptOptions(groupPrompt);
+        const typedName = cleanGroupName(groupPrompt.name);
+        const title =
+          groupPrompt.mode === 'rename'
+            ? `Rename the group “${groupPrompt.from}” — a name in use merges the two (Enter · Esc)`
+            : groupPrompt.pinned
+              ? 'Move to group — type a new name or pick one (↑↓ Enter · Esc)'
+              : 'Pin to group — type a new name or pick one (↑↓ Enter · Esc)';
+        // What Enter will do, said before it is pressed.
+        const enterSays =
+          groupPrompt.mode === 'rename'
+            ? null
+            : groupPrompt.active >= 0
+              ? null
+              : typedName
+                ? pinGroupNames.some((g) => g.toLowerCase() === typedName.toLowerCase())
+                  ? `Enter: move to “${typedName}”`
+                  : `Enter: new group “${typedName}”`
+                : groupPrompt.pinned
+                  ? groupPrompt.current
+                    ? 'Enter with no name: take it out of its group'
+                    : null
+                  : 'Enter with no name: pin without a group';
+        return (
+          <div
+            data-settings-panel
+            onClick={closeGroupPrompt}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0, 0, 0, 0.45)',
+              zIndex: 1000,
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={
+                groupPrompt.mode === 'rename'
+                  ? 'Rename the group'
+                  : groupPrompt.pinned
+                    ? 'Move to group'
+                    : 'Pin to group'
+              }
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Escape') {
+                  closeGroupPrompt();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitGroupPrompt();
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (options.length === 0) return;
+                  const step = e.key === 'ArrowDown' ? 1 : -1;
+                  // -1 is the typed name; the options follow it.
+                  const next = Math.max(-1, Math.min(options.length - 1, groupPrompt.active + step));
+                  setGroupPrompt({ ...groupPrompt, active: next });
+                }
+              }}
+              style={{
+                marginTop: '120px',
+                minWidth: '360px',
+                maxWidth: '460px',
+                background: '#252526',
+                border: '1px solid #454545',
+                borderRadius: '8px',
+                padding: '10px',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
+              }}
+            >
+              <div style={{ fontSize: '11px', color: '#888', padding: '2px 4px 8px' }}>{title}</div>
+              <input
+                autoFocus
+                value={groupPrompt.name}
+                onChange={(e) => setGroupPrompt({ ...groupPrompt, name: e.target.value, active: -1 })}
+                onFocus={(e) => e.target.select()}
+                placeholder={
+                  groupPrompt.mode === 'rename'
+                    ? groupPrompt.from
+                    : groupPrompt.current
+                      ? `in “${groupPrompt.current}”`
+                      : 'group name'
+                }
+                maxLength={120}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  backgroundColor: '#2d2d2d',
+                  border: `1px solid ${groupPrompt.active < 0 ? '#007fd4' : '#444'}`,
+                  borderRadius: '4px',
+                  padding: '8px 10px',
+                  color: THEME.text.primary,
+                  fontSize: '13px',
+                  outline: 'none',
+                }}
+              />
+              {enterSays && (
+                <div style={{ fontSize: '11px', color: '#888', padding: '6px 4px 0' }}>{enterSays}</div>
+              )}
+              {options.length > 0 && (
+                <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                  {options.map((o, i) => (
+                    <div
+                      key={o.value === null ? 'none' : `group:${o.value}`}
+                      role="option"
+                      aria-selected={i === groupPrompt.active}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setGroupPrompt({ ...groupPrompt, active: i })}
+                      onClick={() => submitGroupPrompt({ value: o.value })}
+                      style={{
+                        padding: '4px 8px',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        color: o.value === null ? '#999' : '#e0c060',
+                        backgroundColor: i === groupPrompt.active ? '#094771' : 'transparent',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {o.value === null ? '✕ No group' : `📁 ${o.label}`}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

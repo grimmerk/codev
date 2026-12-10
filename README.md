@@ -13,6 +13,7 @@ Press `⌃+⌘+R` or click the menu bar icon to launch the Quick Switcher. Searc
 - **Recent projects** (white items): your latest VS Code/Cursor folders, workspaces, and recently opened files — read directly from IDE data, no extension required
 - **Working folder items** (green items): first-level subfolders found by scanning a folder you choose (Settings → General → Working Dir)
 - **Git branch display**: shows the current branch for each recently opened project
+- **Running sessions**: a small green `● N` on a row says N Claude Code sessions are running in that folder or a folder under it (each session counts once, toward the most specific row), so you can see where to jump. It reuses the Sessions tab's running-process check, so it appears after the Sessions tab has loaded once and is as fresh as that tab's last load (the tooltip says when)
 - Multi-word search across project names, paths, and branch names
 - Supports VS Code and Cursor — switch between them in Settings → General → IDE
 - Remove items from the recent list by hovering and clicking "x"
@@ -28,17 +29,24 @@ Bare words search everything; **operators aim the query** (the `?` chip beside t
 
 | Term | Matches |
 |---|---|
-| `title:x` `branch:x` `msg:x` `project:x` `account:x` `recap:x` | only that field (`msg:` = your prompts); `"two words"` keeps a phrase together, also after an operator |
+| `title:x` `branch:x` `msg:x` `project:x` `account:x` `recap:x` `group:x` | only that field (`msg:` = your prompts; `group:` = the pin group's name); `"two words"` keeps a phrase together, also after an operator |
 | `has:pr` `has:title` `has:branch` `has:recap` | sessions that carry the thing |
 | `is:live` `is:pinned` | sessions with a running process (by the `ps` join below) / pinned ones |
 | `after:7d` `after:2026-09-01` `after:today` `before:…` | by the session's last activity (`Nh` `Nd` `Nw`, a date, `today`, `yesterday`) |
-| `#137` `pr:137` `owner/repo#137` `owner/repo/pull/137` `https://github.com/owner/repo/pull/137` | **a pull request in any spelling** — the query form and the form in the text no longer have to agree (measured: 80.6% of PR mentions in prompts used only one form). Three levels of strictness; see *Finding a pull request* below |
+| `text:x` `text:"two words"` | **full text: what was SAID in the transcripts** — your prompts and Claude's replies, in every session and account, English and Chinese / Japanese alike. Results come from a local index (below), best match first, each with the matching sentence highlighted; the other terms still filter them (`text:retry account:work is:live`) |
+| `#137` `pr:137` `owner/repo#137` `owner/repo/pull/137` `https://github.com/owner/repo/pull/137` `https://github.com/owner/repo/issues/137` | **a pull request or an issue, in any spelling** — the query form and the form in the text no longer have to agree (measured: 80.6% of PR mentions in prompts used only one form). Three levels of strictness; see *Finding a pull request or issue* below |
 
 Every term must hold. A space after the colon is fine — `title: ci` reads the same as `title:ci` — unless the next token is already a search term on its own, i.e. another operator or a PR reference: `title: is:live` and `title: #137` stay two terms rather than quietly becoming a title, and the `title:` is reported. Quote it to mean it literally (`title: "is:live"`), with or without the space. An operator with an unreadable value (`after:soon`) is reported under the box and ignored rather than silently matching nothing.
 
+**Full-text search (`text:`)** reads an index CodeV keeps of every user and assistant message (text only — no tool calls, tool output or thinking; `/branch` copies are counted once), built by a small bundled program, `codev-index`, in the background at startup and every 10 minutes. On the reference machine a first build of 7.2 GB of transcripts took 8 s and a search takes 10–20 ms. Every word must occur in one message; `"two words"` must be adjacent; Chinese and Japanese are matched by character pairs, so a query needs two or more such characters. The index lives in `~/.config/codev/transcript-index` (owner-only) and never leaves the machine; a transcript Claude Code deletes is removed from it at the next update. Design: [`docs/transcript-search-design.md`](docs/transcript-search-design.md).
+
 A result also says **why and when**: the `match #N` line steps through a session's prompt hits, up to 20 of them (`‹ 2/12 ›`) and unfolds (`▸`) the prompt before and after the hit; a `by match` chip orders results by when the match happened rather than by the session's last activity; and when the matching field is not on the row — the project path, something the assistant said, a recap the row is not showing — a `match path` / `match assistant` / `match recap` / `match reply` line names it. Fields that are on the row (title, branch, project name, PR badge, first/last prompt) already carry the highlight and add no line.
 
-#### Finding a pull request
+The **`by project`** chip groups the list under one header per project (folder name · sessions · last activity · running), newest project first, inside a search, the live scope or a saved list as well; pinned sessions stay on top. Click a header, or press `←` / `→` on a row with the search box empty, to fold or unfold a project. Design: [`docs/session-finding-plan.md`](docs/session-finding-plan.md) §4.9.
+
+#### Finding a pull request or issue
+
+An **issue** is found exactly like a pull request. GitHub numbers issues and pull requests in one sequence, so `#137`, `owner/repo#137` and `pr:137` never told them apart; the URL is the only form that differs, and both `/pull/137` and `/issues/137` are parsed from a query, matched in a session's text, and mined from what the assistant wrote. The one asymmetry: `has:pr` and the `PR #137` badge come from Claude Code's own `pr-link` record, which it writes only for a pull request, so there is no issue equivalent of either. The rest of this section says "PR" for both.
 
 A PR can be found from two kinds of evidence, both indexed:
 
@@ -57,13 +65,15 @@ The query form decides how much evidence is required:
 | A codev session where you typed "how is #137 going" — no badge, no URL anywhere | ✓ | ✗ | ✗ — nothing in the session proves which repo that 137 is; use `project:codev #137` |
 | A codev session whose badge is **PR #151**, and you typed "also check #137" | ✓ | ✗ (137 is neither the badge nor repo-qualified) | ✓ (the badge proves the session's repo is grimmerk/codev, so its bare #137 counts) |
 | A fred-service session where the assistant wrote `Fixes #137` | ✓ | ✗ | ✗ |
-| The assistant pasted `https://github.com/firefliesai/fred-service/pull/137` | ✓ | ✓ (any repo, as long as the mention names one) | ✗ |
+| The assistant pasted `https://github.com/acme/service/pull/137` | ✓ | ✓ (any repo, as long as the mention names one) | ✗ |
 | Only `#137abc`, or the hex colour `#137e2b` | ✗ | ✗ | ✗ |
 | Only the paste marker `[Image #137]` | ✗ | ✗ | ✗ |
 
 In words: `#137` accepts any mention; `pr:137` requires that *someone said which repo's 137 it is* (badge, URL or `owner/repo#137`), in any repo; a repo in the query requires the same repo on qualified mentions and accepts a bare `#137` only in sessions whose own badge or references prove they belong to that repo. Never a bare number: `#137` does not hit `1375`, `#1375`, `#137abc` or `notgithub.com/…/pull/137`, and a leading zero (`#0137`) is not a reference.
 
 Practical rule: to find *the codev PR 137*, paste the URL or type `grimmerk/codev#137`; if that session never saw a URL and Claude did not open the PR there, use `project:codev #137`.
+
+A URL with a tail — `…/pull/137#pullrequestreview-<id>`, `…/pull/137/files`, `?diff=split` — is read as the bare URL: the tail is dropped, so pasting a review link finds the same sessions as the PR link ([#159](https://github.com/grimmerk/codev/issues/159)). To find the session where one particular review or comment link appeared, search its number with full text instead — `text:<id>` — which matches it in your prompts and in Claude's replies alike; the plain search sees only `owner/repo#N` in what Claude wrote, never an anchor.
 
 **Pin** the sessions you keep coming back to (hover 📌 on a row, or `⌘D` on the selected row): they **move into** a **📌 Pinned** zone at the top, ordered by recency like the rest of the list — works even for old sessions found via deep search. **Hide** one-offs you never want in the main flow (hover ⊘, or `⇧⌘D`): they move into the minor-sessions fold, stay searchable, and can be unhidden from inside the fold (they carry a persistent ⊘ marker there). Pins and hides live in `~/.config/codev/session-marks.json`, shared across accounts.
 
@@ -74,9 +84,15 @@ The `📌 Pinned (N)` header carries two independent toggles:
 | the `▾ 📌 Pinned (N)` label | **Group / ungroup.** Ungrouped (`▸`), pinned sessions drop back into their normal chronological position with a ★ instead of sitting in a block at the top — use it when you want one list purely in time order. Nothing is ever hidden either way. |
 | the `only` chip on the right | **Pinned only.** The list — and the search box — is scoped to pinned sessions. Click again to leave. |
 
-Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the one with the blue left border — hovering selects), and require an explicit selection. `⌘D` = pin/unpin toggle; `⇧⌘D` = hide (on a pinned row this unpins *and* folds in one step — pin and hide are mutually exclusive). When the last pin is removed the header disappears entirely (that's normal, not a collapse). A pinned session is never folded away as a "minor session", whatever its message count.
+While you search the whole list, pins sit among the results and the header steps aside; it stays in the pinned-only scope, where it counts the matches (`Pinned (2 of 5)`). To search only your pins, turn `only` on first (or use the palette's *Show only pinned sessions*).
 
-**Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
+**Group your pins** — one group per project or topic. Press `⌘G` on the selected row (or right-click it → *Move to group…*), type a new name or pick an existing group, Enter. On a session that is not pinned yet, `⌘G` pins it straight into the group. Inside the pinned zone, pins without a group come first, then each group under its own `▾ name (N)` sub-header (groups in name order, newest activity first inside each). Click a group's header to fold it — folded groups stay folded across launches, and search still finds their sessions. Each header has `rename` (a name already in use merges the two groups), `ungroup` (the sessions stay pinned, just without a group) and `unpin N` (with the same Undo as `unpin all`). A group disappears when its last session leaves it. Search `group:work` to list the sessions of a group.
+
+Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the one with the blue left border — hovering selects), and require an explicit selection. `⌘D` = pin/unpin toggle; `⌘G` = pin to group, or move a pin to another group; `⇧⌘D` = hide (on a pinned row this unpins *and* folds in one step — pin and hide are mutually exclusive). When the last pin is removed the header disappears entirely (that's normal, not a collapse). A pinned session is never folded away as a "minor session", whatever its message count.
+
+**Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. A session made by `/branch` also shows **Branched from** — the session it was copied from, by title and id; click it to select that session in the list. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
+
+**Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are reported as ambiguous, not guessed between), then, only when no title matches, to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
 
 #### Live view and saved session lists
 
@@ -103,18 +119,28 @@ For the full same-cwd accuracy matrix (detection + switch by launch method and t
 
 | Terminal | Switch method | Launch method | Notes |
 |----------|--------------|---------------|-------|
-| iTerm2 | TTY match → title fallback when the pid is registered (exact); title match → TTY fallback when it was guessed | AppleScript new tab/window | Most reliable; cross-reference fixes detection for bare `claude` + `/rename`'d sessions |
+| iTerm2 | TTY match → title fallback when the pid is registered (exact); title match → TTY fallback when it was guessed | AppleScript new tab/window | Most reliable |
 | Terminal.app | Same order rule as iTerm2 | AppleScript `do script` | Built-in macOS terminal; same TTY accuracy as iTerm2 |
 | Ghostty | TTY and title, ordered like iTerm2 (TTY first for an exact pid, title first for a guessed one), then cwd fallback. TTY needs a Ghostty tip build; stable 1.3.x: title → cwd | AppleScript new tab/window | On stable Ghostty, same-cwd sessions need `/rename`. **Note:** Ghostty may not support `⌘+V` (paste) and `⌘+Z` (undo) in CodeV's search bar by default — add `keybind = super+v=paste_from_clipboard` and `keybind = super+z=undo` to `~/.config/ghostty/config` ([ghostty#10749](https://github.com/ghostty-org/ghostty/issues/10749#issuecomment-4131892831)) |
 | cmux | Title match → TTY fallback | CLI new-workspace | Same as iTerm2 (requires cmux v0.63+); requires socket access in cmux Settings (`automation` or `allowAll`) |
 | VS Code | URI handler (session-level) | `open -b` + URI handler | Requires Claude Code VS Code extension v2.1.72+; `[VSCODE]` badge on active sessions; adaptive resume via IDE lock file polling (~0.5s if project already open) |
-| Claude Desktop (Code tab) | Deep link to the session (`claude://claude.ai/claude-code-desktop/local_<id>`, with Desktop's own id for it, looked up from its session records), falls back to focusing the app | — (new sessions start in a terminal) | Listed from transcripts, since Desktop does not write `history.jsonl`; `✳ DESKTOP` badge on every Desktop session, running or not, since a click on any of them goes to Desktop. The deep link is Desktop's own in-app route, not a documented API. A closed Desktop session opens in Desktop too, which starts its process; a session counts as running only while Desktop has a process for it, which is after you open it there |
+| Claude Desktop (Code tab) | Deep link to the session (`claude://claude.ai/claude-code-desktop/local_<id>`, with Desktop's own id for it, looked up from its session records), falls back to focusing the app | — (new sessions start in a terminal) | Listed from transcripts, since Desktop does not write `history.jsonl`; `✳ DESKTOP` badge on every Desktop session, running or not, since a click on any of them goes to Desktop. The deep link is Desktop's own in-app route, not a documented API. A closed Desktop session opens in Desktop too, which starts its process; a session counts as running only while Desktop has a process for it, which is after you open it there. To resume a closed Desktop session in your terminal instead, press `⌘↩` or `⌘`-click its row (or use the palette); not while Desktop runs it, since both would write to one transcript |
+
+#### Keeping transcripts past Claude Code's cleanup
+
+Claude Code deletes a session's transcript once it is older than `cleanupPeriodDays` (a setting in its `settings.json`; 30 days when unset). History keeps listing the session, but it can no longer be resumed or read, and full-text search drops it; CodeV marks such a row `expired`. **Settings → Sessions → "Keep a compressed archive of transcripts"** (off by default) keeps a copy first: in the background, every transcript that has not changed for 7 days (or one day less than `cleanupPeriodDays`, when that is 7 or less) is compressed (zstd, built into Node — no extra dependency) into `~/.config/codev/transcript-archive/<account>/<project>/<id>.jsonl.zst` (owner-only), and each copy is decompressed and compared with the original before it counts, and carries a checksum so a copy damaged later is refused rather than restored. Once Claude Code has deleted the original, the row shows `archived` instead of `expired`: the conversation view (`⌘O`) and `codev session view` read the archive directly, and a resume (click, Enter, `▶ open N`, a reply, or `codev session resume`) first puts the transcript back at its original path — never over an existing file — then resumes as usual. **Disk:** about a fifth of the transcripts' size (4.5x compression measured), and it only grows (nothing is deleted from it); on the reference machine 4.5 GB of transcripts became 1.0 GB, in a 3.5-minute first run. Sub-agent transcripts are not kept. Full-text search (`text:`, `codev session search`) keeps finding an archived session after its transcript is deleted, and finds archived sessions it never indexed. The simpler alternative is raising `cleanupPeriodDays` in Claude Code's settings (for example to 3650; never 0, which does not mean "keep forever"). `codev session archive` runs the same archiver from a terminal. Design: [`docs/claude-session-integration-design.md`](docs/claude-session-integration-design.md) § "Transcript archive".
+
+#### Notch pill: a session needs you
+
+The dot colours come from a Claude Code hook that CodeV installs (Settings → Sessions → **Session Status**, on by default). Under that toggle, Settings says whether the hook is in place for every account and has a **Reinstall** button for when another tool removed it — before, that took a restart of CodeV.
+
+Turn on Settings → Sessions → **Notch pill when a session needs you** (off by default) to see waiting sessions without opening CodeV. While at least one running session needs you (a permission prompt, or a Term-tab session that Claude Code reports as blocked), a small pill appears at the top centre of the screen, right under the notch on a MacBook with one (on other displays: under the menu bar of the main display): `● 2 need you · <newest session title>`. Click it to switch to the newest waiting session, the same switch as clicking its row; hover to list up to five, each with how long it has waited, and click one. It never takes focus, does not appear in the Dock, ⌘-Tab or Mission Control, shows over full-screen apps too, lets clicks through everywhere except on itself, and disappears when nothing waits. It needs **Session Status** on. After you answer its prompt, a session leaves the pill when the approved tool has finished (the first hook Claude Code fires after an approval), not the moment you click. Design: [`docs/session-status-hooks-design.md`](docs/session-status-hooks-design.md) § "Notch pill".
 
 #### Keeping the machine responsive
 
 Three things learned from a night of cursor stutter on a 32GB machine running ~40 Claude Code sessions:
 
-- **Sessions grow while they sit.** A Claude Code process gains memory over time even when idle (upstream: [anthropics/claude-code#37240](https://github.com/anthropics/claude-code/issues/37240) measures ~500MB per hour of use, [#18859](https://github.com/anthropics/claude-code/issues/18859) idle sessions reaching ~15GB each). 42 processes held 5.1GB resident and had pushed the machine to 18GB of swap. Close sessions when a task is done, or `save list…` the set, close it all, and `▶ open N` later. When swap passes 8GB or macOS reports memory pressure, a `swap …` chip appears beside `● live` (amber at warn, red at critical); the figures are always in the live chip's tooltip. macOS only empties swap on a restart.
+- **Sessions grow while they sit.** A Claude Code process gains memory over time even when idle (upstream: [anthropics/claude-code#37240](https://github.com/anthropics/claude-code/issues/37240) measures ~500MB per hour of use, [#18859](https://github.com/anthropics/claude-code/issues/18859) idle sessions reaching ~15GB each). 42 processes held 5.1GB resident and had pushed the machine to 18GB of swap. Close sessions when a task is done, or `save list…` the set, close it all, and `▶ open N` later. When swap passes 8GB or macOS reports memory pressure, a `swap …` chip appears beside `● live` (amber at warn, red at critical); the figures are always in the live chip's tooltip. The swap figure is the whole machine's, every app's, not Claude Code's share: macOS reports swap only machine-wide, and measuring one process takes about 1.8 s (`vmmap --summary`), too slow to repeat per session on every refresh. On one machine, 27 Claude Code processes accounted for about a quarter of 16.5GB in use. macOS only empties swap on a restart.
 - **Exclude two folders from Spotlight** (System Settings → Spotlight → Search Privacy; press `⌘⇧.` in the file picker to show hidden folders, or `⌘⇧G` and type the path): `~/Library/Application Support/Claude` — Claude Desktop writes gigabytes of IndexedDB churn there and Spotlight re-indexes it ([anthropics/claude-code#43390](https://github.com/anthropics/claude-code/issues/43390), 12GB on the reference machine) — and `~/.claude`, where every running session appends to its transcript. Both showed up as `mds_stores` at 50–100% of a core.
 - **A compositor that has run for weeks is a suspect of its own.** With every app closed the stutter remained until a restart; `WindowServer` was at 1.2GB and 30–80% CPU after 37 days of uptime. If nothing in Activity Monitor explains a stutter, restart before debugging further.
 
@@ -140,7 +166,7 @@ Run multiple Claude Code accounts (e.g. personal + work) on one machine. Each ac
 
 Tab completion included (zsh): `claude <TAB>` completes account names; `codev account <TAB>` completes subcommands and labels. (The `claude` completion is registered only when nothing else completes `claude` — if you already have one, account names won't be injected into it.)
 
-> **In cmux, use the `claude-<name>` form.** cmux's own shell integration installs a `claude` wrapper *after* `~/.zshrc` is read, which replaces this dispatcher — so `claude work` there does not switch accounts; it hands `work` to Claude Code as the initial prompt and starts the session under the anchor, with no error ([#161](https://github.com/grimmerk/codev/issues/161)). `claude-work` is untouched and works, and so does CodeV's own account picker, which never goes through the dispatcher.
+> **In cmux, use the `claude-<name>` form.** cmux's own shell integration installs a `claude` wrapper *after* `~/.zshrc` is read, which replaces this dispatcher — so `claude work` there does not switch accounts; it hands `work` to Claude Code as the initial prompt and starts the session under the anchor, with no error ([#161](https://github.com/grimmerk/codev/issues/161)). `claude-work` is untouched and works, and so does CodeV's own account picker, which never goes through the dispatcher. Since this round the generated file **warns** instead of staying silent: in zsh, when `claude` is no longer the function `accounts.sh` defined (or an alias now shadows it) and you type `claude <account> …`, one line on stderr says that it will start the default account with the account name as its prompt and names `claude-<account>`, just before the command runs. It does not re-define `claude` — that would fight cmux's integration, which exists for cmux's own features — and `claude-whoami` says the same. bash is not covered.
 
 The **default account** can be launched three equivalent ways: bare `claude`, `claude <its-name>`, or `claude-<its-name>` (the UI's row shows this).
 
@@ -162,21 +188,25 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev account sync-settings <name> <key...>` | Copy settings keys from the anchor (`statusLine`, `model`, `effortLevel`, `theme`) |
 | `codev account share-memory <name> on\|off` | Point that account's auto-memory at the anchor's, per project (see **Shared auto-memory** below) |
 
-**`codev session` CLI** — find, describe, read and resume sessions from a terminal, across **every** account (`claude -r` sees one). `list`, `show`, `view` and `self` print **JSON** on stdout, for scripts and agents; add `--pretty` for a readable form. `resume` is the exception: it prints no JSON — the `codev` shell function runs the resume command it produces — and takes no `--pretty`. Errors go to stderr with a non-zero exit status, and an option a command does not have is an error rather than ignored.
+**`codev session` CLI** — find, describe, read and resume sessions from a terminal, across **every** account (`claude -r` sees one). `list`, `show`, `view`, `search` and `self` print **JSON** on stdout, for scripts and agents; add `--pretty` for a readable form. `resume` is the exception: it prints no JSON — the `codev` shell function runs the resume command it produces — and takes no `--pretty`. Errors go to stderr with a non-zero exit status, and an option a command does not have is an error rather than ignored.
 
 | Command | What it does |
 | --- | --- |
 | `codev session list [--path <dir>] [--account <name>] [--live \| --not-live] [--all \| --limit N]` | Sessions, newest first. Without `--path` or `--live`: the newest 30, unless `--all` or `--limit N`. With either: **every** matching session, unless `--limit N`. `--path .` = sessions whose project is this directory. `--live` = only the sessions running now; `--not-live` = the rest |
-| `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session |
+| `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session; with [memsaga](https://github.com/grimmerk/memsaga) set up, also how many commits it made for each (`memoryChanges`) |
 | `codev session view <title \| id> [--last N]` | The last N things the user and the assistant said (default 10; text only — no tool calls, tool results or thinking) |
+| `codev session search <words> [--limit N]` | Sessions whose transcripts **said** these words (user and assistant text, every account), best match first, with snippets — the `text:` search of the Sessions tab. Every word must occur; `"quoted words"` must be adjacent. Refreshes the index first when its last update is over 5 minutes old (for at most 20 s) |
 | `codev session self` | The session this command is being run from — for use inside a Claude Code session |
-| `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is |
+| `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is. A session whose transcript only CodeV's transcript archive still has is restored first (see *Keeping transcripts past Claude Code's cleanup*) |
+| `codev session archive [--dry-run]` | Copy every transcript idle for 7+ days into CodeV's transcript archive — the same run the Settings toggle does in the background, so it works without the app. `--dry-run` prints counts and a projected size and writes nothing |
 
 `<title | id>` is a full session id, the first **four or more hex** characters of one (hyphens allowed — the same rule as the Sessions tab's search), or a session title — its `/rename` name, or the title Claude Code generated for a session that was never renamed (`titleKind` in the output says what a title is: `custom` = a `/rename` name, `ai` = generated, `unknown` = a title captured earlier that could be either, `none` = no title). A title is matched whole, ignoring case; part of a title works when nothing matches outright. **Titles are not unique** — `/branch` copies share theirs — so `show` lists every match, while `view` and `resume` list the candidates and exit non-zero instead of picking one.
 
 **Which sessions it sees.** `list`, `show`, `view` and `resume` read each account's `history.jsonl`, plus every session **running** now, from the registration its process keeps (`<config dir>/sessions/<pid>.json`) — so a running session that has never been given a prompt (a fresh `/branch` copy) is listed too. One that is neither in history nor running — never prompted, or started from VS Code or Claude Desktop, and since closed — is not; the Sessions tab shows those, the CLI does not yet. `self` identifies the running session from its registration, so it does not depend on history at all.
 
-**Running, and when it last did something.** In the JSON of `list`, `show` and `self`, every session carries `live` (with `pid` and `status` — `busy` or `idle` — when it is running), `lastActive`, `lastActivity` and `promptCount`; `self` is always `live: true`. `view` has none of these. A session counts as running when its registration's process is alive **and** started when the registration says, so a leftover file whose pid now belongs to another process does not count; in `list` and `show`, neither does a registration with no start time (written by an older Claude Code), since nothing ties it to the process holding its pid. `self` is the exception: run from inside the session, it can still prove such a registration when `CLAUDE_CODE_SESSION_ID` in its environment names the same session. `lastActive` is the session's **last prompt** (`history.jsonl` records only what the user types); `lastActivity` is the later of that and the last timestamped record in its transcript, so a session that has worked for two hours on one prompt shows when it last did something. In `--pretty` lists the `LIVE` column shows `busy` / `idle`, and `✗` means the transcript is gone and the session cannot be resumed — it says nothing about whether it is running.
+**Running, and when it last did something.** In the JSON of `list`, `show` and `self`, every session carries `live` (with `pid` and `status` — `busy` or `idle` — when it is running), `lastActive`, `lastActivity` and `promptCount`; `self` is always `live: true`. `view` has none of these. A session counts as running when its registration's process is alive **and** started when the registration says, so a leftover file whose pid now belongs to another process does not count; in `list` and `show`, neither does a registration with no start time (written by an older Claude Code), since nothing ties it to the process holding its pid. `self` is the exception: run from inside the session, it can still prove such a registration when `CLAUDE_CODE_SESSION_ID` in its environment names the same session. `lastActive` is the session's **last prompt** (`history.jsonl` records only what the user types); `lastActivity` is the later of that and the last timestamped record in its transcript, so a session that has worked for two hours on one prompt shows when it last did something. In `--pretty` lists the `LIVE` column shows `busy` / `idle`, and `✗` means the transcript is gone and the session cannot be resumed — it says nothing about whether it is running; `a` means it is gone from Claude Code but CodeV's transcript archive has it (`view` reads the archive, `resume` restores it first; the JSON carries `archivePath`).
+
+**Reaching a session from another one.** For a running session, the JSON of `list`, `show` and `self` also carries `messagingSocketPath` (from its `sessions/<pid>.json`) and `sendTo`, the address another Claude Code session passes to `SendMessage`: always `uds:<socket>`, never the title, because a title reaches only a session of the sender's own account and the socket works from either (both are `null` when the session is not running, or the path is not a socket now). For a session that is **not** running, `show` gives `oneTurnCommand`: `cd <project> && <account prefix> claude -p --output-format json --resume <id>` — append the prompt as one shell-quoted argument to run one more turn in that session and exit. It is `null` for a running session, and also when the session's transcript or project path cannot be found. It uses the session's own account, like `resumeCommand`.
 
 > **Add is just a mapping.** `add <name>` registers *name → config folder* (default `~/.claude-<name>` — that folder **is** the account's `CLAUDE_CONFIG_DIR`). Claude Code itself creates and fills the folder on first login (`claude <name>`). One folder = one account: registering an already-registered folder under a second name is rejected.
 >
@@ -194,11 +224,13 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | Already running a second account by hand (own shell function + custom folder) | Register it with `codev account add <name> --dir <your-folder>` — **any folder works**; `~/.claude-<name>` is only the default. Identity and sessions attach immediately, no re-login. If your hand-rolled wrapper was named `claude`, retire it (it would fight the generated dispatcher). |
 | Wondering why a name maps to a different folder | Renames change only the name side of the *name → folder* mapping; folders never move (credentials are keyed by the folder path) — the UI shows `· folder: …` on the row when they diverge. |
 
-> Not yet supported: auto-detecting existing config folders for one-click registration, and a warning when `accounts.sh` overrides a hand-rolled `claude()` shell function ([#127](https://github.com/grimmerk/codev/issues/127)) — or when something else overrides *it*, which is what cmux does ([#161](https://github.com/grimmerk/codev/issues/161)); continuing an existing conversation under a *different* account — "copy-fork" — needs transcript-level workarounds first ([#128](https://github.com/grimmerk/codev/issues/128)).
+> Not yet supported: auto-detecting existing config folders for one-click registration, and a warning when `accounts.sh` overrides a hand-rolled `claude()` shell function ([#127](https://github.com/grimmerk/codev/issues/127)) (the reverse — something else overriding the dispatcher, as cmux does — now warns, see above); continuing an existing conversation under a *different* account — "copy-fork" — needs transcript-level workarounds first ([#128](https://github.com/grimmerk/codev/issues/128)).
 
 The `codev` command runs the CLI **bundled inside CodeV.app** (`ELECTRON_RUN_AS_NODE`) — no system Node, no sudo, no PATH edits. A **packaged** CodeV refreshes `accounts.sh` from its own bundled generator on every launch, so moving or renaming the app self-heals. (Not available in MAS builds — sandboxed.)
 
 > **The refresh is packaged-only, and an older app downgrades the file.** `yarn start` skips it entirely (the sync returns early unless `app.isPackaged`), so a development run never rewrites `accounts.sh`. The flip side is that the *last thing to run* decides the file's contents: regenerate from a newer checkout with `yarn account regenerate`, then launch an older installed CodeV, and the older app's template silently replaces it — the registry still says what you configured, but the generated functions are the old ones. Install the matching build rather than relying on a hand-run regenerate.
+
+> **CodeV checks the file against the registry** ([#163](https://github.com/grimmerk/codev/issues/163)). Settings → Accounts compares `accounts.sh` on disk with what this build generates for your registry, every time the tab loads. When they differ it says so under *Shell integration*, names any account whose **Memory: share** checkbox is ticked but whose launcher in the file does not carry the redirect (the checkbox reads the registry, so without this it would show a setting your shell does not have), and offers **Rewrite accounts.sh**. A packaged CodeV also checks at launch, before its own rewrite: if another build had written the file, the tab tells you that terminal tabs opened before the launch still have the old functions. It only reads the file to check; it writes nothing it did not write before.
 
 **Cross-account sharing** (also in the UI: each account row's **Sharing** button):
 
@@ -237,11 +269,56 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
 
+### Install the CLI without the app
+
+The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer (on Linux only the filesystem commands have been run, in CI; `self` and `--live` read `ps` and have not been tried with live sessions there). It is built from the same source files the app ships, so its commands behave as the app's do; how it differs from the app's `codev()` function is under **Resuming** below and in [`docs/standalone-cli.md`](docs/standalone-cli.md) §3. It is not on npm yet; build it from a checkout:
+
+```sh
+yarn install
+yarn build:cli                      # → cli-dist/ (the package)
+npm pack ./cli-dist                 # → codev-cli-<version>.tgz
+npm install -g ./codev-cli-*.tgz    # or add --prefix <dir> to keep it out of your global Node
+codev session list --pretty
+```
+
+**Accounts.** It reads the same registry the app writes (`~/.config/codev/accounts.json`). With no registry — you never ran the app, or never added a second account — it uses `~/.claude`, plus the directory in `CLAUDE_CONFIG_DIR` when that is set to another account. `codev account add` creates a registry, as it does with the app.
+
+**Resuming.** `codev session resume` prints the command that resumes the session (it changes directory and starts `claude` under the session's account); a program cannot run that in your shell for you. Run it with `eval`:
+
+```sh
+eval "$(codev session resume "<title or id>")"
+```
+
+Or add this function to `~/.zshrc` or `~/.bashrc`, which does the same as the one CodeV's `accounts.sh` defines:
+
+```sh
+codev() {
+  if [ "$1" = session ] && [ "$2" = resume ]; then
+    local cmd; cmd=$(command codev "$@") || return $?
+    [ -n "$cmd" ] || return 0
+    eval "$cmd"
+  else command codev "$@"; fi
+}
+```
+
+If you also use the app with more than one account, its `accounts.sh` already defines `codev()`, which runs the app's copy; you do not need the package. Design and release notes: [`docs/standalone-cli.md`](docs/standalone-cli.md).
+
+### Remote Access over Tailscale
+
+Check on your Claude Code sessions from your phone or another computer — not a screen share, but a small CodeV page in the browser: the Sessions list with live status (sessions that need attention at the top), search, and each session's recent conversation. It reaches only your own tailnet through **Tailscale Serve**, never the public internet.
+
+- Settings → **Remote** → turn on **Remote access** (off by default; needs Tailscale running and logged in, with MagicDNS and HTTPS on). CodeV adds one Serve entry on HTTPS port 8443 (configurable) to its own server on `127.0.0.1:55790`, and removes only that entry when you turn it off. The entry exists only while CodeV runs: it is removed when CodeV quits and added back when it starts, so nothing else on the Mac can answer the tailnet on that port while CodeV is gone.
+- **Copy pairing link** and open it once on each device (it carries a secret — send it only to yourself). A device must be logged in to Tailscale as an allowed login (default: the Mac's own). **Rotate token** unpairs every device.
+- **Reply** from the page: the same delivery as the conversation view's reply box. When the session is working, may be at a permission prompt, has no status, or says idle while its transcript shows an unfinished turn — and always for text starting with `!` or `/` (a shell or slash command) — the page shows the risk and sends only after a second tap on **Send anyway**, which covers only the state it showed; a session that is not running is resumed with the message only after a tap on **Resume with this message**. A paired device is close to shell access to this Mac: keep it locked, and **Rotate token** if one is lost.
+
+Design, threat model and limits: [docs/remote-access-design.md](docs/remote-access-design.md).
+
 ### Embedded Terminal
 
 CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same technology as VS Code's integrated terminal). Press `⌃+⌘+T` from anywhere (global shortcut) or `⌘+3` when CodeV is in foreground to open it.
 
 - Pre-spawned on app start for instant access
+- Starts your login shell (`$SHELL -l`), as Terminal.app and iTerm2 do (for zsh, bash, fish, sh, dash, ksh, mksh and csh-family shells; any other shell starts without `-l`, so its login files are not read), so commands set up in `~/.zprofile` or `/etc/paths` (Homebrew, VS Code's `code`) work even when CodeV was opened from Finder or as a login item
 - Default working directory: Settings → General → Working Dir (fallback to home)
 - Terminal state preserved when switching tabs
 - `⌘+K` clears screen, `Shift+Enter` for multi-line input (Claude Code compatible)
@@ -273,22 +350,47 @@ CodeV supports two window modes, configurable in Settings → General → App Mo
 | `⌘+[` / `⌘+]` | Cycle all tabs backward / forward |
 | `⌘+1` / `⌘+2` / `⌘+3` | Jump to Projects / Sessions / Terminal |
 
+### Command Palette
+
+The Projects / Sessions search box is also a command input, like the command palette in VS Code or Raycast. Type **`>`** as the first character, press **`⌘K`** in the window (not on the Term tab, where `⌘K` clears the terminal), or press **`⌃⌘K`** from any app (global, configurable in Settings → Shortcuts; pressed again with the palette open, it hides CodeV). The box lists CodeV's actions, filtered as you type: `↑↓` move, `Tab` completes, `↩` runs, `Esc` goes back to the search with your text as it was.
+
+- **On the selected session:** open it, show the conversation (`⌘O`), details (`⌘I`), copy its reference (`⇧⌘C`), pin or unpin (`⌘D`), pin to group or move to another (`⌘G`), and for a Claude Desktop session, resume it in your terminal instead (`⌘↩`). Each row shows its key, so the palette is also where the keys are learned.
+- **New session in a project…** asks for the project, then (after `Tab`) a terminal for this one launch: iTerm2, Terminal.app, Ghostty, cmux, VS Code or the Term tab. `↩` on the project uses the Launch Terminal setting.
+- **The list:** unpin all (asks first; Undo as usual), save the list, live only, pinned only, full-text search (adds `text:`), the search syntax, reload.
+- **Tabs and settings:** go to a tab, open any Settings tab, turn remote access on or off (the title says which), archive transcripts now (when the archive is on).
+- **Run in Term tab:** `>$ git status` runs a one-line shell command in CodeV's Term tab. Without the `$`, the "Run in Term tab" row is listed last and never runs on `↩` by default, so a misspelt command never becomes a shell command. It types only at a shell prompt: with Claude Code or another program in front of the Term tab, it refuses and says what is running.
+- A command that cannot run now stays in the list with the reason ("Select a session first", "Nothing is pinned"). Recently used commands come first.
+- To search for text that starts with `>`, type `\>`.
+
+Design, keys and edge cases: [docs/command-palette-design.md](docs/command-palette-design.md).
+
 ### AI Assistant feature
 
 #### Insight Chat mode
 
 1. Select the code or text you want to get analyzed insight in any editor or even on web page.
-2. Press `⌘+C` to copy the selected code to your clipboard.
-3. Press `⌃+⌘+E` to open the Code AI Assistant window, which will:
-   - Create a floating window with the code from your clipboard
+2. Press `⌃+⌘+E` to open the Code AI Assistant window, which will:
+   - Create a floating window with the selected text
    - Generate an insight using Anthropic Claude
-4. The window will display your code and start generating an insight.
-5. You can use the input text field to continue the discussion.
-6. You can custom your prompt on the menu bar.
-
-> Note: For a smooth demonstration workflow, make sure to copy your code to the clipboard before triggering the Code AI Assistant with ⌃+⌘+E.
+3. The window will display your code and start generating an insight.
+4. You can use the input text field to continue the discussion.
+5. You can custom your prompt on the menu bar.
 
 **You can click the toggle on the top bar and switch to `Insight Split view mode`**.
+
+##### How `⌃+⌘+E` finds the selected text
+
+With **Settings → AI Assistant → Capture selection automatically** on (the default) and Accessibility permission granted, CodeV tries, in order:
+
+1. **Accessibility** — it reads the `AXSelectedText` attribute of the focused element in the front app. This works in native text views (TextEdit, Notes, Xcode, most Cocoa apps) and does not touch the clipboard.
+2. **A simulated `⌘+C`** — when the app does not expose its selection (most browsers and Electron apps such as VS Code), CodeV presses `⌘+C` for you, reads the copied text, and then puts your previous clipboard back (plain text, rich text, HTML and images). If your clipboard holds something CodeV cannot write back faithfully, such as files copied in Finder, this step is skipped so the clipboard is never replaced.
+3. **The clipboard as it is** — the old behaviour: if you pressed `⌘+C` yourself first, that text is used.
+
+No per-app setup is needed. Without Accessibility permission, or with the setting off, only step 3 runs, exactly as before; the first time this happens, the window shows a one-time hint explaining how to grant permission. To grant it: **System Settings → Privacy & Security → Accessibility → enable CodeV** (or press **Grant access…** in Settings → AI Assistant). In `yarn start` dev mode the app being asked about is Electron, not CodeV.
+
+Known limits: the simulated `⌘+C` uses the key position of `C` on a US (ANSI) layout, so on layouts such as Dvorak it may send a different key; a clipboard manager will record the copied selection and the restored clipboard as two new entries; and in an editor that copies the whole line when nothing is selected (VS Code's default), pressing `⌃+⌘+E` with no selection explains the current line rather than what you copied earlier.
+
+**Open the Insight window next to the mouse pointer** (Settings → AI Assistant, off by default) opens the window beside the pointer, Bob-style, instead of in the middle of the screen.
 
 #### Chat from Selection mode
 
@@ -312,9 +414,13 @@ Trigger `⌃+⌘+C` shortcut to launch pure AI chat mode, just like the Claude o
 - Explanations/Insights are streamed in real-time for a better user experience.
 - The UI is a semi-transparent floating window that can be closed when not needed.
 
+#### Model
+
+The default model is **Claude Haiku 5.5** (`claude-haiku-5-5`): the fast, low-cost current model, which suits a short, latency-sensitive explain popup. **Settings → AI Assistant → Model** also lists Claude Sonnet 5.5 and Claude Opus 5.5, and accepts any other model id. Listed models are sent with a low effort level so the first words arrive quickly; Sonnet and Opus also use the API's server-side refusal fallback (`fallbacks: "default"`, a beta). A model id typed by hand is sent as a plain request. If a request fails — a retired or misspelled model, a rejected API key, rate limits, an overloaded API — the window says which, instead of a generic error.
+
 #### Setup
 
-1. Make sure you have an Anthropic API key. You can get one from [Anthropic's website](https://console.anthropic.com/).
+1. Make sure you have an Anthropic API key. You can get one from the [Claude Console](https://platform.claude.com/).
 
 2. Set up your API key on the menu bar (-> Setting -> API key setting), or add your API key to the `.env` file in the root directory:
 
@@ -340,6 +446,7 @@ CodeV uses its own SQLite database (via Prisma) for storing user settings, AI as
 - **Development:** `./prisma/dev.db`
 - **Production (non-MAS):** `~/Library/Application\ Support/CodeV/dev.db`
 - **Production (MAS sandbox):** `~/Library/Containers/com.lifeoverflow.switchv/Data/Library/Application\ Support/CodeV/dev.db`
+- **Test instance (`CODEV_INSTANCE=<name>`, packaged build):** `~/Library/Application\ Support/CodeV-<name>/dev.db`, created empty on first start (see "Running a second CodeV beside the installed app" below)
 
 Note: paths with spaces require escaping with `\` in the terminal (e.g. `Application\ Support`).
 
@@ -352,6 +459,30 @@ Database models and their current usage:
 | Conversation | AI chat conversation history | Active |
 | Message | AI chat messages | Active |
 | VSWindow | Legacy — was used by the old VS Code extension to send window records via HTTP. No longer written to since migrating to reading VS Code/Cursor's `state.vscdb` directly. | Deprecated |
+
+### Running a second CodeV beside the installed app (test instance)
+
+Set `CODEV_INSTANCE=<name>` (1–32 characters of `a-z`, `0-9`, `-`, starting with `a-z` or `0-9`) to start a test instance that runs next to the installed app without changing it:
+
+```sh
+CODEV_INSTANCE=test yarn start                                  # dev
+CODEV_INSTANCE=test /path/to/CodeV.app/Contents/MacOS/CodeV     # a packaged test build
+```
+
+| | Installed app (no `CODEV_INSTANCE`) | Test instance `<name>` |
+|---|---|---|
+| Local server port | 55688 | 55700 + a hash of the name (55700–55799, except Remote Access's 55790, which becomes 55800), or `CODEV_SERVER_PORT`. Two names can get the same port (about once in 100 pairs); then give one of them `CODEV_SERVER_PORT` |
+| `yarn start` dev-server ports | 3000 / 9000 | 3100 / 9100 + the same hash, or `CODEV_DEV_PORT` / `CODEV_DEV_LOGGER_PORT` |
+| Electron userData (settings, packaged DB) | `~/Library/Application Support/CodeV` | `~/Library/Application Support/CodeV-<name>` |
+| Session marks, saved lists, enrichment cache, switch-timing log, remote-access config, full-text `transcript-index/`, `transcript-archive/` | `~/.config/codev/` | `~/.config/codev-<name>/`; marks, lists and the cache are copied from `~/.config/codev/` the first time (never overwritten; delete the directory to copy again); the full-text index is built anew there (`CODEV_INDEX_DIR` still overrides it); the transcript archive starts empty there (`CODEV_ARCHIVE_DIR` still overrides it, and is set for everything the instance starts, so a `codev session` run in its Term tab uses the same archive) |
+| Account registry `~/.config/codev/accounts.json` | read and written | read only — account changes in Settings are refused |
+| `~/.config/codev/accounts.sh` (the `codev` shell launcher) | rewritten at start | not written |
+| Claude Code status hook (`~/.claude/codev-status-hook.sh` and `codev-status-hook-batch.sh`, their `settings.json` registration, `~/.claude/codev-status/`) | installed at start, status files cleaned and written | read only (it creates the empty `~/.claude/codev-status/` if it is missing; statuses it derives from transcripts stay in memory) |
+| Global shortcuts | `⌃⌘R/T/E/C/I/K` | the same with `⌥` added: `⌃⌥⌘R` … |
+| Tray and window titles | `CodeV` | `CodeV [<name>]` |
+| Auto-update (packaged build) | on (not in the Mac App Store build, which the App Store updates) | off, so a test build is never replaced by the release |
+
+Each instance (the installed app, and each name) allows one process: a second launch of the same one shows the first one's switcher and quits (issue #150). A test instance starts with Remote Access off. Turned on, it uses the same default local port (55790) and this Mac's Tailscale Serve, so turn it on in only one of the two (or give the test instance other ports in its Settings → Remote).
 
 ### Use VS Code Debugger
 

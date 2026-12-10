@@ -23,6 +23,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
+import {
+  isInteractiveRegistration,
+  isLive,
+  readAllRegistrations,
+  readProcessesAsync,
+} from './cli/session-self';
 
 export interface ClaudeProcess {
   pid: number;
@@ -31,6 +37,12 @@ export interface ClaudeProcess {
   /** `null` when `ps` prints `??` — no controlling terminal. */
   tty: string | null;
   uptimeSec: number;
+  /**
+   * Start time as `ps -o lstart=` prints it under TZ=UTC LC_ALL=C, runs of
+   * spaces squashed — the form of a registration's `procStart`. '' when the
+   * listing had no start column.
+   */
+  startUtc: string;
   args: string;
 }
 
@@ -39,6 +51,8 @@ export interface SessionRegistration {
   sessionId: string;
   cwd: string;
   entrypoint: string;
+  /** `ps -o lstart=` of the process that wrote the file, UTC; '' when absent. */
+  procStart: string;
   accountLabel: string;
   accountDir: string;
   /** The anchor (~/.claude) account shows no account badge. */
@@ -58,6 +72,16 @@ export interface LiveSession {
   entrypoint?: string;
   accountLabel?: string;
   accountIsAnchor?: boolean;
+  /**
+   * A terminal session whose terminal is gone (#94): registered as started
+   * from a terminal (`entrypoint` `cli`), yet the process has no controlling
+   * terminal any more. Measured on macOS: a process that outlives its
+   * terminal keeps its tty while the shell that owns the tty is alive, and
+   * shows `??` (and parent 1) once that shell is gone — so nothing can type
+   * into it, although its status dot still says idle. Never set for VS Code
+   * or Claude Desktop sessions, which never had a tty.
+   */
+  terminalGone?: boolean;
 }
 
 /**
@@ -123,18 +147,26 @@ export const parseEtime = (s: string): number => {
   );
 };
 
-/** Output of `ps -Ao pid=,rss=,tty=,etime=,args=`, one process per line. */
+/**
+ * Output of `ps -Ao pid=,rss=,tdev=,etime=,lstart=,args=` (or `tty=`), one process per
+ * line. `lstart` is five fields (`Tue Nov  3 07:06:18 2026`); a line without
+ * them (the listing this replaced) still parses, with no start time — and a
+ * registration can then never be tied to that process.
+ */
 export const parsePsOutput = (out: string): ClaudeProcess[] => {
   const procs: ClaudeProcess[] = [];
   for (const line of out.split('\n')) {
-    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+    const m = line.match(
+      /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(?:([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+)?(.*)$/,
+    );
     if (!m) continue;
     procs.push({
       pid: Number(m[1]),
       rssKb: Number(m[2]),
       tty: m[3] === '??' ? null : m[3],
       uptimeSec: parseEtime(m[4]),
-      args: m[5].trim(),
+      startUtc: m[5] ? m[5].replace(/\s+/g, ' ') : '',
+      args: m[6].trim(),
     });
   }
   return procs;
@@ -229,6 +261,12 @@ export const sessionIdFromArgs = (args: string): string | null => {
 /**
  * Join `ps` against the registrations.
  *
+ * A registration describes a process only when the shared rule says so
+ * (`isLive` in `cli/session-self.ts`, the one the `codev session` CLI uses):
+ * the pid is in the listing AND started when the file says. A leftover file
+ * whose pid a later process now holds is therefore stale, and that process
+ * is listed on its own facts (#175).
+ *
  * A process counts as live when it is a session process AND is either
  * registered or attached to a terminal. The tty requirement is what keeps the
  * daemon's helpers out: they are `claude` binaries too, but nothing a person
@@ -241,15 +279,26 @@ export const joinLiveSessions = (
 ): LiveSessionsReport => {
   const byPid = new Map<number, ClaudeProcess>();
   for (const p of procs) byPid.set(p.pid, p);
+  // One pid can have a file under two accounts (a leftover in one); only
+  // the one that describes the running process counts. A one-shot's file
+  // (`claude -p`, the Agent SDK) is neither live nor stale: it names no
+  // session to list, as the CLI decides too.
+  const sessionRegs = regs.filter(isInteractiveRegistration);
   const regByPid = new Map<number, SessionRegistration>();
-  for (const r of regs) regByPid.set(r.pid, r);
+  const liveRegs = new Set<SessionRegistration>();
+  for (const r of sessionRegs) {
+    const p = byPid.get(r.pid);
+    if (!p || !isLive(r, { pid: p.pid, startUtc: p.startUtc })) continue;
+    liveRegs.add(r);
+    if (!regByPid.has(r.pid)) regByPid.set(r.pid, r);
+  }
 
   const live: LiveSession[] = [];
   for (const p of procs) {
     if (!isSessionProcess(p)) continue;
     const reg = regByPid.get(p.pid);
     if (!reg && p.tty === null) continue;
-    live.push({
+    const session: LiveSession = {
       pid: p.pid,
       sessionId: reg?.sessionId ?? sessionIdFromArgs(p.args),
       cwd: reg?.cwd ?? null,
@@ -260,12 +309,14 @@ export const joinLiveSessions = (
       entrypoint: reg?.entrypoint,
       accountLabel: reg?.accountLabel,
       accountIsAnchor: reg?.accountIsAnchor,
-    });
+    };
+    if (isTerminalGone(session)) session.terminalGone = true;
+    live.push(session);
   }
   live.sort((a, b) => b.rssKb - a.rssKb);
 
-  const staleRegistrations = regs
-    .filter((r) => !byPid.has(r.pid))
+  const staleRegistrations = sessionRegs
+    .filter((r) => !liveRegs.has(r))
     .map((r) => ({ pid: r.pid, sessionId: r.sessionId, cwd: r.cwd }));
 
   return {
@@ -276,59 +327,63 @@ export const joinLiveSessions = (
   };
 };
 
-/** Every account's `sessions/<pid>.json`, as written by Claude Code. */
+/**
+ * A live session whose terminal is gone (see `LiveSession.terminalGone`).
+ * Pure; the rule the live report, the row badge and the kill guard share.
+ */
+export const isTerminalGone = (s: {
+  registered: boolean;
+  entrypoint?: string;
+  tty: string | null;
+}): boolean => s.registered && s.entrypoint === 'cli' && s.tty === null;
+
+/**
+ * Every account's `sessions/<pid>.json`, as written by Claude Code — read by
+ * the same reader as the `codev session` CLI (`readAllRegistrations`), so a
+ * file one side accepts the other cannot skip (#175). A file without an
+ * `entrypoint` is a terminal session, as Claude Code itself treats it.
+ */
 export const readSessionRegistrations = (): SessionRegistration[] => {
-  const regs: SessionRegistration[] = [];
-  for (const account of getScannableAccounts()) {
-    const dir = path.join(account.dir, 'sessions');
-    let files: string[];
-    try {
-      files = fs.readdirSync(dir).filter((f) => /^\d+\.json$/.test(f));
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      try {
-        const data = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf-8'));
-        if (
-          typeof data?.pid !== 'number' ||
-          typeof data?.sessionId !== 'string'
-        ) {
-          continue;
-        }
-        // The filename is the pid Claude Code keys the registration by. A
-        // body that names a different pid is a file that does not describe
-        // the process it is filed under — skip it rather than attribute a
-        // live process to the wrong session.
-        if (data.pid !== Number(file.slice(0, -5))) continue;
-        regs.push({
-          pid: data.pid,
-          sessionId: data.sessionId,
-          cwd: typeof data.cwd === 'string' ? data.cwd : '',
-          entrypoint:
-            typeof data.entrypoint === 'string' ? data.entrypoint : 'cli',
-          accountLabel: account.label,
-          accountDir: account.dir,
-          accountIsAnchor: account.isAnchor,
-        });
-      } catch {
-        // one unreadable registration must not hide the others
-      }
-    }
-  }
-  return regs;
+  const accounts = getScannableAccounts();
+  const anchorOf = new Map(accounts.map((a) => [a.dir, a.isAnchor]));
+  return readAllRegistrations(accounts).map((r) => ({
+    pid: r.pid,
+    sessionId: r.sessionId,
+    cwd: r.cwd,
+    entrypoint: r.entrypoint || 'cli',
+    procStart: r.procStart,
+    accountLabel: r.accountLabel,
+    accountDir: r.accountDir,
+    accountIsAnchor: anchorOf.get(r.accountDir),
+  }));
+};
+
+/**
+ * The shared running rule (`isLive`) for registrations read elsewhere, with
+ * ONE non-blocking `ps` for all the given pids. Returns the predicate to ask
+ * per registration, or null when `ps` could not answer — then nobody knows
+ * which run, and the caller must not take that for "none is running".
+ */
+export const runningCheck = async (
+  pids: number[],
+  readProcesses: typeof readProcessesAsync = readProcessesAsync,
+): Promise<((reg: { pid: number; procStart: string }) => boolean) | null> => {
+  const { processes, failed } = await readProcesses([...new Set(pids)]);
+  if (failed) return null;
+  return (reg) => isLive(reg, processes.get(reg.pid));
 };
 
 const execFileP = (
   file: string,
   args: string[],
   timeout: number,
+  env?: NodeJS.ProcessEnv,
 ): Promise<string> =>
   new Promise((resolve) => {
     execFile(
       file,
       args,
-      { encoding: 'utf-8', timeout, maxBuffer: 4 * 1024 * 1024 },
+      { encoding: 'utf-8', timeout, maxBuffer: 4 * 1024 * 1024, env },
       (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
     );
   });
@@ -355,20 +410,103 @@ const lsofCwd = async (pid: number): Promise<string | null> => {
 };
 
 export interface CollectDeps {
+  /** The listing, with `tdev` (a device number) in the terminal column. */
   ps?: () => Promise<string>;
+  /** The same listing with `tty` (the name) there: used only when a number names nothing. */
+  psNamed?: () => Promise<string>;
+  /** `ttyNameOf`. */
+  ttyName?: (token: string) => string | null;
   readRegistrations?: () => SessionRegistration[];
   cwdOf?: (pid: number) => Promise<string | null>;
   /** `sysctl -n vm.swapusage kern.memorystatus_vm_pressure_level`; empty on failure. */
   sysctl?: () => Promise<string>;
 }
 
+/**
+ * `ps -Ao …,tty=,…` spends most of its time naming each process's terminal
+ * (measured 2026-12-10, ~1,080 processes at load 14: 196 ms median with
+ * `tty`, 71 ms with `tdev`). `tdev` prints the device number instead
+ * (`16/45`, `??` for none); the few that belong to a live session are named
+ * here, each checked against the device file's own number.
+ */
+const LISTING_COLUMNS = (terminal: 'tdev' | 'tty') =>
+  `pid=,rss=,${terminal}=,etime=,lstart=,args=`;
+
+/** `tdev` as `ps` prints it: the major and minor number, in decimal. */
+const TDEV_RE = /^(\d+)\/(\d+)$/;
+
+export interface TtyLookup {
+  /** `rdev` of a device file; null when it cannot be read. */
+  rdev(file: string): number | null;
+  /** The names in /dev. */
+  devNames(): string[];
+}
+
+const fsTtyLookup: TtyLookup = {
+  rdev: (file) => {
+    try {
+      return fs.statSync(file).rdev;
+    } catch {
+      return null;
+    }
+  },
+  devNames: () => {
+    try {
+      return fs.readdirSync('/dev');
+    } catch {
+      return [];
+    }
+  },
+};
+
+/** A device number never changes its name; kept for the app's lifetime. */
+const ttyNameCache = new Map<string, string>();
+
+/**
+ * The terminal name `ps -o tty=` would print (`ttys045`) for a `tdev` token
+ * (`16/45`); any other token is already a name and comes back as it is.
+ * Null when no device file has that number. On macOS a `dev_t` holds the
+ * major number in its top 8 bits and the minor in the low 24, and a pty's
+ * name is `ttys` + the minor in three digits — the guess tried first; the
+ * device file's own number decides, so a wrong guess costs a scan of /dev,
+ * never a wrong name.
+ */
+export const ttyNameOf = (
+  token: string,
+  lookup: TtyLookup = fsTtyLookup,
+  cache: Map<string, string> = ttyNameCache,
+): string | null => {
+  const m = TDEV_RE.exec(token);
+  if (!m) return token;
+  const known = cache.get(token);
+  if (known) return known;
+  const want = Number(m[1]) * 2 ** 24 + Number(m[2]);
+  const guess = `ttys${m[2].padStart(3, '0')}`;
+  const matches = (name: string) => lookup.rdev(`/dev/${name}`) === want;
+  const name = matches(guess)
+    ? guess
+    : lookup.devNames().find((n) => n.startsWith('tty') && n !== guess && matches(n));
+  if (!name) return null;
+  cache.set(token, name);
+  return name;
+};
+
 export const collectLiveSessions = async (
   deps: CollectDeps = {},
 ): Promise<LiveSessionsReport> => {
-  const ps =
-    deps.ps ??
-    (() =>
-      execFileP('ps', ['-Ao', 'pid=,rss=,tty=,etime=,args='], PS_TIMEOUT_MS));
+  const listing = (terminal: 'tdev' | 'tty') =>
+    execFileP(
+      'ps',
+      ['-Ao', LISTING_COLUMNS(terminal)],
+      PS_TIMEOUT_MS,
+      // `lstart` in the form a registration's `procStart` has: UTC, C locale.
+      { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
+    );
+  const ps = deps.ps ?? (() => listing('tdev'));
+  // When a live session's device number names no terminal, the listing
+  // that names them itself (`tty`), as before.
+  const psNamed = deps.psNamed ?? (() => listing('tty'));
+  const ttyOf = deps.ttyName ?? ((token: string) => ttyNameOf(token));
   const readRegs = deps.readRegistrations ?? readSessionRegistrations;
   const cwdOf = deps.cwdOf ?? lsofCwd;
   const sysctl =
@@ -381,12 +519,20 @@ export const collectLiveSessions = async (
       ));
 
   const [psOut, sysctlOut] = await Promise.all([ps(), sysctl()]);
-  const procs = parsePsOutput(psOut);
+  let procs = parsePsOutput(psOut);
   // A process table is never empty — `ps` lists at least itself — so an empty
   // parse means the call failed or timed out. Report that rather than a
   // fabricated "nothing is running".
   if (procs.length === 0) throw new Error('ps returned no processes');
-  const report = joinLiveSessions(procs, readRegs());
+  let report = joinLiveSessions(procs, readRegs());
+  if (report.live.some((s) => s.tty !== null && ttyOf(s.tty) === null)) {
+    procs = parsePsOutput(await psNamed());
+    if (procs.length === 0) throw new Error('ps returned no processes');
+    report = joinLiveSessions(procs, readRegs());
+  }
+  for (const s of report.live) {
+    if (s.tty !== null) s.tty = ttyOf(s.tty) ?? s.tty;
+  }
   // `lsof` costs a spawn per process, so only the unregistered ones pay it —
   // a handful at most, and without a cwd their row would name nothing.
   await Promise.all(

@@ -172,7 +172,57 @@ Could supplement with branch name, AI summary, and PR info in Phase 2.
 
 ### Data Retention
 
-The "30 days" in Claude Code's data-usage docs refers to **server-side** retention, not local. Local files are **not observed to be auto-deleted** — `history.jsonl` entries persist 5+ months, session JSONL files persist indefinitely. However, Claude Code could introduce local cleanup in a future version.
+The "30 days" in Claude Code's data-usage docs refers to **server-side** retention, not local. `history.jsonl` entries persist 5+ months. Transcripts do not: Claude Code deletes those older than `cleanupPeriodDays` (a setting in its `settings.json`), measured on one machine as history reaching further back than the oldest surviving transcript (~3 months; #135). (An earlier version of this section said transcripts persist indefinitely.)
+
+**Expired sessions (#135).** A session history still lists but whose transcript is gone cannot be resumed: `claude --resume <id>` reports that it no longer exists. The enrichment pass (`loadSessionEnrichment`) already stats each listed transcript; when that stat misses, it asks `locateTranscriptAnywhere` (`src/cli/session-identity.ts`: the project's own slugs in every account, then every slug directory through the shared index), which is the same check behind `codev session list`'s `✗`, so the tab and the CLI agree. It returns `expired: { id: boolean }` for the sessions of that call; the renderer keeps the marks (`src/session-expired.ts`), shows a gray `expired` chip on a row that is not running, and on click or Enter shows a hint instead of opening a terminal. The row stays searchable: its prompts come from history. A running session is never marked, since it may not have written its transcript yet. Saved lists' `▶ open N` keeps its own, stricter check (the project's own slug only, `findTranscriptPath`), because a transcript filed under another directory's slug is not found by a resume from this project either.
+
+When CodeV's transcript archive (next section) has a copy, the same check answers `archived` instead: `locateTranscriptAnywhere` takes the archive index as its fifth argument and returns the archived copy when no account has the file, so `expired` and `archived` come from one call and a session is never both. The enrichment pass returns `archived: { id: boolean }` beside `expired`; the row shows a green `archived` chip and opens normally.
+
+### Transcript archive (opt-in)
+
+**Problem.** Measured 2026-12-10 with `codev session list --all` over two accounts (893 history sessions): every session last active 180 or more days ago had lost its transcript (335), and so had most of those 90–180 days old (211 of 230, deleted under a lower `cleanupPeriodDays` set earlier). Without the transcript a session cannot be resumed, its conversation view is empty, and full-text search drops it.
+
+**Alternatives.**
+
+| Option | What survives cleanup | Cost | Notes |
+|---|---|---|---|
+| Raise `cleanupPeriodDays` in Claude Code's `settings.json` | Everything Claude Code keeps, untouched | Disk grows at the uncompressed rate (6.8 GB of top-level transcripts today, plus 3.6 GB of sub-agent ones); one setting per account | Simplest. Never set it to 0 — it does not mean "keep forever"; Claude Code's settings reference gives a minimum of 1 and suggests a large value such as 3650 for long retention. Does not bring back what is already gone |
+| Rely on the full-text index only | Search hits (the index already holds what was said) | None extra | Resume and the conversation view still fail. Today the index also deletes a session's documents when its transcript disappears |
+| **This archive** | Resume, the conversation view, `codev session view` | ~1/4.5 of the archived transcripts, and it only grows | Opt-in, off by default; CodeV-only (plain `claude --resume` sees the file only after CodeV restored it) |
+
+The archive and a higher `cleanupPeriodDays` combine: the archive is the safety net for whatever Claude Code still deletes.
+
+**What it does.** Settings → Sessions → "Keep a compressed archive of transcripts" (`transcript-archive` in `electron-settings`, default off). While on, `src/transcript-archive-service.ts` runs the archiver a minute after launch, right after the setting is turned on, and every 6 hours; `codev session archive [--dry-run]` runs the same code from a terminal. The archiver (`src/cli/transcript-archive.ts`, shared by both):
+
+1. Lists every top-level `<config dir>/projects/<slug>/<id>.jsonl` of every account CodeV knows (`getScannableAccounts` in the app, the account registry in the CLI). File names that are not session ids are skipped.
+2. Skips a transcript modified too recently: a running session appends to its file. The wait is 7 days (`ARCHIVE_MIN_AGE_DAYS`), or one day less than the account's `cleanupPeriodDays` when that is shorter, never below 0 (`minAgeDaysFor`, read from each account's `settings.json` at every run). A fixed 7 days, as first built, archived nothing at all under `cleanupPeriodDays` 7 or less: Claude Code deleted every transcript before it was old enough. With the default 30 days the wait stays 7.
+3. Skips one whose copy is fresh: the copy's mtime equals the source's to the second (the archiver sets it), the uncompressed size recorded in the copy's zstd frame header equals the source's size, and the header says the frame carries a content checksum. No index file, so nothing to get out of step. A copy without a checksum (the first nightly builds wrote those) counts as stale and is written again while its source exists.
+4. Otherwise compresses it with zstd level 9 (Node's built-in `zlib.createZstdCompress`, Node 22.15+ or 23.8+; Electron 41 ships Node 24.14; on an older Node — the standalone CLI supports Node 20 — `archive`, its dry run, and viewing or resuming an archived session all stop with one message naming the version needed, rather than a dry run promising what the real run cannot do) into `<root>/<account>/<slug>/<id>.jsonl.zst`, where `<root>` is `~/.config/codev/transcript-archive` or `$CODEV_ARCHIVE_DIR`. The read, a hashing pass-through and the compressor are one `stream.pipeline`, so an error at any stage (a source Claude Code's cleanup deleted between the plan and the read, a full disk) rejects that one file and destroys every stage; before, a second promise on the same read stream was left unhandled, and plain Node (the CLI) exits on that, mid-run, with the lock held. It hashes the source while reading, checks the source's size and mtime did not change meanwhile (and zstd itself rejects a source that grows past the pledged size), decompresses the temporary copy and compares the hash, sets the mtime, and only then renames it into place. A copy that fails any step is deleted; the source is never written. Every copy carries zstd's content checksum (`ZSTD_c_checksumFlag`; Node's default is off): without it a changed byte in a stored block decompresses to a changed byte of output, of the right length, and a restore would have put it into `~/.claude`. When the copy already in place records a LONGER size than the source now has (the transcript was cut short or rewritten), it is not replaced but moved aside to `<id>.jsonl.<its mtime in seconds>.zst` (never over an earlier one) and the run reports it; lookups, restores and the full-text index match `<id>.jsonl.zst` only, so a kept copy is there to recover by hand. Refusing instead would leave the session's copy stale for good and fail it on every run.
+5. One file at a time, compression and hashing on libuv's thread pool, a 50 ms pause between files; turning the setting off or quitting stops the run between files. A lock file (`<root>/.lock`) keeps the app and the CLI from running at once. It holds the owner's pid, its process start time, the machine's boot time and a random token. It is taken over when its pid is dead, when it names this very process but not a lock this process holds (the pid came back after a restart), when the boot time differs by more than a minute (written before a reboot), or when `ps -o etime=` puts the pid's start more than 5 s from the recorded one (the pid now belongs to another process). Trusting a live pid alone, as first built, stopped archiving for good after a crash whenever the pid was reused. When `ps` cannot answer, a live pid still holds the lock: a skipped run costs less than two at once.
+6. Removes leftover temp files older than a day, its own only: `*.archive-<pid>-<hex>.tmp` and `*.view-<pid>-<hex>.tmp` under `<root>`, and, beside the transcripts, a restore's `<id>.jsonl.codev-restore-<pid>-<hex>.tmp` matched exactly (a session id, then that suffix). These are the only files the archiver ever deletes under `<config dir>/projects/`, and they are files CodeV itself wrote there; a crash between a restore's write and its link is what leaves one.
+
+Directories are 0700 and files 0600. Each `<account>` directory holds `account.json` naming the config dir it mirrors; lookups go by config dir, so renaming an account's label changes nothing. The dir is compared resolved (`archiveAccountKey`, in `account.json` and in every lookup): the app passes the registry's dir as written, perhaps with a trailing slash, and the CLI a resolved one, and both must find one archive directory. The archive refuses a root that overlaps any account's config dir, which is what keeps every write away from Claude Code's files even with a mistyped `$CODEV_ARCHIVE_DIR`. Both paths are compared after resolving symlinks (for a root not created yet, its nearest existing parent), and a relative path counts as outside only when it is `..` or starts with `../`: a directory named `..foo` inside a config dir is inside.
+
+**Restore semantics.** Before a resume of a session that is not running — a click or Enter in the Sessions tab, `▶ open N` of a saved list, a reply that resumes, `codev session resume` — CodeV calls `locateTranscriptAnywhere`; when it answers `archived`, `restoreTranscript` decompresses the copy (which fails on a checksum mismatch), checks its length against the frame header, writes it to a temporary file beside the original path, and `link`s it to the original path (`link` fails on an existing name where `rename` would replace it), so an existing file is never overwritten. The restored file gets the current time as its mtime: Claude Code's cleanup runs at startup by mtime, and an old mtime would have the resuming `claude` delete it again. The slug directory is recreated if Claude Code removed it. Reading does not restore: the conversation view and `codev session view` decompress into `<root>/.view-cache/<id>-<12 hex of the archive path's sha256>.jsonl` (the newest 5 kept; keyed by the archive file too, so two accounts' copies of one session id never stand in for each other) and read that; the conversation view's path check (`isReadableTranscriptPath`) accepts files directly in that one directory.
+
+**Measurements (2026-12-10, reference machine, read-only on sources).**
+
+| | |
+|---|---|
+| Compression, 493 MB sample of 43 transcripts (largest left out) | zstd-3 5.9x at 343 MB/s · zstd-9 6.5x at 121 MB/s · brotli-5 6.6x at 91 MB/s · gzip-6 3.7x at 56 MB/s |
+| Dry run over three accounts | 442 transcripts, 357 older than 7 days (4,527 MB), 85 too recent |
+| Real run into a scratch root | 357 archived, 4,527 MB → 1,017 MB (**4.45x** — the largest transcripts carry base64 images and compress less than the sample), 208 s wall, 121 s CPU, 0 failures; a second dry run found all 357 up to date |
+| Restore into a scratch path | 5 of 5 byte-identical, largest 276.5 MB (78.2 MB compressed) in 1.1 s; a second restore refused (`exists`) |
+
+**Disk math.** The archive holds about 22% of the size of every transcript it has seen, forever: nothing is deleted from it, since the point is to outlive the source. On this machine that is ~1 GB today, growing at roughly a fifth of the rate transcripts are written. Turning the setting off stops new copies; the existing ones stay usable (lookups and restores do not depend on the setting) and can be deleted by hand.
+
+**What it does not cover.**
+
+- Transcripts already deleted: the archive can only copy what still exists.
+- Sub-agent transcripts (`<slug>/<id>/subagents/`, 3.6 GB here) and persisted tool results (`<slug>/<id>/tool-results/`): `claude --resume` does not need them, and they would more than double the archive. A resumed session's old sub-agent and tool-result links point at nothing.
+- Full-text search: covered since, in the index rather than the archive. `codev-index update --archive` keeps the documents of a deleted transcript while `<root>` has a copy of the same size, and reads a copy it never indexed (see `docs/transcript-search-design.md` §6.1). Before that it walked `projects/*/*.jsonl` only and deleted a session's documents when its file disappeared.
+- Titles of archived sessions in `codev session list` and the Sessions tab: titles are read from transcripts, and decompressing every archived one to list it is not worth it; the row falls back to its first prompt.
+- A restore blocks the main process for the decompression (1.1 s for the largest file measured; most are milliseconds).
 
 ## Flow at a glance
 
@@ -193,7 +243,7 @@ flowchart TB
   end
   subgraph det["Running? — detectActiveSessions()"]
     REG["~/.claude/sessions/PID.json<br/>written at start, deleted at exit — best-effort"]
-    ALIVE{"pid alive?"}
+    ALIVE{"running? — isLive<br/>pid runs AND started at procStart"}
     KNOWN{"sessionId in history?"}
     EXACT["row.activePid = pid<br/>EXACT"]
     GUESS["one same-cwd candidate, or a terminal-tab title<br/>row.activePid = pid — GUESSED"]
@@ -207,9 +257,9 @@ flowchart TB
     GUESS --> DOT
   end
   subgraph live["Live view — live-sessions.ts, PR 147"]
-    PS["ps: every live claude process<br/>pid · tty · RSS · uptime"]
-    JOIN["registrations ⋈ processes, by pid<br/>registered or not · stale registration"]
-    CHIP["● live N · ttysNNN tag on same-titled rows<br/>⚠ unregistered · swap chip"]
+    PS["ps: every live claude process<br/>pid · tty · RSS · uptime · start"]
+    JOIN["registrations ⋈ processes, by pid AND start (isLive)<br/>registered or not · stale registration"]
+    CHIP["● live N · ttysNNN tag on same-titled rows<br/>⚠ unregistered · terminal closed · swap chip"]
     PS --> JOIN --> CHIP
   end
   R -.-> KNOWN
@@ -217,8 +267,10 @@ flowchart TB
 ```
 
 - **Rows** come from every account's `history.jsonl`; enrichment reads each transcript later (title, branch, PR badge, recap, PR refs mined from the assistant's text) and is persisted in `~/.config/codev/enrichment-cache`. Hook status files (`session-status-hooks.ts`) colour the dot: working (orange pulse), idle (green), needs-attention (blink); a `working` untouched for 10 minutes shows idle (#110).
-- **Detection** trusts a registration only when its `sessionId` is in the history (or it is a VS Code registration): that pid is *exact*. Otherwise the pid is attached by a guess — the single same-cwd candidate, or the row whose title matches a terminal tab. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
+- **One rule for "running" (#175).** A registration describes a running process only when `isLive` (`src/cli/session-self.ts`) says so: the pid is running **and** started exactly when the file's `procStart` says (`ps -o lstart=` under `TZ=UTC LC_ALL=C`). A file without `procStart` (Claude Code before it wrote one) is not tied to any process. The `codev session` CLI (`list --live`, `show`, `self`), the live view (`joinLiveSessions`), detection (`detectActiveSessions`, so the dot and the notch pill) and *open N* of a saved list all ask this one function, over files read by one reader (`readAllRegistrations`); a parity test runs one fixture set through the CLI's path and the app's and requires the same running set. A one-shot's registration — `claude -p` registers while it runs (`entrypoint: sdk-cli`), the Agent SDK's processes too (`sdk-ts`, `sdk-py`) — names no session to list on either side (`isInteractiveRegistration`). Measured on one machine before the change: 50 sessions running per the app, 51 per the CLI (the extra one a `claude -p`); after it, 50 and 50. Before this, the app took "the pid is a `claude` process" (live view) or "the pid exists" (detection) as running, so the leftover file of a crashed session whose pid a later process held read as live. When `ps` cannot answer at all (it timed out or could not start), detection falls back to "the pid exists" rather than reporting every session stopped; the live view keeps its last good report.
+- **Detection** trusts every registration that rule calls running and whose body names the pid its file is named after: that pid is *exact* — as far as the registration can say. A registration whose `sessionId` is not in the history yet — a `/branch` child before its first prompt, a session after `/clear`, a session nothing has been typed into — gets a row of its own, built from the registration and the transcript (#149); until then such a pid was guessed onto a same-cwd row, which put the live dot on the parent or on an unrelated session. With no `sessions/` directory at all (old Claude Code), `ps` supplies the pids: a `--resume <id>` on the command line is exact, an `lsof` cwd match is a guess.
 - **The live view** joins the registrations with the process table, so it also shows processes that never registered, registrations whose process is gone, per-process tty / RSS / uptime, and the machine's swap and memory-pressure figures (`sysctl`); the swap chip appears past 8GB or at warn / critical.
+- **A session whose terminal is closed (#94).** A registered terminal session (`entrypoint: cli`) whose process has no controlling terminal any more is `terminalGone` in the live report (`isTerminalGone`). Measured on macOS with a process that ignores the hang-up signal: while the shell that owns its tty is alive the process keeps the tty; once that shell is gone, `ps` shows `??` and parent 1. Such a row gets a grey, still dot (whatever the hook last wrote — the hook says idle, but nothing can type into it) and a `terminal closed` chip, in every scope. Right-click → **Stop process (terminal closed)…** asks in a native dialog whose default button is Cancel; the main process (`src/terminal-gone.ts`) checks a fresh live report before asking and again after the answer — the same pid, the same session, still without a terminal — and only then sends one `SIGTERM`. Nothing stops a process automatically. VS Code and Claude Desktop sessions never had a tty and are never marked; a session inside `tmux` or over `ssh` has a tty and is not marked either. The `codev session` CLI does not report it yet (its `ps` reads no tty).
 
 ### 2. Open — a row that is not running
 
@@ -248,6 +300,8 @@ flowchart TB
   CV --> CMD
 ```
 
+- A row marked `expired` (its transcript is gone, see "Data Retention") never reaches this flow: the renderer shows a hint instead.
+- A Claude Desktop row does not reach this flow either: running or not, it opens in Desktop through its deep link, so one row always goes to one place (#111). The exception is explicit (#167): `⌘↩` or `⌘`-click on a Desktop row, or the palette's *Resume in <terminal> instead of Claude Desktop*, sends `resume-session-in-terminal`, which takes this flow with the same command a closed CLI session gets. It is refused while Desktop is running the session (the green dot): Desktop's `claude` process would keep appending to the same transcript, so a terminal beside it would make two writers of one file. The renderer says so in a banner, and `openSession` refuses it again whatever the renderer sent. On any other row `⌘↩` and `⌘`-click do what `↩` and a click do. The decisions live in `src/desktop-terminal-resume.ts`, shared by the key, the click, the palette and the main process.
 - The IPC layer refuses a project path that could end a shell or AppleScript string literal, drops an account label no configured account carries, and — for `▶ open N` — resumes only the members that are not running, 700 ms apart, reporting each failure.
 - The command is `cd "<project>" && CLAUDE_CONFIG_DIR='<dir>' command claude --resume <id>` when the session belongs to a non-anchor account (multi-account, PR #122), and `cd "<project>" && env -u CLAUDE_CONFIG_DIR claude --resume <id>` for the anchor account. Both skip the shell's `claude` dispatcher (`command` skips shell functions; `env` runs the binary from `PATH`). The anchor's form unsets the variable rather than leaving it to the shell: a shell started inside another account's Claude Code session has that account's `CLAUDE_CONFIG_DIR`, and with it Claude Code looks for the session in the wrong account (#172). It does not set `~/.claude` explicitly either — that is not the same login (multi-account design doc §3.4). VS Code opens the project (`open -b <ide>`) and fires the extension's URI handler once the IDE lock file says the extension is ready.
 
@@ -348,20 +402,18 @@ Detection Flow:
 ┌─────────────────────────────────────────────────────────────────────┐
 │ 1. Read ~/.claude/sessions/*.json                        (~5ms)    │
 │    → PID, sessionId, cwd, entrypoint, name                        │
-│    → Verify PID alive (process.kill(pid, 0))                      │
+│    → Running? isLive: pid runs AND started at procStart (#175)    │
 ├─────────────────────────────────────────────────────────────────────┤
 │ 2. Match sessionId against history.jsonl                           │
-│    ├─ Match found → done ✓                         (most cases)   │
-│    └─ No match (e.g. after /clear) → cwd fallback                │
-│       ├─ 1 same-cwd session → safe match ✓                       │
-│       └─ Multiple same-cwd → cross-ref disambiguation            │
+│    ├─ Match found → that row is live, pid exact ✓  (most cases)   │
+│    └─ No match (/branch child, /clear, nothing typed yet; #149)   │
+│       → a row of its own from the registration + transcript       │
+│         (title, copied prompts), pid exact ✓                      │
+│         One row per id, however many processes hold it.           │
 ├─────────────────────────────────────────────────────────────────────┤
-│ 3. Cross-ref (only for same-cwd ambiguity)                        │
-│    Runs per-terminal in parallel (Promise.all):                   │
-│    ├─ iTerm2: AppleScript TTY+name → match custom titles (~130ms) │
-│    ├─ Terminal.app: AppleScript TTY+title → match custom titles   │
-│    ├─ cmux: tree --all tty= → match custom titles (~70ms)         │
-│    └─ Ghostty: TTY on tip builds; other / unmatched: cwd fallback │
+│ 3. (until #149: no match → guess by cwd, then a cross-reference   │
+│    of terminal tabs for several same-cwd candidates. No longer    │
+│    runs: a registration always names the session exactly.)        │
 ├─────────────────────────────────────────────────────────────────────┤
 │ 4. Fallback: if sessions/ doesn't exist (old Claude Code)         │
 │    → Legacy detection (ps aux + regex + lsof)                     │
@@ -376,22 +428,25 @@ Detection Flow:
 | Field | Description |
 |---|---|
 | `pid` | Process ID |
-| `sessionId` | Runtime session ID (matches history.jsonl except after `/clear`) |
+| `sessionId` | Runtime session ID. Rewritten in place by `/branch` (to the child; measured on 2.1.329) and `/clear` (from commit `956b2bd`, not re-measured — see Known behaviors); not in history.jsonl until that id's first prompt |
 | `cwd` | Working directory |
 | `entrypoint` | `cli`, `claude-vscode`, or `claude-desktop` |
 | `name` | Session name from `-n` flag (optional) |
 
 **Known behaviors:**
 - Files created on session start, deleted on exit. Claude Code runs `concurrentSessionCleanup()` for stale files.
-- `/clear` creates a new sessionId in history.jsonl but does NOT update sessions/ file → mismatch until exit+resume.
+- `/branch` rewrites the file in place: `sessionId` becomes the child's, `name` the child's (`<first prompt> (Branch)` when no name is given). Measured on 2.1.329 (#142, #149). The `/branch` line itself is logged in history.jsonl under the PARENT, so the child has no history entry until its first prompt; its transcript (a copy of the parent's, every copied line carrying `forkedFrom`) already exists and holds its `custom-title`.
+- `/clear` also moves the process to a new sessionId with no history yet (commit `956b2bd`, March 2026; not re-measured on 2.1.329). An older note here said the file kept the old id; either way, the new id is the one with no history until its first prompt.
 - All resume methods (`--resume <uuid>`, `-r <uuid>`, `--resume "title"`, `-r "title"`, `-r` picker, `-c`) preserve the original sessionId.
 - `/rename` updates `name` field but does not change sessionId.
 
-**Legacy fallback (old Claude Code without `sessions/`):** Uses `ps aux` + regex for `--resume <uuid>`, `lsof` for cwd matching, cross-reference for disambiguation.
+**Legacy fallback (old Claude Code without `sessions/`):** Uses `ps aux` + regex for `--resume <uuid>`, and `lsof` for cwd matching, which takes the newest unclaimed session in that directory. (It once also ran a terminal-tab cross-reference for same-cwd sessions; that code had no caller and was removed, see "Cross-reference" under Detection below.)
 - **Known limitation:** Only detects sessions in terminals, not VS Code integrated terminal
 - **One-time timing bug observed:** PID-session mapping was briefly incorrect (possibly during `claude -r` picker UI before selection completed). Could not be reproduced. If recurring, a more precise approach is possible: use iTerm2 AppleScript to get all terminal TTYs + names, cross-reference with claude process TTYs to find correct session ID.
 
 ### Custom title extraction
+
+**Current (Unreleased, after 1.0.102):** the Sessions tab and the `codev session` CLI read the title with one scan, `titleScan` in `src/cli/session-identity.ts`, which reads the transcript BACK from its end in chunks (1 MB in the app, 4 MB in the CLI) and stops at the last `custom-title` record. Claude Code re-appends that record as a session goes on: on the 53 transcripts of 30 MB or more on one machine (2026-12-10), the last one sat at most 34 KB from the end. Only a session without a usable custom title is read further: one that was never renamed is read to its start, which is what proves there is no custom title in front of its `ai-title`, and one whose last custom title is empty is read back to its last `ai-title` (to its start if it has none). The precedence is unchanged: the last custom title wins; an empty last custom title falls through to the last `ai-title`. The scan is written once, as a generator of reads, and driven by a sync reader in the CLI and an async one in the app's main process. The whole-file grep it replaced had a 5 s timeout, which an 89 MB transcript exceeded under heavy swap, and a timed-out title was never set. Over all 430 transcripts of both accounts on one machine (6.7 GB), read one at a time, the two greps took 194 s and the scan 1.0 s, and every title and its kind (`custom` / `ai` / `none`, where `ai` is the generated title) came out the same; on the 60 largest (5.2 GB) it was 150 s against 0.3 s. The paragraphs below describe the original design. (The terminal-matching paths in `claude-session-utility.ts` that looked for a title per working directory with `grep … | tail -1` had no caller and were removed, Unreleased after 1.0.102.)
 
 `grep '"type":"custom-title"' <file> | tail -1` on each session's JSONL. Must read entire file since title position is unpredictable (user can `/rename` at any point, multiple times). The last occurrence is the current title.
 
@@ -416,11 +471,11 @@ Detection Flow:
 | Where the pid came from | Order | Why |
 |---|---|---|
 | `~/.claude/sessions/<pid>.json` whose `sessionId` is in `history.jsonl` (or a VS Code registration) — *exact* | tty → title | Registration + `ps` join (PR #147) make the pid exact; titles are the non-unique key |
-| Attached by a guess: the registration names a session the history does not know (a fresh `claude` with no prompt yet, a `/branch` child before its first prompt, post-`/clear`), so the pid went to the single same-cwd candidate or to the row whose title matched a terminal tab; or old Claude Code with no registrations (`--resume <id>` from `ps`, `lsof` cwd) | title → tty | The pre-#152 order. `868db59` (2026-03-21) put title first because a guessed pid's tty had picked the wrong tab during a `claude -r` picker; with a guess in hand the title, when there is one, is the better bet |
+| Attached by a guess: old Claude Code with no registrations (`--resume <id>` from `ps`, `lsof` cwd). Until #149 also a registration naming a session the history did not know (a fresh `claude` with no prompt yet, a `/branch` child before its first prompt, post-`/clear`), whose pid went to the single same-cwd candidate or to the row whose title matched a terminal tab; such a registration now gets its own row and an exact pid | title → tty | The pre-#152 order. `868db59` (2026-03-21) put title first because a guessed pid's tty had picked the wrong tab during a `claude -r` picker; with a guess in hand the title, when there is one, is the better bet |
 
 History: title-first was the order from 2026-03-21 to PR #152 because *every* pid was potentially a guess then — the registration file was read (since PR #67) but never validated, so the code could not tell a registered pid from a guessed one. PR #147's `ps` join made that distinction available; PR #152 first flipped the order to tty-first for everything (the `/branch`-sibling case in #142 C0), then narrowed it to exact pids only. `isGuessedPid` in `claude-session-utility.ts` is the classification: whatever the last detection attached outside the two registration paths.
 
-**Where TTY is relied on** (Ghostty joined this list in 2026-10, #63): the iTerm2 and Terminal.app switch scripts above, terminal detection (parent-process walk), the live view's `·ttysNNN` tag for same-titled rows (the tty comes from `live-sessions.ts`, the tag is rendered in `switcher-ui.tsx`; PR #152), and `openSessionInGhostty` plus Ghostty's branch of `crossRefDisambiguate`, which gained the same TTY layer once Ghostty tip builds exposed it (read as the raw code `«class Gtty»` inside `try`, so stable Ghostty still compiles and falls through).
+**Where TTY is relied on** (Ghostty joined this list in 2026-10, #63): the iTerm2 and Terminal.app switch scripts above, terminal detection (parent-process walk), the live view's `·ttysNNN` tag for same-titled rows (the tty comes from `live-sessions.ts`, the tag is rendered in `switcher-ui.tsx`; PR #152), and `openSessionInGhostty` (and, until it was removed, Ghostty's branch of detection's `crossRefDisambiguate`), which gained the same TTY layer once Ghostty tip builds exposed it (read as the raw code `«class Gtty»` inside `try`, so stable Ghostty still compiles and falls through).
 
 **Workarounds discovered:**
 - `ps -o tty=` output has trailing whitespace → pipe through `tr -d '[:space:]'`
@@ -439,7 +494,7 @@ History: title-first was the order from 2026-03-21 to PR #152 because *every* pi
 - Structure is `window → tab` (no session layer). Properties: `tty of tab`, `custom title of tab`.
 - Uses `do script` (not `write text`) for command execution.
 - `do script in front window` creates a new tab; `do script` without target creates a new window.
-- Cross-reference uses same TTY + title pattern as iTerm2.
+- Detection's cross-reference used the same TTY + title pattern as iTerm2 (removed; see "Cross-reference" under Detection).
 
 ## UI Design
 
@@ -491,6 +546,8 @@ None + Off is a title-only row: a line is rendered only when it has content, so 
 
 **Note:** the user prompts come from `history.jsonl`; the assistant reply is read from the session transcript.
 
+**When the assistant line updates.** On window open (the whole list), when a session goes idle (its `Stop` hook, together with the last prompt and a re-sort), and — since #105 — **while a session works**: one timer for the whole list (`LIVE_PREVIEW_INTERVAL_MS`, 4 s, in `src/live-preview.ts`) re-reads the line for the sessions whose dot is `working`, at most 25, newest first, through the same `loadLastAssistantResponses` the list uses. That read is in-process and kept per file until its size or mtime changes, so an unchanged transcript costs one `stat`; with no session working, the timer asks for nothing. An answer is merged only when it changed (so React skips re-rendering the rows) and never blanks the line: when the last assistant record is a tool call, the previous text stays. The last *user* prompt still updates only at idle — it comes from a `tail` per session, and the prompt you just typed is in your terminal anyway.
+
 ### Search
 
 Multi-word AND search runs **locally in renderer** (not IPC) to include all displayed fields: `projectName + project path + firstUserMessage + lastUserMessage + customTitle + branch + assistantResponse`. Search highlight via `react-highlight-words` with color-coded styles matching each field type.
@@ -499,12 +556,21 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 
 | Key | Action |
 |-----|--------|
-| `⌘⌃R` | Open Quick Switcher |
+| `⌃⌘R` | Open Quick Switcher |
+| `⌃⌘I` | Copy the reference of the session in the front terminal tab (global, no window) |
 | `Tab` | Toggle Projects / Sessions |
 | `↑` / `↓` | Navigate session list |
 | `Page Up` / `Page Down` | Jump 5 items |
 | `Enter` | Open/resume selected session |
+| `⌘Enter` / `⌘`-click | A Claude Desktop session: resume it in the terminal instead of Desktop (not while Desktop runs it, #167); any other row: as `Enter` |
 | `Esc` | Clear search, or hide window |
+| `⌘O` | Conversation of the selected session, with a reply box |
+| `⌘I` / `⌘→` | Details of the selected session, as an overlay / under the row |
+| `⌘D` / `⇧⌘D` | Pin / hide the selected session |
+| `⌘G` | Pin the selected session to a group, or move its pin to another |
+| `⇧⌘C` | Copy the selected session's reference |
+
+Keys are written the macOS way everywhere in the app (⌃⌥⇧⌘, no `+`; `src/key-labels.ts`). Settings → Shortcuts and the `?` cheat sheet in the search row list them.
 
 ## Settings
 
@@ -517,6 +583,7 @@ In the Settings popup:
 | Launch Mode | New Tab / New Window | New Tab | `electron-settings` |
 | Session Preview: User prompt | None / First / Last / First + Last | First | `electron-settings` |
 | Session Preview: Last assistant reply | On / Off | On | `electron-settings` |
+| Keep a compressed archive of transcripts | On / Off | Off | `electron-settings` (`transcript-archive`); see § "Transcript archive" |
 
 Session-related settings are only visible when in Sessions mode (fixes popup interaction issue #54).
 
@@ -540,11 +607,8 @@ When multiple sessions share the same project path, there are two separate conce
 
 | Launch command | Detection | Same-cwd accuracy |
 |---|---|---|
-| Any command | `sessions/` → direct PID→sessionId | ✓ (if sessionId in history.jsonl) |
-| After `/clear` (before exit) | sessionId mismatch → cwd fallback | 1 same-cwd: ✓; multiple: needs cross-ref |
-| Same-cwd + cross-ref (iTerm2) | TTY match via AppleScript | ✓ (with `/rename`) |
-| Same-cwd + cross-ref (cmux) | TTY match via tree --all | ✓ (with `/rename`) |
-| Same-cwd + cross-ref (Ghostty) | Tip build: TTY finds the tab, then its title must contain the session title; without a title → cwd fallback. Stable 1.3.x: no TTY → cwd fallback | Correct on tip when the session has a title; otherwise may be wrong |
+| Any command | `sessions/` → direct PID→sessionId | ✓ |
+| `/branch` child, after `/clear`, nothing typed yet (id not in history.jsonl) | Own row from the registration + transcript (#149) | ✓ — the parent / old row is no longer lit |
 | VS Code / Claude Desktop | `entrypoint` field | ✓ (new capability) |
 
 **Legacy (without `sessions/`):**
@@ -553,7 +617,9 @@ When multiple sessions share the same project path, there are two separate conce
 |---|---|---|
 | `--resume <uuid>` / `-r <uuid>` | UUID from process args | All |
 | `-n "name"` / `--resume "title"` | Match against custom titles | All |
-| `claude -r` (picker) / bare `claude` | cwd fallback + cross-ref | iTerm2/cmux (with `/rename`) |
+| `claude -r` (picker) / bare `claude` | cwd fallback (newest unclaimed session in the directory) | All, may pick the wrong same-cwd session |
+
+**Cross-reference (removed, Unreleased after 1.0.102).** The paragraph and the rows below that mention it describe code that no longer exists. The same-cwd cross-reference (`crossRefDisambiguate`) ran only for a registered pid whose session id history did not list; since #149 such a pid gets a row of its own from its registration, so nothing called it, and it was deleted together with two older variants, `refineDetectionWithITerm2` and `refineDetectionWithCmux`, which had had no caller since detection moved to `sessions/` (v1.0.44). Its title rule lives on as `pickSessionByTabTitle` in `src/cross-ref-title.ts`, which `⌃⌘I` uses to match a tab without a tty. The process listing's `crossref` caller is gone with it, so a switch timing record's `listings.last.path` is now `badge` or `switch` (older records may still say `crossref`). How it worked:
 
 Cross-reference: match PID TTY against terminal tab TTYs (iTerm2: `tty of session` AppleScript; Terminal.app: `tty of tab` AppleScript; cmux: `tree --all` tty= field; Ghostty tip builds: `«class Gtty»` of each terminal), then match tab name against custom titles. Requires `/rename`. Ghostty pending upstream TTY ([#11592](https://github.com/ghostty-org/ghostty/issues/11592)).
 
@@ -571,9 +637,9 @@ Cross-reference: match PID TTY against terminal tab TTYs (iTerm2: `tty of sessio
 
 **Key difference**: iTerm2 and Terminal.app have TTY matching — first when the pid is exact, as the fallback when it was guessed (see "Switch matching order" under iTerm2 integration) — so when detection has the correct PID they can switch correctly even without a custom title (e.g., `claude -r <uuid>` without `/rename`). Ghostty has the same TTY matching on tip builds (#63); stable Ghostty (1.3.1 and earlier) lacks a per-terminal TTY, so there a session without a custom title in a shared cwd still falls back to cwd matching and may switch to the wrong tab. cmux also lacks native TTY in AppleScript, but compensates via its `tree --all` CLI which exposes per-surface TTY for cross-reference.
 
-**Detection with `sessions/` (v1.0.44+)**: Most cases are resolved by direct sessionId matching against history.jsonl. Cross-reference only needed after `/clear` (sessionId mismatch) with multiple same-cwd sessions — a rare combination. The "unsolvable" case (no `/rename` + same cwd) is now limited to cross-reference fallback scenarios, not the primary detection path.
+**Detection with `sessions/` (v1.0.44+)**: every case is resolved by the registration's own sessionId — against history.jsonl, or, for an id history does not list yet, by a row built from the registration (#149). The "unsolvable" case (no `/rename` + same cwd) is limited to old Claude Code without `sessions/`.
 
-**Cross-reference cascade effect** (iTerm2 + cmux): when cross-reference correctly claims a `/rename`'d session, the remaining same-cwd candidates shrink. If only one un-`/rename`'d session remains, cwd matching has a single candidate and becomes correct by elimination.
+**Cross-reference cascade effect** (iTerm2 + cmux; removed with the cross-reference): when cross-reference correctly claims a `/rename`'d session, the remaining same-cwd candidates shrink. If only one un-`/rename`'d session remains, cwd matching has a single candidate and becomes correct by elimination.
 
 - **Recommendation**: Always use `/rename` in Claude Code, or `claude -n "name"` when starting new sessions
 
@@ -589,7 +655,7 @@ For active sessions, CodeV walks the parent process tree to detect which termina
 
 ```
  badges (window opens)      detectTerminals(pids)
- cross-reference       ──►    ① ONE  ps -axo pid=,ppid=,lstart=,comm=   (TZ=UTC LC_ALL=C, 10 s timeout)
+                       ──►    ① ONE  ps -axo pid=,ppid=,lstart=,comm=   (TZ=UTC LC_ALL=C, 10 s timeout)
                                  (+ one ps -o pid=,command= only for an Electron ancestor, see below)
                               ② parse into a table; walk each pid's parents in memory
                               ③ remember every terminal found:  pid + start time → terminal
@@ -601,8 +667,8 @@ For active sessions, CodeV walks the parent process tree to detect which termina
 
 - **One listing, walked in memory** (`src/process-tree.ts`, pure; `src/terminal-detect.ts` runs `ps`). The matching rules and their order are unchanged: `codev`, an Electron process whose command line names codev, iTerm, cmux, Ghostty, Terminal.app. `comm` is a full path that can contain spaces, so it is the last column. The listing has no command lines; only an Electron ancestor whose path does not already name codev needs one, and only then is a second `ps -o pid=,command= -p <pid>` run. The walk stops at a process that is not in the listing, at a parent of 0 or 1, and at a pid it has already visited.
 - **A switch reuses a known answer** (`src/terminal-detect-cache.ts`). Each detection that names a terminal is stored in the main process under the pid together with the process's start time from the same listing (`lstart`). A pid alone would not be safe: pids are reused. A switch reads the session's registration file (`sessions/<pid>.json`, one small file read per account, no spawn) and uses the stored answer only when **all** of these hold: an entry exists for the pid; a registration for the pid exists and states `procStart`; every registration found for that pid, across accounts, states the same `procStart`; and it equals the stored start time. Anything else — no entry, an older Claude Code that writes no `procStart`, a leftover file of an earlier process in another account, a file that cannot be read — runs the listing, as a switch always did.
-- **Two timeouts for the listing, by who is waiting.** A switch gives its listing 2 s, what each `ps` of the old walk had: the user is waiting, and after 2 s the switch goes to the terminal in Settings. The badges and the same-directory cross-reference are background work that nobody waits on, and give it 10 s. The longer one is needed because the timeout is a timer inside CodeV's main process: when that process's own event loop is blocked for longer than the timeout, the timer fires as soon as the loop runs again, although `ps` finished long before. The callback then reports the command as killed, with nothing on stdout — a timeout that did not happen in `ps`. The main process is busy while the app starts, which is when the first badges are requested.
-- **A failed listing is counted, with its reason.** Each one is classified as `timeout` (the callback said the command was killed; a false timeout has this shape too, and shows as a run longer than the timeout it was given), `error <code or signal>` (`ps` could not be started, exited non-zero or died on a signal; for example `error EAGAIN`, `error 1`, `error SIGKILL`), `error unknown` (an error that states neither a code nor a signal) or `empty` (no error, and no process line in the output). The main process keeps three figures since the app started — listings attempted, listings failed, and the last failure with its reason, how long it ran and who asked (`badge`, `switch` or `crossref`) — writes one `console.warn` line per failure, and puts the figures into every switch timing record (the `listings` field under "Measuring a switch"), so that how often a listing fails can be read from the log afterwards. There is no retry.
+- **Two timeouts for the listing, by who is waiting.** A switch gives its listing 2 s, what each `ps` of the old walk had: the user is waiting, and after 2 s the switch goes to the terminal in Settings. The badges are background work that nobody waits on, and give it 10 s (so did the same-directory cross-reference, until it was removed). The longer one is needed because the timeout is a timer inside CodeV's main process: when that process's own event loop is blocked for longer than the timeout, the timer fires as soon as the loop runs again, although `ps` finished long before. The callback then reports the command as killed, with nothing on stdout — a timeout that did not happen in `ps`. The main process is busy while the app starts, which is when the first badges are requested.
+- **A failed listing is counted, with its reason.** Each one is classified as `timeout` (the callback said the command was killed; a false timeout has this shape too, and shows as a run longer than the timeout it was given), `error <code or signal>` (`ps` could not be started, exited non-zero or died on a signal; for example `error EAGAIN`, `error 1`, `error SIGKILL`), `error unknown` (an error that states neither a code nor a signal) or `empty` (no error, and no process line in the output). The main process keeps three figures since the app started — listings attempted, listings failed, and the last failure with its reason, how long it ran and who asked (`badge` or `switch`; `crossref` in records written before the cross-reference was removed) — writes one `console.warn` line per failure, and puts the figures into every switch timing record (the `listings` field under "Measuring a switch"), so that how often a listing fails can be read from the log afterwards. There is no retry.
 - **`unknown` is never stored**, so one slow moment cannot pin a session to the wrong terminal. A listing that fails or times out gives `unknown` and the switch falls back to the terminal in Settings, as before; for the badges, a failed listing still answers from the stored entries that pass the check above.
 - **Not reused: the tty.** The stored answer is only which terminal *app* to talk to. Which tab is chosen is decided by the switch script, live, exactly as before.
 
@@ -727,11 +793,58 @@ reference of the selected row), and a detail view shows the same fields (`⌘I` 
   cwd**, not under the git common directory that auto-memory is keyed on (measured
   2026-11-20; counts are in that header).
 - `src/session-identity-ui.tsx` — the menu and the detail component with its two hosts.
+- **Branched from** (#142 step C1). For a session made by `/branch`, the detail view
+  has one more line under the title: the parent's title and id. A click selects the
+  parent's row in the list (or says it is not in the list now). The parent comes from
+  the `forkedFrom` mark Claude Code puts on every copied line, read from the first
+  64 KB of the child's transcript (`src/cli/forked-from.ts`) — never the whole file.
+  The enrichment scan reads each transcript's head once and keeps the answer in the
+  enrichment cache (`forkedFrom`, `''` for "not a copy"); the detail view uses that,
+  or reads the head itself when the scan has not reached the session. The menu, the
+  copy actions and `codev session` are unchanged. Showing the chain in the list itself
+  (C2/C3) is not built.
 - `src/cli/codev-session.ts` — `codev session list | show | view | self | resume`,
   dispatched by the `codev()` function that `account-manager.ts` generates. JSON by
   default with `--pretty` for people — except `resume`, which prints the shell command
   that function then runs. `session-transcript.ts` reads the last messages,
   `session-self.ts` works out which session the caller is running in.
+
+### Conversation view and reply (`⌘O`)
+
+A full-window view of one session's transcript, read backwards in pages by the main
+process, with a box that types a reply into the session's own terminal (matched by
+tty only) or resumes a stopped session with the reply as its first prompt. Design,
+paging, routing and safety rules: `docs/session-detail-view-design.md`.
+### Copy the front tab's session (`⌃⌘I`)
+
+A global shortcut that copies the reference (`title (full id)`, the same text as `⌘⇧C`)
+of the session whose terminal tab is in front, with no window and no focus change:
+the case is "I am typing in session A and want A's name to paste into session B".
+`src/foreground-session.ts` holds the logic; `main.ts` only wires the OS calls.
+
+```
+ ① frontmost app  osascript: id of application (path to frontmost application)
+                  CodeV itself in front on its Term tab → the Term tab shell's tty (ps)
+ ② focused tab    one read-only AppleScript → tty, title, cwd
+                    iTerm2        current session of current window (cwd: session.path)
+                    Terminal.app  selected tab of front window (title: custom title)
+                    Ghostty       focused terminal of selected tab of front window
+                                  («class Gtty» inside try: tip builds only)
+ ③ which session  the live-sessions report (one ps + the registrations)
+                    tty known → the session process on it; none → "not a session"
+                    no tty    → the one session whose title the tab title contains,
+                                then the one live session in the tab's cwd
+ ④ identity       getSessionIdentity → reference → clipboard → Notification
+```
+
+- **It never guesses.** Two session processes on one tty, two sessions with the
+  winning title, or two live sessions in the tab's directory end in a notification
+  that says so, and the clipboard is not touched.
+- **A tty is exact, so title and cwd run only without one.** A tab that has a tty but
+  no Claude Code process on it is reported as "not a session" rather than matched by
+  a title it may still show.
+- **Cost:** two `osascript` runs and one `ps`; measured 0.37 s end to end in Ghostty
+  on a loaded machine. VS Code and Claude Desktop sessions are out of scope.
 
 ### Phase 3 (Future)
 
@@ -747,6 +860,46 @@ reference of the selected row), and a detail view shows the same fields (`⌘I` 
 TypeScript is sufficient for MVP. `history.jsonl` reading (~40ms) and session list rendering are fast. Custom title grep is I/O bound — Rust wouldn't help significantly.
 
 **Rust native module justified for:** full JSONL parsing (last assistant response, full-text search across 771MB), where the 5-10x speedup matters. claude-history achieves <1s for 170 files using Rust + rayon parallel.
+
+### Performance on a loaded machine (2026-12-10)
+
+Measured on the machine CodeV is used on: 10 cores at a 1-minute load of 15–30, about 20 GB of swap in use, 50 running sessions in two accounts, about 1,080 processes, 893 sessions in history (13 MB + 2 MB of `history.jsonl`). There, **starting a process is the expensive thing**, not CodeV's JavaScript: one `ps` costs 60–360 ms depending on its columns, and a shell pipeline several processes. What one window open asked for, before and after:
+
+| On each window open (Sessions tab) | Before | After |
+|---|---|---|
+| Running check (`detectActiveSessions`) | `ps -o pid=,ppid=,lstart=,comm= -p <50 pids>` | the shared `ps -axo pid=,ppid=,lstart=,comm=` |
+| Terminal badges (`detectTerminalApps`) | its own `ps -axo …` | the same listing (no spawn) |
+| Live report (`get-live-sessions`) | `ps -Ao pid=,rss=,tty=,etime=,lstart=,args=` | the same with `tdev=` |
+| Last assistant line, 100 rows | `tail \| grep \| tail` per row: ~400 processes | in-process read; one `stat` per unchanged file |
+| Session list (`readClaudeSessions`, past its 5 s cache) | both `history.jsonl` parsed from the top, on the main thread | only the lines appended since the last read |
+
+What each change rests on:
+
+- **`ps -p <pid list>` is not cheaper than listing everything.** On macOS it costs about as much for two pids as for fifty, and 2–3x `ps -axo` with the same columns (one pid: 5 ms; two: 182 ms; fifty: 195 ms; `-axo`: 61–97 ms). The running rule (`isLive`) and the CLI's `readProcesses` read the full listing and keep the asked pids. In the app, `sharedProcessListing` (`src/cli/session-self.ts`) answers every caller within 2 s of a good listing and joins a run in flight; a failed or empty listing is never kept. The badges read it; a **switch still runs its own listing** (2 s timeout), and *open N* of a saved list asks for a fresh one (`maxAgeMs: 0`) because it decides whether to launch.
+- **The `tty` column is most of the live report's cost** (196 ms vs 71 ms with `tdev`): `ps` names every process's terminal. `tdev` prints the device number (`16/45`), and `ttyNameOf` (`src/live-sessions.ts`) names only the live sessions' terminals, trying `ttys` + the minor number first and accepting a name only when that device file's `rdev` is the number. When a live session's number names no device file, the report is taken again with `tty=`, as before. On this machine all 1,092 processes got the same name both ways.
+- **The last assistant line** (`src/last-assistant.ts`) is the last line containing `"type":"assistant"` among the transcript's last 100, found by reading backwards and stopping at the first match, and kept per file until its size or mtime changes. A search that would read more than 8 MB from the end goes to the old pipeline, so the main thread never reads more than that. Same answer as the pipeline on 150 of 150 real transcripts.
+- **`history.jsonl` is only appended to**, and the fold over its lines (`foldHistoryText`) is a left fold, so `createHistoryScanner` (`src/cli/session-identity.ts`) folds in the new complete lines. It starts that account over when the file is another file (inode), shorter than what was read, or its last 256 bytes before the read point changed; a line still being written, or a session id in two accounts, makes it return a full `scanHistories` instead, so the result is always the full scan's. The CLI runs once per command and keeps the full scan.
+
+Timings from the renderer over the DevTools protocol (`window.electronAPI`, 6 s between rounds so the 5 s caches have expired; medians / p90; a test instance in dev mode; script kept outside the repository):
+
+| | Before (load 17–20) | After (load 14–16) |
+|---|---|---|
+| Window open, everything above back | 882 / 989 ms | 110 / 152 ms |
+| — session list (first paint) | 71 / 76 ms | 5 / 6 ms |
+| — running check | 507 / 756 ms | 100 / 117 ms |
+| — terminal badges | 229 / 321 ms | 3 / 5 ms |
+| — live report | 806 / 913 ms | 103 / 121 ms |
+| — last assistant lines | 777 / 857 ms | 4 / 5 ms |
+| Longest wait of a trivial IPC meanwhile (main-thread stall) | 54 / 91 ms | 8 / 25 ms |
+| Alone: last assistant lines / live report / running check | 778 / 223 / 186 ms | 3 / 86 / 90 ms |
+
+A second run after the change, at load 16–24: a window open 135 / 237 ms, running check 98 / 224 ms, live report 132 / 235 ms. In that run all 50 live sessions had a terminal badge (Ghostty) and a `ttysNNN` name.
+
+`codev session list` (the whole command, 15 runs each, interleaved, load 18–21): plain Node (`cli-dist`) 303 → 249 ms median, through the app binary (`ELECTRON_RUN_AS_NODE`) 360 → 274 ms. Of what is left, ~60 ms is starting the runtime, ~60 ms parsing the two history files, 55–70 ms the listing, 20–30 ms the 30 titles.
+
+**Background work, per occurrence.** The notch pill's 10 s recheck and the remote page's poll go through the same paths: the pill's `detectActiveSessions` now costs the shared listing and no history re-parse; the remote list's 8 s live report costs the `tdev` listing. The status hook's `PostToolBatch` path (bash builtins only) took 4 ms median per batch, measured on the script as it was before #218 gave that event its own file. The transcript index update (every 10 minutes) and the archive (every 6 hours, when on) run in other processes. At start the enrichment pass over every session in history (893 sessions in ~38 s, in chunks) shares a queue with the window's enrichment, so in the first minute a window's titles can wait ~1.7 s for it; after it, a window's enrichment took 14 ms median.
+
+**Rust, considered and not done.** The one CPU-bound hot spot left is the CLI's history parse: 28 ms reading and decoding 15 MB, 9 ms splitting, 22 ms `JSON.parse`, plus the fold. Moving it into `codev-index` would save at most a few tens of ms per command and add a spawn and a serialisation of the result, which on this machine cost about as much; the app no longer re-parses history at all. Everything else measured here was process start or I/O, which a rewrite does not change.
 
 ### Measuring a switch: the timing log
 
@@ -799,7 +952,7 @@ Any failure in the timing code is swallowed and the switch runs as before.
 | `terminal`, `configured` | Where the switch went after auto-detection, and the terminal named in Settings. |
 | `detectSrc` | How step ④ decided the terminal this time (since 1.0.100; see "Auto-Detection of Terminal App"): `cache` — an earlier detection of the same process was reused, so `ms.detect` is one small file read; `ps` — one process listing was run, plus a command-line lookup in the Electron case described there (also when it named no terminal and the switch fell back to `configured`); `none` — nothing was detected (a resume, or a switch without a pid). A line without the field was written before 1.0.100, when every switch to a running session spawned two `ps` per level. `ms.detect` means the same in all cases: the time spent deciding the terminal. |
 | `scan` | Since 1.0.102. How the switch script looked the tab up (see "How each key is looked up" above): `bulk` — every step that ran used the one-statement read; `loop` — at least one step fell back to asking tab by tab (the script's result then ends in ` (loop)`, for example `found-by-tty (loop)`). `null` when the record is not a switch script whose result was read: cmux, a resume, a script killed by its timeout or one that failed. A line without the field was written before 1.0.102, when every switch script went tab by tab. |
-| `listings` | Since 1.0.100. The process listings that terminal detection ran since the app started, as the counters stood when this record was built: `{ "n": …, "failed": …, "last": … }`. `n` is the listings attempted (badges, cross-reference and switches together), `failed` how many of them gave no usable listing, and `last` the latest failure, `{ "reason": …, "ms": …, "path": … }`, or `null` when there has been none. `reason` is `timeout`, `error <code or signal>`, `error unknown` (an error with neither a code nor a signal) or `empty`; `ms` is how long that listing ran, from the call to its callback, in whole ms (a `timeout` that ran much longer than its 2 s or 10 s is the main process's event loop having been blocked, not a slow `ps`); `path` is who asked: `badge`, `switch` or `crossref`. The figures describe the app run, not this switch: a record whose `detectSrc` is `cache` still carries them. Read from memory, with no spawn and no disk access. A line without the field was written before 1.0.100. |
+| `listings` | Since 1.0.100. The process listings that terminal detection ran since the app started, as the counters stood when this record was built: `{ "n": …, "failed": …, "last": … }`. `n` is the listings attempted (badges and switches together; the cross-reference too, before it was removed), `failed` how many of them gave no usable listing, and `last` the latest failure, `{ "reason": …, "ms": …, "path": … }`, or `null` when there has been none. `reason` is `timeout`, `error <code or signal>`, `error unknown` (an error with neither a code nor a signal) or `empty`; `ms` is how long that listing ran, from the call to its callback, in whole ms (a `timeout` that ran much longer than its 2 s or 10 s is the main process's event loop having been blocked, not a slow `ps`); `path` is who asked: `badge` or `switch` (`crossref` in records written before the cross-reference was removed). The figures describe the app run, not this switch: a record whose `detectSrc` is `cache` still carries them. Read from memory, with no spawn and no disk access. A line without the field was written before 1.0.100. |
 | `tool` | What ran the switch: `osascript`, `cmux-cli`, `open` (VS Code, Claude Desktop) or `pty` (the embedded terminal). |
 | `untimed` | True when no command was started and awaited, so there is no exit to time to: `ms.run`, `ms.main` and `ms.total` are `null`; `ms.returned` and the earlier steps are kept. That is the whole rule. In practice it is mostly the paths with tool `open` or `pty`, which hand the switch over and return at once (VS Code, for one, then waits 500 ms before its own command). It is also a terminal launch that failed before its command started, for example when the script file could not be written; such a record is `untimed` with tool `osascript` and `ok` false. The log exists to measure terminal switching; these records are there to be counted, not timed. |
 | `branch` | Which key found the tab: `tty`, `title`, `cwd`, `project-name` (cmux), `none` (the script ran and matched nothing); for a resume `new-tab`, `new-window` or `new-workspace`; `deep-link`, `embedded`. `null` means unknown, for example a script that failed. |

@@ -1,9 +1,9 @@
-import { execFileSync, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { HOOK_SCRIPT } from './session-status-hooks';
+import { checkHookHealth, HOOK_SCRIPT } from './session-status-hooks';
 
 // The status hook is a bash script that Claude Code runs on every prompt,
 // stop and permission request, and waits for. These tests run the real
@@ -52,7 +52,6 @@ describe('codev-status-hook.sh', () => {
       ['SubagentStart', 'working'],
       ['Stop', 'idle'],
       ['PermissionRequest', 'needs-attention'],
-      ['Notification', 'unknown'],
     ];
     for (const [event, want] of cases) {
       const before = Math.floor(Date.now() / 1000);
@@ -71,6 +70,35 @@ describe('codev-status-hook.sh', () => {
     }
     // The temp file was renamed into place, not left behind.
     expect(fs.readdirSync(statusDir()).sort()).toEqual(['s1.json']);
+  });
+
+  // grimmerk/codev#181: the cwd arrives JSON-escaped. It used to be cut at
+  // its first escaped quote and escaped a second time on the way out.
+  it('writes a cwd with backslashes and quotes back exactly (#181)', () => {
+    const cwds = [
+      '/a\\b',
+      '/a"b',
+      '/end\\',
+      '/q\\"x', // a backslash, then a quote
+      '/mix "it\'s" \\\\ two\\three ü',
+      '/tab\there',
+    ];
+    const vs = { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' };
+    cwds.forEach((cwd, i) => {
+      const sid = `bs${i}`;
+      // A later field with a quote, as a prompt would carry.
+      run(
+        { session_id: sid, cwd, hook_event_name: 'Stop', prompt: 'a "b" \\c' },
+        vs,
+      );
+      expect(status(sid)).toMatchObject({ status: 'idle', cwd });
+    });
+    const index = fs
+      .readFileSync(path.join(statusDir(), 'vscode-sessions.jsonl'), 'utf-8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    expect(index.map((e) => e.cwd)).toEqual(cwds);
   });
 
   it('removes the status file at SessionEnd, and writes nothing without a session id', () => {
@@ -138,6 +166,192 @@ describe('codev-status-hook.sh', () => {
     expect(fs.existsSync(path.join(statusDir(), 'vscode-sessions.jsonl'))).toBe(
       true,
     );
+  });
+
+  // A needs-attention used to last until the turn ended: nothing cleared it
+  // when the request was answered. PostToolBatch fires once the batch that
+  // asked has resolved — approved and run, or denied (measured on Claude
+  // Code 2.1.341: PreToolUse → PermissionRequest → PostToolUse →
+  // PostToolBatch, and PreToolUse → PermissionRequest → PostToolBatch).
+  describe('PostToolBatch', () => {
+    const ev = (sid: string, event: string, agent?: string) => ({
+      session_id: sid,
+      cwd: '/p',
+      permission_mode: 'default',
+      ...(agent ? { agent_id: agent, agent_type: 'general-purpose' } : {}),
+      hook_event_name: event,
+    });
+    const file = (sid: string) => path.join(statusDir(), `${sid}.json`);
+
+    it('clears a needs-attention raised by the main thread', () => {
+      run(ev('m1', 'PermissionRequest'));
+      expect(status('m1')).toMatchObject({
+        status: 'needs-attention',
+        agent: '',
+      });
+      run({ ...ev('m1', 'PostToolBatch'), tool_calls: [] });
+      expect(status('m1')).toMatchObject({ status: 'working', cwd: '/p' });
+      expect(status('m1')).not.toHaveProperty('agent');
+    });
+
+    it('clears only the needs-attention of the agent that raised it', () => {
+      run(ev('a1', 'PermissionRequest', 'agentA'));
+      expect(status('a1')).toMatchObject({
+        status: 'needs-attention',
+        agent: 'agentA',
+      });
+      // The main thread, or another subagent, carries on meanwhile.
+      run(ev('a1', 'PostToolBatch'));
+      run(ev('a1', 'PostToolBatch', 'agentB'));
+      expect(status('a1').status).toBe('needs-attention');
+      run(ev('a1', 'PostToolBatch', 'agentA'));
+      expect(status('a1').status).toBe('working');
+
+      // And a subagent's batch does not clear the main thread's request.
+      run(ev('a2', 'PermissionRequest'));
+      run(ev('a2', 'PostToolBatch', 'agentA'));
+      expect(status('a2').status).toBe('needs-attention');
+    });
+
+    it('reads agent_id only before hook_event_name, not from a tool input', () => {
+      run(ev('t1', 'PermissionRequest'));
+      run({
+        ...ev('t1', 'PostToolBatch'),
+        tool_calls: [{ tool_name: 'X', tool_input: { agent_id: 'zzz' } }],
+      });
+      expect(status('t1').status).toBe('working');
+    });
+
+    // A batch carries its tools' output; read takes a byte per system call
+    // from a pipe, so the script reads only the head it needs.
+    it('reads only the head of a large input, before and after the fields', () => {
+      run(ev('big', 'PermissionRequest'));
+      const out = 'x'.repeat(2_000_000);
+      run({
+        ...ev('big', 'PostToolBatch'),
+        tool_calls: [{ tool_name: 'Read', tool_response: out }],
+      });
+      expect(status('big').status).toBe('working');
+      // A prompt longer than the cap still leaves the fields readable.
+      run({ ...ev('big', 'UserPromptSubmit'), prompt: out });
+      run({ ...ev('big', 'Stop'), last_assistant_message: out });
+      expect(status('big')).toMatchObject({ status: 'idle', cwd: '/p' });
+    });
+
+    it('clears a needs-attention written without an agent (the app, an older hook)', () => {
+      fs.mkdirSync(statusDir(), { recursive: true });
+      fs.writeFileSync(
+        file('o1'),
+        JSON.stringify({ status: 'needs-attention', timestamp: 1, cwd: '' }),
+      );
+      run(ev('o1', 'PostToolBatch'));
+      expect(status('o1').status).toBe('working');
+    });
+
+    it('leaves every other status, or no file, untouched and starts no process', () => {
+      run(ev('w1', 'UserPromptSubmit'));
+      run(ev('i1', 'Stop'));
+      const before = ['w1', 'i1'].map((s) => fs.readFileSync(file(s), 'utf-8'));
+      // An empty PATH: any command the script started would fail.
+      const none = onlyOnPath();
+      for (const sid of ['w1', 'i1', 'n1']) {
+        expect(run(ev(sid, 'PostToolBatch'), none)).toBe('');
+        // A late batch from a background subagent does not undo a Stop.
+        expect(run(ev(sid, 'PostToolBatch', 'agentA'), none)).toBe('');
+      }
+      expect(['w1', 'i1'].map((s) => fs.readFileSync(file(s), 'utf-8'))).toEqual(
+        before,
+      );
+      expect(fs.existsSync(file('n1'))).toBe(false);
+      expect(fs.readdirSync(statusDir()).sort()).toEqual(['i1.json', 'w1.json']);
+    });
+  });
+
+  // A newer CodeV may register this file for an event it does not know; an
+  // older script wrote `unknown` for it, over a real status.
+  describe('an event it does not know, or cannot see', () => {
+    const preset = (sid: string) => {
+      fs.mkdirSync(statusDir(), { recursive: true });
+      const text = '{"status":"needs-attention","agent":"","timestamp":1,"cwd":"/p"}\n';
+      fs.writeFileSync(path.join(statusDir(), `${sid}.json`), text);
+      return text;
+    };
+    const read = (sid: string) =>
+      fs.readFileSync(path.join(statusDir(), `${sid}.json`), 'utf-8');
+
+    it('writes nothing for an unknown or empty event, and starts no process', () => {
+      const before = preset('u1');
+      const none = onlyOnPath();
+      for (const ev of ['Notification', 'SomeFutureEvent', '']) {
+        expect(run({ session_id: 'u1', cwd: '/p', hook_event_name: ev }, none)).toBe('');
+      }
+      expect(run({ session_id: 'u1', cwd: '/p' }, none)).toBe('');
+      expect(read('u1')).toBe(before);
+      // Nor does an unknown event index a VS Code session.
+      run(
+        { session_id: 'u2', cwd: '/p', hook_event_name: 'Notification' },
+        { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' },
+      );
+      expect(fs.readdirSync(statusDir()).sort()).toEqual(['u1.json']);
+    });
+
+    it('writes nothing when hook_event_name lies past the 16 KB it reads', () => {
+      const before = preset('u3');
+      run({
+        session_id: 'u3',
+        cwd: '/p',
+        transcript_path: '/t/' + 'x'.repeat(17_000),
+        hook_event_name: 'UserPromptSubmit',
+      });
+      expect(read('u3')).toBe(before);
+    });
+
+    it('acts on every event the installer registers it for', () => {
+      const events = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
+      expect(events.length).toBeGreaterThan(0);
+      for (const ev of events) {
+        const sid = `e-${ev}`;
+        const before = preset(sid);
+        run({ session_id: sid, cwd: '/p', hook_event_name: ev });
+        const file = path.join(statusDir(), `${sid}.json`);
+        if (ev === 'SessionEnd') expect(fs.existsSync(file)).toBe(false);
+        else expect(read(sid)).not.toBe(before);
+      }
+    });
+  });
+
+  // Two hooks of one session (a subagent's and the main thread's) can run at
+  // once; with one shared temp name, one moved the other's file or failed.
+  it('uses a temp file of its own, not one another run may be writing', () => {
+    fs.mkdirSync(statusDir(), { recursive: true });
+    const theirs = path.join(statusDir(), '.p1.tmp');
+    fs.writeFileSync(theirs, 'half written by another hook');
+    run({ session_id: 'p1', cwd: '/p', hook_event_name: 'Stop' });
+    expect(status('p1')).toMatchObject({ status: 'idle' });
+    expect(fs.readFileSync(theirs, 'utf-8')).toBe('half written by another hook');
+    fs.unlinkSync(theirs);
+    expect(fs.readdirSync(statusDir())).toEqual(['p1.json']);
+  });
+
+  it('many runs of one session at once all succeed and leave one valid file', async () => {
+    const events = ['UserPromptSubmit', 'Stop', 'PermissionRequest', 'SubagentStart'];
+    const runs = Array.from({ length: 40 }, (_, i) =>
+      new Promise<{ code: number | null; err: string }>((resolve) => {
+        const child = spawn('/bin/bash', [script], {
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
+        });
+        let err = '';
+        child.stderr.on('data', (d) => (err += d));
+        child.on('close', (code) => resolve({ code, err }));
+        child.stdin.end(
+          JSON.stringify({ session_id: 'c1', cwd: '/p', hook_event_name: events[i % 4] }),
+        );
+      }),
+    );
+    const results = await Promise.all(runs);
+    expect(results.filter((r) => r.code !== 0 || r.err)).toEqual([]);
+    expect(fs.readdirSync(statusDir())).toEqual(['c1.json']);
+    expect(['working', 'idle', 'needs-attention']).toContain(status('c1').status);
   });
 
   it('SessionEnd starts no process but rm', () => {

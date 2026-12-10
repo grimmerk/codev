@@ -1,0 +1,305 @@
+# Session conversation view and reply
+
+The Sessions tab can show one session's whole conversation and send a reply to it,
+without switching to the terminal the session runs in. Press `⌘O` on the selected
+row, or right-click the row and choose **Show conversation**. `Esc` (or `⌘O` again)
+closes the view.
+
+## Contents
+
+- [What the view shows](#what-the-view-shows)
+- [Reading a transcript of any size](#reading-a-transcript-of-any-size) — diagram 1
+- [Replying](#replying) — diagram 2
+- [Memory changes (memsaga)](#memory-changes-memsaga)
+- [Safety rules](#safety-rules)
+- [What was verified, and how](#what-was-verified-and-how)
+- [Files](#files)
+
+## What the view shows
+
+- **User and assistant messages, in order, with their time.** Assistant text is
+  rendered as Markdown (`react-markdown` + `remark-gfm`, already dependencies of the
+  AI Assistant window); code blocks and inline code are monospace. User prompts are
+  shown as typed.
+- **Tool calls, one line each**: the tool name and the field a person looks for
+  first — the Bash command, the file path, the search pattern, the URL. Click a line
+  to see the tool's input (pretty JSON) and its result; a failed call's line is red.
+  Inputs and results are cut at 4,000 characters before they leave the main process.
+- **Hidden**: thinking blocks, sub-agent (sidechain) traffic, meta records, text the
+  harness wrote on the user's behalf (`<local-command-stdout>`, `<task-notification>`,
+  …) and `<system-reminder>` blocks. These are the rules `codev session view` uses
+  (`src/cli/session-transcript.ts`, counted on 150 real transcripts); the view calls
+  the same function, `messageFromRecord`.
+- **Notes** in grey: where the conversation was compacted (the summary itself is not
+  shown), and where a record was too large to read (see below).
+- **Find** (`⌘F`): matches the loaded messages and tool lines; `Enter` / `⇧Enter`
+  move to the next / previous match. It searches only what is loaded — scroll up or
+  press **Load earlier** to search further back.
+
+## Reading a transcript of any size
+
+Transcripts reach 100 MB, and a single line can be tens of MB (a large tool result,
+an image). The renderer never sees the file: the main process reads it
+(`src/transcript-pages.ts`) and sends pages over IPC.
+
+Diagram 1 — the three reads and the byte offsets that connect them. Each box is one
+IPC call; the offsets are the only state the view keeps.
+
+```
+ file:  [0 ................................ start ......... end | partial line ]
+                                              ^              ^
+ ① transcript-open      reads backwards from the last complete line,
+                         until 60 items or 16 MB  →  items, start, end
+ ② transcript-earlier   (scrolled to the top) reads backwards from `start`
+                         →  older items, a new `start`; repeat until atStart
+ ③ transcript-tail      (every 1.5 s while open) reads forward from `end`
+                         →  appended items, a new `end`
+```
+
+1. **Read from the end, a page at a time.** The first page is the last 60 items (or
+   16 MB of file, whichever comes first). Scrolling to the top asks for the page that
+   ends where the previous one started. Measured on a 68 MB transcript: the first page
+   in 9 ms, every page under 20 ms, all 55 pages in 275 ms; on the largest transcript
+   on the machine, 181 pages, none over 22 ms.
+2. **Only complete lines.** A running session's last line can be half written. Every
+   read stops at the last newline; the tail picks the line up once it is finished.
+3. **A huge line is never parsed.** A line over 4 MB is not held in memory whole: the
+   scanner keeps its first 64 KB and its length. A tool result that large shows as
+   "(a 34.0 MB result, not shown)"; a message that large becomes a note.
+4. **Results arrive separately.** A tool's result is written after its call, so the
+   two can land in different pages. Pages carry results in a map keyed by the call's
+   id, and the view joins them when it draws a tool line.
+5. **The path is checked on every read.** The view passes back the path that
+   `transcript-open` returned; main accepts only an absolute `.jsonl` path inside some
+   account's `projects/` directory, so the IPC is not a read-any-file call.
+
+Live sessions: while the view is open it polls the file every 1.5 s. When the size
+has not changed, the cost is one `fstat`. New messages appear at the bottom; the view
+follows them only if it was already scrolled to the bottom. If the file got shorter
+(replaced), the view reloads from the end.
+
+## Replying
+
+The box at the bottom sends with `Enter` (`⇧Enter` for a new line). Everything is
+decided in the main process by `deliverReply(target, text)` in
+`src/session-reply.ts`. It returns `{ ok, via, message }`, and the view prints
+`message` under the box. Other main-process code can import the same function; the remote page does (`src/remote-access/reply-adapter.ts`, with the same two confirmations as a second tap on the page — [docs/remote-access-design.md](remote-access-design.md) § Replying).
+
+Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
+
+```
+ ① text check ── control characters, empty, > 20,000 characters → refuse
+       │
+ ② running?  (ps ⨝ sessions/<pid>.json, live-sessions.ts)
+       ├─ no  → ask "Resume with this message?" → ⑥
+       ├─ 2+ processes with a tty → refuse (open the one you mean)
+       └─ 1 process, tty ttysNNN
+             │
+ ③ status (hook file) ── working / needs-attention / unknown, or an idle the
+       │                     transcript does not back → ask "Send anyway?" (confirmKey)
+       │
+ ④ which terminal owns ttysNNN?
+       ├─ CodeV's Term tab (its pty has exactly that tty) → write to the pty
+       ├─ iTerm2 / Ghostty / Terminal.app → AppleScript, tab matched by tty only
+       ├─ cmux → `cmux tree --all` surface with tty=…, `cmux send`, `send-key enter`
+       └─ anything else → refuse
+             │
+ ④b who has the keyboard of ttysNNN NOW? (`ps -t`, right before the write)
+       └─ the session's process gone, stopped (Ctrl-Z) or not in the
+          foreground group → refuse, nothing typed
+             │
+ ⑤ paste the text, then press Enter (④b again before Enter where it is a separate write)
+```
+
+③ **Waiting for input, and confirming exactly what was seen.** Only `idle` is sent
+without asking, and only when the transcript agrees: its last assistant record ended
+the turn (`stop_reason: end_turn`) and no user or assistant record is newer than the
+status file's timestamp, with 2 s of slack (`isIdleBacked`). A turn Claude Code starts
+by itself — a background task's notification, a scheduled wake-up — does not run the
+prompt hook, so the status can stay `idle` while that turn, and maybe a permission
+dialog, is open. The comparison is with the last *spoken* record, not the file's
+modification time: Claude Code appends bookkeeping records (summaries, metadata) long
+after a turn ends. Measured on 48 idle sessions: 47 had `end_turn` with the last spoken
+record at most 0.9 s after the status timestamp; one ended on `stop_sequence` and is
+asked about. Every other case is refused with `via: confirm-busy` and a `confirmKey`
+naming the state — `working`, `needs-attention`, `unknown` or `idle-unverified`, plus
+`+command` when the caller asks to confirm command text (below). The view's "Send
+anyway" sends the same text again with `confirmBusy: <that key>`, and that covers only
+that state: if the session moved from `working` to `needs-attention` in between, the
+answer is a new `confirm-busy` ("The session changed since you confirmed"), never a
+typed Enter that picks a permission prompt's default. A session that became a backed
+`idle` meanwhile needs no confirmation at all.
+
+④b **Who has the keyboard.** Typing goes to the terminal's foreground process group,
+not to the process CodeV looked up. When claude is suspended (Ctrl-Z, state `T`) or
+has just exited, the shell is in the foreground, and the status file still says
+whatever it said last — so without this check a reply would be pasted into the shell
+and the Enter would run it, every line. Right before writing, `ps -t <tty> -o
+pid=,stat=,tpgid=,pgid=,comm=` must show the session's pid on the tty, not stopped, with
+its process group equal to the terminal's foreground group (`tty-foreground.ts`;
+measured in a real pty: after Ctrl-Z the job reads `T` and `tpgid` is the shell's).
+Where the paste and the Enter are two writes (the Term tab, cmux), it is read again
+before the Enter; if the terminal changed hands in between, the Enter is not pressed and
+the message says the text was pasted. For iTerm2, Ghostty and Terminal.app both happen
+inside one AppleScript, so the check runs just before `osascript` (the script takes
+about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
+fails counts as "no".
+
+**Command text.** A caller can set `confirmCommands`: then text starting with `!` or `/`
+(after leading blanks) — a shell command or a slash command to Claude Code, not a
+message — also needs a confirmation (`command`). The remote page sets it; the Sessions
+tab does not, since the person is at the Mac.
+
+**cmux surfaces.** A surface's title is set by whatever runs in it (an OSC escape) and
+is printed before its `tty=` field, so `cmux tree` lines are read by one parser
+(`src/cmux-tree.ts`, also used to switch to a session): the node kind and id come from
+the start of the line only, and `tty=` only from the text after the title's closing
+(last) quote. A title that says `tty=/dev/ttys005` cannot route a reply there.
+
+⑤ **Paste, then Enter.** The text goes in as a bracketed paste (`ESC[200~ … ESC[201~`),
+so a newline inside it is a newline in Claude Code's prompt, not a submit; Enter (`\r`)
+follows as a separate write 150–200 ms later. A single write of `text\r` risks being
+taken as one paste, with the Enter inside it. Per terminal:
+
+| Where | How the text goes in | How Enter goes in | Multi-line |
+|---|---|---|---|
+| CodeV Term tab | pty write of the bracketed paste | pty write `\r` | yes |
+| iTerm2 | `write text … newline no` (bytes pass through, ESC included) | `write text "" newline yes` → `\r` | yes |
+| Ghostty | `input text … to term` (a paste; Ghostty brackets it itself) | `send key "enter"` → `\r` | yes |
+| Terminal.app | `do script` of the bracketed paste | `do script` always appends `\r` in the same write | yes |
+| cmux | `cmux send -- <text>` | `cmux send-key enter` | no: `send` turns `\n`, `\r`, `\t` into keys, so text with a newline or a backslash is refused |
+
+⑥ **Resume with this message.** A session that is not running is resumed in the
+terminal set in Settings → Sessions, with the reply as its first prompt:
+`claude --resume <id> '<text>'`. The command comes from the same resume-command
+builder every other resume uses (account, `CLAUDE_CONFIG_DIR`, memory redirect). The
+text never goes into an AppleScript or shell string of the launcher: the whole line is
+written to a script in a new private temp directory, and the terminal is given only
+`sh '<that script>'`. The script deletes its directory, then resumes. With VS Code as
+the session terminal this is refused. With CodeV's Term tab, it is refused while a
+`claude` already runs there (the reply must not interrupt it), and unless the tab's own
+shell holds the foreground (④b's check, on the shell's pid) — an editor, a REPL or ssh
+in the foreground would otherwise receive the `sh '…'` line.
+
+## Memory changes (memsaga)
+
+[memsaga](https://github.com/grimmerk/memsaga) is a separate tool. On every turn it
+copies Claude Code's memory files, `CLAUDE.md` and skills into a git repository it
+calls the *data repository*, one commit per turn. Each commit message carries the
+session that made it, as a line of its own: `Session: <session id>` (memsaga's
+README, "Commit messages"). This is the first place CodeV reads memsaga's data.
+
+When the data repository exists and has commits for the session, the view shows two
+tabs under its header: **Conversation** and **Memory changes (N)**. The second lists
+those commits, newest first: the time, how many files, and each file as `A` / `M` /
+`D` and its path in the data repository (for example
+`claude/memory/<project>/notes.md`). Click a commit to see its diff, as plain text
+with `+` / `-` lines colored. **↻** reads the list again; it is also read again when
+the tab is clicked, and at most every 20 seconds while new messages arrive (a turn
+that ended may have changed memory). The tab is hidden when there is no data
+repository, and for a session memsaga recorded nothing for. `codev session show`
+reports the same number as `memoryChanges` (the third row of the table below).
+
+**Finding the data repository** (`findDataRepo`, `src/cli/memsaga-changes.ts`) —
+memsaga's own order, without running memsaga (an app opened from Finder has no
+`~/.cargo/bin` on its `PATH`, and reading a file costs a few `stat` calls):
+
+1. `MEMSAGA_REPO`, if set;
+2. else `repo = "…"` in memsaga's config file — `MEMSAGA_CONFIG`, else
+   `~/.config/memsaga/config.toml`;
+3. else a `memories` folder in `~/git`, `~/code`, `~/src`, `~/Projects`, `~/dev` or
+   the home directory.
+
+The result must be a data repository by memsaga's own test (`.git/memsaga/` exists,
+or a fresh clone's `paths.json` and `.gitattributes` line). A folder that is merely
+called `memories` is not one, and then the feature stays hidden.
+
+**One git command per question**, each with no shell, a timeout and an output cap:
+
+| Question | Command (after `git -C <repo>`) | Limits |
+|---|---|---|
+| The session's commits | `log --grep '^Session: <id>$' --name-status --no-renames` | 300 commits, 200 files each, 4 MB, 5 s |
+| One commit's diff | `log --no-walk --grep '^Session: <id>$' --patch <sha>` | 256 KB (then "diff cut"), 5 s |
+| Counts for `session show` | `log -E --grep '^Session: (<id>\|<id>…)$' --format=%b`, one call for every match | 3 s |
+
+- The session id is checked against the UUID pattern before it goes into a pattern,
+  and a commit id against 40 or 64 hex characters.
+- The diff call repeats the session's grep and names one commit (`--no-walk`), so a
+  commit of another session returns nothing: the IPC cannot show an arbitrary commit.
+- Every `GIT_*` variable is removed from git's environment (a `GIT_DIR` exported by
+  the shell that launched CodeV would point `-C` at another repository), optional
+  locks are off, and external diff drivers and textconv are off.
+- Nothing is logged. These are private files: the output, paths from it and git's
+  stderr never reach a log; a failure becomes "git log failed" or "timed out", shown
+  in the tab.
+
+Measured on a data repository of 8,037 commits (438 MB `.git`): the list for a session
+with 12 commits takes 0.23 s; for the session with the most commits (956), the list
+stops at 300 and takes 0.70 s through the IPC, and its count 0.33 s. Verified in a
+test instance (`CODEV_INSTANCE`) against that repository, read-only: the tab showed the
+same count as `git log`, a commit's diff opened, and the IPC returned null for a
+non-UUID id, for `HEAD` and for a commit of another session.
+
+## Safety rules
+
+- **Exact tty or nothing.** The terminal tab is found by the process's tty and by
+  nothing else. Title and directory matching are fine for bringing a tab forward
+  (`terminal-switch.ts`), not for typing into one: a wrong guess types into another
+  session or into a shell. A session in a terminal that cannot be matched this way
+  (a Ghostty build without `tty`, tmux inside a terminal, VS Code) is refused with the
+  reason.
+- **Ask twice when the session is not waiting for input.** Status `working`,
+  `needs-attention` — a permission prompt may be open, and typed text could answer
+  it — no status at all, or an `idle` the transcript does not back: the first send
+  stops with a message that names the risk, and a **Send anyway** button sends it.
+  The status is read again in main at that moment, not taken from the list, and the
+  confirmation covers only the state it was shown for (§ Replying ③).
+- **Type only into the session's own foreground.** Right before typing, `ps -t` must
+  show the session's process on its tty, running, in the foreground group; a
+  suspended or exited claude leaves a shell there (§ Replying ④b).
+- **Ask twice before resuming.** A stopped session is never resumed by a plain send.
+- **No keys disguised as text.** Control characters other than newline and tab are
+  refused: an ESC could end the bracketed paste early, a Ctrl-C would interrupt the
+  session.
+- **AppleScript strings are built, not pasted.** The text becomes double-quoted pieces
+  (backslash and quote escaped) joined by `(character id N)` for newline, tab and ESC.
+  Not `linefeed` / `tab`: inside `tell application "Ghostty"`, `tab` is Ghostty's tab
+  class and becomes the word "tab" (seen in the byte capture). A test evaluates the
+  built expression in `osascript` for hostile inputs (`" & (do shell script "…") & "`,
+  trailing backslashes) and checks that it equals the input and that nothing ran.
+- **What is already typed goes with it.** The reply is pasted into whatever is in the
+  session's prompt box. If something was half typed there, it is sent too. The view
+  says so under the box.
+
+## What was verified, and how
+
+- **Unit tests** (`src/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
+  across chunk boundaries equals one forward read; a half-written last line; a line
+  over the 4 MB limit; the text check; AppleScript escaping, evaluated by `osascript`;
+  the three reply scripts compile with hostile text in them; routing decisions; the
+  send order of every path with fake dependencies.
+- **The pty path through a real pseudo-terminal**: a test writes the bytes
+  `deliverReply` produces into a pty whose reader is in raw mode with bracketed paste
+  on, and checks it got one paste, then a separate `\r`.
+- **The AppleScript paths in the real apps (2026-12-10)**: for iTerm2 3.7.9, Ghostty
+  (tip build 18371) and Terminal.app, a throwaway window ran a raw byte recorder
+  instead of `claude`, the generated reply script was run against its tty, and the
+  recorded bytes were the bracketed paste followed by `\r` (in Terminal.app, in the
+  same write). The injection text stayed text.
+- **Not verified live**: typing into a real Claude Code session (no real session was
+  used), and the cmux path (cmux was not running; unit tests only).
+- **Real transcripts**: paging backwards over two of the largest transcripts on the
+  machine gave exactly the items of one forward read (3,297 and 10,804 items).
+
+## Files
+
+- `src/transcript-pages.ts` — pages, tail, oversized lines, the path check.
+- `src/session-reply.ts` — `deliverReply`, the text check, the scripts, routing.
+- `src/session-reply-deps.ts` — the real dependencies (`ps` join, hook statuses,
+  terminal detection, osascript, cmux), installed by `main.ts`.
+- `src/claude-session-utility.ts` — `resumeSessionWithPrompt`.
+- `src/session-conversation-ui.tsx` — the view.
+- `src/session-identity-ui.tsx` — opens it (`⌘O`, the right-click menu).
+- `src/cli/memsaga-changes.ts` — the data repository, the session's commits, a
+  commit's diff, the counts. In `src/cli/` because the CLI uses it too, and the app
+  compiles the CLI with `tsc` into one flat folder.

@@ -1,11 +1,12 @@
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runSessionCli } from './codev-session';
+import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 
 // Record shapes follow real files (see session-identity.test.ts); values are invented.
@@ -58,7 +59,7 @@ const addSession = (
   fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
 };
 
-let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes'> = {};
+let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes' | 'memoryChanges'> = {};
 
 const run = (...argv: string[]) => {
   const out: string[] = [];
@@ -73,6 +74,8 @@ const run = (...argv: string[]) => {
     env: () => ({}),
     // Never the real `ps`: a fixture pid could be a real process here.
     processes: () => new Map(),
+    // Never the real archive.
+    archiveRoot: () => path.join(tmp, 'archive'),
     ...selfDeps,
   });
   return { code, out, err, stdout: out.join('\n'), stderr: err.join('\n') };
@@ -315,6 +318,28 @@ describe('codev session show', () => {
     expect(text).toContain(`Session ID:     ${ID_D}`);
     expect(text).toContain('Title:          (none)');
     expect(text).toContain('Transcript:     (not found');
+  });
+
+  it('adds memoryChanges from ONE lookup for every match, and leaves it out without memsaga', () => {
+    expect(JSON.parse(run('show', 'billing fix').stdout).sessions[0]).not.toHaveProperty('memoryChanges');
+
+    const calls: string[][] = [];
+    selfDeps = {
+      memoryChanges: (ids: string[]) => {
+        calls.push(ids);
+        return { [ID_A]: 3 }; // ID_B has none
+      },
+    };
+    const got = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    expect(calls).toEqual([[ID_A, ID_B]]);
+    expect(got.map((g: { memoryChanges: number }) => g.memoryChanges)).toEqual([3, 0]);
+    expect(run('show', ID_A, '--pretty').stdout).toContain('Memory changes: 3 memsaga commits');
+
+    selfDeps = { memoryChanges: () => null }; // git failed
+    expect(JSON.parse(run('show', ID_A).stdout).sessions[0].memoryChanges).toBeNull();
+    selfDeps = { memoryChanges: () => undefined }; // no data repository
+    expect(JSON.parse(run('show', ID_A).stdout).sessions[0]).not.toHaveProperty('memoryChanges');
+    expect(run('show', ID_A, '--pretty').stdout).not.toContain('Memory changes');
   });
 
   it('keeps stdout empty on failure and puts a JSON error on stderr', () => {
@@ -737,5 +762,423 @@ describe('codev session list', () => {
     expect(run('list', '--account', 'nope').code).toBe(2);
     expect(run('list', '--limit', '0').code).toBe(2);
     expect(run('frobnicate').code).toBe(2);
+  });
+});
+
+describe('codev session search', () => {
+  type Call = string[];
+  const fakeIndex = (opts: {
+    checkedAt?: string | null;
+    complete?: boolean;
+    update?: { status: number; stdout: string; stderr?: string };
+    hits?: unknown[];
+  }) => {
+    const calls: Call[] = [];
+    const now = Date.parse('2026-12-10T12:00:00.000Z');
+    const deps = {
+      binary: () => '/fake/codev-index',
+      indexDir: () => path.join(tmp, 'index'),
+      now: () => now,
+      run: (args: string[]) => {
+        calls.push(args);
+        if (args[0] === 'stats') {
+          return opts.checkedAt === null
+            ? { status: 1, stdout: '', stderr: '{"error":"no index yet"}' }
+            : {
+                status: 0,
+                stdout: JSON.stringify({ indexCheckedAt: opts.checkedAt, indexComplete: opts.complete ?? true }),
+                stderr: '',
+              };
+        }
+        if (args[0] === 'update') {
+          return { stderr: '', ...(opts.update ?? { status: 0, stdout: '{"ok":true,"locked":false,"complete":true}' }) };
+        }
+        const hits = opts.hits ?? [];
+        return {
+          status: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            query: args[args.length - 1],
+            totalSessions: hits.length,
+            totalHits: hits.length,
+            sessions: hits,
+            tookMs: 1,
+            indexUpdatedAt: opts.checkedAt ?? null,
+            indexCheckedAt: opts.checkedAt ?? null,
+            indexComplete: true,
+          }),
+        };
+      },
+    };
+    return { deps, calls };
+  };
+  const hit = (sessionId: string, account: string, project: string) => ({
+    sessionId,
+    account,
+    project,
+    score: 3.5,
+    hits: 2,
+    firstHitAt: '2026-11-01T10:00:00.000Z',
+    lastHitAt: '2026-11-02T10:00:00.000Z',
+    snippets: [
+      { role: 'assistant', timestamp: '2026-11-02T10:00:00.000Z', score: 3.5, text: 'fixed the retry loop', highlights: [[10, 15]] },
+    ],
+  });
+  const runWith = (fullText: CliDeps['fullText'], ...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = runSessionCli(argv, {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      accounts: () => [main, work],
+      anchorDir: () => main.dir,
+      cwd: () => app,
+      processes: () => new Map(),
+      fullText,
+    });
+    return { code, out, err, stdout: out.join('\n'), stderr: err.join('\n') };
+  };
+
+  it('says so, on stderr, when there is no binary', () => {
+    const r = runWith({ ...fakeIndex({}).deps, binary: () => null }, 'search', 'retry');
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(JSON.parse(r.stderr).error).toContain('codev-index');
+  });
+
+  it('refreshes a stale index (time-bounded) before searching, then resolves hits to sessions', () => {
+    const { deps, calls } = fakeIndex({
+      checkedAt: '2026-12-10T11:00:00.000Z', // an hour old
+      hits: [hit(ID_C, 'work', api)],
+    });
+    const r = runWith(deps, 'search', 'retry', 'loop');
+    expect(r.code).toBe(0);
+    expect(calls.map((c) => c[0])).toEqual(['stats', 'update', 'search']);
+    const update = calls[1];
+    expect(update).toContain('--max-seconds');
+    expect(update).toContain(`main=${path.join(main.dir, 'projects')}`);
+    expect(update).toContain(`work=${path.join(work.dir, 'projects')}`);
+    expect(calls[2][calls[2].length - 1]).toBe('retry loop');
+    const res = JSON.parse(r.stdout);
+    expect(res.index.refreshed).toBe(true);
+    expect(res.sessions[0]).toMatchObject({
+      sessionId: ID_C,
+      title: 'api cleanup',
+      account: 'work',
+      projectPath: api,
+      hits: 2,
+      score: 3.5,
+    });
+    expect(res.sessions[0].snippets[0].highlights).toEqual([[10, 15]]);
+  });
+
+  it('does not update a fresh index', () => {
+    const { deps, calls } = fakeIndex({ checkedAt: '2026-12-10T11:58:00.000Z' });
+    const r = runWith(deps, 'search', 'retry');
+    expect(r.code).toBe(0);
+    expect(calls.map((c) => c[0])).toEqual(['stats', 'search']);
+    expect(JSON.parse(r.stdout).total).toBe(0);
+  });
+
+  it('builds an index that does not exist yet', () => {
+    const { deps, calls } = fakeIndex({ checkedAt: null });
+    runWith(deps, 'search', 'retry');
+    expect(calls.map((c) => c[0])).toEqual(['stats', 'update', 'search']);
+  });
+
+  it('notes, rather than fails, when the app holds the index lock', () => {
+    const { deps } = fakeIndex({
+      checkedAt: '2026-12-10T10:00:00.000Z',
+      update: { status: 0, stdout: '{"ok":true,"locked":true}' },
+    });
+    const r = runWith(deps, 'search', 'retry');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).index.note).toMatch(/updating the index/);
+  });
+
+  it('notes files the refresh could not read, apart from a time limit', () => {
+    const { deps } = fakeIndex({
+      checkedAt: '2026-12-10T10:00:00.000Z',
+      update: { status: 0, stdout: '{"ok":true,"locked":false,"complete":true,"files":{"failed":2}}' },
+    });
+    const note = JSON.parse(runWith(deps, 'search', 'retry').stdout).index.note;
+    expect(note).toMatch(/2 transcripts could not be read/);
+    expect(note).not.toMatch(/time limit/);
+  });
+
+  it('lists a hit whose session history does not know, with the account the index recorded', () => {
+    const unknown = '44440000-eeee-4eee-8eee-000000000005';
+    const { deps } = fakeIndex({ checkedAt: '2026-12-10T11:59:00.000Z', hits: [hit(unknown, 'main', app)] });
+    const res = JSON.parse(runWith(deps, 'search', 'retry').stdout);
+    expect(res.sessions[0]).toMatchObject({ sessionId: unknown, account: 'main', projectPath: app, title: '' });
+  });
+
+  it('marks the highlighted words in --pretty output', () => {
+    const { deps } = fakeIndex({ checkedAt: '2026-12-10T11:59:00.000Z', hits: [hit(ID_A, 'main', app)] });
+    const r = runWith(deps, 'search', 'retry', '--pretty');
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('fixed the «retry» loop');
+    expect(r.stdout).toContain('billing fix');
+  });
+
+  it('refuses an empty query and a bad --limit', () => {
+    const { deps } = fakeIndex({});
+    expect(runWith(deps, 'search').code).toBe(2);
+    expect(runWith(deps, 'search', 'x', '--limit', '0').code).toBe(2);
+  });
+
+  // The real binary, when this checkout has built it (`cargo build --release`
+  // in native/codev-index). CI's Node job has no Rust build, so it skips there
+  // and the Rust job covers the binary on its own.
+  const devBinary = path.join(__dirname, '../../native/codev-index/target/release/codev-index');
+  it.skipIf(!fs.existsSync(devBinary))('end to end with the real codev-index binary', () => {
+    const said = (text: string) =>
+      JSON.stringify({
+        type: 'assistant',
+        cwd: api,
+        timestamp: '2026-11-02T10:00:00.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text }] },
+      });
+    addSession(work, ID_C, api, { title: 'api cleanup', at: 2500, extra: [said('把上限改成 50 then retry the import')] });
+    const fullText = {
+      binary: () => devBinary,
+      indexDir: () => path.join(tmp, 'index'),
+      run: (args: string[], timeoutMs: number) => {
+        try {
+          const stdout = execFileSync(devBinary, args, { encoding: 'utf-8', timeout: timeoutMs });
+          return { status: 0, stdout, stderr: '' };
+        } catch (e) {
+          const x = e as { status?: number; stdout?: string; stderr?: string };
+          return { status: x.status ?? 1, stdout: x.stdout ?? '', stderr: x.stderr ?? '' };
+        }
+      },
+    };
+    const en = JSON.parse(runWith(fullText, 'search', 'retry').stdout);
+    expect(en.index.refreshed).toBe(true);
+    expect(en.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual([ID_C]);
+    expect(en.sessions[0].title).toBe('api cleanup');
+    const zh = JSON.parse(runWith(fullText, 'search', '上限').stdout);
+    expect(zh.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual([ID_C]);
+    const sn = zh.sessions[0].snippets[0];
+    const [a, b] = sn.highlights[0];
+    expect(sn.text.slice(a, b)).toBe('上限');
+    // The index directory holds private text: owner-only.
+    expect(fs.statSync(path.join(tmp, 'index')).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe('reaching a session from another one: sendTo and oneTurnCommand', () => {
+  const START = 'Sun Nov  1 10:00:00 2026';
+  const servers: net.Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((srv) => new Promise((r) => srv.close(r))));
+  });
+  /** A real Unix socket, as Claude Code's messaging socket is. */
+  const listenOn = async (file: string): Promise<void> => {
+    const srv = net.createServer();
+    servers.push(srv);
+    await new Promise<void>((r) => srv.listen(file, () => r()));
+  };
+  // Key order of a real sessions/<pid>.json (2.1.341); values invented.
+  const register = (
+    account: IdentityAccount,
+    pid: number,
+    sessionId: string,
+    sock: string,
+    entrypoint = 'cli',
+  ): void => {
+    fs.mkdirSync(path.join(account.dir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(account.dir, 'sessions', `${pid}.json`),
+      JSON.stringify({
+        pid,
+        sessionId,
+        cwd: app,
+        startedAt: 1793527200000,
+        procStart: START,
+        version: '2.1.341',
+        peerProtocol: 1,
+        kind: 'interactive',
+        entrypoint,
+        name: 'billing fix',
+        status: 'idle',
+        messagingSocketPath: sock,
+      }),
+    );
+  };
+  const running = (...pids: number[]) => {
+    selfDeps = {
+      processes: () =>
+        new Map(pids.map((pid) => [pid, { pid, ppid: 1, startUtc: 'Sun Nov 1 10:00:00 2026', command: 'claude' }])),
+    };
+  };
+
+  it('a running session carries its socket and the uds: address, in list, show and self', async () => {
+    const sock = path.join(tmp, 'a.sock');
+    await listenOn(sock);
+    register(work, 702, ID_B, sock);
+    running(702);
+    const row = JSON.parse(run('list', '--live').stdout).sessions[0];
+    expect(row).toMatchObject({ sessionId: ID_B, live: true, messagingSocketPath: sock, sendTo: `uds:${sock}` });
+    const shown = JSON.parse(run('show', ID_B).stdout).sessions[0];
+    expect(shown).toMatchObject({ sendTo: `uds:${sock}`, oneTurnCommand: null });
+    expect(run('show', ID_B, '--pretty').stdout).toContain(`Message:        uds:${sock}`);
+
+    selfDeps = {
+      ...selfDeps,
+      ancestors: () => [{ pid: 702, ppid: 1, startUtc: 'Sun Nov 1 10:00:00 2026', command: 'claude' }],
+      env: () => ({}),
+    };
+    expect(JSON.parse(run('self').stdout)).toMatchObject({ sessionId: ID_B, sendTo: `uds:${sock}` });
+  });
+
+  it('no address when the registration names a path that is not a socket now', () => {
+    const notSock = path.join(tmp, 'plain-file.sock');
+    fs.writeFileSync(notSock, '');
+    register(main, 700, ID_A, notSock);
+    register(work, 702, ID_B, path.join(tmp, 'gone.sock'));
+    register(work, 703, ID_C, 'relative/path.sock');
+    running(700, 702, 703);
+    const rows = JSON.parse(run('list', '--live').stdout).sessions;
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect([r.messagingSocketPath, r.sendTo]).toEqual([null, null]);
+  });
+
+  it('a session that is not running gets the one-turn command under its own account, and no address', () => {
+    const [a, b] = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    expect([a.live, a.sendTo]).toEqual([false, null]);
+    expect(a.oneTurnCommand).toBe(
+      `cd '${app}' && env -u CLAUDE_CONFIG_DIR claude -p --output-format json --resume ${ID_A}`,
+    );
+    expect(b.oneTurnCommand).toBe(
+      `cd '${app}' && CLAUDE_CONFIG_DIR='${work.dir}' command claude -p --output-format json --resume ${ID_B}`,
+    );
+    // Transcript gone: nothing to add a turn to.
+    expect(JSON.parse(run('show', ID_D).stdout).sessions[0].oneTurnCommand).toBeNull();
+    expect(run('show', ID_A, '--pretty').stdout).toContain(`One turn:       ${a.oneTurnCommand} '<prompt>'`);
+  });
+
+  it('no one-turn command while a `claude -p --resume` of the session is running', () => {
+    register(work, 704, ID_B, path.join(tmp, 'gone.sock'), 'sdk-cli');
+    running(704);
+    // Lists still leave the one-shot out…
+    expect(JSON.parse(run('list', '--live').stdout).sessions).toEqual([]);
+    // …but it is a second writer: no other turn is offered until it exits.
+    const shown = JSON.parse(run('show', ID_B).stdout).sessions[0];
+    expect(shown.live).toBe(false);
+    expect(shown.oneTurnCommand).toBeNull();
+    running();
+    expect(JSON.parse(run('show', ID_B).stdout).sessions[0].oneTurnCommand).toContain(`--resume ${ID_B}`);
+  });
+
+  it('the one-turn command runs claude in the project, under the account, with the prompt as one argument', () => {
+    // A stub `claude` on PATH records where it ran, its account and its argv.
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(bin);
+    const log = path.join(tmp, 'claude-args.txt');
+    fs.writeFileSync(
+      path.join(bin, 'claude'),
+      `#!/bin/sh\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
+      { mode: 0o755 },
+    );
+    const prompt = `it's "done"? $(echo no) \`no\` ; next`;
+    const quoted = `'${prompt.replace(/'/g, "'\\''")}'`;
+    const [a, b] = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    const runIt = (cmd: string): string[] => {
+      execFileSync('/bin/sh', ['-c', `${cmd} ${quoted}`], {
+        env: { PATH: `${bin}:/usr/bin:/bin`, CLAUDE_CONFIG_DIR: '/somewhere/else' },
+      });
+      return fs.readFileSync(log, 'utf-8').trim().split('\n');
+    };
+    expect(runIt(a.oneTurnCommand)).toEqual([
+      app,
+      'CCD=unset',
+      'ARG:-p',
+      'ARG:--output-format',
+      'ARG:json',
+      'ARG:--resume',
+      `ARG:${ID_A}`,
+      `ARG:${prompt}`,
+    ]);
+    expect(runIt(b.oneTurnCommand).slice(0, 2)).toEqual([app, `CCD=${work.dir}`]);
+  });
+});
+
+// CodeV's transcript archive (cli/transcript-archive.ts) as the CLI uses it:
+// a session whose transcript Claude Code deleted but the archive kept.
+describe('an archived session', () => {
+  const ID_E = '44440000-eeee-4eee-8eee-000000000005';
+  let transcript: string;
+
+  const archive = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runArchiveCli(['archive', ...argv], {
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      accounts: () => [main, work],
+      archiveRoot: () => path.join(tmp, 'archive'),
+    });
+    return { code, out, err, stdout: out.join('\n') };
+  };
+
+  beforeEach(async () => {
+    addSession(main, ID_E, api, {
+      title: 'archived talk',
+      at: 500,
+      extra: [said('assistant', ID_E, [{ type: 'text', text: 'kept in the archive' }])],
+    });
+    // Idle for a month: old enough to archive. The others stay fresh.
+    transcript = path.join(main.dir, 'projects', transcriptSlug(api), `${ID_E}.jsonl`);
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(transcript, old, old);
+  });
+
+  it('archive --dry-run counts without writing; archive writes; a second run has nothing to do', async () => {
+    const dry = await archive('--dry-run');
+    expect(dry.code).toBe(0);
+    expect(JSON.parse(dry.stdout)).toMatchObject({ dryRun: true, archived: 1, tooRecent: 3 });
+    expect(fs.existsSync(path.join(tmp, 'archive'))).toBe(false);
+
+    const real = await archive('--pretty');
+    expect(real.code).toBe(0);
+    expect(real.stdout).toContain('Archived 1');
+    expect(JSON.parse((await archive()).stdout)).toMatchObject({ archived: 0, upToDate: 1 });
+    expect((await archive('--force')).code).toBe(2);
+  });
+
+  it('is marked `a` (not ✗) once the transcript is gone; view reads the archive, resume restores it', async () => {
+    const original = fs.readFileSync(transcript);
+    expect((await archive()).code).toBe(0);
+    fs.unlinkSync(transcript);
+
+    const list = run('list', '--pretty');
+    const row = list.out.find((l) => l.startsWith(ID_E.slice(0, 8)));
+    expect(row).toMatch(/  a  /);
+    expect(row).not.toContain('✗');
+    const json = JSON.parse(run('list').stdout).sessions.find(
+      (x: { sessionId: string }) => x.sessionId === ID_E,
+    );
+    expect(json).toMatchObject({ transcriptPath: null });
+    expect(json.archivePath).toContain(`${ID_E}.jsonl.zst`);
+    // Its title is read from the copy: in a list, and by id in show and view.
+    expect(json).toMatchObject({ title: 'archived talk', titleKind: 'custom' });
+    expect(JSON.parse(run('show', ID_E).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('show', ID_E.slice(0, 8)).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('view', ID_E).stdout)).toMatchObject({ title: 'archived talk' });
+
+    const view = run('view', ID_E);
+    expect(view.code).toBe(0);
+    expect(JSON.parse(view.stdout).messages.map((m: { text: string }) => m.text)).toContain(
+      'kept in the archive',
+    );
+    // Reading restores nothing.
+    expect(fs.existsSync(transcript)).toBe(false);
+
+    const resume = run('resume', ID_E);
+    expect(resume.code).toBe(0);
+    expect(resume.stderr).toContain('Restored the transcript');
+    expect(resume.stdout).toContain(`--resume ${ID_E}`);
+    expect(fs.readFileSync(transcript).toString('base64') === original.toString('base64')).toBe(true);
   });
 });

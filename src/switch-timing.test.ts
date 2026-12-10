@@ -1593,7 +1593,9 @@ describe('scripts/switch-timing-summary.js', () => {
       ids.map((id) => [id, 'x']),
     );
     expect(table.split('\n')).toHaveLength(n + 1);
-  });
+    // 300k rows take ~1 s on an idle machine; under heavy load (a build, many
+    // test runs) the 5 s default timed out several times on 2026-12-10.
+  }, 30_000);
 
   it('tells a missing input from one that exists and cannot be read', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switch-summary-'));

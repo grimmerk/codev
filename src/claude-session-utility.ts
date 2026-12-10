@@ -8,6 +8,8 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
+import { parseCmuxTree } from './cmux-tree';
+import { lastTimestampOfLines } from './idle-refresh';
 import {
   CodevAccount,
   getAccounts,
@@ -20,27 +22,47 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatResumeCommand,
+  isLiveTranscript,
+  isSessionId,
   locateTranscript,
+  locateTranscriptAnywhere,
   memoryArgFor as sharedMemoryArgFor,
   readTranscriptTitle,
+  readTranscriptTitleAsync,
+  RegisteredSession,
   resolveSessionIdentity,
-  scanHistories,
+  createHistoryScanner,
+  sessionFromRegistration,
   SessionIdentity,
-  titleFromRecords,
+  shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
+import {
+  ArchiveIndex,
+  createArchiveIndex,
+  restoreTranscript,
+} from './cli/transcript-archive';
 import {
   compileQuery,
   explainMatch,
   findPromptHits,
+  fullTextQueryOf,
+  hasFullText,
   isEmptyQuery,
+  mainSideQuery,
   MatchField,
+  matchedInTitle,
   parseQuery,
   PromptHit,
   PromptMatch,
   promptNeedles,
   sessionRepos,
+  QueryTarget,
+  titleMatchesFirst,
 } from './session-search';
+import type { FullTextResult, FullTextSession } from './cli/transcript-search';
+import { readProcessesAsync } from './cli/session-self';
+import { createLastAssistantReader } from './last-assistant';
 import {
   EnrichmentState,
   getEnrichmentCachePath,
@@ -51,6 +73,7 @@ import {
 import {
   isSessionArgs,
   readSessionRegistrations,
+  runningCheck,
   sessionIdFromArgs,
 } from './live-sessions';
 import {
@@ -60,10 +83,11 @@ import {
   splitSwitchOutput,
   switchOrderFor,
 } from './terminal-switch';
-import { pickSessionByTabTitle } from './cross-ref-title';
 import { noteSwitchKilled } from './switch-notice';
 import type { SwitchTiming } from './switch-timing';
-import { detectTerminals, resolveSwitchTerminal } from './terminal-detect';
+import { resolveSwitchTerminal } from './terminal-detect';
+import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
+import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -82,11 +106,17 @@ export interface ClaudeSession {
   accountDir?: string; // that account's config dir (session data + enrichment root)
   accountConfigDirEnv?: string | null; // CLAUDE_CONFIG_DIR to set at resume (null = default)
   accountIsAnchor?: boolean; // anchor (~/.claude) account => no CLAUDE_CONFIG_DIR at launch
+  // A running CLI session history.jsonl does not list yet (#149: a /branch
+  // child, a /clear, nothing typed yet), listed from its registration and
+  // transcript. It lives only while its process does.
+  fromRegistration?: boolean;
 }
 
 export interface ActiveSessionResult {
   activeMap: Map<string, number>;      // sessionId -> pid (all active sessions)
-  vscodeSessions: ClaudeSession[];     // VS Code sessions not in history.jsonl
+  // Running sessions not in history.jsonl, as rows: VS Code / Claude Desktop
+  // (never in history), and CLI sessions with no prompt there yet (#149).
+  vscodeSessions: ClaudeSession[];
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
 }
 
@@ -104,11 +134,11 @@ let promptTimesBySession: Map<string, number[]> = new Map();
 
 // Cache for active session detection to avoid spawning processes on every keystroke
 let cachedActiveMap: Map<string, number> | null = null;
-// Pids the last detection attached to a row by GUESSING — a same-cwd match or
-// a terminal-tab title, for a process whose registration named a session the
-// history does not know (or, on old Claude Code, no registration at all).
-// Everything else in the map came from `~/.claude/sessions/<pid>.json` and
-// is exact. The switch scripts read this to pick their matching order.
+// Pids the last detection attached to a row by GUESSING — a same-cwd match,
+// which only the legacy path (old Claude Code, no `sessions/` registration at
+// all) still makes. Everything from `~/.claude/sessions/<pid>.json` is exact,
+// including a registration whose session history does not list yet (#149).
+// The switch scripts read this to pick their matching order.
 let cachedGuessedPids: Set<number> = new Set();
 
 /** Was this pid attached to its session row by a guess rather than a registration? */
@@ -118,6 +148,13 @@ let cachedVSCodeSessions: ClaudeSession[] | null = null;
 let cachedEntrypoints: Map<string, string> | null = null;
 let activeCacheTimestamp = 0;
 const ACTIVE_CACHE_TTL_MS = 5000;
+
+// The history files as last read: a window open folds in only the lines
+// appended since (session-identity.ts), not every account's whole file.
+const historyScanner = createHistoryScanner();
+
+// The last assistant text per transcript, kept until the file changes.
+const lastAssistantReader = createLastAssistantReader();
 
 // Cache for custom titles
 let cachedCustomTitles: Map<string, string> | null = null;
@@ -139,8 +176,10 @@ export const invalidateSessionCache = () => {
   cachedPRLinks = null;
   cachedRecaps = null;
   cachedPRRefs = null;
+  cachedForkedFrom = null;
   enrichedFileState.clear();
   prRefBytes.clear();
+  historyScanner.clear();
   // The disk cache is still valid (freshness is per file, by mtime+size);
   // reload it on the next scan rather than paying a cold scan.
   enrichmentLoadedFromDisk = false;
@@ -163,7 +202,7 @@ export const readClaudeSessions = (limit = 100): ClaudeSession[] => {
     sessions: bySession,
     prompts,
     promptTimes,
-  } = scanHistories(getScannableAccounts(), (label, error) => {
+  } = historyScanner.scan(getScannableAccounts(), (label, error) => {
     console.error(`Error reading Claude sessions for ${label}:`, error);
   });
 
@@ -219,17 +258,62 @@ export interface SessionSearchResult {
 /**
  * Full search across ALL sessions (not just the ~100 the UI loads) and ALL
  * user prompts (not just first/last) — fixes issue #131. Sessions come back
- * newest-first; prompt text stays in this process (only snippets cross IPC).
+ * newest-first, except that sessions whose TITLE the query hit come before
+ * the rest (`matchedInTitle`); the cap applies after that ordering, so an old
+ * title hit is not cut off by newer prompt-only hits. Prompt text stays in
+ * this process (only snippets cross IPC).
  *
  * The query language (issue #140) is judged here with the SAME matcher the
  * renderer runs, over everything this process knows: prompts, project, and
  * the enrichment caches (title, branch, PR badge, recap, and the PR
  * references the assistant mentioned) — which the persisted cache and the
  * background scan fill for every session, not just the loaded window. The
- * one kind of term this side cannot judge is `is:` (the ps join and the pin
- * store live in the renderer), so it is left out here and the renderer
- * applies it to whatever comes back.
+ * terms this side cannot judge are `is:` and `group:` (the ps join and the
+ * pin store live in the renderer), so `mainSideQuery` leaves them out here
+ * and the renderer applies them to whatever comes back.
  */
+/**
+ * What the matcher sees of one session on this side: prompts, project and
+ * the enrichment caches. One builder for the prompt search and the full-text
+ * search, so a term means the same thing in both modes.
+ */
+const queryTargetOf = (s: ClaudeSession) => {
+  const id = s.sessionId;
+  const sessionPrompts = promptsBySession.get(id) || [];
+  const title = cachedCustomTitles?.get(id);
+  const branch = cachedBranches?.get(id);
+  const prLink = cachedPRLinks?.get(id);
+  const recap = cachedRecaps?.get(id)?.text;
+  const refs = cachedPRRefs?.get(id);
+  const repos = sessionRepos(prLink?.prUrl, refs);
+  const text = [
+    s.projectName,
+    s.project,
+    sessionPrompts.join('\n'),
+    title,
+    branch,
+    prLink ? `PR #${prLink.prNumber} ${prLink.prUrl}` : '',
+    recap,
+    refs?.join(' '),
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const target: QueryTarget = {
+    sessionId: id,
+    text,
+    title,
+    branch,
+    project: `${s.projectName} ${s.project}`,
+    account: s.accountLabel,
+    recap,
+    prompts: sessionPrompts,
+    hasPr: !!prLink,
+    lastTimestamp: s.lastTimestamp,
+    repos,
+  };
+  return { target, sessionPrompts, title, branch, prLink, recap, refs, repos, text };
+};
+
 export const searchClaudeSessions = (
   query: string,
   limit = 100,
@@ -237,54 +321,56 @@ export const searchClaudeSessions = (
   const parsed = parseQuery(query);
   if (isEmptyQuery(parsed)) return { sessions: [], snippets: {} };
   ensureEnrichmentLoaded();
-  const matcher = compileQuery({ ...parsed, is: [] });
+  const matcher = compileQuery(mainSideQuery(parsed));
   const needles = promptNeedles(parsed);
 
   // Recency-sorted full set; also (re)builds promptsBySession when stale.
   const allSessions = readClaudeSessions(Number.MAX_SAFE_INTEGER);
-  const sessions: ClaudeSession[] = [];
   const snippets: Record<string, SessionSearchMatch> = {};
 
+  // Until `limit` sessions have matched, every session is tested, newest
+  // first. Past that, only a session whose TITLE the query hits can still
+  // make the cut (every later non-title match is older than the ones already
+  // held), so the rest are skipped before their text is built — scanning
+  // everything in full took a common word from 53 to 187 ms over 889
+  // sessions; this way it went from 30 to 33 ms (medians, one machine).
+  // Only the sessions kept after ranking and the cap pay for the explanation
+  // and the prompt hits below.
+  interface Matched {
+    s: ClaudeSession;
+    sessionPrompts: string[];
+    title?: string;
+    branch?: string;
+    prLink?: PRLinkInfo;
+    recap?: string;
+    refs?: string[];
+    repos: string[];
+    text: string;
+    inTitle: boolean;
+  }
+  const matched: Matched[] = [];
   for (const s of allSessions) {
     const id = s.sessionId;
-    const sessionPrompts = promptsBySession.get(id) || [];
     const title = cachedCustomTitles?.get(id);
-    const branch = cachedBranches?.get(id);
     const prLink = cachedPRLinks?.get(id);
-    const recap = cachedRecaps?.get(id)?.text;
     const refs = cachedPRRefs?.get(id);
     const repos = sessionRepos(prLink?.prUrl, refs);
-    const text = [
-      s.projectName,
-      s.project,
-      sessionPrompts.join('\n'),
-      title,
-      branch,
-      prLink ? `PR #${prLink.prNumber} ${prLink.prUrl}` : '',
-      recap,
-      refs?.join(' '),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    if (
-      !matcher.test({
-        sessionId: id,
-        text,
-        title,
-        branch,
-        project: `${s.projectName} ${s.project}`,
-        account: s.accountLabel,
-        recap,
-        prompts: sessionPrompts,
-        hasPr: !!prLink,
-        lastTimestamp: s.lastTimestamp,
-        repos,
-      })
-    ) {
+    const inTitle = matchedInTitle(title, parsed, repos);
+    if (matched.length >= limit && !inTitle) continue;
+    // The target (and its joined text, the costly part) is built only for a
+    // session that can still make the cut — by the one builder the full-text
+    // mode shares.
+    const { target, sessionPrompts, branch, recap, text } = queryTargetOf(s);
+    if (!matcher.test(target)) {
       continue;
     }
+    matched.push({ s, sessionPrompts, title, branch, prLink, recap, refs, repos, text, inTitle });
+  }
 
-    sessions.push(s);
+  const kept = titleMatchesFirst(matched, (m) => m.inTitle).slice(0, limit);
+  const sessions = kept.map((m) => m.s);
+  for (const { s, sessionPrompts, title, branch, prLink, recap, refs, repos, text } of kept) {
+    const id = s.sessionId;
     const reasons = explainMatch(
       {
         sessionId: id,
@@ -321,9 +407,102 @@ export const searchClaudeSessions = (
         reasons,
       };
     }
-    if (sessions.length >= limit) break;
   }
   return { sessions, snippets };
+};
+
+export interface FullTextSessionMatch {
+  score: number;
+  hits: number;
+  lastHitAt: string | null;
+  snippets: FullTextSession['snippets'];
+}
+
+export type TranscriptSearchResponse =
+  | {
+      ok: true;
+      /** Best match first — the index's order, not recency. */
+      sessions: ClaudeSession[];
+      matches: Record<string, FullTextSessionMatch>;
+      totalSessions: number;
+      indexCheckedAt: string | null;
+      indexComplete: boolean;
+      tookMs: number;
+    }
+  | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string };
+
+/**
+ * The `text:` mode (docs/transcript-search-design.md): the full-text index
+ * proposes sessions and their order; every OTHER term of the query is then
+ * judged here by the same compiled matcher the prompt search runs — so
+ * `text:retry account:work title:billing` means what each term means
+ * elsewhere. `is:` is left to the renderer, as in the prompt search.
+ */
+export const searchTranscriptSessions = async (
+  query: string,
+  runIndex: (
+    q: string,
+    limit: number,
+  ) => Promise<
+    | { ok: true; result: FullTextResult }
+    | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string }
+  >,
+  limit = 100,
+): Promise<TranscriptSearchResponse> => {
+  const parsed = parseQuery(query);
+  if (!hasFullText(parsed)) {
+    return { ok: false, reason: 'error', message: 'no text: term in the query' };
+  }
+  const outcome = await runIndex(fullTextQueryOf(parsed), limit);
+  if (outcome.ok === false) return outcome;
+  const res = outcome.result;
+  ensureEnrichmentLoaded();
+  const rest = { ...parsed, is: [], text: [] };
+  const matcher = isEmptyQuery(rest) ? null : compileQuery(rest);
+  const byId = new Map(
+    readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => [s.sessionId, s]),
+  );
+  const sessions: ClaudeSession[] = [];
+  const matches: Record<string, FullTextSessionMatch> = {};
+  for (const hit of res.sessions) {
+    let s = byId.get(hit.sessionId);
+    if (!s) {
+      // In a transcript but not in any history.jsonl (VS Code, Claude
+      // Desktop, a /branch copy never prompted): what the index recorded.
+      const account = getAccountByLabel(hit.account);
+      s = {
+        sessionId: hit.sessionId,
+        project: hit.project,
+        projectName: path.basename(hit.project) || hit.project,
+        firstUserMessage: '',
+        lastUserMessage: '',
+        lastTimestamp: (hit.lastHitAt && Date.parse(hit.lastHitAt)) || 0,
+        messageCount: 0,
+        isActive: false,
+        accountLabel: account.label,
+        accountDir: account.dir,
+        accountConfigDirEnv: account.configDirEnv,
+        accountIsAnchor: account.isAnchor,
+      };
+    }
+    if (matcher && !matcher.test(queryTargetOf(s).target)) continue;
+    sessions.push(s);
+    matches[s.sessionId] = {
+      score: hit.score,
+      hits: hit.hits,
+      lastHitAt: hit.lastHitAt,
+      snippets: hit.snippets,
+    };
+  }
+  return {
+    ok: true,
+    sessions,
+    matches,
+    totalSessions: res.totalSessions,
+    indexCheckedAt: res.indexCheckedAt,
+    indexComplete: res.indexComplete,
+    tookMs: res.tookMs,
+  };
 };
 
 /** Look up full session records by id from the cached full set (any account). */
@@ -333,490 +512,6 @@ export const getSessionsByIds = (ids: string[]): ClaudeSession[] => {
   return readClaudeSessions(Number.MAX_SAFE_INTEGER).filter((s) =>
     want.has(s.sessionId),
   );
-};
-
-/**
- * Detect active Claude Code sessions by checking running processes.
- * Returns a Map of session ID -> PID.
- *
- * Detection strategy:
- * 1. Find all claude processes via `ps aux | grep claude`
- * 2. For processes with `--resume <id>` or `-r <id>`, extract the session ID directly
- * 3. For processes with just `-r` (no ID), check the process's open files
- *    to find which project directory it's working in, then look up the latest
- *    session for that project from history.jsonl
- */
-/**
- * iTerm2 cross-reference: refine PID-session mapping using terminal TTY + tab name.
- * For processes that were mapped via cwd fallback (no UUID/title in args),
- * check if iTerm2 tab name contains a custom title that can identify the session.
- * Only runs when iTerm2 is detected and there are ambiguous same-cwd mappings.
- */
-const refineDetectionWithITerm2 = async (
-  activeMap: Map<string, number>,
-  claimedSessionIds: Set<string>,
-  cwdProcesses: { pid: number; line: string }[],
-  allSessions: ClaudeSession[],
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  // Only worth running if there are cwd-fallback processes
-  if (cwdProcesses.length === 0) return;
-
-  // Quick check: is iTerm2 running at all?
-  const itermCheck = await execPromise('pgrep -x iTerm2 2>/dev/null');
-  if (!itermCheck.trim()) return;
-
-  // All cwd processes are potential iTerm2 candidates (we'll verify via TTY matching)
-  const iterm2Pids = cwdProcesses.map(p => p.pid);
-
-  // Get all iTerm2 sessions' TTY + tab name via AppleScript
-  const tmpScript = '/tmp/codev-iterm-detect.scpt';
-  fs.writeFileSync(tmpScript, `tell application "iTerm2"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      repeat with s in sessions of t
-        set results to results & (tty of s) & "|||" & (name of s) & "\\n"
-      end repeat
-    end repeat
-  end repeat
-  return results
-end tell`);
-  const itermOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-  try { fs.unlinkSync(tmpScript); } catch {}
-  if (!itermOutput.trim()) return;
-
-  // Parse iTerm2 sessions: [{tty, name}, ...]
-  const itermSessions: { tty: string; name: string }[] = [];
-  for (const line of itermOutput.split('\n')) {
-    const parts = line.split('|||');
-    if (parts.length === 2 && parts[0].trim()) {
-      itermSessions.push({ tty: parts[0].trim(), name: parts[1].trim() });
-    }
-  }
-  if (itermSessions.length === 0) return;
-
-  // Cross-reference: for each iTerm2 claude PID, find its TTY → match iTerm2 tab → extract title → find session
-  // Load custom titles lazily per-cwd to avoid scanning all sessions
-  const titleCache = new Map<string, Map<string, string>>(); // cwd → (sessionId → title)
-
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const candidates = allSessions.filter(s => s.project === cwd);
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    await Promise.all(candidates.map(async (session) => {
-      const jsonlPath = path.join(
-        getProjectsDir(session.accountDir),
-        encodedProject,
-        `${session.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(jsonlPath)) return;
-      const out = await execPromise(`grep '"type":"custom-title"' "${jsonlPath}" 2>/dev/null | tail -1`);
-      try {
-        const parsed = JSON.parse(out.trim());
-        const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-        if (title) titles.set(session.sessionId, title);
-      } catch {}
-    }));
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  for (const pid of iterm2Pids) {
-    const ttyOutput = (await execPromise(`ps -o tty= -p ${pid} 2>/dev/null`)).trim();
-    if (!ttyOutput) continue;
-
-    // Find iTerm2 session with matching TTY
-    const itermSession = itermSessions.find(s => s.tty.endsWith(ttyOutput));
-    if (!itermSession) continue;
-
-    // Get cwd for this PID to load relevant custom titles
-    const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
-    const cwdMatch = cwdOutput.match(/^n(.+)$/m);
-    if (!cwdMatch) continue;
-    const cwd = cwdMatch[1];
-
-    // Load custom titles for same-cwd sessions only
-    const sessionTitles = await getTitlesForCwd(cwd);
-    if (sessionTitles.size === 0) continue;
-
-    // Try to match tab name against custom titles
-    const tabName = itermSession.name;
-    for (const [sessionId, title] of sessionTitles) {
-      if (title && tabName.includes(title) && !claimedSessionIds.has(sessionId)) {
-        // Found a match — check if this PID was previously mapped to a different session
-        const currentSessionId = [...activeMap.entries()].find(([, p]) => p === pid)?.[0];
-        if (currentSessionId && currentSessionId !== sessionId) {
-          // Remove old mapping
-          activeMap.delete(currentSessionId);
-          claimedSessionIds.delete(currentSessionId);
-          console.log(`[cross-ref] corrected PID ${pid}: ${currentSessionId} → ${sessionId} (tab: "${tabName}")`);
-        }
-        activeMap.set(sessionId, pid);
-        claimedSessionIds.add(sessionId);
-        break;
-      }
-    }
-  }
-};
-
-/**
- * cmux cross-reference: refine PID-session mapping using per-surface TTY + title from tree output.
- * Same concept as iTerm2 cross-reference but uses cmux CLI instead of AppleScript.
- * Requires cmux build with TTY support in tree output (tty= field in surface lines).
- */
-const refineDetectionWithCmux = async (
-  activeMap: Map<string, number>,
-  claimedSessionIds: Set<string>,
-  cwdProcesses: { pid: number; line: string }[],
-  allSessions: ClaudeSession[],
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  if (cwdProcesses.length === 0) return;
-
-  // Quick check: is cmux running?
-  const cmuxCheck = await execPromise('pgrep -x cmux 2>/dev/null');
-  if (!cmuxCheck.trim()) return;
-
-  // Get tree output with TTY info
-  const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-  if (!treeOutput.trim()) return;
-
-  // Parse surfaces with TTY: look for "tty=ttysNNN" in surface lines
-  const cmuxSurfaces: { tty: string; title: string }[] = [];
-  for (const line of treeOutput.split('\n')) {
-    const surfaceMatch = line.match(/surface (surface:\d+)/);
-    if (!surfaceMatch) continue;
-    const ttyMatch = line.match(/tty=(\S+)/);
-    if (!ttyMatch) continue;
-    const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-    cmuxSurfaces.push({
-      tty: ttyMatch[1],
-      title: titleMatch ? titleMatch[1] : '',
-    });
-  }
-  if (cmuxSurfaces.length === 0) return;
-
-  // Load custom titles lazily per-cwd
-  const titleCache = new Map<string, Map<string, string>>();
-
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const candidates = allSessions.filter(s => s.project === cwd);
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    await Promise.all(candidates.map(async (session) => {
-      const jsonlPath = path.join(
-        getProjectsDir(session.accountDir),
-        encodedProject,
-        `${session.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(jsonlPath)) return;
-      const out = await execPromise(`grep '"type":"custom-title"' "${jsonlPath}" 2>/dev/null | tail -1`);
-      try {
-        const parsed = JSON.parse(out.trim());
-        const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-        if (title) titles.set(session.sessionId, title);
-      } catch {}
-    }));
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  // Cross-reference: for each cwd-fallback PID, match TTY → cmux surface → title → session
-  for (const { pid } of cwdProcesses) {
-    const ttyOutput = (await execPromise(`ps -o tty= -p ${pid} 2>/dev/null`)).trim();
-    if (!ttyOutput) continue;
-
-    const cmuxSurface = cmuxSurfaces.find(s => s.tty.endsWith(ttyOutput));
-    if (!cmuxSurface) continue;
-
-    const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
-    const cwdMatch = cwdOutput.match(/^n(.+)$/m);
-    if (!cwdMatch) continue;
-    const cwd = cwdMatch[1];
-
-    const sessionTitles = await getTitlesForCwd(cwd);
-    if (sessionTitles.size === 0) continue;
-
-    const tabName = cmuxSurface.title;
-    for (const [sessionId, title] of sessionTitles) {
-      if (title && tabName.includes(title) && !claimedSessionIds.has(sessionId)) {
-        const currentSessionId = [...activeMap.entries()].find(([, p]) => p === pid)?.[0];
-        if (currentSessionId && currentSessionId !== sessionId) {
-          activeMap.delete(currentSessionId);
-          claimedSessionIds.delete(currentSessionId);
-          console.log(`[cross-ref-cmux] corrected PID ${pid}: ${currentSessionId} → ${sessionId} (surface: "${tabName}")`);
-        }
-        activeMap.set(sessionId, pid);
-        claimedSessionIds.add(sessionId);
-        break;
-      }
-    }
-  }
-};
-
-/**
- * Cross-reference disambiguation for PIDs with same-cwd ambiguity.
- * Groups by terminal type to avoid redundant pgrep/AppleScript/CLI calls.
- * Only runs for PIDs where sessionId didn't match history.jsonl AND multiple same-cwd sessions exist.
- */
-const crossRefDisambiguate = async (
-  needsCrossRef: { pid: number; cwd: string; candidates: ClaudeSession[] }[],
-  activeMap: Map<string, number>,
-  execPromise: (cmd: string) => Promise<string>,
-): Promise<void> => {
-  // Detect terminal for each PID in parallel, then group
-  const byTerminal: Record<string, { pid: number; cwd: string; candidates: ClaudeSession[] }[]> = {};
-  // One process listing answers for every pid.
-  const terminals = await detectTerminals(needsCrossRef.map(item => item.pid), 'crossref');
-  for (let i = 0; i < needsCrossRef.length; i++) {
-    const terminal = terminals.get(needsCrossRef[i].pid) ?? 'unknown';
-    if (!byTerminal[terminal]) byTerminal[terminal] = [];
-    byTerminal[terminal].push(needsCrossRef[i]);
-  }
-
-  // Load custom titles lazily per-cwd (shared across terminals)
-  const titleCache = new Map<string, Map<string, string>>();
-  const getTitlesForCwd = async (cwd: string): Promise<Map<string, string>> => {
-    if (titleCache.has(cwd)) return titleCache.get(cwd)!;
-    const titles = new Map<string, string>();
-    const encodedProject = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
-    // Scan every account's projects dir — the session may live under any account.
-    for (const account of getScannableAccounts()) {
-      const projectDir = path.join(getProjectsDir(account.dir), encodedProject);
-      if (!fs.existsSync(projectDir)) continue;
-      const jsonlFiles = fs.readdirSync(projectDir).filter(f => f.endsWith('.jsonl'));
-      await Promise.all(jsonlFiles.map(async (file) => {
-        const sessionId = file.replace('.jsonl', '');
-        const out = await execPromise(`grep '"type":"custom-title"' "${path.join(projectDir, file)}" 2>/dev/null | tail -1`);
-        try {
-          const parsed = JSON.parse(out.trim());
-          const title = (parsed.customTitle || '').replace(/^"|"$/g, '').trim();
-          if (title) titles.set(sessionId, title);
-        } catch {}
-      }));
-    }
-    titleCache.set(cwd, titles);
-    return titles;
-  };
-
-  // Run iTerm2 and cmux cross-reference in parallel (different PID sets, no conflict)
-  const crossRefTasks: Promise<void>[] = [];
-
-  // iTerm2: one AppleScript call, then match each PID's TTY
-  if (byTerminal['iterm2']?.length) {
-    crossRefTasks.push((async () => {
-      const itermCheck = await execPromise('pgrep -x iTerm2 2>/dev/null');
-      if (!itermCheck.trim()) return;
-      const tmpScript = '/tmp/codev-iterm-detect.scpt';
-      fs.writeFileSync(tmpScript, `tell application "iTerm2"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      repeat with s in sessions of t
-        set results to results & (tty of s) & "|||" & (name of s) & "\\n"
-      end repeat
-    end repeat
-  end repeat
-  return results
-end tell`);
-      const itermOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!itermOutput.trim()) return;
-
-      const itermSessions: { tty: string; name: string }[] = [];
-      for (const line of itermOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          itermSessions.push({ tty: parts[0].trim(), name: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['iterm2']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const itermSession = itermSessions.find(s => s.tty.endsWith(ttyOutput));
-        if (!itermSession) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = itermSession.name;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // cmux: one tree --all call, then match each PID's TTY
-  if (byTerminal['cmux']?.length) {
-    crossRefTasks.push((async () => {
-      const cmuxCheck = await execPromise('pgrep -x cmux 2>/dev/null');
-      if (!cmuxCheck.trim()) return;
-      const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-      if (!treeOutput.trim()) return;
-
-      const cmuxSurfaces: { tty: string; title: string }[] = [];
-      for (const line of treeOutput.split('\n')) {
-        if (!line.match(/surface (surface:\d+)/)) continue;
-        const ttyMatch = line.match(/tty=(\S+)/);
-        if (!ttyMatch) continue;
-        const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-        cmuxSurfaces.push({ tty: ttyMatch[1], title: titleMatch ? titleMatch[1] : '' });
-      }
-
-      for (const item of byTerminal['cmux']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const cmuxSurface = cmuxSurfaces.find(s => s.tty.endsWith(ttyOutput));
-        if (!cmuxSurface) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = cmuxSurface.title;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // Terminal.app: similar to iTerm2 but window → tab (no session layer)
-  if (byTerminal['terminal']?.length) {
-    crossRefTasks.push((async () => {
-      const termCheck = await execPromise('pgrep -x Terminal 2>/dev/null');
-      if (!termCheck.trim()) return;
-      const tmpScript = '/tmp/codev-terminal-detect.scpt';
-      fs.writeFileSync(tmpScript, `tell application "Terminal"
-  set results to ""
-  repeat with w in windows
-    repeat with t in tabs of w
-      set results to results & (tty of t) & "|||" & (custom title of t) & linefeed
-    end repeat
-  end repeat
-  return results
-end tell`);
-      const termOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!termOutput.trim()) return;
-
-      const termTabs: { tty: string; title: string }[] = [];
-      for (const line of termOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          termTabs.push({ tty: parts[0].trim(), title: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['terminal']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const termTab = termTabs.find(s => s.tty.endsWith(ttyOutput));
-        if (!termTab) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const tabName = termTab.title;
-        const matched = pickSessionByTabTitle(
-          tabName,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-        }
-      }
-    })());
-  }
-
-  // Ghostty: the same tty → tab title → custom title match, once its tip
-  // builds expose `tty` per terminal (#63, ghostty#11922). Unlike the three
-  // above, a Ghostty pid left unmatched still takes the cwd fallback below:
-  // stable Ghostty 1.3 has no `tty` (the `try` returns nothing), and it must
-  // not lose the only key it had before this cross-ref existed.
-  const ghosttyMatched = new Set<number>();
-  if (byTerminal['ghostty']?.length) {
-    crossRefTasks.push((async () => {
-      // Never `tell` Ghostty when it is not running — that would launch it.
-      // `ps`, not `pgrep`: its comm is the full bundle path, `pgrep -x ghostty`
-      // never matches, and `pgrep -f` saw nothing in a measured shell.
-      const ghosttyCheck = await execPromise("ps -A -o comm= | grep '/Ghostty.app/Contents/MacOS/ghostty$' 2>/dev/null");
-      if (!ghosttyCheck.trim()) return;
-      const tmpScript = '/tmp/codev-ghostty-detect.scpt';
-      // `«class Gtty»` rather than `tty`: compiles on a Ghostty whose
-      // dictionary lacks the word (see terminal-switch.ts).
-      fs.writeFileSync(tmpScript, `tell application "Ghostty"
-  set results to ""
-  try
-    repeat with w in windows
-      repeat with t in tabs of w
-        repeat with term in terminals of t
-          set results to results & («class Gtty» of term) & "|||" & (name of term) & linefeed
-        end repeat
-      end repeat
-    end repeat
-  end try
-  return results
-end tell`);
-      const ghosttyOutput = await execPromise(`osascript ${tmpScript} 2>/dev/null`);
-      try { fs.unlinkSync(tmpScript); } catch {}
-      if (!ghosttyOutput.trim()) return;
-
-      const ghosttyTerms: { tty: string; title: string }[] = [];
-      for (const line of ghosttyOutput.split('\n')) {
-        const parts = line.split('|||');
-        if (parts.length === 2 && parts[0].trim()) {
-          ghosttyTerms.push({ tty: parts[0].trim(), title: parts[1].trim() });
-        }
-      }
-
-      for (const item of byTerminal['ghostty']) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${item.pid} 2>/dev/null`)).trim();
-        if (!ttyOutput) continue;
-        const term = ghosttyTerms.find(s => s.tty.endsWith(ttyOutput));
-        if (!term) continue;
-
-        const sessionTitles = await getTitlesForCwd(item.cwd);
-        const matched = pickSessionByTabTitle(
-          term.title,
-          item.candidates.map(c => c.sessionId),
-          sessionTitles,
-          id => activeMap.has(id),
-        );
-        if (matched) {
-          activeMap.set(matched, item.pid);
-          ghosttyMatched.add(item.pid);
-        }
-      }
-    })());
-  }
-
-  await Promise.all(crossRefTasks);
-
-  // Unknown terminals, and Ghostty pids its cross-ref did not place: cwd
-  // fallback (no async work, runs after cross-ref)
-  for (const [terminal, items] of Object.entries(byTerminal)) {
-    if (terminal === 'iterm2' || terminal === 'cmux' || terminal === 'terminal' || terminal === 'codev') continue;
-    for (const item of items) {
-      if (terminal === 'ghostty' && ghosttyMatched.has(item.pid)) continue;
-      const fallback = item.candidates.find(s => !activeMap.has(s.sessionId));
-      if (fallback) {
-        activeMap.set(fallback.sessionId, item.pid);
-      }
-    }
-  }
 };
 
 /**
@@ -1099,6 +794,73 @@ export const scanClosedVSCodeSessions = async (
   return sessions.filter(s => !activeSessionIds.has(s.sessionId));
 };
 
+/**
+ * The row for a running CLI session that history.jsonl does not list (#149):
+ * its registration, plus whatever its transcript already holds. Measured on
+ * Claude Code 2.1.329: `/branch` rewrites `sessions/<pid>.json` in place to
+ * the child's id and writes the child a transcript (a copy of the parent's,
+ * with its own `custom-title`), but logs the `/branch` line under the PARENT
+ * — so the child has no history entry until its first prompt. `/clear` and a
+ * session nothing has been typed into look the same: a registered id with no
+ * history. Such a session used to be guessed onto a same-cwd row, which put
+ * the live dot on the parent (or on an unrelated session) and left the
+ * running process with no row of its own.
+ *
+ * The time is the later of the transcript's last record and the
+ * registration's last write: a /branch child's transcript ends with records
+ * copied from the parent, while the branch itself happened just now.
+ */
+const rowFromRegistration = async (
+  reg: RegisteredSession & {
+    pid: number;
+    entrypoint: string;
+    startedAt?: number;
+    updatedAt?: number;
+  },
+  account: CodevAccount,
+  execPromise: (cmd: string) => Promise<string>,
+): Promise<ClaudeSession> => {
+  const base = sessionFromRegistration(reg, account);
+  // The shared resolver (#171): the cwd's own slug first, then any slug.
+  const transcript = locateTranscript([account.dir], reg.cwd, reg.sessionId, {
+    scanAllSlugs: sharedTranscriptIndex(),
+  });
+  const info = transcript
+    ? await readVSCodeSessionFromJSONL(
+        reg.sessionId,
+        transcript.path,
+        execPromise,
+        true,
+      )
+    : null;
+  const num = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  return {
+    sessionId: base.sessionId,
+    project: base.project,
+    projectName: path.basename(base.project) || base.project,
+    firstUserMessage: info?.firstUserMessage ?? '',
+    lastUserMessage: info?.lastUserMessage ?? '',
+    lastAssistantMessage: info?.lastAssistantMessage ?? '',
+    lastTimestamp:
+      Math.max(info?.lastTimestamp ?? 0, num(reg.updatedAt)) ||
+      num(reg.startedAt),
+    // The list's unit: prompts in history, which is none yet (the CLI says
+    // promptCount 0 too). The transcript's count of user records is another
+    // unit, 10x larger on a long transcript (tool results are user records),
+    // and a /branch child's whole-chain count is #142 C2.
+    messageCount: base.promptCount,
+    isActive: true,
+    activePid: reg.pid,
+    entrypoint: reg.entrypoint,
+    accountLabel: base.accountLabel,
+    accountDir: base.accountDir,
+    accountConfigDirEnv: base.accountConfigDirEnv,
+    accountIsAnchor: base.accountIsAnchor,
+    fromRegistration: true,
+  };
+};
+
 export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   const now = Date.now();
   if (cachedActiveMap && (now - activeCacheTimestamp) < ACTIVE_CACHE_TTL_MS) {
@@ -1115,7 +877,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   const entrypoints = new Map<string, string>();
   const vscodeSessions: ClaudeSession[] = [];
   const vscodeReadPromises: Promise<void>[] = [];
-  const needsCrossRef: { pid: number; cwd: string; candidates: ClaudeSession[] }[] = [];
+  // Ids already given a row from their registration: two processes can hold
+  // one id (a resumed copy), and two rows with one id collide as React keys.
+  const rowFromRegistrationIds = new Set<string>();
 
   const { exec } = require('child_process');
   const execPromise = (cmd: string): Promise<string> =>
@@ -1129,7 +893,42 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     // Primary: read ~/.claude/sessions/<PID>.json for direct PID → sessionId mapping.
     // These files are created on session start and deleted on session exit.
     // Claude Code also runs concurrentSessionCleanup() to remove stale files.
-    const allSessions = readClaudeSessions(500);
+    // Every id history knows, not only the newest 500: a running session
+    // resumed from further back is still exact, not "unknown".
+    const historyIds = new Set(
+      readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => s.sessionId),
+    );
+    // Which registered processes run: the rule the live report and the
+    // `codev session` CLI use (#175) — the pid runs AND started when its file
+    // says — asked of one `ps` for every registered pid. When `ps` cannot
+    // answer, fall back to "the pid exists" (what this used before) rather
+    // than reporting every session stopped.
+    const registeredPids: number[] = [];
+    for (const account of getScannableAccounts()) {
+      try {
+        for (const f of fs.readdirSync(path.join(account.dir, 'sessions'))) {
+          if (/^\d+\.json$/.test(f)) registeredPids.push(Number(f.slice(0, -5)));
+        }
+      } catch {
+        // no sessions/ dir for this account
+      }
+    }
+    const running = await runningCheck(registeredPids);
+    if (!running && registeredPids.length > 0) {
+      console.warn('[detect-active] process listing failed; using pid existence');
+    }
+    const isRunning = (pid: number, procStart: unknown): boolean => {
+      if (running) {
+        return running({ pid, procStart: typeof procStart === 'string' ? procStart : '' });
+      }
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     // Multi-account: scan every configured account's sessions/ dir for PID files.
     let anySessionsDir = false;
     for (const account of getScannableAccounts()) {
@@ -1147,10 +946,17 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
           const cwd = data.cwd as string;
           const entrypoint = (data.entrypoint as string) || 'cli';
           if (!pid || !sessionId) continue;
+          // The file is named after its process. A body naming another pid
+          // is corrupt or not Claude Code's, and would hand that live process
+          // to this session (measured: all 50 real files on one machine match).
+          if (pid !== Number(file.slice(0, -'.json'.length))) {
+            console.log(`[detect-active] ${file} names pid ${pid}, skipping`);
+            continue;
+          }
 
-          // Verify process is still alive
-          try { process.kill(pid, 0); } catch {
-            console.log(`[detect-active] PID ${pid} (${sessionId}) not alive, skipping`);
+          // Is this file's process the one running under the pid now?
+          if (!isRunning(pid, data.procStart)) {
+            console.log(`[detect-active] PID ${pid} (${sessionId}) not running, skipping`);
             continue;
           }
 
@@ -1185,25 +991,37 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
               })
             );
           } else {
-            // CLI sessions: match against history.jsonl
-            const knownSession = allSessions.find(s => s.sessionId === sessionId);
-            if (knownSession) {
+            // CLI sessions. The registration names the session exactly,
+            // whether or not history has a prompt for it yet.
+            if (historyIds.has(sessionId)) {
               activeMap.set(sessionId, pid);
               exactPids.add(pid);
-            } else if (cwd) {
-              // sessionId not in history — find session by cwd
-              console.log(`[detect-active] PID ${pid} sessionId ${sessionId} not in history.jsonl, trying cwd match (${cwd})`);
-              const cwdCandidates = allSessions.filter(s => s.project === cwd && !activeMap.has(s.sessionId));
-              if (cwdCandidates.length === 1) {
-                activeMap.set(cwdCandidates[0].sessionId, pid);
-              } else if (cwdCandidates.length > 1) {
-                // Multiple same-cwd candidates — queue for cross-reference
-                needsCrossRef.push({ pid, cwd, candidates: cwdCandidates });
-              } else {
-                console.log(`[detect-active] PID ${pid} sessionId ${sessionId}: no cwd match found`);
-              }
-            } else {
-              console.log(`[detect-active] PID ${pid} sessionId ${sessionId}: not in history and no cwd`);
+            } else if (!rowFromRegistrationIds.has(sessionId)) {
+              // Not in history (#149): a /branch child, a /clear, or nothing
+              // typed yet. It gets a row of its own, built from the
+              // registration and transcript, and its pid stays exact — the
+              // switch matches by tty first for an exact pid (#142 C0).
+              rowFromRegistrationIds.add(sessionId);
+              activeMap.set(sessionId, pid);
+              exactPids.add(pid);
+              vscodeReadPromises.push(
+                rowFromRegistration(
+                  {
+                    sessionId,
+                    cwd: cwd || '',
+                    accountLabel: account.label,
+                    accountDir: account.dir,
+                    pid,
+                    entrypoint,
+                    startedAt: data.startedAt,
+                    updatedAt: data.updatedAt,
+                  },
+                  account,
+                  execPromise,
+                ).then((row) => {
+                  vscodeSessions.push(row);
+                }),
+              );
             }
           }
         } catch (err) {
@@ -1217,12 +1035,6 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       await Promise.all(vscodeReadPromises);
     }
 
-    // Cross-reference for PIDs with same-cwd ambiguity.
-    // Group by terminal to avoid redundant pgrep/AppleScript/CLI calls.
-    if (needsCrossRef.length > 0) {
-      await crossRefDisambiguate(needsCrossRef, activeMap, execPromise);
-    }
-
     // Fallback: if no account had a sessions/ dir (old Claude Code versions)
     if (!anySessionsDir) {
       await detectActiveSessionsLegacy(activeMap, exactPids);
@@ -1232,9 +1044,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   }
 
   cachedActiveMap = activeMap;
-  // Whatever the cwd / title cross-reference or the legacy cwd scan attached
-  // is a guess by construction; only a registration whose session the history
-  // knows, or a `--resume <id>` on the command line, is exact.
+  // Whatever the legacy cwd scan attached is a guess by construction; a
+  // registration (in history or not), or a `--resume <id>` on the command
+  // line, is exact.
   cachedGuessedPids = new Set(
     [...activeMap.values()].filter((pid) => !exactPids.has(pid)),
   );
@@ -1412,8 +1224,22 @@ export const openSession = async (
   // Optional timing collector (switch-timing.ts). Absent for every caller
   // but the click path; every use is `timing?.…`, which never throws.
   timing?: SwitchTiming,
+  // ⌘↩ / ⌘-click on a Claude Desktop row (issue #167): resume it in the
+  // terminal like a closed CLI session instead of opening it in Desktop.
+  // Never for a running session — Desktop's process would be a second
+  // writer of the transcript (desktop-terminal-resume.ts).
+  inTerminal = false,
 ): Promise<void> => {
+  if (refusesTerminalResume(isActive, inTerminal)) {
+    console.warn('[openSession] refusing a terminal resume of a running session:', sessionId);
+    return;
+  }
   let effectiveTerminal = terminalApp;
+
+  // A resume of a session whose transcript Claude Code cleaned up but CodeV
+  // archived: put the transcript back first, or `claude --resume` cannot
+  // find it. A running session is switched to, never resumed.
+  if (!isActive) restoreArchivedBeforeResume(sessionId, projectPath, accountLabel);
 
   // For active sessions, auto-detect which terminal they're running in
   if (isActive && activePid) {
@@ -1442,8 +1268,8 @@ export const openSession = async (
   // deep link names the session, so sessions sharing a directory cannot be
   // confused, and Desktop starts the process itself for a closed one — the
   // way its own sidebar does. Resuming it in a terminal instead moved the
-  // conversation out of Desktop.
-  if (entrypoint === 'claude-desktop') {
+  // conversation out of Desktop — so only the explicit modifier does that.
+  if (opensInDesktop(entrypoint, inTerminal)) {
     timing?.set({ terminal: 'claude-desktop', tool: 'open', branch: 'deep-link' });
     openSessionInClaudeDesktop(sessionId);
     return;
@@ -1519,7 +1345,7 @@ export const openSession = async (
  */
 export const refreshSessionPreview = async (
   sessions: { sessionId: string; project: string; accountDir?: string }[]
-): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string }>> => {
+): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>> => {
   const { exec } = require('child_process');
   const execPromise = (cmd: string): Promise<string> =>
     new Promise((resolve) => {
@@ -1528,7 +1354,7 @@ export const refreshSessionPreview = async (
       });
     });
 
-  const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string }>();
+  const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>();
   const promises = sessions.map(async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
     const jsonlPath = path.join(
@@ -1544,9 +1370,11 @@ export const refreshSessionPreview = async (
     const lines = output.split('\n').filter(Boolean);
     const lastUserMessage = parseUserMessageFromLines(lines, true);
     const lastAssistantMessage = parseAssistantMessageFromLines(lines);
+    // When the transcript last moved — what the row's time should say.
+    const lastTimestamp = lastTimestampOfLines(lines);
 
     if (lastUserMessage || lastAssistantMessage) {
-      results.set(session.sessionId, { lastUserMessage, lastAssistantMessage });
+      results.set(session.sessionId, { lastUserMessage, lastAssistantMessage, lastTimestamp });
     }
   });
 
@@ -2101,6 +1929,19 @@ export interface SessionEnrichment {
   branches: Map<string, string>;
   prLinks: Map<string, PRLinkInfo>;
   recaps: Map<string, RecapInfo>;
+  /**
+   * For every session of THIS call: true when its transcript is gone from
+   * every account (#135) — Claude Code cleaned it up, so it cannot be
+   * resumed — false otherwise. Per call, not accumulated, so a later call
+   * can clear a mark.
+   */
+  expired: Map<string, boolean>;
+  /**
+   * Same calls, same per-call rule: true when the transcript is gone but
+   * CodeV's transcript archive has a copy — resumable, since a resume
+   * restores it first. A session is never both expired and archived.
+   */
+  archived: Map<string, boolean>;
 }
 
 // Cache for branches, PR links, recaps and mined PR references
@@ -2108,6 +1949,10 @@ let cachedBranches: Map<string, string> | null = null;
 let cachedPRLinks: Map<string, PRLinkInfo> | null = null;
 let cachedRecaps: Map<string, RecapInfo> | null = null;
 let cachedPRRefs: Map<string, string[]> | null = null;
+// A `/branch` copy's parent id, '' for a session that is not a copy (#142
+// C1). Read from the transcript's HEAD (cli/forked-from.ts), which never
+// changes, so it is read once per session — not on every changed scan.
+let cachedForkedFrom: Map<string, string> | null = null;
 
 // Per-file enrichment scan state: a transcript unchanged since its last scan
 // (same mtime+size) is never re-grepped — the stat check IS the freshness
@@ -2140,6 +1985,7 @@ const currentEnrichmentState = (): EnrichmentState => ({
   recaps: (cachedRecaps ??= new Map()),
   prRefs: (cachedPRRefs ??= new Map()),
   prRefBytes,
+  forkedFrom: (cachedForkedFrom ??= new Map()),
 });
 
 const ensureEnrichmentLoaded = (): void => {
@@ -2159,6 +2005,7 @@ const ensureEnrichmentLoaded = (): void => {
   fill(mem.recaps, disk.recaps);
   fill(mem.prRefs, disk.prRefs);
   fill(mem.prRefBytes, disk.prRefBytes);
+  fill(mem.forkedFrom, disk.forkedFrom);
   if (disk.fileState.size > 0) {
     console.log(
       `[enrichment] cache loaded: ${disk.fileState.size} sessions in ${Date.now() - t0}ms`,
@@ -2253,6 +2100,28 @@ const runInBatches = async <T>(
   }
 };
 
+/** How long one whole-file grep may run: 5 s, plus 100 ms per MB, at most 60 s. */
+export const grepTimeoutMs = (sizeBytes: number): number =>
+  Math.min(60_000, 5_000 + Math.ceil(sizeBytes / (1024 * 1024)) * 100);
+
+// A failed grep used to be silent, which hid why the largest transcripts
+// never got a title. Logged once per file per run, not on every rescan.
+const loggedGrepFailures = new Set<string>();
+const logGrepFailureOnce = (
+  filePath: string,
+  pattern: string,
+  size: number,
+  timeout: number,
+  err: any,
+): void => {
+  if (loggedGrepFailures.has(filePath)) return;
+  loggedGrepFailures.add(filePath);
+  const why = err?.killed ? `timed out after ${timeout} ms` : String(err?.code ?? err?.message ?? err);
+  console.warn(
+    `[enrichment] grep ${pattern} failed on ${filePath} (${Math.round(size / 1048576)} MB): ${why}; retried on the next scan`,
+  );
+};
+
 // Read the last `bytes` of a file without spawning a process. Async so the
 // main process event loop is never blocked by transcript reads.
 const readTailUtf8 = async (
@@ -2285,23 +2154,31 @@ export const loadSessionEnrichment = async (
   const prLinks = (cachedPRLinks ??= new Map());
   const recaps = (cachedRecaps ??= new Map());
   const prRefs = (cachedPRRefs ??= new Map());
+  const forkedFrom = (cachedForkedFrom ??= new Map());
 
   const { execFile } = require('child_process');
   // Shell-free (no interpolated paths anywhere near a shell). Resolves null
   // on real failures (timeout/spawn) so they are distinguishable from
   // no-match: grep exits 1 for "no match", a successful empty read.
+  // The timeout grows with the file: a flat 5 s failed every pass on an
+  // 89 MB transcript (one grep took 2.8–6.1 s under heavy swap), and a
+  // timed-out file is re-scanned on every call, so it never caught up.
   const grepFileP = (
     pattern: string,
     filePath: string,
+    size: number,
   ): Promise<string | null> =>
     new Promise((resolve) => {
+      const timeout = grepTimeoutMs(size);
       execFile(
         'grep',
         [pattern, filePath],
-        { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 },
+        { encoding: 'utf-8', timeout, maxBuffer: 10 * 1024 * 1024 },
         (err: any, stdout: string) => {
-          if (err && err.code !== 1) resolve(null);
-          else resolve(stdout || '');
+          if (err && err.code !== 1) {
+            logGrepFailureOnce(filePath, pattern, size, timeout, err);
+            resolve(null);
+          } else resolve(stdout || '');
         },
       );
     });
@@ -2310,8 +2187,12 @@ export const loadSessionEnrichment = async (
     return lines[lines.length - 1] || '';
   };
 
+  const expired = new Map<string, boolean>();
+  const archived = new Map<string, boolean>();
   const scan = async () => {
     let changed = false;
+    // Read once per scan, and only when a transcript is missing.
+    let accountDirs: string[] | null = null;
     // Re-scan only transcripts that are new or changed since their last scan.
     const toScan: {
       session: ClaudeSession;
@@ -2319,6 +2200,8 @@ export const loadSessionEnrichment = async (
       mtimeMs: number;
       size: number;
     }[] = [];
+    // Transcripts whose `/branch` parent is not known yet (one head read each).
+    const toReadHead: { id: string; jsonlPath: string }[] = [];
     for (const session of sessions) {
       const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
       const jsonlPath = path.join(
@@ -2330,7 +2213,32 @@ export const loadSessionEnrichment = async (
       try {
         stat = fs.statSync(jsonlPath);
       } catch {
+        // Not under the simple slug. Gone, or only elsewhere (another slug
+        // rule, a /branch child filed under the parent's directory), or only
+        // in CodeV's archive? The CLI's `✗` / `a` check, so the tab and
+        // `codev session list` agree.
+        const loc = isSessionId(session.sessionId)
+          ? locateTranscriptAnywhere(
+              [
+                session.accountDir,
+                ...(accountDirs ??= getScannableAccounts().map((a) => a.dir)),
+              ].filter((d): d is string => !!d),
+              session.project,
+              session.sessionId,
+              sharedTranscriptIndex(),
+              sharedArchiveIndex(),
+            )
+          : null;
+        expired.set(session.sessionId, isSessionId(session.sessionId) && !loc);
+        archived.set(session.sessionId, !!loc && !isLiveTranscript(loc));
         continue;
+      }
+      expired.set(session.sessionId, false);
+      archived.set(session.sessionId, false);
+      // Outside the freshness check: an unchanged transcript whose parent was
+      // never read (a cache from before #142 C1) still gets its head read once.
+      if (!forkedFrom.has(session.sessionId)) {
+        toReadHead.push({ id: session.sessionId, jsonlPath });
       }
       const prev = enrichedFileState.get(session.sessionId);
       // A file whose miner pass failed has state but no offset; it is
@@ -2355,25 +2263,25 @@ export const loadSessionEnrichment = async (
       toScan,
       25,
       async ({ session, jsonlPath, mtimeMs, size }) => {
-        // Title, ai-title, and PR-link greps run in parallel; the branch comes
-        // from an in-process tail read (~256KB reaches far beyond the old
-        // 50-line window — an active session's tail is often tool output with
-        // no gitBranch field: measured tail -5 hit 0, tail -20 hit 12).
-        const [titleOutput, aiTitleOutput, prLinkOutput, recapOutput, tailOutput] =
+        // The title is read back from the end of the file by the same scan
+        // the CLI uses (custom-title > ai-title, the LAST record of each);
+        // it stops at the last custom title, which Claude Code re-appends
+        // near the end, so a renamed 100 MB transcript costs one 1 MB read
+        // instead of two whole-file greps (which timed out on the largest
+        // ones and left them untitled). PR-link and recap greps run in
+        // parallel; the branch comes from an in-process tail read (~256KB
+        // reaches far beyond the old 50-line window — an active session's
+        // tail is often tool output with no gitBranch field: measured
+        // tail -5 hit 0, tail -20 hit 12).
+        const [found, prLinkOutput, recapOutput, tailOutput] =
           await Promise.all([
-            grepFileP('"type":"custom-title"', jsonlPath),
-            grepFileP('"type":"ai-title"', jsonlPath),
-            grepFileP('"type":"pr-link"', jsonlPath),
-            grepFileP('"subtype":"away_summary"', jsonlPath),
+            readTranscriptTitleAsync(jsonlPath, 1024 * 1024),
+            grepFileP('"type":"pr-link"', jsonlPath, size),
+            grepFileP('"subtype":"away_summary"', jsonlPath, size),
             readTailUtf8(jsonlPath, 256 * 1024),
           ]);
 
-        // Priority: custom-title > ai-title (the rule is shared with the CLI)
-        const found = titleFromRecords(
-          titleOutput ? lastLine(titleOutput) : undefined,
-          aiTitleOutput ? lastLine(aiTitleOutput) : undefined,
-        );
-        if (found.title) titles.set(session.sessionId, found.title);
+        if (found?.title) titles.set(session.sessionId, found.title);
 
         if (tailOutput) {
           const all = [...tailOutput.matchAll(/"gitBranch":"([^"]*)"/g)];
@@ -2437,8 +2345,7 @@ export const loadSessionEnrichment = async (
         // Mark fresh ONLY when every read succeeded — a timed-out or failed
         // pass stays unrecorded so the next call retries it.
         if (
-          titleOutput !== null &&
-          aiTitleOutput !== null &&
+          found !== null &&
           prLinkOutput !== null &&
           recapOutput !== null &&
           tailOutput !== null
@@ -2448,12 +2355,21 @@ export const loadSessionEnrichment = async (
         }
       },
     );
+    await runInBatches(toReadHead, 25, async ({ id, jsonlPath }) => {
+      const parent = await readForkedFromAsync(jsonlPath);
+      // null: unreadable, or no whole line yet — asked again next scan.
+      if (parent === null) return;
+      forkedFrom.set(id, parent === id ? '' : parent);
+      // Persisted only with the session's scan state (serializeEnrichment);
+      // marking dirty covers the unchanged transcripts of an older cache.
+      changed = true;
+    });
     if (changed) scheduleEnrichmentSave();
   };
 
   enrichmentQueue = enrichmentQueue.then(scan, scan);
   await enrichmentQueue;
-  return { titles, branches, prLinks, recaps };
+  return { titles, branches, prLinks, recaps, expired, archived };
 };
 
 /**
@@ -2500,6 +2416,27 @@ export const findTranscriptPath = (
   );
 };
 
+/**
+ * A session's custom or AI title, or '' when it has none: the enrichment
+ * cache when the Sessions tab has loaded it, else read back from the end of
+ * the transcript (low milliseconds, see getSessionIdentity). The notch pill
+ * names a waiting session with it.
+ */
+export const sessionTitleOf = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): string => {
+  const cached = cachedCustomTitles?.get(sessionId);
+  if (cached) return cached;
+  const file = locateTranscript(
+    transcriptSearchDirs(sessionId, accountLabel),
+    project,
+    sessionId,
+  )?.path;
+  return file ? readTranscriptTitle(file).title : '';
+};
+
 /** Config dirs to look for a session's transcript in, best first. */
 const transcriptSearchDirs = (
   sessionId: string,
@@ -2534,6 +2471,73 @@ const sharedTranscriptIndex = (): TranscriptIndex => {
   return transcriptIndexCache.index;
 };
 
+// CodeV's transcript archive, read the same way and kept as long: a resume
+// or a conversation-view open of an archived session looks it up, and the
+// Sessions tab's enrichment looks up every session whose transcript is gone.
+let archiveIndexCache: { index: ArchiveIndex; at: number } | null = null;
+const sharedArchiveIndex = (): ArchiveIndex => {
+  const now = Date.now();
+  if (!archiveIndexCache || now - archiveIndexCache.at >= TRANSCRIPT_INDEX_TTL_MS) {
+    archiveIndexCache = { index: createArchiveIndex(), at: now };
+  }
+  return archiveIndexCache.index;
+};
+
+/** Forget the archive snapshot: a run just wrote to it, or a restore just used it. */
+export const invalidateArchiveIndex = (): void => {
+  archiveIndexCache = null;
+};
+
+/**
+ * Where a session's transcript is, or its archived copy when only the
+ * archive has it, or null — `locateTranscriptAnywhere`, the one check, over
+ * the accounts this session could belong to.
+ */
+export const locateSessionTranscript = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): ReturnType<typeof locateTranscriptAnywhere> =>
+  locateTranscriptAnywhere(
+    transcriptSearchDirs(sessionId, accountLabel),
+    project,
+    sessionId,
+    sharedTranscriptIndex(),
+    sharedArchiveIndex(),
+  );
+
+/**
+ * Before a resume: when the transcript is gone but archived, put it back at
+ * its original path (never replacing a file). Returns false only when a
+ * restore was needed and failed — the resume would then fail too.
+ */
+export const restoreArchivedBeforeResume = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): boolean => {
+  if (!isSessionId(sessionId)) return true;
+  // The usual case, on the click path: the transcript is under the
+  // project's own slug — a few stats, no history read.
+  const quickDirs = [
+    accountLabel ? getAccountByLabel(accountLabel).dir : undefined,
+    ...getScannableAccounts().map((a) => a.dir),
+  ].filter((d): d is string => !!d);
+  if (locateTranscript(quickDirs, project, sessionId)) return true;
+  const loc = locateSessionTranscript(sessionId, project, accountLabel);
+  if (!loc || isLiveTranscript(loc)) return true;
+  const result = restoreTranscript(loc);
+  // The transcript index snapshot predates the restored file.
+  transcriptIndexCache = null;
+  if (result.ok === true) {
+    console.log(`[restore] ${sessionId}: restored from the archive to ${result.path}`);
+    return true;
+  }
+  if (result.reason === 'exists') return true;
+  console.error(`[restore] ${sessionId}: ${result.message}`);
+  return false;
+};
+
 /**
  * Everything that names one session — title, id, account, project path,
  * transcript path, resume command — for the Sessions tab's copy menu and
@@ -2546,7 +2550,7 @@ export const getSessionIdentity = async (
   fallbackTitle?: string,
 ): Promise<SessionIdentity> => {
   const { account } = resumeAccountFor(sessionId, accountLabel);
-  return resolveSessionIdentity({
+  const identity = resolveSessionIdentity({
     sessionId,
     project,
     account,
@@ -2560,6 +2564,29 @@ export const getSessionIdentity = async (
     resumeCommand: buildResumeCommand(sessionId, accountLabel, project),
     anchorDir: getAnchorDir(),
   });
+  const branchedFrom = branchedFromOf(sessionId, project, identity.transcriptPath, accountLabel);
+  return branchedFrom ? { ...identity, branchedFrom } : identity;
+};
+
+/**
+ * The `/branch` parent of a session, with its title (#142 C1): the
+ * enrichment's answer when the Sessions tab has scanned it, else one read of
+ * the transcript's head (≤64 KB). The parent is looked for under the child's
+ * project, where `/branch` leaves both; its title is '' when it has none or
+ * its transcript is gone.
+ */
+const branchedFromOf = (
+  sessionId: string,
+  project: string,
+  transcriptPath: string | null,
+  accountLabel?: string,
+): { sessionId: string; title: string } | null => {
+  let parent = cachedForkedFrom?.get(sessionId);
+  if (parent === undefined && transcriptPath) {
+    parent = readForkedFrom(transcriptPath) ?? undefined;
+  }
+  if (!parent || parent === sessionId) return null;
+  return { sessionId: parent, title: sessionTitleOf(parent, project, accountLabel) };
 };
 
 export interface OpenListMember {
@@ -2581,9 +2608,20 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // know that) must not launch the same session again before it registers.
 const membersInFlight = new Set<string>();
 
-const runningSessionIds = (): Set<string> => {
+const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
-  for (const reg of readSessionRegistrations()) {
+  const regs = readSessionRegistrations();
+  // The shared rule (#175); when `ps` cannot answer, "the pid exists".
+  // Asked right before launching, so from a listing run now, not the shared
+  // one a window open may have run a moment ago.
+  const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
+    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+  );
+  for (const reg of regs) {
+    if (check) {
+      if (check(reg)) running.add(reg.sessionId);
+      continue;
+    }
     try {
       process.kill(reg.pid, 0);
       running.add(reg.sessionId);
@@ -2615,7 +2653,7 @@ export const openSessionListMembers = async (
     const id = m.sessionId;
     const skip = (reason: string) => result.skipped.push({ sessionId: id, reason });
     // Re-read per launch: the previous launch may have registered by now.
-    if (runningSessionIds().has(id) || membersInFlight.has(id)) {
+    if ((await runningSessionIds()).has(id) || membersInFlight.has(id)) {
       skip('already running');
       continue;
     }
@@ -2631,7 +2669,14 @@ export const openSessionListMembers = async (
       skip(`unknown account "${m.accountLabel}"`);
       continue;
     }
-    if (!findTranscriptPath(id, m.project, m.accountLabel)) {
+    if (
+      !findTranscriptPath(id, m.project, m.accountLabel) &&
+      // Gone but archived: restored here, then found like any other.
+      !(
+        restoreArchivedBeforeResume(id, m.project, m.accountLabel) &&
+        findTranscriptPath(id, m.project, m.accountLabel)
+      )
+    ) {
       skip('transcript missing');
       continue;
     }
@@ -2674,15 +2719,9 @@ export const openSessionListMembers = async (
 export const loadLastAssistantResponses = async (
   sessions: ClaudeSession[]
 ): Promise<Map<string, string>> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const responses = new Map<string, string>();
+  // Read in this process and kept per file until it changes
+  // (last-assistant.ts); one `stat` for a transcript that did not change.
   await runInBatches(sessions, 25, async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
     const jsonlPath = path.join(
@@ -2690,30 +2729,8 @@ export const loadLastAssistantResponses = async (
       encodedProject,
       `${session.sessionId}.jsonl`,
     );
-
-    if (!fs.existsSync(jsonlPath)) return;
-
-    const output = await execPromise(`tail -n 100 "${jsonlPath}" | grep '"type":"assistant"' | tail -1`);
-    if (!output.trim()) return;
-
-    try {
-      const obj = JSON.parse(output.trim());
-      const content = obj?.message?.content;
-      if (!Array.isArray(content)) return;
-
-      // Find last text block in the assistant message (search from end)
-      for (let i = content.length - 1; i >= 0; i--) {
-        if (content[i]?.type === 'text' && content[i]?.text) {
-          const text = content[i].text.trim();
-          if (text) {
-            responses.set(session.sessionId, text);
-            return;
-          }
-        }
-      }
-    } catch {
-      // skip parse errors
-    }
+    const text = await lastAssistantReader.read(jsonlPath);
+    if (text) responses.set(session.sessionId, text);
   });
 
   return responses;
@@ -2869,28 +2886,9 @@ export const openSessionInCmux = async (
         return;
       }
 
-      // Parse tree into workspace→surface structure for precise matching.
-      // Each workspace line is followed by its surface lines.
-      const treeLines = treeOutput.split('\n');
-      let currentWorkspace: string | null = null;
-      const parsedTree: { wsId: string; surfaces: { surfaceId: string; title: string; tty: string }[] }[] = [];
-      for (const line of treeLines) {
-        const wsMatch = line.match(/workspace (workspace:\d+)/);
-        if (wsMatch) {
-          currentWorkspace = wsMatch[1];
-          parsedTree.push({ wsId: currentWorkspace, surfaces: [] });
-        }
-        const surfaceMatch = line.match(/surface (surface:\d+)/);
-        if (surfaceMatch && parsedTree.length > 0) {
-          const titleMatch = line.match(/\[terminal\]\s+"(.+?)"\s*(\[|◀|tty=|$)/);
-          const ttyMatch = line.match(/tty=(\S+)/);
-          parsedTree[parsedTree.length - 1].surfaces.push({
-            surfaceId: surfaceMatch[1],
-            title: titleMatch ? titleMatch[1] : line,
-            tty: ttyMatch ? ttyMatch[1] : '',
-          });
-        }
-      }
+      // Parse tree into workspace→surface structure for precise matching
+      // (cmux-tree.ts: ids from the line start, tty only after the title).
+      const parsedTree = parseCmuxTree(treeOutput);
 
       // Layer 1: Title matching (most precise for same-cwd + multi-tab)
       if (customTitle) {
@@ -2913,7 +2911,7 @@ export const openSessionInCmux = async (
         if (ttyOutput) {
           for (const ws of parsedTree) {
             for (const surface of ws.surfaces) {
-              if (surface.tty && surface.tty.endsWith(ttyOutput)) {
+              if (surface.tty && surface.tty.replace(/^\/dev\//, '') === ttyOutput.replace(/^\/dev\//, '')) {
                 console.log('[cmux] matched surface by TTY:', surface.surfaceId, 'in', ws.wsId, 'tty=', surface.tty);
                 timing?.set({ branch: 'tty' });
                 await selectAndActivate(ws.wsId, surface.surfaceId);
@@ -2973,6 +2971,84 @@ export const openSessionInCmux = async (
       () => timing?.exited(),
     );
   }
+};
+
+/**
+ * Resume a stopped session with `prompt` as its first message (the
+ * conversation view's "Resume with this message", via session-reply.ts).
+ *
+ * The prompt is free text, and every launcher below embeds its command in a
+ * shell string and most in an AppleScript literal too — Ghostty's without
+ * any escaping. So the prompt never enters those strings: the whole line
+ * (`cd <project> && <resume command> '<prompt>'`, the resume command from
+ * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
+ * a fresh private temp directory, and the terminal is given only
+ * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
+ * 'vscode' has no command line to run it in.
+ */
+export const resumeSessionWithPrompt = async (
+  sessionId: string,
+  projectPath: string,
+  accountLabel: string | undefined,
+  prompt: string,
+  terminalApp: string,
+  terminalMode: string,
+  runInCodev?: (command: string) => Promise<boolean>,
+): Promise<{ ok: boolean; via: string; message: string }> => {
+  const via = `resume:${terminalApp}`;
+  if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
+    return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
+  }
+  if (terminalApp === 'vscode') {
+    return {
+      ok: false,
+      via: 'unsupported',
+      message: 'Resuming with a message needs a terminal app; the session terminal setting is VS Code.',
+    };
+  }
+  const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
+  // A transcript Claude Code cleaned up but CodeV archived is put back first.
+  restoreArchivedBeforeResume(sessionId, projectPath, label);
+  // A prompt starting with `-` would be read as an option; a leading space
+  // keeps it an argument and changes nothing the model sees.
+  const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
+  const line = `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-resume-'));
+  const cleanup = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  };
+  const file = path.join(dir, 'resume.sh');
+  if (!isSafeLaunchPath(file) || file.includes("'")) {
+    cleanup();
+    return { ok: false, via: 'error', message: 'Cannot resume: unusable temp directory.' };
+  }
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    { mode: 0o600 },
+  );
+  const command = `sh ${shellQuote(file)}`;
+  try {
+    if (terminalApp === 'codev') {
+      if (!runInCodev || !(await runInCodev(command))) {
+        cleanup();
+        return {
+          ok: false,
+          via,
+          message: "CodeV's Term tab is not at a shell prompt (a claude or another program has it); finish that first, or pick another terminal in Settings.",
+        };
+      }
+    } else {
+      await runCommandInTerminal(command, command, projectPath, terminalApp, terminalMode);
+    }
+  } catch (err) {
+    cleanup();
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+  }
+  return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };
 
 /**

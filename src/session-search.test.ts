@@ -8,12 +8,15 @@ import {
   extractSnippet,
   findPrRef,
   findPromptMatch,
+  fullTextQueryOf,
+  hasFullText,
   highlightNeedles,
   isEmptyQuery,
   isImageMarkerHash,
   isMinorSession,
   matchesAllWords,
   matchesAllWordsOrId,
+  matchedInTitle,
   matchesSessionId,
   parsePrRef,
   parseQuery,
@@ -21,6 +24,7 @@ import {
   promptNeedles,
   QueryTarget,
   sessionRepos,
+  titleMatchesFirst,
   tokenizeQuery,
   truncateMiddle,
   windowAroundMatch,
@@ -931,5 +935,106 @@ describe('explainMatch', () => {
         parseQuery('abcd', 0),
       ),
     ).toEqual(['id']);
+  });
+});
+
+describe('text: (full-text index term)', () => {
+  it('collects text: values apart from everything the matcher judges', () => {
+    const q = parseQuery('text:tantivy account:work Retry');
+    expect(q.text).toEqual(['tantivy']);
+    expect(q.words).toEqual(['retry']);
+    expect(q.fields).toEqual([{ field: 'account', value: 'work' }]);
+    expect(hasFullText(q)).toBe(true);
+    expect(hasFullText(parseQuery('tantivy'))).toBe(false);
+  });
+
+  it('never reaches the synchronous matcher', () => {
+    // A text: term alone constrains nothing the matcher can see: the result
+    // set comes from the index, which is why it is a separate mode.
+    const q = parseQuery('text:nowhere');
+    expect(isEmptyQuery(q)).toBe(true);
+    expect(compileQuery(q).test({ sessionId: 'x', text: '' })).toBe(true);
+  });
+
+  it('takes a quoted phrase, a spaced value and CJK, and reports an empty one', () => {
+    expect(parseQuery('text:"billing retry"').text).toEqual(['billing retry']);
+    expect(parseQuery('text: 上限').text).toEqual(['上限']);
+    const empty = parseQuery('text:');
+    expect(empty.text).toEqual([]);
+    expect(empty.ignored).toEqual(['text:']);
+  });
+
+  it('builds the index query: values ANDed, a multi-word value kept as a phrase', () => {
+    expect(fullTextQueryOf(parseQuery('text:a text:"b c" text:上限'))).toBe('a "b c" 上限');
+    // A stray quote inside a value cannot break the phrase syntax.
+    expect(fullTextQueryOf({ ...parseQuery(''), text: ['say "hi" now'] })).toBe('"say  hi  now"');
+  });
+});
+
+// Search results list title hits first. The ranking reads
+// the same per-field answer as the "why is this row here" marker.
+describe('title hits first', () => {
+  it('a bare word counts when it is in the title, in any case', () => {
+    const q = parseQuery('Billing', 0);
+    expect(matchedInTitle('fix billing export', q)).toBe(true);
+    expect(matchedInTitle('refactor exports', q)).toBe(false);
+    expect(matchedInTitle(undefined, q)).toBe(false);
+    expect(matchedInTitle('', q)).toBe(false);
+    // One of several words is enough: the title is where it matched.
+    expect(matchedInTitle('billing', parseQuery('billing timeout', 0))).toBe(true);
+  });
+
+  it('a PR reference counts by the matcher rules, including the strict form', () => {
+    expect(matchedInTitle('follow-up to #147', parseQuery('#147', 0))).toBe(true);
+    // `#1475` is not PR 147.
+    expect(matchedInTitle('see #1475', parseQuery('#147', 0))).toBe(false);
+    // `pr:N` never counts a bare `#N` — in the title as anywhere else.
+    expect(matchedInTitle('follow-up to #147', parseQuery('pr:147', 0))).toBe(false);
+    expect(
+      matchedInTitle('grimmerk/codev#147 review', parseQuery('pr:147', 0)),
+    ).toBe(true);
+  });
+
+  it('a scoped term counts only when it names the title', () => {
+    expect(matchedInTitle('zeta', parseQuery('title:zet', 0))).toBe(true);
+    expect(matchedInTitle('zeta', parseQuery('branch:zeta', 0))).toBe(false);
+  });
+
+  it('agrees with the matcher: a title that alone satisfies the query is a title hit', () => {
+    const queries = ['billing', 'BILLING fix', '#147', 'grimmerk/codev#147', 'title:bill', 'ü'];
+    const titles = ['billing fix', 'Fix #147', 'grimmerk/codev#147 billing', 'naïve ü title', 'other'];
+    for (const query of queries) {
+      const q = parseQuery(query, 0);
+      const matcher = compileQuery(q);
+      for (const title of titles) {
+        const alone = matcher.test({ sessionId: 'x', text: title, title });
+        if (alone) expect(matchedInTitle(title, q), `${query} / ${title}`).toBe(true);
+      }
+    }
+  });
+
+  it('puts title hits first and keeps the order inside each group', () => {
+    // Newest first, as the list arrives.
+    const rows = [
+      { id: 'p1', title: '' },
+      { id: 't1', title: 'billing a' },
+      { id: 'p2', title: 'other' },
+      { id: 't2', title: 'billing b' },
+      { id: 'p3' },
+    ] as { id: string; title?: string }[];
+    const q = parseQuery('billing', 0);
+    const ranked = titleMatchesFirst(rows, (r) => matchedInTitle(r.title, q));
+    expect(ranked.map((r) => r.id)).toEqual(['t1', 't2', 'p1', 'p2', 'p3']);
+    // Under a cap, an older title hit is kept ahead of newer prompt-only
+    // hits — the cap applies after the ranking, not before.
+    const capped = titleMatchesFirst(
+      [{ id: 'p1' }, { id: 'p2' }, { id: 'old-title', title: 'billing' }],
+      (r: { id: string; title?: string }) => matchedInTitle(r.title, q),
+    ).slice(0, 2);
+    expect(capped.map((r) => r.id)).toEqual(['old-title', 'p1']);
+    // No title hit at all: the order is untouched.
+    expect(
+      titleMatchesFirst(rows, () => false).map((r) => r.id),
+    ).toEqual(rows.map((r) => r.id));
   });
 });

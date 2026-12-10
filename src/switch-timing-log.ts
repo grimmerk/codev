@@ -2,7 +2,9 @@
  * The impure half of the switch timing log (see switch-timing.ts for what
  * is measured and why): start a collector when a switch's IPC arrives, and
  * when the switch is over, sample the machine and append one JSON line to
- * `~/.config/codev/switch-timing.jsonl`, beside the marks and lists stores.
+ * `switch-timing.jsonl` beside the marks and lists stores, in
+ * `currentConfigDir()`: `~/.config/codev`, or `~/.config/codev-<name>` in a
+ * test instance (`CODEV_INSTANCE`, src/instance.ts).
  * The line names the session (id, title, account, project path, pid, tty),
  * so the file and its rotated copy are kept owner-only. A title can be a
  * summary of the conversation that Claude Code generated; the prompts and
@@ -28,6 +30,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { currentConfigDir } from './instance';
 import { parseMemoryPressure } from './live-sessions';
 import { getListingStats } from './terminal-detect';
 import {
@@ -51,7 +54,7 @@ import {
 export const SWITCH_LOG_FILENAME = 'switch-timing.jsonl';
 
 export const defaultSwitchLogPath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', SWITCH_LOG_FILENAME);
+  path.join(currentConfigDir(), SWITCH_LOG_FILENAME);
 
 // --- the running-process count the app already has ---
 

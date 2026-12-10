@@ -4,6 +4,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  // The local NestJS server's URL. Asked once, synchronously, so renderer
+  // modules can keep a plain constant; main owns the port (src/instance.ts).
+  serverUrl: ipcRenderer.sendSync('get-server-url') as string,
   getHomeDir: () => ipcRenderer.invoke('get-home-dir'),
   // codev multi-account (Settings → Accounts)
   getAccounts: () => ipcRenderer.invoke('accounts-get'),
@@ -16,6 +19,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('accounts-set-default', label),
   setAccountsShellHook: (action: 'install' | 'uninstall') =>
     ipcRenderer.invoke('accounts-shell-hook', action),
+  regenerateAccountsSh: () => ipcRenderer.invoke('accounts-regenerate'),
   setAccountShareMemory: (label: string, on: boolean) =>
     ipcRenderer.invoke('accounts-share-memory', label, on),
   getAccountShareStatus: (label: string) =>
@@ -35,6 +39,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('invoke-vscode', path, option),
 
   hideApp: () => ipcRenderer.send('hide-app'),
+  reportSwitcherMode: (mode: string) => ipcRenderer.send('switcher-mode', mode),
   openFolderSelector: () => ipcRenderer.send('open-folder-selector'),
   closeAppClick: () => ipcRenderer.send('close-app-click'),
   popupAlert: (alert: string) => ipcRenderer.send('pop-alert', alert),
@@ -77,15 +82,38 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Session status hooks
   getSessionStatusHooksEnabled: () => ipcRenderer.invoke('get-session-status-hooks-enabled'),
+  getStatusHookHealth: () => ipcRenderer.invoke('get-status-hook-health'),
+  reinstallStatusHooks: () => ipcRenderer.invoke('reinstall-status-hooks'),
   setSessionStatusHooksEnabled: (enabled: boolean) => ipcRenderer.send('set-session-status-hooks-enabled', enabled),
+  getTranscriptArchiveStatus: () => ipcRenderer.invoke('get-transcript-archive-status'),
+  setTranscriptArchiveEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('set-transcript-archive-enabled', enabled),
+  runTranscriptArchiveNow: () => ipcRenderer.invoke('run-transcript-archive-now'),
   getSessionStatuses: () => ipcRenderer.invoke('get-session-statuses'),
   onSessionStatusesUpdated: (callback: any) => ipcRenderer.on('session-statuses-updated', callback),
+  // Notch pill (issue #118): the setting, and the pill window's own channel
+  getNotchPillEnabled: () => ipcRenderer.invoke('get-notch-pill-enabled'),
+  setNotchPillEnabled: (enabled: boolean) => ipcRenderer.send('set-notch-pill-enabled', enabled),
+  notchPill: {
+    onState: (callback: (view: unknown) => void) =>
+      ipcRenderer.on('notch-pill-state', (_e: unknown, view: unknown) => callback(view)),
+    onPlacement: (callback: (p: unknown) => void) =>
+      ipcRenderer.on('notch-pill-placement', (_e: unknown, p: unknown) => callback(p)),
+    open: (sessionId: string) => ipcRenderer.send('notch-pill-open', sessionId),
+    setInteractive: (on: boolean) => ipcRenderer.send('notch-pill-interactive', on),
+  },
 
   // Session pin/hide marks
   getSessionMarks: () => ipcRenderer.invoke('get-session-marks'),
-  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string }) =>
+  pinSession: (sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) =>
     ipcRenderer.invoke('pin-session', sessionId, info),
   unpinSession: (sessionId: string) => ipcRenderer.invoke('unpin-session', sessionId),
+  unpinSessions: (sessionIds: string[]) => ipcRenderer.invoke('unpin-sessions', sessionIds),
+  restorePins: (removed: Record<string, unknown>) => ipcRenderer.invoke('restore-pins', removed),
+  setPinGroup: (sessionIds: string[], group: string | null) =>
+    ipcRenderer.invoke('set-pin-group', sessionIds, group),
+  renamePinGroup: (from: string, to: string) => ipcRenderer.invoke('rename-pin-group', from, to),
+  deletePinGroup: (group: string) => ipcRenderer.invoke('delete-pin-group', group),
   hideSession: (sessionId: string) => ipcRenderer.invoke('hide-session', sessionId),
   unhideSession: (sessionId: string) => ipcRenderer.invoke('unhide-session', sessionId),
   onSessionMarksUpdated: (callback: any) => {
@@ -106,10 +134,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('session-lists-updated', callback);
   },
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
+  stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
+    ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),
+  searchTranscripts: (query: string) => ipcRenderer.invoke('search-transcripts', query),
+  getTranscriptIndexStatus: () => ipcRenderer.invoke('get-transcript-index-status'),
   detectActiveSessions: () => ipcRenderer.invoke('detect-active-sessions'),
   detectTerminalApps: (pidMap: Record<string, number>, entrypointMap?: Record<string, string>) => ipcRenderer.invoke('detect-terminal-apps', pidMap, entrypointMap),
   scanClosedVSCodeSessions: (activeSessionIds: string[]) => ipcRenderer.invoke('scan-closed-vscode-sessions', activeSessionIds),
@@ -133,6 +165,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       accountLabel,
       stamp,
     ),
+  resumeSessionInTerminal: (
+    sessionId: string,
+    projectPath: string,
+    isActive: boolean,
+    customTitle?: string,
+    accountLabel?: string,
+    stamp?: unknown,
+  ) =>
+    ipcRenderer.send(
+      'resume-session-in-terminal',
+      sessionId,
+      projectPath,
+      isActive,
+      customTitle,
+      accountLabel,
+      stamp,
+    ),
   openSessionListMembers: (
     members: {
       sessionId: string;
@@ -141,8 +190,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       title?: string;
     }[],
   ) => ipcRenderer.invoke('open-session-list-members', members),
-  launchNewClaudeSession: (projectPath: string, accountLabel?: string) =>
-    ipcRenderer.send('launch-new-claude-session', projectPath, accountLabel),
+  launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) =>
+    ipcRenderer.send('launch-new-claude-session', projectPath, accountLabel, terminalApp),
   launchNewClaudeSessionInCodev: (projectPath: string) =>
     ipcRenderer.send('launch-new-claude-session-in-codev', projectPath),
   copyClaudeSessionCommand: (sessionId: string, projectPath: string) =>
@@ -161,6 +210,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptEarlier: (file: string, before: number) =>
+    ipcRenderer.invoke('transcript-earlier', file, before),
+  transcriptTail: (file: string, after: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after),
+  deliverReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('deliver-reply', target, text),
+  memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),
+  memsagaDiff: (sessionId: string, sha: string) =>
+    ipcRenderer.invoke('memsaga-diff', sessionId, sha),
+  // Remote access over Tailscale Serve (Settings → Remote)
+  getRemoteAccessState: () => ipcRenderer.invoke('remote-access-get-state'),
+  enableRemoteAccess: (opts: {
+    localPort?: number;
+    httpsPort?: number;
+    allowedLogins?: string[];
+  }) => ipcRenderer.invoke('remote-access-enable', opts),
+  disableRemoteAccess: () => ipcRenderer.invoke('remote-access-disable'),
+  rotateRemoteAccessToken: () => ipcRenderer.invoke('remote-access-rotate-token'),
   loadSessionEnrichment: (sessions: any[]) => ipcRenderer.invoke('load-session-enrichment', sessions),
   loadLastAssistantResponses: (sessions: any[]) => ipcRenderer.invoke('load-last-assistant-responses', sessions),
   loadProjectBranches: (paths: string[]) => ipcRenderer.invoke('load-project-branches', paths),
@@ -186,6 +255,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSwitchNotice: (callback: any) => ipcRenderer.on('switch-notice', callback),
   onQuickSwitcherLeaveTerminal: (callback: any) => ipcRenderer.on('quick-switcher-leave-terminal', callback),
   onCheckTerminalAndHide: (callback: any) => ipcRenderer.on('check-terminal-and-hide', callback),
+  onCommandPaletteShortcut: (callback: any) => ipcRenderer.on('command-palette-shortcut', callback),
   onXWinNotFound: (callback: any) => ipcRenderer.on('xwin-not-found', callback),
 
   // Listen for code to explain in the ai assistant window
@@ -228,6 +298,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('chat-response-error', callback),
   onChatConversationSaved: (callback: any) =>
     ipcRenderer.on('chat-conversation-saved', callback),
+  onAIAssistantNotice: (callback: any) =>
+    ipcRenderer.on('ai-assistant-notice', callback),
+
+  // AI Assistant options (model, selection capture, open near cursor)
+  getAIAssistantOptions: () => ipcRenderer.invoke('get-ai-assistant-options'),
+  setAIAssistantOptions: (patch: any) =>
+    ipcRenderer.invoke('set-ai-assistant-options', patch),
+  requestAccessibilityAccess: () =>
+    ipcRenderer.invoke('request-accessibility-access'),
 
   // Settings windows events
   onOpenAIAssistantSettings: (callback: any) =>
@@ -269,8 +348,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   terminalSpawn: (options: { cwd?: string; cols?: number; rows?: number }) => ipcRenderer.send('terminal-spawn', options),
   terminalAttach: (cols: number, rows: number) => ipcRenderer.send('terminal-attach', cols, rows),
   terminalInput: (data: string) => ipcRenderer.send('terminal-input', data),
+  terminalProgramStatus: (payload: string) => ipcRenderer.send('terminal-program-status', payload),
   terminalResize: (cols: number, rows: number) => ipcRenderer.send('terminal-resize', cols, rows),
   terminalIsSpawned: () => ipcRenderer.invoke('terminal-is-spawned'),
+  terminalRunCommand: (text: string) => ipcRenderer.invoke('terminal-run-command', text),
   terminalKill: () => ipcRenderer.send('terminal-kill'),
   onTerminalData: (callback: any) => ipcRenderer.on('terminal-data', callback),
   onTerminalExit: (callback: any) => ipcRenderer.on('terminal-exit', callback),

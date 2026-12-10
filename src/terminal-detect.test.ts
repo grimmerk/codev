@@ -17,6 +17,7 @@ import {
   SWITCH_LISTING_TIMEOUT_MS,
 } from './terminal-detect';
 import { createTerminalCache, TerminalCache } from './terminal-detect-cache';
+import { readProcessesAsync, sharedProcessListing } from './cli/session-self';
 
 // The module's own runner calls `execFile`; the tests of that runner drive
 // its callback by hand. Every other test injects `ps`, so nothing is spawned.
@@ -45,6 +46,8 @@ const listing = (claudeStart = START_A) =>
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   resetListingStats();
+  // The badges' listing is shared for 2 s; each test starts without one.
+  sharedProcessListing.clear();
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -375,16 +378,12 @@ describe('the timeout each path gives its listing', () => {
     expect(BACKGROUND_LISTING_TIMEOUT_MS).toBe(10000);
     expect(listingTimeoutFor('switch')).toBe(2000);
     expect(listingTimeoutFor('badge')).toBe(10000);
-    expect(listingTimeoutFor('crossref')).toBe(10000);
   });
 
-  it('hands the badge refresh and the cross-reference 10 s', async () => {
+  it('hands the badge refresh 10 s', async () => {
     const badge = harness();
     await detectTerminals([10251, 86720], 'badge', badge.deps);
     expect(badge.calls.timeouts).toEqual([10000]);
-    const crossref = harness();
-    await detectTerminals([10251], 'crossref', crossref.deps);
-    expect(crossref.calls.timeouts).toEqual([10000]);
   });
 
   it('keeps 2 s for a switch that misses the cache', async () => {
@@ -495,8 +494,8 @@ describe('listing counters', () => {
 
   it("record 'empty' and an error, each with its path", async () => {
     const empty = harness({ ps: () => Promise.resolve('') });
-    await detectTerminals([10251], 'crossref', empty.deps);
-    expect(getListingStats().last).toMatchObject({ reason: 'empty', path: 'crossref' });
+    await detectTerminals([10251], 'badge', empty.deps);
+    expect(getListingStats().last).toMatchObject({ reason: 'empty', path: 'badge' });
 
     const noSpawn = harness({ ps: () => Promise.resolve({ stdout: '', error: { code: 'EAGAIN' } }) });
     expect(await resolveSwitchTerminal(10251, noSpawn.deps)).toEqual({ terminal: 'unknown', src: 'ps' });
@@ -523,15 +522,15 @@ describe('listing counters', () => {
   it('add up over the life of the app, and keep the last failure after a success', async () => {
     let next: string | PsRun = falseTimeout;
     const h = harness({ ps: () => Promise.resolve(next), starts: { 10251: START_A } });
-    await detectTerminals([10251], 'badge', h.deps);
-    next = '';
-    await detectTerminals([10251], 'crossref', h.deps);
-    next = listing();
     await resolveSwitchTerminal(10251, h.deps);
+    next = '';
+    await detectTerminals([10251], 'badge', h.deps);
+    next = listing();
+    await detectTerminals([10251], 'badge', h.deps);
     expect(getListingStats()).toMatchObject({
       n: 3,
       failed: 2,
-      last: { reason: 'empty', path: 'crossref' },
+      last: { reason: 'empty', path: 'badge' },
     });
     expect(warn).toHaveBeenCalledTimes(2);
     // A switch answered from the cache runs no listing.
@@ -592,10 +591,20 @@ describe('the module\'s own runner', () => {
     expect(getListingStats()).toEqual({ n: 1, failed: 0, last: null });
   });
 
-  it('runs the cross-reference listing with 10 s', async () => {
-    const seen = answer([null, listing()]);
-    await detectTerminals([10251], 'crossref', noRegistration);
-    expect(seen[0].opts.timeout).toBe(10000);
+
+  it('the badges read the listing the running check just ran; a switch runs its own', async () => {
+    const seen = answer([null, listing()], [null, listing()]);
+    const running = await readProcessesAsync([10251]);
+    expect(running.failed).toBe(false);
+    expect(running.processes.has(10251)).toBe(true);
+    expect((await detectTerminals([10251], 'badge', noRegistration)).get(10251)).toBe('ghostty');
+    expect(seen).toHaveLength(1);
+    expect(await resolveSwitchTerminal(10251, noRegistration)).toEqual({
+      terminal: 'ghostty',
+      src: 'ps',
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[1].opts.timeout).toBe(2000);
   });
 
   it('runs a switch listing with 2 s', async () => {

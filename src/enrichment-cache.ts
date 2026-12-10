@@ -20,15 +20,17 @@
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 import { writeStoreFile } from './atomic-json-store';
+import { currentConfigDir } from './instance';
 import { isImageMarkerHash } from './session-search';
 
 // 2: references mined under version 1 could carry a `#147` taken from
 // `#147abc`; a version bump re-mines everything on the next launch.
-export const ENRICHMENT_CACHE_VERSION = 2;
+// 3: references mined under version 2 could carry a junk owner (`nacme/x#1`)
+// glued on from a `\n` escape in a JSON-stringified tool input (#155).
+export const ENRICHMENT_CACHE_VERSION = 3;
 
 export interface CachedSessionEnrichment {
   mtimeMs: number;
@@ -41,6 +43,12 @@ export interface CachedSessionEnrichment {
   prRefs?: string[];
   /** How far the miner has read (whole lines only); the next pass starts here. */
   prRefsScannedBytes?: number;
+  /**
+   * The session a `/branch` copy was made from (#142 C1); '' for a session
+   * that is not a copy. Absent: not read yet. Optional without a version
+   * bump: an older cache simply has no answer, and the head is read once.
+   */
+  forkedFrom?: string;
 }
 
 export interface EnrichmentCacheFile {
@@ -58,6 +66,8 @@ export interface EnrichmentState {
   prRefs: Map<string, string[]>;
   /** sessionId -> bytes of the transcript already mined for PR references. */
   prRefBytes: Map<string, number>;
+  /** sessionId -> its `/branch` parent's id, or '' when it is not a copy (#142 C1). */
+  forkedFrom: Map<string, string>;
 }
 
 /**
@@ -86,10 +96,17 @@ export const serializeEnrichment = (
     if (refs && refs.length > 0) entry.prRefs = refs;
     const bytes = state.prRefBytes.get(id);
     if (bytes !== undefined && bytes > 0) entry.prRefsScannedBytes = bytes;
+    // '' is written too: it is the answer "not a copy", which spares the
+    // next launch a read of the head.
+    const parent = state.forkedFrom.get(id);
+    if (parent !== undefined) entry.forkedFrom = parent;
     sessions[id] = entry;
   }
   return { version: ENRICHMENT_CACHE_VERSION, sessions };
 };
+
+const SESSION_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isFiniteNumber = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v);
@@ -108,6 +125,7 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
     recaps: new Map(),
     prRefs: new Map(),
     prRefBytes: new Map(),
+    forkedFrom: new Map(),
   };
   if (!raw || typeof raw !== 'object') return state;
   const file = raw as Partial<EnrichmentCacheFile>;
@@ -160,6 +178,14 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
     ) {
       state.prRefBytes.set(id, e.prRefsScannedBytes as number);
     }
+    // A session id, or '' (not a copy). Anything else is dropped, so the
+    // head is read again rather than a hand-edited value being trusted.
+    if (
+      e.forkedFrom === '' ||
+      (typeof e.forkedFrom === 'string' && SESSION_ID_RE.test(e.forkedFrom) && e.forkedFrom !== id)
+    ) {
+      state.forkedFrom.set(id, e.forkedFrom);
+    }
   }
   return state;
 };
@@ -191,11 +217,14 @@ export const deserializeEnrichment = (raw: unknown): EnrichmentState => {
 //   of some other URL (`https://example.com/github.com/o/r/…`);
 // - an owner is alphanumerics and hyphens only, as on GitHub;
 // - the number must END there: `#147abc` is an identifier, not PR 147.
-// The two sides drifted once — the matcher had the suffix rule and the miner
-// did not, so `#147abc` was persisted as `#147` — which is why the cache
-// version above moved to 2.
+// - `owner/repo#N` starts where an owner can start — not inside a longer
+//   name or path — the same boundary as the matcher's `hash` pattern.
+// The two sides drifted twice — the matcher had the suffix rule and the miner
+// did not, so `#147abc` was persisted as `#147` (cache version 2); and the
+// miner's `owner/repo#N` had no left boundary, so `p/acme/x#1` was read as
+// `acme/x#1` (version 3, alongside the `stringLeaves` fix for #155).
 export const PR_REF_RE =
-  /(?<=^|:\/\/|[^a-z0-9_./-])(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/([1-9][0-9]*)(?![A-Za-z0-9_])|([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)(?![A-Za-z0-9_])|(?:^|[^A-Za-z0-9&#])#([1-9][0-9]*)(?![A-Za-z0-9_])/gi;
+  /(?<=^|:\/\/|[^a-z0-9_./-])(?:www\.)?github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/([1-9][0-9]*)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_./-])([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)(?![A-Za-z0-9_])|(?:^|[^A-Za-z0-9&#])#([1-9][0-9]*)(?![A-Za-z0-9_])/gi;
 
 /**
  * The words the assistant actually wrote in one JSONL record, or null when
@@ -235,12 +264,27 @@ export const assistantTextOfLine = (line: string): string | null => {
     const b = block as { type?: unknown; text?: unknown; input?: unknown };
     if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
     else if (b.type === 'tool_use' && b.input !== undefined) {
-      parts.push(
-        typeof b.input === 'string' ? b.input : JSON.stringify(b.input),
-      );
+      stringLeaves(b.input, parts, 0);
     }
   }
   return parts.join('\n');
+};
+
+/**
+ * Every string value inside a tool call's input, as written. Not
+ * `JSON.stringify(input)`: that re-escapes a newline as the two characters
+ * `\` `n`, so a scanner sees `…text\nacme/x#1` and reads the `n` as part of
+ * the owner (#155). Anything scanned after `JSON.stringify` sees escape
+ * sequences as literal letters, not whitespace.
+ */
+const stringLeaves = (value: unknown, out: string[], depth: number): void => {
+  if (typeof value === 'string') out.push(value);
+  else if (depth >= 8 || !value || typeof value !== 'object') return;
+  else if (Array.isArray(value))
+    for (const v of value) stringLeaves(v, out, depth + 1);
+  else
+    for (const v of Object.values(value as Record<string, unknown>))
+      stringLeaves(v, out, depth + 1);
 };
 
 /**
@@ -284,7 +328,7 @@ export const minePrRefs = (
 const CACHE_FILENAME = 'enrichment-cache.json';
 
 export const getEnrichmentCachePath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', CACHE_FILENAME);
+  path.join(currentConfigDir(), CACHE_FILENAME);
 
 /** Read the cache; any failure is a cold start, never an error. */
 export const readEnrichmentCacheFile = (filePath: string): EnrichmentState => {

@@ -22,6 +22,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
+import { PROCESS_LISTING_ARGS, sharedProcessListing } from './cli/session-self';
 import {
   parseCommandLines,
   parseProcessTable,
@@ -33,8 +34,12 @@ import {
   UNKNOWN_TERMINAL,
 } from './terminal-detect-cache';
 
-/** Who asked for a listing: the badges, a switch, or the same-cwd cross-reference. */
-export type ListingPath = 'badge' | 'switch' | 'crossref';
+/**
+ * Who asked for a listing: the badges or a switch. A switch timing record
+ * written before this change may also say `crossref`, the same-cwd
+ * cross-reference that detection no longer runs.
+ */
+export type ListingPath = 'badge' | 'switch';
 
 /**
  * A switch waits on its listing, so it gets what each `ps` of the old walk
@@ -43,7 +48,7 @@ export type ListingPath = 'badge' | 'switch' | 'crossref';
 export const SWITCH_LISTING_TIMEOUT_MS = 2000;
 
 /**
- * The badges and the same-cwd cross-reference are background work that
+ * The badges are background work that
  * nobody waits on, so they can afford to wait much longer — and need to.
  * `execFile`'s timeout is a timer in THIS process: when the app's own event
  * loop is blocked for longer than the timeout, the timer fires as soon as
@@ -273,8 +278,13 @@ export const detectTerminals = async (
   if (pids.length === 0) return result;
   try {
     const timeoutMs = listingTimeoutFor(path);
+    // The badges read the listing the running check just ran (one `ps`
+    // per window open, not two); a switch runs its own, as it always did.
     const ps =
-      deps.ps ?? ((ms: number) => run(['-axo', 'pid=,ppid=,lstart=,comm='], ms));
+      deps.ps ??
+      (path === 'badge'
+        ? (ms: number) => sharedProcessListing(ms)
+        : (ms: number) => run(PROCESS_LISTING_ARGS, ms));
     const psCommand =
       deps.psCommand ??
       ((list: number[], ms: number) => run(['-o', 'pid=,command=', '-p', list.join(',')], ms));

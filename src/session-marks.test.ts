@@ -10,6 +10,8 @@ import {
   mutateMarksFile,
   readMarksFile,
   readMarksFileResult,
+  restorePinsInFile,
+  unpinManyInFile,
   withHidden,
   withoutHidden,
   withoutPin,
@@ -265,5 +267,101 @@ describe('marks file roundtrip', () => {
       // Not "the mutation was skipped" — nothing was written at all.
       expect(fs.readFileSync(file, 'utf-8')).toBe(corrupt);
     });
+  });
+});
+
+// "Unpin all" (one action over every pin, every account) and its undo. Both
+// go through mutateMarksFile, so they share its refuse-on-unreadable rule.
+describe('unpin all + undo', () => {
+  let dir: string;
+  let file: string;
+  const pin = (id: string, pinnedAt: string, accountLabel?: string) => ({
+    pinnedAt,
+    cwd: `/repo/${id}`,
+    accountLabel,
+  });
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-marks-'));
+    file = path.join(dir, 'session-marks.json');
+    let m = emptyMarks();
+    m = withPin(m, 'a', pin('a', '2026-01-01T00:00:00.000Z', 'main'));
+    m = withPin(m, 'b', pin('b', '2026-02-01T00:00:00.000Z', 'work'));
+    m = withHidden(m, 'junk');
+    writeMarksFile(file, m);
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('removes every pin it was given, across accounts, and keeps hidden ids', () => {
+    const before = readMarksFile(file);
+    const res = unpinManyInFile(file, ['a', 'b']);
+    expect(res.known).toBe(true);
+    expect(readMarksFile(file).pins).toEqual({});
+    expect(readMarksFile(file).hidden).toEqual(['junk']);
+    // The undo record is exactly what was on disk, original pinnedAt included.
+    expect(res.removed).toEqual(before.pins);
+  });
+
+  it('leaves a pin added after the user confirmed (it was not in the list)', () => {
+    // Another writer pins "c" between the confirmation and the write.
+    writeMarksFile(
+      file,
+      withPin(readMarksFile(file), 'c', pin('c', '2026-03-01T00:00:00.000Z')),
+    );
+    const res = unpinManyInFile(file, ['a', 'b']);
+    expect(Object.keys(readMarksFile(file).pins)).toEqual(['c']);
+    expect(Object.keys(res.removed).sort()).toEqual(['a', 'b']);
+  });
+
+  it('undo puts the same records back and keeps what changed since', () => {
+    const before = readMarksFile(file);
+    const { removed } = unpinManyInFile(file, ['a', 'b']);
+    // Since the unpin: "a" was pinned again (newer pin), "b" was hidden,
+    // and an unrelated pin "c" appeared.
+    let now = readMarksFile(file);
+    now = withPin(now, 'a', pin('a', '2026-04-01T00:00:00.000Z', 'main'));
+    now = withHidden(now, 'b');
+    now = withPin(now, 'c', pin('c', '2026-04-02T00:00:00.000Z'));
+    writeMarksFile(file, now);
+
+    const res = restorePinsInFile(file, removed);
+    expect(res.known).toBe(true);
+    const after = readMarksFile(file);
+    expect(after.pins.a.pinnedAt).toBe('2026-04-01T00:00:00.000Z');
+    expect(after.pins.b).toBeUndefined();
+    expect(after.hidden).toContain('b');
+    expect(after.pins.c).toBeDefined();
+
+    // With nothing changed in between, the store is exactly as before.
+    writeMarksFile(file, before);
+    const again = unpinManyInFile(file, ['a', 'b']);
+    restorePinsInFile(file, again.removed);
+    expect(readMarksFile(file)).toEqual(before);
+  });
+
+  it('undo coerces what the renderer sends back before writing it', () => {
+    unpinManyInFile(file, ['a', 'b']);
+    const res = restorePinsInFile(file, {
+      a: { pinnedAt: 42, cwd: ['x'], extra: 'dropped' },
+      '': { pinnedAt: '2026-01-01T00:00:00.000Z', cwd: '/x' },
+    });
+    expect(res.known).toBe(true);
+    // Written in the store's own shape, so the next read is still authoritative.
+    expect(readMarksFileResult(file).known).toBe(true);
+    expect(Object.keys(readMarksFile(file).pins)).toEqual(['a']);
+    expect(readMarksFile(file).pins.a.cwd).toBe('');
+  });
+
+  it('refuses both on an unreadable store, leaving it byte-identical', () => {
+    const corrupt = '{"version":1,"pins":{"a":{"pinnedAt":"x"';
+    fs.writeFileSync(file, corrupt);
+    const res = unpinManyInFile(file, ['a']);
+    expect(res.known).toBe(false);
+    expect(res.removed).toEqual({});
+    expect(restorePinsInFile(file, { a: pin('a', 'x') }).known).toBe(false);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(corrupt);
   });
 });

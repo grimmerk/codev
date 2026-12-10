@@ -39,8 +39,10 @@
 ## Build Commands
 
 - Electron: `yarn start` (dev), `yarn make` (build)
+- Standalone `codev` CLI package (no app, plain Node 20+): `yarn build:cli` → `cli-dist/`, then `node scripts/smoke-cli.js` — see `docs/standalone-cli.md`
 - Dev mode stale processes: if `yarn start` fails with `EADDRINUSE`, run `pkill -f "Electron.*codev"` first
 - Native modules (node-pty, better-sqlite3) are rebuilt automatically by `@electron/rebuild`
+- Full-text search sidecar: `cargo build --release --manifest-path native/codev-index/Cargo.toml` (prebuild.sh does it when cargo exists; without it the app runs and `text:` search says it is unavailable). Tests: `cargo test --manifest-path native/codev-index/Cargo.toml`
 
 ## Lint/Format
 
@@ -87,10 +89,15 @@ CodeV is an Electron menu bar app with three main features:
 - `src/terminal-tab.tsx` — Embedded terminal component
 - `src/electron-api.d.ts` — IPC type definitions (replaces `(window as any).electronAPI`)
 - `src/epipe-fix.ts` — EPIPE crash prevention for Node 24 dev mode
+- `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
+- `src/shortcut-defaults.ts` — Every global shortcut and its default
+- `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents
 - `docs/claude-session-integration-design.md` — Session detection, switching, data sources
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
+- `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
+- `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas
 
@@ -98,6 +105,7 @@ CodeV is an Electron menu bar app with three main features:
 - **webpack hot reload resets React state**: Pulling `.ts/.tsx` changes triggers reload → tab resets to default. Only in dev mode.
 - **node-pty spawn-helper**: copy-webpack-plugin copies it but strips execute bit → FixPermissionsPlugin in webpack.main.config.ts restores it.
 - **xterm.js production build**: webpack 5.73 innerGraph bug breaks class hierarchy. Fixed by upgrading to 5.90+ and `optimization: { innerGraph: false }`.
+- **Running beside the installed app**: CodeV allows one process per instance (`app.requestSingleInstanceLock()`, #150), so a plain `yarn start` while `/Applications/CodeV.app` runs quits at once and shows the installed app. Use a test instance instead: `CODEV_INSTANCE=test yarn start`, or for a packaged build `CODEV_INSTANCE=test <app>/Contents/MacOS/CodeV`. It gets its own server port, userData, store dir (`~/.config/codev-test`; only marks, lists and the enrichment cache are copied from the real one, see `SEEDED_STORE_FILES` in `src/instance.ts`), dev-server ports and `⌥`-added shortcuts, and writes nothing to accounts.sh, the status hook or `settings.json`. Details: `src/instance.ts`, README "Running a second CodeV beside the installed app".
 
 ## Global Shortcuts
 
@@ -107,5 +115,7 @@ CodeV is an Electron menu bar app with three main features:
 | `⌃+⌘+T` | Terminal tab (toggle) |
 | `⌃+⌘+E` | AI Insight |
 | `⌃+⌘+C` | AI Chat |
+| `⌃+⌘+K` | Command palette (also `>` in the search box, `⌘K` in the window) |
+| `⌃+⌘+I` | Copy the front terminal tab's session reference (no window) |
 
 All customizable in Settings → Shortcuts.

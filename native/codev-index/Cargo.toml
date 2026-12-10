@@ -1,0 +1,32 @@
+[package]
+name = "codev-index"
+version = "0.1.0"
+edition = "2021"
+# The floor is the highest of: this crate (`File::try_lock`, 1.89) and the
+# locked dependencies (ordered-float 5.5 declares 1.90). prebuild.sh checks
+# it before building, with a message that says what to do.
+rust-version = "1.90"
+description = "Full-text index over Claude Code session transcripts, for CodeV"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "codev-index"
+path = "src/main.rs"
+
+[dependencies]
+memchr = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+# raw_value: a field whose number overflows f64 (`1e400`) is skipped, not
+# fatal to the whole record (src/extract.rs, `lenient`). No new crate.
+serde_json = { version = "1", features = ["raw_value"] }
+tantivy = "0.27"
+# Already built for tantivy (tantivy-sstable): no new C build. Reads the
+# transcript archive (src/cli/transcript-archive.ts).
+zstd = { version = "0.14", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

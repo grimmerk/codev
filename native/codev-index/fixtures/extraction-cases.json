@@ -1,0 +1,374 @@
+[
+  {
+    "name": "typed prompt",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"fix the billing bug\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "fix the billing bug"
+    }
+  },
+  {
+    "name": "assistant text block",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done — two files.\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "Done — two files."
+    }
+  },
+  {
+    "name": "image plus text keeps the text",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}},{\"type\":\"text\",\"text\":\"what is wrong here?\"}]},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "what is wrong here?"
+    }
+  },
+  {
+    "name": "several text blocks join with a newline",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "one\ntwo"
+    }
+  },
+  {
+    "name": "tool call",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "thinking",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"let me think\",\"signature\":\"sig\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "tool result",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"t1\",\"type\":\"tool_result\",\"content\":\"a.txt\"}]},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\",\"toolUseResult\":{\"stdout\":\"a.txt\"}}",
+    "expect": null
+  },
+  {
+    "name": "tool result with nested text blocks",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"t1\",\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"nested output\"}]}]},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "meta record",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"ok\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\",\"isMeta\":true}",
+    "expect": null
+  },
+  {
+    "name": "compaction summary",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"summary…\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\",\"isCompactSummary\":true}",
+    "expect": null
+  },
+  {
+    "name": "sidechain",
+    "line": "{\"parentUuid\":null,\"isSidechain\":true,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"sub-agent prompt\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "truthy string flag counts as set",
+    "line": "{\"parentUuid\":null,\"isSidechain\":\"false\",\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"x\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "falsy number flag does not",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"kept\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\",\"isMeta\":0}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "local command output",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set model</local-command-stdout>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "task notification",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>x</task-id>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "task notification with attributes",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<task-notification id=\\\"1\\\">x</task-notification>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "bash output after leading whitespace",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"  \\n<bash-stdout>ok</bash-stdout>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "an unknown tag is the user speaking",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdoutX>hi\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<bash-stdoutX>hi"
+    }
+  },
+  {
+    "name": "harness wrappers only apply to user records",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<local-command-stdout>x\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<local-command-stdout>x"
+    }
+  },
+  {
+    "name": "a reminder alone",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminder>\\nnote\\n</system-reminder>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": null
+  },
+  {
+    "name": "reminder removed, text around it kept",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"please continue\\n<system-reminder>\\nnote\\n</system-reminder>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "please continue"
+    }
+  },
+  {
+    "name": "reminder in the middle",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"a <system-reminder>x</system-reminder> b\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "a  b"
+    }
+  },
+  {
+    "name": "two reminders, non-greedy",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminder>1</system-reminder>keep<system-reminder>2</system-reminder>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "keep"
+    }
+  },
+  {
+    "name": "unclosed reminder is kept",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"a <system-reminder> b\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "a <system-reminder> b"
+    }
+  },
+  {
+    "name": "a slash command the user typed",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/rename</command-name>\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<command-name>/rename</command-name>"
+    }
+  },
+  {
+    "name": "other record types",
+    "line": "{\"type\":\"custom-title\",\"customTitle\":\"x\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\"}",
+    "expect": null
+  },
+  {
+    "name": "user record without a message",
+    "line": "{\"type\":\"user\"}",
+    "expect": null
+  },
+  {
+    "name": "message is a string",
+    "line": "{\"type\":\"user\",\"message\":\"hello\"}",
+    "expect": null
+  },
+  {
+    "name": "message is an array",
+    "line": "{\"type\":\"user\",\"message\":[\"hello\"]}",
+    "expect": null
+  },
+  {
+    "name": "content is an object",
+    "line": "{\"type\":\"user\",\"message\":{\"content\":{\"text\":\"x\"}}}",
+    "expect": null
+  },
+  {
+    "name": "junk blocks around a text block",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[null,5,\"loose\",[\"nested\"],{\"type\":\"text\",\"text\":\"kept\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "text block whose text is not a string",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":42},{\"type\":\"text\",\"text\":\"ok\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "ok"
+    }
+  },
+  {
+    "name": "duplicate keys: the last one wins",
+    "line": "{\"type\":\"assistant\",\"type\":\"user\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"first\",\"content\":\"dup\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "dup"
+    }
+  },
+  {
+    "name": "timestamp that is not a string",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"t\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":1234,\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "",
+      "text": "t"
+    }
+  },
+  {
+    "name": "no timestamp",
+    "line": "{\"type\":\"user\",\"message\":{\"content\":\"no time\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "",
+      "text": "no time"
+    }
+  },
+  {
+    "name": "spaced JSON fails the cheap reject, as in TypeScript",
+    "line": "{\"type\": \"user\", \"message\": {\"content\": \"spaced\"}}",
+    "expect": null
+  },
+  {
+    "name": "JS trim set: BOM and ideographic space",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"﻿ hi 　\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "hi"
+    }
+  },
+  {
+    "name": "JS trim set: NEL is not whitespace",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "hi"
+    }
+  },
+  {
+    "name": "Traditional Chinese",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"把上限改成 50，然後重新跑測試\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "把上限改成 50，然後重新跑測試"
+    }
+  },
+  {
+    "name": "Japanese",
+    "line": "{\"parentUuid\":\"x\",\"isSidechain\":false,\"message\":{\"model\":\"claude-test\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"検索インデックスを更新しました\"}]},\"requestId\":\"req_1\",\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-00000000dcba\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "検索インデックスを更新しました"
+    }
+  },
+  {
+    "name": "emoji through a surrogate-pair escape",
+    "line": "{\"type\":\"user\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"ok \\ud83d\\ude00\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "ok 😀"
+    }
+  },
+  {
+    "name": "lone surrogate escape becomes U+FFFD",
+    "line": "{\"type\":\"user\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"bad \\ud800 half\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "bad � half"
+    }
+  },
+  {
+    "name": "an escaped backslash before u is literal text",
+    "line": "{\"type\":\"user\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"path \\\\ud800\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "path \\ud800"
+    }
+  },
+  {
+    "name": "CRLF line ending",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"windows line\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"}\r",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "windows line"
+    }
+  },
+  {
+    "name": "top-level array",
+    "line": "[{\"type\":\"user\",\"message\":{\"content\":\"x\"}}]",
+    "expect": null
+  },
+  {
+    "name": "truncated line",
+    "line": "{\"type\":\"user\",\"message\":{\"content\":\"cut off",
+    "expect": null
+  },
+  {
+    "name": "trailing garbage after the record",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"promptId\":\"p1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"x\"},\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"cli\",\"cwd\":\"/Users/dev/git/acme-app\",\"sessionId\":\"11111111-aaaa-4aaa-8aaa-000000000001\",\"version\":\"2.1.329\",\"gitBranch\":\"main\"} trailing",
+    "expect": null
+  },
+  {
+    "name": "empty line",
+    "line": "",
+    "expect": null
+  },
+  {
+    "name": "plain garbage",
+    "line": "garbage line",
+    "expect": null
+  },
+  {
+    "name": "a timestamp that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"timestamp\":1e400,\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "a cwd that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"cwd\":-1e999,\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
+  },
+  {
+    "name": "a forkedFrom that overflows a double is ignored, not fatal",
+    "line": "{\"type\":\"user\",\"forkedFrom\":1e400,\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"message\":{\"content\":\"kept\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "kept"
+    }
+  }
+]

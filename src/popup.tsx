@@ -8,6 +8,22 @@ import {
   SessionPreviewSettings,
   UserPromptPreview,
 } from './session-preview';
+import RemoteAccessSettings from './RemoteAccessSettings';
+import { formatAccelerator } from './key-labels';
+import {
+  BASE_SHORTCUTS,
+  SHORTCUT_KEYS,
+  SHORTCUT_LABELS,
+  ShortcutSettings,
+  withShortcutDefaults,
+} from './shortcut-defaults';
+import { hookHealthView } from './status-hook-health-view';
+import { HINT_TEXT_COLOR } from './ui-tokens';
+import {
+  memoryNotAppliedLabels,
+  shellFileNotice,
+  ShellFileCheck,
+} from './accounts-sh-notice';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -22,6 +38,74 @@ const THEME = {
     warning: '#e05252',
   },
 };
+
+// Settings → Shortcuts: the in-app keys (not editable), one section per
+// place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
+// Enter, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
+// session-conversation-ui.tsx (the conversation view) and
+// command-palette-ui.tsx (the palette).
+const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
+  {
+    title: 'Tab Switching',
+    rows: [
+      { keys: 'Tab', label: 'Projects ↔ Sessions' },
+      { keys: '⌃Tab', label: 'Cycle All Tabs' },
+      { keys: '⌘[ / ⌘]', label: 'Prev / Next Tab' },
+      { keys: '⌘1 / 2 / 3', label: 'Jump to Tab' },
+    ],
+  },
+  {
+    title: 'Selected Session',
+    where: 'in Sessions',
+    rows: [
+      { keys: '↩', label: 'Switch to it (or resume)' },
+      { keys: '⌘↩ / ⌘Click', label: 'Claude Desktop Session: Resume in a Terminal' },
+      { keys: '⌘O', label: 'Conversation + Reply' },
+      { keys: '⌘I', label: 'Details Overlay' },
+      { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
+      { keys: '⌘D', label: 'Pin / Unpin' },
+      { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
+      { keys: '⇧⌘D', label: 'Hide / Unhide' },
+      { keys: '⇧⌘C', label: 'Copy Reference (title + id)' },
+      { keys: 'Right-click', label: 'Copy Menu' },
+      { keys: '← / →', label: 'Fold / Unfold Its Project (by project, empty search)' },
+    ],
+  },
+  {
+    title: 'Conversation',
+    where: '⌘O',
+    rows: [
+      { keys: '⌘F', label: 'Find' },
+      { keys: '↩ / ⇧↩', label: 'Next / Previous Match (in Find)' },
+      { keys: '↩', label: 'Send the Reply' },
+      { keys: '⇧↩', label: 'New Line in the Reply' },
+      { keys: 'Esc', label: 'Close' },
+    ],
+  },
+  {
+    title: 'Command Palette',
+    where: 'in Projects and Sessions',
+    rows: [
+      { keys: '> (first)', label: 'Command Mode in the Search Box' },
+      { keys: '⌘K', label: 'Open / Close the Palette' },
+      { keys: 'Tab', label: 'Complete (or Next Argument)' },
+      { keys: '↩', label: 'Run' },
+      { keys: 'Esc', label: 'Back, Then Back to Search' },
+      { keys: '>$ cmd', label: 'Run a Shell Command in the Term Tab' },
+      { keys: '\\>', label: 'Search for a Literal >' },
+    ],
+  },
+  {
+    title: 'Claude Session Launch',
+    where: 'in Projects',
+    rows: [
+      { keys: '⌘↩', label: 'New Claude Session' },
+      { keys: '⌥⌘↩', label: 'New Claude Session, Pick the Account' },
+      { keys: '⇧↩', label: 'New Claude (CodeV Term)' },
+      { keys: '⌘Click', label: 'New Claude Session' },
+    ],
+  },
+];
 
 const selectStyle: React.CSSProperties = {
   backgroundColor: '#333',
@@ -65,16 +149,22 @@ const PopupDefaultExample = ({
   openToTab,
   onOpenToTabConsumed,
   onClosed,
+  onOpenChange,
 }: {
   workingFolderPath?: string;
   saveCallback?: (key: string, value: string | boolean) => void;
   openCallback?: any;
   switcherMode?: string;
-  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | null;
+  openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote' | null;
   onOpenToTabConsumed?: () => void;
   onClosed?: () => void;
+  /** Open or closed: the switcher counts an open Settings as a layer that owns the keys. */
+  onOpenChange?: (open: boolean) => void;
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange?.(isOpen);
+  }, [isOpen]);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
@@ -86,15 +176,43 @@ const PopupDefaultExample = ({
     useState('switcher_window');
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
+  // Is the status hook in place (#93)? null until the first check answers.
+  const [hookHealth, setHookHealth] = useState<Awaited<
+    ReturnType<Window['electronAPI']['getStatusHookHealth']>
+  > | null>(null);
+  const [hookHealthBusy, setHookHealthBusy] = useState(false);
+  const [hookHealthNote, setHookHealthNote] = useState<string | null>(null);
+  const refreshHookHealth = () =>
+    window.electronAPI.getStatusHookHealth().then(setHookHealth).catch(() => undefined);
+  const reinstallHook = async () => {
+    setHookHealthBusy(true);
+    setHookHealthNote(null);
+    try {
+      const r = await window.electronAPI.reinstallStatusHooks();
+      setHookHealth(r);
+      setHookHealthNote(
+        r.ok
+          ? r.health.healthy
+            ? 'Reinstalled.'
+            : 'Reinstalled what could be written; see above.'
+          : r.reason === 'failed'
+            ? `Not reinstalled: ${r.error || 'a write failed'}`
+            : null,
+      );
+    } catch {
+      setHookHealthNote('Not reinstalled: the request failed');
+    } finally {
+      setHookHealthBusy(false);
+    }
+  };
+  const [notchPill, setNotchPill] = useState(false);
+  const [transcriptArchive, setTranscriptArchive] = useState<
+    import('./transcript-archive-service').TranscriptArchiveStatus | null
+  >(null);
   const [appModeState, setAppModeState] = useState('normal');
-  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
-  const [shortcuts, setShortcuts] = useState({
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-  });
+  const [shortcuts, setShortcuts] = useState<ShortcutSettings>({ ...BASE_SHORTCUTS });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
   const [shortcutError, setShortcutError] = useState('');
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'up-to-date' | 'error'>('idle');
@@ -114,6 +232,12 @@ const PopupDefaultExample = ({
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [accountsShellInstalled, setAccountsShellInstalled] = useState(false);
+  // #163: accounts.sh on disk vs the registry this tab shows.
+  const [shellFile, setShellFile] = useState<{
+    now: ShellFileCheck | null;
+    atLaunch: ShellFileCheck | null;
+    managed: boolean;
+  }>({ now: null, atLaunch: null, managed: false });
   const [accountsError, setAccountsError] = useState('');
   const [accountsNotice, setAccountsNotice] = useState('');
   const [newAccountLabel, setNewAccountLabel] = useState('');
@@ -149,6 +273,14 @@ const PopupDefaultExample = ({
     'theme',
   ]);
   const [accountsBusy, setAccountsBusy] = useState(false);
+  // A test instance (CODEV_INSTANCE) reads the real account registry and
+  // refuses every change (main.ts): its controls are shown disabled, saying
+  // why, rather than enabled and failing on click.
+  const [accountsReadOnly, setAccountsReadOnly] = useState<string | null>(null);
+  const accountsLocked = accountsBusy || !!accountsReadOnly;
+  const accountsLockTip = accountsReadOnly
+    ? `Account changes are off in the test instance "${accountsReadOnly}" — make them in the installed app`
+    : undefined;
   // Footer example uses a REAL account name (prefer a non-default one) so
   // nobody reads it as a fixed keyword; the example clause is hidden entirely
   // when no account is registered (the commands wouldn't exist yet).
@@ -162,6 +294,12 @@ const PopupDefaultExample = ({
         setAccounts((r.accounts as AccountRow[]) || []);
         setAccountsLoaded(true);
         setAccountsShellInstalled(!!r.shellInstalled);
+        setAccountsReadOnly(r.readOnlyInstance || null);
+        setShellFile({
+          now: r.shellFile || null,
+          atLaunch: r.shellFileAtLaunch || null,
+          managed: !!r.shellFileManaged,
+        });
         setAccountsError('');
         // Tell the surrounding switcher UI (same window) accounts changed,
         // e.g. so the ⌥⌘+Enter hint updates without an app restart.
@@ -476,11 +614,16 @@ const PopupDefaultExample = ({
       }
     });
     window.electronAPI.getShortcuts().then((s: typeof shortcuts) => {
-      if (s) setShortcuts(s);
+      if (s) setShortcuts(withShortcutDefaults(s));
     });
     window.electronAPI.getSessionStatusHooksEnabled().then((enabled: boolean) => {
       setSessionStatusHooks(enabled);
     });
+    refreshHookHealth();
+    window.electronAPI.getNotchPillEnabled().then((enabled: boolean) => {
+      setNotchPill(enabled);
+    });
+    window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {
       if (data) {
         setUpdateStatus(data.status);
@@ -532,14 +675,8 @@ const PopupDefaultExample = ({
     window.electronAPI.setLoginItemSettings(checked);
   };
 
-  const acceleratorToDisplay = (acc: string): string => {
-    return acc
-      .replace(/Command/g, '\u2318')
-      .replace(/Control/g, '\u2303')
-      .replace(/Alt/g, '\u2325')
-      .replace(/Shift/g, '\u21E7')
-      .replace(/\+/g, '+');
-  };
+  // macOS order and spelling (\u2303\u2325\u21E7\u2318, no "+"), the same as the header's.
+  const acceleratorToDisplay = (acc: string): string => formatAccelerator(acc);
 
   const keyEventToAccelerator = (e: React.KeyboardEvent): string | null => {
     e.preventDefault();
@@ -605,12 +742,7 @@ const PopupDefaultExample = ({
   const handleResetShortcuts = async () => {
     const defaults = await window.electronAPI.resetShortcuts();
     if (defaults) {
-      setShortcuts({
-        quickSwitcher: defaults.quickSwitcher,
-        aiInsight: defaults.aiInsight,
-        aiChat: defaults.aiChat,
-        terminal: defaults.terminal,
-      });
+      setShortcuts(withShortcutDefaults(defaults));
     }
     setEditingShortcut(null);
     setShortcutError('');
@@ -624,12 +756,7 @@ const PopupDefaultExample = ({
     window.electronAPI.checkForUpdate();
   };
 
-  const shortcutRows = [
-    { key: 'quickSwitcher', label: 'Quick Switcher' },
-    { key: 'aiInsight', label: 'AI Insight' },
-    { key: 'aiChat', label: 'AI Chat' },
-    { key: 'terminal', label: 'Terminal' },
-  ];
+  const shortcutRows = SHORTCUT_KEYS.map((key) => ({ key, label: SHORTCUT_LABELS[key] }));
 
   return (
     <Popup
@@ -657,7 +784,7 @@ const PopupDefaultExample = ({
                 href="https://github.com/grimmerk/codev/releases"
                 target="_blank"
                 rel="noreferrer"
-                style={{ fontSize: '11px', color: '#666', textDecorationColor: '#444' }}
+                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textDecorationColor: '#444' }}
                 title="View release notes"
               >v{appVersion}</a>
               {updateStatus === 'idle' && (
@@ -669,10 +796,10 @@ const PopupDefaultExample = ({
                 </span>
               )}
               {updateStatus === 'checking' && (
-                <span style={{ fontSize: '10px', color: '#888' }}>Checking...</span>
+                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Checking...</span>
               )}
               {updateStatus === 'downloading' && (
-                <span style={{ fontSize: '10px', color: '#888' }}>Downloading...</span>
+                <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>Downloading...</span>
               )}
               {updateStatus === 'ready' && (
                 <span
@@ -685,7 +812,7 @@ const PopupDefaultExample = ({
               {updateStatus === 'up-to-date' && (
                 <span
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: '10px', color: '#888', cursor: 'pointer' }}
+                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
                 >
                   Latest ↻
                 </span>
@@ -709,7 +836,7 @@ const PopupDefaultExample = ({
 
           {/* Settings tabs */}
           <div style={{ display: 'flex', borderBottom: '1px solid #333', padding: '0 16px' }}>
-            {(['general', 'sessions', 'accounts', 'shortcuts'] as const).map((tab) => (
+            {(['general', 'sessions', 'accounts', 'shortcuts', 'remote'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => {
@@ -726,10 +853,12 @@ const PopupDefaultExample = ({
                   padding: '6px 12px',
                   fontSize: '12px',
                   border: 'none',
-                  outline: 'none',
+                  // No `outline: none`: a mouse click shows no ring
+                  // (:focus-visible), and a keyboard user needs to see where
+                  // focus is.
                   cursor: 'pointer',
                   backgroundColor: 'transparent',
-                  color: settingsTab === tab ? THEME.primary : '#888',
+                  color: settingsTab === tab ? THEME.primary : HINT_TEXT_COLOR,
                   borderBottom: settingsTab === tab ? `2px solid ${THEME.primary}` : '2px solid transparent',
                   transition: 'color 0.2s',
                   textTransform: 'capitalize' as const,
@@ -802,7 +931,7 @@ const PopupDefaultExample = ({
               </select>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Left-Click <span style={{ fontSize: '9px', color: '#666' }}>(tray)</span></span>
+              <span style={labelStyle}>Left-Click <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(tray)</span></span>
               <select
                 value={leftClickBehavior}
                 onChange={(e) => {
@@ -834,7 +963,7 @@ const PopupDefaultExample = ({
               </select>
             </div>
             <div style={{ ...rowStyle, gap: '8px' }}>
-              <span style={labelStyle}>Working Dir <span style={{ fontSize: '9px', color: '#666' }}>(projects/term)</span></span>
+              <span style={labelStyle}>Working Dir <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/term)</span></span>
                 <div style={{ color: '#aaa', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'right' }}>
                   {workingFolderPath || 'None'}
                 </div>
@@ -847,7 +976,7 @@ const PopupDefaultExample = ({
                 </button>
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: '9px', color: '#666' }}>(projects/sessions)</span></span>
+              <span style={labelStyle}>Launch Terminal <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects/sessions)</span></span>
               <select
                 value={sessionTerminalApp}
                 onChange={(e) => {
@@ -882,7 +1011,7 @@ const PopupDefaultExample = ({
               </div>
             )}
             <div style={{ ...rowStyle, gap: '6px' }}>
-              <span style={labelStyle}>IDE <span style={{ fontSize: '9px', color: '#666' }}>(projects)</span></span>
+              <span style={labelStyle}>IDE <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR }}>(projects)</span></span>
               <select
                 value={idePreference}
                 onChange={(e) => {
@@ -924,7 +1053,7 @@ const PopupDefaultExample = ({
           {/* Sessions tab */}
           {settingsTab === 'sessions' && (
           <div style={{ padding: '4px 0' }}>
-            <div style={{ padding: '4px 16px 0', fontSize: '11px', color: '#888' }}>
+            <div style={{ padding: '4px 16px 0', fontSize: '11px', color: HINT_TEXT_COLOR }}>
               Session Preview — the lines under each row's title
             </div>
             <div style={rowStyle}>
@@ -994,11 +1123,11 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
-            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
               None + off shows the title only. A search still shows the line it matched.
             </div>
             <div style={rowStyle}>
-              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: '10px', color: '#888' }}>(hooks)</span></span>
+              <span style={labelStyle} title="Uses Claude Code hooks to detect session state">Session Status <span style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}>(hooks)</span></span>
               <label
                 style={{
                   position: 'relative',
@@ -1015,6 +1144,10 @@ const PopupDefaultExample = ({
                     const enabled = e.target.checked;
                     setSessionStatusHooks(enabled);
                     window.electronAPI.setSessionStatusHooksEnabled(enabled);
+                    setHookHealthNote(null);
+                    // The toggle installs or removes in the background (a
+                    // one-way message); look again once that has run.
+                    setTimeout(refreshHookHealth, 600);
                   }}
                   style={{ opacity: 0, width: 0, height: 0 }}
                 />
@@ -1044,6 +1177,173 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
+            {sessionStatusHooks && hookHealth && (() => {
+              const view = hookHealthView(hookHealth);
+              return (
+                <div style={{ padding: '0 16px 6px', fontSize: '11px' }}>
+                  {view.lines.map((line) => (
+                    <div
+                      key={line}
+                      style={{ color: view.tone === 'ok' ? '#8a8' : '#e0b060', overflowWrap: 'anywhere' }}
+                    >
+                      {line}
+                    </div>
+                  ))}
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px' }}>
+                    <button
+                      style={{
+                        ...smallButtonStyle,
+                        whiteSpace: 'nowrap',
+                        opacity: view.reinstall.enabled && !hookHealthBusy ? 1 : 0.5,
+                        cursor: view.reinstall.enabled && !hookHealthBusy ? 'pointer' : 'default',
+                      }}
+                      title={
+                        view.reinstall.why ||
+                        'Write the hook script again and register it in every account\'s settings.json, as CodeV does at start'
+                      }
+                      disabled={!view.reinstall.enabled || hookHealthBusy}
+                      onClick={reinstallHook}
+                    >
+                      Reinstall
+                    </button>
+                    <button
+                      style={{ ...smallButtonStyle, whiteSpace: 'nowrap' }}
+                      title="Read the hook script and each settings.json again"
+                      disabled={hookHealthBusy}
+                      onClick={() => {
+                        setHookHealthNote(null);
+                        refreshHookHealth();
+                      }}
+                    >
+                      Check again
+                    </button>
+                    {(hookHealthNote || view.reinstall.why) && (
+                      <span style={{ color: HINT_TEXT_COLOR }}>{hookHealthNote || view.reinstall.why}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="A small pill at the top of the screen (under the notch) while a running session waits for you. Click it to switch to that session; hover to list them."
+              >
+                Notch pill when a session needs you
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={notchPill}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setNotchPill(enabled);
+                    window.electronAPI.setNotchPillEnabled(enabled);
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: notchPill ? THEME.primary : '#555',
+                    borderRadius: '11px',
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: notchPill ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: '#fff',
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
+              Needs Session Status on. Click switches to the newest waiting session; hover lists them.
+            </div>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="Claude Code deletes transcripts older than cleanupPeriodDays (its settings.json); after that a session cannot be resumed or read"
+              >
+                Keep a compressed archive of transcripts
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!transcriptArchive?.enabled}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setTranscriptArchive((p) => (p ? { ...p, enabled } : p));
+                    window.electronAPI
+                      .setTranscriptArchiveEnabled(enabled)
+                      .then(setTranscriptArchive)
+                      .catch(() => undefined);
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: transcriptArchive?.enabled ? THEME.primary : '#555',
+                    borderRadius: '11px',
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: transcriptArchive?.enabled ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: '#fff',
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: HINT_TEXT_COLOR }}>
+              Copies every transcript idle for 7+ days into ~/.config/codev/transcript-archive, zstd-compressed
+              (about a fifth of the original size), so a session can still be resumed and read after Claude Code
+              deletes it. The archive only grows: plan on roughly 1 GB per 4.5 GB of transcripts.
+              {transcriptArchive?.lastRun &&
+                ` Last run: ${transcriptArchive.lastRun.archived} copied, ${(
+                  transcriptArchive.lastRun.totalArchiveBytes / 1048576
+                ).toFixed(0)} MB in the archive${transcriptArchive.lastRun.failed ? `, ${transcriptArchive.lastRun.failed} failed` : ''}.`}
+              {transcriptArchive?.running && ' Archiving now…'}
+            </div>
           </div>
           )}
 
@@ -1060,6 +1360,11 @@ const PopupDefaultExample = ({
               Claude Code (Anthropic) accounts — each launches claude with its
               own config dir. Names are renameable labels; folders never move.
             </div>
+            {accountsReadOnly && (
+              <div style={{ padding: '0 16px 6px', fontSize: '11px', color: '#c89030' }}>
+                {accountsLockTip}.
+              </div>
+            )}
             {/* Only after a successful load — avoids flashing while the IPC
                 call is in flight and contradicting an error message. */}
             {accountsLoaded && !accountsError && accounts.length === 0 && (
@@ -1099,7 +1404,7 @@ const PopupDefaultExample = ({
                     {/* Name and folder can diverge (rename never moves
                         folders) — surface the folder when they do. */}
                     {!a.dir.endsWith(`/.claude-${a.label}`) && (
-                      <span style={{ color: '#777' }}>
+                      <span style={{ color: HINT_TEXT_COLOR }}>
                         {` · folder: ${a.dir.replace(/^\/Users\/[^/]+/, '~')}`}
                       </span>
                     )}
@@ -1124,14 +1429,16 @@ const PopupDefaultExample = ({
                       <button
                         style={smallButtonStyle}
                         onClick={() => handleRenameAccount(a.label, renameInput.trim())}
-                        disabled={accountsBusy}
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : undefined}
                       >
                         Save
                       </button>
                       <button
                         style={smallButtonStyle}
                         onClick={() => setRenamingLabel(null)}
-                        disabled={accountsBusy}
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : undefined}
                       >
                         Cancel
                       </button>
@@ -1160,8 +1467,8 @@ const PopupDefaultExample = ({
                           setRenamingLabel(a.label);
                           setRenameInput(a.label);
                         }}
-                        disabled={accountsBusy}
-                        title="Rename the label — the folder never moves"
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : "Rename the label — the folder never moves"}
                       >
                         Rename
                       </button>
@@ -1169,8 +1476,8 @@ const PopupDefaultExample = ({
                         <button
                           style={smallButtonStyle}
                           onClick={() => handleSetDefaultAccount(a.label)}
-                          disabled={accountsBusy}
-                          title="Make bare `claude` resolve to this account"
+                          disabled={accountsLocked}
+                          title={accountsReadOnly ? accountsLockTip : "Make bare `claude` resolve to this account"}
                         >
                           Set default
                         </button>
@@ -1179,8 +1486,8 @@ const PopupDefaultExample = ({
                         <button
                           style={{ ...smallButtonStyle, color: THEME.button.warning }}
                           onClick={() => handleRemoveAccount(a.label)}
-                          disabled={accountsBusy}
-                          title="Unregister only — folder, login & sessions stay on disk; re-add the same name to reattach"
+                          disabled={accountsLocked}
+                          title={accountsReadOnly ? accountsLockTip : "Unregister only — folder, login & sessions stay on disk; re-add the same name to reattach"}
                         >
                           Remove
                         </button>
@@ -1217,7 +1524,8 @@ const PopupDefaultExample = ({
                     <input
                       type="checkbox"
                       checked={!!a.shareMemoryWithAnchor}
-                      disabled={accountsBusy}
+                      disabled={accountsLocked}
+                      title={accountsReadOnly ? accountsLockTip : undefined}
                       onChange={(e) =>
                         setShareMemory(a.label, e.target.checked)
                       }
@@ -1225,6 +1533,19 @@ const PopupDefaultExample = ({
                     />
                     <span>
                       Memory: share with the anchor, per project
+                      {memoryNotAppliedLabels(shellFile.now).has(a.label) && (
+                        <span
+                          style={{
+                            color: THEME.button.warning,
+                            display: 'block',
+                          }}
+                        >
+                          Not applied: ~/.config/codev/accounts.sh on disk has
+                          no memory redirect for "{a.label}" (another CodeV
+                          build wrote it). See the note under Shell
+                          integration.
+                        </span>
+                      )}
                       <span
                         style={{ color: THEME.text.secondary, display: 'block' }}
                       >
@@ -1242,7 +1563,7 @@ const PopupDefaultExample = ({
                     </span>
                   </label>
                   {!shareStatus && (
-                    <div style={{ fontSize: '11px', color: '#777' }}>
+                    <div style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
                       Loading…
                     </div>
                   )}
@@ -1277,7 +1598,7 @@ const PopupDefaultExample = ({
                               {item}
                               <span
                                 style={{
-                                  color: '#777',
+                                  color: HINT_TEXT_COLOR,
                                   marginLeft: '8px',
                                   fontSize: '11px',
                                 }}
@@ -1294,8 +1615,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleShare(a.label, item, 'link')
                                     }
-                                    disabled={accountsBusy}
-                                    title="Symlink to the anchor's copy (stays in sync; existing content is backed up first)"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Symlink to the anchor's copy (stays in sync; existing content is backed up first)"}
                                   >
                                     Link
                                   </button>
@@ -1304,8 +1625,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleShare(a.label, item, 'copy')
                                     }
-                                    disabled={accountsBusy}
-                                    title="Copy the anchor's version as an independent fork"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Copy the anchor's version as an independent fork"}
                                   >
                                     Copy
                                   </button>
@@ -1319,8 +1640,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleUnshare(a.label, item, {})
                                     }
-                                    disabled={accountsBusy}
-                                    title="Remove the link — the anchor's copy is untouched"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Remove the link — the anchor's copy is untouched"}
                                   >
                                     Unlink
                                   </button>
@@ -1332,8 +1653,8 @@ const PopupDefaultExample = ({
                                           restoreBackup: true,
                                         })
                                       }
-                                      disabled={accountsBusy}
-                                      title="Remove the link AND restore the content this account had before sharing"
+                                      disabled={accountsLocked}
+                                      title={accountsReadOnly ? accountsLockTip : "Remove the link AND restore the content this account had before sharing"}
                                     >
                                       Unlink & restore
                                     </button>
@@ -1342,7 +1663,7 @@ const PopupDefaultExample = ({
                               )}
                               {st.state.kind === 'mixed' && (
                                 <span
-                                  style={{ fontSize: '10px', color: '#777' }}
+                                  style={{ fontSize: '10px', color: HINT_TEXT_COLOR }}
                                 >
                                   per-entry — manage via codev account share
                                   --entry
@@ -1366,7 +1687,7 @@ const PopupDefaultExample = ({
                         settings
                         <span
                           style={{
-                            color: '#777',
+                            color: HINT_TEXT_COLOR,
                             marginLeft: '8px',
                             fontSize: '11px',
                           }}
@@ -1380,8 +1701,8 @@ const PopupDefaultExample = ({
                             key={k}
                             style={smallButtonStyle}
                             onClick={() => handleSyncSetting(a.label, k)}
-                            disabled={accountsBusy}
-                            title={`Copy the anchor's ${k} into this account's settings.json`}
+                            disabled={accountsLocked}
+                            title={accountsReadOnly ? accountsLockTip : `Copy the anchor's ${k} into this account's settings.json`}
                           >
                             {k}
                           </button>
@@ -1403,7 +1724,8 @@ const PopupDefaultExample = ({
                   value={anchorNameInput}
                   onChange={(e) => setAnchorNameInput(e.target.value)}
                   placeholder="main"
-                  disabled={accountsBusy}
+                  disabled={accountsLocked}
+                  title={accountsReadOnly ? accountsLockTip : undefined}
                   style={{ ...selectStyle, cursor: 'text', width: '110px' }}
                 />
               </div>
@@ -1421,12 +1743,13 @@ const PopupDefaultExample = ({
               <button
                 style={smallButtonStyle}
                 onClick={handleAddAccount}
-                disabled={accountsBusy}
+                disabled={accountsLocked}
+                title={accountsReadOnly ? accountsLockTip : undefined}
               >
                 Add account
               </button>
             </div>
-            <div style={{ padding: '0 16px 4px', fontSize: '10px', color: '#777' }}>
+            <div style={{ padding: '0 16px 4px', fontSize: '10px', color: HINT_TEXT_COLOR }}>
               Add creates or attaches the folder ~/.claude-&lt;name&gt; — to
               attach an existing custom folder: codev account add &lt;name&gt;
               --dir &lt;folder&gt;
@@ -1437,12 +1760,60 @@ const PopupDefaultExample = ({
               <button
                 style={smallButtonStyle}
                 onClick={handleAccountsShellToggle}
-                disabled={accountsBusy}
+                disabled={accountsLocked}
+                title={accountsReadOnly ? accountsLockTip : undefined}
               >
                 {accountsShellInstalled ? 'Uninstall' : 'Install'}
               </button>
             </div>
 
+            {(() => {
+              const n = shellFileNotice(
+                shellFile.now,
+                shellFile.atLaunch,
+                shellFile.managed,
+              );
+              if (!n) return null;
+              return (
+                <div
+                  style={{
+                    padding: '4px 16px',
+                    fontSize: '11px',
+                    color:
+                      n.level === 'warning'
+                        ? THEME.button.warning
+                        : THEME.text.secondary,
+                  }}
+                >
+                  {n.text}
+                  {n.offerRewrite && (
+                    <button
+                      style={{ ...smallButtonStyle, marginLeft: '8px' }}
+                      disabled={accountsBusy}
+                      onClick={() =>
+                        runAccountOp(async () => {
+                          const r =
+                            await window.electronAPI.regenerateAccountsSh();
+                          if (!r.ok) {
+                            setAccountsNotice('');
+                            setAccountsError(
+                              r.error || 'Failed to rewrite accounts.sh',
+                            );
+                            return;
+                          }
+                          await refreshAccounts();
+                          setAccountsNotice(
+                            'Rewrote ~/.config/codev/accounts.sh — open a new terminal tab for it to take effect.',
+                          );
+                        })
+                      }
+                    >
+                      Rewrite accounts.sh
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {(accountsError || accountsNotice) && (
               <div
                 style={{
@@ -1464,6 +1835,9 @@ const PopupDefaultExample = ({
           </div>
           )}
 
+          {/* Remote access tab */}
+          {settingsTab === 'remote' && <RemoteAccessSettings />}
+
           {/* Shortcuts tab */}
           {settingsTab === 'shortcuts' && (
           <div style={{ padding: '10px 16px' }}>
@@ -1471,7 +1845,7 @@ const PopupDefaultExample = ({
               <span style={{ fontSize: '13px', fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
               <span
                 onClick={handleResetShortcuts}
-                style={{ fontSize: '11px', color: '#888', cursor: 'pointer', textDecoration: 'underline' }}
+                style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer', textDecoration: 'underline' }}
               >
                 Reset
               </span>
@@ -1509,7 +1883,7 @@ const PopupDefaultExample = ({
                     {shortcutError || 'Press keys...'}
                   </div>
                 ) : (
-                  <span style={{ fontSize: '12px', color: THEME.text.secondary, fontFamily: 'monospace' }}>
+                  <span style={{ fontSize: '12px', color: THEME.text.secondary, minWidth: '52px' }}>
                     {acceleratorToDisplay(shortcuts[row.key as keyof typeof shortcuts])}
                   </span>
                 )}
@@ -1535,47 +1909,25 @@ const PopupDefaultExample = ({
                 </span>
               </div>
             ))}
-            <div style={{ borderTop: '1px solid #333', marginTop: '8px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Tab Switching</span>
-              {[
-                { keys: 'Tab', label: 'Projects \u2194 Sessions' },
-                { keys: '\u2303+Tab', label: 'Cycle All Tabs' },
-                { keys: '\u2318+[ / ]', label: 'Prev / Next Tab' },
-                { keys: '\u2318+1/2/3', label: 'Jump to Tab' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ borderTop: '1px solid #333', marginTop: '6px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Selected Session <span style={{ color: '#555' }}>(in Sessions)</span></span>
-              {[
-                { keys: '\u2318+\u2192 / \u2190', label: 'Details Under Row / Close' },
-                { keys: '\u2318+I', label: 'Details Overlay' },
-                { keys: '\u2318+\u21E7+C', label: 'Copy Reference (title + id)' },
-                { keys: 'Right-click', label: 'Copy Menu' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ borderTop: '1px solid #333', marginTop: '6px', paddingTop: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#666' }}>Claude Session Launch <span style={{ color: '#555' }}>(in Projects)</span></span>
-              {[
-                { keys: '\u2318+Enter', label: 'New Claude Session' },
-                { keys: '\u21E7+Enter', label: 'New Claude (CodeV Term)' },
-                { keys: '\u2318+Click', label: 'New Claude Session' },
-              ].map((row) => (
-                <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
-                  <span style={{ fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>{row.keys}</span>
-                  <span style={{ fontSize: '11px', color: '#888' }}>{row.label}</span>
-                </div>
-              ))}
-            </div>
+            {/* Every in-app key, one table per place it works. Keys are
+                written the macOS way (⌃⌥⇧⌘, no "+"), in the UI font: in the
+                monospace font ⌘+O read as ⌘+0. */}
+            {KEY_SECTIONS.map((section, i) => (
+              <div
+                key={section.title}
+                style={{ borderTop: '1px solid #333', marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
+              >
+                <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR }}>
+                  {section.title} {section.where && <span style={{ color: HINT_TEXT_COLOR }}>({section.where})</span>}
+                </span>
+                {section.rows.map((row) => (
+                  <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '1px 0' }}>
+                    <span style={{ fontSize: '11px', color: '#bbb', whiteSpace: 'nowrap' }}>{row.keys}</span>
+                    <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, textAlign: 'right' }}>{row.label}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
           </div>
           )}
 

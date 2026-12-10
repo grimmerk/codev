@@ -120,6 +120,16 @@ Pure CSS in `switcher-ui.tsx`.
 - Perf: scanning 6.7MB of in-memory strings ≈ 5–20ms/query, imperceptible behind a debounce;
   **does not touch the list-refresh path** (that cost is issue #106's IPC/process-scan/
   enrichment — orthogonal).
+- **Order of the results (added after 1.0.102): title hits first.** A session whose title
+  the query hit (a bare word, a PR reference, or a `title:` term — `matchedInTitle` in
+  `session-search.ts`, read off `explainMatch`, the same per-field answer as the row's reason
+  marker) is listed before the sessions that matched only elsewhere; each group keeps the
+  order it had (recency, or match time with "sort by match"). Both paths apply it: the main
+  side ranks before its 100-result cap, so an old title hit is not cut off by newer
+  prompt-only hits (past the cap it tests only sessions whose title is hit, which kept a
+  common word at ~33 ms over 889 sessions instead of 187 ms for a full scan), and the
+  renderer ranks the union, counting a row as a title hit when either side saw it. A saved
+  list being viewed keeps its captured order.
 
 ### 4.3 C1: junk-session folding
 
@@ -144,7 +154,9 @@ proposal, which is kept below as the rejected-options record):
 - Hovering a session row reveals a 📌 button on the right; click toggles; pinned rows show a
   persistent small ★.
 - Top of the Sessions list: a "📌 Pinned (N)" header, rows fully reuse the existing session
-  row (status dot / badges / PR / title all intact).
+  row (status dot / badges / PR / title all intact). The header heads the zone: while a
+  search covers the whole list (pins inline among the results) it is not shown; in the
+  pinned-only scope it stays and counts the matches, `Pinned (2 of 5)` (QA, 2026-12).
 - **Zone-only, not dual placement**: pinning MOVES the session into the zone; the timeline
   keeps no duplicate. (User verdict during PR #136 live testing: the duplicate was more noise
   than signal. The original proposal — and Notion's favorites — kept both.)
@@ -167,13 +179,66 @@ proposal, which is kept below as the rejected-options record):
   (pinning is an explicit "keep this"); pins outside the loaded window are appended to the
   timeline when ungrouped, so no mode can drop them.
 - Unpin: click 📌 again, or `⌘D` on the selected row.
-- Named groups are v2 (the schema already keeps a `group?` field).
+- Unpin all (added after 1.0.102): the `unpin all` chip in the pinned header, clicked twice
+  (the first click arms it as `unpin all N?` for 4 s). It removes exactly the N pins on screen,
+  in every account, in one store write (`unpinManyInFile`, through the same refuse-on-unreadable
+  path as every other mark change), so a pin made in the meantime survives. An
+  `Unpinned N sessions · Undo` line then stays for 10 s; Undo puts the same records back
+  (original `pinnedAt`), except a session that is pinned or hidden when Undo is pressed (the
+  check is on the store as it is then, so a pin made and removed again inside the 10 s is
+  restored too), and turns `only` back on if it was on.
+- **Named pin groups** (item 18, "bookmark group"; added after 1.0.102). Detail below.
+
+**Pin groups — model and UI:**
+- **A group is the `group` name each pin carries; there is no list of groups.** The set of
+  groups is derived from the pins (`groupNamesOf` in `src/pin-groups.ts`). Two reasons:
+  1. *Compatibility with the released build.* The `group` field has been in the file since v1
+     and every released build preserves it, so a store written with groups is still a fixed
+     point of an older build's `normalizeMarks`, and that build keeps accepting writes. A new
+     top-level `groups` array would be dropped by an older normalizer, and the authority rule
+     (`atomic-json-store.ts`: refuse any store this build would rewrite) would then refuse
+     every pin / unpin / hide from the older build until it is updated.
+  2. *No empty-group state.* A group exists while a pin is in it. "Create a group" is moving a
+     pin into a new name; when its last pin leaves, the group is gone.
+- `normalizeMarks` is unchanged, so a read stays its own fixed point (the PR #147 lesson).
+  Names are cleaned when WRITTEN (`cleanGroupName`: whitespace runs collapse, cap 60, trim
+  again), never on read; every comparison goes through one key, `groupKeyOf` (trimmed), so a
+  hand-edited `" work "` is the group `work` for display, rename, delete and search alike.
+- Store transitions (`session-marks.ts`), all through the one `mutateSessionMarks` path:
+  `withPinGroup` (assign; blank = ungroup; a name differing only in case joins the existing
+  group's spelling instead of making a twin), `withRenamedGroup` (onto a name in use = merge;
+  a blank new name changes nothing), `withoutGroup` (delete = ungroup, **never unpins**).
+  `withPin` keeps the group of an already-pinned session; unpin-all's undo restores groups,
+  since it puts the whole pin record back.
+- Zone layout (`groupPinnedRows` in `session-list-view.ts`, pure): **ungrouped pins first**,
+  with no sub-header, right under `📌 Pinned`; then each group, in case-insensitive name
+  order, under `▾ name (N)`; recency order inside each section. Ungrouped first because that
+  is where a new pin lands (pinning puts the row right under the header, not below every
+  group) and because a user who never names a group sees exactly the zone they had before.
+- Each group folds on its own (`▸`); the fold state is a list of names in localStorage
+  (`codev-pin-groups-collapsed`). A folded group keeps its header and count; its rows leave the
+  list but search still finds them, and the flat (ungrouped) mode and every scope ignore group
+  folds — so the "no browse state hides a pin" rule above still holds: folded, never invisible.
+- Group header chips: `rename` (dialog; a name in use merges), `ungroup` and `unpin N` (both
+  two-step like `unpin all`; `unpin N` shares its undo line).
+- Assigning: `⌘G` on the selected row, or the row's right-click menu (`Move to group…`, up to
+  five one-click `Move to <group>` items, `Remove from group`). The picker takes a new name or
+  an existing group (↑↓ Enter), says what Enter will do, and on an **unpinned** row pins it
+  straight into the group in one write (`pin-session` takes an optional `group`). Moving a pin
+  into a folded group unfolds it, so the row does not vanish.
+- Search: `group:<text>` matches the pin's group name (substring, like the other fields).
+  Only the renderer can judge it (the pin store lives there), so it joins `is:` as a
+  renderer-only term; `mainSideQuery` / `rendererOnlyQuery` in `session-search.ts` are the one
+  place that splits a query between the two sides.
+- Not done: no keyboard path to fold / rename / delete a group (the header chips are
+  mouse-first; the search box keeps focus); groups are not shown inside the `only` scope or
+  while searching (both list pins flat).
 
 **Store (deviation from the handoff [REC], justified: multi-account era + hidden list too):**
 - Single file `~/.config/codev/session-marks.json` (one per machine, cross-account;
   `~/.config/codev/` already hosts the accounts registry):
   ```json
-  { "pins": { "<sessionId>": { "pinnedAt": "…", "cwd": "…", "accountLabel": "…", "group": null } },
+  { "pins": { "<sessionId>": { "pinnedAt": "…", "cwd": "…", "accountLabel": "…", "group": null | "<group name>" } },
     "hidden": ["<sessionId>", "…"] }
   ```
 - `fs.watch` on that file, same pattern as the status files (`session-status-hooks.ts` is the template).
@@ -352,6 +417,16 @@ Claude Code records the link itself on every copied line:
 A root transcript has zero such lines, so a single extra grep pattern in the enrichment
 scan yields an exact child → parent map. No heuristics.
 
+**Step C1 is built (2026-12-10, refs #142): the relation is shown, nothing is migrated.**
+The mark is in the head of a child transcript — measured over 440 transcripts in both
+accounts: 96 carry it, its first occurrence at most 4.6 KB into the file (median
+1.9 KB) — so the enrichment scan reads the first 64 KB once per session rather than
+grepping the file, and caches the parent (`src/cli/forked-from.ts`). The **first** mark
+is the direct parent: 37 grandchildren name their own parent at the head, not the root;
+2 of 96 files carry a different id further down, which is ignored. The details view
+(`⌘I` / `⌘→`) shows "Branched from <parent title> (<id>)", and a click selects the parent.
+Pins, counts and the list's order are untouched (C2/C3 are still open).
+
 **The part that breaks CodeV: the transcript is copied, `history.jsonl` is not.** The
 child's pre-branch prompts exist only in the transcript, while the session list is built
 from `history.jsonl`. Four consequences:
@@ -469,6 +544,9 @@ first prompt) is invisible to `detectActiveSessions`, so a row for it reads as n
 a click *resumes* it — a second process for the same id. Saved-list members and pin
 placeholders now take their running state from the join as well, and viewing a list refreshes
 it. The general fix — feeding the join into active detection itself — is #142 C0 territory.
+**Update 2026-12-10 (#149):** `detectActiveSessions` now gives such a session a row of its own
+from its registration and transcript, with an exact pid, so a click switches to it instead of
+resuming a second copy.
 
 **What the row shows.** By default, nothing extra: the live scope is a "running sessions
 only" browse, and the one figure that says whether there is a problem — the total memory —
@@ -488,6 +566,15 @@ keep it that way for now: a synthetic main-list row would be nearly blank (`code
 dot`) until `forkedFrom` is read, and the honest presentation is the generation chain — the
 child under its parent's lineage, with the parent's title — which is #142 C2/C3. The precise
 repro and the interim option are in #149; the workaround today is the live scope.
+**Update 2026-12-10 (#149): the interim option is taken.** The main list now has a row for a
+running session with no history line — a `/branch` child before its first prompt, a session
+after `/clear`, a session nothing has been typed into — built from its registration and its
+transcript. It is not blank: a `/branch` child's transcript already holds its title
+(`custom-title`) and the prompts copied from the parent. It carries the live dot, which the
+parent (or, after `/clear`, the old session) no longer does; the row goes when the process
+exits or moves to another id. The `codev session` CLI already listed these from the same
+registration; both now build the base row with one function (`sessionFromRegistration` in
+`src/cli/session-identity.ts`). The lineage display (#142 C2/C3) is still open.
 
 **An untrusted store is reported, not repaired.** When the lists file exists but its
 normalization is not a no-op (hand-edited, or a hypothetical future format change), the UI
@@ -495,6 +582,18 @@ says so with what the file holds — "N lists / M sessions inside; fix or remove
 of silently showing an empty list, which read as "my list was deleted" in a live test. It is
 never rewritten from the UI: that would be an exception to the read-authority rule for a case
 no released build produces, and a real format change is a versioned migration's job.
+
+
+### 4.9 `by project` — group the list by project (issue #153)
+
+A chip `by project` beside the scope chips, off by default and remembered (`localStorage` `codev-sessions-by-project`). It changes the order, not which sessions show, so it is not a scope and applies inside whichever scope or search is active. Measured before building (#153): two out of three neighbouring rows of the recency list belong to different projects.
+
+- **Order.** Groups in the order of their first row in the list as it already is: newest project first while browsing; with `by match` on during a search, the project of the best match first. Inside a group, rows keep that order. Header: `▾ name · N · <last activity> · ● <running>`.
+- **Where it applies.** The timeline, search results, the live scope and a saved list (captured order kept inside each group). **Not** the pinned zone or the pinned-only scope — pins are cross-project by nature; the zone stays on top, flat, as §4.4 lays it out — and **not** the minor fold: minors stay one fold after the last group (the issue's sketch had the fold inside each group; one fold keeps a single "N minor sessions" line instead of one per project, and can be revisited).
+- **Folding.** Click a header, or `←` on a row to fold its project and `→` on the row right under a folded header to unfold it (only with an empty search box: with text, the arrows move the caret). Folds last for the app run, not across restarts — expanded by default, as the issue chose, because folding hides the newest session.
+- **Key, first cut.** One level, the folder name the row shows (`projectGroupKey`). Two folders with the same name share a group; sessions started in `~/git` itself form one `git` group (#153 open question 1, left at one level).
+- **One mechanism, a key as parameter** (#153 open question 2): `groupRowsBy(rows, keyOf)` in `src/row-groups.ts`. Folding a `/branch` chain under its task (§4.7, #142 C1/C3) is the same shape with another key and should call it. The pinned zone's named groups (`groupPinnedRows`) are not this: name-ordered, ungrouped first, and the user's own labels.
+- Pure and tested: `src/row-groups.test.ts` (the grouping, the `←`/`→` targets, and `buildSessionListView` with the chip in every scope).
 
 ## 5. Batch 2 — structural investments
 
@@ -517,6 +616,18 @@ no released build produces, and a real format change is a versioned migration's 
   text blocks only; files can be tens of MB (tail-read + paginate).
 
 ### 5.2 A2: FTS5 full-text index (full version, no rg stopgap)
+
+> **Built 2026-12-10, with a different engine — see `docs/transcript-search-design.md`.**
+> Open question 8 of issue #144 was answered *yes* (grimmer's request: full-text search over
+> what was said, in Rust). The shipped design keeps this section's extraction rules, CJK
+> bigrams, byte-offset increments and `forkedFrom` dedupe, and changes three things, each with
+> its reason in that document's §8: the engine is a Rust sidecar (`native/codev-index`,
+> tantivy) instead of better-sqlite3 + FTS5 — the corpus had grown from 894 MB to 7.2 GB of
+> top-level transcripts, and a separate process keeps the parse off Electron's main thread;
+> deleted transcripts are **removed** from the index rather than archived (privacy); and the
+> ranking is BM25 of the best message, without a recency factor yet. The query term is
+> `text:` — a separate result mode, because the index cannot be part of the one synchronous
+> matcher (§4.6). The bullets below are the original plan, kept for the reasoning.
 
 - Engine: **better-sqlite3 (already a dependency) + FTS5**. DB at `~/.config/codev/search-index.db`.
 - Schema sketch: `messages(session_id, account, project, role, ts, text)` + an FTS5 virtual
@@ -543,7 +654,9 @@ no released build produces, and a real format change is a versioned migration's 
   "skip lines whose `forkedFrom.sessionId` is already indexed" is exact. (This note used to
   say only `--fork-session` creates duplicates; that was wrong.)
 - Expired sessions (transcript already cleaned up): the index keeps the text → results get an
-  "expired" badge (readable, not resumable).
+  "expired" badge (readable, not resumable). The badge itself shipped without the index (#135):
+  a row whose transcript no account has shows `expired` and refuses a resume; see
+  `claude-session-integration-design.md` § "Data Retention".
 
 ## 6. Batch 3 — add by feel
 
@@ -603,4 +716,5 @@ no released build produces, and a real format change is a versioned migration's 
 - ~~`session-marks.json` single file vs. the handoff's `~/.claude/codev-status/pinned.json`~~ —
   **settled**: single cross-account file at `~/.config/codev/session-marks.json` (shipped).
 - Whether C4 v1 card and v2 pane ship together: judge by effort at the time.
-- Whether FTS indexes thinking blocks: v1 no (size/noise), keep a flag.
+- Whether FTS indexes thinking blocks: v1 no (size/noise), keep a flag. **Decided 2026-12-10: no** (not indexed;
+  `docs/transcript-search-design.md` §4 lists what is and is not, and why).

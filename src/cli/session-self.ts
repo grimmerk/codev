@@ -20,7 +20,7 @@
  * cannot be tied to its process is not used, and two that both can are a
  * refusal.
  */
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -46,10 +46,20 @@ export interface Registration {
   status: string;
   /** `interactive`, …; '' when the file has none. */
   kind: string;
+  /**
+   * What started the session: `cli` (a terminal), `claude-vscode`,
+   * `claude-desktop`, …; '' when the file has none.
+   */
+  entrypoint: string;
   /** Epoch ms; 0 when the file has none. */
   startedAt: number;
   /** Epoch ms of the registration's last write; 0 when the file has none. */
   updatedAt: number;
+  /**
+   * The Unix socket other sessions message this one through
+   * (`SendMessage` to `uds:<path>`); '' when the file has none.
+   */
+  messagingSocketPath: string;
   accountLabel: string;
   accountDir: string;
 }
@@ -203,8 +213,10 @@ export const registrationFrom = (
     name: str(r.name),
     status: str(r.status),
     kind: str(r.kind),
+    entrypoint: str(r.entrypoint),
     startedAt: num(r.startedAt),
     updatedAt: num(r.updatedAt),
+    messagingSocketPath: str(r.messagingSocketPath),
     accountLabel: account.label,
     accountDir: account.dir,
   };
@@ -266,47 +278,185 @@ export const readAllRegistrations = (
 };
 
 /**
- * The given processes as `ps` sees them now, keyed by pid; a pid that is not
- * running is absent. One `ps` call for all of them.
+ * The one process listing the running rule reads: every process, with the
+ * columns `parsePsLine` takes. `ps -p <pids>` with the same columns looked
+ * cheaper and is not: on macOS it costs as much for two pids as for fifty,
+ * and two to three times what listing every process does (measured
+ * 2026-12-10 at load ~30, 50 registered pids, ~1,080 processes: `-p` 182–195
+ * ms median, `-axo` 61–97 ms). The terminal badges walk the same listing
+ * (`terminal-detect.ts`), so in the app one run answers both.
  */
-export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
+export const PROCESS_LISTING_ARGS = ['-axo', 'pid=,ppid=,lstart=,comm='];
+
+/** `lstart` in the form a registration's `procStart` has: UTC, in the C locale. */
+const psEnv = (): NodeJS.ProcessEnv => ({ ...process.env, TZ: 'UTC', LC_ALL: 'C' });
+
+/** Only the requested pids of a listing; a pid that is not running is absent. Pure. */
+const pick = (all: Map<number, ProcessInfo>, pids: number[]): Map<number, ProcessInfo> => {
   const found = new Map<number, ProcessInfo>();
-  if (pids.length === 0) return found;
-  const ps = (list: number[]): { text: string; failed: boolean } => {
-    try {
-      return {
-        text: execFileSync(
-          'ps',
-          ['-o', 'pid=,ppid=,lstart=,comm=', '-p', list.join(',')],
-          {
-            encoding: 'utf-8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-            env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
-          },
-        ),
-        failed: false,
-      };
-    } catch (e) {
-      // `ps` exits 1 when a pid is not running, and still prints the others.
-      return { text: String((e as { stdout?: unknown }).stdout ?? ''), failed: true };
-    }
-  };
-  let { text, failed } = ps(pids);
-  // A pid macOS cannot have (`process id too large`) fails the WHOLE call
-  // with nothing printed: ask one pid at a time rather than report every
-  // session as stopped because of one odd file name.
-  if (failed && !text.trim() && pids.length > 1) {
-    text = pids.map((pid) => ps([pid]).text).join('\n');
-  }
-  for (const line of text.split('\n')) {
-    const info = parsePsLine(line);
-    if (info) found.set(info.pid, info);
+  for (const pid of pids) {
+    const info = all.get(pid);
+    if (info) found.set(pid, info);
   }
   return found;
 };
 
 /**
+ * The given processes as `ps` sees them now, keyed by pid; a pid that is not
+ * running is absent. One `ps` call (`PROCESS_LISTING_ARGS`) for all of them.
+ */
+export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
+  if (pids.length === 0) return new Map();
+  let text = '';
+  try {
+    text = execFileSync('ps', PROCESS_LISTING_ARGS, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+      env: psEnv(),
+    });
+  } catch (e) {
+    // Whatever it printed before failing is still what it saw.
+    text = String((e as { stdout?: unknown }).stdout ?? '');
+  }
+  return pick(processesFromPs(text), pids);
+};
+
+/** Every `pid ppid lstart comm` line of a `ps` output, keyed by pid. Pure. */
+export const processesFromPs = (
+  text: string,
+  into: Map<number, ProcessInfo> = new Map(),
+): Map<number, ProcessInfo> => {
+  for (const line of text.split('\n')) {
+    const info = parsePsLine(line);
+    if (info) into.set(info.pid, info);
+  }
+  return into;
+};
+
+/** What one listing run gave: its stdout, and the `execFile` callback's error (null when it ran). */
+export interface ListingRun {
+  stdout: string;
+  error: { killed?: unknown; code?: unknown; signal?: unknown } | null;
+}
+
+/** Run `ps PROCESS_LISTING_ARGS` without blocking. Never rejects. */
+export const runProcessListing = (timeoutMs: number): Promise<ListingRun> =>
+  new Promise((resolve) => {
+    try {
+      execFile(
+        'ps',
+        PROCESS_LISTING_ARGS,
+        { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: psEnv() },
+        (err, stdout) =>
+          resolve({ stdout: typeof stdout === 'string' ? stdout : '', error: err ?? null }),
+      );
+    } catch (err) {
+      resolve({
+        stdout: '',
+        error: err && typeof err === 'object' ? (err as ListingRun['error']) : {},
+      });
+    }
+  });
+
+/** A listing usable as an answer: it ran without an error and listed at least one process. */
+const usable = (run: ListingRun): boolean =>
+  !run.error && typeof run.stdout === 'string' && processesFromPs(run.stdout).size > 0;
+
+export type SharedListing = (
+  timeoutMs: number,
+  options?: { maxAgeMs?: number },
+) => Promise<ListingRun>;
+
+/**
+ * One listing for every caller that asks within `ttlMs` of a good one, and
+ * one run for every caller that asks while a run is in flight: on a window
+ * open, the running check, the terminal badges and (in the background) the
+ * notch pill each used to start their own `ps`.
+ *
+ * Only a usable listing is kept; after a failure the next caller runs again.
+ * `maxAgeMs: 0` (a caller that must see the processes as they are now)
+ * skips the kept listing but not a run already in flight — that one started
+ * after the caller asked, so it is not older than the question.
+ */
+export const createSharedListing = (
+  run: (timeoutMs: number) => Promise<ListingRun>,
+  ttlMs: number,
+  now: () => number = Date.now,
+): SharedListing & { clear(): void } => {
+  let kept: { at: number; run: ListingRun } | null = null;
+  let inFlight: Promise<ListingRun> | null = null;
+  let generation = 0;
+  const shared = (timeoutMs: number, options: { maxAgeMs?: number } = {}) => {
+    const maxAge = options.maxAgeMs ?? ttlMs;
+    if (kept && now() - kept.at < maxAge) return Promise.resolve(kept.run);
+    if (inFlight) return inFlight;
+    const started = now();
+    const gen = generation;
+    const p = run(timeoutMs).then(
+      (r) => r,
+      (err): ListingRun => ({ stdout: '', error: err && typeof err === 'object' ? err : {} }),
+    );
+    inFlight = p;
+    void p.then((r) => {
+      if (gen !== generation) return; // cleared meanwhile
+      if (inFlight === p) inFlight = null;
+      // Stamped with when it STARTED: the processes are as old as the run.
+      if (usable(r)) kept = { at: started, run: r };
+    });
+    return p;
+  };
+  return Object.assign(shared, {
+    clear: () => {
+      generation++;
+      kept = null;
+      inFlight = null;
+    },
+  });
+};
+
+/**
+ * How long one listing answers for the app. A window open asks for the
+ * running check and then, once that answer is back, for the badges; 2 s
+ * covers that sequence and is far below how long a session lives.
+ */
+export const PROCESS_LISTING_TTL_MS = 2000;
+
+/** The app's shared listing (the CLI runs once and uses `readProcesses`). */
+export const sharedProcessListing = createSharedListing(
+  runProcessListing,
+  PROCESS_LISTING_TTL_MS,
+);
+
+/**
+ * `readProcesses` without blocking: for the app's main process, where a
+ * synchronous `ps` would freeze the window. Read from the shared listing.
+ * `failed` is true only when `ps` could not answer at all (it could not
+ * start, timed out, or listed nothing — a process table is never empty) —
+ * then nobody knows which pids run, and the caller must not read the empty
+ * map as "nothing is running". A pid that is simply not running is absent.
+ */
+export const readProcessesAsync = async (
+  pids: number[],
+  timeoutMs = 10000,
+  options: { maxAgeMs?: number; listing?: SharedListing } = {},
+): Promise<{ processes: Map<number, ProcessInfo>; failed: boolean }> => {
+  if (pids.length === 0) return { processes: new Map(), failed: false };
+  const ran = await (options.listing ?? sharedProcessListing)(timeoutMs, {
+    maxAgeMs: options.maxAgeMs,
+  });
+  if (ran.error) return { processes: new Map(), failed: true };
+  const all = processesFromPs(ran.stdout);
+  if (all.size === 0) return { processes: new Map(), failed: true };
+  return { processes: pick(all, pids), failed: false };
+};
+
+/**
  * Is the process this registration describes still running? Pure.
+ *
+ * THE rule for "running" — the `codev session` CLI and the app's Sessions
+ * tab (`joinLiveSessions`, `detectActiveSessions`) all ask this function, so
+ * the two views cannot list different sessions as running (#175).
  *
  * The pid being alive is not enough: pids are reused, and a leftover file of
  * a dead session would then pass for a running one. The registration's
@@ -316,19 +466,38 @@ export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
  * which `self` can still satisfy through the environment.
  */
 export const isLive = (
-  reg: Registration,
-  proc: ProcessInfo | undefined,
+  reg: Pick<Registration, 'pid' | 'procStart'>,
+  proc: Pick<ProcessInfo, 'pid' | 'startUtc'> | undefined,
 ): boolean => {
   if (!proc || proc.pid !== reg.pid) return false;
   return !!reg.procStart && squash(reg.procStart) === squash(proc.startUtc);
 };
 
-/** The registrations whose process is running now. */
+/**
+ * Does this registration name a session a person works in? Not when Claude
+ * Code was started programmatically: a `claude -p` one-shot registers too
+ * (measured on 2.1.329: `entrypoint` `sdk-cli`, while it runs), as do the
+ * Agent SDK's processes (`sdk-ts`, `sdk-py`). The app's live view never
+ * listed a `-p` run (`isSessionArgs`); this is the same decision made from
+ * the file, so the CLI, which reads no command lines, makes it too. Pure.
+ */
+export const isInteractiveRegistration = (reg: { entrypoint: string }): boolean =>
+  !reg.entrypoint.startsWith('sdk-');
+
+/**
+ * The registrations whose process is running now, one-shots left out unless
+ * `includeOneShots`: a list hides a `claude -p --resume` run, but whatever
+ * decides that a session is NOT running (and may be given one more turn)
+ * must still see it.
+ */
 export const liveRegistrations = (
   accounts: IdentityAccount[],
   processes: (pids: number[]) => Map<number, ProcessInfo> = readProcesses,
+  opts: { includeOneShots?: boolean } = {},
 ): Registration[] => {
-  const all = readAllRegistrations(accounts);
+  const all = readAllRegistrations(accounts).filter(
+    (r) => opts.includeOneShots || isInteractiveRegistration(r),
+  );
   const procs = processes([...new Set(all.map((r) => r.pid))]);
   return all.filter((r) => isLive(r, procs.get(r.pid)));
 };

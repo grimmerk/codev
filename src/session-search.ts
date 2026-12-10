@@ -25,7 +25,8 @@ export type ScopedField =
   | 'msg'
   | 'project'
   | 'account'
-  | 'recap';
+  | 'recap'
+  | 'group';
 
 const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'title',
@@ -34,6 +35,18 @@ const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'project',
   'account',
   'recap',
+  'group',
+]);
+
+/**
+ * Scoped fields only the renderer can judge: `group:` reads the pin store,
+ * which lives there (item 18). Together with `is:` these are the terms the
+ * main-side search leaves out and the renderer applies to what comes back —
+ * both sides split a query through `mainSideQuery` / `rendererOnlyQuery`, so
+ * the two halves cannot disagree about which term belongs to whom.
+ */
+const RENDERER_ONLY_FIELDS: ReadonlySet<ScopedField> = new Set<ScopedField>([
+  'group',
 ]);
 const HAS_VALUES: ReadonlySet<string> = new Set([
   'pr',
@@ -84,6 +97,15 @@ export interface ParsedQuery {
   /** `before:` — sessions last active before this epoch ms. */
   before?: number;
   /**
+   * `text:` values (lowercased): words to find in what was SAID in the
+   * transcripts — user and assistant prose — through the full-text index
+   * (native/codev-index). Deliberately not a `ScopedField`: the index is a
+   * separate process the synchronous matcher cannot ask, so `compileQuery`
+   * never sees these and a `text:` query is a separate result mode (see
+   * `hasFullText` and docs/transcript-search-design.md).
+   */
+  text: string[];
+  /**
    * Terms recognised as operators whose value could not be used
    * (`after:soon`, `has:tea`, `title:`). Dropped from matching and reported,
    * so the search box can say so rather than silently ignoring them.
@@ -97,8 +119,23 @@ export const emptyQuery = (): ParsedQuery => ({
   prRefs: [],
   has: [],
   is: [],
+  text: [],
   ignored: [],
 });
+
+/** Does the query ask the full-text index (`text:`)? Then results come from it. */
+export const hasFullText = (q: ParsedQuery): boolean => q.text.length > 0;
+
+/**
+ * The query the index binary runs: every `text:` value, ANDed; a value with
+ * a space in it (`text:"billing retry"`) stays together as a phrase.
+ */
+export const fullTextQueryOf = (q: ParsedQuery): string =>
+  q.text
+    .map((v) => v.replace(/"/g, ' ').trim())
+    .filter(Boolean)
+    .map((v) => (/\s/.test(v) ? `"${v}"` : v))
+    .join(' ');
 
 /** True when nothing in the query constrains the result. */
 export const isEmptyQuery = (q: ParsedQuery): boolean =>
@@ -251,6 +288,7 @@ const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'is',
   'after',
   'before',
+  'text',
 ]);
 
 /** Is this token itself an operator (`is:live`), rather than a plain value? */
@@ -337,6 +375,9 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
       const v = IS_ALIASES[value] ?? value;
       if (IS_VALUES.has(v)) q.is.push(v);
       else q.ignored.push(shown);
+    } else if (key === 'text') {
+      if (value.replace(/"/g, '').trim()) q.text.push(value);
+      else q.ignored.push(shown);
     } else if (key === 'after' || key === 'before') {
       const t = parseQueryDate(value, now);
       if (t === null) q.ignored.push(shown);
@@ -370,6 +411,8 @@ export interface QueryTarget {
   hasPr?: boolean;
   isLive?: boolean;
   isPinned?: boolean;
+  /** The pin's group name (`groupKeyOf`), for `group:`; absent when ungrouped or unpinned. */
+  group?: string;
   lastTimestamp?: number;
   /**
    * The repos this session is known to be about (`owner/repo`, any case):
@@ -544,6 +587,23 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
   return { test, query };
 };
 
+/** The part of a query the main-side search can judge (everything but `is:` and `group:`). */
+export const mainSideQuery = (q: ParsedQuery): ParsedQuery => ({
+  ...q,
+  is: [],
+  fields: q.fields.filter((f) => !RENDERER_ONLY_FIELDS.has(f.field)),
+});
+
+/**
+ * The rest: what the renderer must still apply to a main-side match — `is:`
+ * and `group:`. Null when the query has none, so the caller can skip it.
+ */
+export const rendererOnlyQuery = (q: ParsedQuery): ParsedQuery | null => {
+  const fields = q.fields.filter((f) => RENDERER_ONLY_FIELDS.has(f.field));
+  if (q.is.length === 0 && fields.length === 0) return null;
+  return { ...emptyQuery(), is: [...q.is], fields };
+};
+
 /**
  * Strings worth highlighting in a matched row: bare words, scoped values, and
  * the `#N` / `/pull/N` spellings of each PR reference. Highlighting is
@@ -551,7 +611,11 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
  * for another reason — so it deliberately does not re-run the matcher.
  */
 export const highlightNeedles = (q: ParsedQuery): string[] => {
-  const out = [...q.words, ...q.fields.map((f) => f.value)];
+  // A `group:` value names the pin's group, which is not text on the row.
+  const out = [
+    ...q.words,
+    ...q.fields.filter((f) => f.field !== 'group').map((f) => f.value),
+  ];
   for (const r of q.prRefs) {
     out.push(`#${r.number}`, `/pull/${r.number}`, `/issues/${r.number}`);
   }
@@ -763,6 +827,39 @@ export const explainMatch = (
   }
   if (q.words.some((w) => matchesSessionId(t.sessionId, w))) out.add('id');
   return [...out];
+};
+
+/**
+ * Did the query's own terms hit this session's TITLE? Search results list
+ * those first (a plain query matches titles, prompts, branch, project … and a
+ * title hit is the strongest signal of "this is the session I mean").
+ *
+ * Read off `explainMatch` — the same per-field answer the row's "why is this
+ * here" marker shows — rather than a second matcher: two implementations of
+ * "does this match" are what drifted in PR #137 and #147. A bare word or PR
+ * reference found in the title counts, and so does a `title:` term (every
+ * row of a `title:` query is a title hit, so the order is then unchanged).
+ */
+export const matchedInTitle = (
+  title: string | undefined,
+  q: ParsedQuery,
+  repos?: string[],
+): boolean =>
+  !!title &&
+  explainMatch({ sessionId: '', text: '', title, repos }, q).includes('title');
+
+/**
+ * Stable partition for search results: rows whose title matched first, then
+ * the rest, each group in the order it came in (recency, or match time).
+ */
+export const titleMatchesFirst = <T>(
+  rows: readonly T[],
+  inTitle: (row: T) => boolean,
+): T[] => {
+  const hits: T[] = [];
+  const rest: T[] = [];
+  for (const row of rows) (inTitle(row) ? hits : rest).push(row);
+  return [...hits, ...rest];
 };
 
 /**

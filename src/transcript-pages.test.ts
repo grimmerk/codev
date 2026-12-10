@@ -1,0 +1,286 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  isReadableTranscriptFile,
+  isReadableTranscriptPath,
+  itemsFromRecord,
+  MAX_PARSE_BYTES,
+  readTranscriptPage,
+  readTranscriptTail,
+  toolSummary,
+  TranscriptItem,
+} from './transcript-pages';
+
+// Record shapes copied from real transcripts: `message` comes BEFORE the
+// top-level `type` (codev-live-test-lessons: a fixture that put `type` first
+// once passed every test and matched nothing real).
+let n = 0;
+const ts = () => `2026-12-01T00:00:${String(n % 60).padStart(2, '0')}.000Z`;
+const userText = (text: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    parentUuid: null,
+    isSidechain: false,
+    message: { role: 'user', content: text },
+    type: 'user',
+    uuid: `u${++n}`,
+    timestamp: ts(),
+    ...extra,
+  });
+const assistant = (content: unknown[], extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    parentUuid: 'p',
+    isSidechain: false,
+    message: { model: 'm', id: 'msg', type: 'message', role: 'assistant', content },
+    type: 'assistant',
+    uuid: `a${++n}`,
+    timestamp: ts(),
+    ...extra,
+  });
+const toolUse = (id: string, name: string, input: unknown) =>
+  assistant([{ type: 'tool_use', id, name, input }]);
+const toolResult = (id: string, content: unknown, isError = false) =>
+  JSON.stringify({
+    parentUuid: 'p',
+    isSidechain: false,
+    message: { role: 'user', content: [{ tool_use_id: id, type: 'tool_result', content, is_error: isError }] },
+    type: 'user',
+    uuid: `r${++n}`,
+    timestamp: ts(),
+  });
+const bookkeeping = () => JSON.stringify({ type: 'custom-title', customTitle: 'x', sessionId: 's' });
+
+let dir: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-transcript-pages-'));
+});
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+const write = (name: string, lines: string[], trailingNewline = true): string => {
+  const f = path.join(dir, name);
+  fs.writeFileSync(f, lines.join('\n') + (trailingNewline ? '\n' : ''));
+  return f;
+};
+
+/** Every page from the end back to the start, stitched oldest first. */
+const allPages = (file: string, opts: { maxItems: number; chunkBytes: number }) => {
+  let page = readTranscriptPage(file, opts);
+  const items: TranscriptItem[] = [...page.items];
+  const results = { ...page.results };
+  let pages = 1;
+  while (!page.atStart) {
+    const before = page.start;
+    page = readTranscriptPage(file, { ...opts, before });
+    // Each page must end exactly where the previous one started.
+    expect(page.end).toBe(before);
+    items.unshift(...page.items);
+    Object.assign(results, page.results);
+    pages++;
+  }
+  return { items, results, pages };
+};
+
+describe('itemsFromRecord', () => {
+  it('keeps spoken text, shows tool calls, hides thinking and harness records', () => {
+    const think = itemsFromRecord(JSON.parse(assistant([{ type: 'thinking', thinking: 'secret' }])), 0);
+    expect(think.items).toEqual([]);
+    const meta = itemsFromRecord(JSON.parse(userText('caveat', { isMeta: true })), 0);
+    expect(meta.items).toEqual([]);
+    const side = itemsFromRecord(JSON.parse(toolUse('t1', 'Bash', { command: 'ls' }) .replace('"isSidechain":false', '"isSidechain":true')), 0);
+    expect(side.items).toEqual([]);
+    const wrapper = itemsFromRecord(JSON.parse(userText('<local-command-stdout>hi</local-command-stdout>')), 0);
+    expect(wrapper.items).toEqual([]);
+    const reminder = itemsFromRecord(JSON.parse(userText('hello <system-reminder>noise</system-reminder>')), 7);
+    expect(reminder.items).toEqual([{ kind: 'user', id: '7:t', timestamp: expect.any(String), text: 'hello' }]);
+  });
+
+  it('turns a tool call into one collapsed item and its result into a keyed entry', () => {
+    const use = itemsFromRecord(JSON.parse(toolUse('toolu_1', 'Bash', { command: 'git status\ngit log', description: 'd' })), 3);
+    expect(use.items).toHaveLength(1);
+    expect(use.items[0]).toMatchObject({ kind: 'tool', name: 'Bash', summary: 'git status', toolUseId: 'toolu_1' });
+    const res = itemsFromRecord(JSON.parse(toolResult('toolu_1', [{ type: 'text', text: 'clean' }], true)), 9);
+    expect(res.items).toEqual([]);
+    expect(res.results).toEqual({ toolu_1: { text: 'clean', isError: true } });
+  });
+
+  it('marks a compaction instead of showing its summary', () => {
+    const c = itemsFromRecord(JSON.parse(userText('long summary', { isCompactSummary: true })), 0);
+    expect(c.items).toHaveLength(1);
+    expect(c.items[0].kind).toBe('note');
+    expect((c.items[0] as { text: string }).text).not.toContain('long summary');
+  });
+});
+
+describe('toolSummary', () => {
+  it('names the field a person looks for', () => {
+    expect(toolSummary('Read', { file_path: '/a/b.ts' })).toBe('/a/b.ts');
+    expect(toolSummary('Grep', { pattern: 'foo', path: 'src' })).toBe('foo  in src');
+    expect(toolSummary('mcp__x__y', { query: 'q', n: 3 })).toBe('q');
+    expect(toolSummary('Bash', { command: '\n\n  echo hi  \nmore' })).toBe('echo hi');
+  });
+});
+
+describe('readTranscriptPage / readTranscriptTail', () => {
+  const conversation = () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      lines.push(userText(`question ${i}`));
+      lines.push(assistant([{ type: 'thinking', thinking: 'hmm' }]));
+      lines.push(toolUse(`toolu_${i}`, 'Read', { file_path: `/f${i}` }));
+      lines.push(toolResult(`toolu_${i}`, `content ${i}`));
+      lines.push(bookkeeping());
+      lines.push(assistant([{ type: 'text', text: `answer ${i}` }]));
+    }
+    return lines;
+  };
+
+  it('pages backwards to exactly what one forward read gives, across chunk boundaries', () => {
+    const file = write('c.jsonl', conversation());
+    // Tiny chunks: lines straddle every boundary.
+    const back = allPages(file, { maxItems: 7, chunkBytes: 97 });
+    const forward = readTranscriptTail(file, 0, 97);
+    expect(back.pages).toBeGreaterThan(5);
+    expect(back.items).toEqual(forward.items);
+    expect(back.results).toEqual(forward.results);
+    expect(back.items).toHaveLength(75); // 25 × (question, tool, answer)
+    expect(new Set(back.items.map((i) => i.id)).size).toBe(75);
+    expect(back.items[0]).toMatchObject({ kind: 'user', text: 'question 0' });
+    expect(back.items[74]).toMatchObject({ kind: 'assistant', text: 'answer 24' });
+    expect(back.results.toolu_3).toEqual({ text: 'content 3', isError: false });
+  });
+
+  it('leaves a half-written last line for the tail to pick up', () => {
+    const lines = conversation().slice(0, 6);
+    const partial = userText('still being written');
+    const file = write('p.jsonl', [...lines, partial.slice(0, 30)], false);
+    const page = readTranscriptPage(file);
+    expect(page.items.map((i) => (i as { text?: string }).text)).not.toContain('still being written');
+    expect(page.end).toBe(fs.statSync(file).size - 30);
+    // Nothing complete has been added yet.
+    expect(readTranscriptTail(file, page.end)).toMatchObject({ items: [], end: page.end });
+    fs.appendFileSync(file, `${partial.slice(30)}\n`);
+    const tail = readTranscriptTail(file, page.end);
+    expect(tail.items).toMatchObject([{ kind: 'user', text: 'still being written' }]);
+    expect(tail.end).toBe(fs.statSync(file).size);
+  });
+
+  it('never parses an oversized line, and still reads the lines around it', () => {
+    const big = 'x'.repeat(MAX_PARSE_BYTES + 1000);
+    const lines = [
+      userText('before'),
+      assistant([{ type: 'text', text: big }]),
+      toolUse('toolu_big', 'Bash', { command: 'cat huge' }),
+      toolResult('toolu_big', big),
+      userText('after'),
+    ];
+    const file = write('big.jsonl', lines);
+    const back = allPages(file, { maxItems: 2, chunkBytes: 256 * 1024 });
+    expect(back.items.map((i) => i.kind)).toEqual(['user', 'note', 'tool', 'user']);
+    expect((back.items[1] as { text: string }).text).toMatch(/MB assistant record is not shown/);
+    expect(back.results.toolu_big.text).toMatch(/MB result, not shown/);
+    expect(back.items[3]).toMatchObject({ text: 'after' });
+    // Forward reading agrees.
+    const fwd = readTranscriptTail(file, 0, 256 * 1024);
+    expect(fwd.items).toEqual(back.items);
+    expect(fwd.results).toEqual(back.results);
+  });
+
+  it('stops a page at its byte budget even with few items', () => {
+    const lines = Array.from({ length: 40 }, () => bookkeeping());
+    lines.unshift(userText('first'));
+    const file = write('b.jsonl', lines);
+    const page = readTranscriptPage(file, { maxItems: 100, maxBytes: 200 });
+    expect(page.items).toEqual([]);
+    expect(page.atStart).toBe(false);
+    expect(page.start).toBeGreaterThan(0);
+  });
+
+  it('reports a file that shrank, so the view reloads', () => {
+    const file = write('r.jsonl', conversation().slice(0, 3));
+    const end = readTranscriptPage(file).end;
+    fs.writeFileSync(file, `${userText('new file')}\n`.slice(0, 10));
+    expect(readTranscriptTail(file, end).reset).toBe(true);
+  });
+
+  it('handles an empty file', () => {
+    const file = write('e.jsonl', [], false);
+    expect(readTranscriptPage(file)).toEqual({ items: [], results: {}, start: 0, end: 0, atStart: true });
+  });
+});
+
+describe('isReadableTranscriptPath', () => {
+  const accounts = ['/Users/u/.claude', '/Users/u/.claude-work'];
+  it('accepts transcripts under an account projects directory only', () => {
+    expect(isReadableTranscriptPath('/Users/u/.claude/projects/-a/s.jsonl', accounts)).toBe(true);
+    expect(isReadableTranscriptPath('/Users/u/.claude-work/projects/-b/s.jsonl', accounts)).toBe(true);
+    expect(isReadableTranscriptPath('/Users/u/.claude/projects/../settings.jsonl', accounts)).toBe(false);
+    expect(isReadableTranscriptPath('/Users/u/.claude/history.jsonl', accounts)).toBe(false);
+    expect(isReadableTranscriptPath('/Users/u/.claude/projects/-a/s.json', accounts)).toBe(false);
+    expect(isReadableTranscriptPath('/Users/u/.claude-other/projects/-a/s.jsonl', accounts)).toBe(false);
+    expect(isReadableTranscriptPath('relative/projects/s.jsonl', accounts)).toBe(false);
+    expect(isReadableTranscriptPath(42, accounts)).toBe(false);
+  });
+
+  it('accepts a file directly in the archive view cache, nothing deeper or beside it', () => {
+    const view = ['/Users/u/.config/codev/transcript-archive/.view-cache'];
+    const ok = '/Users/u/.config/codev/transcript-archive/.view-cache/s.jsonl';
+    expect(isReadableTranscriptPath(ok, accounts, view)).toBe(true);
+    expect(isReadableTranscriptPath(ok, accounts)).toBe(false);
+    expect(
+      isReadableTranscriptPath('/Users/u/.config/codev/transcript-archive/.view-cache/x/s.jsonl', accounts, view),
+    ).toBe(false);
+    expect(isReadableTranscriptPath('/Users/u/.config/codev/accounts.jsonl', accounts, view)).toBe(false);
+    expect(
+      isReadableTranscriptPath('/Users/u/.config/codev/transcript-archive/.view-cache/../s.jsonl', accounts, view),
+    ).toBe(false);
+  });
+});
+
+describe('isReadableTranscriptFile (symlinks resolved)', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-real-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('accepts a real transcript, refuses a .jsonl symlink that points outside', () => {
+    // os.tmpdir() is itself behind a symlink on macOS (/var → /private/var),
+    // which is the case of an account directory reached through a link.
+    const account = path.join(tmp, 'account');
+    const proj = path.join(account, 'projects', '-p');
+    fs.mkdirSync(proj, { recursive: true });
+    const real = path.join(proj, 's.jsonl');
+    fs.writeFileSync(real, '{}\n');
+    const secret = path.join(tmp, 'secret.txt');
+    fs.writeFileSync(secret, 'private');
+    const link = path.join(proj, 'evil.jsonl');
+    fs.symlinkSync(secret, link);
+    expect(isReadableTranscriptPath(link, [account])).toBe(true); // the textual check alone passes it
+    expect(isReadableTranscriptFile(real, [account])).toBe(true);
+    expect(isReadableTranscriptFile(link, [account])).toBe(false);
+    // A linked directory under projects/ that leads out is refused too.
+    fs.mkdirSync(path.join(tmp, 'elsewhere'));
+    fs.writeFileSync(path.join(tmp, 'elsewhere', 'x.jsonl'), '{}\n');
+    fs.symlinkSync(path.join(tmp, 'elsewhere'), path.join(account, 'projects', '-q'));
+    expect(isReadableTranscriptFile(path.join(account, 'projects', '-q', 'x.jsonl'), [account])).toBe(false);
+    // Missing files are refused.
+    expect(isReadableTranscriptFile(path.join(proj, 'missing.jsonl'), [account])).toBe(false);
+  });
+
+  it('follows a link between two allowed places', () => {
+    const account = path.join(tmp, 'account');
+    const view = path.join(tmp, 'view');
+    fs.mkdirSync(path.join(account, 'projects', '-p'), { recursive: true });
+    fs.mkdirSync(view);
+    fs.writeFileSync(path.join(view, 'a.jsonl'), '{}\n');
+    const link = path.join(account, 'projects', '-p', 'a.jsonl');
+    fs.symlinkSync(path.join(view, 'a.jsonl'), link);
+    expect(isReadableTranscriptFile(link, [account], [view])).toBe(true);
+    expect(isReadableTranscriptFile(link, [account])).toBe(false);
+  });
+});

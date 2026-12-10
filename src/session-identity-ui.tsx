@@ -21,12 +21,16 @@
 import { FC, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  formatReference,
   IDENTITY_FIELDS,
   IdentityFieldKey,
   identityFieldValue,
   SessionIdentity,
 } from './cli/session-identity-fields';
+import { ConversationTarget, SessionConversation } from './session-conversation-ui';
+import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
+import { HINT_TEXT_COLOR } from './ui-tokens';
 
 /** What the row knows about its session — enough to ask main for the rest. */
 export interface IdentityTarget {
@@ -37,6 +41,8 @@ export interface IdentityTarget {
   fallbackTitle?: string;
   /** The rendered row, not the session: see `sessionRowKey`. */
   rowKey: string;
+  /** The row's `expired` marker (#135): the conversation shows no reply box. */
+  expired?: boolean;
 }
 
 /**
@@ -49,10 +55,14 @@ export interface IdentityTarget {
 export const sessionRowKey = (session: any): string =>
   `${session.__pinnedRow ? 'pin:' : ''}${session.__live ? `live:${session.__live.pid}:` : ''}${session.sessionId}`;
 
-/** Build the target from a Sessions-tab row; null for a row with no session id. */
+/**
+ * Build the target from a Sessions-tab row; null for a row with no session
+ * id. `expired` is the tab's set of sessions whose transcript is gone.
+ */
 export const identityTargetOf = (
   session: any,
   titles: Record<string, string>,
+  expired: Record<string, true> = {},
 ): IdentityTarget | null => {
   if (!session || session.__liveOrphan || !session.sessionId) return null;
   return {
@@ -61,6 +71,7 @@ export const identityTargetOf = (
     accountLabel: session.accountLabel ?? session.__listMember?.accountLabel,
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
+    expired: isExpiredRow(session, expired),
   };
 };
 
@@ -74,7 +85,7 @@ const PANEL_STYLE = {
 const ACTIVE_BG = '#094771';
 const FOCUS_RING = 'inset 0 0 0 1px #007fd4';
 const TEXT = '#e9e9e9';
-const DIM = '#888';
+const DIM = HINT_TEXT_COLOR;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 
 const EMPTY_NOTE: Partial<Record<IdentityFieldKey, string>> = {
@@ -87,9 +98,16 @@ const EMPTY_NOTE: Partial<Record<IdentityFieldKey, string>> = {
 // The detail component — shared by both hosts
 // ---------------------------------------------------------------------------
 
-type DetailRow = { key: string; label: string; value: string; note?: string };
+type DetailRow = {
+  key: string;
+  label: string;
+  value: string;
+  note?: string;
+  /** The `/branch` parent's id, on the "Branched from" row only. */
+  sessionId?: string;
+};
 
-const detailRows = (identity: SessionIdentity): DetailRow[] => {
+export const detailRows = (identity: SessionIdentity): DetailRow[] => {
   const rows: DetailRow[] = IDENTITY_FIELDS.map(({ key, label }) => ({
     key,
     label,
@@ -110,6 +128,19 @@ const detailRows = (identity: SessionIdentity): DetailRow[] => {
     label: 'Account',
     value: identity.account,
   });
+  // #142 C1: the session this one was copied from by /branch, after the
+  // title it shares with it. Only when there is one — most sessions are not
+  // copies, and an empty line would read as missing data.
+  if (identity.branchedFrom) {
+    const { sessionId, title } = identity.branchedFrom;
+    rows.splice(1, 0, {
+      key: 'branchedFrom',
+      label: 'Branched from',
+      value: formatReference(title, sessionId),
+      note: title ? undefined : 'no title',
+      sessionId,
+    });
+  }
   return rows;
 };
 
@@ -120,7 +151,12 @@ const SessionDetail: FC<{
   activeIndex?: number;
   /** A row was hovered or took keyboard focus. */
   onActiveIndex?: (i: number) => void;
-}> = ({ identity, onCopy, activeIndex, onActiveIndex }) => {
+  /**
+   * "Branched from" selects the parent in the list instead of copying, when
+   * the host can do that (#142 C1).
+   */
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, activeIndex, onActiveIndex, onShowSession }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -130,8 +166,13 @@ const SessionDetail: FC<{
     <div>
       {detailRows(identity).map((row, i) => {
         const empty = !row.value;
+        const selects = !!(row.sessionId && onShowSession);
         const activate = () => {
           if (empty) return;
+          if (selects) {
+            onShowSession!(row.sessionId!);
+            return;
+          }
           onCopy(row.label, row.value);
           setCopiedKey(row.key);
           if (timer.current) clearTimeout(timer.current);
@@ -163,7 +204,13 @@ const SessionDetail: FC<{
                 activate();
               }
             }}
-            data-tip={empty ? undefined : `Click to copy the ${row.label.toLowerCase()}`}
+            data-tip={
+              empty
+                ? undefined
+                : selects
+                  ? 'Made from this session by /branch — click to select it in the list'
+                  : `Click to copy the ${row.label.toLowerCase()}`
+            }
             // A click copies without moving focus: inline, it stays in the
             // search box; in the overlay, on the row the keyboard is on.
             onMouseDown={(e) => e.preventDefault()}
@@ -206,9 +253,12 @@ const SessionDetail: FC<{
               style={{
                 flex: 1,
                 minWidth: 0,
-                color: empty ? '#666' : TEXT,
+                color: empty ? DIM : TEXT,
                 fontSize: '11px',
-                fontFamily: row.key === 'title' || row.key === 'account' ? undefined : MONO,
+                fontFamily:
+                  row.key === 'title' || row.key === 'account' || row.key === 'branchedFrom'
+                    ? undefined
+                    : MONO,
                 wordBreak: 'break-all',
                 whiteSpace: 'pre-wrap',
               }}
@@ -231,7 +281,8 @@ const SessionDetail: FC<{
 const SessionDetailInline: FC<{
   identity: SessionIdentity;
   onCopy: (label: string, value: string) => void;
-}> = ({ identity, onCopy }) => {
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, onShowSession }) => {
   // A row near the bottom of the list would open its panel below the fold.
   const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -248,9 +299,9 @@ const SessionDetailInline: FC<{
       borderRadius: '0 4px 4px 0',
     }}
   >
-    <SessionDetail identity={identity} onCopy={onCopy} />
-    <div style={{ color: '#666', fontSize: '10px', padding: '2px 8px 0' }}>
-      click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access
+    <SessionDetail identity={identity} onCopy={onCopy} onShowSession={onShowSession} />
+    <div style={{ color: HINT_TEXT_COLOR, fontSize: '10px', padding: '2px 8px 0' }}>
+      click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access · ⌘O conversation
     </div>
   </div>
   );
@@ -262,7 +313,10 @@ const SessionDetailOverlay: FC<{
   identity: SessionIdentity;
   onCopy: (label: string, value: string) => void;
   onClose: () => void;
-}> = ({ identity, onCopy, onClose }) => {
+  /** ⌘O: the conversation of the same session (the row menu offers it too). */
+  onOpenConversation: () => void;
+  onShowSession?: (sessionId: string) => void;
+}> = ({ identity, onCopy, onClose, onOpenConversation, onShowSession }) => {
   const rows = detailRows(identity);
   const [active, setActive] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -320,6 +374,9 @@ const SessionDetailOverlay: FC<{
           } else if (e.key === 'Escape' || (e.metaKey && (e.key === 'i' || e.key === 'I'))) {
             e.preventDefault();
             onClose();
+          } else if (e.metaKey && !e.shiftKey && (e.key === 'o' || e.key === 'O')) {
+            e.preventDefault();
+            onOpenConversation();
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             step(1);
@@ -343,13 +400,14 @@ const SessionDetailOverlay: FC<{
         }}
       >
         <div style={{ fontSize: '11px', color: DIM, padding: '2px 8px 6px' }}>
-          Session details — click a line to copy (↑↓ or Tab · Enter copies · Esc)
+          Session details — click a line to copy (↑↓ or Tab · Enter copies · ⌘O conversation · Esc)
         </div>
         <SessionDetail
           identity={identity}
           onCopy={onCopy}
           activeIndex={active}
           onActiveIndex={setActive}
+          onShowSession={onShowSession}
         />
       </div>
     </div>
@@ -360,7 +418,7 @@ const SessionDetailOverlay: FC<{
 // The right-click menu
 // ---------------------------------------------------------------------------
 
-type MenuItem =
+export type MenuItem =
   | { kind: 'action'; label: string; preview?: string; hint?: string; disabled?: boolean; run: () => void }
   | { kind: 'separator' };
 
@@ -484,24 +542,38 @@ export const useSessionIdentityUi = (opts: {
   notify: (message: string) => void;
   /** Give keyboard focus back to the search box. */
   restoreFocus: () => void;
+  /**
+   * Session actions the host adds below the copy items (pin groups, item 18).
+   * The menu closes before an item runs, WITHOUT restoring focus — an action
+   * may open a dialog of its own, so each one hands focus back itself.
+   */
+  extraItems?: (target: IdentityTarget) => MenuItem[];
+  /**
+   * Select a session's row in the list (the "Branched from" line, #142 C1).
+   * False when it is not in the list; the host says why.
+   */
+  showSession?: (sessionId: string) => boolean;
 }) => {
-  const { notify, restoreFocus } = opts;
+  const { notify, restoreFocus, extraItems, showSession } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
     target: IdentityTarget;
     identity: SessionIdentity;
   } | null>(null);
-  const [overlay, setOverlay] = useState<SessionIdentity | null>(null); // HOST B
+  // The row's target too: ⌘O in the overlay opens that session's conversation.
+  const [overlay, setOverlay] = useState<{ identity: SessionIdentity; target: IdentityTarget } | null>(null); // HOST B
   const [inline, setInline] = useState<{ rowKey: string; identity: SessionIdentity } | null>(null); // HOST C
+  // The conversation view (session-conversation-ui.tsx): a full-window layer.
+  const [conversation, setConversation] = useState<ConversationTarget | null>(null);
   const inlineRef = useRef(inline);
   inlineRef.current = inline;
   // The menu and the overlay take their own keys while they hold focus. They
   // can lose it without closing — the window is hidden and shown again, and
   // the app puts focus back in the search box — so the search box's handler
   // has to know they are open (see handleKey).
-  const layerOpenRef = useRef({ menu: false, overlay: false });
-  layerOpenRef.current = { menu: !!menu, overlay: !!overlay };
+  const layerOpenRef = useRef({ menu: false, overlay: false, conversation: false });
+  layerOpenRef.current = { menu: !!menu, overlay: !!overlay, conversation: !!conversation };
   // HOST C: is the expanded row actually on screen in THIS render? `inlineFor`
   // sets it while the rows are built. A panel whose row is gone — filtered
   // out by a search, folded, dropped by a refresh, another tab — must not
@@ -558,10 +630,27 @@ export const useSessionIdentityUi = (opts: {
   const openOverlay = useCallback( // HOST B
     async (target: IdentityTarget) => {
       const identity = await fetchIdentity(target);
-      if (identity) setOverlay(identity);
+      if (identity) setOverlay({ identity, target });
     },
     [fetchIdentity],
   );
+
+  const closeConversation = useCallback(() => {
+    setConversation(null);
+    restoreFocus();
+  }, [restoreFocus]);
+
+  const openConversation = useCallback((target: IdentityTarget) => {
+    setMenu(null);
+    setOverlay(null);
+    setConversation({
+      sessionId: target.sessionId,
+      project: target.project,
+      accountLabel: target.accountLabel,
+      title: target.fallbackTitle,
+      expired: target.expired,
+    });
+  }, []);
 
   const openInline = useCallback( // HOST C
     async (target: IdentityTarget) => {
@@ -584,11 +673,44 @@ export const useSessionIdentityUi = (opts: {
   );
 
   /**
+   * ⌘O / ⌘I / ⇧⌘C by name — the keys below and the command palette
+   * (commands.ts) both come here, so the two cannot drift.
+   */
+  const runAction = useCallback(
+    (action: 'conversation' | 'details' | 'copyReference', target: IdentityTarget | null) => {
+      if (!target) {
+        notify('Select a session first (↑↓ or hover)');
+        return;
+      }
+      if (action === 'copyReference') {
+        fetchIdentity(target).then((identity) => {
+          if (identity) copy('Reference', identity.reference);
+        });
+      } else if (action === 'details') {
+        openOverlay(target); // HOST B
+      } else {
+        openConversation(target);
+      }
+    },
+    [copy, fetchIdentity, notify, openConversation, openOverlay],
+  );
+
+  /** A menu, overlay or conversation is open (the palette's ⌘K stays out). */
+  const hasOpenLayer = useCallback(
+    () =>
+      layerOpenRef.current.menu ||
+      layerOpenRef.current.overlay ||
+      layerOpenRef.current.conversation,
+    [],
+  );
+
+  /**
    * Search-box `onKeyDown`, called before the box's own handling. Returns true
    * when the key was one of ours. `target` is the keyboard-selected row, or
    * null when no row is explicitly selected.
    *   ⌘⇧C  copy the reference (title + full id)
    *   ⌘I   details overlay (HOST B)
+   *   ⌘O   the conversation, with a reply box (session-conversation-ui.tsx)
    *   ⌘→   details under the row (HOST C); ⌘← / Esc closes. ⌘↓ / ⌘↑ are
    *        the same keys under their first name (⌘↓ on the open row closes)
    */
@@ -621,6 +743,23 @@ export const useSessionIdentityUi = (opts: {
           closeOverlay();
           return true;
         }
+        if (layerOpenRef.current.conversation) {
+          e.preventDefault();
+          closeConversation();
+          return true;
+        }
+      }
+      // Any other key while a layer is open belongs to the layer, not to the
+      // list hidden under it: the window was shown again, or a click left
+      // focus outside the layer, and the key landed in the search box. Not
+      // ours — the host moves focus back into the layer (QA: ⌘O here opened
+      // the hidden list's selected row, ⌘D in the host unpinned it).
+      if (
+        layerOpenRef.current.menu ||
+        layerOpenRef.current.overlay ||
+        layerOpenRef.current.conversation
+      ) {
+        return false;
       }
       // HOST C: an open inline panel takes Esc, ⌘← and ⌘↑ before anything else.
       if (inlineRef.current && inlineShownRef.current) {
@@ -656,6 +795,7 @@ export const useSessionIdentityUi = (opts: {
       const ours =
         (e.shiftKey && key === 'c') ||
         (!e.shiftKey && key === 'i') ||
+        (!e.shiftKey && key === 'o') ||
         (!e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowRight'));
       if (!ours) return false;
       e.preventDefault();
@@ -664,11 +804,11 @@ export const useSessionIdentityUi = (opts: {
         return true;
       }
       if (e.shiftKey && key === 'c') {
-        fetchIdentity(target).then((identity) => {
-          if (identity) copy('Reference', identity.reference);
-        });
+        runAction('copyReference', target);
       } else if (key === 'i') {
-        openOverlay(target); // HOST B
+        runAction('details', target); // HOST B
+      } else if (key === 'o') {
+        runAction('conversation', target);
       } else if (inlineRef.current?.rowKey === target.rowKey) {
         // HOST C: ⌘↓ again on the open row closes it; ⌘→ on an open row
         // leaves it open, as → does on an expanded Finder folder.
@@ -678,14 +818,20 @@ export const useSessionIdentityUi = (opts: {
       }
       return true;
     },
-    [closeMenu, closeOverlay, copy, fetchIdentity, notify, openInline, openOverlay],
+    [closeConversation, closeMenu, closeOverlay, notify, openInline, runAction],
   );
 
   /** HOST C: place right after a row; renders only under the expanded one. */
   const inlineFor = (target: IdentityTarget | null): ReactNode => {
     if (!target || !inline || inline.rowKey !== target.rowKey) return null;
     inlineShownRef.current = true;
-    return <SessionDetailInline identity={inline.identity} onCopy={copy} />;
+    return (
+      <SessionDetailInline
+        identity={inline.identity}
+        onCopy={copy}
+        onShowSession={showSession ? (id) => { showSession(id); } : undefined}
+      />
+    );
   };
 
   const menuItems = (): MenuItem[] => {
@@ -708,11 +854,17 @@ export const useSessionIdentityUi = (opts: {
       { kind: 'separator' },
       {
         kind: 'action',
+        label: 'Show conversation',
+        hint: '⌘O',
+        run: () => openConversation(target),
+      },
+      {
+        kind: 'action',
         label: 'Show details', // HOST B
         hint: '⌘I',
         run: () => {
           setMenu(null);
-          setOverlay(identity);
+          setOverlay({ identity, target });
         },
       },
       {
@@ -728,6 +880,17 @@ export const useSessionIdentityUi = (opts: {
       // "Hide session" (docs/session-finding-plan.md §4.3) belongs here: add
       // a separator and an action item; the menu needs nothing else.
     );
+    const extra = extraItems?.(target) ?? [];
+    if (extra.length > 0) {
+      items.push(
+        { kind: 'separator' },
+        ...extra.map((item) =>
+          item.kind === 'action'
+            ? { ...item, run: () => { setMenu(null); item.run(); } }
+            : item,
+        ),
+      );
+    }
     return items;
   };
 
@@ -738,10 +901,34 @@ export const useSessionIdentityUi = (opts: {
         <SessionContextMenu x={menu.x} y={menu.y} items={menuItems()} onClose={closeMenu} />
       )}
       {overlay && ( // HOST B
-        <SessionDetailOverlay identity={overlay} onCopy={copy} onClose={closeOverlay} />
+        <SessionDetailOverlay
+          identity={overlay.identity}
+          onCopy={copy}
+          onClose={closeOverlay}
+          onOpenConversation={() => openConversation(overlay.target)}
+          onShowSession={
+            showSession
+              ? (id) => {
+                  // The overlay covers the list: close it first, so the
+                  // selected parent is what the user sees.
+                  setOverlay(null);
+                  showSession(id);
+                  restoreFocus();
+                }
+              : undefined
+          }
+        />
+      )}
+      {conversation && (
+        <SessionConversation
+          // A new session is a new view: no state carries over.
+          key={conversation.sessionId}
+          target={conversation}
+          onClose={closeConversation}
+        />
       )}
     </>
   );
 
-  return { openMenu, handleKey, inlineFor, layer };
+  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer };
 };

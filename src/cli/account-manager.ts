@@ -319,6 +319,41 @@ export function generateAccountsSh(reg: Registry): string {
   L.push('  esac');
   L.push('}');
   L.push('');
+  // #161: a shell integration that loads after ~/.zshrc can replace the
+  // dispatcher above — cmux's does — and then `claude work` hands "work" to
+  // Claude Code as the first prompt, under the default account, silently.
+  // Re-defining claude() would fight that integration, so this only warns:
+  // a preexec hook that, when claude() is no longer the function defined
+  // here and the command line is `claude <account> …`, prints one line
+  // before it runs. Costs one string compare per command otherwise. zsh only
+  // (the body is parsed but never run by bash).
+  const caseLabels = accounts.map((a) => a.label).join('|');
+  if (caseLabels) {
+    L.push('# --- warn when something replaced the dispatcher (e.g. cmux, #161) ---');
+    L.push('if [ -n "${ZSH_VERSION:-}" ]; then');
+    L.push('  typeset -g _codev_claude_fn="${functions[claude]-}"');
+    L.push('  _codev_claude_replaced() {');
+    L.push(
+      '    [[ "${functions[claude]-}" != "$_codev_claude_fn" || -n "${aliases[claude]-}" ]]',
+    );
+    L.push('  }');
+    L.push('  _codev_claude_check() {');
+    L.push('    _codev_claude_replaced || return 0');
+    L.push('    local -a _w');
+    L.push('    _w=(${(z)1})');
+    L.push('    [[ "${_w[1]-}" == claude ]] || return 0');
+    L.push('    case "${_w[2]-}" in');
+    L.push(
+      `      ${caseLabels}) print -u2 -r -- "codev: 'claude' in this shell is not CodeV's account dispatcher (something loaded after ~/.zshrc replaced it; cmux does), so 'claude \${_w[2]}' starts the default account with '\${_w[2]}' as its first prompt. Use claude-\${_w[2]} instead." ;;`,
+    );
+    L.push('    esac');
+    L.push('  }');
+    L.push(
+      '  autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook preexec _codev_claude_check',
+    );
+    L.push('fi');
+    L.push('');
+  }
   L.push(
     '# claude-whoami: which account bare `claude` resolves to here (the default).',
   );
@@ -333,6 +368,17 @@ export function generateAccountsSh(reg: Registry): string {
     '    echo "  note: shell exports CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR (affects command claude, not the dispatcher)"',
   );
   L.push('  fi');
+  if (caseLabels) {
+    // The line above is the dispatcher's answer; with it replaced (#161),
+    // bare claude goes wherever the replacement sends it.
+    L.push(
+      '  if [ -n "${ZSH_VERSION:-}" ] && _codev_claude_replaced 2>/dev/null; then',
+    );
+    L.push(
+      '    echo "  warning: claude() was replaced after accounts.sh loaded (cmux does this), so claude <account> does not switch accounts here; use claude-<account>"',
+    );
+    L.push('  fi');
+  }
   L.push(`  ${launchCmd(defaultAccount)}auth status 2>/dev/null`);
   L.push('}');
   L.push('');
@@ -411,7 +457,7 @@ export function generateAccountsSh(reg: Registry): string {
     L.push('  if (( CURRENT == 2 )); then');
     L.push('    compadd account session');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "session" ]; then');
-    L.push('    compadd list show view self resume help');
+    L.push('    compadd list show view search self resume help');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "account" ]; then');
     L.push(
       '    compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall help',
@@ -505,6 +551,64 @@ export function regenerate(reg?: Registry): string {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   fs.writeFileSync(ACCOUNTS_SH_PATH, generateAccountsSh(r), 'utf-8');
   return ACCOUNTS_SH_PATH;
+}
+
+// ---------------------------------------------------------------------------
+// self-check: does accounts.sh on disk say what the registry says? (#163)
+// ---------------------------------------------------------------------------
+
+/**
+ * How accounts.sh on disk compares with what this build generates for the
+ * registry. Another build can write the file (an older installed CodeV
+ * rewrites it at every launch), and the registry alone cannot tell: the
+ * Settings checkbox reads the registry, the shell reads the file.
+ * - `ok`: byte for byte what `generateAccountsSh(registry)` gives.
+ * - `missing`: no file (or unreadable).
+ * - `differs`: anything else — another generator wrote it, or it was edited.
+ *   `memoryNotApplied` names the accounts whose memory sharing the registry
+ *   turns on and whose launcher in the file does not carry it: the one
+ *   difference that silently changes what a new shell does today.
+ */
+export type AccountsShCheck =
+  | { state: 'ok' }
+  | { state: 'missing' }
+  | { state: 'differs'; memoryNotApplied: string[] };
+
+/** The accounts whose memory sharing `onDisk` does not implement. Pure. */
+export function memoryNotAppliedIn(reg: Registry, onDisk: string): string[] {
+  const lines = onDisk.split('\n');
+  const hasHelper = lines.some((l) => l.startsWith('_codev_memory_settings() {'));
+  return (reg.accounts || [])
+    .filter((a) => a.shareMemoryWithAnchor === true && a.configDirEnv)
+    .filter((a) => {
+      const launcher = lines.find((l) => l.startsWith(`claude-${a.label}() {`));
+      return !hasHelper || !launcher || !launcher.includes('_codev_memory_settings');
+    })
+    .map((a) => a.label);
+}
+
+/** Compare a file's contents (null = no file) with the registry. Pure. */
+export function checkAccountsSh(
+  reg: Registry,
+  onDisk: string | null,
+): AccountsShCheck {
+  if (onDisk === null) return { state: 'missing' };
+  if (onDisk === generateAccountsSh(reg)) return { state: 'ok' };
+  return { state: 'differs', memoryNotApplied: memoryNotAppliedIn(reg, onDisk) };
+}
+
+/** `checkAccountsSh` on the real file. Reads only; never writes. */
+export function readAccountsShCheck(
+  reg?: Registry,
+  file: string = ACCOUNTS_SH_PATH,
+): AccountsShCheck {
+  let onDisk: string | null;
+  try {
+    onDisk = fs.readFileSync(file, 'utf-8');
+  } catch {
+    onDisk = null;
+  }
+  return checkAccountsSh(reg || readRegistry(), onDisk);
 }
 
 // ---------------------------------------------------------------------------
