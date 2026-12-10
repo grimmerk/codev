@@ -48,7 +48,9 @@ import {
 import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
-import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
+import { describeAge, indexAgeMs } from './cli/full-text-view';
+import { FullTextMatchLines } from './search-result-card';
+import { jumpOf, pickResultSnippets } from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
   LIVE_PREVIEW_INTERVAL_MS,
@@ -1540,6 +1542,13 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
+  // ⌘O on a full-text result opens the conversation at its best match.
+  const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
+    if (!t || !isFullTextSearch) return t;
+    const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
+    const jumpTo = best ? jumpOf(best) : null;
+    return jumpTo ? { ...t, jumpTo } : t;
+  };
   const searchHighlightWords = highlightNeedles(parsedSearch);
   const searchWordsLower = searchHighlightWords.map((w) => w.toLowerCase());
   // One rule for every length-capped line in a row: while searching, the window
@@ -3911,7 +3920,9 @@ function SwitcherApp() {
               if (
                 identityUi.handleKey(
                   e,
-                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                  withSearchJump(
+                    identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                  ),
                 )
               ) {
                 return;
@@ -5181,36 +5192,22 @@ function SwitcherApp() {
                       </div>
                       );
                     })()}
-                    {/* Full-text (`text:`) hit: the best message's snippet, with
-                        who said it and how many messages in the session match. */}
-                    {isFullTextSearch && (() => {
-                      const ft = fullTextMatches[session.sessionId];
-                      const sn = ft?.snippets[0];
-                      if (!ft || !sn) return null;
-                      const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
-                      return (
-                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                          <span style={SNIPPET_LINE_STYLE}>
-                            <span
-                              style={SNIPPET_MARKER_STYLE}
-                              data-tip={`${ft.hits} matching message${ft.hits === 1 ? '' : 's'} in this session${Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : ''}`}
-                            >
-                              {sn.role === 'user' ? 'you said' : 'claude said'}
-                              {ft.hits > 1 ? ` · ${ft.hits}` : ''}
-                            </span>{' '}
-                            {snippetPieces(sn.text, sn.highlights).map((p, i) =>
-                              p.hit ? (
-                                <mark key={i} style={SEARCH_HIGHLIGHT_STYLE}>
-                                  {p.text}
-                                </mark>
-                              ) : (
-                                <span key={i}>{p.text}</span>
-                              ),
-                            )}
-                          </span>
-                        </div>
-                      );
-                    })()}
+                    {/* Full-text (`text:` / `link:`) hit: the best snippet, up to
+                        three on the selected row; a click opens the conversation
+                        at that message (search-result-card.tsx). */}
+                    {isFullTextSearch && fullTextMatches[session.sessionId] && (
+                      <FullTextMatchLines
+                        match={fullTextMatches[session.sessionId]}
+                        selected={index === selectedSessionIndex}
+                        onJump={(jumpTo) => {
+                          const t = identityTargetOf(session, customTitles, expiredSessions);
+                          if (t) identityUi.runAction('conversation', { ...t, jumpTo });
+                        }}
+                        lineStyle={SNIPPET_LINE_STYLE}
+                        markerStyle={SNIPPET_MARKER_STYLE}
+                        highlightStyle={SEARCH_HIGHLIGHT_STYLE}
+                      />
+                    )}
                     {/* Matched-prompt snippet (main-side deep search) — shown when the
                         match isn't already visible in the first/last lines above */}
                     {(() => {

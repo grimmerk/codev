@@ -43,6 +43,8 @@ export interface IdentityTarget {
   rowKey: string;
   /** The row's `expired` marker (#135): the conversation shows no reply box. */
   expired?: boolean;
+  /** A full-text search hit: the conversation opens at that message. */
+  jumpTo?: ConversationTarget['jumpTo'];
 }
 
 /**
@@ -649,6 +651,7 @@ export const useSessionIdentityUi = (opts: {
       accountLabel: target.accountLabel,
       title: target.fallbackTitle,
       expired: target.expired,
+      jumpTo: target.jumpTo,
     });
   }, []);
 

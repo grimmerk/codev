@@ -2386,11 +2386,16 @@ mod tests {
     fn a_branch_copy_does_not_repeat_its_sources_links() {
         let e = Env::new("link-fork");
         e.write("p1", &lines(&[user("https://example.com/shared")]));
+        e.append("p1", &lines(&[tool_result("https://example.com/result")]));
+        // A spoken line, and a tool result that is no message at all.
         let copy = json!({"type":"user","forkedFrom":{"sessionId":"p1","messageUuid":"m"},"timestamp":"2026-11-01T10:00:00.000Z",
             "message":{"content":"https://example.com/shared"}}).to_string();
-        e.write("c1", &lines(&[copy]));
+        let copied_result = json!({"type":"user","forkedFrom":{"sessionId":"p1","messageUuid":"m2"},"timestamp":"2026-11-04T10:00:00.000Z",
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"https://example.com/result"}]}}).to_string();
+        e.write("c1", &lines(&[copy, copied_result]));
         e.update();
         assert_eq!(e.link_sessions("", &["example.com/shared"]), ["p1"]);
+        assert_eq!(e.link_sessions("", &["example.com/result"]), ["p1"]);
     }
 
     #[test]

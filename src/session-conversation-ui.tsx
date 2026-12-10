@@ -24,6 +24,7 @@ import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
+import { itemAtOffset, JumpTo } from './search-result-snippets';
 import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 
 export interface ConversationTarget {
@@ -37,7 +38,16 @@ export interface ConversationTarget {
    * it, and the resume would fail — so there is no reply box.
    */
   expired?: boolean;
+  /**
+   * Open at this message rather than at the end: a full-text search hit
+   * (search-result-snippets.ts). Earlier pages are read until the line is
+   * loaded; the item is outlined and its words go in the Find box.
+   */
+  jumpTo?: JumpTo;
 }
+
+/** A jump stops reading earlier pages after this many (a runaway guard). */
+const MAX_JUMP_PAGES = 400;
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
@@ -472,6 +482,34 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, load, loadMemory]);
 
+  // A jump (target.jumpTo): read earlier pages until its line is loaded,
+  // then outline the item and put the searched words in Find.
+  const [jumpHit, setJumpHit] = useState<string | null>(null);
+  const jumpDone = useRef(false);
+  const jumpPages = useRef(0);
+  useEffect(() => {
+    const j = target.jumpTo;
+    if (!j || jumpDone.current || loadState !== 'ready' || !path || loadingEarlier) return;
+    if (cursor.current.start > j.offset && !atStart && jumpPages.current < MAX_JUMP_PAGES) {
+      jumpPages.current += 1;
+      loadEarlier();
+      return;
+    }
+    jumpDone.current = true;
+    const id = itemAtOffset(items.map((i) => i.id), j.offset) ?? items[0]?.id ?? null;
+    if (!id) return;
+    // The tail poll must not pull the view back to the end.
+    stickToBottom.current = false;
+    setJumpHit(id);
+    const item = items.find((i) => i.id === id);
+    if (item?.kind === 'tool') setOpen((o) => ({ ...o, [id]: true }));
+    if (j.find) setFind(j.find);
+    // After loadEarlier's own scroll fix-up (a 0 ms timeout).
+    setTimeout(() => {
+      listRef.current?.querySelector(`[data-conv-item="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+    }, 30);
+  }, [target.jumpTo, loadState, path, loadingEarlier, atStart, items, loadEarlier]);
+
   // Find: items whose text contains the query (loaded pages only).
   const matches = useMemo(() => {
     const q = find.trim().toLowerCase();
@@ -479,6 +517,14 @@ export const SessionConversation: FC<{
     return items.filter((i) => itemText(i).toLowerCase().includes(q)).map((i) => i.id);
   }, [items, find]);
   const currentMatch = matches.length ? matches[Math.min(findAt, matches.length - 1)] : null;
+  // Find starts at the jumped-to item when it is one of the matches.
+  useEffect(() => {
+    if (!jumpHit) return;
+    const at = matches.indexOf(jumpHit);
+    if (at >= 0) setFindAt(at);
+    // Only when the jump lands (or Find changes), not on every new message.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpHit, find]);
   useEffect(() => {
     if (!currentMatch) return;
     listRef.current
@@ -539,7 +585,7 @@ export const SessionConversation: FC<{
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
 
   const rows = items.map((item) => {
-    const current = item.id === currentMatch;
+    const current = item.id === (currentMatch ?? jumpHit);
     if (item.kind === 'tool') {
       return (
         <ToolRow
