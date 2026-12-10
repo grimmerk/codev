@@ -1,6 +1,7 @@
 import { BrowserWindow, Menu, Tray, app, nativeImage } from 'electron';
 import { DBPathMigrationManager, isUnPackaged } from './DBPathMigrationManager';
 import { currentInstanceName, instanceTitle } from './instance';
+import { BASE_SHORTCUTS, ShortcutSettings } from './shortcut-defaults';
 const path = require('path');
 
 export function isMAS() {
@@ -11,13 +12,7 @@ export const isMasStr = isMAS() ? 'mas' : 'nonMas';
 
 // ref:
 // https://blog.logrocket.com/building-a-menu-bar-application-with-electron-and-react/
-export interface ShortcutSettings {
-  quickSwitcher: string;
-  aiInsight: string;
-  aiChat: string;
-  terminal: string;
-  copySession: string;
-}
+export type { ShortcutSettings } from './shortcut-defaults';
 
 export class TrayGenerator {
   tray: Tray;
@@ -26,13 +21,7 @@ export class TrayGenerator {
   onToggleAppMode: (() => void) | null = null;
   getAppMode: (() => string) | null = null;
   title: string;
-  shortcuts: ShortcutSettings = {
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-    copySession: 'Command+Control+I',
-  };
+  shortcuts: ShortcutSettings = { ...BASE_SHORTCUTS };
 
   constructor(
     attachedWindow: BrowserWindow,
@@ -109,6 +98,7 @@ export class TrayGenerator {
         submenu: [
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.quickSwitcher)}: Open CodeV Quick Switcher`, enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.terminal)}: Terminal`, enabled: false },
+          { label: `${this.acceleratorToMenuLabel(this.shortcuts.commandPalette)}: Command Palette`, enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.copySession)}: Copy Front Tab's Session`, enabled: false },
           { label: 'Tab: Switch Projects / Sessions', enabled: false },
           { label: `${this.acceleratorToMenuLabel(this.shortcuts.aiInsight)}: AI Assistant Insight`, enabled: false },

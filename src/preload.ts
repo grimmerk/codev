@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getTranscriptArchiveStatus: () => ipcRenderer.invoke('get-transcript-archive-status'),
   setTranscriptArchiveEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-transcript-archive-enabled', enabled),
+  runTranscriptArchiveNow: () => ipcRenderer.invoke('run-transcript-archive-now'),
   getSessionStatuses: () => ipcRenderer.invoke('get-session-statuses'),
   onSessionStatusesUpdated: (callback: any) => ipcRenderer.on('session-statuses-updated', callback),
   // Notch pill (issue #118): the setting, and the pill window's own channel
@@ -167,8 +168,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       title?: string;
     }[],
   ) => ipcRenderer.invoke('open-session-list-members', members),
-  launchNewClaudeSession: (projectPath: string, accountLabel?: string) =>
-    ipcRenderer.send('launch-new-claude-session', projectPath, accountLabel),
+  launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) =>
+    ipcRenderer.send('launch-new-claude-session', projectPath, accountLabel, terminalApp),
   launchNewClaudeSessionInCodev: (projectPath: string) =>
     ipcRenderer.send('launch-new-claude-session-in-codev', projectPath),
   copyClaudeSessionCommand: (sessionId: string, projectPath: string) =>
@@ -232,6 +233,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSwitchNotice: (callback: any) => ipcRenderer.on('switch-notice', callback),
   onQuickSwitcherLeaveTerminal: (callback: any) => ipcRenderer.on('quick-switcher-leave-terminal', callback),
   onCheckTerminalAndHide: (callback: any) => ipcRenderer.on('check-terminal-and-hide', callback),
+  onCommandPaletteShortcut: (callback: any) => ipcRenderer.on('command-palette-shortcut', callback),
   onXWinNotFound: (callback: any) => ipcRenderer.on('xwin-not-found', callback),
 
   // Listen for code to explain in the ai assistant window
@@ -327,6 +329,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   terminalProgramStatus: (payload: string) => ipcRenderer.send('terminal-program-status', payload),
   terminalResize: (cols: number, rows: number) => ipcRenderer.send('terminal-resize', cols, rows),
   terminalIsSpawned: () => ipcRenderer.invoke('terminal-is-spawned'),
+  terminalRunCommand: (text: string) => ipcRenderer.invoke('terminal-run-command', text),
   terminalKill: () => ipcRenderer.send('terminal-kill'),
   onTerminalData: (callback: any) => ipcRenderer.on('terminal-data', callback),
   onTerminalExit: (callback: any) => ipcRenderer.on('terminal-exit', callback),
