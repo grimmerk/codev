@@ -14,6 +14,13 @@ import type { Band } from '../types'
 import {
   HELP,
   appCli,
+  buildAskPrompt,
+  bucketOf,
+  cliShell,
+  decideAsk,
+  formatWaiting,
+  lastAssistant,
+  parseShow,
   appFromAccountsSh,
   formatBand,
   formatList,
@@ -43,6 +50,9 @@ let cli: CliCommand | null = null
 let selfId: string | null = null
 let selfTitle: string | null = null
 let running = false
+let pendingPrompt: string | null = null
+// Last /codev ask submit outcome, shown by `/codev` help (debugging aid).
+let lastSubmit = ''
 let delay = BASE_MS
 let timer: { cancel: () => void } | null = null
 let lastSessions: LiveSession[] = []
@@ -179,7 +189,34 @@ function schedule($: EngineInterface) {
   })
 }
 
+// Submits a prompt `/codev ask` left for the next turn boundary, once.
+async function submitPending($: EngineInterface): Promise<void> {
+  const text = pendingPrompt
+  if (!text) return
+  pendingPrompt = null
+  try {
+    lastSubmit = 'submitting'
+    const r = await $.prompt.submit({ text, asUser: true })
+    lastSubmit = `submitted: ${JSON.stringify(r).slice(0, 120)}`
+  } catch (err) {
+    lastSubmit = `failed: ${String(err).slice(0, 160)}`
+    $.ui.toast(`codev ask: could not submit the prompt: ${String(err).slice(0, 160)}`, { timeoutMs: 15000 })
+  }
+}
+
 export const register: Register = on => {
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    void submitPending($)
+    return result
+  })
+
+  on('session.state', async ($, e, next) => {
+    const result = await next(e)
+    if (e.status === 'idle') void submitPending($)
+    return result
+  })
+
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await $.command.register({
@@ -200,7 +237,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'codev' }, async ($, e) => {
     const parsed = parseArgs(e.args)
-    if (parsed.cmd === 'help') return { text: HELP }
+    if (parsed.cmd === 'help') return { text: lastSubmit ? `${HELP}\n(last ask: ${lastSubmit})` : HELP }
     if (parsed.cmd === 'copy') {
       const r = await runCli($, ['self'])
       let id: SelfIdentity | null = self()
@@ -219,6 +256,56 @@ export const register: Register = on => {
       const text = formatReference(id)
       const copied = await $.ui.copy({ text })
       return { text: copied.isCopied ? `Copied: ${text}` : `${text}  (copy it by hand: ${copied.reason ?? 'no clipboard'})` }
+    }
+    if (parsed.cmd === 'waiting') {
+      await poll($)
+      if (!cli) return { text: NOT_FOUND }
+      const waiting = lastSessions
+        .filter(s => s.sessionId !== selfId && bucketOf(s, statusOf(s.sessionId)) === 'waiting')
+        .slice(0, 6)
+      const rows = []
+      for (const s of waiting) {
+        const v = await runCli($, ['view', s.sessionId, '--last', '4'])
+        rows.push({ session: s, lastReply: v && v.exitCode === 0 ? lastAssistant(v.stdout) : null })
+      }
+      return { text: formatWaiting(rows, await $.clock.now()) }
+    }
+    if (parsed.cmd === 'ask') {
+      const r = await runCli($, ['show', parsed.target])
+      if (!r || !cli) return { text: NOT_FOUND }
+      let matches = parseShow(r.stdout)
+      if (!matches && r.exitCode === 2) {
+        // Ambiguous: the candidates come as JSON on stderr, `matches`.
+        try {
+          const err = JSON.parse(r.stderr) as { matches?: unknown[] }
+          matches = parseShow(JSON.stringify({ sessions: err.matches ?? [] }))
+        } catch {
+          matches = null
+        }
+      }
+      if (!matches) matches = []
+      const home = (await $.env.get('HOME')) ?? ''
+      await refreshHookStatus($, new Set(matches.map(m => m.sessionId)))
+      const decision = decideAsk(matches, statusOf, selfId)
+      if (decision.kind !== 'ask') return { text: decision.text }
+      const t = decision.target
+      const from = formatReference(self() ?? { sessionId: selfId ?? 'unknown', title: '' })
+      const prompt = buildAskPrompt(
+        t,
+        parsed.question,
+        cliShell(cli),
+        `${home}/.claude/codev-status/${t.sessionId}.json`,
+        from,
+      )
+      // The person typed `/codev ask`: the steps go to the model as a prompt
+      // of their own. The engine refuses a submit from inside command.run
+      // (it would wait on the turn this hook holds), so it is handed to the
+      // next turn.complete / session.state event (submitPending).
+      pendingPrompt = prompt
+      $.clock.after(300, () => {
+        void submitPending($)
+      })
+      return { text: `Asking "${t.title || t.sessionId.slice(0, 8)}" via SendMessage (${t.sendTo})…` }
     }
     if (parsed.cmd === 'find') {
       const r = await runCli($, ['search', parsed.query, '--limit', '8'], 30_000)

@@ -6,6 +6,13 @@ import { describe, expect, it } from 'vitest';
 import {
   appCli,
   appFromAccountsSh,
+  buildAskPrompt,
+  cliShell,
+  decideAsk,
+  formatWaiting,
+  lastAssistant,
+  parseAsk,
+  parseShow,
   bucketOf,
   formatBand,
   formatList,
@@ -18,7 +25,7 @@ import {
   parseSessionList,
   summarize,
 } from '../hooks/core';
-import type { LiveSession } from '../hooks/core';
+import type { LiveSession, ShownSession } from '../hooks/core';
 
 const SELF = '00000000-0000-4000-8000-000000000000';
 const row = (id: string, title: string, status: string | null, lastActivity = '2026-01-01T00:00:00.000Z'): LiveSession => ({
@@ -86,14 +93,14 @@ describe('summarize + formatBand', () => {
     expect(s.waiting).toEqual(['Alpha build', 'Zeta review']);
     expect(s.working).toBe(1);
     expect(s.idle).toBe(1);
-    expect(formatBand(s)).toBe('CodeV · 2 waiting: Alpha build, Zeta review · 1 working · 1 idle');
+    expect(formatBand(s)).toBe('CodeV · 2 waiting: Alpha build, Zeta review → /codev waiting · 1 working · 1 idle');
   });
 
   it('caps the names and counts the rest; clips a long title', () => {
     const s = { waiting: ['a', 'b', 'c', 'd', 'e'], working: 0, idle: 0, self: null };
-    expect(formatBand(s, 3)).toBe('CodeV · 5 waiting: a, b, c, +2 · 0 working · 0 idle');
+    expect(formatBand(s, 3)).toBe('CodeV · 5 waiting: a, b, c, +2 → /codev waiting · 0 working · 0 idle');
     const long = { waiting: ['x'.repeat(40)], working: 0, idle: 0, self: null };
-    expect(formatBand(long, 3, 10)).toBe(`CodeV · 1 waiting: ${'x'.repeat(9)}… · 0 working · 0 idle`);
+    expect(formatBand(long, 3, 10)).toBe(`CodeV · 1 waiting: ${'x'.repeat(9)}… → /codev waiting · 0 working · 0 idle`);
   });
 
   it('an untitled waiting session is named by its short id', () => {
@@ -180,5 +187,73 @@ describe('CLI resolution and polling', () => {
     }
     expect(seen).toEqual([30_000, 60_000, 120_000, 120_000, 120_000]);
     expect(nextDelay(120_000, true)).toBe(15_000);
+  });
+});
+
+const shown = (over: Partial<ShownSession> = {}): ShownSession => ({
+  ...row(id(1), 'worker', 'idle'),
+  live: true,
+  sendTo: 'uds:/tmp/x.sock',
+  oneTurnCommand: null,
+  reference: `worker (${id(1)})`,
+  ...over,
+});
+
+describe('/codev ask', () => {
+  it('parses a quoted or one-word target and the rest as the question', () => {
+    expect(parseAsk(' "release notes" is it done? ')).toEqual({ target: 'release notes', question: 'is it done?' });
+    expect(parseAsk("1a2b3c4d 'what is 2+2?'")).toEqual({ target: '1a2b3c4d', question: 'what is 2+2?' });
+    expect(parseAsk('worker')).toBeNull();
+  });
+
+  it('reads `show` rows with live, sendTo and oneTurnCommand', () => {
+    const text = JSON.stringify({ sessions: [{ sessionId: id(1), title: 'w', account: 'main', status: 'idle', live: true, sendTo: 'uds:/s', oneTurnCommand: null }] });
+    expect(parseShow(text)?.[0]).toMatchObject({ live: true, sendTo: 'uds:/s', oneTurnCommand: null, reference: `w (${id(1)})` });
+  });
+
+  it('never asks a waiting session, this session, or an ambiguous / missing target', () => {
+    const none = () => null;
+    expect(decideAsk([shown()], () => 'needs-attention', SELF).kind).toBe('refuse');
+    expect(decideAsk([shown({ status: 'waiting' })], none, SELF).kind).toBe('refuse');
+    expect(decideAsk([shown({ sessionId: SELF })], none, SELF).kind).toBe('refuse');
+    expect(decideAsk([], none, SELF).kind).toBe('refuse');
+    expect(decideAsk([shown(), shown({ sessionId: id(2) })], none, SELF).kind).toBe('refuse');
+    expect(decideAsk([shown({ sendTo: null })], none, SELF).kind).toBe('refuse');
+    const ok = decideAsk([shown()], none, SELF);
+    expect(ok.kind).toBe('ask');
+  });
+
+  it('a stopped session gets its one-turn command shown, nothing run', () => {
+    const d = decideAsk([shown({ live: false, oneTurnCommand: "cd '/p' && claude -p --resume x" })], () => null, SELF);
+    expect(d.kind).toBe('not-running');
+    expect(d.kind !== 'ask' && d.text).toContain("cd '/p' && claude -p --resume x");
+  });
+
+  it('the prompt names the address, the question and the safety stop, and does not start with /', () => {
+    const p = buildAskPrompt(shown(), 'what is 2+2?', 'codev', '/h/.claude/codev-status/x.json', 'me (id)');
+    expect(p.startsWith('/')).toBe(false);
+    expect(p).toContain('to "uds:/tmp/x.sock", notify_when_idle: true');
+    expect(p).toContain('what is 2+2?');
+    expect(p).toContain('needs-attention');
+    expect(p).toContain(`codev session view ${id(1)} --last 2`);
+  });
+
+  it('quotes the CLI for a shell', () => {
+    expect(cliShell({ argv: ['/A B/CodeV', '/x.js'], env: { ELECTRON_RUN_AS_NODE: '1' } })).toBe("ELECTRON_RUN_AS_NODE=1 '/A B/CodeV' /x.js");
+  });
+});
+
+describe('/codev waiting', () => {
+  it('one block per waiting session: name, last reply on one line, reference', () => {
+    const now = Date.parse('2026-01-01T00:10:00.000Z');
+    const out = formatWaiting([{ session: row(id(1), 'w', 'idle', '2026-01-01T00:00:00.000Z'), lastReply: 'Shall I\n  push?' }], now);
+    expect(out.split('\n')).toEqual(['waiting for you (1)', `  w  ${id(1).slice(0, 8)} main 10m`, '    ◀ Shall I push?', `    ref: w (${id(1)})`]);
+    expect(formatWaiting([], now)).toBe('Nothing is waiting for you.');
+  });
+
+  it('takes the last assistant message from `view` JSON', () => {
+    const text = JSON.stringify({ messages: [{ role: 'assistant', text: 'a' }, { role: 'user', text: 'u' }, { role: 'assistant', text: 'b' }, { role: 'user', text: 'u2' }] });
+    expect(lastAssistant(text)).toBe('b');
+    expect(lastAssistant('nope')).toBeNull();
   });
 });

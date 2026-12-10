@@ -84,6 +84,12 @@ function host(on: any, cli: boolean): Host {
     if (sub === 'list') return { value: { exitCode: 0, stdout: LIST, stderr: '' } }
     if (sub === 'self')
       return { value: { exitCode: 0, stdout: JSON.stringify({ sessionId: SELF, title: 'this session' }), stderr: '' } }
+    if (sub === 'show') {
+      const target = argv[argv.indexOf('show') + 1]
+      const rows = JSON.parse(LIST).sessions.filter((r: any) => r.title === target)
+      const live = rows.map((r: any) => ({ ...r, live: true, sendTo: 'uds:/tmp/t.sock', oneTurnCommand: null }))
+      return { value: { exitCode: live.length ? 0 : 1, stdout: live.length ? JSON.stringify({ sessions: live }) : '', stderr: '' } }
+    }
     if (sub === 'search')
       return { value: { exitCode: 0, stdout: JSON.stringify({ total: 1, sessions: [{ sessionId: C, title: 'done', account: 'main' }] }), stderr: '' } }
     return { value: { exitCode: 2, stdout: '', stderr: '{"error":"bad"}' } }
@@ -105,7 +111,7 @@ test('the band names the waiting session and counts the rest, leaving this one o
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     const line = await ui.find({ type: 'Text', text: /CodeV/ })
-    expect(line?.text).toBe('CodeV · 1 waiting: needs a yes · 1 working · 1 idle')
+    expect(line?.text).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 1 working · 1 idle')
     const me = await ui.find({ type: 'Text', text: /this:/ })
     expect(me?.text).toBe('  ·  this: this session · 00000000')
     await ui.unmount()
@@ -133,4 +139,16 @@ test('with no CLI anywhere, the band is a one-line hint', async ($, on) => {
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /not found/ }))?.text).toMatch(/README/)
   await ui.unmount()
+})
+
+test('/codev ask refuses a session waiting on the person, and goes ahead for an idle one', async ($, on) => {
+  host(on, true)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const refused = await run($, 'ask "needs a yes" what is 2+2?')
+  expect(refused.text).toMatch(/waiting for you/)
+  expect(refused.text).toMatch(/never answers/)
+  const ok = await run($, 'ask done what is 2+2?')
+  expect(ok.text).toBe('Asking "done" via SendMessage (uds:/tmp/t.sock)…')
+  const missing = await run($, 'ask nobody hi')
+  expect(missing.text).toBe('No session matches that title or id.')
 })

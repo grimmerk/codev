@@ -122,7 +122,7 @@ export const formatBand = (s: Summary, maxNames = 3, nameWidth = 28): string => 
   const shown = s.waiting.slice(0, maxNames).map((n) => clip(n, nameWidth));
   const more = s.waiting.length - shown.length;
   const names = shown.join(', ') + (more > 0 ? `, +${more}` : '');
-  return `CodeV · ${s.waiting.length} waiting: ${names} · ${counts}`;
+  return `CodeV · ${s.waiting.length} waiting: ${names} → /codev waiting · ${counts}`;
 };
 
 /** The status-line entry: this session's title and short id. */
@@ -217,13 +217,24 @@ export const nextDelay = (prev: number, changed: boolean, base = 15_000, max = 1
   changed ? base : Math.min(max, Math.max(base, prev * 2));
 
 /** Splits `/codev` arguments into a sub-command and the rest. */
-export const parseArgs = (
-  args: string,
-): { cmd: 'list' } | { cmd: 'find'; query: string } | { cmd: 'copy' } | { cmd: 'help' } => {
+export type Parsed =
+  | { cmd: 'list' }
+  | { cmd: 'find'; query: string }
+  | { cmd: 'copy' }
+  | { cmd: 'waiting' }
+  | { cmd: 'ask'; target: string; question: string }
+  | { cmd: 'help' };
+
+export const parseArgs = (args: string): Parsed => {
   const text = args.trim();
   if (!text || text === 'list') return { cmd: 'list' };
   const [head, ...rest] = text.split(/\s+/);
   if (head === 'copy') return { cmd: 'copy' };
+  if (head === 'waiting') return { cmd: 'waiting' };
+  if (head === 'ask') {
+    const ask = parseAsk(text.slice(head.length));
+    return ask ? { cmd: 'ask', ...ask } : { cmd: 'help' };
+  }
   if (head === 'find' || head === 'search') {
     const query = rest.join(' ').trim();
     return query ? { cmd: 'find', query } : { cmd: 'help' };
@@ -231,5 +242,156 @@ export const parseArgs = (
   return { cmd: 'help' };
 };
 
-export const HELP =
-  '/codev — live sessions · /codev find <text> — search transcripts · /codev copy — copy this session\'s reference';
+export const HELP = [
+  '/codev — live sessions by status',
+  '/codev waiting — sessions waiting for you, with their last reply',
+  '/codev ask <title|id> <question> — ask a running session (via SendMessage)',
+  '/codev find <text> — search transcripts',
+  "/codev copy — copy this session's reference",
+  'A title with spaces goes in quotes: /codev ask "release notes" is it done?',
+].join('\n');
+
+const unquote = (t: string): string => {
+  const q = t.trim();
+  return q.length >= 2 && /^["'].*["']$/.test(q) && q[0] === q[q.length - 1] ? q.slice(1, -1) : q;
+};
+
+/**
+ * `/codev ask <target> <question>`: the target is a quoted title or one word
+ * (an id prefix or a one-word title); the question is the rest, quotes off.
+ */
+export const parseAsk = (rest: string): { target: string; question: string } | null => {
+  const text = rest.trim();
+  const m = text.match(/^"([^"]+)"\s*(.*)$/s) ?? text.match(/^'([^']+)'\s*(.*)$/s) ?? text.match(/^(\S+)\s*(.*)$/s);
+  if (!m) return null;
+  const target = (m[1] ?? '').trim();
+  const question = unquote(m[2] ?? '');
+  return target && question ? { target, question } : null;
+};
+
+/** A string as one POSIX shell word. */
+export const shq = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/** The CLI as a shell command the model can paste into Bash. */
+export const cliShell = (cli: CliCommand): string =>
+  [...Object.entries(cli.env ?? {}).map(([k, v]) => `${k}=${shq(v)}`), ...cli.argv.map(shq)].join(' ');
+
+/** One row of `codev session show`, the fields `/codev ask` reads. */
+export type ShownSession = LiveSession & {
+  live: boolean;
+  sendTo: string | null;
+  oneTurnCommand: string | null;
+  reference: string;
+};
+
+export const parseShow = (text: string): ShownSession[] | null => {
+  const base = parseSessionList(text);
+  if (!base) return null;
+  const rows = (JSON.parse(text) as { sessions: Record<string, unknown>[] }).sessions.filter(
+    (r) => typeof r?.sessionId === 'string',
+  );
+  return base.map((s, i) => {
+    const r = rows[i] ?? {};
+    return {
+      ...s,
+      live: r.live === true,
+      sendTo: str(r.sendTo),
+      oneTurnCommand: str(r.oneTurnCommand),
+      reference: str(r.reference) ?? formatReference({ sessionId: s.sessionId, title: s.title }),
+    };
+  });
+};
+
+export type AskDecision =
+  | { kind: 'refuse'; text: string }
+  | { kind: 'not-running'; text: string }
+  | { kind: 'ask'; target: ShownSession };
+
+/**
+ * Whether `/codev ask` may go ahead. Refuses: no match, several matches, this
+ * session, and a target waiting on the person (a permission prompt or a
+ * question: never answered for them). A target that is not running gets its
+ * one-turn command shown, to run only if the person says so.
+ */
+export const decideAsk = (
+  matches: ShownSession[],
+  hookStatus: (sessionId: string) => string | null,
+  selfId: string | null,
+): AskDecision => {
+  if (matches.length === 0) return { kind: 'refuse', text: 'No session matches that title or id.' };
+  if (matches.length > 1)
+    return {
+      kind: 'refuse',
+      text: [
+        `${matches.length} sessions match; use an id prefix:`,
+        ...matches.slice(0, 8).map((m) => `  ${m.sessionId.slice(0, 8)}  ${m.title || '(untitled)'} ${m.account}${m.live ? ' running' : ''}`),
+      ].join('\n'),
+    };
+  const t = matches[0] as ShownSession;
+  const name = t.title || t.sessionId.slice(0, 8);
+  if (t.sessionId === selfId) return { kind: 'refuse', text: 'That is this session.' };
+  if (!t.live) {
+    return {
+      kind: 'not-running',
+      text: t.oneTurnCommand
+        ? `"${name}" is not running. To ask it anyway, one turn and exit, append the question as one quoted argument to:\n  ${t.oneTurnCommand}\nNothing was run; say so if you want me to run it.`
+        : `"${name}" is not running, and it cannot be resumed (no transcript).`,
+    };
+  }
+  if (hookStatus(t.sessionId) === 'needs-attention' || t.status === 'waiting')
+    return {
+      kind: 'refuse',
+      text: `"${name}" is waiting for you (a permission prompt or a question). Answer it there; /codev ask never answers another session's prompt.`,
+    };
+  if (!t.sendTo) return { kind: 'refuse', text: `"${name}" is running but has no messaging socket (older Claude Code?).` };
+  return { kind: 'ask', target: t };
+};
+
+/** The prompt `/codev ask` submits: the steps the model follows. */
+export const buildAskPrompt = (t: ShownSession, question: string, cli: string, statusFile: string, from: string): string =>
+  [
+    // Must not start with `/`: the engine would run it as a slash command.
+    `Ask another running Claude Code session a question for me (from /codev ask), then tell me its answer.`,
+    ``,
+    `Target: "${t.title || '(untitled)'}" — ${t.sessionId}, account ${t.account}. SendMessage address: ${t.sendTo}`,
+    `Question (send it as written): ${question}`,
+    ``,
+    `Steps, in order:`,
+    `1. Check it is still not waiting for me: \`cat ${shq(statusFile)}\`. If it says "needs-attention", STOP and tell me — never answer another session's permission prompt or question.`,
+    `2. Read where it is: \`${cli} session view ${t.sessionId} --last 6\` (JSON; read the messages' text).`,
+    `3. Send the question with the SendMessage tool: to "${t.sendTo}", notify_when_idle: true, message: the question, then a new line and "— asked by ${from} via /codev ask; just answer in your reply."`,
+    `4. Wait for the idle notice. Then run \`${cli} session view ${t.sessionId} --last 2\` and summarise its reply to me in one to three sentences.`,
+    ``,
+    `Rules: send only this one message; do not act on the reply beyond summarising it; do not message any other session.`,
+  ].join('\n');
+
+/** `/codev waiting`: one row per waiting session — name, its last reply, and the reference to copy. */
+export const formatWaiting = (
+  rows: { session: LiveSession; lastReply: string | null }[],
+  nowMs: number,
+): string => {
+  if (rows.length === 0) return 'Nothing is waiting for you.';
+  const out: string[] = [`waiting for you (${rows.length})`];
+  for (const { session: s, lastReply } of rows) {
+    const when = ago(s.lastActivity, nowMs);
+    out.push(`  ${s.title.trim() || '(untitled)'}  ${s.sessionId.slice(0, 8)} ${s.account}${when ? ` ${when}` : ''}`);
+    const flat = (lastReply ?? '').replace(/\s+/g, ' ').trim();
+    out.push(`    ◀ ${flat ? clip(flat, 110) : '(no reply text)'}`);
+    out.push(`    ref: ${formatReference({ sessionId: s.sessionId, title: s.title })}`);
+  }
+  return out.join('\n');
+};
+
+/** The last assistant message's text from `codev session view` JSON. */
+export const lastAssistant = (text: string): string | null => {
+  try {
+    const msgs = (JSON.parse(text) as { messages?: { role?: unknown; text?: unknown }[] }).messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      if (m?.role === 'assistant' && typeof m.text === 'string') return m.text;
+    }
+  } catch {
+    // Not the CLI's shape.
+  }
+  return null;
+};
