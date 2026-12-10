@@ -222,8 +222,15 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
   };
 
   return (req: http.IncomingMessage, res: http.ServerResponse): void => {
+    // headersDistinct: a repeated header stays two values (auth refuses it)
+    // instead of Node's joined "a, b" — or, for Host, the first one kept.
     const decision = authorize(
-      { method: req.method, url: req.url, headers: req.headers },
+      {
+        method: req.method,
+        url: req.url,
+        // Node 18.3+; this repo's @types/node predates the field.
+        headers: (req as http.IncomingMessage & { headersDistinct?: Record<string, string[]> }).headersDistinct ?? req.headers,
+      },
       deps.getAuthConfig(),
     );
     if (decision.kind === 'deny') {

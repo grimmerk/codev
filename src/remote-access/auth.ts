@@ -23,7 +23,15 @@
  */
 import { createHmac, timingSafeEqual } from 'crypto';
 
-export const COOKIE_NAME = 'codev_remote';
+/**
+ * `__Host-`: browsers store a cookie of this name only from a secure origin,
+ * with `Path=/` and no `Domain`, so another app on the same host cannot plant
+ * one scoped to a sub-path (which the browser would send FIRST) or share it
+ * with sibling subdomains. Cookies are still not isolated by PORT: anything
+ * else served over HTTPS on the same host name (another Serve port) receives
+ * this cookie too — see the threat model in docs/remote-access-design.md.
+ */
+export const COOKIE_NAME = '__Host-codev_remote';
 /** The header our page sends on every POST; a cross-site form cannot set it. */
 export const CSRF_HEADER = 'x-codev-remote';
 const COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 180;
@@ -62,7 +70,12 @@ export const safeEqual = (a: string, b: string): boolean => {
   return timingSafeEqual(x as unknown as Uint8Array, y as unknown as Uint8Array);
 };
 
-/** A header's single value; a repeated header is refused (undefined). */
+/**
+ * A header's single value; a repeated header is refused (undefined). The
+ * server passes `req.headersDistinct`, where every header is an array, so a
+ * header sent twice arrives as two values here — never as Node's joined
+ * `"a, b"` string (or, for `Host`, the first value with the second dropped).
+ */
 export const headerValue = (
   headers: RequestLike['headers'],
   name: string,
@@ -72,16 +85,44 @@ export const headerValue = (
   return typeof v === 'string' ? v : undefined;
 };
 
-/** One cookie's value from a Cookie header, or undefined. */
-export const readCookie = (header: string | undefined, name: string): string | undefined => {
-  if (!header) return undefined;
+/** The header was sent more than once. */
+const isRepeated = (headers: RequestLike['headers'], name: string): boolean => {
+  const v = headers[name.toLowerCase()];
+  return Array.isArray(v) && v.length > 1;
+};
+
+/** Every value a Cookie header carries for `name`, in order. */
+export const readCookies = (header: string | undefined, name: string): string[] => {
+  const out: string[] = [];
+  if (!header) return out;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+    if (part.slice(0, eq).trim() === name) out.push(part.slice(eq + 1).trim());
   }
-  return undefined;
+  return out;
 };
+
+/** One cookie's value from a Cookie header (the first), or undefined. */
+export const readCookie = (header: string | undefined, name: string): string | undefined =>
+  readCookies(header, name)[0];
+
+/**
+ * The Cookie header as one string. HTTP/2 lets a client split cookies over
+ * several header fields (RFC 9113 §8.2.3), so several are joined with `; `
+ * rather than refused like other repeated headers.
+ */
+const cookieHeader = (headers: RequestLike['headers']): string | undefined => {
+  const v = headers.cookie;
+  return Array.isArray(v) ? v.join('; ') : v;
+};
+
+/**
+ * The path a redirect may go to: `pathname` with any run of leading slashes
+ * collapsed to one, so `//evil.example/` (a protocol-relative URL in a
+ * `Location` header) stays on this host.
+ */
+export const sameHostPath = (pathname: string): string => `/${pathname.replace(/^[/\\]+/, '')}`;
 
 export const pairingCookie = (token: string): string =>
   `${COOKIE_NAME}=${cookieValueFor(token)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_SEC}`;
@@ -116,6 +157,11 @@ export const authorize = (req: RequestLike, cfg: AuthConfig): AuthDecision => {
   if (!SAFE_METHODS.has(method)) {
     if (headerValue(req.headers, CSRF_HEADER) !== '1') {
       return { kind: 'deny', status: 403, reason: 'missing request header' };
+    }
+    // Origin and Sec-Fetch-Site are checked only when present, so a repeated
+    // one (which `headerValue` reads as absent) must not slip past as absent.
+    if (isRepeated(req.headers, 'origin') || isRepeated(req.headers, 'sec-fetch-site')) {
+      return { kind: 'deny', status: 403, reason: 'repeated request header' };
     }
     const origin = headerValue(req.headers, 'origin');
     if (origin !== undefined) {
@@ -152,12 +198,15 @@ export const authorize = (req: RequestLike, cfg: AuthConfig): AuthDecision => {
       kind: 'pair',
       login,
       setCookie: pairingCookie(cfg.token),
-      location: url.pathname + (rest ? `?${rest}` : ''),
+      location: sameHostPath(url.pathname) + (rest ? `?${rest}` : ''),
     };
   }
 
-  const cookie = readCookie(headerValue(req.headers, 'cookie'), COOKIE_NAME);
-  if (!cookie || !safeEqual(cookie, cookieValueFor(cfg.token))) {
+  // Another HTTPS app on this host can overwrite or add a cookie of this
+  // name (cookies ignore ports); any one equal to ours passes — a value that
+  // is not ours can never pass, since it must equal the HMAC of the token.
+  const want = cookieValueFor(cfg.token);
+  if (!readCookies(cookieHeader(req.headers), COOKIE_NAME).some((c) => safeEqual(c, want))) {
     return { kind: 'deny', status: 401, reason: 'not paired' };
   }
   return { kind: 'allow', login };
