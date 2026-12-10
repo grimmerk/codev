@@ -90,6 +90,7 @@ import {
   createArchiveIndex,
   materializeForView,
   MEASURED_RATIO,
+  readArchiveAccounts,
   restoreTranscript,
   runArchive,
 } from './transcript-archive';
@@ -1090,7 +1091,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         let note: string | null = null;
         let refreshed = false;
         if (indexAgeMs(stats?.indexCheckedAt, now) > STALE_AFTER_MS || stats?.indexComplete === false) {
-          const up = ft.run(updateArgs(dir, accounts, 20), 45_000);
+          const archiveDirs = readArchiveAccounts((deps.archiveRoot ?? archiveRoot)());
+          const up = ft.run(updateArgs(dir, accounts, 20, archiveDirs), 45_000);
           const u = up.status === 0 ? json(up.stdout) : null;
           if (!u) note = `the index could not be updated: ${reason(up.stderr)}`;
           else if (u.locked) note = 'CodeV is updating the index right now; the newest messages may be missing';
