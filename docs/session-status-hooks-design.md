@@ -115,7 +115,8 @@ The hook stays synchronous on purpose. With `"async": true` Claude Code would no
 ```
 For each event (Stop, UserPromptSubmit, etc.):
   1. Read existing hooks[event] array (or empty if none)
-  2. Check if any entry's hooks[].command contains "codev-status-hook"
+  2. Check if any entry's hooks[].command equals the script path
+     (~/.claude/codev-status-hook.sh) — the test the health check reuses
   3. If found → skip (already configured)
   4. If not found → append our entry to the array
   5. Write back settings.json
@@ -135,6 +136,19 @@ In popup.tsx, under General:
   - ON: installs hooks + hook script, starts fs.watch
   - OFF: removes hooks + hook script, stops fs.watch, all dots revert to current behavior (purple = active)
 - **Notch pill when a session needs you** toggle (default: OFF; Settings → Sessions) — see "Notch pill" below
+
+### Hook health and Reinstall (#93)
+
+Under the Session Status toggle (while it is on), Settings shows whether the hook is in place, read from disk each time the window opens, after the toggle changes, and on **Check again** (`checkHookHealth` in `src/session-status-hooks.ts`; it writes nothing and took 3 ms on a machine with three accounts):
+
+| Checked | States |
+|---|---|
+| The script `~/.claude/codev-status-hook.sh` | `ok` (the bytes this build installs, executable) · `missing` · `outdated` (another text: an older or newer CodeV, or a hand edit) · `not-executable` |
+| Each account's `settings.json` | `ok` (registered for every event in `HOOK_EVENTS`) · `missing` (no event, or no file) · `partial` (some events: an older CodeV, a hand edit) · `unreadable` (not JSON) |
+
+"Registered" is the installer's own test — an entry whose `command` is exactly the script path — so the check and the installer cannot disagree about what "installed" means; a test runs the installer on temp files and requires the check to answer `ok`. Healthy reads `✓ Hook installed for main, work`; otherwise one line per finding.
+
+**Reinstall** (`reinstallHooks`) runs `installHooks` — the same installer the app runs at start: it rewrites the script and adds only the missing entries, keeping everything else in each `settings.json` (it backs a file up to `settings.json.codev-bak` before changing it, and never rewrites a file it cannot parse — an `unreadable` account says to fix it by hand). It refuses before writing anything in a test instance (the hook belongs to the installed app; the button is greyed with the reason) and while Session Status is off (Reinstall must not turn the hook back on behind the toggle). The answer carries a fresh check, so the panel shows what is on disk afterwards. Before this, a hook removed by another tool while CodeV ran came back only at the next start.
 
 ## Relationship with `detectActiveSessions`
 
