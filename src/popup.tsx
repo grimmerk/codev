@@ -1898,12 +1898,18 @@ const PopupDefaultExample = ({
           <div style={{ padding: '10px 16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
               <span style={{ fontSize: FONT.heading, fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
-              <span
+              {/* Review P12: real buttons, so they are in the tab order and
+                  answer Enter / Space. A mouse press keeps focus where it
+                  was, as the plain text did. */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={handleResetShortcuts}
-                style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, cursor: 'pointer', textDecoration: 'underline' }}
+                title="Reset every global shortcut to its default"
+                style={{ ...buttonStyle('quiet'), padding: '0 4px' }}
               >
                 Reset
-              </span>
+              </button>
             </div>
             {shortcutRows.map((row) => (
               <div
@@ -1943,7 +1949,9 @@ const PopupDefaultExample = ({
                   </span>
                 )}
                 <span style={{ fontSize: FONT.md, color: THEME.text.secondary, flex: 1 }}>{row.label}</span>
-                <span
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (editingShortcut === row.key) {
                       window.electronAPI.resumeShortcut(row.key);
@@ -1958,10 +1966,10 @@ const PopupDefaultExample = ({
                       setShortcutError('');
                     }
                   }}
-                  style={{ fontSize: FONT.sm, color: editingShortcut === row.key ? STATE.danger.text : THEME.primary, cursor: 'pointer', flexShrink: 0 }}
+                  style={{ ...buttonStyle('quiet'), color: editingShortcut === row.key ? STATE.danger.text : ACCENT.text, padding: '0 4px', flexShrink: 0 }}
                 >
                   {editingShortcut === row.key ? 'Cancel' : 'Edit'}
-                </span>
+                </button>
               </div>
             ))}
             {/* Every in-app key, one table per place it works. Keys are

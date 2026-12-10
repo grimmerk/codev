@@ -161,6 +161,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 
 - `Quit` was red underlined text, 4.1:1, with no keyboard access. It is a real button, `Quit CodeV`, in the readable coral (6.2:1 on the panel). `Check for update` is a button too.
 - Accounts → Remove was 3.3:1 on its button; it is 5.2:1.
+- Shortcuts → *Edit* / *Cancel* and *Reset* were clickable text with no keyboard access (review P12); they are buttons now. Checked live: *Edit* puts focus in the key-capture field, Esc cancels it.
 - New: General → **Projects Tab** (Shown / Hidden), Sessions → **Rows** (Compact / Comfortable).
 - One keyboard focus ring for every button, chip and select: 2px turquoise, keyboard only (`:focus-visible`). Fifteen inline `outline: none` in these files had removed it, for the mouse and the keyboard alike; text fields keep their caret and border instead of the ring.
 
