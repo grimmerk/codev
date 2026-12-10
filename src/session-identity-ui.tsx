@@ -245,7 +245,7 @@ const SessionDetail: FC<{
               outline: 'none',
             }}
           >
-            <span style={{ width: '104px', flexShrink: 0, color: DIM, fontSize: FONT.sm, paddingTop: '1px' }}>
+            <span style={{ width: '104px', flexShrink: 0, color: i === activeIndex ? TEXT.secondary : DIM, fontSize: FONT.sm, paddingTop: '1px' }}>
               {row.label}
             </span>
             <span
