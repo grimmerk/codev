@@ -14,9 +14,13 @@ export interface HookHealthView {
   reinstall: { enabled: boolean; why?: string };
 }
 
+type ScriptState = 'ok' | 'missing' | 'outdated' | 'not-executable';
+
 export interface HookHealthInput {
   health: {
-    script: { path: string; state: 'ok' | 'missing' | 'outdated' | 'not-executable' };
+    script: { path: string; state: ScriptState };
+    /** Every script (main, batch); absent in a report from an older build. */
+    scripts?: { path: string; state: ScriptState }[];
     accounts: {
       label: string;
       state: 'ok' | 'missing' | 'partial' | 'unreadable';
@@ -48,7 +52,9 @@ export const hookHealthView = (r: HookHealthInput): HookHealthView => {
     return { tone: 'ok', lines: [`✓ Hook installed${who ? ` for ${who}` : ''}`], reinstall };
   }
   const lines: string[] = [];
-  if (h.script.state !== 'ok') lines.push(`✗ ${SCRIPT_LINE[h.script.state]} (${h.script.path})`);
+  for (const s of h.scripts ?? [h.script]) {
+    if (s.state !== 'ok') lines.push(`✗ ${SCRIPT_LINE[s.state]} (${s.path})`);
+  }
   for (const a of h.accounts) {
     if (a.state === 'missing') lines.push(`✗ ${a.label}: not registered in settings.json`);
     else if (a.state === 'partial') {

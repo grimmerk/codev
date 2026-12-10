@@ -26,6 +26,29 @@ const HOOK_EVENTS = [
   'PostToolBatch',
 ];
 
+/**
+ * Events registered to a second copy of the script, at its own path, instead
+ * of `codev-status-hook.sh`. CodeV 1.0.102 and older rewrite that path with
+ * their own script at every start and know only the first five events: their
+ * script writes `unknown` for any other event (and reads all of a batch's
+ * tool output first), and their uninstall leaves a registration they do not
+ * know pointing at the file they delete. A path an older CodeV never writes
+ * or deletes keeps PostToolBatch working while an older build runs, side by
+ * side or after a downgrade.
+ */
+const BATCH_EVENTS = new Set(['PostToolBatch']);
+const BATCH_SCRIPT_NAME = 'codev-status-hook-batch.sh';
+
+/** The batch script's path: beside the main script. */
+export const batchScriptPathFor = (scriptPath: string): string =>
+  path.join(path.dirname(scriptPath), BATCH_SCRIPT_NAME);
+
+const BATCH_SCRIPT_PATH = batchScriptPathFor(HOOK_SCRIPT_PATH);
+
+/** The script an event is registered to, for a main script at `scriptPath`. */
+const scriptForEvent = (event: string, scriptPath: string): string =>
+  BATCH_EVENTS.has(event) ? batchScriptPathFor(scriptPath) : scriptPath;
+
 const VSCODE_INDEX_PATH = path.join(STATUS_DIR, 'vscode-sessions.jsonl');
 
 export const HOOK_SCRIPT = `#!/bin/bash
@@ -60,6 +83,18 @@ field hook_event_name; EVENT=$VALUE
 field cwd; CWD=$VALUE  # still JSON-escaped (see field)
 
 if [ -z "$SESSION_ID" ]; then exit 0; fi
+
+# What each event means. An event this script does not know writes nothing,
+# and neither does an empty one (no hook_event_name in the first 16 KB): a
+# newer CodeV may register this file for an event added after it, and a
+# status of "unknown" would overwrite a real one.
+case "$EVENT" in
+  UserPromptSubmit|SubagentStart|PostToolBatch) STATUS="working" ;;
+  Stop)                          STATUS="idle" ;;
+  PermissionRequest)             STATUS="needs-attention" ;;
+  SessionEnd)                    STATUS='' ;;
+  *)                             exit 0 ;;
+esac
 
 # Set only for an event from inside a subagent (empty for the main thread).
 # Claude Code puts it before hook_event_name; a tool's own input, after it,
@@ -98,19 +133,17 @@ if [ "$CLAUDE_CODE_ENTRYPOINT" = "claude-vscode" ]; then
   fi
 fi
 
-case "$EVENT" in
-  UserPromptSubmit|SubagentStart|PostToolBatch) STATUS="working" ;;
-  Stop)                          STATUS="idle" ;;
-  PermissionRequest)             STATUS="needs-attention" ;;
-  SessionEnd)
-    rm -f "$STATUS_DIR/$SESSION_ID.json" "$STATUS_DIR/.vs-$SESSION_ID"
-    exit 0 ;;
-  *)                             STATUS="unknown" ;;
-esac
+if [ "$EVENT" = SessionEnd ]; then
+  rm -f "$STATUS_DIR/$SESSION_ID.json" "$STATUS_DIR/.vs-$SESSION_ID"
+  exit 0
+fi
 
 # Atomic write via temp file + mv (the VS Code branch may have read the time)
 [ -n "$NOW" ] || NOW=$(date +%s)
-TMPFILE="$STATUS_DIR/.$SESSION_ID.tmp"
+# One temp file per process: two hooks of one session (a subagent's and the
+# main thread's) can run at once, and a shared name lets one move the
+# other's half-written file into place, or fail its mv.
+TMPFILE="$STATUS_DIR/.$SESSION_ID.$$.tmp"
 # A needs-attention names the agent that raised it, right after the status,
 # so that only that agent's PostToolBatch clears it (see above).
 OWNER_FIELD=''
@@ -142,9 +175,98 @@ const backupSettings = (settingsPath: string): void => {
 };
 
 /**
+ * Replace a file's contents in one step: written to a temp file beside it,
+ * then renamed over it, so a reader (Claude Code reading settings.json, bash
+ * reading a script it is running) sees the old bytes or the new, never half.
+ * A symlink is followed and its target replaced, so a settings.json kept
+ * elsewhere and linked into the config dir stays linked; the file keeps its
+ * mode unless `mode` is given.
+ */
+export const writeFileAtomic = (target: string, text: string, mode?: number): void => {
+  let real = target;
+  try {
+    real = fs.realpathSync(target);
+  } catch {
+    // not there yet: create it at `target`
+  }
+  let fileMode = mode;
+  if (fileMode === undefined) {
+    try {
+      fileMode = fs.statSync(real).mode & 0o7777;
+    } catch {
+      fileMode = 0o644;
+    }
+  }
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  const tmp = `${real}.codev-${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, { mode: fileMode });
+    fs.chmodSync(tmp, fileMode); // writeFileSync's mode is masked by the umask
+    fs.renameSync(tmp, real);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
+};
+
+/**
+ * Write a hook script only when its text differs (an older CodeV, or a hand
+ * edit), and make sure it is executable. Returns whether it wrote.
+ */
+const writeScript = (scriptPath: string): boolean => {
+  let same = false;
+  try {
+    same = fs.readFileSync(scriptPath, 'utf-8') === HOOK_SCRIPT;
+  } catch {
+    // missing: write it
+  }
+  if (same) {
+    try {
+      fs.accessSync(scriptPath, fs.constants.X_OK);
+    } catch {
+      fs.chmodSync(scriptPath, 0o755);
+    }
+    return false;
+  }
+  writeFileAtomic(scriptPath, HOOK_SCRIPT, 0o755);
+  return true;
+};
+
+/**
+ * Remove, from a list of settings.json hook entries, every hook whose command
+ * `drop` matches. An entry left with no hook goes too; an entry that also
+ * runs another tool's hook keeps that hook. Returns the new list and how many
+ * hooks were removed.
+ */
+const withoutCommands = (
+  entries: unknown,
+  drop: (command: unknown) => boolean,
+): { list: any[]; removed: number } => {
+  if (!Array.isArray(entries)) return { list: entries as any, removed: 0 };
+  let removed = 0;
+  const list: any[] = [];
+  for (const entry of entries) {
+    if (!Array.isArray(entry?.hooks)) {
+      list.push(entry);
+      continue;
+    }
+    const kept = entry.hooks.filter((h: any) => !drop(h?.command));
+    if (kept.length === entry.hooks.length) {
+      list.push(entry);
+      continue;
+    }
+    removed += entry.hooks.length - kept.length;
+    if (kept.length > 0) list.push({ ...entry, hooks: kept });
+  }
+  return { list, removed };
+};
+
+/**
  * Merge our hook into one account's settings.json (idempotent). `scriptPath`
- * is the command registered: always `HOOK_SCRIPT_PATH` in the app; a test
- * passes a temp path.
+ * is the main script registered: always `HOOK_SCRIPT_PATH` in the app; a
+ * test passes a temp path. A BATCH_EVENTS event goes to the batch script
+ * beside it; a registration of it to the main script (made by a build
+ * before the split) is moved over.
  */
 export const installHookIntoSettings = (
   settingsPath: string,
@@ -163,19 +285,31 @@ export const installHookIntoSettings = (
   if (!settings.hooks) settings.hooks = {};
 
   let modified = false;
+  const ours = new Set([scriptPath, batchScriptPathFor(scriptPath)]);
 
   for (const event of HOOK_EVENTS) {
     if (!settings.hooks[event]) settings.hooks[event] = [];
+    const want = scriptForEvent(event, scriptPath);
+
+    // Our other script registered for this event: move it to the right one.
+    const moved = withoutCommands(
+      settings.hooks[event],
+      (command) => ours.has(command as string) && command !== want,
+    );
+    if (moved.removed > 0) {
+      settings.hooks[event] = moved.list;
+      modified = true;
+    }
 
     // Check if our hook is already installed
     const hasOurHook = settings.hooks[event].some((entry: any) =>
-      entry.hooks?.some((h: any) => h.command === scriptPath)
+      entry?.hooks?.some?.((h: any) => h?.command === want)
     );
 
     if (!hasOurHook) {
       settings.hooks[event].push({
         matcher: '',
-        hooks: [{ type: 'command', command: scriptPath, timeout: 5 }],
+        hooks: [{ type: 'command', command: want, timeout: 5 }],
       });
       modified = true;
     }
@@ -183,43 +317,56 @@ export const installHookIntoSettings = (
 
   if (modified) {
     backupSettings(settingsPath);
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
+    writeFileAtomic(settingsPath, JSON.stringify(settings, null, 2));
+  }
+};
+
+/**
+ * Write both scripts (when they differ) and register them in each
+ * settings.json. The scripts come first, so a registration never points at
+ * a file that is not there yet.
+ */
+export const installHooksAt = (scriptPath: string, settingsPaths: string[]): void => {
+  writeScript(scriptPath);
+  writeScript(batchScriptPathFor(scriptPath));
+  for (const settingsPath of settingsPaths) {
+    installHookIntoSettings(settingsPath, scriptPath);
   }
 };
 
 /**
  * Install hooks into every configured account's settings.json (idempotent).
- * The hook script + status dir are shared at ~/.claude.
+ * The hook scripts + status dir are shared at ~/.claude.
  */
 export const installHooks = (): void => {
-  fs.mkdirSync(path.dirname(HOOK_SCRIPT_PATH), { recursive: true });
-  fs.writeFileSync(HOOK_SCRIPT_PATH, HOOK_SCRIPT, { mode: 0o755 });
   fs.mkdirSync(STATUS_DIR, { recursive: true });
-
-  for (const settingsPath of getSettingsPaths()) {
-    installHookIntoSettings(settingsPath);
-  }
+  installHooksAt(HOOK_SCRIPT_PATH, getSettingsPaths());
 };
 
-/** Remove our hook from one account's settings.json. */
-const removeHookFromSettings = (settingsPath: string): void => {
+/**
+ * Remove our hooks from one account's settings.json: either script, under
+ * EVERY event key, not only the ones this build registers — a newer build
+ * may have registered one this build does not know.
+ */
+export const removeHookFromSettings = (
+  settingsPath: string,
+  scriptPath: string = HOOK_SCRIPT_PATH,
+): void => {
   try {
     if (!fs.existsSync(settingsPath)) return;
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-    if (!settings.hooks) return;
+    if (!settings.hooks || typeof settings.hooks !== 'object') return;
 
+    const ours = new Set([scriptPath, batchScriptPathFor(scriptPath)]);
     let modified = false;
-    for (const event of HOOK_EVENTS) {
-      if (!settings.hooks[event]) continue;
-      const before = settings.hooks[event].length;
-      settings.hooks[event] = settings.hooks[event].filter((entry: any) =>
-        !entry.hooks?.some((h: any) => h.command === HOOK_SCRIPT_PATH)
+    for (const event of Object.keys(settings.hooks)) {
+      const { list, removed } = withoutCommands(settings.hooks[event], (command) =>
+        ours.has(command as string),
       );
-      if (settings.hooks[event].length === 0) {
-        delete settings.hooks[event];
-      }
-      if (settings.hooks[event]?.length !== before) modified = true;
+      if (removed === 0) continue;
+      modified = true;
+      if (list.length === 0) delete settings.hooks[event];
+      else settings.hooks[event] = list;
     }
 
     if (Object.keys(settings.hooks).length === 0) {
@@ -228,17 +375,26 @@ const removeHookFromSettings = (settingsPath: string): void => {
 
     if (modified) {
       backupSettings(settingsPath);
-      fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
+      writeFileAtomic(settingsPath, JSON.stringify(settings, null, 2));
     }
   } catch {}
 };
 
+/** Unregister both scripts from each settings.json, then delete them. */
+export const removeHooksAt = (scriptPath: string, settingsPaths: string[]): void => {
+  for (const settingsPath of settingsPaths) {
+    removeHookFromSettings(settingsPath, scriptPath);
+  }
+  try { fs.unlinkSync(scriptPath); } catch {}
+  try { fs.unlinkSync(batchScriptPathFor(scriptPath)); } catch {}
+};
+
 /**
  * Remove our hooks from every account's settings.json + delete the shared
- * hook script and status dir.
+ * hook scripts and status dir.
  */
 export const removeHooks = (): void => {
-  try { fs.unlinkSync(HOOK_SCRIPT_PATH); } catch {}
+  removeHooksAt(HOOK_SCRIPT_PATH, getSettingsPaths());
 
   try {
     if (fs.existsSync(STATUS_DIR)) {
@@ -248,10 +404,6 @@ export const removeHooks = (): void => {
       fs.rmdirSync(STATUS_DIR);
     }
   } catch {}
-
-  for (const settingsPath of getSettingsPaths()) {
-    removeHookFromSettings(settingsPath);
-  }
 };
 
 /**
@@ -266,7 +418,9 @@ export const isHooksInstalled = (): boolean => {
       const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
       return HOOK_EVENTS.some((event) =>
         settings.hooks?.[event]?.some((entry: any) =>
-          entry.hooks?.some((h: any) => h.command === HOOK_SCRIPT_PATH),
+          entry?.hooks?.some?.(
+            (h: any) => h?.command === scriptForEvent(event, HOOK_SCRIPT_PATH),
+          ),
         ),
       );
     } catch {
@@ -300,7 +454,10 @@ export type HookScriptState = 'ok' | 'missing' | 'outdated' | 'not-executable';
 export type HookRegistrationState = 'ok' | 'missing' | 'partial' | 'unreadable';
 
 export interface HookHealth {
+  /** The first script that is not `ok`, else the main one. */
   script: { path: string; state: HookScriptState };
+  /** Each script: the main one, then the batch one (BATCH_EVENTS). */
+  scripts: { path: string; state: HookScriptState }[];
   accounts: {
     label: string;
     settingsPath: string;
@@ -308,7 +465,7 @@ export interface HookHealth {
     /** Events the hook is not registered for (all of them when `missing`). */
     missingEvents: string[];
   }[];
-  /** Script `ok` and every account `ok`. */
+  /** Both scripts `ok` and every account `ok`. */
   healthy: boolean;
   /** Every event this build registers the hook for. */
   events: string[];
@@ -348,12 +505,16 @@ const registrationState = (
   } catch {
     return { state: 'unreadable', missingEvents: [...HOOK_EVENTS] };
   }
-  // The same test the installer uses to decide it has nothing to add.
+  // The same test the installer uses to decide it has nothing to add: each
+  // event registered to its own script (a PostToolBatch still registered to
+  // the main script is missing, and Reinstall moves it).
   const missingEvents = HOOK_EVENTS.filter(
     (event) =>
       !(Array.isArray(settings?.hooks?.[event]) &&
         settings.hooks[event].some((entry: any) =>
-          entry?.hooks?.some?.((h: any) => h?.command === scriptPath),
+          entry?.hooks?.some?.(
+            (h: any) => h?.command === scriptForEvent(event, scriptPath),
+          ),
         )),
   );
   const state: HookRegistrationState =
@@ -377,7 +538,11 @@ export const checkHookHealth = (deps: HookHealthDeps = {}): HookHealth => {
       label: a.label,
       settingsPath: path.join(a.dir, 'settings.json'),
     }));
-  const script = { path: scriptPath, state: scriptState(scriptPath) };
+  const scripts = [scriptPath, batchScriptPathFor(scriptPath)].map((p) => ({
+    path: p,
+    state: scriptState(p),
+  }));
+  const script = scripts.find((s) => s.state !== 'ok') ?? scripts[0];
   const rows = accounts.map((a) => ({
     label: a.label,
     settingsPath: a.settingsPath,
@@ -385,8 +550,9 @@ export const checkHookHealth = (deps: HookHealthDeps = {}): HookHealth => {
   }));
   return {
     script,
+    scripts,
     accounts: rows,
-    healthy: script.state === 'ok' && rows.every((r) => r.state === 'ok'),
+    healthy: scripts.every((s) => s.state === 'ok') && rows.every((r) => r.state === 'ok'),
     events: [...HOOK_EVENTS],
   };
 };
@@ -649,4 +815,4 @@ export const writeStatusFile = (sessionId: string, status: string): void => {
   }
 };
 
-export { STATUS_DIR, HOOK_SCRIPT_PATH };
+export { STATUS_DIR, HOOK_SCRIPT_PATH, BATCH_SCRIPT_PATH };
