@@ -54,8 +54,14 @@ const HAS_VALUES: ReadonlySet<string> = new Set([
   'branch',
   'recap',
 ]);
-const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned']);
-const IS_ALIASES: Record<string, string> = { running: 'live', active: 'live' };
+const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned', 'waiting', 'working', 'idle']);
+const IS_ALIASES: Record<string, string> = {
+  running: 'live',
+  active: 'live',
+  attention: 'waiting',
+  'needs-attention': 'waiting',
+  busy: 'working',
+};
 
 /**
  * A pull-request (or issue — GitHub numbers them together) reference. The
@@ -90,7 +96,7 @@ export interface ParsedQuery {
   prRefs: PrRef[];
   /** `has:` values: `pr` `title` `branch` `recap`. */
   has: string[];
-  /** `is:` values: `live` `pinned`. */
+  /** `is:` values: `live` `pinned` `waiting` `working` `idle`. */
   is: string[];
   /** `after:` — sessions last active at or after this epoch ms. */
   after?: number;
@@ -411,6 +417,12 @@ export interface QueryTarget {
   hasPr?: boolean;
   isLive?: boolean;
   isPinned?: boolean;
+  /**
+   * What a live session's status hook last said: `working`, `idle` or
+   * `needs-attention` (waiting for you). For `is:waiting` / `working` / `idle`;
+   * a target without it matches none of the three.
+   */
+  status?: string;
   /** The pin's group name (`groupKeyOf`), for `group:`; absent when ungrouped or unpinned. */
   group?: string;
   lastTimestamp?: number;
@@ -527,6 +539,24 @@ export const findPrRef = (
     repos?.map((r) => r.toLowerCase()),
   );
 
+/** One `is:` value against a target. Status values need a live session. */
+const matchesIs = (value: string, t: QueryTarget): boolean => {
+  switch (value) {
+    case 'live':
+      return !!t.isLive;
+    case 'pinned':
+      return !!t.isPinned;
+    case 'waiting':
+      return !!t.isLive && t.status === 'needs-attention';
+    case 'working':
+      return !!t.isLive && t.status === 'working';
+    case 'idle':
+      return !!t.isLive && t.status === 'idle';
+    default:
+      return false;
+  }
+};
+
 export interface QueryMatcher {
   test: (target: QueryTarget) => boolean;
   query: ParsedQuery;
@@ -570,7 +600,7 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
       if (!present) return false;
     }
     for (const i of query.is) {
-      if (i === 'live' ? !t.isLive : !t.isPinned) return false;
+      if (!matchesIs(i, t)) return false;
     }
     if (
       query.after !== undefined &&

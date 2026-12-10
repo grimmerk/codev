@@ -30,6 +30,12 @@ export const SURFACE = {
   control: '#333333',
   /** A hovered row or control. */
   hover: '#3a3a3a',
+  /**
+   * The keyboard-selected row in the Sessions list: a graphite a step above
+   * the list, with the turquoise edge. Dark enough that hint text on it still
+   * clears 4.5:1 (4.54).
+   */
+  rowSelected: '#222628',
   /** The selected row (a turquoise-tinted graphite). */
   selected: '#064f61',
   /** A menu or list item under the keyboard cursor (the editor blue). */
@@ -275,6 +281,12 @@ export const SCROLLBAR_CSS = `
 export const CONTRAST_PAIRS: ReadonlyArray<readonly [string, string, string]> = [
   [TEXT.primary, SURFACE.list, 'row title'],
   [TEXT.primary, SURFACE.selected, 'selected row title'],
+  [TEXT.primary, SURFACE.rowSelected, 'selected Sessions row title'],
+  [TEXT.secondary, SURFACE.rowSelected, 'selected Sessions row prompt'],
+  [TEXT.raisedHint, SURFACE.rowSelected, 'selected Sessions row first prompt'],
+  [TEXT.hint, SURFACE.rowSelected, 'selected Sessions row hint'],
+  [STATE.list.text, SURFACE.rowSelected, 'selected Sessions row last reply'],
+  [TEXT.body, SURFACE.cursor, 'menu item under the cursor'],
   [TEXT.body, SURFACE.base, 'conversation text'],
   [TEXT.secondary, SURFACE.list, 'row path'],
   [TEXT.secondary, SURFACE.panel, 'inactive header tab'],
@@ -291,6 +303,10 @@ export const CONTRAST_PAIRS: ReadonlyArray<readonly [string, string, string]> = 
   [STATE.danger.text, SURFACE.control, 'Accounts → Remove'],
   [STATE.danger.text, SURFACE.hover, 'danger action on a hovered row'],
   [STATE.live.text, SURFACE.list, 'live chip'],
+  [STATE.attention.text, SURFACE.list, 'waiting chip'],
+  [STATE.attention.text, SURFACE.rowSelected, 'waiting chip on the selected row'],
+  [TEXT.onHighlight, STATE.attention.text, 'waiting chip, pressed'],
+  [STATE.working.text, SURFACE.list, 'working status'],
   [STATE.pin.text, SURFACE.list, 'pin chip'],
   [STATE.warn.text, SURFACE.list, 'warn chip'],
   [STATE.warn.text, SURFACE.panel, 'warning note in Settings'],

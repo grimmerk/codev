@@ -18,6 +18,7 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
+import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import {
   memoryNotAppliedLabels,
@@ -171,6 +172,7 @@ const PopupDefaultExample = ({
   const [sessionTerminalMode, setSessionTerminalMode] = useState('tab');
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const [defaultSwitcherMode, setDefaultSwitcherMode] = useState('projects');
+  const [showProjectsTab, setShowProjectsTabSetting] = useState(() => readShowProjectsTab(window.localStorage));
   const [idePreference, setIdePreference] = useState('VSCode');
   const [leftClickBehavior, setLeftClickBehavior] =
     useState('switcher_window');
@@ -963,6 +965,28 @@ const PopupDefaultExample = ({
                 <option value="projects">Projects</option>
                 <option value="sessions">Sessions</option>
                 <option value="terminal">Terminal</option>
+              </select>
+            </div>
+            <div style={rowStyle}>
+              <span style={labelStyle} title="Hidden: no Projects button in the header, and Tab / ⌃Tab pass it by. ⌘1 and the palette's Go to Projects still open it.">
+                Projects Tab
+              </span>
+              <select
+                value={showProjectsTab ? 'shown' : 'hidden'}
+                onChange={(e) => {
+                  const show = e.target.value === 'shown';
+                  setShowProjectsTabSetting(show);
+                  try {
+                    localStorage.setItem(SHOW_PROJECTS_TAB_KEY, show ? '1' : '0');
+                  } catch {
+                    // Best effort, like the switcher's own chips.
+                  }
+                  window.dispatchEvent(new CustomEvent(SHOW_PROJECTS_TAB_EVENT, { detail: show }));
+                }}
+                style={selectStyle}
+              >
+                <option value="shown">Shown</option>
+                <option value="hidden">Hidden (⌘1 still opens it)</option>
               </select>
             </div>
             <div style={{ ...rowStyle, gap: '8px' }}>

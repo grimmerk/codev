@@ -724,6 +724,19 @@ describe('compileQuery', () => {
   const matches = (query: string, t = target) =>
     compileQuery(parseQuery(query, now)).test(t);
 
+  it('is:waiting / working / idle read a live session\'s status', () => {
+    const waiting = { ...target, status: 'needs-attention' };
+    expect(matches('is:waiting', waiting)).toBe(true);
+    expect(matches('is:attention', waiting)).toBe(true);
+    expect(matches('is:working', waiting)).toBe(false);
+    expect(matches('is:working', { ...target, status: 'working' })).toBe(true);
+    expect(matches('is:idle', { ...target, status: 'idle' })).toBe(true);
+    // A stale status on a session that is no longer running matches nothing.
+    expect(matches('is:waiting', { ...waiting, isLive: false })).toBe(false);
+    // No status reported yet: none of the three.
+    for (const v of ['waiting', 'working', 'idle']) expect(matches(`is:${v}`)).toBe(false);
+  });
+
   it('bare words search the text, case-insensitively, and the session id by prefix', () => {
     expect(matches('HARDEN codev')).toBe(true);
     expect(matches('harden absent')).toBe(false);

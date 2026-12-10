@@ -38,6 +38,7 @@ import {
 } from './session-search';
 import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 import {
+  isQuietPrompt,
   asUserPrompt,
   DEFAULT_SESSION_PREVIEW,
   matchingReply,
@@ -877,6 +878,12 @@ function SwitcherApp() {
   const [assistantResponses, setAssistantResponses] = useState<Record<string, string>>({});
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
   const [sessionStatuses, setSessionStatuses] = useState<Record<string, string>>({});
+  // Read by the search matcher (is:waiting / working / idle), which runs from
+  // timeouts: a ref, written in an effect like the other mirrored state.
+  const sessionStatusesRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    sessionStatusesRef.current = sessionStatuses;
+  }, [sessionStatuses]);
   const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
   // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
   const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
@@ -1265,6 +1272,7 @@ function SwitcherApp() {
         repos: sessionRepos(prInfo?.prUrl),
         isLive: isRunning(s, liveIds),
         isPinned: id in sessionMarks.pins,
+        status: sessionStatusesRef.current[id],
         group: groupKeyOf(sessionMarks.pins[id]?.group) ?? undefined,
         lastTimestamp: s.lastTimestamp,
       });
@@ -1301,6 +1309,7 @@ function SwitcherApp() {
               text: '',
               isLive: isRunning(s, liveIds),
               isPinned: s.sessionId in sessionMarks.pins,
+              status: sessionStatusesRef.current[s.sessionId],
             }),
         );
     }
@@ -1392,6 +1401,7 @@ function SwitcherApp() {
             text: '',
             isLive: isRunning(s, liveIds),
             isPinned: s.sessionId in sessionMarks.pins,
+            status: sessionStatusesRef.current[s.sessionId],
             group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
           }),
       );
@@ -1547,9 +1557,11 @@ function SwitcherApp() {
     extraPinnedSessions,
     extraScopeSessions,
     // `is:live` and `is:pinned` read these; a row must (dis)appear when
-    // they change, not on the next keystroke.
+    // they change, not on the next keystroke. `is:waiting` / `working` /
+    // `idle` read the status hook's state.
     liveReport,
     sessionMarks,
+    sessionStatuses,
     // Sorting by match time reads the snippets and the toggle.
     searchSnippets,
     sortByMatch,
@@ -1717,6 +1729,14 @@ function SwitcherApp() {
   const liveCount = liveReport
     ? liveReport.live.length
     : Object.keys(activeStateRef.current).length;
+  // Running sessions waiting for you (a permission prompt, a question): the
+  // one state that asks for action, so it gets its own chip in the search
+  // row whenever it is not zero. Clicking it searches `is:waiting`.
+  const waitingCount = [...liveSessionIds()].filter(
+    (id) => sessionStatuses[id] === 'needs-attention',
+  ).length;
+  const toggleWaitingScope = () =>
+    setSessionSearchText(sessionSearchValue.trim() === 'is:waiting' ? '' : 'is:waiting');
   // Swap and pressure level from the live report. A chip only when the
   // machine is actually under pressure (level warn/critical, or swap past
   // 8GB — the reference machine was stuttering at 13–18GB); the plain
@@ -3695,7 +3715,7 @@ function SwitcherApp() {
           flexDirection: 'row',
           justifyContent: 'space-between',
           alignItems: 'center',
-          padding: '8px 15px',
+          padding: '6px 15px',
           borderBottom: `1px solid ${LINE.subtle}`,
           backgroundColor: SURFACE.panel,
           // @ts-ignore — Electron-specific CSS property for frameless window dragging
@@ -3743,14 +3763,10 @@ function SwitcherApp() {
               </svg>
             ) : mode === 'terminal' ? '💻' : '📂'}
           </span>
-          CodeV
-          <span style={{ display: 'inline-flex', flexDirection: 'column', marginLeft: '8px', lineHeight: 1.2 }}>
-            <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
-            {currentAppMode && (
-              <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
-                {currentAppMode === 'normal' ? 'normal mode' : 'menu bar mode'}
-              </span>
-            )}
+          <span
+            data-tip={currentAppMode ? (currentAppMode === 'normal' ? 'CodeV · normal mode (a window)' : 'CodeV · menu bar mode') : undefined}
+          >
+            CodeV
           </span>
         </div>
         {/* @ts-ignore */}
@@ -3771,7 +3787,7 @@ function SwitcherApp() {
               role="button"
               tabIndex={0}
               aria-label="Reset the window to its default size and position"
-              data-tip="Reset the window to its default size and position"
+              data-tip="Normal mode · reset the window to its default size and position"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void resetWindowBounds()}
               onKeyDown={(e) => {
@@ -4214,6 +4230,35 @@ function SwitcherApp() {
             >
               ● {liveCount} live{staleCount > 0 ? ` ⚠${staleCount}` : ''}
             </span>
+            {waitingCount > 0 && (
+              <span
+                role="button"
+                tabIndex={0}
+                aria-pressed={sessionSearchValue.trim() === 'is:waiting'}
+                data-tip={
+                  sessionSearchValue.trim() === 'is:waiting'
+                    ? 'Show every session again'
+                    : `${waitingCount} running session${waitingCount === 1 ? ' is' : 's are'} waiting for you (a permission prompt or a question) — click to list only ${waitingCount === 1 ? 'it' : 'them'} (is:waiting)`
+                }
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={toggleWaitingScope}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggleWaitingScope();
+                  }
+                }}
+                style={{
+                  ...SCOPE_CHIP_STYLE,
+                  color: sessionSearchValue.trim() === 'is:waiting' ? TEXT.onHighlight : STATE.attention.text,
+                  backgroundColor: sessionSearchValue.trim() === 'is:waiting' ? STATE.attention.text : 'transparent',
+                  border: `1px solid ${STATE.attention.text}`,
+                  fontWeight: 600,
+                }}
+              >
+                {waitingCount} waiting
+              </span>
+            )}
             {/* Machine-wide memory, shown only when it is a problem: swap is
                 what said "trouble" first the night 42 claude processes
                 pushed a 32GB machine to 18GB of swap. Normal pressure stays
@@ -4329,6 +4374,7 @@ function SwitcherApp() {
                   null,
                   [['has:pr|title|branch|recap'], 'sessions that have one'],
                   [['is:live|pinned'], 'running now / pinned'],
+                  [['is:waiting|working|idle'], 'running and waiting for you / mid-turn / at rest'],
                   [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
                   null,
                   [
@@ -4819,7 +4865,7 @@ function SwitcherApp() {
                     padding: '6px 10px',
                     margin: '1px 0',
                     borderRadius: RADIUS.chip,
-                    backgroundColor: 'transparent',
+                    backgroundColor: index === selectedSessionIndex ? SURFACE.rowSelected : 'transparent',
                     borderLeft: index === selectedSessionIndex ? `3px solid ${THEME.primary}` : '3px solid transparent',
                     cursor: 'pointer',
                     transition: 'background-color 0.15s',
@@ -4875,20 +4921,16 @@ function SwitcherApp() {
                         {hiddenSet.has(session.sessionId) && (
                           <span data-tip="Hidden session" style={{ color: STATE.danger.text, fontSize: FONT.sm, marginRight: '3px' }}>⊘</span>
                         )}
-                        <span
-                          style={
-                            customTitles[session.sessionId] || session.__listMember?.title
-                              ? { fontWeight: '500', fontSize: FONT.md, color: TEXT.secondary }
-                              : { fontWeight: '500', fontSize: FONT.lg, color: TEXT.primary }
-                          }
-                        >
-                          <Highlighter
-                            searchWords={searchHighlightWords}
-                            autoEscape
-                            textToHighlight={session.projectName}
-                            highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                          />
-                        </span>
+                        {!(customTitles[session.sessionId] || session.__listMember?.title) && (
+                          <span style={{ fontWeight: '500', fontSize: FONT.lg, color: TEXT.primary }}>
+                            <Highlighter
+                              searchWords={searchHighlightWords}
+                              autoEscape
+                              textToHighlight={session.projectName}
+                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
+                            />
+                          </span>
+                        )}
                         {/* Title and branch fall back to what a saved list
                             captured, so a member whose transcript is gone
                             still reads as the session it was. */}
@@ -4901,7 +4943,6 @@ function SwitcherApp() {
                               fontWeight: '500',
                             }}
                           >
-                            <span style={{ color: TEXT.hint, fontWeight: 'normal' }}>{' / '}</span>
                             <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -4931,6 +4972,19 @@ function SwitcherApp() {
                                   </span>
                                 ) : null;
                               })()}
+                          </span>
+                        )}
+                        {/* With a title, the project follows it, quieter: the
+                            title is what a user scans for. */}
+                        {(customTitles[session.sessionId] || session.__listMember?.title) && (
+                          <span style={{ fontSize: FONT.md, color: TEXT.secondary }}>
+                            {'  '}
+                            <Highlighter
+                              searchWords={searchHighlightWords}
+                              autoEscape
+                              textToHighlight={session.projectName}
+                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
+                            />
                           </span>
                         )}
                         {(branches[session.sessionId] || session.__listMember?.branch) && (
@@ -5165,10 +5219,10 @@ function SwitcherApp() {
                             </span>
                           ) : null;
                         })()}
-                        <span style={{ color: THEME.text.secondary, fontSize: FONT.md }}>
-                          {session.messageCount ?? '…'} msgs
-                        </span>
-                        <span style={{ color: THEME.text.secondary, fontSize: FONT.md, minWidth: '50px', textAlign: 'right' }}>
+                        <span
+                          data-tip={`${session.messageCount ?? '…'} messages · last active ${formatRelativeTime(session.lastTimestamp)}`}
+                          style={{ color: THEME.text.secondary, fontSize: FONT.sm, minWidth: '56px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+                        >
                           {formatRelativeTime(session.lastTimestamp)}
                         </span>
                       </div>
@@ -5182,8 +5236,14 @@ function SwitcherApp() {
                         session.firstUserMessage,
                         session.lastUserMessage,
                       );
+                      // A first prompt that is a slash command (`/effort`,
+                      // `/rename …`) or repeats the title says nothing new.
+                      const rowTitle = (customTitles[session.sessionId] || session.__listMember?.title || '').trim();
+                      if (promptLines.first && !isSearchingSessions && isQuietPrompt(session.firstUserMessage, rowTitle)) {
+                        promptLines.first = false;
+                      }
                       if (!promptLines.first && !promptLines.last) return null;
-                      const both = sessionPreview.userPrompt === 'both';
+                      const both = sessionPreview.userPrompt === 'both' && promptLines.first;
                       return (
                       <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '2px' }}>
                         {promptLines.first && (
