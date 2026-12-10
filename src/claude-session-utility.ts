@@ -61,6 +61,7 @@ import {
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import { readProcessesAsync } from './cli/session-self';
+import { createLastAssistantReader } from './last-assistant';
 import {
   EnrichmentState,
   getEnrichmentCachePath,
@@ -148,6 +149,9 @@ const ACTIVE_CACHE_TTL_MS = 5000;
 // The history files as last read: a window open folds in only the lines
 // appended since (session-identity.ts), not every account's whole file.
 const historyScanner = createHistoryScanner();
+
+// The last assistant text per transcript, kept until the file changes.
+const lastAssistantReader = createLastAssistantReader();
 
 // Cache for custom titles
 let cachedCustomTitles: Map<string, string> | null = null;
@@ -2654,15 +2658,9 @@ export const openSessionListMembers = async (
 export const loadLastAssistantResponses = async (
   sessions: ClaudeSession[]
 ): Promise<Map<string, string>> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const responses = new Map<string, string>();
+  // Read in this process and kept per file until it changes
+  // (last-assistant.ts); one `stat` for a transcript that did not change.
   await runInBatches(sessions, 25, async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
     const jsonlPath = path.join(
@@ -2670,30 +2668,8 @@ export const loadLastAssistantResponses = async (
       encodedProject,
       `${session.sessionId}.jsonl`,
     );
-
-    if (!fs.existsSync(jsonlPath)) return;
-
-    const output = await execPromise(`tail -n 100 "${jsonlPath}" | grep '"type":"assistant"' | tail -1`);
-    if (!output.trim()) return;
-
-    try {
-      const obj = JSON.parse(output.trim());
-      const content = obj?.message?.content;
-      if (!Array.isArray(content)) return;
-
-      // Find last text block in the assistant message (search from end)
-      for (let i = content.length - 1; i >= 0; i--) {
-        if (content[i]?.type === 'text' && content[i]?.text) {
-          const text = content[i].text.trim();
-          if (text) {
-            responses.set(session.sessionId, text);
-            return;
-          }
-        }
-      }
-    } catch {
-      // skip parse errors
-    }
+    const text = await lastAssistantReader.read(jsonlPath);
+    if (text) responses.set(session.sessionId, text);
   });
 
   return responses;
