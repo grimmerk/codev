@@ -39,6 +39,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       return 'sent';
     },
     cmux: async () => '',
+    hasTranscript: async () => true,
     resume: async (req) => {
       calls.push(`resume:${JSON.stringify(req)}`);
       return { ok: true, via: 'resume:iterm2', message: 'Resumed.' };

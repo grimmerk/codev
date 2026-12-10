@@ -278,10 +278,11 @@ export const PAGE_JS = `
       if (r.status === 404) { $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
       state.replyAvailable = !!r.data.replyAvailable;
+      state.expired = r.data.expired === true;
       state.error = ''; state.lastOk = Date.now();
       var msgs = r.data.messages || [];
       var last = msgs[msgs.length - 1];
-      var key = [msgs.length, last ? last.timestamp + last.text.length : '', r.data.status, r.data.live, r.data.hasMore].join('|');
+      var key = [msgs.length, last ? last.timestamp + last.text.length : '', r.data.status, r.data.live, r.data.hasMore, state.expired].join('|');
       if (mode === 'poll' && key === state.detailKey) return;
       state.detailKey = key;
       renderDetail(r.data, mode);
@@ -289,11 +290,14 @@ export const PAGE_JS = `
   }
 
   function setReplyState() {
-    var on = state.replyAvailable;
+    // An expired session (not running, transcript cleaned up by Claude Code
+    // and not archived) could only be resumed, and that would fail.
+    var on = state.replyAvailable && !state.expired;
     $('replyText').disabled = !on;
     $('replySend').disabled = !on || state.busy;
     $('replyConfirmBtn').disabled = !on || state.busy;
-    if (!on) $('replyNote').textContent = 'Replying is not available in this build.';
+    if (!state.replyAvailable) $('replyNote').textContent = 'Replying is not available in this build.';
+    else if (state.expired) $('replyNote').textContent = 'Claude Code cleaned up this session\u2019s transcript, so it cannot be resumed \u2014 no reply.';
     else if ($('replyNote').dataset.kind !== 'result') $('replyNote').textContent = '';
   }
 
@@ -301,7 +305,7 @@ export const PAGE_JS = `
     var m = /^#s=([0-9a-fA-F-]+)$/.exec(location.hash);
     var id = m ? m[1] : null;
     if (id === state.id) return;
-    state.id = id; state.limit = PAGE; state.detailKey = '';
+    state.id = id; state.limit = PAGE; state.detailKey = ''; state.expired = false;
     $('listView').hidden = !!id;
     $('detailView').hidden = !id;
     $('replyBar').hidden = !id;
@@ -333,7 +337,7 @@ export const PAGE_JS = `
   // confirms) or 'resume' on the second.
   function sendReply(text, confirm, confirmState) {
     var id = state.id;
-    if (!text.trim() || !id || state.busy) return Promise.resolve();
+    if (!text.trim() || !id || state.busy || state.expired) return Promise.resolve();
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var body = { id: id, text: text };

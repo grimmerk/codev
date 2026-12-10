@@ -27,6 +27,7 @@ import {
   SessionIdentity,
 } from './cli/session-identity-fields';
 import { ConversationTarget, SessionConversation } from './session-conversation-ui';
+import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
 
 /** What the row knows about its session — enough to ask main for the rest. */
@@ -38,6 +39,8 @@ export interface IdentityTarget {
   fallbackTitle?: string;
   /** The rendered row, not the session: see `sessionRowKey`. */
   rowKey: string;
+  /** The row's `expired` marker (#135): the conversation shows no reply box. */
+  expired?: boolean;
 }
 
 /**
@@ -50,10 +53,14 @@ export interface IdentityTarget {
 export const sessionRowKey = (session: any): string =>
   `${session.__pinnedRow ? 'pin:' : ''}${session.__live ? `live:${session.__live.pid}:` : ''}${session.sessionId}`;
 
-/** Build the target from a Sessions-tab row; null for a row with no session id. */
+/**
+ * Build the target from a Sessions-tab row; null for a row with no session
+ * id. `expired` is the tab's set of sessions whose transcript is gone.
+ */
 export const identityTargetOf = (
   session: any,
   titles: Record<string, string>,
+  expired: Record<string, true> = {},
 ): IdentityTarget | null => {
   if (!session || session.__liveOrphan || !session.sessionId) return null;
   return {
@@ -62,6 +69,7 @@ export const identityTargetOf = (
     accountLabel: session.accountLabel ?? session.__listMember?.accountLabel,
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
+    expired: isExpiredRow(session, expired),
   };
 };
 
@@ -585,6 +593,7 @@ export const useSessionIdentityUi = (opts: {
       project: target.project,
       accountLabel: target.accountLabel,
       title: target.fallbackTitle,
+      expired: target.expired,
     });
   }, []);
 

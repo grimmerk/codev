@@ -35,6 +35,11 @@ export interface RemoteTranscript {
   messages: RemoteMessage[];
   /** False once the start of the transcript has been reached. */
   hasMore: boolean;
+  /**
+   * Not running, and the transcript is gone from every account and from
+   * CodeV's archive (the Sessions tab's `expired`, #135): no reply box.
+   */
+  expired?: boolean;
 }
 
 export interface RemoteServerDeps {

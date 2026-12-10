@@ -281,6 +281,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       calls.push(`cmux:${args.join(' ')}`);
       return args[0] === 'tree' ? '├── workspace workspace:7\n│   └── surface surface:9 [terminal] "t" tty=ttys012' : '';
     },
+    hasTranscript: async () => true,
     resume: async (req) => {
       calls.push(`resume:${JSON.stringify(req)}`);
       return { ok: true, via: 'resume:iterm2', message: 'ok' };
@@ -344,6 +345,38 @@ describe('deliverReply', () => {
     expect(
       await deliverReply({ sessionId: SID, resumeIfNotRunning: true }, 'x', fakeDeps({ liveProcesses: async () => [] })),
     ).toMatchObject({ ok: false, via: 'error' });
+  });
+
+  it('never offers or runs a resume for a session whose transcript is gone (#135)', async () => {
+    const asked: unknown[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [],
+      hasTranscript: async (req) => {
+        asked.push(req);
+        return false;
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps)).toMatchObject({
+      ok: false,
+      via: 'expired',
+    });
+    // Even with the resume confirmed (a stale page, a second tap).
+    expect(
+      await deliverReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'go on', deps),
+    ).toMatchObject({ ok: false, via: 'expired' });
+    expect(deps.calls).toEqual([]);
+    expect(asked[0]).toEqual({ sessionId: SID, project: '/p', accountLabel: undefined });
+    // A running session is not asked: it is typed into, not resumed.
+    const running = fakeDeps({ hasTranscript: async () => false });
+    expect(await deliverReply({ sessionId: SID }, 'hi', running)).toMatchObject({ ok: true });
+    // A failed look is not a "gone": the usual confirmation is asked.
+    const unsure = fakeDeps({
+      liveProcesses: async () => [],
+      hasTranscript: async () => {
+        throw new Error('index unreadable');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'x', unsure)).toMatchObject({ via: 'confirm-resume' });
   });
 
   it('sends nothing when it cannot look, or when the text is bad', async () => {

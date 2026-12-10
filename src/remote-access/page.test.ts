@@ -40,7 +40,10 @@ class FakeEl {
 type Post = { path: string; body: Record<string, unknown> };
 
 /** Load the page on a session's detail view; `answer` decides each POST /api/reply response. */
-const loadPage = (answer: (body: Record<string, unknown>) => { status: number; data: unknown }) => {
+const loadPage = (
+  answer: (body: Record<string, unknown>) => { status: number; data: unknown },
+  session: Record<string, unknown> = {},
+) => {
   const els = new Map<string, FakeEl>();
   const $ = (id: string): FakeEl => {
     let e = els.get(id);
@@ -64,7 +67,7 @@ const loadPage = (answer: (body: Record<string, unknown>) => { status: number; d
       posts.push({ path, body });
       ({ status, data } = answer(body));
     } else if (path.startsWith('/api/session?')) {
-      data = { title: 't', project: 'p', live: true, status: 'working', messages: [], hasMore: false, replyAvailable: true };
+      data = { title: 't', project: 'p', live: true, status: 'working', messages: [], hasMore: false, replyAvailable: true, ...session };
     } else {
       data = { rows: [], replyAvailable: true };
     }
@@ -218,5 +221,27 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.confirm();
     expect(p.$('replyConfirm').hidden).toBe(true);
     expect(p.$('replyNote').textContent).toBe('Not sent via ambiguous: It is running in 2 terminals at once.');
+  });
+});
+
+describe('remote page: an expired session has no reply box (#135)', () => {
+  it('the box and Send are disabled, the note says why, and nothing is posted', async () => {
+    const p = loadPage(() => SENT, { live: false, status: null, expired: true });
+    await p.settle();
+    expect(p.$('replyText').disabled).toBe(true);
+    expect(p.$('replySend').disabled).toBe(true);
+    expect(p.$('replyNote').textContent).toMatch(/cannot be resumed/);
+    p.type('anyone there?');
+    await p.submit();
+    expect(p.posts).toEqual([]);
+  });
+
+  it('a stopped session whose transcript exists keeps its reply box', async () => {
+    const p = loadPage(() => RESUME, { live: false, status: null, expired: false });
+    await p.settle();
+    expect(p.$('replyText').disabled).toBe(false);
+    p.type('go on');
+    await p.submit();
+    expect(p.posts).toHaveLength(1);
   });
 });

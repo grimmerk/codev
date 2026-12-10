@@ -3387,8 +3387,8 @@ function SwitcherApp() {
     const top = layers[layers.length - 1];
     if (!top || top.contains(document.activeElement)) return;
     const target =
-      top.querySelector<HTMLElement>('textarea') ??
-      top.querySelector<HTMLElement>('input') ??
+      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
+      top.querySelector<HTMLElement>('input:not([disabled])') ??
       top.querySelector<HTMLElement>('[tabindex="0"]') ??
       top;
     target.focus({ preventScroll: true });
@@ -3438,7 +3438,7 @@ function SwitcherApp() {
     setMode(tab);
     if (tab === 'sessions') fetchClaudeSessions();
   };
-  const paletteTarget = () => identityTargetOf(paletteSession, customTitles);
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions);
   const commandActions: CommandActions = {
     switchTab,
     openSettings: (section) => setSettingsOpenToTab(section),
@@ -3778,7 +3778,7 @@ function SwitcherApp() {
               if (
                 identityUi.handleKey(
                   e,
-                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles),
+                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
                 )
               ) {
                 return;
@@ -4604,7 +4604,7 @@ function SwitcherApp() {
                 )}
                 <div
                   data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles))}
+                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
                   onClick={() => {
                     // A running process with no session id has nothing to resume.
                     if (session.__liveOrphan) return;
@@ -5330,7 +5330,7 @@ function SwitcherApp() {
                     })()}
                   </div>
                 </div>
-                {identityUi.inlineFor(identityTargetOf(session, customTitles))}
+                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
                 </Fragment>
               ))}
               {/* A folded group last in the zone, with no row after it. */}
