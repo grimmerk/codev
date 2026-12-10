@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FullTextSnippet } from './cli/full-text-view';
-import { itemAtOffset, jumpOf, pickResultSnippets, snippetKindLabel } from './search-result-snippets';
+import { displaySnippet, itemAtOffset, jumpOf, pickResultSnippets, snippetKindLabel } from './search-result-snippets';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
   role: 'assistant',
@@ -16,16 +16,20 @@ describe('snippetKindLabel', () => {
   it('names who said a message, and where a link was', () => {
     expect(snippetKindLabel(sn({ role: 'user' }))).toBe('you said');
     expect(snippetKindLabel(sn({}))).toBe('claude said');
-    expect(snippetKindLabel(sn({ field: 'link', role: 'tool_result' }))).toBe('link in tool result');
-    expect(snippetKindLabel(sn({ field: 'link', role: 'other' }))).toBe('link');
+    expect(snippetKindLabel(sn({ field: 'link', role: 'tool_result' }))).toBe('link · tool result');
+    expect(snippetKindLabel(sn({ field: 'link', role: 'tool_use' }))).toBe('link · tool call');
+    expect(snippetKindLabel(sn({ field: 'link', role: 'other' }))).toBe('link · other');
   });
 });
 
 describe('pickResultSnippets', () => {
-  it('keeps the best ones, drops repeats of the same text', () => {
+  it('keeps the best ones, drops repeats of the same text from the same place', () => {
     const a = sn({ text: 'a' });
     const got = pickResultSnippets([a, sn({ text: 'a', offset: 9 }), sn({ text: 'b' }), sn({ text: 'c' })], 2);
     expect(got.map((s) => s.text)).toEqual(['a', 'b']);
+    // The same link pasted by you and returned by a tool: two reasons.
+    const two = pickResultSnippets([sn({ field: 'link', role: 'user', text: 'k' }), sn({ field: 'link', role: 'tool_result', text: 'k' })], 3);
+    expect(two).toHaveLength(2);
   });
 
   it('shows both kinds when the result mixes text and link hits', () => {
@@ -35,6 +39,30 @@ describe('pickResultSnippets', () => {
     // One line only: the best, whatever its kind.
     expect(pickResultSnippets([...text, link], 1).map((s) => s.text)).toEqual(['t1']);
     expect(pickResultSnippets(text, 0)).toEqual([]);
+  });
+});
+
+describe('displaySnippet', () => {
+  const fmt = (ms: number) => new Date(ms).toISOString();
+  it('turns canonical keys back into names and highlights them whole', () => {
+    const d = displaySnippet(
+      sn({ field: 'link', text: 'slack:c045abcde/1762179394.216534  gh:acme/app#12', highlights: [[0, 33], [40, 42]] }),
+      fmt,
+    );
+    expect(d.text).toBe('Slack C045ABCDE · 2025-11-03T14:16:34.216Z  acme/app#12');
+    expect(d.highlights.map(([a, b]) => d.text.slice(a, b))).toEqual([
+      'Slack C045ABCDE · 2025-11-03T14:16:34.216Z',
+      'acme/app#12',
+    ]);
+  });
+
+  it('leaves written links and text snippets as they are', () => {
+    const link = sn({ field: 'link', text: 'github.com/acme/app/pull/12  example.com/x', highlights: [[0, 5]] });
+    const d = displaySnippet(link, fmt);
+    expect(d.text).toBe(link.text);
+    expect(d.highlights).toEqual([[0, 'github.com/acme/app/pull/12'.length]]);
+    const text = sn({});
+    expect(displaySnippet(text, fmt)).toEqual({ text: text.text, highlights: text.highlights });
   });
 });
 

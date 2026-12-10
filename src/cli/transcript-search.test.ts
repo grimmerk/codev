@@ -218,7 +218,7 @@ describe.skipIf(!built)('codev-index link: search', () => {
       const url = 'https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF';
       const res = run(searchArgs(indexDir, '', 10, 3, [url]));
       expect(res.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual([id]);
-      expect(res.sessions[0].snippets[0]).toMatchObject({ field: 'link', role: 'assistant' });
+      expect(res.sessions[0].snippets[0]).toMatchObject({ field: 'link', role: 'tool_use' });
       // Not a word anyone said: text search does not see it.
       expect(run(searchArgs(indexDir, 'c01abcdef', 10)).sessions).toEqual([]);
     } finally {

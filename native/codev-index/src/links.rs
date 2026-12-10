@@ -149,16 +149,111 @@ pub fn canonical_keys(link: &str) -> Vec<String> {
     out
 }
 
-/// `slack:<channel>/<ts>` for every Slack tool call on the line: a tool_use
-/// block whose name mentions slack and whose input has a channel and a ts.
-/// Parses the line only when it can hold one. Pure.
-pub fn slack_tool_keys(line: &[u8]) -> Vec<String> {
+/// What the tool calls on one line say about links (`tool_calls`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ToolCalls {
+    /// Canonical keys named by the calls' inputs: `slack:<channel>/<ts>`
+    /// (a Slack call with a channel and a ts) and `gh:<owner>/<repo>#<n>`
+    /// (a `gh` command in any string of the input).
+    pub keys: Vec<String>,
+    /// `(tool_use_id, channel)` of every Slack call that names a channel:
+    /// the result of that call is about that channel (`LineLinker`).
+    pub slack_channels: Vec<(String, String)>,
+}
+
+/// Verbs of `gh pr` / `gh issue` that take the number as their argument.
+const GH_VERBS: &[&str] = &[
+    "view", "diff", "checks", "comment", "edit", "merge", "close", "reopen", "ready", "review", "checkout",
+    "develop", "lock", "unlock", "pin", "unpin", "transfer", "delete", "status",
+];
+
+/// The number a `gh pr|issue <verb> …` command acts on: the first argument
+/// that is a number (`12` or `#12`) and is not a flag's value. Pure.
+fn gh_pr_number(seg: &str) -> Option<String> {
+    let toks: Vec<&str> = seg.split_whitespace().collect();
+    let at = toks.windows(3).position(|w| {
+        w[0] == "gh" && (w[1] == "pr" || w[1] == "issue") && GH_VERBS.contains(&w[2])
+    })?;
+    let mut prev_flag = false;
+    for t in &toks[at + 3..] {
+        let t = t.trim_matches(|c| c == '\'' || c == '"');
+        if t.starts_with('-') {
+            // `--flag value` takes the next token; `--flag=value` does not.
+            prev_flag = !t.contains('=');
+            continue;
+        }
+        let n = t.strip_prefix('#').unwrap_or(t);
+        if !prev_flag && !n.is_empty() && n.len() <= 7 && n.bytes().all(|c| c.is_ascii_digit()) {
+            return Some(n.trim_start_matches('0').to_string());
+        }
+        prev_flag = false;
+    }
+    None
+}
+
+fn gh_repo_flag() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"(?:--repo|-R)[=\s]+['"]?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)"#).expect("repo regex")
+    })
+}
+
+fn gh_api_path() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"\bgh\s+api\b[^|;&\n]*?/?repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pulls|issues)/(\d{1,7})\b")
+            .expect("gh api regex")
+    })
+}
+
+/// `gh:<owner>/<repo>#<n>` for every `gh pr|issue <verb> <n> --repo o/r`
+/// (or `-R o/r`) and `gh api repos/o/r/(pulls|issues)/<n>` in a command.
+/// Commands are cut at `|`, `;`, `&&` and newlines first, so a number and a
+/// repo from two different commands are never paired. A `gh pr view 12` with
+/// no repo is skipped: which repo it meant depends on the working directory.
+/// Pure.
+pub fn gh_command_keys(command: &str) -> Vec<String> {
     let mut out = Vec::new();
-    // The rarest needle first: most lines are rejected by it alone.
-    if memchr::memmem::find(line, b"_ts\"").is_none()
-        || memchr::memmem::find(line, b"\"tool_use\"").is_none()
-        || memchr::memmem::find(line, b"slack").is_none()
-    {
+    for seg in command.split(['|', ';', '\n']).flat_map(|s| s.split("&&")) {
+        if !seg.contains("gh ") {
+            continue;
+        }
+        for c in gh_api_path().captures_iter(seg) {
+            out.push(format!("gh:{}/{}#{}", c[1].to_ascii_lowercase(), c[2].to_ascii_lowercase(), c[3].trim_start_matches('0')));
+        }
+        let Some(repo) = gh_repo_flag().captures(seg) else { continue };
+        if let Some(n) = gh_pr_number(seg) {
+            out.push(format!(
+                "gh:{}/{}#{}",
+                repo[1].to_ascii_lowercase(),
+                repo[2].trim_end_matches(".git").to_ascii_lowercase(),
+                n
+            ));
+        }
+    }
+    out
+}
+
+fn strings_of<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings_of(x, out)),
+        _ => {}
+    }
+}
+
+/// The tool calls on one line: Slack calls (channel, ts) and `gh` commands.
+/// Parses the line only when it can hold one of them. Pure.
+pub fn tool_calls(line: &[u8]) -> ToolCalls {
+    let mut out = ToolCalls::default();
+    let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
+    if !has(b"\"tool_use\"") {
+        return out;
+    }
+    let slack = has(b"slack") && has(b"channel");
+    let gh = has(b"gh ");
+    if !slack && !gh {
         return out;
     }
     let Ok(v) = serde_json::from_slice::<Value>(line) else { return out };
@@ -167,17 +262,65 @@ pub fn slack_tool_keys(line: &[u8]) -> Vec<String> {
         if b.get("type").and_then(Value::as_str) != Some("tool_use") {
             continue;
         }
+        let Some(input) = b.get("input") else { continue };
         let name = b.get("name").and_then(Value::as_str).unwrap_or("");
-        if !name.to_ascii_lowercase().contains("slack") {
+        if gh {
+            let mut strs = Vec::new();
+            strings_of(input, &mut strs);
+            for s in strs {
+                out.keys.extend(gh_command_keys(s));
+            }
+        }
+        if !slack || !name.to_ascii_lowercase().contains("slack") {
             continue;
         }
-        let Some(input) = b.get("input") else { continue };
         let ch = ["channel_id", "channel"].iter().find_map(|k| input.get(*k).and_then(Value::as_str));
         let Some(ch) = ch.filter(|c| is_channel_id(c)) else { continue };
+        let ch = ch.to_ascii_lowercase();
         for k in ["thread_ts", "message_ts", "ts"] {
             if let Some(ts) = input.get(k).and_then(Value::as_str).filter(|t| is_ts(t)) {
-                out.push(format!("slack:{}/{}", ch.to_ascii_lowercase(), ts));
+                out.keys.push(format!("slack:{ch}/{ts}"));
             }
+        }
+        if let Some(id) = b.get("id").and_then(Value::as_str) {
+            out.slack_channels.push((id.to_string(), ch));
+        }
+    }
+    out
+}
+
+/// Every `"tool_use_id":"<id>"` on the line (the results it carries).
+fn tool_result_ids(line: &[u8]) -> Vec<&str> {
+    let key = b"\"tool_use_id\":\"";
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = memchr::memmem::find(&line[from..], key) {
+        let at = from + i + key.len();
+        let Some(len) = memchr::memchr(b'"', &line[at..]) else { break };
+        if let Ok(s) = std::str::from_utf8(&line[at..at + len]) {
+            out.push(s);
+        }
+        from = at + len;
+    }
+    out
+}
+
+/// Every Slack ts (`1733812345.123456`) in the bytes, not part of a longer
+/// number. Pure.
+fn scan_ts(line: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(d) = memchr::memchr(b'.', &line[i..]) {
+        let dot = i + d;
+        i = dot + 1;
+        if dot < 10 || dot + 7 > line.len() {
+            continue;
+        }
+        let (a, b) = (&line[dot - 10..dot], &line[dot + 1..dot + 7]);
+        let before_ok = dot == 10 || !line[dot - 11].is_ascii_digit();
+        let after_ok = dot + 7 == line.len() || !line[dot + 7].is_ascii_digit();
+        if before_ok && after_ok && a.iter().all(u8::is_ascii_digit) && b.iter().all(u8::is_ascii_digit) {
+            out.push(format!("{}.{}", std::str::from_utf8(a).unwrap_or(""), std::str::from_utf8(b).unwrap_or("")));
         }
     }
     out
@@ -188,23 +331,60 @@ pub fn may_hold_link(line: &[u8]) -> bool {
     memchr::memmem::find(line, b"http").is_some()
 }
 
-/// Every link term on one line, deduplicated, at most `MAX_TERMS_PER_LINE`,
-/// canonical keys first (they are what a pasted link is matched by). Pure.
-pub fn link_terms(line: &[u8]) -> Vec<String> {
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    let mut links: BTreeSet<String> = BTreeSet::new();
-    for k in slack_tool_keys(line) {
-        keys.insert(k);
-    }
-    if may_hold_link(line) {
-        for u in scan_urls(line) {
-            for k in canonical_keys(&u) {
-                keys.insert(k);
+/// Calls whose result is waited for: at most this many are remembered.
+const MAX_PENDING_CALLS: usize = 256;
+
+/// Link terms line by line through one transcript, remembering the Slack
+/// calls that named a channel so their RESULT's message timestamps become
+/// `slack:<channel>/<ts>` keys (a channel read returns many messages, each a
+/// thread someone may later paste a link to). The memory starts empty at
+/// each read: a call before the update's start offset and its result after
+/// it are not paired — rare, since a result follows its call within seconds.
+#[derive(Default)]
+pub struct LineLinker {
+    pending: Vec<(String, String)>,
+}
+
+impl LineLinker {
+    pub fn terms(&mut self, line: &[u8]) -> Vec<String> {
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        let mut links: BTreeSet<String> = BTreeSet::new();
+        let calls = tool_calls(line);
+        keys.extend(calls.keys);
+        for c in calls.slack_channels {
+            if self.pending.len() >= MAX_PENDING_CALLS {
+                self.pending.remove(0);
             }
-            links.insert(u);
+            self.pending.push(c);
         }
+        if !self.pending.is_empty() && memchr::memmem::find(line, b"\"tool_result\"").is_some() {
+            for id in tool_result_ids(line) {
+                if let Some(at) = self.pending.iter().position(|(p, _)| p == id) {
+                    let (_, ch) = self.pending.remove(at);
+                    for ts in scan_ts(line) {
+                        keys.insert(format!("slack:{ch}/{ts}"));
+                    }
+                }
+            }
+        }
+        if may_hold_link(line) {
+            for u in scan_urls(line) {
+                for k in canonical_keys(&u) {
+                    keys.insert(k);
+                }
+                links.insert(u);
+            }
+        }
+        keys.into_iter().chain(links).take(MAX_TERMS_PER_LINE).collect()
     }
-    keys.into_iter().chain(links).take(MAX_TERMS_PER_LINE).collect()
+}
+
+/// Every link term on one line, deduplicated, at most `MAX_TERMS_PER_LINE`,
+/// canonical keys first (they are what a pasted link is matched by). Pure:
+/// no memory of earlier lines (see `LineLinker`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn link_terms(line: &[u8]) -> Vec<String> {
+    LineLinker::default().terms(line)
 }
 
 /// How a `link:` value is matched.
@@ -347,5 +527,60 @@ mod tests {
         assert_eq!(parse_link_query("p1733812345123456"), LinkQuery::Substring("1733812345.123456".into()));
         assert_eq!(parse_link_query("C0123ABCD"), LinkQuery::Substring("c0123abcd".into()));
         assert_eq!(parse_link_query("slack"), LinkQuery::Substring("slack".into()));
+    }
+
+    fn bash(cmd: &str) -> String {
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":cmd}}]}}).to_string()
+    }
+
+    #[test]
+    fn gh_commands_with_a_repo_name_their_pull_request() {
+        assert_eq!(gh_command_keys("gh pr view 12 --repo Acme/App --json title"), vec!["gh:acme/app#12"]);
+        assert_eq!(gh_command_keys("gh pr view --repo acme/app 12"), vec!["gh:acme/app#12"]);
+        assert_eq!(gh_command_keys("gh issue view #7 -R acme/app"), vec!["gh:acme/app#7"]);
+        assert_eq!(gh_command_keys("gh pr checks 12 --repo=acme/app"), vec!["gh:acme/app#12"]);
+        assert_eq!(gh_command_keys("gh api repos/acme/app/pulls/12/comments --paginate"), vec!["gh:acme/app#12"]);
+        assert_eq!(gh_command_keys("gh api -X PATCH /repos/acme/app/issues/3"), vec!["gh:acme/app#3"]);
+    }
+
+    #[test]
+    fn gh_commands_that_name_no_single_pull_request_give_nothing() {
+        // No repo: which one depends on the working directory.
+        assert!(gh_command_keys("gh pr view 12").is_empty());
+        // A flag's value is not the number; `list` acts on no number.
+        assert!(gh_command_keys("gh pr list --limit 30 --repo acme/app").is_empty());
+        assert!(gh_command_keys("gh pr view --json number --repo acme/app").is_empty());
+        // A number and a repo from two commands are not paired.
+        assert!(gh_command_keys("gh pr view 12 && gh repo view --repo acme/app").is_empty());
+    }
+
+    #[test]
+    fn a_bash_tool_call_running_gh_yields_its_key() {
+        assert_eq!(link_terms(bash("gh pr view 12 --repo acme/app | head").as_bytes()), vec!["gh:acme/app#12"]);
+        // Not a tool call: prose that mentions a command is not parsed.
+        let prose = serde_json::json!({"type":"user","message":{"content":"run gh pr view 12 --repo acme/app"}}).to_string();
+        assert!(link_terms(prose.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn a_slack_results_timestamps_pair_with_the_channel_its_call_named() {
+        let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"s1",
+            "name":"mcp__plugin_slack_slack__slack_read_channel","input":{"channel_id":"C01ABCDEF"}}]}}).to_string();
+        let other = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"s2",
+            "name":"Bash","input":{"command":"ls"}}]}}).to_string();
+        let result = |id: &str| serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,
+            "content":"=== Message from A (ts 1733812345.123456) ===\nhi\nMessage TS: 1733899999.000100; not a ts: 11733812345.1234567"}]}}).to_string();
+        let mut l = LineLinker::default();
+        assert!(l.terms(call.as_bytes()).is_empty());
+        assert!(l.terms(other.as_bytes()).is_empty());
+        assert!(l.terms(result("s2").as_bytes()).is_empty(), "a result of another call");
+        assert_eq!(
+            l.terms(result("s1").as_bytes()),
+            vec!["slack:c01abcdef/1733812345.123456", "slack:c01abcdef/1733899999.000100"]
+        );
+        // Paired once: a second result with the same id is not the call's.
+        assert!(l.terms(result("s1").as_bytes()).is_empty());
+        // Without the call earlier in the stream: nothing to pair with.
+        assert!(link_terms(result("s1").as_bytes()).is_empty());
     }
 }

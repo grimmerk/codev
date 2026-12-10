@@ -411,6 +411,7 @@ export const snippetLabel = (sn: { field?: string; role: string }): string => {
     const where: Record<string, string> = {
       user: 'link·user',
       assistant: 'link·asst',
+      tool_use: 'link·call',
       tool_result: 'link·tool',
     };
     return (where[sn.role] ?? 'link     ').padEnd(9);

@@ -12,7 +12,7 @@ import React, { CSSProperties, FC } from 'react';
 
 import type { FullTextSnippet } from './cli/full-text-view';
 import { snippetPieces } from './cli/full-text-view';
-import { JumpTo, jumpOf, pickResultSnippets, snippetKindLabel } from './search-result-snippets';
+import { displaySnippet, JumpTo, jumpOf, pickResultSnippets, snippetKindLabel } from './search-result-snippets';
 
 /** Lines on the selected row; every other row shows one (UX review P7). */
 export const SELECTED_ROW_SNIPPETS = 3;
@@ -66,7 +66,10 @@ export const FullTextMatchLines: FC<{
                 {snippetKindLabel(sn)}
                 {k === 0 && match.hits > 1 ? ` · ${match.hits}` : ''}
               </span>{' '}
-              {snippetPieces(sn.text, sn.highlights).map((p, i) =>
+              {(() => {
+                const d = displaySnippet(sn);
+                return snippetPieces(d.text, d.highlights);
+              })().map((p, i) =>
                 p.hit ? (
                   <mark key={i} style={highlightStyle}>
                     {p.text}

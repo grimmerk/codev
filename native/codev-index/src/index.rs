@@ -31,13 +31,13 @@ use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
 
 use crate::extract::{extract_line, may_hold_message, Extracted};
-use crate::links::{link_terms, parse_link_query, LinkQuery};
+use crate::links::{canonical_keys, parse_link_query, LineLinker, LinkQuery};
 use crate::time::parse_iso_ms;
 use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -616,6 +616,7 @@ fn index_file(
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
+    let mut linker = LineLinker::default();
     let (mut added, mut links_added, mut fork_skipped) = (0u64, 0u64, 0u64);
     loop {
         buf.clear();
@@ -638,7 +639,7 @@ fn index_file(
         let line = if ended { &buf[..buf.len() - 1] } else { &buf[..] };
         // Links come from the WHOLE line — tool inputs and results too
         // (links.rs); a message only from what was said (extract.rs).
-        let links = link_terms(line);
+        let links = linker.terms(line);
         let holds_message = may_hold_message(line);
         if !holds_message && links.is_empty() {
             continue;
@@ -725,6 +726,8 @@ fn link_role(line: &[u8]) -> &'static str {
     let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
     if has(b"\"type\":\"tool_result\"") {
         "tool_result"
+    } else if has(b"\"type\":\"tool_use\"") {
+        "tool_use"
     } else if has(b"\"type\":\"assistant\"") {
         "assistant"
     } else if has(b"\"type\":\"user\"") {
@@ -1308,12 +1311,25 @@ fn link_query(links: Field, lq: &LinkQuery) -> Res<Option<Box<dyn Query>>> {
 
 /// The link terms of one document that a `link:` value matched, and where
 /// (byte = UTF-16 offsets: link terms are ASCII).
+///
+/// For an exact (key) query the link as it was written is shown when the
+/// line has one — `github.com/acme/app/pull/12/files` says more than
+/// `gh:acme/app#12` — and the key itself only when it came from a tool call.
 fn link_snippet(terms: &[String], lq: &LinkQuery) -> (String, Vec<[usize; 2]>) {
     let mut text = String::new();
     let mut hl = Vec::new();
     let mut shown = 0;
+    let written: Vec<&String> = match lq {
+        LinkQuery::Keys(ks) => terms
+            .iter()
+            .filter(|t| !t.starts_with("slack:") && !t.starts_with("gh:"))
+            .filter(|t| canonical_keys(t).iter().any(|k| ks.contains(k)))
+            .collect(),
+        LinkQuery::Substring(_) => Vec::new(),
+    };
     for t in terms {
         let at = match lq {
+            LinkQuery::Keys(_) if !written.is_empty() => written.contains(&t).then_some((0, t.len())),
             LinkQuery::Keys(ks) => ks.iter().any(|k| k == t).then_some((0, t.len())),
             LinkQuery::Substring(s) => t.find(s.as_str()).map(|i| (i, i + s.len())),
         };
@@ -2339,6 +2355,13 @@ mod tests {
         assert_eq!(sn["field"], "link");
         assert_eq!(sn["text"], "slack:c01abcdef/1733812345.123456");
         assert_eq!(sn["highlights"], json!([[0, 33]]));
+        // Where the link was written, the written link is shown, not the key.
+        let by_sid = |sid: &str| {
+            r["sessions"].as_array().unwrap().iter().find(|x| x["sessionId"] == sid).unwrap()["snippets"][0].clone()
+        };
+        assert_eq!(by_sid("s1")["role"], "tool_use");
+        assert_eq!(by_sid("s1")["text"], "slack:c01abcdef/1733812345.123456");
+        assert_eq!(by_sid("s2")["text"], THREAD_URL[8..].to_ascii_lowercase());
     }
 
     #[test]

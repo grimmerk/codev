@@ -17,12 +17,51 @@ export interface JumpTo {
 /** What a snippet's marker says: who said it, or where a link was. Pure. */
 export const snippetKindLabel = (sn: Pick<FullTextSnippet, 'field' | 'role'>): string => {
   if (sn.field === 'link') {
-    if (sn.role === 'tool_result') return 'link in tool result';
-    if (sn.role === 'assistant') return 'link · claude';
-    if (sn.role === 'user') return 'link · you';
-    return 'link';
+    const where: Record<string, string> = {
+      tool_use: 'link · tool call',
+      tool_result: 'link · tool result',
+      assistant: 'link · claude',
+      user: 'link · you',
+    };
+    return where[sn.role] ?? 'link · other';
   }
   return sn.role === 'user' ? 'you said' : 'claude said';
+};
+
+const SLACK_KEY = /^slack:([a-z0-9]+)\/(\d{10})\.(\d{6})$/;
+const GH_KEY = /^gh:([^/\s]+\/[^#\s]+#\d+)$/;
+
+/**
+ * A link snippet as a person reads it: the index's canonical keys turned
+ * back into names (`slack:c045…/1762179394.216534` → `Slack C045… · <its
+ * local time>`, `gh:acme/app#12` → `acme/app#12`), links left as written.
+ * A term with any highlight in it is highlighted whole. Text snippets are
+ * returned as they are. `now`-free: the time is formatted by `formatTime`. Pure.
+ */
+export const displaySnippet = (
+  sn: Pick<FullTextSnippet, 'field' | 'text' | 'highlights'>,
+  formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString(),
+): { text: string; highlights: [number, number][] } => {
+  if (sn.field !== 'link') return { text: sn.text, highlights: sn.highlights };
+  const out: string[] = [];
+  const hl: [number, number][] = [];
+  let at = 0;
+  let pos = 0;
+  for (const term of sn.text.split('  ')) {
+    const start = at;
+    at += term.length + 2;
+    const hit = sn.highlights.some(([a, b]) => a < start + term.length && b > start);
+    let shown = term;
+    const s = SLACK_KEY.exec(term);
+    const g = GH_KEY.exec(term);
+    if (s) shown = `Slack ${s[1].toUpperCase()} · ${formatTime(Number(s[2]) * 1000 + Math.floor(Number(s[3]) / 1000))}`;
+    else if (g) shown = g[1];
+    if (out.length) pos += 2;
+    if (hit && term !== '…') hl.push([pos, pos + shown.length]);
+    out.push(shown);
+    pos += shown.length;
+  }
+  return { text: out.join('  '), highlights: hl };
 };
 
 /**
@@ -35,7 +74,9 @@ export const pickResultSnippets = (snippets: readonly FullTextSnippet[], max: nu
   if (max <= 0) return [];
   const seen = new Set<string>();
   const unique = snippets.filter((s) => {
-    const key = `${s.field ?? 'text'}\u0000${s.text}`;
+    // The same text from two places (you pasted it, a tool returned it) is
+    // two reasons; from one place twice is one.
+    const key = `${s.field ?? 'text'}\u0000${s.role}\u0000${s.text}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

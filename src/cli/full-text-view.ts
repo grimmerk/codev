@@ -13,7 +13,7 @@ export interface FullTextSnippet {
    * index binary older than the `links` field.
    */
   field?: 'text' | 'link';
-  role: 'user' | 'assistant' | 'tool_result' | 'other';
+  role: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'other';
   /** Byte offset of the line in its transcript, for a jump to it. */
   offset?: number;
   /** ISO time of the message, '' when the record had none. */
