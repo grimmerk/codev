@@ -1,0 +1,251 @@
+// CodeV sessions mod for Claude Code (2.1.287+ function hooks).
+//
+// Shows, inside a Claude Code session, what CodeV's `codev session` CLI knows:
+//   - a band above the prompt: how many of your other live sessions are
+//     waiting for you / working / idle, and the names of the waiting ones;
+//   - a status-line entry: this session's title and short id;
+//   - `/codev`, `/codev find <text>`, `/codev copy`.
+// Pure logic lives in ./core.ts (unit-tested with Vitest from the repo).
+
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Band } from '../types'
+import {
+  HELP,
+  appCli,
+  appFromAccountsSh,
+  formatBand,
+  formatList,
+  formatReference,
+  formatSearch,
+  formatSelf,
+  nextDelay,
+  parseArgs,
+  parseHookStatus,
+  parseSessionList,
+  sameValue,
+  summarize,
+} from './core.ts'
+import type { CliCommand, LiveSession, SelfIdentity } from './core.ts'
+
+const BASE_MS = 15_000
+const MAX_MS = 120_000
+const CLI_TIMEOUT_MS = 10_000
+const NOT_FOUND =
+  'CodeV CLI not found — install CodeV 1.0.99+ or put a standalone `codev` on PATH (see integrations/claude-code-mod/README.md)'
+
+// The band's value lives in $.state so a hot reload keeps it on screen.
+const band = atom({ plugin: 'codev-sessions', key: 'band' } as const, null, { shape: 'band-1' })
+
+// Module state: a reload starts these over, and session.start runs again.
+let cli: CliCommand | null = null
+let selfId: string | null = null
+let selfTitle: string | null = null
+let running = false
+let delay = BASE_MS
+let timer: { cancel: () => void } | null = null
+let lastSessions: LiveSession[] = []
+const hookStatus = new Map<string, { mtimeMs: number; status: string | null }>()
+
+async function exists($: EngineInterface, path: string): Promise<boolean> {
+  try {
+    await $.fs.stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Resolve the CLI the way accounts.sh does: the app CodeV launched last,
+// then /Applications/CodeV.app, then a standalone `codev` on PATH.
+async function resolveCli($: EngineInterface): Promise<CliCommand | null> {
+  const home = (await $.env.get('HOME')) ?? ''
+  const apps: string[] = []
+  try {
+    const sh = await $.fs.read(`${home}/.config/codev/accounts.sh`)
+    const app = appFromAccountsSh(typeof sh === 'string' ? sh : '', home)
+    if (app) apps.push(app)
+  } catch {
+    // No accounts.sh: CodeV never set up accounts. Try the default app.
+  }
+  apps.push('/Applications/CodeV.app')
+  for (const app of apps) {
+    const c = appCli(app)
+    const [bin, script] = c.argv
+    if (bin && script && (await exists($, bin)) && (await exists($, script))) return c
+  }
+  try {
+    const r = await $.process.run(['codev', 'session', 'help'], { timeoutMs: CLI_TIMEOUT_MS })
+    if (r.exitCode === 0) return { argv: ['codev'] }
+  } catch {
+    // Not on PATH.
+  }
+  return null
+}
+
+async function runCli($: EngineInterface, args: string[], timeoutMs = CLI_TIMEOUT_MS) {
+  if (!cli) cli = await resolveCli($)
+  if (!cli) return null
+  try {
+    return await $.process.run([...cli.argv, 'session', ...args], { env: cli.env, timeoutMs })
+  } catch {
+    cli = null // The app moved or was removed: resolve again next time.
+    return null
+  }
+}
+
+// Refresh the cache of CodeV's hook status files: list the folder once and
+// read only the files whose mtime changed since the last poll.
+async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
+  const home = (await $.env.get('HOME')) ?? ''
+  const dir = `${home}/.claude/codev-status`
+  let entries: { name: string; mtimeMs: number }[] = []
+  try {
+    entries = await $.fs.list(dir)
+  } catch {
+    hookStatus.clear()
+    return
+  }
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const id = entry.name.replace(/\.json$/, '')
+    if (!ids.has(id)) continue
+    seen.add(id)
+    const cached = hookStatus.get(id)
+    if (cached && cached.mtimeMs === entry.mtimeMs) continue
+    try {
+      const text = await $.fs.read(`${dir}/${entry.name}`)
+      hookStatus.set(id, {
+        mtimeMs: entry.mtimeMs,
+        status: parseHookStatus(typeof text === 'string' ? text : ''),
+      })
+    } catch {
+      hookStatus.delete(id)
+    }
+  }
+  for (const id of [...hookStatus.keys()]) if (!seen.has(id)) hookStatus.delete(id)
+}
+
+const statusOf = (id: string) => hookStatus.get(id)?.status ?? null
+
+const self = (): SelfIdentity | null =>
+  selfId ? { sessionId: selfId, title: selfTitle ?? '' } : null
+
+// One poll. The timer never starts one while another runs; `/codev` runs
+// its own (the person asked now), so at most two overlap, and only then.
+async function poll($: EngineInterface): Promise<boolean> {
+  running = true
+  try {
+    const r = await runCli($, ['list', '--live'])
+    const sessions = r && r.exitCode === 0 ? parseSessionList(r.stdout) : null
+    let next: Band
+    if (!r) next = { text: NOT_FOUND, waiting: 0, isHint: true }
+    else if (!sessions) next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true }
+    else {
+      lastSessions = sessions
+      await refreshHookStatus($, new Set(sessions.map(s => s.sessionId)))
+      const summary = summarize(sessions, statusOf, selfId)
+      if (summary.self?.title) selfTitle = summary.self.title
+      next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false }
+    }
+    const prev = await read($, band)
+    const changed = !sameValue(prev, next)
+    if (changed) await update($, band, () => next)
+    $.ui.status(formatSelf(self()))
+    return changed
+  } finally {
+    running = false
+  }
+}
+
+function schedule($: EngineInterface) {
+  timer?.cancel()
+  timer = $.clock.after(delay, () => {
+    if (running) return schedule($)
+    void poll($).then(
+      changed => {
+        delay = nextDelay(delay, changed, BASE_MS, MAX_MS)
+        schedule($)
+      },
+      () => {
+        delay = nextDelay(delay, false, BASE_MS, MAX_MS)
+        schedule($)
+      },
+    )
+  })
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    await $.command.register({
+      name: 'codev',
+      description: 'CodeV sessions: /codev · /codev find <text> · /codev copy',
+    })
+    const info = await $.session.info()
+    const m = info.transcriptPath.match(/([0-9a-f-]{36})\.jsonl$/)
+    selfId = m?.[1] ?? null
+    // The first poll runs from the timer, a second after start, so the
+    // session's start never waits on the CLI.
+    delay = 1_000
+    schedule($)
+    return result
+  })
+
+  on('command.run', { command: 'codev' }, async ($, e) => {
+    const parsed = parseArgs(e.args)
+    if (parsed.cmd === 'help') return { text: HELP }
+    if (parsed.cmd === 'copy') {
+      const r = await runCli($, ['self'])
+      let id: SelfIdentity | null = self()
+      if (r && r.exitCode === 0) {
+        try {
+          const j = JSON.parse(r.stdout) as { sessionId?: string; title?: string; reference?: string }
+          if (j.sessionId) {
+            id = { sessionId: j.sessionId, title: j.title ?? '' }
+            if (j.title) selfTitle = j.title
+          }
+        } catch {
+          // Keep what the list gave.
+        }
+      }
+      if (!id) return { text: r ? 'CodeV: could not identify this session.' : NOT_FOUND }
+      const text = formatReference(id)
+      const copied = await $.ui.copy({ text })
+      return { text: copied.isCopied ? `Copied: ${text}` : `${text}  (copy it by hand: ${copied.reason ?? 'no clipboard'})` }
+    }
+    if (parsed.cmd === 'find') {
+      const r = await runCli($, ['search', parsed.query, '--limit', '8'], 30_000)
+      if (!r) return { text: NOT_FOUND }
+      if (r.exitCode !== 0) {
+        let msg = r.stderr.trim()
+        try {
+          msg = (JSON.parse(msg) as { error?: string }).error ?? msg
+        } catch {
+          // Plain text error.
+        }
+        return { text: `codev session search: ${msg.split('\n')[0] || `exit ${r.exitCode}`}` }
+      }
+      return { text: formatSearch(parsed.query, parseSessionList(r.stdout)) }
+    }
+    const changed = await poll($)
+    if (changed) delay = BASE_MS
+    const b = await read($, band)
+    if (b?.isHint) return { text: b.text }
+    return { text: formatList(lastSessions, statusOf, selfId, await $.clock.now()) }
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const b = await read($, band)
+    if (!b || e.props.hasSurvey) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Text color={b.waiting > 0 ? 'yellow' : undefined} dimColor={b.waiting === 0}>
+          {b.text}
+        </Text>
+      </Box>
+    )
+  })
+}
