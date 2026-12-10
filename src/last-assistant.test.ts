@@ -95,6 +95,14 @@ describe('findLastAssistantLine + assistantTextOf', () => {
     }
   });
 
+  it('takes the last text block that is not blank, as the old code did', () => {
+    expect(assistantTextOf(assistant('first', 'second'))).toBe('second');
+    expect(assistantTextOf(assistant('kept', '  \n '))).toBe('kept');
+    expect(assistantTextOf(assistant('  padded  '))).toBe('padded');
+    expect(assistantTextOf(user('a prompt'))).toBe('');
+    expect(assistantTextOf('{"type":"assistant"')).toBe('');
+  });
+
   it('looks at the last 100 lines only', () => {
     const file = path.join(tmp, 'old.jsonl');
     const lines = [assistant('too old'), ...Array.from({ length: 100 }, (_, i) => user(`u${i}`))];
