@@ -29,6 +29,7 @@ import {
 import { ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
+import { HINT_TEXT_COLOR } from './ui-tokens';
 
 /** What the row knows about its session — enough to ask main for the rest. */
 export interface IdentityTarget {
@@ -83,7 +84,7 @@ const PANEL_STYLE = {
 const ACTIVE_BG = '#094771';
 const FOCUS_RING = 'inset 0 0 0 1px #007fd4';
 const TEXT = '#e9e9e9';
-const DIM = '#888';
+const DIM = HINT_TEXT_COLOR;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 
 const EMPTY_NOTE: Partial<Record<IdentityFieldKey, string>> = {
@@ -258,7 +259,7 @@ const SessionDetailInline: FC<{
     }}
   >
     <SessionDetail identity={identity} onCopy={onCopy} />
-    <div style={{ color: '#666', fontSize: '10px', padding: '2px 8px 0' }}>
+    <div style={{ color: HINT_TEXT_COLOR, fontSize: '10px', padding: '2px 8px 0' }}>
       click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access · ⌘O conversation
     </div>
   </div>

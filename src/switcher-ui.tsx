@@ -57,6 +57,7 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
+import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import {
@@ -147,7 +148,7 @@ const SNIPPET_MARKER_STYLE = {
 // requires scrolling back to the boundary row.
 const MINOR_FOLD_HEADER_STYLE = {
   padding: '6px 10px 4px 24px',
-  color: '#777',
+  color: HINT_TEXT_COLOR,
   fontSize: '12px',
   cursor: 'pointer',
   position: 'sticky',
@@ -2175,7 +2176,7 @@ function SwitcherApp() {
     >
       <span style={{ width: '10px', color: '#777' }}>{g.collapsed ? '▸' : '▾'}</span>
       <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
-      <span style={{ color: '#777' }}>
+      <span style={{ color: HINT_TEXT_COLOR }}>
         · {g.count}
         {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
       </span>
@@ -3616,9 +3617,9 @@ function SwitcherApp() {
           </span>
           CodeV
           <span style={{ display: 'inline-flex', flexDirection: 'column', marginLeft: '8px', lineHeight: 1.2 }}>
-            <span style={{ fontSize: '11px', color: '#888', fontWeight: 'normal' }}>Dev Hub</span>
+            <span style={{ fontSize: '11px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>Dev Hub</span>
             {currentAppMode && (
-              <span style={{ fontSize: '9px', color: '#555', fontWeight: 'normal' }}>
+              <span style={{ fontSize: '9px', color: HINT_TEXT_COLOR, fontWeight: 'normal' }}>
                 {currentAppMode === 'normal' ? 'normal mode' : 'menu bar mode'}
               </span>
             )}
@@ -3630,9 +3631,9 @@ function SwitcherApp() {
             <span
               onClick={() => setSettingsOpenToTab('shortcuts')}
               data-tip="Click to customize shortcuts"
-              style={{ fontSize: '10px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '10px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               {quickSwitcherShortcut}
             </span>
@@ -3651,9 +3652,9 @@ function SwitcherApp() {
                   void resetWindowBounds();
                 }
               }}
-              style={{ fontSize: '11px', color: '#555', cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#888'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#555'; }}
+              style={{ fontSize: '11px', color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#ccc'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
             >
               ⤢
             </span>
@@ -3768,7 +3769,7 @@ function SwitcherApp() {
         }}>
           <span>{modeBanner}</span>
           <span
-            style={{ cursor: 'pointer', color: '#666', marginLeft: '8px' }}
+            style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, marginLeft: '8px' }}
             onClick={() => setModeBanner(null)}
           >
             x
@@ -4318,7 +4319,7 @@ function SwitcherApp() {
                         openRenameListPrompt(viewingList.id);
                       }
                     }}
-                    style={{ cursor: 'pointer', color: '#666', fontSize: '11px' }}
+                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: '11px' }}
                   >
                     ✎
                   </span>
@@ -4468,7 +4469,7 @@ function SwitcherApp() {
                           openRenameListPrompt(l.id);
                         }
                       }}
-                      style={{ ...LIST_CONTROL_STYLE, color: '#666' }}
+                      style={{ ...LIST_CONTROL_STYLE, color: HINT_TEXT_COLOR }}
                     >
                       ✎
                     </span>
@@ -4799,7 +4800,7 @@ function SwitcherApp() {
                               data-tip={hiddenSet.has(session.sessionId) ? 'Unhide' : session.__pinnedRow ? 'Unpin & hide into minor sessions (⇧⌘D)' : 'Hide into minor sessions (⇧⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); toggleHide(session); }}
-                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : '#666' }}
+                              style={{ cursor: 'pointer', fontSize: '11px', color: hiddenSet.has(session.sessionId) ? '#e07a5f' : HINT_TEXT_COLOR }}
                             >
                               ⊘
                             </span>
@@ -5163,7 +5164,7 @@ function SwitcherApp() {
                               <span style={SNIPPET_LINE_STYLE}>
                                 <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
                                 {hits.length > 1 && (
-                                  <span style={{ color: '#777', fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
+                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: '10px' }} onClick={stop} onMouseDown={keepFocus}>
                                     {' '}
                                     <span
                                       role="button"
@@ -5197,7 +5198,7 @@ function SwitcherApp() {
                                     aria-expanded={expanded}
                                     aria-label={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
                                     data-tip={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    style={{ color: '#777', fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
+                                    style={{ color: HINT_TEXT_COLOR, fontSize: '10px', cursor: 'pointer', padding: '0 3px' }}
                                     onMouseDown={keepFocus}
                                     onClick={(e) => {
                                       stop(e);
@@ -5220,7 +5221,7 @@ function SwitcherApp() {
                           if (expanded && hit.before) {
                             lines.push(
                               <div key="before" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↑ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.before, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -5230,7 +5231,7 @@ function SwitcherApp() {
                           if (expanded && hit.after) {
                             lines.push(
                               <div key="after" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: '#777' }}>
+                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
                                   {'  ↓ '}
                                   <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.after, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                                 </span>
@@ -5391,7 +5392,7 @@ function SwitcherApp() {
                       setMinorsExpanded(true);
                     }
                   }}
-                  style={{ padding: '6px 10px 8px 24px', color: '#777', fontSize: '12px', cursor: 'pointer' }}
+                  style={{ padding: '6px 10px 8px 24px', color: HINT_TEXT_COLOR, fontSize: '12px', cursor: 'pointer' }}
                 >
                   ▸ {minorSessions.length} minor sessions {minorFoldSuffix}
                 </div>
@@ -5517,7 +5518,8 @@ function SwitcherApp() {
               // A JSX attribute string does not read \u escapes: this tip used
               // to show a literal "\u2325\u2318". A JS string in braces does.
               data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
-              style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
+              // Inside the #2d2d2d search field: the raised-surface hint grey.
+              style={{ fontSize: '11px', color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
               {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>
