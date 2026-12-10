@@ -9,7 +9,7 @@
 1. [Summary](#1-summary)
 2. [Terms](#2-terms)
 3. [What the user said](#3-what-the-user-said)
-4. [How results look today](#4-how-results-look-today) — diagram D1
+4. [How results looked before this branch](#4-how-results-looked-before-this-branch) — diagram D1
 5. [What a good result needs to answer](#5-what-a-good-result-needs-to-answer)
 6. [Options](#6-options) — diagrams D2 (A), D3 (B), D4 (C)
 7. [Recommendation](#7-recommendation)
@@ -27,8 +27,8 @@ typing a query to reading the match in the conversation.
 |---|---|
 | Problem | A result row says *that* a session matched, badly says *why*, and gives no way to read the match where it happened. Stepping through matches inside one session (`match #1 ‹1/20›`) is a 10-pixel control on a row. |
 | Recommendation | **Option A, result cards:** one labelled match line per row, up to three on the selected row; a click on a line, or `⌘O`, opens the conversation view **at that message**, with the searched words in its Find box so `Enter` / `⇧Enter` there step through the rest. |
-| Built | For `text:` and `link:` results: the match lines, the labels, the jump (click and `⌘O`). |
-| Not built | The same card for the plain (prompt / title) search, which still shows `match #N ‹›`; a preview pane (option B). |
+| Built | Both search modes: labelled match lines (one per row, more on the selected row), the jump into the conversation (click and `⌘O`) — by line offset for `text:` / `link:`, by prompt time for the plain search. The `‹k/n›` stepper is gone. Checked in a running test instance (§9). |
+| Not built | A preview pane (option B); one shared component for both modes (the plain search keeps its own rendering code, on the same names and rules). |
 
 ## 2. Terms
 
@@ -51,7 +51,7 @@ and it only worked if he had pasted the full Slack link himself. The result pres
 The first half is answered by `link:` (§13 of the full-text design: 55% of the Slack threads a
 session touched were never in its spoken text). This document is about the second half.
 
-## 4. How results look today
+## 4. How results looked before this branch
 
 D1 — one plain-search row, and one `text:` row (from `src/switcher-ui.tsx`):
 
@@ -109,7 +109,7 @@ D2:
  │▌● api cleanup                         work · 1d   (selected)    │
  │   [you said · 3] …why does the «retry» fire twice…              │  ← click: jump
  │   [claude said] …the «retry» budget is reset on…               │  ← click: jump
- │   [link in tool result] github.com/acme/app/pull/«12»          │  ← click: jump
+ │   [link · tool result] github.com/acme/app/pull/«12»           │  ← click: jump
  └────────────────────────────────────────────────────────────────┘
         ⌘O  → conversation view at the best line, Find = "retry", Enter = next match
 ```
@@ -188,7 +188,8 @@ many matches per query, which the "find the session that did X" use case does no
 Two rules come with A, so it does not drift back to D1:
 
 - **One name per idea (F21).** The chip names the source: `you said`, `claude said`,
-  `link · you`, `link · claude`, `link in tool result`, and for the plain search `title`, `path`,
+  `link · you`, `link · claude`, `link · tool call`, `link · tool result`, `link · other`, and
+  for the plain search `you said #N`, `path`,
   `recap`, `branch`. Not `match …`.
 - **One line per row, three on the selected row (P7).** The selected row is where the eye is;
   the others only need the best reason.
@@ -217,17 +218,25 @@ view's Find already steps; ③ starts it at the right item.
 | Match lines for `text:` / `link:` | `src/search-result-card.tsx` (`FullTextMatchLines`) | Styles passed in by the caller, so a restyle of the list carries over |
 | Which snippets, labels, jump target | `src/search-result-snippets.ts` (+ test) | Repeats dropped; a mixed text + link result shows both kinds; `itemAtOffset` lands a tool-result link on the call it answers |
 | Jump into the conversation | `src/session-conversation-ui.tsx` (`ConversationTarget.jumpTo`) | Reads earlier pages until the line is loaded (at most 400), outlines the item, opens a tool row, fills Find, stops the view following new messages |
-| Wiring | `src/switcher-ui.tsx` (two places: the row's snippet block, the `⌘O` target), `src/session-identity-ui.tsx` (`jumpTo` passed through) | |
+| Plain search on the same design | `src/switcher-ui.tsx` (its match-line block), `plainMatchLabel` / `promptJump` / `itemAtTime` in `src/search-result-snippets.ts` | `match #N ‹k/n›` became `you said #N · n`; `match path / assistant / recap / reply` became `path`, `claude said`, `recap`; one line per row, every line (and `▸ context`) on the selected row; a click or `⌘O` jumps to the prompt — history.jsonl has its time, not an offset, so the view lands on the user message nearest that time (within a minute) |
+| Faster jump | `src/session-conversation-ui.tsx` (`readBackFor`) | Earlier pages are read in one go and rendered once. A prompt 8 MB back in a 46 MB transcript took about 15 s page by page (the whole list re-rendered per page), about 2 s now |
+| Wiring | `src/switcher-ui.tsx` (the full-text snippet block, the plain match lines, the `⌘O` target), `src/session-identity-ui.tsx` (`jumpTo` passed through) | |
 | Offsets | `native/codev-index` | Every snippet carries its line's byte offset — the same offsets the conversation view's item ids start with |
 
 ## 10. Not done, and open questions
 
-- **The plain search** still renders D1 (`match #N ‹›`, up to four `match …` lines). Moving it to
-  the same component needs a jump target for a prompt (its timestamp, or a prompt offset the
-  prompt index does not have today) and touches the code `ux-overhaul` is restyling; it should
-  follow that branch.
-- **Verified only by unit tests and type checks**, not in the running app: the jump's scrolling
-  after earlier pages load, and the selected-row expansion, need a look on a real list.
+- **Checked in a running test instance** (2026-12-10, real transcripts, over the DevTools
+  protocol): `link:<Slack thread link>` for a thread read only through a Slack tool call found its
+  session, and `⌘O` opened the conversation with the call outlined and its row open;
+  `link:owner/repo#N`; `text:retry link:github.com` with three lines on the selected row; `⌘O`
+  on a `text:` hit (Find pre-filled, `1/2`); a plain-search click on prompt #61 of a 46 MB
+  transcript (landed on that prompt, Find `2/8`). What it found and fixed: link lines from tool
+  calls were labelled `link · claude`; a canonical key was shown where the written link existed;
+  one hit count covered both messages and link lines; the page-by-page jump was slow.
+- The plain search and the full-text lines still render through two code paths that follow the
+  same names and rules; one component for both waits for `ux-overhaul` (both touch the same block).
+- Find in the conversation covers the loaded pages only, so its `n/m` can be lower than the
+  row's count until earlier pages are loaded.
 - Should `Enter` on a full-text result jump (read) rather than switch (act)? Today it switches,
   as everywhere else; changing it would make the same key mean two things by mode.
 - A `/branch` child's copied lines are attributed to the session they were copied from (§4 of the
