@@ -40,7 +40,6 @@ import {
   QuoteKind,
   SourceFile,
   Statement,
-  SyntaxKind,
   ts,
 } from 'ts-morph';
 
@@ -65,7 +64,8 @@ const ANCHORS = ['SwitcherApp'];
 export const MANIFEST: ModuleSpec[] = [
   {
     file: 'src/switcher/types.ts',
-    purpose: 'Shared type aliases of the switcher window (IPC response shapes, the mode union, the project option).',
+    purpose:
+      'Shared type aliases of the switcher window (IPC response shapes, the mode union, the project option).',
     items: [
       'LiveReport',
       'SearchHit',
@@ -78,7 +78,8 @@ export const MANIFEST: ModuleSpec[] = [
   },
   {
     file: 'src/switcher/styles.ts',
-    purpose: 'Inline style objects, the brand THEME, and the global CSS string of the switcher window.',
+    purpose:
+      'Inline style objects, the brand THEME, and the global CSS string of the switcher window.',
     items: [
       'SNIPPET_LINE_STYLE',
       'SEARCH_HIGHLIGHT_STYLE',
@@ -109,12 +110,14 @@ export const MANIFEST: ModuleSpec[] = [
   },
   {
     file: 'src/switcher/constants.ts',
-    purpose: 'Plain constants of the switcher window (storage keys, timings, key codes).',
+    purpose:
+      'Plain constants of the switcher window (storage keys, timings, key codes).',
     items: ['PIN_GROUPS_COLLAPSED_KEY', 'UNPIN_ALL_UNDO_MS', 'OPTION_KEY'],
   },
   {
     file: 'src/switcher/format.ts',
-    purpose: 'Pure helpers: formatting, naming, and small predicates with no React or IPC state.',
+    purpose:
+      'Pure helpers: formatting, naming, and small predicates with no React or IPC state.',
     items: [
       'isTranscriptOnlySession',
       'switchStamp',
@@ -128,7 +131,8 @@ export const MANIFEST: ModuleSpec[] = [
   },
   {
     file: 'src/switcher/electron-actions.ts',
-    purpose: 'Thin wrappers over window.electronAPI and the local server used by the switcher (and by popup.tsx).',
+    purpose:
+      'Thin wrappers over window.electronAPI and the local server used by the switcher (and by popup.tsx).',
     items: [
       'SERVER_URL',
       'invokeVSCode',
@@ -144,7 +148,8 @@ export const MANIFEST: ModuleSpec[] = [
   },
   {
     file: 'src/switcher/home-dir.ts',
-    purpose: 'The home directory, fetched once from main at load and cached for synchronous path shortening.',
+    purpose:
+      'The home directory, fetched once from main at load and cached for synchronous path shortening.',
     items: [
       '_homeDir',
       '_homePrefix',
@@ -160,7 +165,8 @@ export const MANIFEST: ModuleSpec[] = [
   },
   {
     file: 'src/switcher/TooltipLayer.tsx',
-    purpose: 'The window-wide tooltip layer that replaces native title tooltips.',
+    purpose:
+      'The window-wide tooltip layer that replaces native title tooltips.',
     items: ['TooltipLayer'],
   },
 ];
@@ -173,7 +179,8 @@ const fail = (msg: string): never => {
   throw new Refusal(msg);
 };
 
-const itemLabel = (it: Item) => (typeof it === 'string' ? it : `<expression ${it.expression}>`);
+const itemLabel = (it: Item) =>
+  typeof it === 'string' ? it : `<expression ${it.expression}>`;
 
 interface Args {
   root: string;
@@ -189,7 +196,8 @@ const parseArgs = (argv: string[]): Args => {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--root') args.root = path.resolve(argv[++i] ?? fail('--root needs a path'));
+    if (a === '--root')
+      args.root = path.resolve(argv[++i] ?? fail('--root needs a path'));
     else if (a === '--check') args.check = true;
     else if (a === '--dry-run') args.dryRun = true;
     else fail(`unknown argument: ${a}`);
@@ -199,7 +207,8 @@ const parseArgs = (argv: string[]): Args => {
 
 /** Names a top-level statement binds, or [] for anything else. */
 const boundNames = (s: Statement): string[] => {
-  if (Node.isVariableStatement(s)) return s.getDeclarations().map((d) => d.getName());
+  if (Node.isVariableStatement(s))
+    return s.getDeclarations().map((d) => d.getName());
   if (
     Node.isFunctionDeclaration(s) ||
     Node.isClassDeclaration(s) ||
@@ -214,17 +223,21 @@ const boundNames = (s: Statement): string[] => {
 };
 
 const findItem = (sf: SourceFile, it: Item): Statement[] => {
-  if (typeof it === 'string') return sf.getStatements().filter((s) => boundNames(s).includes(it));
+  if (typeof it === 'string')
+    return sf.getStatements().filter((s) => boundNames(s).includes(it));
   return sf
     .getStatements()
-    .filter((s) => Node.isExpressionStatement(s) && s.getText().includes(it.expression));
+    .filter(
+      (s) =>
+        Node.isExpressionStatement(s) && s.getText().includes(it.expression),
+    );
 };
 
-const isTypeOnlyDecl = (s: Statement) =>
-  Node.isInterfaceDeclaration(s) || Node.isTypeAliasDeclaration(s);
-
 /** The top-level statement of `sf` that contains compiler node `n`, if any. */
-const topLevelOf = (n: ts.Node, sf: ts.SourceFile): ts.Statement | undefined => {
+const topLevelOf = (
+  n: ts.Node,
+  sf: ts.SourceFile,
+): ts.Statement | undefined => {
   let cur: ts.Node | undefined = n;
   while (cur && cur.parent && cur.parent !== sf) cur = cur.parent;
   return cur && cur.parent === sf ? (cur as ts.Statement) : undefined;
@@ -234,7 +247,10 @@ const topLevelOf = (n: ts.Node, sf: ts.SourceFile): ts.Statement | undefined => 
 const isTopLevelBinding = (decl: ts.Node, sf: ts.SourceFile): boolean => {
   if (decl.getSourceFile() !== sf) return false;
   if (ts.isVariableDeclaration(decl)) {
-    return ts.isVariableDeclarationList(decl.parent) && decl.parent.parent?.parent === sf;
+    return (
+      ts.isVariableDeclarationList(decl.parent) &&
+      decl.parent.parent?.parent === sf
+    );
   }
   if (
     ts.isFunctionDeclaration(decl) ||
@@ -245,23 +261,35 @@ const isTopLevelBinding = (decl: ts.Node, sf: ts.SourceFile): boolean => {
   ) {
     return decl.parent === sf;
   }
-  return ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl);
+  return (
+    ts.isImportSpecifier(decl) ||
+    ts.isImportClause(decl) ||
+    ts.isNamespaceImport(decl)
+  );
 };
 
 const isWriteTarget = (id: ts.Identifier): boolean => {
   const p = id.parent;
   if (ts.isBinaryExpression(p) && p.left === id) {
     const k = p.operatorToken.kind;
-    return k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment;
+    return (
+      k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment
+    );
   }
   if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) {
-    return p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken;
+    return (
+      p.operator === ts.SyntaxKind.PlusPlusToken ||
+      p.operator === ts.SyntaxKind.MinusMinusToken
+    );
   }
   return false;
 };
 
 /** Resolve an identifier to the declarations of the value/type it names. */
-const declsOf = (checker: ts.TypeChecker, id: ts.Identifier): readonly ts.Declaration[] => {
+const declsOf = (
+  checker: ts.TypeChecker,
+  id: ts.Identifier,
+): readonly ts.Declaration[] => {
   const p = id.parent;
   const sym =
     ts.isShorthandPropertyAssignment(p) && p.name === id
@@ -310,11 +338,22 @@ const renderImports = (needs: ImportNeed[]): string => {
     bySpec.set(key, list);
   }
   const lines: string[] = [];
-  for (const list of bySpec.values()) {
+  const byName = (a: string, b: string) =>
+    a.toLowerCase().localeCompare(b.toLowerCase());
+  // Packages first, then relative paths; names alphabetical (CLAUDE.md).
+  const order = [...bySpec.values()].sort((a, b) => {
+    const ra = a[0].spec.startsWith('.') ? 1 : 0;
+    const rb = b[0].spec.startsWith('.') ? 1 : 0;
+    return ra - rb || byName(a[0].spec, b[0].spec);
+  });
+  for (const list of order) {
+    list.sort((a, b) => byName(a.local, b.local));
     const spec = list[0].spec;
     const ns = list.find((n) => n.kind === 'namespace');
     if (ns) {
-      lines.push(`import ${ns.typeOnly ? 'type ' : ''}* as ${ns.local} from '${spec}';`);
+      lines.push(
+        `import ${ns.typeOnly ? 'type ' : ''}* as ${ns.local} from '${spec}';`,
+      );
       continue;
     }
     const def = list.find((n) => n.kind === 'default');
@@ -322,14 +361,33 @@ const renderImports = (needs: ImportNeed[]): string => {
     const allType = list.every((n) => n.typeOnly);
     const namedText = named
       .map((n) => {
-        const base = n.imported === n.local ? n.local : `${n.imported} as ${n.local}`;
+        const base =
+          n.imported === n.local ? n.local : `${n.imported} as ${n.local}`;
         return !allType && n.typeOnly ? `type ${base}` : base;
       })
       .join(', ');
-    const parts = [def?.local, named.length ? `{ ${namedText} }` : undefined].filter(Boolean);
-    lines.push(`import ${allType ? 'type ' : ''}${parts.join(', ')} from '${spec}';`);
+    const parts = [
+      def?.local,
+      named.length ? `{ ${namedText} }` : undefined,
+    ].filter(Boolean);
+    lines.push(
+      `import ${allType ? 'type ' : ''}${parts.join(', ')} from '${spec}';`,
+    );
   }
   return lines.join('\n');
+};
+
+const wrap = (s: string, width: number): string[] => {
+  const out: string[] = [];
+  let line = '';
+  for (const w of s.split(/\s+/)) {
+    if (line && line.length + 1 + w.length > width) {
+      out.push(line);
+      line = w;
+    } else line = line ? `${line} ${w}` : w;
+  }
+  if (line) out.push(line);
+  return out;
 };
 
 const formatTs = async (code: string, filePath: string): Promise<string> => {
@@ -337,7 +395,11 @@ const formatTs = async (code: string, filePath: string): Promise<string> => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const prettier = require('prettier');
   const cfg = (await prettier.resolveConfig(filePath)) ?? {};
-  return prettier.format(code, { ...cfg, parser: 'typescript', filepath: filePath });
+  return prettier.format(code, {
+    ...cfg,
+    parser: 'typescript',
+    filepath: filePath,
+  });
 };
 
 /** Character range of a statement plus the comments attached to it (no blank line between). */
@@ -365,7 +427,10 @@ const cutText = (text: string, ranges: [number, number][]): string => {
     const left = out.slice(0, a);
     const right = out.slice(b);
     const blank = /\n\n$/.test(left) || /^\n/.test(right) || a === 0;
-    out = left.replace(/\n+$/, '\n') + (blank && left.length ? '\n' : '') + right.replace(/^\n+/, '');
+    out =
+      left.replace(/\n+$/, '\n') +
+      (blank && left.length ? '\n' : '') +
+      right.replace(/^\n+/, '');
   }
   return out;
 };
@@ -394,7 +459,10 @@ async function main() {
   const text = source.getFullText();
 
   for (const a of ANCHORS) {
-    if (findItem(source, a).length !== 1) fail(`anchor ${a} not found in ${SOURCE}: this is not the file this codemod knows`);
+    if (findItem(source, a).length !== 1)
+      fail(
+        `anchor ${a} not found in ${SOURCE}: this is not the file this codemod knows`,
+      );
   }
 
   // ---- 1. state of each module ---------------------------------------------
@@ -403,25 +471,53 @@ async function main() {
   const problems: string[] = [];
   for (const spec of MANIFEST) {
     const abs = path.join(root, spec.file);
-    const target = project.getSourceFile(abs) ?? (fs.existsSync(abs) ? project.addSourceFileAtPath(abs) : undefined);
+    const target =
+      project.getSourceFile(abs) ??
+      (fs.existsSync(abs) ? project.addSourceFileAtPath(abs) : undefined);
     const inSrc = spec.items.map((it) => findItem(source, it));
     const inTgt = spec.items.map((it) => (target ? findItem(target, it) : []));
-    const allMoved = inSrc.every((x) => x.length === 0) && inTgt.every((x) => x.length === 1);
+    const allMoved =
+      inSrc.every((x) => x.length === 0) && inTgt.every((x) => x.length === 1);
     if (allMoved) {
-      console.log(`skip  ${spec.file}: already split (${spec.items.length} items)`);
+      console.log(
+        `skip  ${spec.file}: already split (${spec.items.length} items)`,
+      );
       continue;
     }
     spec.items.forEach((it, i) => {
-      if (inSrc[i].length === 0 && inTgt[i].length === 0) problems.push(`${spec.file}: ${itemLabel(it)} is missing from ${SOURCE} and from the target`);
-      else if (inSrc[i].length > 1) problems.push(`${spec.file}: ${itemLabel(it)} matches ${inSrc[i].length} statements in ${SOURCE}`);
-      else if (inSrc[i].length === 1 && inTgt[i].length > 0) problems.push(`${spec.file}: ${itemLabel(it)} exists in both ${SOURCE} and the target`);
-      else if (inSrc[i].length === 0) problems.push(`${spec.file}: ${itemLabel(it)} already moved while others are not (half-split module)`);
-      else if (Node.isVariableStatement(inSrc[i][0]) && inSrc[i][0].getDeclarations().length !== 1) problems.push(`${spec.file}: ${itemLabel(it)} shares its statement with other declarations`);
+      if (inSrc[i].length === 0 && inTgt[i].length === 0)
+        problems.push(
+          `${spec.file}: ${itemLabel(it)} is missing from ${SOURCE} and from the target`,
+        );
+      else if (inSrc[i].length > 1)
+        problems.push(
+          `${spec.file}: ${itemLabel(it)} matches ${inSrc[i].length} statements in ${SOURCE}`,
+        );
+      else if (inSrc[i].length === 1 && inTgt[i].length > 0)
+        problems.push(
+          `${spec.file}: ${itemLabel(it)} exists in both ${SOURCE} and the target`,
+        );
+      else if (inSrc[i].length === 0)
+        problems.push(
+          `${spec.file}: ${itemLabel(it)} already moved while others are not (half-split module)`,
+        );
+      else if (
+        Node.isVariableStatement(inSrc[i][0]) &&
+        inSrc[i][0].getDeclarations().length !== 1
+      )
+        problems.push(
+          `${spec.file}: ${itemLabel(it)} shares its statement with other declarations`,
+        );
     });
-    if (target && inSrc.some((x) => x.length > 0)) problems.push(`${spec.file} exists but ${SOURCE} still has its items: refusing to overwrite a file this run did not create`);
-    if (!problems.length) todo.push({ spec, abs, stmts: inSrc.map((x) => x[0]) });
+    if (target && inSrc.some((x) => x.length > 0))
+      problems.push(
+        `${spec.file} exists but ${SOURCE} still has its items: refusing to overwrite a file this run did not create`,
+      );
+    if (!problems.length)
+      todo.push({ spec, abs, stmts: inSrc.map((x) => x[0]) });
   }
-  if (problems.length) fail(`base does not match the manifest:\n  - ${problems.join('\n  - ')}`);
+  if (problems.length)
+    fail(`base does not match the manifest:\n  - ${problems.join('\n  - ')}`);
   if (!todo.length) {
     console.log('nothing to do: every module is already split');
     return;
@@ -429,7 +525,9 @@ async function main() {
 
   // ---- 2. dependency analysis ------------------------------------------------
   const moduleOfStmt = new Map<ts.Statement, Planned>();
-  for (const p of todo) for (const s of p.stmts) moduleOfStmt.set(s.compilerNode as ts.Statement, p);
+  for (const p of todo)
+    for (const s of p.stmts)
+      moduleOfStmt.set(s.compilerNode as ts.Statement, p);
 
   const needsOf = new Map<Planned, ImportNeed[]>(todo.map((p) => [p, []]));
   const exported = new Set<ts.Statement>(); // moved statements another module needs
@@ -442,8 +540,22 @@ async function main() {
     const importDecl = topLevelOf(decl, srcTs) as ts.ImportDeclaration;
     const spec = (importDecl.moduleSpecifier as ts.StringLiteral).text;
     const clauseTypeOnly = !!importDecl.importClause?.isTypeOnly;
-    if (ts.isNamespaceImport(decl)) return { spec, kind: 'namespace', imported: '*', local, typeOnly: clauseTypeOnly };
-    if (ts.isImportClause(decl)) return { spec, kind: 'default', imported: 'default', local, typeOnly: clauseTypeOnly };
+    if (ts.isNamespaceImport(decl))
+      return {
+        spec,
+        kind: 'namespace',
+        imported: '*',
+        local,
+        typeOnly: clauseTypeOnly,
+      };
+    if (ts.isImportClause(decl))
+      return {
+        spec,
+        kind: 'default',
+        imported: 'default',
+        local,
+        typeOnly: clauseTypeOnly,
+      };
     const s = decl as ts.ImportSpecifier;
     return {
       spec,
@@ -454,7 +566,9 @@ async function main() {
     };
   };
 
-  const nameOfStmt = (s: ts.Statement) => boundNames(source.getStatements().find((x) => x.compilerNode === s)!)[0] ?? '<expression>';
+  const nameOfStmt = (s: ts.Statement) =>
+    boundNames(source.getStatements().find((x) => x.compilerNode === s)!)[0] ??
+    '<expression>';
 
   const visit = (owner: ts.Statement, ownerMod: Planned | undefined) => {
     for (const id of identifiersIn(owner)) {
@@ -466,9 +580,9 @@ async function main() {
           const use = importUse.get(decl) ?? { kept: 0, moved: 0 };
           if (ownerMod) {
             use.moved++;
-            needsOf.get(ownerMod)!.push(
-              { ...importNeedFor(decl, id.text), spec: rebaseSpec(importNeedFor(decl, id.text).spec, sourcePath, ownerMod.abs) },
-            );
+            const need = importNeedFor(decl, id.text);
+            need.spec = rebaseSpec(need.spec, sourcePath, ownerMod.abs);
+            needsOf.get(ownerMod)!.push(need);
           } else use.kept++;
           importUse.set(decl, use);
           continue;
@@ -476,19 +590,33 @@ async function main() {
         if (top === owner) continue;
         const declMod = moduleOfStmt.get(top);
         if (!declMod) {
-          if (ownerMod) violations.push(`${nameOfStmt(owner)} (-> ${ownerMod.spec.file}) uses ${id.text}, which stays in ${SOURCE}`);
+          if (ownerMod)
+            violations.push(
+              `${nameOfStmt(owner)} (-> ${ownerMod.spec.file}) uses ${id.text}, which stays in ${SOURCE}`,
+            );
           continue;
         }
         if (isWriteTarget(id) && declMod !== ownerMod) {
-          violations.push(`${id.text} is assigned outside its new module ${declMod.spec.file}`);
+          violations.push(
+            `${id.text} is assigned outside its new module ${declMod.spec.file}`,
+          );
         }
         if (declMod === ownerMod) continue;
         exported.add(top);
-        const typeOnly = ts.isInterfaceDeclaration(top) || ts.isTypeAliasDeclaration(top);
-        const need: ImportNeed = { spec: '', kind: 'named', imported: id.text, local: id.text, typeOnly };
+        const typeOnly =
+          ts.isInterfaceDeclaration(top) || ts.isTypeAliasDeclaration(top);
+        const need: ImportNeed = {
+          spec: '',
+          kind: 'named',
+          imported: id.text,
+          local: id.text,
+          typeOnly,
+        };
         if (ownerMod) {
           deps.get(ownerMod)!.add(declMod);
-          needsOf.get(ownerMod)!.push({ ...need, spec: relSpec(ownerMod.abs, declMod.abs) });
+          needsOf
+            .get(ownerMod)!
+            .push({ ...need, spec: relSpec(ownerMod.abs, declMod.abs) });
         } else {
           sourceNeeds.push({ ...need, spec: relSpec(sourcePath, declMod.abs) });
         }
@@ -502,20 +630,37 @@ async function main() {
   }
 
   // Other files that import a moved name from switcher-ui.
-  const importerEdits: { file: SourceFile; decl: ImportDeclaration; moves: Map<Planned, string[]> }[] = [];
+  const importerEdits: {
+    file: SourceFile;
+    decl: ImportDeclaration;
+    moves: Map<Planned, string[]>;
+  }[] = [];
   const movedByName = new Map<string, { mod: Planned; stmt: ts.Statement }>();
-  for (const p of todo) for (const s of p.stmts) for (const n of boundNames(s)) movedByName.set(n, { mod: p, stmt: s.compilerNode as ts.Statement });
+  for (const p of todo)
+    for (const s of p.stmts)
+      for (const n of boundNames(s))
+        movedByName.set(n, { mod: p, stmt: s.compilerNode as ts.Statement });
   for (const sf of project.getSourceFiles()) {
     if (sf === source) continue;
-    for (const decl of [...sf.getImportDeclarations(), ...sf.getExportDeclarations()]) {
+    for (const decl of [
+      ...sf.getImportDeclarations(),
+      ...sf.getExportDeclarations(),
+    ]) {
       if (decl.getModuleSpecifierSourceFile() !== source) continue;
       if (Node.isExportDeclaration(decl)) {
-        const hit = decl.getNamedExports().filter((e) => movedByName.has(e.getName()));
-        if (hit.length || !decl.hasNamedExports()) violations.push(`${sf.getFilePath()} re-exports from ${SOURCE}; update it by hand`);
+        const hit = decl
+          .getNamedExports()
+          .filter((e) => movedByName.has(e.getName()));
+        if (hit.length || !decl.hasNamedExports())
+          violations.push(
+            `${sf.getFilePath()} re-exports from ${SOURCE}; update it by hand`,
+          );
         continue;
       }
       if (decl.getNamespaceImport()) {
-        violations.push(`${sf.getFilePath()} imports ${SOURCE} as a namespace; update it by hand`);
+        violations.push(
+          `${sf.getFilePath()} imports ${SOURCE} as a namespace; update it by hand`,
+        );
         continue;
       }
       const moves = new Map<Planned, string[]>();
@@ -525,7 +670,12 @@ async function main() {
         exported.add(hit.stmt);
         moves.set(hit.mod, [...(moves.get(hit.mod) ?? []), ni.getText()]);
       }
-      if (moves.size) importerEdits.push({ file: sf, decl: decl as ImportDeclaration, moves });
+      if (moves.size)
+        importerEdits.push({
+          file: sf,
+          decl: decl as ImportDeclaration,
+          moves,
+        });
     }
   }
 
@@ -533,7 +683,8 @@ async function main() {
   const state = new Map<Planned, 'visiting' | 'done'>();
   const dfs = (m: Planned, trail: string[]) => {
     if (state.get(m) === 'done') return;
-    if (state.get(m) === 'visiting') violations.push(`import cycle: ${[...trail, m.spec.file].join(' -> ')}`);
+    if (state.get(m) === 'visiting')
+      violations.push(`import cycle: ${[...trail, m.spec.file].join(' -> ')}`);
     else {
       state.set(m, 'visiting');
       for (const d of deps.get(m)!) dfs(d, [...trail, m.spec.file]);
@@ -542,63 +693,111 @@ async function main() {
   };
   todo.forEach((m) => dfs(m, []));
 
-  if (violations.length) fail(`unsafe to move:\n  - ${[...new Set(violations)].join('\n  - ')}`);
+  if (violations.length)
+    fail(`unsafe to move:\n  - ${[...new Set(violations)].join('\n  - ')}`);
 
-  console.log(`plan: ${todo.length} module(s), ${todo.reduce((n, p) => n + p.stmts.length, 0)} statement(s)`);
+  console.log(
+    `plan: ${todo.length} module(s), ${todo.reduce((n, p) => n + p.stmts.length, 0)} statement(s)`,
+  );
   for (const p of todo) {
     const d = [...deps.get(p)!].map((x) => path.basename(x.spec.file));
-    console.log(`  ${p.spec.file}: ${p.spec.items.length} item(s)${d.length ? `, imports ${d.join(', ')}` : ''}`);
+    console.log(
+      `  ${p.spec.file}: ${p.spec.items.length} item(s)${d.length ? `, imports ${d.join(', ')}` : ''}`,
+    );
   }
-  for (const e of importerEdits) console.log(`  repoint import in ${path.relative(root, e.file.getFilePath())}`);
+  for (const e of importerEdits)
+    console.log(
+      `  repoint import in ${path.relative(root, e.file.getFilePath())}`,
+    );
   if (args.check) return;
 
   // ---- 3. diagnostics before ---------------------------------------------------
-  const touched = new Set<SourceFile>([source, ...importerEdits.map((e) => e.file)]);
+  const touched = new Set<SourceFile>([
+    source,
+    ...importerEdits.map((e) => e.file),
+  ]);
   const before = new Map<string, number>();
-  for (const sf of touched) for (const d of program.getSemanticDiagnostics(sf.compilerNode)) before.set(diagKey(d), (before.get(diagKey(d)) ?? 0) + 1);
+  for (const sf of touched)
+    for (const d of program.getSemanticDiagnostics(sf.compilerNode))
+      before.set(diagKey(d), (before.get(diagKey(d)) ?? 0) + 1);
 
   // ---- 4. build new modules -------------------------------------------------------
   const linesBefore = text.split('\n').length;
   const ranges: [number, number][] = [];
   const created: SourceFile[] = [];
   for (const p of todo) {
-    const chunks: string[] = [];
+    let body = '';
+    let prevEnd = -1;
     for (const s of p.stmts) {
       const st = s.compilerNode as ts.Statement;
       const [a, b] = cutRange(text, st);
       ranges.push([a, b]);
       let chunk = text.slice(a, b).replace(/\n+$/, '');
-      const hasExport = !!ts.getModifiers(st as ts.HasModifiers)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      const hasExport = !!ts
+        .getModifiers(st as ts.HasModifiers)
+        ?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       if (!hasExport && exported.has(st) && !Node.isExpressionStatement(s)) {
         const at = st.getStart() - a;
         chunk = `${chunk.slice(0, at)}export ${chunk.slice(at)}`;
       }
-      chunks.push(chunk);
+      // Statements that were adjacent in the source stay adjacent; any other
+      // seam gets one blank line.
+      body += body ? (a === prevEnd ? '\n' : '\n\n') : '';
+      body += chunk;
+      prevEnd = b;
     }
-    const header = `/**\n * ${p.spec.purpose}\n *\n * Split out of src/switcher-ui.tsx by scripts/split/split-switcher.ts\n * (docs/refactor-split-plan.md, phase 1). The code below is unchanged.\n */\n`;
-    const imports = needsOf.get(p)!.length ? await formatTs(renderImports(needsOf.get(p)!), p.abs) : '';
-    const body = `${header}${imports ? `${imports}\n` : ''}${chunks.join('\n\n')}\n`;
-    created.push(project.createSourceFile(p.abs, body, { overwrite: false }));
+    const header = [
+      '/**',
+      ...wrap(p.spec.purpose, 74).map((l) => ` * ${l}`),
+      ' *',
+      ' * Split out of src/switcher-ui.tsx by scripts/split/split-switcher.ts',
+      ' * (docs/refactor-split-plan.md, phase 1). The code below is unchanged.',
+      ' */',
+      '',
+    ].join('\n');
+    const imports = needsOf.get(p)!.length
+      ? await formatTs(renderImports(needsOf.get(p)!), p.abs)
+      : '';
+    const full = `${header}${imports}\n${body}\n`;
+    created.push(project.createSourceFile(p.abs, full, { overwrite: false }));
   }
 
   // ---- 5. edit switcher-ui.tsx ----------------------------------------------------
-  const toDrop = [...importUse.entries()].filter(([, u]) => u.kept === 0 && u.moved > 0).map(([d]) => d);
-  const dropLocals = new Set(toDrop.map((d) => (ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d) ? d.name!.text : '')));
+  const toDrop = [...importUse.entries()]
+    .filter(([, u]) => u.kept === 0 && u.moved > 0)
+    .map(([d]) => d);
+  const dropLocals = new Set(
+    toDrop.map((d) =>
+      ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d)
+        ? d.name!.text
+        : '',
+    ),
+  );
   source.replaceWithText(cutText(text, ranges));
   for (const imp of source.getImportDeclarations()) {
     for (const ni of imp.getNamedImports()) {
-      if (dropLocals.has((ni.getAliasNode() ?? ni.getNameNode()).getText())) ni.remove();
+      if (dropLocals.has((ni.getAliasNode() ?? ni.getNameNode()).getText()))
+        ni.remove();
     }
     const def = imp.getDefaultImport();
     if (def && dropLocals.has(def.getText())) imp.removeDefaultImport();
     const ns = imp.getNamespaceImport();
     if (ns && dropLocals.has(ns.getText())) imp.remove();
-    else if (!imp.getDefaultImport() && !imp.getNamespaceImport() && imp.getNamedImports().length === 0 && imp.getImportClause()) imp.remove();
+    else if (
+      !imp.getDefaultImport() &&
+      !imp.getNamespaceImport() &&
+      imp.getNamedImports().length === 0 &&
+      imp.getImportClause()
+    )
+      imp.remove();
   }
   if (sourceNeeds.length) {
     const lastImport = source.getImportDeclarations().slice(-1)[0];
     const idx = lastImport ? lastImport.getChildIndex() + 1 : 0;
-    source.insertStatements(idx, (await formatTs(renderImports(sourceNeeds), sourcePath)).trimEnd());
+    source.insertStatements(
+      idx,
+      (await formatTs(renderImports(sourceNeeds), sourcePath)).trimEnd(),
+    );
   }
 
   // ---- 6. repoint importers ---------------------------------------------------------
@@ -606,10 +805,15 @@ async function main() {
     const fileAbs = e.file.getFilePath();
     let idx = e.decl.getChildIndex() + 1;
     const moved = new Set([...e.moves.values()].flat());
-    for (const ni of e.decl.getNamedImports()) if (moved.has(ni.getText())) ni.remove();
-    const emptied = !e.decl.getDefaultImport() && e.decl.getNamedImports().length === 0;
+    for (const ni of e.decl.getNamedImports())
+      if (moved.has(ni.getText())) ni.remove();
+    const emptied =
+      !e.decl.getDefaultImport() && e.decl.getNamedImports().length === 0;
     for (const [mod, names] of e.moves) {
-      e.file.insertStatements(idx++, `import { ${names.join(', ')} } from '${relSpec(fileAbs, mod.abs)}';`);
+      e.file.insertStatements(
+        idx++,
+        `import { ${names.join(', ')} } from '${relSpec(fileAbs, mod.abs)}';`,
+      );
     }
     if (emptied) e.decl.remove();
   }
@@ -619,22 +823,34 @@ async function main() {
   const after = new Map<string, number>();
   for (const sf of [...touched, ...created]) {
     const csf = afterProgram.getSourceFile(sf.getFilePath());
-    for (const d of afterProgram.getSemanticDiagnostics(csf)) after.set(diagKey(d), (after.get(diagKey(d)) ?? 0) + 1);
-    for (const d of afterProgram.getSyntacticDiagnostics(csf)) after.set(diagKey(d), (after.get(diagKey(d)) ?? 0) + 1);
+    for (const d of afterProgram.getSemanticDiagnostics(csf))
+      after.set(diagKey(d), (after.get(diagKey(d)) ?? 0) + 1);
+    for (const d of afterProgram.getSyntacticDiagnostics(csf))
+      after.set(diagKey(d), (after.get(diagKey(d)) ?? 0) + 1);
   }
-  const fresh = [...after.entries()].filter(([k, n]) => n > (before.get(k) ?? 0)).map(([k]) => k);
-  if (fresh.length) fail(`the split would add TypeScript errors; nothing written:\n  - ${fresh.join('\n  - ')}`);
+  const fresh = [...after.entries()]
+    .filter(([k, n]) => n > (before.get(k) ?? 0))
+    .map(([k]) => k);
+  if (fresh.length)
+    fail(
+      `the split would add TypeScript errors; nothing written:\n  - ${fresh.join('\n  - ')}`,
+    );
 
   const linesAfter = source.getFullText().split('\n').length;
   console.log(`\n${SOURCE}: ${linesBefore} -> ${linesAfter} lines`);
-  for (const sf of created) console.log(`  + ${path.relative(root, sf.getFilePath())}: ${sf.getFullText().split('\n').length} lines`);
+  for (const sf of created)
+    console.log(
+      `  + ${path.relative(root, sf.getFilePath())}: ${sf.getFullText().split('\n').length} lines`,
+    );
 
   if (args.dryRun) {
     console.log('\n--dry-run: nothing written');
     return;
   }
   await project.save();
-  console.log('\nwritten. Verify with: yarn test && npx tsc --noEmit -p . && yarn lint');
+  console.log(
+    '\nwritten. Verify with: yarn test && npx tsc --noEmit -p . && yarn lint',
+  );
 }
 
 main().catch((e) => {
