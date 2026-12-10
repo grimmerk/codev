@@ -358,6 +358,12 @@ describe('generateAccountsSh', () => {
       expect(err).not.toContain('codev:');
     });
 
+    it('stays quiet for another command whose argument is an account name', () => {
+      const { out, err } = interactive([CMUX_FORM, 'echo work']);
+      expect(out).toContain('work');
+      expect(err).not.toContain('codev:');
+    });
+
     it('stays quiet while claude() is still the dispatcher', () => {
       // `claude work` reaches the dispatcher, which runs `env … claude` —
       // not on this PATH, so it fails; only the absence of the line matters.
