@@ -68,7 +68,7 @@ palette.
 | Show session details | `⌘I` | a selected row |
 | Copy session reference | `⇧⌘C` | a selected row |
 | Pin session / Unpin session | `⌘D` | a selected row |
-| Move to a pin group… | `⌘G` | a selected row |
+| Pin to group… / Move to group… (as the row menu names it) | `⌘G` | a selected row |
 | New session in a project… | `⌘↩` (in Projects) | — (asks for a project, then optionally a terminal) |
 | Unpin all | — | at least one pin; asks to confirm |
 | Save the list… | — | Sessions tab, with live, only or a search on |

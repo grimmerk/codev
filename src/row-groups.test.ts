@@ -150,6 +150,26 @@ describe('buildSessionListView — by project (#153)', () => {
     expect(ids(v.displayedSessions)).toEqual(['c1', 'b2', 'b1', 'a1']);
   });
 
+  it('a folded project still counts as listed: "N of M in list" means members, folded or not', () => {
+    const viewingList = {
+      id: 'l1',
+      name: 'list',
+      createdAt: '2026-01-01T00:00:00Z',
+      members: [c1, b2, a1, b1].map((s) => ({ sessionId: s.sessionId, project: s.project })),
+    } as unknown as BuildListViewArgs['viewingList'];
+    const v = build({ viewingList, collapsedProjects: new Set(['billing']) });
+    expect(ids(v.displayedSessions)).toEqual(['c1', 'a1']);
+    expect(v.listedCount).toBe(4);
+    expect(v.foldedCount).toBe(2);
+    // The live scope, searched, with a fold: the same rule.
+    const live = build({ liveOnly: true, isSearching: true, collapsedProjects: new Set(['app']) });
+    expect(ids(live.displayedSessions)).toEqual(['b1']);
+    expect([live.listedCount, live.foldedCount]).toEqual([2, 1]);
+    // Nothing folded: the count is the rows.
+    const open = build({ viewingList });
+    expect([open.listedCount, open.foldedCount]).toEqual([4, 0]);
+  });
+
   it('the pinned-only scope stays flat: pins are cross-project', () => {
     const v = build({
       pinnedOnly: true,

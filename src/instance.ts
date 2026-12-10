@@ -169,6 +169,26 @@ export const configDir = (home: string, name: string | null): string =>
     ? realConfigDir(home)
     : path.join(home, '.config', `codev-${name}`);
 
+export const ARCHIVE_DIR_ENV = 'CODEV_ARCHIVE_DIR';
+
+/**
+ * The transcript archive a test instance uses: its own, under its store
+ * directory, or null to leave `CODEV_ARCHIVE_DIR` as it is (the normal app,
+ * or a directory set explicitly). The archive is read by restores and the
+ * conversation view and written by the archiver, so a test build sharing the
+ * real one could write grimmer's archive — and the two processes would
+ * contend for its lock. Set into the environment at start
+ * (instance-setup.ts), so the archiver, `codev-index --archive` and a
+ * `codev session` run from the instance's Term tab all agree on it.
+ */
+export const instanceArchiveDir = (env: Env, home: string): string | null => {
+  const name = instanceName(env);
+  if (name === null) return null;
+  const set = env[ARCHIVE_DIR_ENV];
+  if (set !== undefined && set.trim() !== '') return null;
+  return path.join(configDir(home, name), 'transcript-archive');
+};
+
 /**
  * The stores a new test instance starts from: a copy of the real ones, made
  * only when the instance does not have the file yet, so the test instance

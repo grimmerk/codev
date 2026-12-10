@@ -12,6 +12,7 @@ import {
   sessionRowKey,
   useSessionIdentityUi,
 } from './session-identity-ui';
+import { IdleSeen, sessionsTurnedIdle } from './idle-refresh';
 import type { LiveRowInfo, PinSection } from './session-list-view';
 import { collapsedGroupAbove, groupAtRow, type RowGroup } from './row-groups';
 import type { SessionList, SessionListMember } from './session-lists';
@@ -1061,7 +1062,9 @@ function SwitcherApp() {
   const modeRef = useRef<SwitcherMode>(initialMode);
   const activeStateRef = useRef<Record<string, number>>({});
   const allSessionsRef = useRef<ListViewSession[]>([]);
-  const lastAssistantFetchRef = useRef<Record<string, number>>({});
+  // The idle timestamp last seen per session (idle-refresh.ts); null until
+  // the first status snapshot is the baseline.
+  const idleSeenRef = useRef<IdleSeen | null>(null);
   const sessionSearchRef2 = useRef(''); // tracks current search value for use in closures
   const deepSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepSearchSeqRef = useRef(0);
@@ -1077,6 +1080,8 @@ function SwitcherApp() {
   const [quickSwitcherShortcut, setQuickSwitcherShortcut] = useState('');
   const [commandPaletteShortcut, setCommandPaletteShortcut] = useState('');
   const [settingsOpenToTab, setSettingsOpenToTab] = useState<SettingsSection | null>(null);
+  // Settings is a layer too (layerOwnsKeyboard).
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
   const flashBanner = useCallback((msg: string) => {
@@ -1606,6 +1611,8 @@ function SwitcherApp() {
     listViewActive,
     canGroupPins,
     projectGroups,
+    listedCount,
+    foldedCount,
   } = buildSessionListView({
     sessions: scopedSessions,
     allSessions,
@@ -2798,11 +2805,24 @@ function SwitcherApp() {
         const inSearchBox =
           !t || t === document.body || t === sessionSearchRef.current ||
           !!t.closest?.('.codev-select__control');
-        if (inSearchBox && !identityUiRef.current.hasOpenLayer()) {
+        if (inSearchBox && !layerOwnsKeyboard()) {
           e.preventDefault();
           paletteActionsRef.current.open('');
           return;
         }
+      }
+      // Tab switching below never happens under an open layer: a layer that
+      // has lost focus (a click on its background leaves it on <body>) still
+      // owns the keys. Tab from there goes back into the layer rather than
+      // walking the list hidden under it; inside a panel (Settings) it walks
+      // that panel as usual.
+      if (layerOwnsKeyboard()) {
+        const t = e.target as HTMLElement | null;
+        if (e.key === 'Tab' && !t?.closest?.('[data-settings-panel], [data-command-palette]')) {
+          e.preventDefault();
+          focusOpenLayer();
+        }
+        return;
       }
       // Tab (without modifiers) to toggle between Projects and Sessions
       // - Switching to sessions: refetch sessions (projects rely on window-focus refresh)
@@ -2852,7 +2872,7 @@ function SwitcherApp() {
       // Don't steal focus from Settings panel interactions (dropdowns, buttons, etc.)
       const target = e.target as HTMLElement;
       if (target.closest('[data-settings-panel]')) return;
-      forceFocusOnInput();
+      refocusRespectingLayers();
     });
 
     window.electronAPI.onSwitchToTerminal(() => {
@@ -2900,28 +2920,27 @@ function SwitcherApp() {
     window.electronAPI.getSessionStatuses().then((rawStatuses: Record<string, any>) => {
       if (!rawStatuses) return;
       applyStatuses(rawStatuses);
+      // The baseline, unless a push already set one.
+      if (idleSeenRef.current === null) {
+        idleSeenRef.current = sessionsTurnedIdle(null, rawStatuses).seen;
+      }
     });
     window.electronAPI.onSessionStatusesUpdated((_event: any, rawStatuses: Record<string, any>) => {
       applyStatuses(rawStatuses);
 
-      // Auto-refresh preview (user msg + assistant msg + order) for idle sessions
+      // Refresh the preview (last prompt, last reply, position) of a session
+      // whose turn just ENDED — its idle timestamp moved — not of every idle
+      // session in the push: that stamped them all "just now" and reshuffled
+      // the list after every start.
       const currentSessions = allSessionsRef.current;
       const sessionsToRefresh: any[] = [];
-      for (const [id, v] of Object.entries(rawStatuses)) {
-        const status = typeof v === 'object' ? v.status : v;
-        const ts = typeof v === 'object' ? (v.timestamp || 0) : 0;
-        if (status !== 'idle' || !ts) continue;
-        const lastFetched = lastAssistantFetchRef.current[id] || 0;
-        if (ts * 1000 > lastFetched) {
-          const s = currentSessions.find((s: any) => s.sessionId === id);
-          if (s?.project) sessionsToRefresh.push(s);
-        }
+      const { turned, seen } = sessionsTurnedIdle(idleSeenRef.current, rawStatuses);
+      idleSeenRef.current = seen;
+      for (const id of turned) {
+        const s = currentSessions.find((s: any) => s.sessionId === id);
+        if (s?.project) sessionsToRefresh.push(s);
       }
       if (sessionsToRefresh.length > 0) {
-        const now = Date.now();
-        for (const s of sessionsToRefresh) {
-          lastAssistantFetchRef.current[s.sessionId] = now;
-        }
         // Small delay to ensure JSONL is fully flushed after Stop hook
         setTimeout(() => {
           window.electronAPI.refreshSessionPreview(sessionsToRefresh).then((previews: Record<string, any>) => {
@@ -2940,10 +2959,13 @@ function SwitcherApp() {
               const updated = list.map((s: any) => {
                 if (!refreshedIds.has(s.sessionId)) return s;
                 const p = previews[s.sessionId];
+                // The transcript's own last time (else the Stop hook's);
+                // never earlier than what the row already had.
+                const idleAt = (seen[s.sessionId] || 0) * 1000;
                 return {
                   ...s,
                   lastUserMessage: p.lastUserMessage || s.lastUserMessage,
-                  lastTimestamp: now,
+                  lastTimestamp: Math.max(s.lastTimestamp || 0, p.lastTimestamp || idleAt),
                 };
               });
               updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
@@ -3026,6 +3048,12 @@ function SwitcherApp() {
         hideApp();
         return;
       }
+      // A dialog, the conversation or Settings is open: the window comes
+      // forward with it as it was, and the palette does not open over it.
+      if (layerOwnsKeyboard()) {
+        setTimeout(focusOpenLayer, 50);
+        return;
+      }
       if (modeRef.current === 'terminal') {
         const target: SwitcherMode = payload?.defaultTab === 'projects' ? 'projects' : 'sessions';
         modeRef.current = target;
@@ -3096,13 +3124,10 @@ function SwitcherApp() {
       ignoreMouseEnterRef.current = true;
       setTimeout(() => { ignoreMouseEnterRef.current = false; }, 300);
       // Re-focus search input so arrow keys work (not captured by scroll container)
+      // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
-        if (modeRef.current === 'terminal') return;
-        if (modeRef.current === 'sessions') {
-          sessionSearchRef.current?.focus();
-        } else {
-          ref.current?.focus();
-        }
+        if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
+        refocusRespectingLayers();
       }, 50);
     });
 
@@ -3330,6 +3355,51 @@ function SwitcherApp() {
   paletteActionsRef.current = { open: openPalette, close: () => closePalette() };
   const identityUiRef = useRef(identityUi);
   identityUiRef.current = identityUi;
+  // The layers this file owns (the identity hook and the palette report
+  // their own): the ⌘G group picker / rename, the save-list dialog, the
+  // account picker and Settings. Mirrored for the listeners registered once.
+  const hostLayerOpenRef = useRef(false);
+  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen;
+  /**
+   * ONE answer to "does an open layer own the keyboard?" — the right-click
+   * menu, ⌘I details, ⌘O conversation, the palette, the ⌘G picker, the
+   * save-list dialog, the account picker, Settings. While one is open,
+   * nothing aimed at the list under it may act: the window-show refocus, a
+   * click's refocus, the search box's row keys (↑↓ ↩ ⌘D ⌘G …), tab
+   * switching, ⌘K and the global ⌃⌘K. QA found ⌘D unpinning a row behind the
+   * conversation after the window was shown again and the search box had
+   * taken focus back.
+   */
+  const layerOwnsKeyboard = (): boolean =>
+    paletteOpenRef.current ||
+    hostLayerOpenRef.current ||
+    identityUiRef.current.hasOpenLayer();
+  /**
+   * Put focus back INTO the open layer, when it is not there already: the
+   * palette's input, else the topmost dialog or menu — its reply box or
+   * text field first, else its first focusable row, else itself. Settings
+   * keeps focus with its own trap.
+   */
+  const focusOpenLayer = () => {
+    if (paletteOpenRef.current) {
+      paletteInputRef.current?.focus();
+      return;
+    }
+    const layers = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
+    const top = layers[layers.length - 1];
+    if (!top || top.contains(document.activeElement)) return;
+    const target =
+      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
+      top.querySelector<HTMLElement>('input:not([disabled])') ??
+      top.querySelector<HTMLElement>('[tabindex="0"]') ??
+      top;
+    target.focus({ preventScroll: true });
+  };
+  /** Window shown again, or a click outside any panel: the search box — unless a layer is open. */
+  const refocusRespectingLayers = () => {
+    if (layerOwnsKeyboard()) focusOpenLayer();
+    else forceFocusOnInput();
+  };
   // The Term tab has no palette: switching there closes it.
   useEffect(() => {
     if (mode === 'terminal' && paletteOpenRef.current) closePalette();
@@ -3370,7 +3440,7 @@ function SwitcherApp() {
     setMode(tab);
     if (tab === 'sessions') fetchClaudeSessions();
   };
-  const paletteTarget = () => identityTargetOf(paletteSession, customTitles);
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions);
   const commandActions: CommandActions = {
     switchTab,
     openSettings: (section) => setSettingsOpenToTab(section),
@@ -3625,6 +3695,7 @@ function SwitcherApp() {
             openToTab={settingsOpenToTab}
             onOpenToTabConsumed={() => setSettingsOpenToTab(null)}
             onClosed={forceFocusOnInput}
+            onOpenChange={setSettingsOpen}
             saveCallback={(key: string, value: string | boolean) => {
               if (key === 'sessionPreviewUserPrompt') {
                 const userPrompt = asUserPrompt(value);
@@ -3709,9 +3780,16 @@ function SwitcherApp() {
               if (
                 identityUi.handleKey(
                   e,
-                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles),
+                  identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
                 )
               ) {
+                return;
+              }
+              // A layer is open but the key landed here: it is the layer's.
+              // Nothing below may act on the list hidden under it.
+              if (layerOwnsKeyboard()) {
+                e.preventDefault();
+                focusOpenLayer();
                 return;
               }
               if (e.key === 'Escape') {
@@ -4020,15 +4098,17 @@ function SwitcherApp() {
             <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
+              {/* Rows folded under a project header count as listed (#153
+                  folds are a view, not a filter), and the fold is named. */}
               {listViewActive && viewingList
-                ? `${displayedSessions.length} of ${viewingList.members.length} in list`
+                ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
                 : liveOnlyActive
                   ? // The chip already carries the live count; repeating it
                     // here read as a second, disagreeing number. Show the
                     // memory of what is listed, and a count only when a
                     // search has narrowed the list.
                     isSearchingSessions
-                    ? `${displayedSessions.length} of ${liveCount} · ${formatMb(displayedRssKb)}`
+                    ? `${listedCount} of ${liveCount}${foldedCount ? ` (${foldedCount} folded)` : ''} · ${formatMb(displayedRssKb)}`
                     : formatMb(displayedRssKb)
                   : (() => {
                       const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;
@@ -4095,7 +4175,7 @@ function SwitcherApp() {
                   ['⌘I', 'details'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
-                  ['⌘G', 'pin to a group'],
+                  ['⌘G', 'pin to group / move'],
                   ['⇧⌘D', 'hide'],
                   ['⇧⌘C', 'copy reference'],
                   ['right-click', 'copy menu'],
@@ -4398,14 +4478,21 @@ function SwitcherApp() {
                 <div style={{ borderTop: '1px solid #2a2a2a', margin: '4px 2px 3px' }} />
               </>
             )}
-            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive && (
+            {/* The header heads the pinned zone, so it shows where the zone
+                is, plus in the pinned-only scope (its "only" chip is the way
+                out). While searching everywhere the pins are among the
+                results, not under it: an empty "Pinned (5)" above project
+                groups, or above no result at all, read as a section that had
+                lost its rows (QA). */}
+            {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive &&
+              (!isSearchingSessions || pinnedOnlyActive) && (
               <div style={PINNED_HEADER_STYLE}>
                 <span
                   role="button"
                   tabIndex={0}
                   data-tip={
                     canGroupPins
-                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G move to a group · ⇧⌘D hide'
+                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G pin to group / move · ⇧⌘D hide'
                       : 'Grouping applies while browsing every session'
                   }
                   onMouseDown={(e) => e.preventDefault()}
@@ -4421,7 +4508,8 @@ function SwitcherApp() {
                   }}
                   style={{ cursor: canGroupPins ? 'pointer' : 'default' }}
                 >
-                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned ({pinnedRows.length})
+                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned (
+                  {isSearchingSessions ? `${displayedSessions.length} of ${pinnedRows.length}` : pinnedRows.length})
                 </span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <span
@@ -4528,7 +4616,7 @@ function SwitcherApp() {
                 )}
                 <div
                   data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles))}
+                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
                   onClick={() => {
                     // A running process with no session id has nothing to resume.
                     if (session.__liveOrphan) return;
@@ -5254,7 +5342,7 @@ function SwitcherApp() {
                     })()}
                   </div>
                 </div>
-                {identityUi.inlineFor(identityTargetOf(session, customTitles))}
+                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
                 </Fragment>
               ))}
               {/* A folded group last in the zone, with no row after it. */}
@@ -5590,6 +5678,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pick the account"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -5677,6 +5768,9 @@ function SwitcherApp() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={saveListPrompt.renameId ? 'Rename the list' : 'Save the list'}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -5736,8 +5830,8 @@ function SwitcherApp() {
           groupPrompt.mode === 'rename'
             ? `Rename the group “${groupPrompt.from}” — a name in use merges the two (Enter · Esc)`
             : groupPrompt.pinned
-              ? 'Move to a group — type a new name or pick one (↑↓ Enter · Esc)'
-              : 'Pin into a group — type a new name or pick one (↑↓ Enter · Esc)';
+              ? 'Move to group — type a new name or pick one (↑↓ Enter · Esc)'
+              : 'Pin to group — type a new name or pick one (↑↓ Enter · Esc)';
         // What Enter will do, said before it is pressed.
         const enterSays =
           groupPrompt.mode === 'rename'
@@ -5768,6 +5862,15 @@ function SwitcherApp() {
             }}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={
+                groupPrompt.mode === 'rename'
+                  ? 'Rename the group'
+                  : groupPrompt.pinned
+                    ? 'Move to group'
+                    : 'Pin to group'
+              }
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();

@@ -82,6 +82,7 @@ export interface ReplyResult {
    * `resume:<terminal>`. When `ok` is false, why: `invalid-text`,
    * `confirm-busy` (send again with `confirmBusy: confirmKey`),
    * `confirm-resume` (not running; send again with `resumeIfNotRunning`),
+   * `expired` (not running, and its transcript is gone: no resume),
    * `not-foreground` (the session's process does not have the terminal's
    * keyboard), `ambiguous`, `unsupported`, `not-found`, `error`.
    */
@@ -119,6 +120,13 @@ export interface ReplyDeps {
   osascript: (script: string) => Promise<string>;
   /** Run the cmux CLI with these arguments (no shell); resolves with stdout. */
   cmux: (args: string[]) => Promise<string>;
+  /**
+   * Whether the session can be resumed at all: its transcript exists in some
+   * account, or CodeV's archive has a copy (`locateTranscriptAnywhere`, the
+   * check behind the `expired` marker). Asked only for a session that is not
+   * running.
+   */
+  hasTranscript: (req: { sessionId: string; project?: string; accountLabel?: string }) => Promise<boolean>;
   /** Resume a stopped session with `text` as its first prompt. */
   resume: (req: {
     sessionId: string;
@@ -429,6 +437,10 @@ const APP_NAME: Record<string, string> = {
   cmux: 'cmux',
 };
 
+/** Why a reply to a stopped session whose transcript is gone is refused. */
+export const EXPIRED_REPLY_MESSAGE =
+  'The session is not running and Claude Code cleaned up its transcript, so it cannot be resumed; nothing was sent.';
+
 let configured: ReplyDeps | null = null;
 
 /** main.ts installs the real dependencies once at startup. */
@@ -459,6 +471,16 @@ export const deliverReply = async (
     }
 
     if (procs.length === 0) {
+      // Claude Code cleaned up the transcript and the archive has no copy:
+      // `claude --resume` would only fail in a new terminal (#135). Neither
+      // offered nor done, whatever the caller confirmed. A failed look is
+      // not a "gone".
+      const found = await deps
+        .hasTranscript({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel })
+        .catch(() => true);
+      if (!found) {
+        return { ok: false, via: 'expired', message: EXPIRED_REPLY_MESSAGE };
+      }
       if (!target.resumeIfNotRunning) {
         return {
           ok: false,

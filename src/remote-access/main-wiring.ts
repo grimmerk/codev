@@ -11,6 +11,7 @@ import settings from 'electron-settings';
 import {
   getSessionIdentity,
   loadSessionEnrichment,
+  locateSessionTranscript,
   readClaudeSessions,
   searchClaudeSessions,
 } from '../claude-session-utility';
@@ -156,6 +157,10 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     ? readLastMessages(identity.transcriptPath, limit + 1, undefined, READ_SESSION_MAX_BYTES)
     : [];
   const isLive = report ? !!proc : null;
+  // The same check as the row's `expired` marker: gone everywhere, archive included.
+  const expired =
+    isLive === false &&
+    locateSessionTranscript(id, project, known?.accountLabel ?? proc?.accountLabel) === null;
   let status: RemoteStatus = null;
   if (isLive !== false && (await hooksEnabled())) {
     const s = readAllStatuses().get(id)?.status;
@@ -169,6 +174,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     status,
     messages: msgs.slice(-limit),
     hasMore: msgs.length > limit,
+    expired,
   };
 };
 

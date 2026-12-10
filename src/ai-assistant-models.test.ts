@@ -87,12 +87,13 @@ describe('describeAIError', () => {
     const msg = describeAIError(apiError(404, 'not_found_error', `model: ${model}`), model);
     expect(msg).toContain(`"${model}"`);
     expect(msg).toMatch(/retired/);
-    expect(msg).toMatch(/Settings → AI Assistant/);
+    // The tray's Settings submenu: the switcher's own Settings has no such tab.
+    expect(msg).toMatch(/tray menu → Settings → AI Assistant Settings/);
   });
 
   it('a bad key (401) points at the API key setting', () => {
     expect(describeAIError(apiError(401, 'authentication_error'), model)).toMatch(
-      /API key was rejected.*Settings → API Key/,
+      /API key was rejected.*tray menu → Settings → API Key Settings/,
     );
   });
 

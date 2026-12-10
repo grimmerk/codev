@@ -563,7 +563,7 @@ Multi-word AND search runs **locally in renderer** (not IPC) to include all disp
 | `⌘O` | Conversation of the selected session, with a reply box |
 | `⌘I` / `⌘→` | Details of the selected session, as an overlay / under the row |
 | `⌘D` / `⇧⌘D` | Pin / hide the selected session |
-| `⌘G` | Move the selected session to a pin group |
+| `⌘G` | Pin the selected session to a group, or move its pin to another |
 | `⇧⌘C` | Copy the selected session's reference |
 
 Keys are written the macOS way everywhere in the app (⌃⌥⇧⌘, no `+`; `src/key-labels.ts`). Settings → Shortcuts and the `?` cheat sheet in the search row list them.

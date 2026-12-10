@@ -197,6 +197,30 @@ describe('ranking commands', () => {
   it('returns nothing for a query that matches nothing', () => {
     expect(ids('zzqqx')).toEqual([]);
   });
+
+  it('on the Projects tab, Sessions-only commands come after the rest', () => {
+    const projects = state({ tab: 'projects', selected: null });
+    const all = ids('', [], projects);
+    const firstSessionsOnly = all.findIndex((id) => byId(id).sessionsOnly);
+    expect(firstSessionsOnly).toBeGreaterThan(0);
+    expect(all.slice(firstSessionsOnly).every((id) => byId(id).sessionsOnly)).toBe(true);
+    // Even a better match: "pin" on Projects offers Unpin all before Pin session.
+    const pin = ids('pin', [], projects);
+    expect(pin.indexOf('list.unpinAll')).toBeLessThan(pin.indexOf('session.pin'));
+    // …and on Sessions the order is unchanged.
+    expect(ids('pin')[0]).toBe('session.pin');
+  });
+
+  it('names ⌘G and ⌘D after what they will do to the selected row', () => {
+    const pinned = state({ selected: { title: 't', pinned: true, expired: false } });
+    const g = rankCommands(COMMANDS, pinned, 'group', []).find((c) => c.def.id === 'session.group');
+    expect(g?.title).toBe('Move to group…');
+    expect(rankCommands(COMMANDS, state(), 'group', []).find((c) => c.def.id === 'session.group')?.title).toBe(
+      'Pin to group…',
+    );
+    const d = rankCommands(COMMANDS, pinned, 'unpin', []).find((c) => c.def.id === 'session.pin');
+    expect(d?.description).toMatch(/out of the pinned/);
+  });
 });
 
 describe('when a command can run', () => {
@@ -326,6 +350,13 @@ describe('running commands', () => {
       [],
     );
     expect(actions.setRemoteAccess).toHaveBeenLastCalledWith(true);
+  });
+
+  it('asks before turning remote access on, not before turning it off', () => {
+    expect(byId('remote.toggle').confirm!(state({ remoteAccess: 'off' }))).toMatch(
+      /Turn on remote access\?.*tailnet/,
+    );
+    expect(byId('remote.toggle').confirm!(state({ remoteAccess: 'on' }))).toBeNull();
   });
 
   it('asks before unpinning everything', () => {

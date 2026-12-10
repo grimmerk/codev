@@ -77,6 +77,8 @@ export const createReplyDeps = (opts: {
   writeCodevPty: opts.writeCodevPty,
   osascript: (script) => runOsascript(script),
   cmux: runCmux,
+  hasTranscript: async ({ sessionId, project, accountLabel }) =>
+    locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
   resume: async ({ sessionId, project, accountLabel, text }) => {
     const { app, mode } = await opts.terminalSettings();
     return resumeSessionWithPrompt(sessionId, project, accountLabel, text, app, mode, opts.runInCodevPty);

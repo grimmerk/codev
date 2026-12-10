@@ -57,10 +57,11 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '⌘I', label: 'Details Overlay' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌘D', label: 'Pin / Unpin' },
-      { keys: '⌘G', label: 'Move to a Pin Group' },
+      { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
       { keys: '⇧⌘D', label: 'Hide / Unhide' },
       { keys: '⇧⌘C', label: 'Copy Reference (title + id)' },
       { keys: 'Right-click', label: 'Copy Menu' },
+      { keys: '← / →', label: 'Fold / Unfold Its Project (by project, empty search)' },
     ],
   },
   {
@@ -141,6 +142,7 @@ const PopupDefaultExample = ({
   openToTab,
   onOpenToTabConsumed,
   onClosed,
+  onOpenChange,
 }: {
   workingFolderPath?: string;
   saveCallback?: (key: string, value: string | boolean) => void;
@@ -149,8 +151,13 @@ const PopupDefaultExample = ({
   openToTab?: 'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote' | null;
   onOpenToTabConsumed?: () => void;
   onClosed?: () => void;
+  /** Open or closed: the switcher counts an open Settings as a layer that owns the keys. */
+  onOpenChange?: (open: boolean) => void;
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange?.(isOpen);
+  }, [isOpen]);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
@@ -253,6 +260,14 @@ const PopupDefaultExample = ({
     'theme',
   ]);
   const [accountsBusy, setAccountsBusy] = useState(false);
+  // A test instance (CODEV_INSTANCE) reads the real account registry and
+  // refuses every change (main.ts): its controls are shown disabled, saying
+  // why, rather than enabled and failing on click.
+  const [accountsReadOnly, setAccountsReadOnly] = useState<string | null>(null);
+  const accountsLocked = accountsBusy || !!accountsReadOnly;
+  const accountsLockTip = accountsReadOnly
+    ? `Account changes are off in the test instance "${accountsReadOnly}" — make them in the installed app`
+    : undefined;
   // Footer example uses a REAL account name (prefer a non-default one) so
   // nobody reads it as a fixed keyword; the example clause is hidden entirely
   // when no account is registered (the commands wouldn't exist yet).
@@ -266,6 +281,7 @@ const PopupDefaultExample = ({
         setAccounts((r.accounts as AccountRow[]) || []);
         setAccountsLoaded(true);
         setAccountsShellInstalled(!!r.shellInstalled);
+        setAccountsReadOnly(r.readOnlyInstance || null);
         setAccountsError('');
         // Tell the surrounding switcher UI (same window) accounts changed,
         // e.g. so the ⌥⌘+Enter hint updates without an app restart.
@@ -1326,6 +1342,11 @@ const PopupDefaultExample = ({
               Claude Code (Anthropic) accounts — each launches claude with its
               own config dir. Names are renameable labels; folders never move.
             </div>
+            {accountsReadOnly && (
+              <div style={{ padding: '0 16px 6px', fontSize: '11px', color: '#c89030' }}>
+                {accountsLockTip}.
+              </div>
+            )}
             {/* Only after a successful load — avoids flashing while the IPC
                 call is in flight and contradicting an error message. */}
             {accountsLoaded && !accountsError && accounts.length === 0 && (
@@ -1390,14 +1411,16 @@ const PopupDefaultExample = ({
                       <button
                         style={smallButtonStyle}
                         onClick={() => handleRenameAccount(a.label, renameInput.trim())}
-                        disabled={accountsBusy}
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : undefined}
                       >
                         Save
                       </button>
                       <button
                         style={smallButtonStyle}
                         onClick={() => setRenamingLabel(null)}
-                        disabled={accountsBusy}
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : undefined}
                       >
                         Cancel
                       </button>
@@ -1426,8 +1449,8 @@ const PopupDefaultExample = ({
                           setRenamingLabel(a.label);
                           setRenameInput(a.label);
                         }}
-                        disabled={accountsBusy}
-                        title="Rename the label — the folder never moves"
+                        disabled={accountsLocked}
+                        title={accountsReadOnly ? accountsLockTip : "Rename the label — the folder never moves"}
                       >
                         Rename
                       </button>
@@ -1435,8 +1458,8 @@ const PopupDefaultExample = ({
                         <button
                           style={smallButtonStyle}
                           onClick={() => handleSetDefaultAccount(a.label)}
-                          disabled={accountsBusy}
-                          title="Make bare `claude` resolve to this account"
+                          disabled={accountsLocked}
+                          title={accountsReadOnly ? accountsLockTip : "Make bare `claude` resolve to this account"}
                         >
                           Set default
                         </button>
@@ -1445,8 +1468,8 @@ const PopupDefaultExample = ({
                         <button
                           style={{ ...smallButtonStyle, color: THEME.button.warning }}
                           onClick={() => handleRemoveAccount(a.label)}
-                          disabled={accountsBusy}
-                          title="Unregister only — folder, login & sessions stay on disk; re-add the same name to reattach"
+                          disabled={accountsLocked}
+                          title={accountsReadOnly ? accountsLockTip : "Unregister only — folder, login & sessions stay on disk; re-add the same name to reattach"}
                         >
                           Remove
                         </button>
@@ -1483,7 +1506,8 @@ const PopupDefaultExample = ({
                     <input
                       type="checkbox"
                       checked={!!a.shareMemoryWithAnchor}
-                      disabled={accountsBusy}
+                      disabled={accountsLocked}
+                      title={accountsReadOnly ? accountsLockTip : undefined}
                       onChange={(e) =>
                         setShareMemory(a.label, e.target.checked)
                       }
@@ -1560,8 +1584,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleShare(a.label, item, 'link')
                                     }
-                                    disabled={accountsBusy}
-                                    title="Symlink to the anchor's copy (stays in sync; existing content is backed up first)"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Symlink to the anchor's copy (stays in sync; existing content is backed up first)"}
                                   >
                                     Link
                                   </button>
@@ -1570,8 +1594,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleShare(a.label, item, 'copy')
                                     }
-                                    disabled={accountsBusy}
-                                    title="Copy the anchor's version as an independent fork"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Copy the anchor's version as an independent fork"}
                                   >
                                     Copy
                                   </button>
@@ -1585,8 +1609,8 @@ const PopupDefaultExample = ({
                                     onClick={() =>
                                       handleUnshare(a.label, item, {})
                                     }
-                                    disabled={accountsBusy}
-                                    title="Remove the link — the anchor's copy is untouched"
+                                    disabled={accountsLocked}
+                                    title={accountsReadOnly ? accountsLockTip : "Remove the link — the anchor's copy is untouched"}
                                   >
                                     Unlink
                                   </button>
@@ -1598,8 +1622,8 @@ const PopupDefaultExample = ({
                                           restoreBackup: true,
                                         })
                                       }
-                                      disabled={accountsBusy}
-                                      title="Remove the link AND restore the content this account had before sharing"
+                                      disabled={accountsLocked}
+                                      title={accountsReadOnly ? accountsLockTip : "Remove the link AND restore the content this account had before sharing"}
                                     >
                                       Unlink & restore
                                     </button>
@@ -1646,8 +1670,8 @@ const PopupDefaultExample = ({
                             key={k}
                             style={smallButtonStyle}
                             onClick={() => handleSyncSetting(a.label, k)}
-                            disabled={accountsBusy}
-                            title={`Copy the anchor's ${k} into this account's settings.json`}
+                            disabled={accountsLocked}
+                            title={accountsReadOnly ? accountsLockTip : `Copy the anchor's ${k} into this account's settings.json`}
                           >
                             {k}
                           </button>
@@ -1669,7 +1693,8 @@ const PopupDefaultExample = ({
                   value={anchorNameInput}
                   onChange={(e) => setAnchorNameInput(e.target.value)}
                   placeholder="main"
-                  disabled={accountsBusy}
+                  disabled={accountsLocked}
+                  title={accountsReadOnly ? accountsLockTip : undefined}
                   style={{ ...selectStyle, cursor: 'text', width: '110px' }}
                 />
               </div>
@@ -1687,7 +1712,8 @@ const PopupDefaultExample = ({
               <button
                 style={smallButtonStyle}
                 onClick={handleAddAccount}
-                disabled={accountsBusy}
+                disabled={accountsLocked}
+                title={accountsReadOnly ? accountsLockTip : undefined}
               >
                 Add account
               </button>
@@ -1703,7 +1729,8 @@ const PopupDefaultExample = ({
               <button
                 style={smallButtonStyle}
                 onClick={handleAccountsShellToggle}
-                disabled={accountsBusy}
+                disabled={accountsLocked}
+                title={accountsReadOnly ? accountsLockTip : undefined}
               >
                 {accountsShellInstalled ? 'Uninstall' : 'Install'}
               </button>

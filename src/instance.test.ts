@@ -8,6 +8,7 @@ import {
   configDir,
   DEFAULT_SERVER_PORT,
   devServerPorts,
+  instanceArchiveDir,
   instanceName,
   instanceShortcuts,
   instanceTitle,
@@ -156,6 +157,26 @@ describe('store paths follow CODEV_INSTANCE', () => {
     expect(getEnrichmentCachePath()).toBe(
       path.join(os.homedir(), '.config', 'codev', 'enrichment-cache.json'),
     );
+  });
+});
+
+describe('instanceArchiveDir: a test instance never shares the real transcript archive', () => {
+  it('a test instance gets its own archive under its store directory', () => {
+    expect(instanceArchiveDir({ CODEV_INSTANCE: 'qa' }, '/h')).toBe('/h/.config/codev-qa/transcript-archive');
+  });
+
+  it('the normal app, and an explicit CODEV_ARCHIVE_DIR, are left alone', () => {
+    expect(instanceArchiveDir({}, '/h')).toBeNull();
+    expect(instanceArchiveDir({ CODEV_INSTANCE: '  ' }, '/h')).toBeNull();
+    expect(instanceArchiveDir({ CODEV_INSTANCE: 'qa', CODEV_ARCHIVE_DIR: '/tmp/a' }, '/h')).toBeNull();
+    // A blank override is no override.
+    expect(instanceArchiveDir({ CODEV_INSTANCE: 'qa', CODEV_ARCHIVE_DIR: ' ' }, '/h')).toBe(
+      '/h/.config/codev-qa/transcript-archive',
+    );
+  });
+
+  it('an unusable name throws rather than fall back to the real archive', () => {
+    expect(() => instanceArchiveDir({ CODEV_INSTANCE: 'Bad Name' }, '/h')).toThrow();
   });
 });
 

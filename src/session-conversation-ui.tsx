@@ -23,12 +23,19 @@ import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsag
 import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
+import { EXPIRED_HINT } from './session-expired';
 
 export interface ConversationTarget {
   sessionId: string;
   project: string;
   accountLabel?: string;
   title?: string;
+  /**
+   * Not running, and its transcript is gone from every account and from the
+   * archive (the row's `expired` marker, #135): a reply could only resume
+   * it, and the resume would fail — so there is no reply box.
+   */
+  expired?: boolean;
 }
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
@@ -381,7 +388,8 @@ export const SessionConversation: FC<{
 
   useEffect(() => {
     load();
-    setTimeout(() => replyRef.current?.focus(), 0);
+    // No reply box to type in for an expired session: Find takes the keys.
+    setTimeout(() => (target.expired ? findRef : replyRef).current?.focus(), 0);
   }, [load]);
 
   const loadMemory = useCallback(async () => {
@@ -483,7 +491,7 @@ export const SessionConversation: FC<{
 
   const send = async (extra: { confirmBusy?: string; resumeIfNotRunning?: boolean } = {}) => {
     const text = reply;
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || target.expired) return;
     setSending(true);
     setOutcome(null);
     try {
@@ -714,8 +722,14 @@ export const SessionConversation: FC<{
           <textarea
             ref={replyRef}
             value={reply}
+            disabled={target.expired}
+            title={target.expired ? EXPIRED_HINT : undefined}
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
-            placeholder="Reply to this session… (Enter sends, ⇧Enter new line)"
+            placeholder={
+              target.expired
+                ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
+                : 'Reply to this session… (Enter sends, ⇧Enter new line)'
+            }
             onChange={(e) => {
               setReply(e.target.value);
               replyDrafts.set(target.sessionId, e.target.value);
@@ -741,13 +755,14 @@ export const SessionConversation: FC<{
               outline: 'none',
             }}
           />
-          <button onClick={() => send()} disabled={sending || !reply.trim()} style={{ ...navButton, padding: '6px 12px' }}>
+          <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
             {sending ? 'Sending…' : 'Send'}
           </button>
         </div>
         <div style={{ fontSize: '10px', color: '#666', marginTop: '4px' }}>
-          Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc
-          closes and keeps an unsent reply.
+          {target.expired
+            ? EXPIRED_HINT
+            : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}
         </div>
       </div>
     </div>

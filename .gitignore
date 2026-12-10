@@ -2,6 +2,7 @@ desktop/electron/out
 
 embedded.provisionprofile
 dev.db
+dev.db-journal
 prisma/migrations
 
 # Logs

@@ -27,6 +27,7 @@ import {
   SessionIdentity,
 } from './cli/session-identity-fields';
 import { ConversationTarget, SessionConversation } from './session-conversation-ui';
+import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
 
 /** What the row knows about its session — enough to ask main for the rest. */
@@ -38,6 +39,8 @@ export interface IdentityTarget {
   fallbackTitle?: string;
   /** The rendered row, not the session: see `sessionRowKey`. */
   rowKey: string;
+  /** The row's `expired` marker (#135): the conversation shows no reply box. */
+  expired?: boolean;
 }
 
 /**
@@ -50,10 +53,14 @@ export interface IdentityTarget {
 export const sessionRowKey = (session: any): string =>
   `${session.__pinnedRow ? 'pin:' : ''}${session.__live ? `live:${session.__live.pid}:` : ''}${session.sessionId}`;
 
-/** Build the target from a Sessions-tab row; null for a row with no session id. */
+/**
+ * Build the target from a Sessions-tab row; null for a row with no session
+ * id. `expired` is the tab's set of sessions whose transcript is gone.
+ */
 export const identityTargetOf = (
   session: any,
   titles: Record<string, string>,
+  expired: Record<string, true> = {},
 ): IdentityTarget | null => {
   if (!session || session.__liveOrphan || !session.sessionId) return null;
   return {
@@ -62,6 +69,7 @@ export const identityTargetOf = (
     accountLabel: session.accountLabel ?? session.__listMember?.accountLabel,
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
+    expired: isExpiredRow(session, expired),
   };
 };
 
@@ -263,7 +271,9 @@ const SessionDetailOverlay: FC<{
   identity: SessionIdentity;
   onCopy: (label: string, value: string) => void;
   onClose: () => void;
-}> = ({ identity, onCopy, onClose }) => {
+  /** ⌘O: the conversation of the same session (the row menu offers it too). */
+  onOpenConversation: () => void;
+}> = ({ identity, onCopy, onClose, onOpenConversation }) => {
   const rows = detailRows(identity);
   const [active, setActive] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -321,6 +331,9 @@ const SessionDetailOverlay: FC<{
           } else if (e.key === 'Escape' || (e.metaKey && (e.key === 'i' || e.key === 'I'))) {
             e.preventDefault();
             onClose();
+          } else if (e.metaKey && !e.shiftKey && (e.key === 'o' || e.key === 'O')) {
+            e.preventDefault();
+            onOpenConversation();
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             step(1);
@@ -344,7 +357,7 @@ const SessionDetailOverlay: FC<{
         }}
       >
         <div style={{ fontSize: '11px', color: DIM, padding: '2px 8px 6px' }}>
-          Session details — click a line to copy (↑↓ or Tab · Enter copies · Esc)
+          Session details — click a line to copy (↑↓ or Tab · Enter copies · ⌘O conversation · Esc)
         </div>
         <SessionDetail
           identity={identity}
@@ -499,7 +512,8 @@ export const useSessionIdentityUi = (opts: {
     target: IdentityTarget;
     identity: SessionIdentity;
   } | null>(null);
-  const [overlay, setOverlay] = useState<SessionIdentity | null>(null); // HOST B
+  // The row's target too: ⌘O in the overlay opens that session's conversation.
+  const [overlay, setOverlay] = useState<{ identity: SessionIdentity; target: IdentityTarget } | null>(null); // HOST B
   const [inline, setInline] = useState<{ rowKey: string; identity: SessionIdentity } | null>(null); // HOST C
   // The conversation view (session-conversation-ui.tsx): a full-window layer.
   const [conversation, setConversation] = useState<ConversationTarget | null>(null);
@@ -567,7 +581,7 @@ export const useSessionIdentityUi = (opts: {
   const openOverlay = useCallback( // HOST B
     async (target: IdentityTarget) => {
       const identity = await fetchIdentity(target);
-      if (identity) setOverlay(identity);
+      if (identity) setOverlay({ identity, target });
     },
     [fetchIdentity],
   );
@@ -585,6 +599,7 @@ export const useSessionIdentityUi = (opts: {
       project: target.project,
       accountLabel: target.accountLabel,
       title: target.fallbackTitle,
+      expired: target.expired,
     });
   }, []);
 
@@ -685,6 +700,18 @@ export const useSessionIdentityUi = (opts: {
           return true;
         }
       }
+      // Any other key while a layer is open belongs to the layer, not to the
+      // list hidden under it: the window was shown again, or a click left
+      // focus outside the layer, and the key landed in the search box. Not
+      // ours — the host moves focus back into the layer (QA: ⌘O here opened
+      // the hidden list's selected row, ⌘D in the host unpinned it).
+      if (
+        layerOpenRef.current.menu ||
+        layerOpenRef.current.overlay ||
+        layerOpenRef.current.conversation
+      ) {
+        return false;
+      }
       // HOST C: an open inline panel takes Esc, ⌘← and ⌘↑ before anything else.
       if (inlineRef.current && inlineShownRef.current) {
         const plainCmd = e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey;
@@ -782,7 +809,7 @@ export const useSessionIdentityUi = (opts: {
         hint: '⌘I',
         run: () => {
           setMenu(null);
-          setOverlay(identity);
+          setOverlay({ identity, target });
         },
       },
       {
@@ -819,7 +846,12 @@ export const useSessionIdentityUi = (opts: {
         <SessionContextMenu x={menu.x} y={menu.y} items={menuItems()} onClose={closeMenu} />
       )}
       {overlay && ( // HOST B
-        <SessionDetailOverlay identity={overlay} onCopy={copy} onClose={closeOverlay} />
+        <SessionDetailOverlay
+          identity={overlay.identity}
+          onCopy={copy}
+          onClose={closeOverlay}
+          onOpenConversation={() => openConversation(overlay.target)}
+        />
       )}
       {conversation && (
         <SessionConversation
