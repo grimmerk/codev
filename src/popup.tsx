@@ -1156,6 +1156,7 @@ const PopupDefaultExample = ({
                     <button
                       style={{
                         ...smallButtonStyle,
+                        whiteSpace: 'nowrap',
                         opacity: view.reinstall.enabled && !hookHealthBusy ? 1 : 0.5,
                         cursor: view.reinstall.enabled && !hookHealthBusy ? 'pointer' : 'default',
                       }}
@@ -1169,7 +1170,7 @@ const PopupDefaultExample = ({
                       Reinstall
                     </button>
                     <button
-                      style={smallButtonStyle}
+                      style={{ ...smallButtonStyle, whiteSpace: 'nowrap' }}
                       title="Read the hook script and each settings.json again"
                       disabled={hookHealthBusy}
                       onClick={() => {
