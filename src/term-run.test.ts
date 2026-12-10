@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { isLaunchTerminal } from './launch-terminals';
-import { isShellProgram, planTermRun, termRunBytes } from './term-run';
+import {
+  isShellProgram,
+  planTermRun,
+  SHELL_QUIET_MS,
+  shellSettled,
+  termRunBytes,
+} from './term-run';
 
 describe('Run in Term tab', () => {
   it('knows a shell by name, a login shell and a path included', () => {
@@ -64,6 +70,19 @@ describe('Run in Term tab', () => {
       ok: false,
       reason: 'invalid',
     });
+  });
+
+  it('waits for a starting shell: printed, then quiet', () => {
+    expect(shellSettled(0, 10_000)).toBe(false); // nothing printed yet
+    expect(shellSettled(9_900, 10_000)).toBe(false); // still printing
+    expect(shellSettled(10_000 - SHELL_QUIET_MS, 10_000)).toBe(true);
+    // A shell that is not ready yet is "not started": the caller retries.
+    expect(
+      planTermRun('ls', { spawned: true, program: 'zsh', ready: false }),
+    ).toEqual({ write: null, result: { ok: false, reason: 'not-started' } });
+    expect(
+      planTermRun('ls', { spawned: true, program: 'zsh', ready: true }).write,
+    ).toBe('\u0015ls\r');
   });
 
   it('accepts only a known terminal for a one-off launch', () => {

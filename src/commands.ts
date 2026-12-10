@@ -186,41 +186,6 @@ const terminalArg: ArgSpec = {
 };
 
 export const COMMANDS: CommandDef[] = [
-  // --- Tabs and Settings ---
-  {
-    id: 'tab.sessions',
-    title: 'Go to Sessions',
-    description: 'Claude Code sessions, every account',
-    keywords: ['switch', 'tab'],
-    shortcut: '⌘2',
-    run: ({ actions }) => actions.switchTab('sessions'),
-  },
-  {
-    id: 'tab.projects',
-    title: 'Go to Projects',
-    description: 'VS Code / Cursor projects and your working folder',
-    keywords: ['switch', 'tab'],
-    shortcut: '⌘1',
-    run: ({ actions }) => actions.switchTab('projects'),
-  },
-  {
-    id: 'tab.term',
-    title: 'Go to Term',
-    description: 'CodeV’s embedded terminal',
-    keywords: ['switch', 'tab', 'terminal', 'shell'],
-    shortcut: '⌘3',
-    run: ({ actions }) => actions.switchTab('terminal'),
-  },
-  ...SETTINGS_SECTIONS.map(
-    ({ section, name, what }): CommandDef => ({
-      id: `settings.${section}`,
-      title: section === 'general' ? 'Open Settings' : `Open Settings: ${name}`,
-      description: section === 'general' ? `General — ${what}` : what,
-      keywords: ['settings', 'preferences', name.toLowerCase()],
-      run: ({ actions }) => actions.openSettings(section),
-    }),
-  ),
-
   // --- The selected session ---
   {
     id: 'session.resume',
@@ -361,6 +326,43 @@ export const COMMANDS: CommandDef[] = [
     keywords: ['refresh', 'reload'],
     run: ({ actions }) => actions.reloadSessions(),
   },
+
+  // --- Tabs and Settings ---
+  {
+    id: 'tab.sessions',
+    title: 'Go to Sessions',
+    description: 'Claude Code sessions, every account',
+    keywords: ['switch', 'tab'],
+    shortcut: '⌘2',
+    when: (state) => (state.tab === 'sessions' ? 'You are on Sessions' : null),
+    run: ({ actions }) => actions.switchTab('sessions'),
+  },
+  {
+    id: 'tab.projects',
+    title: 'Go to Projects',
+    description: 'VS Code / Cursor projects and your working folder',
+    keywords: ['switch', 'tab'],
+    shortcut: '⌘1',
+    when: (state) => (state.tab === 'projects' ? 'You are on Projects' : null),
+    run: ({ actions }) => actions.switchTab('projects'),
+  },
+  {
+    id: 'tab.term',
+    title: 'Go to Term',
+    description: 'CodeV’s embedded terminal',
+    keywords: ['switch', 'tab', 'terminal', 'shell'],
+    shortcut: '⌘3',
+    run: ({ actions }) => actions.switchTab('terminal'),
+  },
+  ...SETTINGS_SECTIONS.map(
+    ({ section, name, what }): CommandDef => ({
+      id: `settings.${section}`,
+      title: section === 'general' ? 'Open Settings' : `Open Settings: ${name}`,
+      description: section === 'general' ? `General — ${what}` : what,
+      keywords: ['settings', 'preferences', name.toLowerCase()],
+      run: ({ actions }) => actions.openSettings(section),
+    }),
+  ),
 
   // --- Features with a setting ---
   {

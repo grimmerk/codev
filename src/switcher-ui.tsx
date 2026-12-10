@@ -3308,11 +3308,12 @@ function SwitcherApp() {
           reason === 'busy'
             ? `Not typed: the Term tab is running ${program || 'a program'} — quit it, or type the command yourself`
             : reason === 'not-started'
-              ? 'Not typed: the Term tab’s shell has not started'
+              ? 'Not typed: the Term tab’s shell is not ready yet — try again'
               : 'Not typed: the command must be one line',
         );
       };
-      attempt(20).catch(() => flashBanner('Not typed: the Term tab did not answer'));
+      // Up to ~6 s: a first show spawns a login shell, which takes a moment.
+      attempt(40).catch(() => flashBanner('Not typed: the Term tab did not answer'));
     },
   };
 

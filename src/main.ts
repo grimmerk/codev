@@ -148,7 +148,7 @@ import {
   transcriptIndexStatus,
 } from './transcript-index-service';
 import { isLaunchTerminal } from './launch-terminals';
-import { planTermRun, TermRunResult } from './term-run';
+import { planTermRun, shellSettled, TermRunResult } from './term-run';
 import {
   runTranscriptArchiveNow,
   setTranscriptArchiveEnabled,
@@ -2681,6 +2681,11 @@ ipcMain.on('switcher-mode', (_event, mode: unknown) => {
 let ptyProcess: any = null;
 let ptyBuffer: string[] = []; // Buffer output until renderer connects
 let ptyRendererReady = false;
+// When the pty last printed (0 = not yet since this spawn). "Run in Term
+// tab" waits for a printed-then-quiet shell: bytes written while a login
+// shell is still starting are lost (measured: the first run after the Term
+// tab's first show typed nothing).
+let ptyLastOutputAt = 0;
 
 const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: number } = {}) => {
   if (ptyProcess) {
@@ -2715,7 +2720,9 @@ const spawnTerminal = async (options: { cwd?: string; cols?: number; rows?: numb
       cwd,
       env: spawnPlan.env,
     });
+    ptyLastOutputAt = 0;
     ptyProcess.onData((data: string) => {
+      ptyLastOutputAt = Date.now();
       if (ptyRendererReady) {
         switcherWindow?.webContents.send('terminal-data', data);
       } else {
@@ -2791,7 +2798,11 @@ ipcMain.handle('terminal-run-command', (_event, text: unknown): TermRunResult =>
   } catch {
     program = null;
   }
-  const plan = planTermRun(text, { spawned: ptyProcess !== null, program });
+  const plan = planTermRun(text, {
+    spawned: ptyProcess !== null,
+    program,
+    ready: shellSettled(ptyLastOutputAt, Date.now()),
+  });
   if (plan.write !== null) ptyProcess?.write(plan.write);
   return plan.result;
 });

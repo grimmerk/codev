@@ -51,17 +51,30 @@ export const termRunBytes = (text: unknown): string | null => {
   return `\u0015${line}\r`;
 };
 
+/** How long the shell must have been quiet after printing to count as ready. */
+export const SHELL_QUIET_MS = 400;
+
+/**
+ * Has a freshly spawned shell finished starting? It has printed something
+ * (its prompt) and then been quiet for SHELL_QUIET_MS. Bytes written while
+ * a login shell is still starting are lost — measured on the first run after
+ * the Term tab was first shown.
+ */
+export const shellSettled = (lastOutputAt: number, now: number): boolean =>
+  lastOutputAt > 0 && now - lastOutputAt >= SHELL_QUIET_MS;
+
 /** Decide, given the pty's state, what to write (pure; main does the I/O). */
 export const planTermRun = (
   text: unknown,
-  pty: { spawned: boolean; program: unknown },
+  pty: { spawned: boolean; program: unknown; ready?: boolean },
 ):
   | { write: string; result: TermRunResult }
   | { write: null; result: TermRunResult } => {
   const bytes = termRunBytes(text);
   if (bytes === null)
     return { write: null, result: { ok: false, reason: 'invalid' } };
-  if (!pty.spawned)
+  // Not started, or still starting: the caller waits and asks again.
+  if (!pty.spawned || pty.ready === false)
     return { write: null, result: { ok: false, reason: 'not-started' } };
   if (!isShellProgram(pty.program)) {
     return {
