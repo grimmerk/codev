@@ -1,0 +1,367 @@
+# Splitting CodeV's large renderer and main files — plan and codemod
+
+Status: **plan only, do not merge yet.** Written 2026-12-10 against `nightly-20261210` at commit `c8906ad`. Every line range below refers to that commit; they move as feature work lands, which is why the first phase is a script and not a hand edit.
+
+## Contents
+
+- [1. Summary](#1-summary)
+- [2. Glossary](#2-glossary)
+- [3. Why now, and why not merged now](#3-why-now-and-why-not-merged-now)
+- [4. Rules every phase follows](#4-rules-every-phase-follows)
+- [5. `src/switcher-ui.tsx`](#5-srcswitcher-uitsx)
+- [6. `src/ai-assistant-ui.tsx`](#6-srcai-assistant-uitsx)
+- [7. `src/popup.tsx`](#7-srcpopuptsx)
+- [8. `src/main.ts`](#8-srcmaints)
+- [9. Order across the four files](#9-order-across-the-four-files)
+- [10. The codemod: how to run it on any base (README)](#10-the-codemod-how-to-run-it-on-any-base-readme)
+- [11. What the demonstration run produced](#11-what-the-demonstration-run-produced)
+- [12. Not covered / follow-ups](#12-not-covered--follow-ups)
+
+Diagrams:
+
+- **D1** (§5.2) — module graph of the switcher window after phase 1. It shows which new module imports which; arrows point from importer to imported, and nothing points back at `switcher-ui.tsx`.
+- **D2** (§9) — the order of all phases across the four files, as a numbered flow. D1 is the first box of D2 in detail.
+
+## 1. Summary
+
+| File | Lines at `c8906ad` | What makes it big | First safe step | Last step |
+| --- | --- | --- | --- | --- |
+| `src/switcher-ui.tsx` | 5,331 | One component, `SwitcherApp`, is 4,617 lines (64 `useState`, 38 `useRef`, 19 `useEffect`) | Phase 1 codemod: move 60 pure top-level statements into `src/switcher/*` (done on this branch as a demonstration) | Split `SwitcherApp`'s state core into hooks |
+| `src/ai-assistant-ui.tsx` | 2,392 | One component, `AIAssistantApp`, is 2,050 lines; a 235-line `styles` object | Move `styles`, `getDefaultLanguage`, the two interfaces | The insight / chat state machine |
+| `src/popup.tsx` | 1,641 | One component with five settings tabs inline | Move style constants; then one file per tab (the Remote tab already is one) | Accounts tab state |
+| `src/main.ts` | 3,697 | 126 `ipcMain` handlers at top level, plus an 885-line start-up function | Move groups of IPC handlers into `register…Ipc()` functions | The start-up function and the global shortcuts |
+
+The codemod for phase 1 of the switcher is `scripts/split/split-switcher.ts` (§10). It is re-runnable, refuses to run on a base whose names do not match, and refuses to write anything that would add a TypeScript error.
+
+## 2. Glossary
+
+| Term | Meaning here |
+| --- | --- |
+| Inter-process communication (IPC) | Messages between Electron's main process (`main.ts`) and a renderer window (`switcher-ui.tsx` etc.), through `window.electronAPI` (the preload bridge, `src/preload.ts`). |
+| Codemod | A script that edits source code through its syntax tree rather than through text search-and-replace. |
+| ts-morph | A library over the TypeScript compiler API used to write codemods. A devDependency on this branch only. |
+| Pure top-level declaration | A `const`, `function`, `type` or `interface` at file level that reads nothing from a React component (no state, no props, no refs). It can move to another file unchanged. |
+| State core | The `useState` / `useRef` / `useEffect` declarations of a component and the handlers that read and write them. |
+| Phase | One mergeable step. Each phase leaves the app working and is reviewed on its own. |
+| Manifest | The list at the top of the codemod saying which name moves to which new file (`MANIFEST` in `split-switcher.ts`). |
+| Mount-once effect | A `useEffect(..., [])` that registers listeners once. In `SwitcherApp` it is also guarded by the module-level `loadTimes` counter, written for React's StrictMode (which runs effects twice in development). The render no longer wraps the app in StrictMode, but the guard is still there. |
+
+## 3. Why now, and why not merged now
+
+The four files total ~13,000 lines. Every feature in the Sessions tab edits `switcher-ui.tsx`, so parallel branches conflict there, reviews show a 5,000-line file, and a test of anything inside `SwitcherApp` has to start the app (the lesson recorded for PR #147 and #151: logic that can only be checked by running the app is logic that ends up checked by nobody).
+
+But tonight several feature pull requests (PRs) are still landing on `nightly-20261210`, and some may be dropped or reworked tomorrow. A refactor merged on top would turn every one of those changes into a conflict in moved code. So this PR delivers the plan and a script, not the moved code: when the feature work has settled, the script is re-run on that base and its output reviewed as one mechanical commit.
+
+## 4. Rules every phase follows
+
+1. **Dependency direction is one way.** New modules never import the file they were split from. `switcher-ui.tsx` imports `src/switcher/*`; nothing under `src/switcher/` imports `switcher-ui.tsx`. Within a folder, the order is `types` ← `constants` / `styles` ← `format` / helpers ← hooks ← components ← the root component. An arrow the other way is a cycle and is refused (the codemod checks this for phase 1).
+2. **Move first, change later.** A move commit changes no logic: code is copied byte for byte with its comments, and only `export` and imports are added. Cleanups (dead code, stale comments, renames) are separate commits.
+3. **Pure before stateful.** Pure helpers and self-contained components go first. Hooks that own a slice of state come next. The root component's state core goes last, when it is small enough to read.
+4. **A new pure module gets a unit test when it holds logic.** `vitest` runs `src/**/*.test.ts` in Node, so a `.ts` module with no JSX and no `window` access at import time can be tested directly. Style constants do not get tests (they hold no logic).
+5. **One phase per PR**, verified with `yarn test`, `npx tsc --noEmit -p .` (0 errors today), and `yarn lint` counts that do not grow (§10.3).
+
+## 5. `src/switcher-ui.tsx`
+
+### 5.1 What is in the file today (`c8906ad`)
+
+| Lines | What | Pure? |
+| --- | --- | --- |
+| 1–51 | Imports | — |
+| 53–72 | Type aliases: `LiveReport`, `SearchHit`, `FullTextState`, `ListsResponse`, `ListsWriteResult`, `SwitcherMode` | yes |
+| 73–75 | `SERVER_URL` (read from the preload at load) | yes (reads `window` at import) |
+| 77–366 | 22 inline style objects, `THEME_TEXT_PRIMARY`, two constants (`PIN_GROUPS_COLLAPSED_KEY` 195, `UNPIN_ALL_UNDO_MS` 198), the global CSS string `globalStyles` | yes |
+| 367–370 | Injects `globalStyles` into `document.head` | side effect, stays |
+| 372–447 | `isTranscriptOnlySession`; IPC wrappers (`invokeVSCode`, `hideApp`, `searchWorkingFolder`, `openFolderSelector`, `closeAppClick`, `fetchVSCodeBasedIDESqlite`, `deleteVSCodeBasedIDESqliteRecord`); `switchStamp`; `sleep`; `fetchWorkingFolder` / `saveWorkingFolder` (local server) | yes |
+| 449–476 | A commented-out retry function | dead, stays (separate cleanup) |
+| 478–502 | `OPTION_KEY`, `THEME`, `acceleratorToSymbols` | yes |
+| 504–521 | Home-dir cache: `_homeDir`, `_homePrefix`, the `getHomeDir` IPC call at load, `getHomeDir`, `shortenPath` | yes (module-level cache) |
+| 525–584 | `SelectInputOptionInterface`, `OptionUI` (react-select row) | yes |
+| 586–634 | `formatRelativeTime`, `formatUptime`, `formatMb`, `nextListName` | yes |
+| 635–636 | `loadTimes` (the StrictMode guard of the mount-once effect) | **no** — written by `SwitcherApp`, stays |
+| 637–697 | `TooltipLayer` (self-contained component) | yes |
+| 699–5316 | `SwitcherApp` | no |
+| 5318–5331 | `export default`, `DOMContentLoaded` render | stays |
+
+Inside `SwitcherApp`, by concern (line ranges are approximate starts; each area has state, handlers, effects and JSX far apart):
+
+| Concern | State / refs | Handlers / derived | Effects | JSX |
+| --- | --- | --- | --- | --- |
+| Launch-account picker (⌥⌘↩) | 710–718 | 719–749 | — | 5033–5114 |
+| Window, mode, banner | 747–1018 | 750–1027 | 769, 813 | 3038–3263 |
+| Session identity menu | — | `useSessionIdentityUi` 1028 (already a hook in `session-identity-ui.tsx`) | — | 5116 |
+| Search (query, deep search, `text:`) | 773, 792–840, 1003–1012 | 1049–1415 | 962, 1368 | 3265–3660 |
+| Rows: liveness, memory, minors | 914–929 | 1416–1610 | 1434 | 3996–4776 (the session row alone is ~740 lines, 3996–4735) |
+| Pins and pin groups | 843–907, 950–956 | 1610–2047 | 1660–1790, 2334–2410 | 3673–3720, 5187–5315 |
+| Saved lists | 930–991 | 2081–2225 | 2226–2333 | 3721–3990, 5117–5185 |
+| Session loading | 782–811 | 2410–2592 (`fetchClaudeSessions`) | 2383 | — |
+| Projects tab | 772–781 | 2593–2597, 2972–3037 | — | 4777–5032 |
+| Mount-once IPC listeners | — | — | **2598–2967** (13 `electronAPI.on…` listeners, guarded by `loadTimes`) | — |
+| Terminal tab | — | — | — | 3223–3242 (`TerminalTab`, already its own file) |
+
+### 5.2 Module map
+
+Phase 1 (mechanical, the codemod; this branch shows its output):
+
+| New file | Moves (names) | Imports |
+| --- | --- | --- |
+| `src/switcher/types.ts` | `LiveReport`, `SearchHit`, `FullTextState`, `ListsResponse`, `ListsWriteResult`, `SwitcherMode`, `SelectInputOptionInterface` | `../session-lists` (type) |
+| `src/switcher/styles.ts` | 22 `*_STYLE` objects, `THEME_TEXT_PRIMARY`, `THEME`, `globalStyles` | — |
+| `src/switcher/constants.ts` | `PIN_GROUPS_COLLAPSED_KEY`, `UNPIN_ALL_UNDO_MS`, `OPTION_KEY` | — |
+| `src/switcher/format.ts` | `isTranscriptOnlySession`, `switchStamp`, `sleep`, `acceleratorToSymbols`, `formatRelativeTime`, `formatUptime`, `formatMb`, `nextListName` | — |
+| `src/switcher/electron-actions.ts` | `SERVER_URL`, the seven IPC wrappers, `fetchWorkingFolder`, `saveWorkingFolder` | — |
+| `src/switcher/home-dir.ts` | `_homeDir`, `_homePrefix`, the load-time `getHomeDir` call, `getHomeDir`, `shortenPath` | — |
+| `src/switcher/OptionUI.tsx` | `OptionUI` | `react-select`, `../HoverButton`, `./styles`, `./types` |
+| `src/switcher/TooltipLayer.tsx` | `TooltipLayer` | `react` |
+
+`popup.tsx` imported `closeAppClick` and `openFolderSelector` from `switcher-ui.tsx`, while `switcher-ui.tsx` imports `popup.tsx`: an import cycle today. Phase 1 points `popup.tsx` at `./switcher/electron-actions` and the cycle disappears.
+
+**D1 — switcher window after phase 1.** Arrows point from importer to imported.
+
+```mermaid
+graph TD
+  SUI["switcher-ui.tsx (SwitcherApp)"] --> TYPES["switcher/types.ts"]
+  SUI --> STYLES["switcher/styles.ts"]
+  SUI --> CONST["switcher/constants.ts"]
+  SUI --> FORMAT["switcher/format.ts"]
+  SUI --> ACTIONS["switcher/electron-actions.ts"]
+  SUI --> HOME["switcher/home-dir.ts"]
+  SUI --> OPTION["switcher/OptionUI.tsx"]
+  SUI --> TIP["switcher/TooltipLayer.tsx"]
+  SUI --> POPUP["popup.tsx"]
+  OPTION --> STYLES
+  OPTION --> TYPES
+  POPUP --> ACTIONS
+```
+
+| Node in D1 | Section |
+| --- | --- |
+| `switcher-ui.tsx (SwitcherApp)` | §5.1, §5.3 |
+| `switcher/*.ts(x)` | the phase-1 table above |
+| `popup.tsx` | §7 |
+
+Later phases (by hand, one PR each; names are proposals):
+
+| Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
+| --- | --- | --- | --- | --- |
+| 2 | `src/switcher/search-filter.ts` (+ test) | `filterSessionsLocally`, `applySearchFilter`, `filterSessionsByQuery`, `searchTitleOf`, `isRunning` / `liveSessionIds` — rewritten to take `liveReport`, `customTitles`, the full-text response and the active map as arguments | 1049–1262 | They close over 6 pieces of state and 2 refs today; the move turns those into parameters |
+| 2 | `src/switcher/live-rows.ts` (+ test) | The row-building block: live rows, orphans, `representativeOf`, scoped list, memory summary, title duplicates | 1416–1610 | Same: derived values from state become a function of its inputs |
+| 3 | `src/switcher/LaunchAccountPicker.tsx` | Picker dialog JSX + `useLaunchAccountPicker` hook | 710–749, 5033–5114 | Reads `ref` (the react-select ref) to refocus |
+| 3 | `src/switcher/SaveListDialog.tsx`, `src/switcher/PinGroupDialog.tsx` | The two top-level dialogs | 5117–5185, 5187–5315 | Take state + callbacks as props |
+| 3 | `src/switcher/SearchHelp.tsx` | The search-syntax help panel | 3573–3621 | Props only |
+| 4 | `src/switcher/SessionRow.tsx` | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
+| 5 | `src/switcher/use-session-marks.ts` | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
+| 5 | `src/switcher/use-session-lists.ts` | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
+| 5 | `src/switcher/use-live-report.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
+| 6 | `src/switcher/use-switcher-ipc.ts` | The mount-once listeners | 2598–2967 | Last: see §5.4 |
+| 6 | stays in `switcher-ui.tsx` | `SwitcherApp` as composition: mode, window, hooks wired together, layout | — | Target: under ~1,000 lines |
+
+### 5.3 What stays in `switcher-ui.tsx`
+
+The `globalStyles` injection (three statements with a side effect at load), `loadTimes`, `SwitcherApp`, and the `DOMContentLoaded` render. After phase 6, `SwitcherApp` keeps the mode and window state, calls the hooks, and lays out the tabs.
+
+### 5.4 Risk points
+
+- **Closures over component state.** The search filters, row building and pin handlers read state directly (for example `liveReport`, `customTitles`, `sessionMarks`). Moving them out means turning every read into a parameter; one missed read becomes a stale value, not a type error, when the parameter has a default. Rule: no default values on the new parameters.
+- **Refs shared across concerns.** `sessionSearchRef` (search box focus) is used by pins, lists and the group dialog; `activeStateRef`, `fullTextRef`, `liveOnlyRef`, `sortByMatchRef` are read by search and by the IPC listeners. A hook that owns one must return it, and the others must take it as an argument, never create their own.
+- **Hook order.** React requires the same hooks in the same order on every render. Moving a group of `useState` calls into a custom hook is safe only when the whole group moves together and the hook is called unconditionally at the same point. Do not call a new hook after an early `return`.
+- **IPC listeners registered in effects.** The mount-once effect (2598–2967) registers 13 `window.electronAPI.on…` listeners with no cleanup, guarded by the module-level `loadTimes` counter. Their handlers see the first render's state, and they work only because they use refs and functional `setState`. Two traps when moving them: adding dependencies to the effect would re-register listeners without removing the old ones (duplicate handlers), and moving `loadTimes` into a hook as a `useRef` would change what it guards: a module-level counter survives a remount of the component, a ref does not, so a remount (StrictMode, if it is turned back on, or a hot reload) would register every listener a second time. Move the listeners last, keep `loadTimes` at module level, and prefer listeners that return an unsubscribe function, as `onSessionListsUpdated` (2250) and `onSessionMarksUpdated` (2363) already do.
+- **Module load order.** Phase 1 moves two load-time side effects into imported modules: `SERVER_URL` and the home-dir fetch now run when `switcher-ui.tsx`'s imports are evaluated, slightly before the `globalStyles` injection. Neither depends on the other; both only need `window.electronAPI`, which the preload sets before any renderer script runs.
+- **The session row (phase 4)** reads about 40 values. Passing them one by one invites a prop that is forgotten in one of the two places the row is rendered (the normal list and the minors zone). A single typed context object, built once per render, keeps the two in step.
+
+### 5.5 Order
+
+Phase 1 (codemod) → 2 (pure logic, with tests) → 3 (dialogs) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+
+## 6. `src/ai-assistant-ui.tsx`
+
+| Lines | What | Proposed file |
+| --- | --- | --- |
+| 25–29 | `aiAssistantName`, `firstAssistantMsg` | `src/ai-assistant/constants.ts` |
+| 30–264 | `styles` object (235 lines) | `src/ai-assistant/styles.ts` |
+| 265–313 | `getDefaultLanguage` (pure) | `src/ai-assistant/language.ts` (+ test; it wraps `detectLanguage`) |
+| 314–332 | `Message`, `Conversation` interfaces | `src/ai-assistant/types.ts` |
+| 468–628 | `loadLatestConversation` | `use-conversations.ts` (with 714–793, 1323–1486, 1639–1654) |
+| 629–1172 | Insight stream handlers (`handleInsightStart/Chunk/Complete/Error`, `handleSkipInsight`, `handleSetUIMode`, …) | `use-insight-stream.ts` |
+| 1173–1345 | Find-by-code, chat response, conversation saved | `use-conversations.ts` |
+| 1673–1788 | IPC listener effect: 18 distinct `electronAPI.on…` registrations, including legacy aliases | `use-ai-assistant-ipc.ts` — last |
+| 1914–2014 | `renderMarkdown` (a `useMemo` over a renderer) | `src/ai-assistant/Markdown.tsx` — needs `firstAssistantMsg` and the syntax-highlighter imports only |
+| 2034–2382 | JSX: header with conversation menu (2036–2169), notice bar (2171–2212), split insight view (2215–2280), chat view (2284–2378) | `ConversationMenu.tsx`, `NoticeBar.tsx`, `InsightSplitView.tsx`, `ChatView.tsx` |
+
+**Stays:** `AIAssistantApp` as the owner of `uiMode`, `messages`, and the current conversation, plus the `DOMContentLoaded` render.
+
+**Risk points:** the insight handlers are registered once and read `messagesRef` / `isCreatingNewConversationRef`; the effect at 1506 deliberately skips a load while a new conversation is being created. Both rely on refs that must stay shared between the hooks, so `use-conversations` should own the refs and pass them to `use-insight-stream`. The listener effect registers each handler under two channel names (current and legacy); a move must keep both or remove the legacy ones in a separate, deliberate change.
+
+**Order:** constants, styles, types, `getDefaultLanguage` (mechanical; the switcher codemod can be pointed at this file by giving it a second manifest) → `Markdown.tsx` → the four JSX components → `use-conversations` → `use-insight-stream` → the listener effect.
+
+## 7. `src/popup.tsx`
+
+| Lines | What | Proposed file |
+| --- | --- | --- |
+| 14–60 | `THEME`, `selectStyle`, `rowStyle`, `labelStyle`, `smallButtonStyle` | `src/settings/styles.ts` |
+| 157–445 | Account state handlers (`refreshAccounts`, `runAccountOp`, add / remove / rename, share memory, sharing, sync, default, shell toggle) | `src/settings/use-accounts.ts` |
+| 537–637 | Shortcut capture (`acceleratorToDisplay`, `keyEventToAccelerator`, `handleShortcutKeyDown`, reset, `shortcutRows`) | `acceleratorToDisplay` and `keyEventToAccelerator` are pure: `src/settings/accelerator.ts` (+ test); the rest with the tab |
+| 657–713 | Top bar (version, update, quit) | `SettingsTopBar.tsx` |
+| 747–927 | General tab | `GeneralTab.tsx` |
+| 928–1053 | Sessions tab | `SessionsTab.tsx` |
+| 1054–1470 | Accounts tab | `AccountsTab.tsx` with `use-accounts.ts` |
+| 1471–1472 | Remote access tab | already `RemoteAccessSettings.tsx` — the pattern to copy |
+| 1474–1635 | Shortcuts tab | `ShortcutsTab.tsx` |
+
+Note that `acceleratorToDisplay` here and `acceleratorToSymbols` in the switcher (now `src/switcher/format.ts`) do the same conversion. They are required to agree and a disagreement would be silent (two different symbols for one shortcut), so once both are in pure modules they should become one function.
+
+**Stays:** `PopupDefaultExample` as the popup shell: open state, the active tab, and the tab bar (714–746).
+
+**Risk points:** each tab reads several of the 33 `useState` values; the Accounts tab alone owns about half. Moving a tab before its state means passing a long list of props; move `use-accounts.ts` together with `AccountsTab.tsx`. The effects at 445–531 load settings on open; they must keep running when the popup opens on a non-default tab (`openToTab`).
+
+**Order:** styles → `accelerator.ts` → Shortcuts tab → General tab → Sessions tab → Accounts tab with its hook.
+
+## 8. `src/main.ts`
+
+`main.ts` is not React, but has the same shape: 126 IPC handlers registered at top level, and one start-up function (`(async () => { … })()`, 1669–2554) of 885 lines that holds the global shortcuts.
+
+| Lines | What | Proposed file |
+| --- | --- | --- |
+| 196–323 | Window geometry: `getWindowPosition`, `applyMenubarGeometry`, switcher bounds save / restore | `src/main/window-geometry.ts` |
+| 405–496 | Conversation IPC (8 handlers, local server over axios) | `src/main/ipc/conversations.ts` |
+| 497–781 | Window creation and focus handling | `src/main/windows.ts` |
+| 945–1180 | Accounts IPC | `src/main/ipc/accounts.ts` |
+| 1181–1453, 2898–3013 | Settings, IDE preference, app mode, session-preview settings IPC | `src/main/ipc/settings.ts` |
+| 1506–1664 | `trayToggleEvtHandler` | `src/main/tray.ts` |
+| 2606–2723 | Embedded terminal (pty state + 7 handlers) | `src/main/ipc/terminal.ts` |
+| 2733–2897 | Session status hooks and terminal program status | `src/main/session-status.ts` |
+| 3014–3043, 3327–3697 | Session listing, search, switching, transcripts, enrichment IPC | `src/main/ipc/sessions.ts` |
+| 3044–3326 | Store watchers, pins, groups, hides, saved lists IPC | `src/main/ipc/marks-and-lists.ts` |
+| 1983–2554 (inside the start-up function) | Global shortcuts and their callbacks | `src/main/shortcuts.ts` — last |
+
+Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` at the line where the handlers are registered today.
+
+**Stays:** the single-instance lock, module state (`switcherWindow`, `aiAssistantWindow`, `appMode`, …) until a small `src/main/app-state.ts` owns it, the start-up function as a sequence of calls, and `before-quit`.
+
+**Risk points:**
+
+- **Module-level mutable state.** Most handlers read `switcherWindow`, `appMode` or `userSettings`, which are `let` bindings reassigned later. An imported binding is read-only in the importer, so a moved handler must get them through getter functions in `deps` (`getSwitcherWindow()` already exists at 497), never as values captured at registration time.
+- **Declaration order.** The conversation handlers (405–496) use `API_URL`, which is declared at 1224, after them. That works today only because the handlers run later. A `registerConversationIpc({ apiUrl: API_URL })` called at line 405 would throw a temporal-dead-zone error at start-up; pass a getter or move `API_URL` up first.
+- **Registration happens once.** `ipcMain.handle` throws if a channel is registered twice, so a register function must be called exactly once, and the old handler deleted in the same commit.
+- **Order of side effects at load.** `import './epipe-fix'` and `import './instance-setup'` must stay the first two imports (their own comments say so). New modules must not do work at import time; they only export register functions.
+- **The start-up function** closes over `DEFAULT_SHORTCUTS`, the windows, and `captureInFlight` / `copySessionRunning` flags. Move it last, after the state is in `app-state.ts`.
+
+**Order:** conversations IPC → terminal IPC → marks-and-lists IPC → sessions IPC → accounts IPC → settings IPC → window geometry → windows → tray → session status → shortcuts and the start-up function.
+
+## 9. Order across the four files
+
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail.
+
+```
+ ① switcher phase 1 (codemod)          — mechanical, re-run on the final base
+        │
+ ② ai-assistant + popup pure parts      — styles, constants, types, pure helpers (+ tests)
+        │
+ ③ switcher phase 2 (pure logic + tests) — search filters, row building
+        │
+ ④ main.ts IPC groups                   — one register function per PR, low coupling first
+        │
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views
+        │
+ ⑥ state hooks                           — one concern per PR, verified in the real app
+        │
+ ⑦ listeners and start-up                — switcher / ai-assistant IPC effects, main.ts shortcuts
+```
+
+| Box in D2 | Sections |
+| --- | --- |
+| ① switcher phase 1 | §5.2, §10, §11 |
+| ② pure parts of the other two renderers | §6, §7 |
+| ③ switcher phase 2 | §5.2 |
+| ④ main.ts IPC groups | §8 |
+| ⑤ JSX components | §5.2 phases 3–4, §6, §7 |
+| ⑥ state hooks | §5.2 phase 5, §6, §7 |
+| ⑦ listeners and start-up | §5.4, §6, §8 |
+
+Boxes ① to ④ touch code few feature branches touch at the same time, so they conflict little. ⑤ to ⑦ touch the code every Sessions feature edits; do them when no large feature branch is open.
+
+## 10. The codemod: how to run it on any base (README)
+
+### 10.1 What it does
+
+`scripts/split/split-switcher.ts` performs §5.2 phase 1. Its `MANIFEST` lists every name and its new file. It:
+
+1. Finds each name as a top-level declaration of `src/switcher-ui.tsx` (or, for the home-dir fetch, an expression statement containing `window.electronAPI?.getHomeDir?.()`).
+2. Checks what each moved declaration reads, by resolving every identifier with the TypeScript type checker. A dependency must be an import (copied to the new file, with relative paths rebased), a global, or another moved declaration (imported from its new file). Anything that stays in `switcher-ui.tsx` stops the run.
+3. Refuses a moved `let` that is written from outside its new module, and any cycle between the new modules.
+4. Cuts each statement with the comments attached to it (a comment separated by a blank line stays), writes the new modules with a header comment, adds `export` where another file needs the name, adds imports to `switcher-ui.tsx`, drops imports that only the moved code used (imports that were already unused are kept), and repoints every file under `src/` that imported a moved name from `switcher-ui.tsx`.
+5. Compares the TypeScript diagnostics of every touched file before and after, all in memory. A new diagnostic stops the run, and nothing is written.
+
+It formats only the import lines it generates (with the repository's Prettier config). Moved code is not reformatted.
+
+### 10.2 Running it
+
+The script needs `ts-morph`, which only this branch has. Two ways to run it against another base:
+
+**A. From this branch's worktree, pointed at another checkout** (nothing to install there):
+
+```bash
+git -C ~/git/codev worktree add ~/git/codev-split-target -b refactor-split-switcher origin/<base>
+yarn --cwd ~/git/codev-split-target install --frozen-lockfile
+# from the worktree that has this branch:
+yarn split:switcher --root ~/git/codev-split-target --check     # report only
+yarn split:switcher --root ~/git/codev-split-target --dry-run   # full run in memory, nothing written
+yarn split:switcher --root ~/git/codev-split-target             # write
+```
+
+`--root` needs that checkout's `node_modules` (for type checking).
+
+**B. Bring the script to the base:** `git -C <target> checkout origin/refactor-split-plan -- scripts/split`, then in the target `yarn add -D ts-morph@^28.0.0` and run `npx ts-node --transpile-only scripts/split/split-switcher.ts` (or add the `split:switcher` line from this branch's `package.json`). Do not check out this branch's `package.json` or `yarn.lock` over the target's: they would drop the target's own changes.
+
+Flags: `--check` stops after the analysis and prints the plan; `--dry-run` also builds and type-checks the result, then prints line counts without writing; with no flag it writes.
+
+Exit codes: `0` done (or nothing to do), `2` refused (the message says why), `1` crashed.
+
+### 10.3 Verifying the result
+
+```bash
+yarn test                     # all vitest suites pass
+npx tsc --noEmit -p .         # 0 errors (the base had 0 at c8906ad)
+npx eslint --ext .ts,.tsx src/switcher-ui.tsx src/popup.tsx src/switcher
+```
+
+Lint is only a check that no new problem appeared. `switcher-ui.tsx` and `popup.tsx` already carry ~3,100 Prettier errors, and moved code carries its own with it, so compare totals: the error and warning counts summed over `switcher-ui.tsx`, `popup.tsx` and `src/switcher/*` must equal those of the base's `switcher-ui.tsx` plus `popup.tsx`. Do not run `eslint --fix` or Prettier on these files (it reflows ~1,000 lines).
+
+Then build and open the app once (`yarn make`, which the coordinator runs): the Projects and Sessions tabs, a tooltip, the settings popup, and ⌘-click on a project row cover every moved piece.
+
+### 10.4 When it refuses
+
+- **"X is missing from src/switcher-ui.tsx and from the target"**: a feature PR renamed or removed X. Remove X from `MANIFEST` (or rename it), then re-run. Do not add a flag to skip missing names: a silent skip is how a split ends up half done.
+- **"X uses Y, which stays in src/switcher-ui.tsx"**: X now depends on something new. Either add Y to the same module in `MANIFEST` (if Y is pure too), or leave X out of phase 1.
+- **"X is assigned outside its new module"**: X is a `let` written from elsewhere; leave it out or move the writer with it.
+- **"half-split module" / "exists in both"**: an earlier run was partly undone. Reset the files the script touched (`git checkout -- src/switcher-ui.tsx src/popup.tsx`, delete `src/switcher/`) and run again.
+- **"the split would add TypeScript errors"**: the listed diagnostics say which import or export is wrong; nothing was written.
+
+A second run on an already-split base prints `skip … already split` for every module and exits 0.
+
+## 11. What the demonstration run produced
+
+Run on this branch (base `c8906ad`), committed unedited as its own commit:
+
+| File | Lines |
+| --- | --- |
+| `src/switcher-ui.tsx` | 5,331 → 4,784 |
+| `src/switcher/styles.ts` | 305 |
+| `src/switcher/format.ts` | 83 |
+| `src/switcher/electron-actions.ts` | 69 |
+| `src/switcher/TooltipLayer.tsx` | 69 |
+| `src/switcher/OptionUI.tsx` | 66 |
+| `src/switcher/types.ts` | 36 |
+| `src/switcher/home-dir.ts` | 25 |
+| `src/switcher/constants.ts` | 14 |
+| `src/popup.tsx` | one import line changed |
+
+Checks: `tsc` 0 errors before and after; `yarn test` 48 files, 917 passed and 1 skipped, before and after; lint totals over the touched files 3,105 errors and 123 warnings before and after (all pre-existing Prettier and `no-explicit-any` findings that moved with their code).
+
+Re-run checks: a second run is a no-op (exit 0). A `--dry-run` on the newer `nightly-20261210` head `2f04672` (which had changed both `switcher-ui.tsx` and `popup.tsx` since `c8906ad`) succeeds with the same eight modules. On `main` (`d7e10bd`, older than the pin-group work) it refuses, naming five missing declarations. On three hand-broken copies it refuses as intended: a renamed `formatMb` (missing name), a new top-level constant read by `formatUptime` (dependency that stays), and an assignment to `_homeDir` inside `SwitcherApp` (write from outside the module).
+
+## 12. Not covered / follow-ups
+
+- The codemod covers phase 1 of `switcher-ui.tsx` only. The same engine can do the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` by making `SOURCE` and `MANIFEST` per-file; not done tonight.
+- Phases 2–7 are hand work, one PR each, as listed above.
+- Cleanups deliberately left out of the move commit: the commented-out retry function (449–476), the stale comment on `THEME_TEXT_PRIMARY` ("THEME, which is defined later in this file" — now in the same module), unused imports that predate the split (`VSWindowModel`, `FC` in `switcher-ui.tsx`), and merging `acceleratorToSymbols` with popup's `acceleratorToDisplay` (§7).
+- Unit tests for `src/switcher/format.ts` (`formatUptime`, `formatRelativeTime`, `nextListName` hold real logic) belong in the PR that lands phase 1 for real.
