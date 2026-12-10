@@ -3629,16 +3629,24 @@ function SwitcherApp() {
                   user already looks for "what can I type". Settings →
                   Shortcuts has the full table. */}
               <div style={{ borderTop: '1px solid #333', marginTop: '4px', paddingTop: '4px' }}>
-                keys on the selected row:{'  '}
-                <span style={{ color: '#ddd' }}>↩</span> open{'  '}
-                <span style={{ color: '#ddd' }}>⌘O</span> conversation{'  '}
-                <span style={{ color: '#ddd' }}>⌘I</span> details{'  '}
-                <span style={{ color: '#ddd' }}>⌘→</span> details under the row{'  '}
-                <span style={{ color: '#ddd' }}>⌘D</span> pin{'  '}
-                <span style={{ color: '#ddd' }}>⌘G</span> pin to a group{'  '}
-                <span style={{ color: '#ddd' }}>⇧⌘D</span> hide{'  '}
-                <span style={{ color: '#ddd' }}>⇧⌘C</span> copy reference{'  '}
-                right-click: copy menu · all keys: Settings → Shortcuts
+                keys on the selected row:{' '}
+                {[
+                  ['↩', 'open'],
+                  ['⌘O', 'conversation'],
+                  ['⌘I', 'details'],
+                  ['⌘→', 'details under the row'],
+                  ['⌘D', 'pin'],
+                  ['⌘G', 'pin to a group'],
+                  ['⇧⌘D', 'hide'],
+                  ['⇧⌘C', 'copy reference'],
+                  ['right-click', 'copy menu'],
+                ].map(([k, what], i) => (
+                  <Fragment key={k}>
+                    {i > 0 && ' · '}
+                    <span style={{ color: '#ddd' }}>{k}</span> {what}
+                  </Fragment>
+                ))}
+                {' '}— every key: Settings → Shortcuts
               </div>
             </div>
           )}
@@ -4878,12 +4886,12 @@ function SwitcherApp() {
           IndicatorSeparator: () => null,
           DropdownIndicator: () => (
             <div
-              data-tip="\u2325\u2318+Enter: choose the account first"
+              // A JSX attribute string does not read \u escapes: this tip used
+              // to show a literal "\u2325\u2318". Plain characters instead.
+              data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
               style={{ fontSize: '11px', color: '#666', paddingRight: '8px', whiteSpace: 'nowrap' }}
             >
-              {isMultiAccountUI
-                ? '\u2318+Enter: New Claude \u00b7 \u2325\u2318+Enter: pick account'
-                : '\u2318+Enter: New Claude'}
+              {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
             </div>
           ),
           Option: (props) => OptionUI(props, onDeleteClick, (path: string) => {
