@@ -267,6 +267,12 @@ const LISTS_CHIP_STYLE = {
   color: '#9DC8E0',
 } as const;
 
+// A search-row chip that is not in use keeps its width, so the search box
+// does not change size when it appears (docs/ui-ux-review-2026-12.md, P6).
+// `visibility: hidden` also takes it out of the tab order and the
+// accessibility tree.
+const RESERVED_CHIP_HIDDEN = { visibility: 'hidden', pointerEvents: 'none' } as const;
+
 const LISTS_CHIP_ACTIVE_STYLE = {
   ...LISTS_CHIP_STYLE,
   border: '1px solid #9DC8E0',
@@ -395,6 +401,12 @@ const globalStyles = `
     width: 100vw;
     padding: 0;
     margin: 0;
+  }
+
+  /* The search placeholder teaches the text: and > prefixes, so it has to
+     be readable: Chromium's default grey is 3.5:1 on the #2d2d2d field. */
+  input::placeholder {
+    color: ${RAISED_HINT_TEXT_COLOR};
   }
 
   /* The whole saved-list row is the click target; say so on hover. */
@@ -3915,7 +3927,9 @@ function SwitcherApp() {
                 }
               }
             }}
-              placeholder="Search sessions..."
+              // The two prefixes nothing else on screen mentions (review P9).
+              // Fits the box at 800px wide with every chip in the row.
+              placeholder="Search · text: full text · > commands"
               autoFocus
               style={{
                 backgroundColor: '#2d2d2d',
@@ -3957,34 +3971,65 @@ function SwitcherApp() {
               ?
             </span>
             {/* Issue #146: order a search by when the match happened. Only
-                while searching — it has no meaning for the timeline. */}
-            {isSearchingSessions && (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-pressed={sortByMatch}
-                data-tip={
-                  sortByMatch
-                    ? 'Ordered by when the match happened; click for last activity'
-                    : 'Order by when the match happened instead of the session’s last activity'
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
+                while searching — it has no meaning for the timeline.
+                It and `save list…` keep their place while hidden
+                (RESERVED_CHIP_HIDDEN): appearing on the first typed letter,
+                they took a third of the search box's width and moved the
+                caret (docs/ui-ux-review-2026-12.md, P6). */}
+            <span
+              role="button"
+              tabIndex={0}
+              aria-pressed={sortByMatch}
+              data-tip={
+                sortByMatch
+                  ? 'Ordered by when the match happened; click for last activity'
+                  : 'Order by when the match happened instead of the session’s last activity'
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                sortByMatchRef.current = !sortByMatch;
+                setSortByMatch(!sortByMatch);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
                   sortByMatchRef.current = !sortByMatch;
                   setSortByMatch(!sortByMatch);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    sortByMatchRef.current = !sortByMatch;
-                    setSortByMatch(!sortByMatch);
-                  }
-                }}
-                style={sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-              >
-                by match
-              </span>
-            )}
+                }
+              }}
+              style={{
+                ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
+                ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              by match
+            </span>
+            <span
+              role="button"
+              tabIndex={0}
+              data-tip="Save the sessions shown as a named list"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                // The document-level click handler refocuses the search box
+                // (forceFocusOnInput); let the dialog's input keep focus.
+                e.stopPropagation();
+                openSaveListPrompt();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openSaveListPrompt();
+                }
+              }}
+              style={{
+                ...LISTS_CHIP_STYLE,
+                ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
+                  ? null
+                  : RESERVED_CHIP_HIDDEN),
+              }}
+            >
+              save list…
+            </span>
             {/* #153: group the list by project, inside whatever scope or
                 search is active. Not a scope: it changes the order, not
                 which sessions show. */}
@@ -4073,29 +4118,6 @@ function SwitcherApp() {
                 stats
               </span>
             )}
-            {(liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive && (
-              <span
-                role="button"
-                tabIndex={0}
-                data-tip="Save the sessions shown as a named list"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  // The document-level click handler refocuses the search box
-                  // (forceFocusOnInput); let the dialog's input keep focus.
-                  e.stopPropagation();
-                  openSaveListPrompt();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    openSaveListPrompt();
-                  }
-                }}
-                style={LISTS_CHIP_STYLE}
-              >
-                save list…
-              </span>
-            )}
             <span
               role="button"
               tabIndex={0}
@@ -4122,7 +4144,9 @@ function SwitcherApp() {
             >
               🗂 {sessionLists.length}
             </span>
-            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap' }}>
+            {/* Tabular digits: a count that changes while typing does not
+                nudge the search box. */}
+            <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
               {/* Rows folded under a project header count as listed (#153
