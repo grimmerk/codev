@@ -176,6 +176,53 @@ The "30 days" in Claude Code's data-usage docs refers to **server-side** retenti
 
 **Expired sessions (#135).** A session history still lists but whose transcript is gone cannot be resumed: `claude --resume <id>` reports that it no longer exists. The enrichment pass (`loadSessionEnrichment`) already stats each listed transcript; when that stat misses, it asks `locateTranscriptAnywhere` (`src/cli/session-identity.ts`: the project's own slugs in every account, then every slug directory through the shared index), which is the same check behind `codev session list`'s `✗`, so the tab and the CLI agree. It returns `expired: { id: boolean }` for the sessions of that call; the renderer keeps the marks (`src/session-expired.ts`), shows a gray `expired` chip on a row that is not running, and on click or Enter shows a hint instead of opening a terminal. The row stays searchable: its prompts come from history. A running session is never marked, since it may not have written its transcript yet. Saved lists' `▶ open N` keeps its own, stricter check (the project's own slug only, `findTranscriptPath`), because a transcript filed under another directory's slug is not found by a resume from this project either.
 
+When CodeV's transcript archive (next section) has a copy, the same check answers `archived` instead: `locateTranscriptAnywhere` takes the archive index as its fifth argument and returns the archived copy when no account has the file, so `expired` and `archived` come from one call and a session is never both. The enrichment pass returns `archived: { id: boolean }` beside `expired`; the row shows a green `archived` chip and opens normally.
+
+### Transcript archive (opt-in)
+
+**Problem.** Measured 2026-12-10 with `codev session list --all` over two accounts (893 history sessions): every session last active 180 or more days ago had lost its transcript (335), and so had most of those 90–180 days old (211 of 230, deleted under a lower `cleanupPeriodDays` set earlier). Without the transcript a session cannot be resumed, its conversation view is empty, and full-text search drops it.
+
+**Alternatives.**
+
+| Option | What survives cleanup | Cost | Notes |
+|---|---|---|---|
+| Raise `cleanupPeriodDays` in Claude Code's `settings.json` | Everything Claude Code keeps, untouched | Disk grows at the uncompressed rate (6.8 GB of top-level transcripts today, plus 3.6 GB of sub-agent ones); one setting per account | Simplest. Never set it to 0 — it does not mean "keep forever"; Claude Code's settings reference gives a minimum of 1 and suggests a large value such as 3650 for long retention. Does not bring back what is already gone |
+| Rely on the full-text index only | Search hits (the index already holds what was said) | None extra | Resume and the conversation view still fail. Today the index also deletes a session's documents when its transcript disappears |
+| **This archive** | Resume, the conversation view, `codev session view` | ~1/4.5 of the archived transcripts, and it only grows | Opt-in, off by default; CodeV-only (plain `claude --resume` sees the file only after CodeV restored it) |
+
+The archive and a higher `cleanupPeriodDays` combine: the archive is the safety net for whatever Claude Code still deletes.
+
+**What it does.** Settings → Sessions → "Keep a compressed archive of transcripts" (`transcript-archive` in `electron-settings`, default off). While on, `src/transcript-archive-service.ts` runs the archiver a minute after launch, right after the setting is turned on, and every 6 hours; `codev session archive [--dry-run]` runs the same code from a terminal. The archiver (`src/cli/transcript-archive.ts`, shared by both):
+
+1. Lists every top-level `<config dir>/projects/<slug>/<id>.jsonl` of every account CodeV knows (`getScannableAccounts` in the app, the account registry in the CLI). File names that are not session ids are skipped.
+2. Skips a transcript modified in the last 7 days (`ARCHIVE_MIN_AGE_DAYS`): a running session appends to its file, and any session idle that long is well inside Claude Code's cleanup window (30 days by default). Simpler than reading each account's `cleanupPeriodDays`, and it never archives too late.
+3. Skips one whose copy is fresh: the copy's mtime equals the source's to the second (the archiver sets it) and the uncompressed size recorded in the copy's zstd frame header equals the source's size. No index file, so nothing to get out of step.
+4. Otherwise compresses it with zstd level 9 (Node's built-in `zlib.createZstdCompress`, Node 23.8+; Electron 41 ships Node 24.14) into `<root>/<account>/<slug>/<id>.jsonl.zst`, where `<root>` is `~/.config/codev/transcript-archive` or `$CODEV_ARCHIVE_DIR`. It hashes the source while reading, checks the source's size and mtime did not change meanwhile (and zstd itself rejects a source that grows past the pledged size), decompresses the temporary copy and compares the hash, sets the mtime, and only then renames it into place. A copy that fails any step is deleted; the source is never written.
+5. One file at a time, compression and hashing on libuv's thread pool, a 50 ms pause between files; turning the setting off or quitting stops the run between files. A lock file (`<root>/.lock`, holding the owner's pid; a dead owner's lock is taken over) keeps the app and the CLI from running at once.
+
+Directories are 0700 and files 0600. Each `<account>` directory holds `account.json` naming the config dir it mirrors; lookups go by config dir, so renaming an account's label changes nothing. The archive refuses a root that overlaps any account's config dir, which is what keeps every write away from Claude Code's files even with a mistyped `$CODEV_ARCHIVE_DIR`.
+
+**Restore semantics.** Before a resume of a session that is not running — a click or Enter in the Sessions tab, `▶ open N` of a saved list, a reply that resumes, `codev session resume` — CodeV calls `locateTranscriptAnywhere`; when it answers `archived`, `restoreTranscript` decompresses the copy, checks its length against the frame header, writes it to a temporary file beside the original path, and `link`s it to the original path (`link` fails on an existing name where `rename` would replace it), so an existing file is never overwritten. The restored file gets the current time as its mtime: Claude Code's cleanup runs at startup by mtime, and an old mtime would have the resuming `claude` delete it again. The slug directory is recreated if Claude Code removed it. Reading does not restore: the conversation view and `codev session view` decompress into `<root>/.view-cache/<id>.jsonl` (the newest 5 kept) and read that; the conversation view's path check (`isReadableTranscriptPath`) accepts files directly in that one directory.
+
+**Measurements (2026-12-10, reference machine, read-only on sources).**
+
+| | |
+|---|---|
+| Compression, 493 MB sample of 43 transcripts (largest left out) | zstd-3 5.9x at 343 MB/s · zstd-9 6.5x at 121 MB/s · brotli-5 6.6x at 91 MB/s · gzip-6 3.7x at 56 MB/s |
+| Dry run over three accounts | 442 transcripts, 357 older than 7 days (4,527 MB), 85 too recent |
+| Real run into a scratch root | 357 archived, 4,527 MB → 1,017 MB (**4.45x** — the largest transcripts carry base64 images and compress less than the sample), 208 s wall, 121 s CPU, 0 failures; a second dry run found all 357 up to date |
+| Restore into a scratch path | 5 of 5 byte-identical, largest 276.5 MB (78.2 MB compressed) in 1.1 s; a second restore refused (`exists`) |
+
+**Disk math.** The archive holds about 22% of the size of every transcript it has seen, forever: nothing is deleted from it, since the point is to outlive the source. On this machine that is ~1 GB today, growing at roughly a fifth of the rate transcripts are written. Turning the setting off stops new copies; the existing ones stay usable (lookups and restores do not depend on the setting) and can be deleted by hand.
+
+**What it does not cover.**
+
+- Transcripts already deleted: the archive can only copy what still exists.
+- Sub-agent transcripts (`<slug>/<id>/subagents/`, 3.6 GB here) and persisted tool results (`<slug>/<id>/tool-results/`): `claude --resume` does not need them, and they would more than double the archive. A resumed session's old sub-agent and tool-result links point at nothing.
+- Full-text search: `codev-index` walks `projects/*/*.jsonl` only and deletes a session's documents when its file disappears. The cheap follow-up is in the index, not the archive: keep the documents of a deleted transcript when `<root>` has its copy (they were indexed while the source existed). Reading `.zst` would need a zstd crate in the Rust binary.
+- Titles of archived sessions in `codev session list` and the Sessions tab: titles are read from transcripts, and decompressing every archived one to list it is not worth it; the row falls back to its first prompt.
+- A restore blocks the main process for the decompression (1.1 s for the largest file measured; most are milliseconds).
+
 ## Flow at a glance
 
 Three flows, in the order a user meets them: the list is built and told which rows are running (§1); a click on a row that is not running opens it (§2); a click on a running row switches to it (§3). The diagrams show the structure; the bullets under each carry the detail, and the sections further down the history.
@@ -523,6 +570,7 @@ In the Settings popup:
 | Launch Mode | New Tab / New Window | New Tab | `electron-settings` |
 | Session Preview: User prompt | None / First / Last / First + Last | First | `electron-settings` |
 | Session Preview: Last assistant reply | On / Off | On | `electron-settings` |
+| Keep a compressed archive of transcripts | On / Off | Off | `electron-settings` (`transcript-archive`); see § "Transcript archive" |
 
 Session-related settings are only visible when in Sessions mode (fixes popup interaction issue #54).
 

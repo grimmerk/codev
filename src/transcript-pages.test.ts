@@ -222,4 +222,18 @@ describe('isReadableTranscriptPath', () => {
     expect(isReadableTranscriptPath('relative/projects/s.jsonl', accounts)).toBe(false);
     expect(isReadableTranscriptPath(42, accounts)).toBe(false);
   });
+
+  it('accepts a file directly in the archive view cache, nothing deeper or beside it', () => {
+    const view = ['/Users/u/.config/codev/transcript-archive/.view-cache'];
+    const ok = '/Users/u/.config/codev/transcript-archive/.view-cache/s.jsonl';
+    expect(isReadableTranscriptPath(ok, accounts, view)).toBe(true);
+    expect(isReadableTranscriptPath(ok, accounts)).toBe(false);
+    expect(
+      isReadableTranscriptPath('/Users/u/.config/codev/transcript-archive/.view-cache/x/s.jsonl', accounts, view),
+    ).toBe(false);
+    expect(isReadableTranscriptPath('/Users/u/.config/codev/accounts.jsonl', accounts, view)).toBe(false);
+    expect(
+      isReadableTranscriptPath('/Users/u/.config/codev/transcript-archive/.view-cache/../s.jsonl', accounts, view),
+    ).toBe(false);
+  });
 });

@@ -88,6 +88,9 @@ const PopupDefaultExample = ({
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
   const [notchPill, setNotchPill] = useState(false);
+  const [transcriptArchive, setTranscriptArchive] = useState<
+    import('./transcript-archive-service').TranscriptArchiveStatus | null
+  >(null);
   const [appModeState, setAppModeState] = useState('normal');
   const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
@@ -487,6 +490,7 @@ const PopupDefaultExample = ({
     window.electronAPI.getNotchPillEnabled().then((enabled: boolean) => {
       setNotchPill(enabled);
     });
+    window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {
       if (data) {
         setUpdateStatus(data.status);
@@ -1106,6 +1110,71 @@ const PopupDefaultExample = ({
             </div>
             <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
               Needs Session Status on. Click switches to the newest waiting session; hover lists them.
+            </div>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="Claude Code deletes transcripts older than cleanupPeriodDays (its settings.json); after that a session cannot be resumed or read"
+              >
+                Keep a compressed archive of transcripts
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!transcriptArchive?.enabled}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setTranscriptArchive((p) => (p ? { ...p, enabled } : p));
+                    window.electronAPI
+                      .setTranscriptArchiveEnabled(enabled)
+                      .then(setTranscriptArchive)
+                      .catch(() => undefined);
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: transcriptArchive?.enabled ? THEME.primary : '#555',
+                    borderRadius: '11px',
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: transcriptArchive?.enabled ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: '#fff',
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: '9px', color: '#555' }}>
+              Copies every transcript idle for 7+ days into ~/.config/codev/transcript-archive, zstd-compressed
+              (about a fifth of the original size), so a session can still be resumed and read after Claude Code
+              deletes it. The archive only grows: plan on roughly 1 GB per 4.5 GB of transcripts.
+              {transcriptArchive?.lastRun &&
+                ` Last run: ${transcriptArchive.lastRun.archived} copied, ${(
+                  transcriptArchive.lastRun.totalArchiveBytes / 1048576
+                ).toFixed(0)} MB in the archive${transcriptArchive.lastRun.failed ? `, ${transcriptArchive.lastRun.failed} failed` : ''}.`}
+              {transcriptArchive?.running && ' Archiving now…'}
             </div>
           </div>
           )}

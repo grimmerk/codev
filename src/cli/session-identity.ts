@@ -33,6 +33,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { memorySettingsArg } from './memory-dir';
+import type { ArchiveIndex, ArchivedTranscript } from './transcript-archive';
 import {
   formatReference,
   matchesSessionId,
@@ -350,19 +351,32 @@ export const locateTranscript = (
 };
 
 /**
- * The transcript wherever an account has it, or null when it is gone:
- * Claude Code deletes transcripts older than `cleanupPeriodDays` while
- * `history.jsonl` keeps listing the session, and such a session cannot be
- * resumed (#135). The ONE check behind both `codev session list`'s `✗` and
- * the Sessions tab's `expired` marker, so the two cannot disagree.
+ * The transcript wherever an account has it; failing that, its copy in
+ * CodeV's transcript archive (`archived: true` — resumable after a restore);
+ * null when it is gone from both: Claude Code deletes transcripts older than
+ * `cleanupPeriodDays` while `history.jsonl` keeps listing the session, and
+ * such a session cannot be resumed (#135). The ONE check behind
+ * `codev session list`'s `✗` / `a` and the Sessions tab's `expired` /
+ * `archived` markers, so they cannot disagree. Pass `archive: null` only
+ * where an archived copy must not count.
  */
 export const locateTranscriptAnywhere = (
   accountDirs: string[],
   project: string,
   sessionId: string,
   index: TranscriptIndex,
-): TranscriptLocation | null =>
-  locateTranscript(accountDirs, project, sessionId, { scanAllSlugs: index });
+  archive: ArchiveIndex | null,
+): TranscriptLocation | ArchivedTranscript | null => {
+  const found = locateTranscript(accountDirs, project, sessionId, { scanAllSlugs: index });
+  if (found) return found;
+  if (!archive || !isSessionId(sessionId)) return null;
+  return archive.find(accountDirs, sessionId);
+};
+
+/** Narrows `locateTranscriptAnywhere`'s answer to a file that exists now. */
+export const isLiveTranscript = (
+  loc: TranscriptLocation | ArchivedTranscript | null,
+): loc is TranscriptLocation => !!loc && !('archived' in loc);
 
 // ---------------------------------------------------------------------------
 // Title
