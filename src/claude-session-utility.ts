@@ -415,6 +415,7 @@ export const searchClaudeSessions = (
 export interface FullTextSessionMatch {
   score: number;
   hits: number;
+  hitsByField?: FullTextSession['hitsByField'];
   lastHitAt: string | null;
   snippets: FullTextSession['snippets'];
 }
@@ -492,6 +493,7 @@ export const searchTranscriptSessions = async (
     matches[s.sessionId] = {
       score: hit.score,
       hits: hit.hits,
+      hitsByField: hit.hitsByField,
       lastHitAt: hit.lastHitAt,
       snippets: hit.snippets,
     };

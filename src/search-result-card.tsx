@@ -18,7 +18,7 @@ import { displaySnippet, JumpTo, jumpOf, pickResultSnippets, snippetKindLabel } 
 export const SELECTED_ROW_SNIPPETS = 3;
 
 export const FullTextMatchLines: FC<{
-  match: { hits: number; snippets: FullTextSnippet[] };
+  match: { hits: number; hitsByField?: { text?: number; link?: number }; snippets: FullTextSnippet[] };
   /** The row is the selected one: show more than the best line. */
   selected: boolean;
   /** Open the conversation at this message. */
@@ -29,8 +29,6 @@ export const FullTextMatchLines: FC<{
 }> = ({ match, selected, onJump, lineStyle, markerStyle, highlightStyle }) => {
   const shown = pickResultSnippets(match.snippets, selected ? SELECTED_ROW_SNIPPETS : 1);
   if (shown.length === 0) return null;
-  const isLink = shown.some((s) => s.field === 'link');
-  const unit = isLink ? 'matching line' : 'matching message';
   return (
     <>
       {shown.map((sn, k) => {
@@ -43,8 +41,13 @@ export const FullTextMatchLines: FC<{
           e.preventDefault();
           if (jump) onJump(jump);
         };
+        const field = sn.field ?? 'text';
+        // The count of this line's kind, shown on the first line of each kind.
+        const count = match.hitsByField?.[field] ?? match.hits;
+        const firstOfKind = shown.findIndex((s) => (s.field ?? 'text') === field) === k;
+        const unit = field === 'link' ? 'line' : 'message';
         const tip =
-          (k === 0 ? `${match.hits} ${unit}${match.hits === 1 ? '' : 's'} in this session` : 'another match') +
+          (firstOfKind ? `${count} matching ${unit}${count === 1 ? '' : 's'} (${field === 'link' ? 'links' : 'what was said'}) in this session` : 'another match') +
           (Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : '') +
           (jump ? ' · click: open the conversation here (⌘O does the same for the best one)' : '');
         return (
@@ -64,7 +67,7 @@ export const FullTextMatchLines: FC<{
             <span style={lineStyle}>
               <span style={markerStyle} data-tip={tip}>
                 {snippetKindLabel(sn)}
-                {k === 0 && match.hits > 1 ? ` · ${match.hits}` : ''}
+                {firstOfKind && count > 1 ? ` · ${count}` : ''}
               </span>{' '}
               {(() => {
                 const d = displaySnippet(sn);

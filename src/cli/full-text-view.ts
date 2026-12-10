@@ -34,6 +34,8 @@ export interface FullTextSession {
   score: number;
   /** Messages in the session that match. */
   hits: number;
+  /** `hits` split by what matched (`text` messages, `link` lines). */
+  hitsByField?: { text?: number; link?: number };
   firstHitAt: string | null;
   lastHitAt: string | null;
   snippets: FullTextSnippet[];

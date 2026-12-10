@@ -1495,12 +1495,22 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                 }
             }
         }
+        // Hits per kind: "3 messages said it" and "2,000 lines hold a
+        // github.com link" are different counts, and the row shows the one
+        // its line is about.
+        let mut by_field = serde_json::Map::new();
+        for (part, agg) in parts.iter().zip(each.iter()) {
+            let k = if matches!(part, Part::Text(_)) { "text" } else { "link" };
+            let n = by_field.get(k).and_then(|v| v.as_u64()).unwrap_or(0) + agg.hits as u64;
+            by_field.insert(k.into(), json!(n));
+        }
         sessions.push(json!({
             "sessionId": sid,
             "account": account,
             "project": project,
             "score": a.best,
             "hits": a.hits,
+            "hitsByField": by_field,
             "firstHitAt": iso(a.first_ts),
             "lastHitAt": iso(a.last_ts),
             "snippets": snippets,
@@ -2388,6 +2398,9 @@ mod tests {
         e.write("s3", &lines(&[tool_result("https://example.com/x")]));
         e.update();
         assert_eq!(e.link_sessions("billing", &["example.com/x"]), ["s1"]);
+        let r = e.link_search("billing", &["example.com/x"]);
+        assert_eq!(r["sessions"][0]["hitsByField"], json!({"text": 1, "link": 1}));
+        assert_eq!(r["sessions"][0]["hits"], 2);
         // A link is not text: `text:` does not see the tool result.
         assert!(e.sessions("example").is_empty());
     }
