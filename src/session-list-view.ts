@@ -32,7 +32,7 @@
  */
 
 import type { SessionList, SessionListMember } from './session-lists';
-import { groupRowsBy, projectGroupKey, RowGroup } from './row-groups';
+import { foldedRowCount, groupRowsBy, projectGroupKey, RowGroup } from './row-groups';
 import { compareGroupNames, groupKeyOf } from './pin-groups';
 import { isMinorSession } from './session-search';
 
@@ -182,6 +182,13 @@ export interface ListView {
    * unless `groupByProject` is on and the list is groupable.
    */
   projectGroups: RowGroup[];
+  /**
+   * How many rows the list has: `displayedSessions` plus the rows folded
+   * under a collapsed project header. What a count beside the list reports.
+   */
+  listedCount: number;
+  /** The folded part of `listedCount`. */
+  foldedCount: number;
 }
 
 /**
@@ -562,5 +569,7 @@ export const buildSessionListView = ({
     groupPinned,
     canGroupPins,
     projectGroups,
+    listedCount: displayedSessions.length + foldedRowCount(projectGroups),
+    foldedCount: foldedRowCount(projectGroups),
   };
 };

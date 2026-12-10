@@ -1611,6 +1611,8 @@ function SwitcherApp() {
     listViewActive,
     canGroupPins,
     projectGroups,
+    listedCount,
+    foldedCount,
   } = buildSessionListView({
     sessions: scopedSessions,
     allSessions,
@@ -4096,15 +4098,17 @@ function SwitcherApp() {
             <span style={{ color: THEME.text.secondary, fontSize: '12px', whiteSpace: 'nowrap' }}>
               {/* Scoped modes must report what is on screen — an unscoped
                   count next to a filtered list reads as a bug. */}
+              {/* Rows folded under a project header count as listed (#153
+                  folds are a view, not a filter), and the fold is named. */}
               {listViewActive && viewingList
-                ? `${displayedSessions.length} of ${viewingList.members.length} in list`
+                ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
                 : liveOnlyActive
                   ? // The chip already carries the live count; repeating it
                     // here read as a second, disagreeing number. Show the
                     // memory of what is listed, and a count only when a
                     // search has narrowed the list.
                     isSearchingSessions
-                    ? `${displayedSessions.length} of ${liveCount} · ${formatMb(displayedRssKb)}`
+                    ? `${listedCount} of ${liveCount}${foldedCount ? ` (${foldedCount} folded)` : ''} · ${formatMb(displayedRssKb)}`
                     : formatMb(displayedRssKb)
                   : (() => {
                       const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;

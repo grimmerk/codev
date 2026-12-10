@@ -80,6 +80,14 @@ export const groupRowsBy = <T extends GroupableRow>(
 };
 
 /**
+ * Rows that are in the list but folded under a collapsed header: shown in
+ * the sense that matters for a count ("12 of 50 in list"), though not
+ * rendered. A count that left them out read as sessions gone missing.
+ */
+export const foldedRowCount = (groups: RowGroup[]): number =>
+  groups.reduce((n, g) => n + (g.collapsed ? g.count : 0), 0);
+
+/**
  * The project key of a row, first cut (#153): the folder name the row shows
  * (`projectName`), else the last segment of `project`. Two folders with the
  * same name (`~/git/app` and `~/work/app`) share a group, as they share the
