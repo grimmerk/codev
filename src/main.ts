@@ -128,7 +128,7 @@ import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
 import {
-  isReadableTranscriptPath,
+  isReadableTranscriptFile,
   readTranscriptPage,
   readTranscriptTail,
 } from './transcript-pages';
@@ -3569,7 +3569,7 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
 // ── Conversation view (⌘O): transcript pages and replies ──────────────────
 // The renderer gets the transcript path from the first page and passes it
 // back for "load earlier" and the tail poll; every read re-checks that the
-// path is a transcript (isReadableTranscriptPath), so these are not
+// path is a transcript (isReadableTranscriptFile, symlinks resolved), so these are not
 // read-any-file calls.
 const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
 
@@ -3598,7 +3598,7 @@ ipcMain.handle(
           archived = true;
         }
       }
-      if (!file || !isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) {
+      if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
         return { path: null, page: null };
       }
       return { path: file, page: readTranscriptPage(file), archived };
@@ -3610,7 +3610,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
   try {
     return readTranscriptPage(file, { before });
@@ -3621,7 +3621,7 @@ ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) =>
 });
 
 ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptPath(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
+  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
   if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
   try {
     return readTranscriptTail(file, after);
