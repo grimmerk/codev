@@ -218,6 +218,11 @@ describe('runArchive', () => {
     expect(createArchiveIndex(root).find([main.dir], ID_OLD)?.restorePath).toBe(src);
     expect(createArchiveIndex(root).find([main.dir + '/'], ID_OLD)?.restorePath).toBe(src);
     expect(archiveArgs([main], readArchiveAccounts(root))).toEqual(['--archive', `main=${path.join(root, 'main')}`]);
+    // The app's index update passes its dir as written, too.
+    expect(archiveArgs([{ ...main, dir: main.dir + '/' }], readArchiveAccounts(root))).toEqual([
+      '--archive',
+      `main=${path.join(root, 'main')}`,
+    ]);
     // An account.json written before keys were normalised still matches.
     const meta = path.join(root, 'main', 'account.json');
     fs.writeFileSync(meta, JSON.stringify({ dir: main.dir + '/', label: 'main' }));
