@@ -116,9 +116,14 @@ is cut exactly the way the text was:
   "session id" and matches only that order.
 - **CJK** (Han, kana, Hangul, bopomofo): overlapping bigrams — `上限值` is `上限` `限值` at
   consecutive positions. A query of two or more CJK characters becomes a phrase of its bigrams,
-  so it matches that exact run: `上限改成` finds "把上限改成 50", `上改` does not.
+  so it matches that exact run: `上限改成` finds "把上限改成 50", `上改` does not. Two separate
+  runs sit one position apart, so `上限值` does not match `上限，限值` (whose bigrams would
+  otherwise be adjacent). The katakana middle dot `・` separates runs like other punctuation.
 - **Tokens over 64 bytes are dropped** — base64, minified code and hashes, never typed into a
-  search box.
+  search box. A dropped token keeps its position, so `"billing retry"` does not match
+  `billing <70 letters of base64> retry`. A query word over 64 bytes cannot match anything, so
+  the query returns no sessions and names the word in `unsearchable` (it is not silently
+  dropped from the AND).
 
 Why bigrams and not a dictionary segmenter (jieba, lindera): no dictionary to ship, no guessing
 at word boundaries in mixed English/Chinese technical text, and the plan (§5.2) had already
@@ -139,12 +144,16 @@ D2 — per transcript, on every update
 ② no state yet ............................ NEW: read from byte 0
 ③ inode changed, or size < indexed offset . REINDEX: delete its documents, read from 0
 ④ size and mtime unchanged ................ UNCHANGED: read nothing
+④a same size, new mtime ................... REINDEX: bytes changed in place (nothing was
+     appended), and not necessarily in the last line
 ⑤ otherwise: the last indexed line still identical (hash of it, up to 4 KB)?
      yes → APPEND: read from the indexed offset
      no  → REINDEX
 ⑥ read whole lines only; a last line without its newline is left for next time
+     (an archived copy is finished, so its last line is read with or without one)
 ⑦ state on disk but file gone ............. delete its documents,
-     unless an archived copy exists (--archive, §6.1)
+     unless an archived copy exists (--archive, §6.1), or its directory
+     could not be listed this run (counted in "unscanned"; nothing deleted)
 ```
 
 - **State lives in tantivy's commit payload**, so documents and the offsets that say which
@@ -180,7 +189,8 @@ for every account that has an archive directory, found with `readArchiveAccounts
 D2a — a transcript that is not on disk, with --archive
 ① no archived copy ....................................... delete its documents (⑦)
 ② copy found: read the uncompressed size from its zstd frame header (18 bytes, no decompression)
-③ indexed from the transcript, and that size equals the size the index last read
+③ indexed from the transcript, that size equals the size the index last read, the copy's
+   mtime equals (to the second) the transcript's mtime when it was read, and every line was read
      → KEPT: documents stay, nothing is read; the state now points at the copy
 ④ indexed from this same copy (same inode, mtime, size) .. UNCHANGED
 ⑤ never indexed .......................................... NEW: decompress and read it whole
@@ -194,6 +204,10 @@ D2a — a transcript that is not on disk, with --archive
   size, so its files always record it (the same field it uses to tell a fresh copy, rule 4 of
   `transcript-archive.ts`); a copy without one is read rather than trusted. Equality, not
   "at least", because a copy larger than what was indexed holds lines the index has not seen.
+  Size alone is not enough: a transcript rewritten in place with the same length, then archived
+  and deleted before the next update, has a copy of the same size holding other text. The
+  archiver gives each copy its source's mtime, so a matching mtime ties the copy to the version
+  that was indexed.
 - **Reading a copy** uses the `zstd` crate's streaming decoder. tantivy already depends on that
   crate (through `tantivy-sstable`), so it adds no new C build and no new package to
   `Cargo.lock`; the release binary grew by 66 KB (6.09 → 6.15 MB).
@@ -201,8 +215,8 @@ D2a — a transcript that is not on disk, with --archive
   the file on disk is read again from byte 0 (its inode differs from the copy's), once.
 - Documents of an archived transcript keep the transcript's own path, account and session id, so
   a search hit opens it the way any other hit is opened (the viewer and resume already fall back
-  to the archive). A session only in the archive also counts as "on disk" for the `/branch` rule
-  of §4.
+  to the archive). A session only in the archive does NOT count as "on disk" for the `/branch`
+  rule of §4: the copy may predate the message the branch copied, so the branch keeps its copy.
 - Deleting a copy, or turning the archive's directory away (no `--archive`), removes the
   documents at the next update, as ⑦ always did.
 
@@ -296,7 +310,9 @@ release build, a second language for contributors, and one more binary to sign.
 ## 11. Packaging and CI
 
 - `prebuild.sh` runs `cargo build --release --locked` when cargo is installed and warns when it
-  is not; `forge.config.ts` adds `native/codev-index/target/release/codev-index` to
+  is not. `Cargo.toml` declares `rust-version` (1.90: `File::try_lock` needs 1.89, and the
+  locked ordered-float declares 1.90); prebuild checks it first and stops with "needs Rust 1.90
+  or newer … run `rustup update stable`" rather than failing inside a dependency; `forge.config.ts` adds `native/codev-index/target/release/codev-index` to
   `extraResource` when it exists, so it ships as `CodeV.app/Contents/Resources/codev-index`.
   The app finds it at `process.resourcesPath`; the CLI at `Resources/cli/../codev-index`.
 - Signing: `sign-notarize.sh` signs it with the hardened runtime like the other bundled
@@ -316,11 +332,13 @@ release build, a second language for contributors, and one more binary to sign.
 ## 12. Known limits and follow-ups
 
 - A one-character Chinese / Japanese query only matches the character standing alone (§5).
-- A `/branch` copy whose source transcript is deleted later stays unindexed until the copy's
-  own file is rewritten (its copied lines were skipped while the source existed). With the
-  archive, a source whose copy is kept keeps its own documents, so nothing is lost.
-- An archived copy that fails to decompress is reported in `failures` and tried again at every
-  update. An archive directory whose label has no `--root` is ignored.
+- A `/branch` copy's lines are skipped only while its source transcript is on disk, and the
+  state records which sources it skipped for (`forkParents`). When such a source leaves the
+  disk (deleted, or only in the archive), the branch is indexed again with its copies.
+- A file that fails to read (an archived copy that fails to decompress) is reported in
+  `failures` and `files.failed`, and tried again at every update; `complete` stays about the
+  time limit only. `codev session search` says when its refresh had failures. An archive
+  directory whose label has no `--root` is ignored.
 - No recency boost in ranking; no "jump to the match" in a reader yet (the byte offset is stored
   for it); Bash commands from tool calls are not searchable.
 - The Sessions tab shows at most 100 sessions per `text:` query.

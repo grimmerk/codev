@@ -19,7 +19,19 @@ fi
 # the app is built without it and `text:` search reports itself unavailable.
 if command -v cargo >/dev/null 2>&1
 then
-    echo "building native/codev-index (release)"
+    # Too old a toolchain fails deep in a dependency; say what is needed first.
+    need=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' native/codev-index/Cargo.toml)
+    have=$(cargo --version | awk '{print $2}')
+    if ! awk -v have="$have" -v need="$need" 'BEGIN {
+        split(have, h, "[.-]"); split(need, n, ".")
+        for (i = 1; i <= 3; i++) { if (h[i] + 0 > n[i] + 0) exit 0; if (h[i] + 0 < n[i] + 0) exit 1 }
+        exit 0 }'
+    then
+        echo "ERROR: native/codev-index needs Rust $need or newer; cargo here is $have."
+        echo "       Run 'rustup update stable' (or take cargo off PATH to build CodeV without full-text search)."
+        exit 1
+    fi
+    echo "building native/codev-index (release, Rust $have)"
     cargo build --release --locked --manifest-path native/codev-index/Cargo.toml || exit 1
 else
     echo "WARNING: cargo not found - building CodeV WITHOUT full-text transcript search (codev-index)"

@@ -1103,6 +1103,10 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             refreshed = true;
             if (u.complete === false) {
               note = 'the index is still being built (time limit reached) — run the search again for more';
+            } else if (u.files?.failed > 0) {
+              // Not a time limit: these files are retried at the next update.
+              const n = u.files.failed;
+              note = `${n} transcript${n === 1 ? '' : 's'} could not be read into the index; the next update tries again`;
             }
           }
         }

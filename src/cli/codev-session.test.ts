@@ -896,6 +896,16 @@ describe('codev session search', () => {
     expect(JSON.parse(r.stdout).index.note).toMatch(/updating the index/);
   });
 
+  it('notes files the refresh could not read, apart from a time limit', () => {
+    const { deps } = fakeIndex({
+      checkedAt: '2026-12-10T10:00:00.000Z',
+      update: { status: 0, stdout: '{"ok":true,"locked":false,"complete":true,"files":{"failed":2}}' },
+    });
+    const note = JSON.parse(runWith(deps, 'search', 'retry').stdout).index.note;
+    expect(note).toMatch(/2 transcripts could not be read/);
+    expect(note).not.toMatch(/time limit/);
+  });
+
   it('lists a hit whose session history does not know, with the account the index recorded', () => {
     const unknown = '44440000-eeee-4eee-8eee-000000000005';
     const { deps } = fakeIndex({ checkedAt: '2026-12-10T11:59:00.000Z', hits: [hit(unknown, 'main', app)] });

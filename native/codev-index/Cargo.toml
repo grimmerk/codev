@@ -2,6 +2,10 @@
 name = "codev-index"
 version = "0.1.0"
 edition = "2021"
+# The floor is the highest of: this crate (`File::try_lock`, 1.89) and the
+# locked dependencies (ordered-float 5.5 declares 1.90). prebuild.sh checks
+# it before building, with a message that says what to do.
+rust-version = "1.90"
 description = "Full-text index over Claude Code session transcripts, for CodeV"
 license = "MIT"
 publish = false
