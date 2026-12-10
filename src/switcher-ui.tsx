@@ -58,6 +58,7 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
+import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
 import {
   cycleTab,
   readShowProjectsTab,
@@ -885,6 +886,23 @@ function SwitcherApp() {
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessions, setSessions] = useState<ListViewSession[]>([]);
   const [selectedSessionIndex, setSelectedSessionIndex] = useState(-1);
+  // Row density (src/row-density.ts): compact rows open their preview lines
+  // on the row the KEYBOARD selected, never on a hover-selected one.
+  const [rowDensity, setRowDensity] = useState<RowDensity>(() => readRowDensity(window.localStorage));
+  useEffect(() => {
+    const onChange = (e: Event) => setRowDensity((e as CustomEvent<RowDensity>).detail === 'comfortable' ? 'comfortable' : 'compact');
+    window.addEventListener(ROW_DENSITY_EVENT, onChange);
+    return () => window.removeEventListener(ROW_DENSITY_EVENT, onChange);
+  }, []);
+  const [expandedIndex, setExpandedIndex] = useState(-1);
+  const hoverSelectRef = useRef(false);
+  useEffect(() => {
+    if (hoverSelectRef.current) {
+      hoverSelectRef.current = false;
+      return;
+    }
+    setExpandedIndex(selectedSessionIndex);
+  }, [selectedSessionIndex]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const [customTitles, setCustomTitles] = useState<Record<string, string>>({});
   const [branches, setBranches] = useState<Record<string, string>>({});
@@ -1749,6 +1767,13 @@ function SwitcherApp() {
   const waitingCount = [...liveSessionIds()].filter(
     (id) => sessionStatuses[id] === 'needs-attention',
   ).length;
+  const previewOpenFor = (session: any, index: number) =>
+    showsPreviewLines({
+      density: rowDensity,
+      searching: isSearchingSessions,
+      keyboardSelected: index === expandedIndex,
+      waiting: !!session.isActive && sessionStatuses[session.sessionId] === 'needs-attention',
+    });
   const toggleWaitingScope = () =>
     setSessionSearchText(sessionSearchValue.trim() === 'is:waiting' ? '' : 'is:waiting');
   // Swap and pressure level from the live report. A chip only when the
@@ -4886,14 +4911,20 @@ function SwitcherApp() {
                     cursor: 'pointer',
                     transition: 'background-color 0.15s',
                   }}
-                  onMouseEnter={() => { if (!ignoreMouseEnterRef.current) setSelectedSessionIndex(index); }}
+                  onMouseEnter={() => {
+                    if (ignoreMouseEnterRef.current || index === selectedSessionIndex) return;
+                    hoverSelectRef.current = true;
+                    setSelectedSessionIndex(index);
+                  }}
                 >
                   {/* Fixed-width dot container for alignment. Its tooltip,
                       only for the Term tab's session while its program
                       reports over OSC 7501: the state and the program's own
                       line (the turn summary, the question it waits on). */}
                   <div
-                    style={{ width: '14px', flexShrink: 0, paddingTop: '4px' }}
+                    // The dot centres on the title line (20px), whatever the
+                    // row's height below it.
+                    style={{ width: '14px', flexShrink: 0, height: '20px', display: 'flex', alignItems: 'center' }}
                     data-tip={(session.isActive && programStatusTip(statusEntries[session.sessionId])) || undefined}
                   >
                     {session.isActive && (() => {
@@ -5252,6 +5283,7 @@ function SwitcherApp() {
                         session.firstUserMessage,
                         session.lastUserMessage,
                       );
+                      if (!previewOpenFor(session, index)) return null;
                       // A first prompt that is a slash command (`/effort`,
                       // `/rename …`) or repeats the title says nothing new.
                       const rowTitle = (customTitles[session.sessionId] || session.__listMember?.title || '').trim();
@@ -5593,6 +5625,7 @@ function SwitcherApp() {
                         );
                       }
                       if (!sessionPreview.assistantReply) return null;
+                      if (!previewOpenFor(session, index)) return null;
                       const reply = assistantResponses[session.sessionId] || captured?.lastAssistantMessage;
                       if (!reply) return null;
                       return (

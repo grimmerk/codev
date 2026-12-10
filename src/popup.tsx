@@ -18,6 +18,7 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
+import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
 import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import {
@@ -173,6 +174,7 @@ const PopupDefaultExample = ({
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const [defaultSwitcherMode, setDefaultSwitcherMode] = useState('projects');
   const [showProjectsTab, setShowProjectsTabSetting] = useState(() => readShowProjectsTab(window.localStorage));
+  const [rowDensity, setRowDensitySetting] = useState<RowDensity>(() => readRowDensity(window.localStorage));
   const [idePreference, setIdePreference] = useState('VSCode');
   const [leftClickBehavior, setLeftClickBehavior] =
     useState('switcher_window');
@@ -1081,6 +1083,31 @@ const PopupDefaultExample = ({
           {/* Sessions tab */}
           {settingsTab === 'sessions' && (
           <div style={{ padding: '4px 0' }}>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="Compact: one line per row; the preview lines below open on the row you select with the keyboard, on a session waiting for you, and on every row while searching. Comfortable: every row shows them."
+              >
+                Rows
+              </span>
+              <select
+                value={rowDensity}
+                onChange={(e) => {
+                  const value: RowDensity = e.target.value === 'comfortable' ? 'comfortable' : 'compact';
+                  setRowDensitySetting(value);
+                  try {
+                    localStorage.setItem(ROW_DENSITY_KEY, value);
+                  } catch {
+                    // Best effort, like the switcher's own chips.
+                  }
+                  window.dispatchEvent(new CustomEvent(ROW_DENSITY_EVENT, { detail: value }));
+                }}
+                style={selectStyle}
+              >
+                <option value="compact">Compact — preview on the selected row</option>
+                <option value="comfortable">Comfortable — preview on every row</option>
+              </select>
+            </div>
             <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
               Session Preview — the lines under each row's title
             </div>
