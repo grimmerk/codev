@@ -14,7 +14,8 @@
  * user / assistant messages — every text field capped, so a 30-session list
  * stays a few tens of KB.
  *
- * Store: ~/.config/codev/session-lists.json, beside the marks store, using
+ * Store: session-lists.json in `currentConfigDir()` (~/.config/codev, or
+ * ~/.config/codev-<name> in a test instance), beside the marks store, using
  * the same authoritative-read / atomic-write / directory-watch machinery
  * (`atomic-json-store.ts`). Pure helpers first, fs wrappers below.
  */

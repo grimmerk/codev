@@ -1,6 +1,7 @@
 /**
  * Remote-access settings, including the pairing secret, in
- * ~/.config/codev/remote-access.json with mode 0600 (owner read/write only).
+ * ~/.config/codev/remote-access.json (~/.config/codev-<name>/ in a test
+ * instance, `CODEV_INSTANCE`) with mode 0600 (owner read/write only).
  * Kept out of electron-settings on purpose: that file is world-readable by
  * default and the token must not be.
  */

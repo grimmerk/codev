@@ -16,6 +16,9 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tantivy = "0.27"
+# Already built for tantivy (tantivy-sstable): no new C build. Reads the
+# transcript archive (src/cli/transcript-archive.ts).
+zstd = { version = "0.14", default-features = false }
 
 [profile.release]
 lto = "thin"

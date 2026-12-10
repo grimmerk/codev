@@ -87,6 +87,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('set-transcript-archive-enabled', enabled),
   getSessionStatuses: () => ipcRenderer.invoke('get-session-statuses'),
   onSessionStatusesUpdated: (callback: any) => ipcRenderer.on('session-statuses-updated', callback),
+  // Notch pill (issue #118): the setting, and the pill window's own channel
+  getNotchPillEnabled: () => ipcRenderer.invoke('get-notch-pill-enabled'),
+  setNotchPillEnabled: (enabled: boolean) => ipcRenderer.send('set-notch-pill-enabled', enabled),
+  notchPill: {
+    onState: (callback: (view: unknown) => void) =>
+      ipcRenderer.on('notch-pill-state', (_e: unknown, view: unknown) => callback(view)),
+    onPlacement: (callback: (p: unknown) => void) =>
+      ipcRenderer.on('notch-pill-placement', (_e: unknown, p: unknown) => callback(p)),
+    open: (sessionId: string) => ipcRenderer.send('notch-pill-open', sessionId),
+    setInteractive: (on: boolean) => ipcRenderer.send('notch-pill-interactive', on),
+  },
 
   // Session pin/hide marks
   getSessionMarks: () => ipcRenderer.invoke('get-session-marks'),

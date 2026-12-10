@@ -90,6 +90,7 @@ import {
   createArchiveIndex,
   materializeForView,
   MEASURED_RATIO,
+  readArchiveAccounts,
   restoreTranscript,
   runArchive,
 } from './transcript-archive';
@@ -258,7 +259,10 @@ const clip = (s: string, max: number): string => {
  * The accounts of a machine with no CodeV registry — a user of the standalone
  * CLI who never ran the app, or one with a single account: `~/.claude`, plus
  * the account `CLAUDE_CONFIG_DIR` names when it is set to another directory
- * (the shell is inside that account). Pure; the caller drops missing dirs.
+ * (the shell is inside that account). Writes nothing, but reads the file
+ * system: both paths are resolved with realpath, so a `CLAUDE_CONFIG_DIR`
+ * that links to `~/.claude` is not listed twice. The caller drops missing
+ * dirs.
  */
 export const fallbackAccounts = (
   home: string,
@@ -1090,7 +1094,8 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         let note: string | null = null;
         let refreshed = false;
         if (indexAgeMs(stats?.indexCheckedAt, now) > STALE_AFTER_MS || stats?.indexComplete === false) {
-          const up = ft.run(updateArgs(dir, accounts, 20), 45_000);
+          const archiveDirs = readArchiveAccounts((deps.archiveRoot ?? archiveRoot)());
+          const up = ft.run(updateArgs(dir, accounts, 20, archiveDirs), 45_000);
           const u = up.status === 0 ? json(up.stdout) : null;
           if (!u) note = `the index could not be updated: ${reason(up.stderr)}`;
           else if (u.locked) note = 'CodeV is updating the index right now; the newest messages may be missing';

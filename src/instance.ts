@@ -6,7 +6,7 @@
  *   CODEV_INSTANCE=<name>   turns it on. <name> is 1–32 of [a-z0-9-].
  *   CODEV_SERVER_PORT=<n>   overrides the test instance's server port.
  *
- * Unset (or empty) CODEV_INSTANCE is the normal app, and every value below is
+ * Unset, empty or blank (whitespace only) CODEV_INSTANCE is the normal app, and every value below is
  * exactly what the app used before this module existed (port 55688, userData
  * `~/Library/Application Support/CodeV`, stores in `~/.config/codev`).
  *
@@ -26,19 +26,27 @@ export const SERVER_PORT_ENV = 'CODEV_SERVER_PORT';
 export const DEFAULT_SERVER_PORT = 55688;
 
 /** Test instances without CODEV_SERVER_PORT get a port in this range, derived
- * from the name, so two test instances with different names do not collide. */
+ * from the name. Two names share a port about once in 100 pairs (the hash is
+ * taken modulo 100): give one of them CODEV_SERVER_PORT. */
 export const TEST_PORT_BASE = 55700;
 export const TEST_PORT_SPAN = 100;
+
+/** Remote Access's default local port (`DEFAULT_LOCAL_PORT` in
+ * src/remote-access/config.ts, which imports this module), inside the range
+ * above: the installed app binds it while Remote Access is on, so the name
+ * that would get it is given the port just past the range instead. */
+export const REMOTE_ACCESS_DEFAULT_PORT = 55790;
 
 type Env = Record<string, string | undefined>;
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
- * The instance name, or null for the normal app. Throws on a value that is
- * set but unusable: the name goes into a directory name and a port choice,
- * and silently falling back to the normal app would make the test instance
- * write the real stores — the one thing this mode exists to prevent.
+ * The instance name, or null for the normal app (unset, empty or blank).
+ * Throws on any other value that is unusable: the name goes into a directory
+ * name and a port choice, and silently falling back to the normal app would
+ * make the test instance write the real stores — the one thing this mode
+ * exists to prevent.
  */
 export const instanceName = (env: Env): string | null => {
   const raw = env[INSTANCE_ENV];
@@ -70,7 +78,8 @@ const fnv1a = (s: string): number => {
  *
  * Normal app: always 55688 (CODEV_SERVER_PORT is ignored, so a stray export
  * in a shell cannot move the real app's server). Test instance:
- * CODEV_SERVER_PORT when set, else 55700 + hash(name) % 100.
+ * CODEV_SERVER_PORT when set, else 55700 + hash(name) % 100 (55800 for the
+ * name that would get Remote Access's 55790).
  */
 export const serverPort = (env: Env): number => {
   const name = instanceName(env);
@@ -90,7 +99,8 @@ export const serverPort = (env: Env): number => {
     }
     return n;
   }
-  return TEST_PORT_BASE + (fnv1a(name) % TEST_PORT_SPAN);
+  const derived = TEST_PORT_BASE + (fnv1a(name) % TEST_PORT_SPAN);
+  return derived === REMOTE_ACCESS_DEFAULT_PORT ? TEST_PORT_BASE + TEST_PORT_SPAN : derived;
 };
 
 export const serverUrl = (port: number): string => `http://localhost:${port}`;
@@ -103,7 +113,8 @@ export const DEV_LOGGER_PORT_ENV = 'CODEV_DEV_LOGGER_PORT';
  * dev server, default 3000; log viewer, default 9000). It has no fallback when
  * a port is taken, so a second `yarn start` fails. Normal runs keep Forge's
  * defaults; a test instance gets 3100/9100 + hash(name) % 100, or
- * CODEV_DEV_PORT / CODEV_DEV_LOGGER_PORT.
+ * CODEV_DEV_PORT / CODEV_DEV_LOGGER_PORT. The two, and the server port, must
+ * differ: Forge would start, then fail to bind the second one.
  */
 export const devServerPorts = (env: Env): { port: number; loggerPort: number } => {
   const name = instanceName(env);
@@ -118,10 +129,18 @@ export const devServerPorts = (env: Env): { port: number; loggerPort: number } =
     }
     return n;
   };
-  return {
+  const ports = {
     port: pick(DEV_PORT_ENV, 3100 + slot),
     loggerPort: pick(DEV_LOGGER_PORT_ENV, 9100 + slot),
   };
+  const server = serverPort(env);
+  if (ports.port === ports.loggerPort || ports.port === server || ports.loggerPort === server) {
+    throw new Error(
+      `${DEV_PORT_ENV}=${ports.port}, ${DEV_LOGGER_PORT_ENV}=${ports.loggerPort} and the ` +
+        `server port ${server} must all differ`,
+    );
+  }
+  return ports;
 };
 
 /**

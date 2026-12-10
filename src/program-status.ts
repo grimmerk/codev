@@ -97,8 +97,12 @@ export const handleProgramStatusOsc = (
     io.reply(PROBE_REPLY);
     return true;
   }
-  // A UTF-16 length over the byte cap means more bytes than the cap too.
-  if (data.length > MAX_PAYLOAD_BYTES) return true;
+  // Counted in UTF-8 bytes, as main counts them: a UTF-16 length undercounts
+  // non-ASCII text up to three times. The length test first skips encoding a
+  // payload that is over the cap either way.
+  if (data.length > MAX_PAYLOAD_BYTES || new TextEncoder().encode(data).length > MAX_PAYLOAD_BYTES) {
+    return true;
+  }
   io.forward(data);
   return true;
 };

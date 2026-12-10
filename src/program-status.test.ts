@@ -156,6 +156,10 @@ describe('handleProgramStatusOsc', () => {
 
   it('drops an oversize payload before it crosses IPC', () => {
     expect(run('x'.repeat(MAX_PAYLOAD_BYTES + 1))).toEqual({ consumed: true, replies: [], forwarded: [] });
+    // Under the cap in UTF-16 units, three times over it in UTF-8 bytes.
+    const wide = `state=done:pad=${'茶'.repeat(MAX_PAYLOAD_BYTES - 20)}`;
+    expect(wide.length).toBeLessThan(MAX_PAYLOAD_BYTES);
+    expect(run(wide).forwarded).toEqual([]);
   });
 });
 

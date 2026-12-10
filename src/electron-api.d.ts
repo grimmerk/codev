@@ -178,6 +178,15 @@ interface IElectronAPI {
   ) => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
   getSessionStatuses: () => Promise<Record<string, string | null>>;
   onSessionStatusesUpdated: (callback: IpcCallback) => void;
+  // Notch pill (issue #118)
+  getNotchPillEnabled: () => Promise<boolean>;
+  setNotchPillEnabled: (enabled: boolean) => void;
+  notchPill: {
+    onState: (callback: (view: import('./notch-pill').PillView) => void) => void;
+    onPlacement: (callback: (p: { notched: boolean }) => void) => void;
+    open: (sessionId: string) => void;
+    setInteractive: (on: boolean) => void;
+  };
 
   // Session pin/hide marks
   getSessionMarks: () => Promise<{

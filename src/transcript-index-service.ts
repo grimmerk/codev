@@ -15,6 +15,7 @@ import { ChildProcess, execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 
+import { archiveRoot, readArchiveAccounts } from './cli/transcript-archive';
 import {
   findIndexBinary,
   FullTextResult,
@@ -89,7 +90,9 @@ export const runTranscriptIndexUpdate = (
   return new Promise((resolve) => {
     const child = execFile(
       binary as string,
-      updateArgs(indexDir, accounts),
+      // The archive's account directories are read at each run: archiving
+      // may have started since the last one.
+      updateArgs(indexDir, accounts, undefined, readArchiveAccounts(archiveRoot())),
       { timeout: UPDATE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         updating = null;

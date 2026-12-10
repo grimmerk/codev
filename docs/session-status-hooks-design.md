@@ -8,7 +8,7 @@ Show active session status (working / idle / needs-attention) via colored dots i
 
 | Status | Dot Color | Meaning | Trigger |
 |---|---|---|---|
-| **Working** | Orange `#E8956A` (pulse animation) | Claude is processing | `UserPromptSubmit` hook |
+| **Working** | Orange `#E8956A` (pulse animation) | Claude is processing | `UserPromptSubmit` hook; `PostToolBatch` once a permission request is answered (see "Clearing needs-attention") |
 | **Idle** | Green `#66BB6A` | Waiting for user input | `Stop` hook |
 | **Needs attention** | Orange `#FFA726` | Permission prompt or question | `PermissionRequest` hook, or pending `AskUserQuestion` |
 | **Active (unknown)** | Purple `#CE93D8` | Running but no hook data yet | Detected via `sessions/*.json` but no status file |
@@ -92,6 +92,12 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
         "matcher": "",
         "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook.sh", "timeout": 5 }]
       }
+    ],
+    "PostToolBatch": [
+      {
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook.sh", "timeout": 5 }]
+      }
     ]
   }
 }
@@ -99,12 +105,37 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
 
 ### Hook script (`~/.claude/codev-status-hook.sh`)
 
-Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh` on every app start (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it only reads what the installed app's hook produces. What it does:
+Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh` on every app start (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
 
 1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id. Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
 2. For a VS Code session (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`), appends the session to `vscode-sessions.jsonl` once.
-3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` → `idle`, `PermissionRequest` → `needs-attention`, anything else → `unknown`; `SessionEnd` deletes the status file instead.
-4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file.
+3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` → `idle`, `PermissionRequest` → `needs-attention`, anything else → `unknown`; `SessionEnd` deletes the status file instead. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
+4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file. A `needs-attention` also names the agent that raised it, right after the status: `{"status":"needs-attention","agent":"<agent_id, empty for the main thread>",…}`.
+
+It reads only the first 16 KB of its input. Every field it uses (`session_id`, `cwd`, `agent_id`, `hook_event_name`) comes before the end of `hook_event_name`, and a path is at most 1 KB on macOS. `read` takes one byte per system call from a pipe, and a `PostToolBatch` input carries its tools' output (up to about 100 KB for a large `Read`): with the whole input read, a 100 KB batch took 72 ms at the median and a 1 MB one 610 ms on a loaded machine. Claude Code does not mind a hook that leaves the rest of its input unread (checked on 2.1.341 with a hook that read 300 bytes of a large `Read` batch: status 0, no error in the debug log).
+
+### Clearing needs-attention (`PostToolBatch`)
+
+Until this change nothing set a session back to `working` after a permission request was answered: the dot, and the notch pill, kept saying "needs you" until the turn ended (`Stop`) or the next prompt. Claude Code has no hook that fires at the moment a request is approved. Measured on Claude Code 2.1.341 with a logging hook in a throw-away `claude -p` session, a hook answering the request:
+
+```text
+approved:  PreToolUse → PermissionRequest → (tool runs) → PostToolUse → PostToolBatch (+0.4 s)
+denied:    PreToolUse → PermissionRequest → PostToolBatch
+subagent:  the same events, with "agent_id" in the input
+```
+
+`PreToolUse` fires before the request, so it cannot clear it. `PostToolUse` fires once per tool when a tool succeeds; it does not fire for a denied request, and in a batch of parallel calls one call can finish while another still waits for an answer. `PostToolBatch` fires once per batch, after every call in it has resolved — approved and run, failed, or denied — and before Claude Code calls the model again. That is the moment the session is working again, so it is the event registered, and it fires fewer times than `PostToolUse`.
+
+The rule, in the script: on `PostToolBatch`, read the status file with bash's own `read` (no process). Unless it says `needs-attention` and was raised by the same agent (`agent_id` of the event equals the file's `agent`; both empty for the main thread), exit without writing. Otherwise write `working`. Why the agent check: a background subagent keeps running tool batches while the main thread waits for an answer, and the main thread keeps working while a background subagent waits; neither must clear the other's request. Why nothing but `needs-attention` is touched: a background subagent's batch can arrive after the main thread's `Stop` (seen in the measurement above), and it must not turn an idle session back to working. A `needs-attention` without an `agent` field (written by the app's startup scan, or by the hook before this change) counts as the main thread's.
+
+`agent_id` is read only from the part of the input before `"hook_event_name"`, where Claude Code puts it: the tool calls come after it and may hold a key of the same name.
+
+Known limits:
+
+- The clear comes when the approved tool **finishes**: a long command keeps the session at `needs-attention` while it runs. No hook fires earlier.
+- Two requests waiting at once, from the main thread and a subagent, are one status file: the later one is recorded, and its answer clears the status while the other may still wait.
+- A Claude Code version without `PostToolBatch` gets no clearing (the earlier behaviour).
+- `PostToolBatch` does not refresh the timestamp of a `working` file, so a turn longer than ten minutes still turns green early under the stale-working rule (`src/session-dot-status.ts`). Refreshing it would cost a `date` and an `mv` per batch.
 
 **It starts as few processes as it can, because Claude Code waits for it.** A command hook runs before Claude Code goes on — for `UserPromptSubmit`, before the prompt is sent — and is dropped after its `timeout` (5 s here). Until 1.0.101 the script started about 20 processes per event (`cat`, then `echo | grep | head | cut` for each of the three fields, `sed` for the cwd, `mkdir`, `date`, `mv`). On a machine short of memory each process start can take hundreds of ms: measured at a 1-minute load of 12 on 10 cores, the old script took 726 ms at the median per event (p90 904 ms), and on a heavily loaded day it passed the 5 s timeout, so Claude Code printed `UserPromptSubmit hook … timed out after 5s` and the status may not have been written. It now reads the input with bash's own `read`, matches the fields with `[[ =~ ]]`, and starts only `date` and `mv` for a status write (plus `mkdir` the first time; `SessionEnd` starts only `rm`): 109 ms at the median (p90 154 ms) under the same load. It is written for macOS's `/bin/bash` 3.2, which has no `$EPOCHSECONDS`, hence `date`. Its output is the same as before for the same input; `src/session-status-hooks.test.ts` runs a status write, in a terminal and in VS Code, with only `date` and `mv` on the `PATH`, and `SessionEnd` with only `rm`.
 
@@ -134,6 +165,7 @@ In popup.tsx, under General:
 - **Session Status** toggle (default: ON)
   - ON: installs hooks + hook script, starts fs.watch
   - OFF: removes hooks + hook script, stops fs.watch, all dots revert to current behavior (purple = active)
+- **Notch pill when a session needs you** toggle (default: OFF; Settings → Sessions) — see "Notch pill" below
 
 ## Relationship with `detectActiveSessions`
 
@@ -208,6 +240,7 @@ claude-control uses the same hook mechanism with a similar script. Comparison:
 | UserPromptSubmit | ✓ | ✓ | → working |
 | PermissionRequest | ✓ | ✓ | → needs-attention |
 | SubagentStart | ✓ | ✓ | → working |
+| PostToolBatch | ✗ | ✓ | → working, only to clear the same agent's needs-attention |
 | PostToolUseFailure | ✓ | ✗ | Not added — tool failures aren't always severe; no separate error color needed yet |
 
 Key difference: claude-control keys status files by PID (`$PPID`), CodeV keys by sessionId. SessionId is more stable across resume cycles.
@@ -272,7 +305,7 @@ Claude Code sends `OSC 7501 ; ?` and then `CSI c` (DA1) as a sentinel. If the DA
 
 ### Which session, and when the record ends
 
-A report carries no session id. The Term tab has one pty, so the record belongs to the one registered `claude` process on that pty's tty. It never guesses. With no such process, or with two, the record stays unbound, and an unbound record changes no dot. The process is found with one `ps` listing and then cached; later reports re-read only its `sessions/<pid>.json`, because `/clear` and `/branch` move a running process to a new session id.
+A report carries no session id. The Term tab has one pty, so the record belongs to the one registered `claude` process on that pty's tty. It never guesses. With no such process, or with two, the record stays unbound, and an unbound record changes no dot. The process is found with one `ps` listing and then cached; later reports re-read only its `sessions/<pid>.json`, because `/clear` and `/branch` move a running process to a new session id. The `ps` runs again when the set of registered pids changes (in any account): a new one may be a second `claude` on the same tty, for example after the first was suspended with `⌃Z`, and two on the tty leave the record unbound. A second `claude` that reports before it writes its registration is still attributed to the first one until it registers.
 
 Only the root record (no `id`) is kept. Claude Code uses child records for background commands, monitors and MCP tasks; they describe work beside the turn, not the session's state.
 
@@ -298,6 +331,36 @@ The **Session Status** toggle in Settings still switches every dot off, this one
 ### When 7501 never arrives
 
 Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environment or in `settings.json` `env`), Claude Code does not send the probe and does not report. The hooks then remain the only source, as before. An environment variable exported in the Term tab does not override a `settings.json` `env` entry; a per-run `claude --settings '{"env":{"CLAUDE_CODE_DISABLE_TERMINAL_TITLE":"0"}}'` does. The same applies to older Claude Code (before 2.1.295) and to `claude -p`, which never reports.
+
+## Notch pill (issue #118)
+
+**What it is.** An opt-in pill at the top centre of the screen while at least one running session needs the user (Settings → Sessions → "Notch pill when a session needs you", off by default). It reads `● 2 need you · <newest title>`. A click switches to the newest waiting session; hovering lists up to five (title, how long it has waited, and for a Term-tab session the program's own line, such as the question it asks), each clickable. It disappears when nothing waits. It needs **Session Status** on: with it off there are no statuses, and the pill hides.
+
+**Where the statuses come from.** Exactly what the dots are drawn from: the hook status files merged with the Term tab's OSC 7501 record (`mergeTermStatus`, above), and the JSONL scan's statuses when the Sessions tab asks for them. Every place in `main.ts` that sends `session-statuses-updated` now goes through `publishStatuses`, which also hands the statuses to the pill, so the two cannot disagree. Like the renderer, the pill merges each update into what it knows (a watcher update does not carry the scanned statuses).
+
+**Which sessions count.** `status === 'needs-attention'` **and** the session's process is running (`detectActiveSessions`, the same detection as the Sessions tab, cached for 5 s). A status file outlives a session that ended without its SessionEnd hook, and a test instance never cleans the directory, so a file alone is not enough. Newest first by the status timestamp (the moment the session started waiting); equal timestamps are ordered by id, so the text does not flip between two updates. The running-session check spawns `ps`, so it runs only when some status says `needs-attention`, and while the pill is up it repeats every 10 s, to drop a session that was killed while it waited (no hook fires for that).
+
+**The title.** The first non-blank of: the custom or AI title (enrichment cache, else read back from the end of the transcript), the first prompt, the project folder, the id's first 8 characters. Shortened by code points (an emoji or CJK title is never cut in half): 40 characters in the pill, 60 in the list. Only the waiting sessions' titles are read.
+
+**The click.** The Sessions tab's own switch path (`handleOpenClaudeSession`, the `open-claude-session` handler, now a named function both callers use), with the session's pid, so the terminal is detected from the process exactly as for a click in the list. The renderer sends only a session id, and main acts only on an id the pill is currently showing.
+
+**The window.**
+
+| Requirement | How |
+|---|---|
+| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV |
+| Not in the Dock, ⌘-Tab or Mission Control | a panel; `hiddenInMissionControl: true`; `skipTaskbar` |
+| Above other windows, on every Space | `setAlwaysOnTop(true, 'status')` (the menu bar's level); `setVisibleOnAllWorkspaces(true, …)` |
+| Shown over full-screen apps | `visibleOnFullScreen: true`. Decided yes: a full-screen terminal or editor is where a session waiting in another terminal goes unnoticed, which is the pill's whole purpose. It covers a strip at the top centre of a full-screen app only while something waits. `skipTransformProcessType: true`, because without it Electron hides the Dock icon to get there, which would change the normal app mode |
+| Ignores the mouse outside the pill | the window (420 × 210, room for a five-row list) calls `setIgnoreMouseEvents(true, { forward: true })`; the page reports when the pointer enters and leaves the pill or its list, and main turns mouse input on and off accordingly |
+| Follows display changes | repositioned on `display-added`, `display-removed` and `display-metrics-changed` |
+| Text is never markup | the page builds text nodes only (titles and the program's line come from transcripts and terminals) |
+
+**Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill goes on the built-in display when its menu bar is 30 pt or taller, otherwise on the main display; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Measured in a test instance on a 16-inch MacBook Pro (built-in 1710 × 1107 at the left of a 4K main display): the window landed centred on the built-in display (centre x −855 = −1710 + 1710/2) at y = 157, right under its 38 pt menu bar.
+
+**Known limit (inherited from the hooks).** Approving a permission prompt fires no hook of its own: the session goes back to `working` (and leaves the pill) at the `PostToolBatch` that follows, when the approved tool has finished (see "Clearing needs-attention"). A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+
+**Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
 
 ## Phase Plan
 
