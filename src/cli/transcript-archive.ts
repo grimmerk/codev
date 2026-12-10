@@ -997,6 +997,13 @@ const decompressVerified = (archivePath: string): Buffer => {
   return data;
 };
 
+/**
+ * An archived transcript's bytes, decompressed in memory and checked against
+ * the size its header records. Throws when it cannot be read.
+ */
+export const readArchivedTranscript = (a: ArchivedTranscript): Buffer =>
+  decompressVerified(a.archivePath);
+
 export type RestoreResult =
   | { ok: true; path: string }
   | { ok: false; reason: 'exists' | 'error'; path: string; message: string };

@@ -1151,6 +1151,11 @@ describe('an archived session', () => {
     );
     expect(json).toMatchObject({ transcriptPath: null });
     expect(json.archivePath).toContain(`${ID_E}.jsonl.zst`);
+    // Its title is read from the copy: in a list, and by id in show and view.
+    expect(json).toMatchObject({ title: 'archived talk', titleKind: 'custom' });
+    expect(JSON.parse(run('show', ID_E).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('show', ID_E.slice(0, 8)).stdout).sessions[0]).toMatchObject({ title: 'archived talk' });
+    expect(JSON.parse(run('view', ID_E).stdout)).toMatchObject({ title: 'archived talk' });
 
     const view = run('view', ID_E);
     expect(view.code).toBe(0);

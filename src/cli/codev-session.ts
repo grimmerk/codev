@@ -61,6 +61,7 @@ import {
   memoryArgFor,
   NO_TITLE,
   pickOne,
+  readTitleFromBytes,
   readTranscriptTitles,
   resolveSessionIdentity,
   scanHistories,
@@ -92,6 +93,7 @@ import {
   materializeForView,
   MEASURED_RATIO,
   readArchiveAccounts,
+  readArchivedTranscript,
   restoreTranscript,
   runArchive,
 } from './transcript-archive';
@@ -503,13 +505,30 @@ const attachActivity = (sessions: CliSession[]): void => {
   }
 };
 
-const attachTitles = (sessions: CliSession[]): void => {
+/**
+ * Titles for these sessions. One whose transcript is gone but archived is
+ * read from its copy — decompressed whole, so `withArchived` is false where
+ * every session would be read (a title query over all of them).
+ */
+const attachTitles = (sessions: CliSession[], withArchived = true): void => {
   const wanted = sessions.filter((s) => s.transcriptPath);
   const titles = readTranscriptTitles(
     wanted.map((s) => s.transcriptPath as string),
   );
   for (const s of wanted) {
     const t = titles.get(s.transcriptPath as string) ?? NO_TITLE;
+    s.title = t.title;
+    s.titleKind = t.kind;
+  }
+  if (!withArchived) return;
+  for (const s of sessions) {
+    if (s.transcriptPath || !s.archived) continue;
+    let t: SessionTitle = NO_TITLE;
+    try {
+      t = readTitleFromBytes(readArchivedTranscript(s.archived));
+    } catch {
+      // unreadable copy (or no zstd in this Node): no title
+    }
     s.title = t.title;
     s.titleKind = t.kind;
   }
@@ -529,11 +548,15 @@ const identityOf = (
     accountLabel: s.accountLabel,
     accountDirs: accountDirsFor(s, accounts),
     // Normally already read for matching; `self` can name a session that
-    // history does not have, and that one is read here.
-    title: (file) =>
-      file === s.transcriptPath
+    // history does not have, and that one is read here. An archived one has
+    // no file to read: its title came from the copy (`attachTitles`).
+    title:
+      !s.transcriptPath && s.archived
         ? { title: s.title, kind: s.titleKind }
-        : (readTranscriptTitles([file]).get(file) ?? NO_TITLE),
+        : (file) =>
+            file === s.transcriptPath
+              ? { title: s.title, kind: s.titleKind }
+              : (readTranscriptTitles([file]).get(file) ?? NO_TITLE),
     anchorDir,
   });
 
@@ -795,14 +818,19 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
     // A full id cannot be a title match, so only that one transcript is
     // read; anything else needs every title.
     const sessions = loadSessions(accounts, warn, index, archive, running(accounts));
+    const byId = isFullSessionId(query);
     attachTitles(
-      isFullSessionId(query)
+      byId
         ? sessions.filter(
             (s) => s.sessionId.toLowerCase() === query.toLowerCase(),
           )
         : sessions,
+      // Archived copies are decompressed only for the sessions matched:
+      // a title query does not search their titles (yet).
+      byId,
     );
     const matches = matchSessions(query, sessions);
+    if (!byId) attachTitles(matches.filter((s) => !s.transcriptPath && s.archived));
     attachActivity(matches);
     return matches;
   };
