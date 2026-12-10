@@ -135,6 +135,11 @@ pub struct FileState {
     /// `mtime_ms` / `ino` are the archive file's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
+    /// Sessions whose `/branch` copies this file's documents left out because
+    /// the source transcript held them. Only true while that transcript is on
+    /// disk: once it is not, this file is indexed again with its copies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fork_parents: Vec<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -325,24 +330,79 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Paths a walk could not list (a directory it could not read, an entry it
+/// could not stat), as prefixes of the transcript paths under them: what the
+/// index holds there is neither confirmed nor deleted this run.
+#[derive(Default)]
+struct Unscanned(Vec<PathBuf>);
+
+impl Unscanned {
+    /// The entries of `dir`, or None when it cannot be listed. A directory
+    /// that does not exist is simply empty; any other error, or an entry the
+    /// listing could not read, leaves `covers` unscanned.
+    fn list(&mut self, dir: &Path, covers: &Path) -> Option<Vec<fs::DirEntry>> {
+        let rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => {
+                self.0.push(covers.to_path_buf());
+                return None;
+            }
+        };
+        let mut out = Vec::new();
+        for entry in rd {
+            match entry {
+                Ok(e) => out.push(e),
+                Err(_) => {
+                    self.0.push(covers.to_path_buf());
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+    /// `fs::metadata`, noting `covers` when it fails for a reason other than
+    /// the file having just gone.
+    fn stat(&mut self, p: &Path, covers: &Path) -> Option<fs::Metadata> {
+        match fs::metadata(p) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    self.0.push(covers.to_path_buf());
+                }
+                None
+            }
+        }
+    }
+    fn covers(&self, path: &str) -> bool {
+        self.0.iter().any(|pre| Path::new(path).starts_with(pre))
+    }
+}
+
 /// `<projects>/<slug>/<sessionId>.jsonl` — one level of slug directories.
 /// Sub-agent transcripts (`<slug>/<sessionId>/subagents/…`) are sidechain
 /// traffic and are not walked.
-fn walk(roots: &[(String, PathBuf)]) -> Vec<Candidate> {
+fn walk(roots: &[(String, PathBuf)], unscanned: &mut Unscanned) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (label, root) in roots {
-        let Ok(slugs) = fs::read_dir(root) else { continue };
-        for slug in slugs.flatten() {
-            if !slug.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
+        let Some(slugs) = unscanned.list(root, root) else { continue };
+        for slug in slugs {
+            let slug_path = slug.path();
+            match slug.file_type() {
+                Ok(t) if t.is_dir() => {}
+                Ok(_) => continue,
+                Err(_) => {
+                    unscanned.0.push(slug_path);
+                    continue;
+                }
             }
-            let Ok(files) = fs::read_dir(slug.path()) else { continue };
-            for f in files.flatten() {
+            let Some(files) = unscanned.list(&slug_path, &slug_path) else { continue };
+            for f in files {
                 let p = f.path();
                 if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                     continue;
                 }
-                let Ok(meta) = fs::metadata(&p) else { continue };
+                let Some(meta) = unscanned.stat(&p, &p) else { continue };
                 if !meta.is_file() {
                     continue;
                 }
@@ -373,30 +433,39 @@ fn walk_archives(
     roots: &[(String, PathBuf)],
     archives: &[(String, PathBuf)],
     on_disk: &HashSet<String>,
+    unscanned: &mut Unscanned,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (label, archive) in archives {
         // An archive with no root of the same label has nowhere to map to.
         let Some((_, root)) = roots.iter().find(|(l, _)| l == label) else { continue };
-        let Ok(slugs) = fs::read_dir(archive) else { continue };
-        for slug in slugs.flatten() {
-            if !slug.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue; // account.json
+        // A copy that cannot be listed may still exist: what it would keep
+        // is left alone, under the transcript paths it maps to.
+        let Some(slugs) = unscanned.list(archive, root) else { continue };
+        for slug in slugs {
+            let covers = root.join(slug.file_name());
+            match slug.file_type() {
+                Ok(t) if t.is_dir() => {}
+                Ok(_) => continue, // account.json
+                Err(_) => {
+                    unscanned.0.push(covers);
+                    continue;
+                }
             }
-            let Ok(files) = fs::read_dir(slug.path()) else { continue };
-            for f in files.flatten() {
+            let Some(files) = unscanned.list(&slug.path(), &covers) else { continue };
+            for f in files {
                 let name = f.file_name();
                 let Some(name) = name.to_str() else { continue };
                 let Some(sid) = name.strip_suffix(ARCHIVE_SUFFIX) else { continue };
                 if sid.is_empty() || sid.contains('.') {
                     continue; // not a session id
                 }
-                let path = root.join(slug.file_name()).join(format!("{sid}.jsonl")).to_string_lossy().into_owned();
+                let path = covers.join(format!("{sid}.jsonl")).to_string_lossy().into_owned();
                 if on_disk.contains(&path) {
                     continue; // the transcript itself is read
                 }
                 let zst = f.path();
-                let Ok(meta) = fs::metadata(&zst) else { continue };
+                let Some(meta) = unscanned.stat(&zst, Path::new(&path)) else { continue };
                 if !meta.is_file() {
                     continue;
                 }
@@ -480,7 +549,7 @@ fn index_file(
     writer: &IndexWriter,
     f: Fields,
     w: &Work,
-    all_ids: &HashSet<String>,
+    disk_ids: &HashSet<String>,
 ) -> Res<Outcome> {
     let c = w.c;
     let mut kind = w.kind;
@@ -497,6 +566,7 @@ fn index_file(
     let mut project = prev.as_ref().map(|p| p.project.clone()).unwrap_or_default();
     let mut messages = prev.as_ref().map(|p| p.messages).unwrap_or(0);
     let (mut tail_len, mut tail_hash) = prev.as_ref().map(|p| (p.tail_len, p.tail_hash)).unwrap_or((0, 0));
+    let mut fork_parents = prev.as_ref().map(|p| p.fork_parents.clone()).unwrap_or_default();
 
     let (mut reader, meta): (Box<dyn BufRead>, fs::Metadata) = match &c.archive {
         None => {
@@ -526,15 +596,18 @@ fn index_file(
             break;
         }
         seen += n as u64;
-        if buf.last() != Some(&b'\n') {
+        let ended = buf.last() == Some(&b'\n');
+        if !ended && c.archive.is_none() {
             break; // a line still being written: read it again next time
         }
+        // (An archived copy is finished: its last line may simply lack a
+        // newline, and is read like any other.)
         let line_offset = pos;
         pos += n as u64;
         let tail = &buf[buf.len().saturating_sub(TAIL_BYTES)..];
         tail_len = tail.len() as u32;
         tail_hash = fnv1a(tail);
-        let line = &buf[..buf.len() - 1];
+        let line = if ended { &buf[..buf.len() - 1] } else { &buf[..] };
         if !may_hold_message(line) {
             continue;
         }
@@ -546,10 +619,14 @@ fn index_file(
             }
         }
         let Some(m) = e.message else { continue };
-        // A /branch copy of a session that is itself on disk: that session's
-        // own document already holds this message.
+        // A /branch copy of a session whose transcript is on disk: that
+        // session's own documents hold this message. (Not an archived copy:
+        // it can predate the message, so it is no evidence of holding it.)
         if let Some(parent) = &e.forked_from {
-            if parent != &c.session_id && all_ids.contains(parent) {
+            if parent != &c.session_id && disk_ids.contains(parent) {
+                if !fork_parents.contains(parent) {
+                    fork_parents.push(parent.clone());
+                }
                 fork_skipped += 1;
                 continue;
             }
@@ -582,6 +659,7 @@ fn index_file(
             project,
             messages,
             archived: c.archive.is_some(),
+            fork_parents,
         },
         kind,
         added,
@@ -608,6 +686,32 @@ pub fn try_lock(index_dir: &Path) -> Res<Option<UpdateLock>> {
     }
 }
 
+/// Batches of about BATCH_BYTES to read, each committed with the state of
+/// exactly the files it finished — so an interrupted build keeps its work.
+const BATCH_BYTES: u64 = 1_000_000_000;
+
+/// The end (exclusive) of the batch that starts at `i`: at least one item,
+/// then items while the bytes to read stay under BATCH_BYTES. An archived
+/// copy whose size is unknown (`u64::MAX`) ends its batch.
+fn batch_end(work: &[Work], i: usize) -> usize {
+    let mut j = i;
+    let mut batch_bytes = 0u64;
+    while j < work.len() && (j == i || batch_bytes < BATCH_BYTES) {
+        let w = &work[j];
+        let to_read = w.c.size - w.prev.as_ref().map(|p| p.offset.min(w.c.size)).unwrap_or(0);
+        batch_bytes = batch_bytes.saturating_add(to_read);
+        j += 1;
+    }
+    j
+}
+
+/// Candidates in order, each path once (the first one wins): the same root
+/// given twice must not index a transcript twice.
+fn dedupe(candidates: &mut Vec<Candidate>) {
+    let mut seen = HashSet::new();
+    candidates.retain(|c| seen.insert(c.path.clone()));
+}
+
 pub fn update(opts: &UpdateOpts) -> Res<Value> {
     let t0 = Instant::now();
     let Some(_lock) = try_lock(&opts.index_dir)? else {
@@ -615,22 +719,42 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     };
     let (index, mut state, created) = open_for_update(&opts.index_dir)?;
     let f = fields_of(&index.schema())?;
-    let mut candidates = walk(&opts.roots);
+    let mut unscanned = Unscanned::default();
+    let mut candidates = walk(&opts.roots, &mut unscanned);
+    dedupe(&mut candidates);
     let n_disk = candidates.len();
     if !opts.archives.is_empty() {
         let on_disk: HashSet<String> = candidates.iter().map(|c| c.path.clone()).collect();
-        candidates.extend(walk_archives(&opts.roots, &opts.archives, &on_disk));
+        candidates.extend(walk_archives(&opts.roots, &opts.archives, &on_disk, &mut unscanned));
+        dedupe(&mut candidates);
     }
-    let all_ids: HashSet<String> = candidates.iter().map(|c| c.session_id.clone()).collect();
+    // Sessions whose transcript is on disk: the only sources a /branch copy
+    // may be left out for.
+    let disk_ids: HashSet<String> =
+        candidates.iter().filter(|c| c.archive.is_none()).map(|c| c.session_id.clone()).collect();
     let present: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
-    // Gone from disk and, with --archive, from the archive too.
-    let deleted: Vec<String> =
-        state.files.keys().filter(|p| !present.contains(String::as_str(p))).cloned().collect();
+    // Gone from disk and, with --archive, from the archive too — as far as a
+    // complete listing can tell: under a directory that could not be read,
+    // nothing is deleted.
+    let deleted: Vec<String> = state
+        .files
+        .keys()
+        .filter(|p| !present.contains(String::as_str(p)) && !unscanned.covers(p))
+        .cloned()
+        .collect();
 
     let mut work: Vec<Work> = Vec::new();
     let mut unchanged = 0usize;
     let mut kept = 0usize;
     for c in &candidates {
+        // Left out /branch copies whose source is no longer on disk: this
+        // file's documents are the only place left for them.
+        if let Some(p) = state.files.get(&c.path) {
+            if p.fork_parents.iter().any(|s| !disk_ids.contains(s)) {
+                work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) });
+                continue;
+            }
+        }
         if c.archive.is_some() {
             // The transcript is gone; its archived copy is read whole, or not
             // at all when the index already holds exactly its bytes.
@@ -639,9 +763,17 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                 Some(p) if p.archived && p.ino == c.ino && p.mtime_ms == c.mtime_ms && p.size == c.size => {
                     unchanged += 1
                 }
-                Some(p) if !p.archived && p.size == c.size => {
-                    // Indexed from the transcript, which held the same bytes the
-                    // archive does: keep the documents, remember the copy.
+                Some(p)
+                    if !p.archived
+                        && p.size == c.size
+                        && p.offset == p.size
+                        && p.mtime_ms.div_euclid(1000) == c.mtime_ms.div_euclid(1000) =>
+                {
+                    // Indexed from the transcript as it was when archived: the
+                    // archiver gives the copy its source's mtime (to the
+                    // second), so the same size AND mtime is the same version
+                    // — and every line of it was read. Keep the documents,
+                    // remember the copy.
                     p.archived = true;
                     p.ino = c.ino;
                     p.mtime_ms = c.mtime_ms;
@@ -658,6 +790,11 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                     work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) });
                 } else if c.size == p.size && c.mtime_ms == p.mtime_ms {
                     unchanged += 1;
+                } else if c.size == p.size {
+                    // Same size, new mtime: nothing was appended, so bytes
+                    // were changed in place — anywhere, not only in the tail
+                    // the append check compares.
+                    work.push(Work { c, kind: Kind::Reindex, prev: Some(p.clone()) });
                 } else {
                     work.push(Work { c, kind: Kind::Append, prev: Some(p.clone()) });
                 }
@@ -670,7 +807,15 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     let roots_now: BTreeMap<String, String> =
         opts.roots.iter().map(|(l, p)| (l.clone(), p.to_string_lossy().into_owned())).collect();
 
-    if work.is_empty() && deleted.is_empty() && kept == 0 && !created && state.roots == roots_now {
+    // (Not when the last run stopped short: its work may have gone since, and
+    // the commit below is what records that nothing is left.)
+    if work.is_empty()
+        && deleted.is_empty()
+        && kept == 0
+        && !created
+        && state.roots == roots_now
+        && state.complete
+    {
         // Nothing to commit; remember that the index was checked.
         let _ = fs::write(opts.index_dir.join("checked-at"), now_ms().to_string());
         return Ok(json!({
@@ -678,6 +823,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
             "files": {
                 "total": candidates.len(), "archived": candidates.len() - n_disk, "unchanged": unchanged,
                 "new": 0, "appended": 0, "reindexed": 0, "deleted": 0, "keptFromArchive": 0,
+                "unscanned": unscanned.0.len(),
             },
             "messagesAdded": 0, "bytesRead": 0, "commits": 0,
             "tookMs": t0.elapsed().as_millis() as u64,
@@ -702,18 +848,9 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
     let mut failures: Vec<Value> = Vec::new();
     let mut remaining = work.len();
 
-    // Batches of about BATCH_BYTES to read, each committed with the state of
-    // exactly the files it finished — so an interrupted build keeps its work.
-    const BATCH_BYTES: u64 = 1_000_000_000;
     let mut i = 0;
     while i < work.len() && !stopped.load(Ordering::Relaxed) {
-        let mut j = i;
-        let mut batch_bytes = 0u64;
-        while j < work.len() && (j == i || batch_bytes < BATCH_BYTES) {
-            let w = &work[j];
-            batch_bytes += w.c.size - w.prev.as_ref().map(|p| p.offset.min(w.c.size)).unwrap_or(0);
-            j += 1;
-        }
+        let j = batch_end(&work, i);
         let batch = &work[i..j];
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<Result<Outcome, (String, String)>>> = Mutex::new(Vec::new());
@@ -728,7 +865,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                     }
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some(w) = batch.get(k) else { return };
-                    let r = index_file(&writer, f, w, &all_ids).map_err(|e| {
+                    let r = index_file(&writer, f, w, &disk_ids).map_err(|e| {
                         // Whatever it added before failing goes too.
                         writer.delete_term(Term::from_field_text(f.path, &w.c.path));
                         (w.c.path.clone(), e)
@@ -785,6 +922,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
             "total": candidates.len(), "archived": candidates.len() - n_disk, "unchanged": unchanged,
             "new": n_new, "appended": n_app, "reindexed": n_re, "deleted": deleted.len(),
             "keptFromArchive": kept, "remaining": remaining, "failed": failures.len(),
+            "unscanned": unscanned.0.len(),
         },
         "failures": failures,
         "messagesAdded": added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
@@ -1167,7 +1305,8 @@ pub fn stats(index_dir: &Path) -> Res<Value> {
 
 pub fn extract_only(roots: &[(String, PathBuf)], threads: usize) -> Res<Value> {
     let t0 = Instant::now();
-    let candidates = walk(roots);
+    let mut candidates = walk(roots, &mut Unscanned::default());
+    dedupe(&mut candidates);
     let next = AtomicUsize::new(0);
     let totals = Mutex::new((0u64, 0u64, 0u64, 0u64)); // lines, messages, text bytes, file bytes
     std::thread::scope(|s| {
@@ -1273,11 +1412,20 @@ mod tests {
         fn archived(&self, sid: &str) -> PathBuf {
             self.t.0.join("archive/main/-w-acme").join(format!("{sid}{ARCHIVE_SUFFIX}"))
         }
-        /// Archive the transcript as CodeV does: one frame recording its size.
+        /// Archive the transcript as CodeV does: one frame recording its
+        /// size, the file given the transcript's mtime.
         fn archive(&self, sid: &str) {
             let bytes = fs::read(self.file(sid)).unwrap();
+            let mtime = fs::metadata(self.file(sid)).unwrap().modified().unwrap();
             fs::create_dir_all(self.archived(sid).parent().unwrap()).unwrap();
             fs::write(self.archived(sid), zstd::bulk::compress(&bytes, 3).unwrap()).unwrap();
+            File::options().write(true).open(self.archived(sid)).unwrap().set_modified(mtime).unwrap();
+        }
+        /// Move the transcript's mtime, as any write would (whatever the
+        /// clock's granularity).
+        fn touch(&self, sid: &str, secs: u64) {
+            let f = File::options().write(true).open(self.file(sid)).unwrap();
+            f.set_modified(SystemTime::now() + std::time::Duration::from_secs(secs)).unwrap();
         }
         fn messages(&self) -> u64 {
             stats(&self.index_dir()).unwrap()["messages"].as_u64().unwrap()
@@ -1554,12 +1702,14 @@ mod tests {
             &[("other".into(), e.t.0.join("projects"))],
             &[("main".into(), e.t.0.join("archive/main"))],
             &HashSet::new(),
+            &mut Unscanned::default(),
         );
         assert!(none.is_empty());
         let some = walk_archives(
             &[("main".into(), e.t.0.join("projects"))],
             &[("main".into(), e.t.0.join("archive/main"))],
             &HashSet::new(),
+            &mut Unscanned::default(),
         );
         assert_eq!(some.len(), 1);
         assert_eq!(some[0].path, e.file("s1").to_string_lossy());
@@ -1636,5 +1786,186 @@ mod tests {
         let u: Vec<u16> = s.encode_utf16().collect();
         assert_eq!(String::from_utf16(&u[hl[0][0]..hl[0][1]]).unwrap(), "needle");
         assert!(!s.contains("  "));
+    }
+
+    // --- Incremental-update correctness (a local review, 2026-12) ---
+
+    #[test]
+    fn a_same_size_rewrite_that_keeps_the_last_line_is_indexed_again() {
+        let e = Env::new("same-size");
+        let last = assistant("unchanged last line");
+        e.write("s1", &lines(&[user("alpha"), last.clone()]));
+        e.update();
+        // An earlier line changes, same length; the last line is identical,
+        // so the tail check alone would call it an append of nothing.
+        e.write("s1", &lines(&[user("bravo"), last]));
+        e.touch("s1", 5);
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert!(e.sessions("alpha").is_empty());
+        assert_eq!(e.sessions("bravo"), ["s1"]);
+        assert_eq!(e.messages(), 2);
+    }
+
+    #[test]
+    fn an_archive_of_a_rewritten_transcript_is_read_not_kept() {
+        let e = Env::new("archive-rewrite");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        // Rewritten with the same length after the last update, then
+        // archived (the copy holds the new text) and deleted.
+        e.write("s1", &lines(&[user("bravo")]));
+        e.touch("s1", 5);
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["keptFromArchive"], 0);
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert!(e.sessions("alpha").is_empty());
+        assert_eq!(e.sessions("bravo"), ["s1"]);
+    }
+
+    #[test]
+    fn a_final_record_without_a_newline_is_read_from_an_archive() {
+        let e = Env::new("archive-eof");
+        // Live: the unterminated line is still being written, and waits.
+        e.write("s1", &format!("{}\n{}", user("alpha"), user("omega")));
+        e.update();
+        assert!(e.sessions("omega").is_empty());
+        // Archived like that: the copy is finished, so its last line counts
+        // (and the documents from the transcript are not simply kept).
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["keptFromArchive"], 0);
+        assert_eq!(e.sessions("omega"), ["s1"]);
+        assert_eq!(e.messages(), 2);
+        // Never indexed before: read whole, last line included.
+        e.write("s2", &user("lonely"));
+        e.archive("s2");
+        fs::remove_file(e.file("s2")).unwrap();
+        e.update();
+        assert_eq!(e.sessions("lonely"), ["s2"]);
+        assert_eq!(e.update()["commits"], 0, "and not read again");
+    }
+
+    #[test]
+    fn a_cut_short_run_whose_work_disappeared_still_ends_complete() {
+        let e = Env::new("deadline-gone");
+        e.write("s1", &lines(&[user("alpha")]));
+        let r = e.update_with(Some(0.0));
+        assert_eq!(r["complete"], false);
+        fs::remove_file(e.file("s1")).unwrap();
+        let r = e.update();
+        assert_eq!(r["complete"], true);
+        assert_eq!(stats(&e.index_dir()).unwrap()["indexComplete"], true);
+        // And from then on nothing is committed.
+        assert_eq!(e.update()["commits"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_deletes_nothing_under_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let e = Env::new("unreadable");
+        e.write("s1", &lines(&[user("alpha")]));
+        fs::create_dir_all(e.t.0.join("projects/-w-other")).unwrap();
+        fs::write(e.t.0.join("projects/-w-other/s2.jsonl"), lines(&[user("alpha")])).unwrap();
+        e.update();
+        let slug = e.t.0.join("projects/-w-acme");
+        fs::set_permissions(&slug, fs::Permissions::from_mode(0o000)).unwrap();
+        let r = e.update();
+        fs::set_permissions(&slug, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r["files"]["deleted"], 0, "not listed is not deleted");
+        assert_eq!(r["files"]["unscanned"], 1);
+        let mut found = e.sessions("alpha");
+        found.sort();
+        assert_eq!(found, ["s1", "s2"]);
+        // A directory that does not exist is empty, not unscanned.
+        fs::remove_dir_all(e.t.0.join("projects/-w-other")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["deleted"], 1);
+        assert_eq!(r["files"]["unscanned"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_archive_keeps_what_its_copies_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let e = Env::new("archive-unreadable");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        e.update();
+        let dir = e.t.0.join("archive/main");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let r = e.update();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r["files"]["deleted"], 0);
+        assert_eq!(e.sessions("alpha"), ["s1"]);
+    }
+
+    #[test]
+    fn the_same_root_twice_indexes_each_transcript_once() {
+        let e = Env::new("dup-root");
+        e.write("s1", &lines(&[user("alpha")]));
+        let root = ("main".to_string(), e.t.0.join("projects"));
+        let r = update(&UpdateOpts {
+            index_dir: e.index_dir(),
+            roots: vec![root.clone(), root],
+            archives: vec![],
+            max_seconds: None,
+            threads: 2,
+        })
+        .unwrap();
+        assert_eq!(r["files"]["new"], 1);
+        assert_eq!(e.messages(), 1);
+        assert_eq!(e.search("alpha")["sessions"][0]["hits"], 1);
+    }
+
+    #[test]
+    fn a_branch_copy_is_indexed_again_once_its_source_leaves_the_disk() {
+        let e = Env::new("fork-gone");
+        e.write("parent", &lines(&[user("original words")]));
+        e.write("child", &lines(&[forked("original words", "parent"), user("child words")]));
+        assert_eq!(e.update()["forkCopiesSkipped"], 1);
+        // The source is deleted (no archived copy): the child's copy is the
+        // only one left and must become searchable.
+        fs::remove_file(e.file("parent")).unwrap();
+        let r = e.update();
+        assert_eq!(r["files"]["reindexed"], 1);
+        assert_eq!(e.sessions("original"), ["child"]);
+        assert_eq!(e.update()["commits"], 0, "and then it is stable");
+    }
+
+    #[test]
+    fn an_archived_source_does_not_stand_in_for_a_branch_copy() {
+        let e = Env::new("fork-archived");
+        // The source's archived copy predates the message the branch copied.
+        e.write("parent", &lines(&[user("early words")]));
+        e.archive("parent");
+        fs::remove_file(e.file("parent")).unwrap();
+        e.write("child", &lines(&[forked("late words", "parent")]));
+        let r = e.update();
+        assert_eq!(r["forkCopiesSkipped"], 0);
+        assert_eq!(e.sessions("late"), ["child"]);
+    }
+
+    #[test]
+    fn an_archive_with_no_recorded_size_ends_its_batch() {
+        let mk = |sid: &str, size: u64, archive: bool| Candidate {
+            path: format!("/p/{sid}.jsonl"),
+            account: "main".into(),
+            session_id: sid.into(),
+            size,
+            mtime_ms: 0,
+            ino: 0,
+            archive: archive.then(|| format!("/a/{sid}.jsonl.zst")),
+        };
+        let cs = [mk("a", 10, false), mk("b", u64::MAX, true), mk("c", 10, false)];
+        let work: Vec<Work> = cs.iter().map(|c| Work { c, kind: Kind::New, prev: None }).collect();
+        assert_eq!(batch_end(&work, 0), 2, "a size that is not known is as much as a batch holds");
+        assert_eq!(batch_end(&work, 2), 3);
     }
 }
