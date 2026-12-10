@@ -4,6 +4,7 @@ import AIAssistantSettingsForm from './AIAssistantSettingsForm';
 import ApiKeySettingsForm from './ApiKeySettingsForm';
 import IDESettingsForm from './IDESettingsForm';
 import LeftClickSettingsForm from './LeftClickSettingsForm';
+import { SCROLLBAR_CSS } from './ui-tokens';
 
 enum SettingsType {
   AI_ASSISTANT_SETTING = 'ai_assistant_setting',
@@ -66,6 +67,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const settingsType =
     (urlParams.get('type') as SettingsType) ||
     SettingsType.AI_ASSISTANT_SETTING;
+
+  const scrollbarStyle = document.createElement('style');
+  scrollbarStyle.textContent = SCROLLBAR_CSS;
+  document.head.appendChild(scrollbarStyle);
 
   const root = ReactDOM.createRoot(document.getElementById('settings-root'));
   root.render(<SettingsWindow initialSettingsType={settingsType} />);

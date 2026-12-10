@@ -46,6 +46,13 @@ export const LINE = {
   strong: '#555555',
 } as const;
 
+/** The scrollbar thumb (see SCROLLBAR_CSS): faint at rest, brighter in use. */
+export const SCROLL_THUMB = {
+  rest: 'rgba(255, 255, 255, 0.12)',
+  hover: 'rgba(255, 255, 255, 0.22)',
+  active: 'rgba(255, 255, 255, 0.36)',
+} as const;
+
 /** Text, brightest first. */
 export const TEXT = {
   /** Text on a filled accent or danger surface, and the brightest emphasis. */
@@ -62,6 +69,11 @@ export const TEXT = {
   raisedHint: '#999999',
   /** Hints, counts, version links, section notes on the dark panels. */
   hint: '#8c8c8c',
+  /**
+   * A disabled menu item or control. Deliberately below 4.5:1 — WCAG exempts
+   * inactive controls, and it must read as "not available" next to TEXT.hint.
+   */
+  disabled: '#666666',
   /** Text on the filled accent (the active tab). Dark ink, 7.4:1. */
   onAccent: '#0b1f22',
   /** Text on the pale highlight fills (search hits, the recap marker). */
@@ -87,6 +99,18 @@ export const ACCENT = {
 
 /** One hue per state. `text` is for text; `line` for outlines and dots. */
 export const STATE = {
+  /**
+   * A session waiting for you (a permission prompt, a question): the one
+   * state that asks for action, so the loudest hue — the macOS system orange
+   * the notch pill already used. Never used for anything else.
+   */
+  attention: { text: '#ff9f0a' },
+  /**
+   * A session working (Claude is running a turn). Blue, so it can never be
+   * mistaken for `attention` at 6px — it used to be #e8956a, an orange 1.1:1
+   * away from the coral the attention dot had.
+   */
+  working: { text: '#6cb6ff' },
   /** Live / running / success. */
   live: { text: '#7ec87e', line: '#4caf50', dim: '#3f5f4a' },
   /** Unopened projects, the "new" green of the IDE list. */
@@ -213,6 +237,36 @@ export const buttonStyle = (variant: ButtonVariant = 'secondary'): CSSProperties
       return { ...base, backgroundColor: SURFACE.control, color: TEXT.body, border: `1px solid ${LINE.default}` };
   }
 };
+
+/**
+ * Scrollbars, every window. Chromium's default on macOS (with "Show scroll
+ * bars: Always", or a mouse attached) is a 15px light-grey track that reads
+ * as a foreign object on the dark panels, and it draws a second one along the
+ * bottom whenever a row is a pixel too wide. Here: no track, a 6px rounded
+ * thumb inside a 10px gutter, faint at rest so a keyboard user scrolling with
+ * the arrows still sees where they are, brighter under the pointer. No
+ * corner square. Horizontal bars get the same shape; the lists themselves
+ * clip horizontally (overflow-x: hidden) so they should not appear there.
+ *
+ * Only the ::-webkit-scrollbar pseudo-elements are used: setting the
+ * standard `scrollbar-width` / `scrollbar-color` would make Chromium ignore
+ * them and fall back to its own thin bar with a track.
+ */
+export const SCROLLBAR_CSS = `
+  ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background-color: ${SCROLL_THUMB.rest};
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+    min-height: 32px;
+  }
+  *:hover::-webkit-scrollbar-thumb { background-color: ${SCROLL_THUMB.hover}; }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active { background-color: ${SCROLL_THUMB.active}; }
+`;
 
 /**
  * Text-on-surface pairs the app actually draws, checked by the test. Each

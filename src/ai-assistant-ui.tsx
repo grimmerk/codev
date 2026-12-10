@@ -20,6 +20,7 @@ import {
   systemMsgForFollowUpInInsightChatInAIAssistantUI,
 } from './ai-assistant-prompt';
 import { detectLanguage } from './language-detector';
+import { SCROLLBAR_CSS } from './ui-tokens';
 import { AIAssistantUIMode } from './utility';
 
 const aiAssistantName = 'Liho';
@@ -2383,6 +2384,9 @@ const AIAssistantApp: React.FC = () => {
 
 // Initialize the app
 document.addEventListener('DOMContentLoaded', () => {
+  const scrollbarStyle = document.createElement('style');
+  scrollbarStyle.textContent = SCROLLBAR_CSS;
+  document.head.appendChild(scrollbarStyle);
   const root = ReactDOM.createRoot(
     document.getElementById('ai-assistant-root'),
   );

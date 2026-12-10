@@ -180,12 +180,12 @@ const ToolRow: FC<{
   </div>
 );
 
-const STATUS_COLOR: Record<string, string> = { A: STATE.live.line, M: STATE.warn.text, D: STATE.danger.line };
+const STATUS_COLOR: Record<string, string> = { A: STATE.live.text, M: STATE.warn.text, D: STATE.danger.text };
 
 const diffLineColor = (line: string): string => {
   if (line.startsWith('+++') || line.startsWith('---')) return '#9a9a9a';
-  if (line.startsWith('+')) return STATE.live.line;
-  if (line.startsWith('-')) return STATE.danger.line;
+  if (line.startsWith('+')) return STATE.live.text;
+  if (line.startsWith('-')) return STATE.danger.text;
   if (line.startsWith('@@')) return STATE.info.text;
   if (line.startsWith('diff --git')) return STATE.lineage.text;
   return '#bbb';
@@ -713,7 +713,7 @@ export const SessionConversation: FC<{
           </div>
         )}
         {outcome && (
-          <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.line }}>
+          <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
             {outcome.ok ? '✓ ' : '✗ '}
             {outcome.message}
           </div>

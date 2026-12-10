@@ -18,7 +18,7 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
-import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
@@ -788,12 +788,13 @@ const PopupDefaultExample = ({
                 title="View release notes"
               >v{appVersion}</a>
               {updateStatus === 'idle' && (
-                <span
+                <button
+                  type="button"
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: FONT.xs, color: THEME.primary, cursor: 'pointer' }}
+                  style={{ ...buttonStyle('quiet'), color: ACCENT.text, fontSize: FONT.xs, padding: '0 4px' }}
                 >
-                  Check for Update
-                </span>
+                  Check for update
+                </button>
               )}
               {updateStatus === 'checking' && (
                 <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Checking...</span>
@@ -826,12 +827,14 @@ const PopupDefaultExample = ({
                 </span>
               )}
             </div>
-            <span
+            <button
+              type="button"
               onClick={() => closeAppClick()}
-              style={{ fontSize: FONT.sm, color: STATE.danger.text, cursor: 'pointer', textDecoration: 'underline' }}
+              title="Quit CodeV"
+              style={{ ...buttonStyle('quiet'), color: STATE.danger.text, padding: '1px 6px' }}
             >
-              Quit
-            </span>
+              Quit CodeV
+            </button>
           </div>
 
           {/* Settings tabs */}
@@ -1361,7 +1364,7 @@ const PopupDefaultExample = ({
               own config dir. Names are renameable labels; folders never move.
             </div>
             {accountsReadOnly && (
-              <div style={{ padding: '0 16px 6px', fontSize: FONT.sm, color: STATE.warn.line }}>
+              <div style={{ padding: '0 16px 6px', fontSize: FONT.sm, color: STATE.warn.text }}>
                 {accountsLockTip}.
               </div>
             )}
@@ -1871,7 +1874,7 @@ const PopupDefaultExample = ({
                       fontFamily: 'monospace',
                       color: shortcutError ? STATE.danger.text : THEME.primary,
                       backgroundColor: SURFACE.control,
-                      border: `1px solid ${shortcutError ? '${STATE.danger.line}' : THEME.primary}`,
+                      border: `1px solid ${shortcutError ? STATE.danger.line : THEME.primary}`,
                       borderRadius: RADIUS.chip,
                       padding: '2px 6px',
                       minWidth: '90px',
@@ -1946,20 +1949,26 @@ const PopupDefaultExample = ({
               }
               setIsOpen(!isOpen);
             }}
+            aria-label="Settings"
             style={{
-              backgroundColor: isOpen ? THEME.primary : SURFACE.hover,
-              border: 'none',
-              fontSize: FONT.lg,
-              fontWeight: 'bold',
-              color: TEXT.bright,
-              padding: '6px 12px',
-              borderRadius: RADIUS.control,
-              transition: 'background-color 0.2s',
+              // Review P11: a control the height of the tabs, not the
+              // heaviest thing in the header. Filled only while open.
+              backgroundColor: isOpen ? ACCENT.base : 'transparent',
+              border: `1px solid ${isOpen ? ACCENT.base : LINE.default}`,
+              fontSize: FONT.md,
+              fontWeight: isOpen ? 600 : 'normal',
+              color: isOpen ? TEXT.onAccent : TEXT.secondary,
+              padding: '5px 10px',
+              height: 'auto',
+              borderRadius: RADIUS.panel,
+              transition: 'background-color 0.15s',
               display: 'flex',
               alignItems: 'center',
-              lineHeight: '1',
+              gap: '5px',
+              lineHeight: '16px',
             }}
           >
+            <span aria-hidden="true" style={{ fontSize: FONT.lg, lineHeight: '14px' }}>⚙</span>
             Settings
           </Button>
           {updateStatus === 'ready' && !isOpen && (

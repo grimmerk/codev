@@ -57,7 +57,14 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
-import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import {
+  cycleTab,
+  readShowProjectsTab,
+  SHOW_PROJECTS_TAB_EVENT,
+  startTab,
+  toggleTab,
+} from './tab-order';
+import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
@@ -428,6 +435,8 @@ const globalStyles = `
   .codev-list-row:hover {
     background-color: ${SURFACE.raised};
   }
+
+  ${SCROLLBAR_CSS}
 `;
 
 // Apply global styles
@@ -825,9 +834,21 @@ function SwitcherApp() {
     const hash = window.location.hash; // e.g. #mode=sessions
     const match = hash.match(/mode=(\w+)/);
     const m = match?.[1];
-    return (m === 'sessions' || m === 'terminal') ? m : 'projects';
+    const requested: SwitcherMode = (m === 'sessions' || m === 'terminal') ? m : 'projects';
+    return startTab(requested, readShowProjectsTab(window.localStorage));
   })();
   const [mode, setMode] = useState<SwitcherMode>(initialMode);
+  // Settings → General → "Projects tab" (docs/ui-overhaul-2026-12.md).
+  const [showProjectsTab, setShowProjectsTab] = useState(() => readShowProjectsTab(window.localStorage));
+  const showProjectsTabRef = useRef(showProjectsTab);
+  useEffect(() => {
+    showProjectsTabRef.current = showProjectsTab;
+  }, [showProjectsTab]);
+  useEffect(() => {
+    const onChange = (e: Event) => setShowProjectsTab((e as CustomEvent<boolean>).detail !== false);
+    window.addEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
+    return () => window.removeEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
+  }, []);
   // Main reads the Term tab's own shell for the copy-session shortcut only
   // while Term is the tab on screen.
   useEffect(() => {
@@ -2912,7 +2933,8 @@ function SwitcherApp() {
       // - Switching to projects: no refetch (projects already refreshed on window focus)
       if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && modeRef.current !== 'terminal') {
         e.preventDefault();
-        const newMode = modeRef.current === 'projects' ? 'sessions' : 'projects';
+        const newMode = toggleTab(modeRef.current, showProjectsTabRef.current);
+        if (!newMode) return;
         modeRef.current = newMode;
         setMode(newMode);
         if (newMode === 'sessions') {
@@ -2924,9 +2946,7 @@ function SwitcherApp() {
       const isCycleBackward = e.metaKey && !e.ctrlKey && e.key === '[';
       if (isCycleForward || isCycleBackward) {
         e.preventDefault();
-        const cycle: SwitcherMode[] = ['projects', 'sessions', 'terminal'];
-        const idx = cycle.indexOf(modeRef.current);
-        const newMode = cycle[(idx + (isCycleForward ? 1 : cycle.length - 1)) % cycle.length];
+        const newMode = cycleTab(modeRef.current, isCycleForward ? 1 : -1, showProjectsTabRef.current);
         modeRef.current = newMode;
         setMode(newMode);
         if (newMode === 'sessions') fetchClaudeSessions();
@@ -2972,8 +2992,9 @@ function SwitcherApp() {
       // Anything that is not a switcher tab — 'terminal' itself, or a value an
       // older settings file could hold — means stay put rather than guess.
       if (target !== 'projects' && target !== 'sessions') return;
-      modeRef.current = target;
-      setMode(target);
+      const tab = startTab(target, showProjectsTabRef.current);
+      modeRef.current = tab;
+      setMode(tab);
       // No fetch here: main sends this before showing/focusing the window, and
       // the focus handler that follows refreshes Sessions once on its own.
     });
@@ -3138,7 +3159,10 @@ function SwitcherApp() {
         return;
       }
       if (modeRef.current === 'terminal') {
-        const target: SwitcherMode = payload?.defaultTab === 'projects' ? 'projects' : 'sessions';
+        const target: SwitcherMode = startTab(
+          payload?.defaultTab === 'projects' ? 'projects' : 'sessions',
+          showProjectsTabRef.current,
+        );
         modeRef.current = target;
         setMode(target);
         if (target === 'sessions') fetchClaudeSessions();
@@ -3766,38 +3790,49 @@ function SwitcherApp() {
           <div
             style={{
               display: 'flex',
-              backgroundColor: SURFACE.control,
-              borderRadius: RADIUS.control,
+              gap: '2px',
+              padding: '2px',
+              backgroundColor: SURFACE.list,
+              border: `1px solid ${LINE.subtle}`,
+              borderRadius: RADIUS.panel,
               overflow: 'hidden',
             }}
           >
+            {(showProjectsTab || mode === 'projects') && (
             <button
               onClick={() => { modeRef.current = 'projects'; setMode('projects'); }}
               style={{
-                padding: '4px 10px',
+                padding: '4px 12px',
                 fontSize: FONT.md,
+                fontWeight: mode === 'projects' ? 600 : 'normal',
                 border: 'none',
+                borderRadius: RADIUS.control,
                 outline: 'none',
                 cursor: 'pointer',
-                backgroundColor: mode === 'projects' ? THEME.primary : 'transparent',
-                color: mode === 'projects' ? TEXT.bright : THEME.text.secondary,
-                transition: 'background-color 0.2s',
+                backgroundColor: mode === 'projects' ? ACCENT.base : 'transparent',
+                color: mode === 'projects' ? TEXT.onAccent : TEXT.secondary,
+                transition: 'background-color 0.15s',
+                lineHeight: '16px',
                 WebkitAppearance: 'none',
               }}
             >
               Projects
             </button>
+            )}
             <button
               onClick={() => { modeRef.current = 'sessions'; setMode('sessions'); fetchClaudeSessions(); }}
               style={{
-                padding: '4px 10px',
+                padding: '4px 12px',
                 fontSize: FONT.md,
+                fontWeight: mode === 'sessions' ? 600 : 'normal',
                 border: 'none',
+                borderRadius: RADIUS.control,
                 outline: 'none',
                 cursor: 'pointer',
-                backgroundColor: mode === 'sessions' ? THEME.primary : 'transparent',
-                color: mode === 'sessions' ? TEXT.bright : THEME.text.secondary,
-                transition: 'background-color 0.2s',
+                backgroundColor: mode === 'sessions' ? ACCENT.base : 'transparent',
+                color: mode === 'sessions' ? TEXT.onAccent : TEXT.secondary,
+                transition: 'background-color 0.15s',
+                lineHeight: '16px',
                 WebkitAppearance: 'none',
               }}
             >
@@ -3806,14 +3841,17 @@ function SwitcherApp() {
             <button
               onClick={() => { modeRef.current = 'terminal'; setMode('terminal'); }}
               style={{
-                padding: '4px 10px',
+                padding: '4px 12px',
                 fontSize: FONT.md,
+                fontWeight: mode === 'terminal' ? 600 : 'normal',
                 border: 'none',
+                borderRadius: RADIUS.control,
                 outline: 'none',
                 cursor: 'pointer',
-                backgroundColor: mode === 'terminal' ? THEME.primary : 'transparent',
-                color: mode === 'terminal' ? TEXT.bright : THEME.text.secondary,
-                transition: 'background-color 0.2s',
+                backgroundColor: mode === 'terminal' ? ACCENT.base : 'transparent',
+                color: mode === 'terminal' ? TEXT.onAccent : TEXT.secondary,
+                transition: 'background-color 0.15s',
+                lineHeight: '16px',
                 WebkitAppearance: 'none',
               }}
             >
@@ -4061,8 +4099,8 @@ function SwitcherApp() {
               }}
               style={{
                 ...SCOPE_CHIP_STYLE,
-                border: `1px solid ${searchHelpOpen ? '${LINE.strong}' : '${LINE.default}'}`,
-                color: searchHelpOpen ? TEXT.primary : LINE.strong,
+                border: `1px solid ${searchHelpOpen ? LINE.strong : LINE.default}`,
+                color: searchHelpOpen ? TEXT.primary : TEXT.hint,
                 padding: '1px 5px',
               }}
             >
@@ -4186,7 +4224,7 @@ function SwitcherApp() {
                 style={{
                   ...SCOPE_CHIP_STYLE,
                   cursor: 'default',
-                  border: `1px solid ${memoryWarning.critical ? '${STATE.danger.line}' : '${STATE.pin.text}'}`,
+                  border: `1px solid ${memoryWarning.critical ? STATE.danger.line : STATE.pin.text}`,
                   color: memoryWarning.critical ? STATE.danger.text : STATE.pin.text,
                 }}
               >
@@ -4424,7 +4462,7 @@ function SwitcherApp() {
               </span>
             </div>
           )}
-          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', padding: '0 12px 8px' }}>
+          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '0 12px 8px' }}>
             {/* A list being viewed: its header replaces every other zone. */}
             {listViewActive && viewingList && (
               <div style={LISTS_HEADER_STYLE}>
@@ -4507,7 +4545,7 @@ function SwitcherApp() {
                         marginRight: '6px',
                         cursor: idle ? 'default' : 'pointer',
                         color: idle ? TEXT.hint : armed ? STATE.pin.text : LISTS_CHIP_STYLE.color,
-                        border: `1px solid ${idle ? '${LINE.default}' : armed ? '${STATE.pin.text}' : '${STATE.list.line}'}`,
+                        border: `1px solid ${idle ? LINE.default : armed ? STATE.pin.text : STATE.list.line}`,
                       }}
                     >
                       {label}
@@ -4809,15 +4847,18 @@ function SwitcherApp() {
                           }}
                         />;
                       }
-                      const color = status === 'working' ? '#E8956A'
+                      const color = status === 'working' ? STATE.working.text
                         : status === 'idle' ? STATE.live.text
-                        : status === 'needs-attention' ? STATE.danger.text
-                        : STATE.lineage.text; // no status data yet
+                        : status === 'needs-attention' ? STATE.attention.text
+                        : TEXT.hint; // no status data yet
                       const animation = status === 'working' ? 'statusPulse 2.5s ease-in-out infinite'
                         : status === 'needs-attention' ? 'statusBlink 1s ease-in-out infinite'
                         : 'none';
+                      // Waiting for you is the one state that asks for action:
+                      // a larger dot, so it is found by size as well as hue.
+                      const size = status === 'needs-attention' ? '8px' : '6px';
                       return <span style={{
-                        width: '6px', height: '6px', borderRadius: '50%',
+                        width: size, height: size, borderRadius: '50%',
                         backgroundColor: color, display: 'inline-block',
                         animation,
                       }} />;
@@ -4834,7 +4875,13 @@ function SwitcherApp() {
                         {hiddenSet.has(session.sessionId) && (
                           <span data-tip="Hidden session" style={{ color: STATE.danger.text, fontSize: FONT.sm, marginRight: '3px' }}>⊘</span>
                         )}
-                        <span style={{ fontWeight: '500', fontSize: FONT.lg, color: THEME.text.primary }}>
+                        <span
+                          style={
+                            customTitles[session.sessionId] || session.__listMember?.title
+                              ? { fontWeight: '500', fontSize: FONT.md, color: TEXT.secondary }
+                              : { fontWeight: '500', fontSize: FONT.lg, color: TEXT.primary }
+                          }
+                        >
                           <Highlighter
                             searchWords={searchHighlightWords}
                             autoEscape
@@ -4849,12 +4896,13 @@ function SwitcherApp() {
                           <span
                             data-tip={customTitles[session.sessionId] || session.__listMember?.title}
                             style={{
-                              color: STATE.live.text,
-                              fontSize: FONT.heading,
+                              color: TEXT.primary,
+                              fontSize: FONT.lg,
                               fontWeight: '500',
                             }}
                           >
-                            {' '}* <Highlighter
+                            <span style={{ color: TEXT.hint, fontWeight: 'normal' }}>{' / '}</span>
+                            <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
                               textToHighlight={fitToRow(
@@ -4906,7 +4954,7 @@ function SwitcherApp() {
                               data-tip={sessionMarks.pins[session.sessionId] ? 'Unpin (⌘D)' : 'Pin (⌘D)'}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => { e.stopPropagation(); togglePin(session); }}
-                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: sessionMarks.pins[session.sessionId] ? STATE.pin.fill : LINE.strong }}
+                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: sessionMarks.pins[session.sessionId] ? STATE.pin.fill : TEXT.hint }}
                             >
                               📌
                             </span>
@@ -5152,7 +5200,7 @@ function SwitcherApp() {
                           </span>
                         )}
                         {promptLines.last && !both && (
-                          <span style={{ color: STATE.warn.line, fontSize: FONT.md }}>
+                          <span style={{ color: STATE.warn.text, fontSize: FONT.md }}>
                             <Highlighter
                               searchWords={searchHighlightWords}
                               autoEscape
@@ -5165,7 +5213,7 @@ function SwitcherApp() {
                           </span>
                         )}
                         {promptLines.last && both && (
-                          <span style={{ color: STATE.warn.line, fontSize: FONT.md }}>
+                          <span style={{ color: STATE.warn.text, fontSize: FONT.md }}>
                             {'  →  '}
                             <Highlighter
                               searchWords={searchHighlightWords}
@@ -6062,7 +6110,7 @@ function SwitcherApp() {
                   width: '100%',
                   boxSizing: 'border-box',
                   backgroundColor: SURFACE.field,
-                  border: `1px solid ${groupPrompt.active < 0 ? '${ACCENT.base}' : '${LINE.default}'}`,
+                  border: `1px solid ${groupPrompt.active < 0 ? ACCENT.base : LINE.default}`,
                   borderRadius: RADIUS.control,
                   padding: '8px 10px',
                   color: THEME.text.primary,

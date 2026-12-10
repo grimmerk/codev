@@ -263,7 +263,7 @@ const SessionDetail: FC<{
               }}
             >
               {empty ? `(${EMPTY_NOTE[row.key as IdentityFieldKey] ?? 'none'})` : row.value}
-              {row.note && <span style={{ color: STATE.warn.line, fontFamily: 'inherit' }}>{`  — ${row.note}`}</span>}
+              {row.note && <span style={{ color: STATE.warn.text, fontFamily: 'inherit' }}>{`  — ${row.note}`}</span>}
             </span>
             <span style={{ width: '46px', flexShrink: 0, textAlign: 'right', color: STATE.live.text, fontSize: FONT.xs }}>
               {copiedKey === row.key ? 'copied' : ''}
@@ -507,7 +507,7 @@ const SessionContextMenu: FC<{
                 whiteSpace: 'nowrap',
               }}
             >
-              <span style={{ color: item.disabled ? TEXT.hint : TEXT.primary, fontSize: FONT.md, flexShrink: 0 }}>
+              <span style={{ color: item.disabled ? TEXT.disabled : TEXT.primary, fontSize: FONT.md, flexShrink: 0 }}>
                 {item.label}
               </span>
               <span
@@ -517,7 +517,7 @@ const SessionContextMenu: FC<{
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   textAlign: 'right',
-                  color: item.disabled ? TEXT.hint : DIM,
+                  color: item.disabled ? TEXT.disabled : DIM,
                   fontSize: FONT.xs,
                   fontFamily: item.hint ? undefined : MONO,
                 }}
