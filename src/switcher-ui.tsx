@@ -4168,6 +4168,9 @@ function SwitcherApp() {
             </span>
           </div>
           {searchHelpOpen && (
+            // A two-column table, "type" and "finds" (review P8): it was
+            // seven lines of monospace that wrapped mid-sentence. What to
+            // type stays monospace; what it does is in the UI font.
             <div
               style={{
                 margin: '4px 15px 0',
@@ -4176,49 +4179,59 @@ function SwitcherApp() {
                 borderRadius: '4px',
                 color: THEME.text.secondary,
                 fontSize: '11px',
-                lineHeight: '17px',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                lineHeight: '16px',
+                display: 'grid',
+                gridTemplateColumns: 'fit-content(45%) 1fr',
+                columnGap: '14px',
+                rowGap: '1px',
               }}
             >
-              <div>
-                <span style={{ color: '#ddd' }}>title:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>branch:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>msg:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>project:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>account:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>recap:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>group:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>"two words"</span>
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>has:</span>pr|title|branch|recap{'  '}
-                <span style={{ color: '#ddd' }}>is:</span>live|pinned{'  '}
-                <span style={{ color: '#ddd' }}>after:</span>7d|2026-09-01|today{'  '}
-                <span style={{ color: '#ddd' }}>before:</span>…
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>pr:147</span>{'  '}
-                <span style={{ color: '#ddd' }}>owner/repo#147</span>{'  '}
-                <span style={{ color: '#ddd' }}>https://github.com/…/pull/147</span>{'  '}
-                <span style={{ color: '#ddd' }}>…/issues/147</span>
-                {'  '}— a pull request or an issue; any spelling finds the others, in prompts and in what the assistant said;
-                #N is broad, pr:N and a repo are strict (badge or a mention naming the repo)
-              </div>
-              <div>
-                bare words search everything; a session id matches by prefix (4+ hex chars); every term must hold
-              </div>
-              <div>
-                <span style={{ color: '#ddd' }}>text:</span>x{'  '}
-                <span style={{ color: '#ddd' }}>text:"two words"</span>
-                {'  '}— full text: everything you and Claude SAID in every transcript (English, 中文, 日本語),
-                best match first; the other terms still filter
-              </div>
+              {(
+                [
+                  [['title:x', 'branch:x', 'msg:x', 'project:x', 'account:x', 'recap:x', 'group:x'], 'x in that field only'],
+                  [['"two words"'], 'the words together, in that order'],
+                  null,
+                  [['has:pr|title|branch|recap'], 'sessions that have one'],
+                  [['is:live|pinned'], 'running now / pinned'],
+                  [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
+                  null,
+                  [
+                    ['#147', 'pr:147', 'owner/repo#147', '…/pull/147', '…/issues/147'],
+                    'a pull request or issue, also in what Claude said; any spelling finds the others. #N is broad; pr:N and a repo are strict',
+                  ],
+                  null,
+                  [['bare words'], 'everything; every term must hold; a session id by prefix (4+ hex)'],
+                  [
+                    ['text:x', 'text:"two words"'],
+                    'full text: everything you and Claude said, in any language, best match first; other terms still filter',
+                  ],
+                  null,
+                  [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
+                  [['>$ git status'], 'runs a shell command in the Term tab'],
+                  [['\\>'], 'searches for a literal >'],
+                ] as ([string[], string] | null)[]
+              ).map((row, i) =>
+                row === null ? (
+                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', margin: '3px 0' }} />
+                ) : (
+                  <Fragment key={i}>
+                    <span style={{ color: '#ddd', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                      {row[0].map((t, j) => (
+                        <Fragment key={t}>
+                          {j > 0 && ' '}
+                          <span style={{ whiteSpace: 'nowrap' }}>{t}</span>
+                        </Fragment>
+                      ))}
+                    </span>
+                    <span>{row[1]}</span>
+                  </Fragment>
+                ),
+              )}
               {/* The selected-row keys added after the query language had no
                   place on screen but a row's tooltip; this sheet is where a
                   user already looks for "what can I type". Settings →
                   Shortcuts has the full table. */}
-              <div style={{ borderTop: '1px solid #333', marginTop: '4px', paddingTop: '4px' }}>
+              <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #333', marginTop: '2px', paddingTop: '4px' }}>
                 keys on the selected row:{' '}
                 {[
                   ['↩', 'open'],
@@ -4233,19 +4246,10 @@ function SwitcherApp() {
                 ].map(([k, what], i) => (
                   <Fragment key={k}>
                     {i > 0 && ' · '}
-                    <span style={{ color: '#ddd' }}>{k}</span> {what}
+                    <span style={{ color: '#ddd', whiteSpace: 'nowrap' }}>{k}</span> {what}
                   </Fragment>
                 ))}
                 {' '}— every key: Settings → Shortcuts
-              </div>
-              {/* Command mode (commands.ts): the other thing this box does. */}
-              <div>
-                commands: <span style={{ color: '#ddd' }}>&gt;</span> as the first character, or{' '}
-                <span style={{ color: '#ddd' }}>⌘K</span> here,{' '}
-                <span style={{ color: '#ddd' }}>{commandPaletteShortcut || '⌃⌘K'}</span> from anywhere
-                {' '}— Tab completes, ↩ runs, Esc comes back here;{' '}
-                <span style={{ color: '#ddd' }}>&gt;$ git status</span> runs a shell command in the Term tab;{' '}
-                <span style={{ color: '#ddd' }}>\&gt;</span> searches for a literal &gt;
               </div>
             </div>
           )}
