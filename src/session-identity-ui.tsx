@@ -419,7 +419,7 @@ const SessionDetailOverlay: FC<{
 // ---------------------------------------------------------------------------
 
 export type MenuItem =
-  | { kind: 'action'; label: string; preview?: string; hint?: string; disabled?: boolean; run: () => void }
+  | { kind: 'action'; label: string; preview?: string; hint?: string; key?: string; disabled?: boolean; run: () => void }
   | { kind: 'separator' };
 
 const MENU_WIDTH = 360;
@@ -525,6 +525,11 @@ const SessionContextMenu: FC<{
               >
                 {item.hint ?? item.preview ?? ''}
               </span>
+              {item.key && (
+                <span style={{ color: item.disabled ? TEXT.disabled : i === active ? TEXT.secondary : DIM, fontSize: FONT.xs, flexShrink: 0 }}>
+                  {item.key}
+                </span>
+              )}
             </div>
           ),
         )}
@@ -843,6 +848,9 @@ export const useSessionIdentityUi = (opts: {
         kind: 'action' as const,
         label: `Copy ${label.toLowerCase()}`,
         preview: value ? truncateMiddle(value, 42) : `(${EMPTY_NOTE[key] ?? 'none'})`,
+        // Review P12: the one copy action with a key now shows it, after
+        // the preview, like the actions below.
+        ...(key === 'reference' ? { key: '⇧⌘C' } : {}),
         disabled: !value,
         run: () => {
           copy(label, value);

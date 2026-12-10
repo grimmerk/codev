@@ -153,6 +153,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 
 - Code blocks wrap instead of scrolling sideways. Every scroller clips horizontally.
 - Removed diff lines, the `D` file status and a failed-send message were drawn in a border colour (3.9–4.1:1); they use the state's text colour now.
+- The right-click menu's *Copy reference* shows its key, `⇧⌘C`, after the preview (review P12); it was the only action with a key that did not.
 - The right-click menu, the palette, the group picker and the account picker mark the item under the keyboard cursor with the same turquoise-tinted graphite (`SURFACE.cursor`) instead of the editor blue; hints on it use the secondary grey (5.3:1; the palette's disabled commands were 2.9:1).
 - Disabled items in the right-click menu read as disabled again (`TEXT.disabled`); the token pass had made them hint grey.
 
