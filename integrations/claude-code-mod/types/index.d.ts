@@ -6,6 +6,8 @@ export type Band = {
   waiting: number;
   /** True when `text` is a setup hint (CLI not found) rather than counts. */
   isHint: boolean;
+  /** This session's title and short id, drawn dim at the end; '' when unknown. */
+  self: string;
 };
 
 declare module 'claude-code' {

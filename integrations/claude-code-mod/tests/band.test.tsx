@@ -101,12 +101,13 @@ test('the band names the waiting session and counts the rest, leaving this one o
   expect(first?.[0]).toBe(`${APP}/Contents/MacOS/CodeV`)
   expect(listed.text).toContain('waiting (1)')
   expect(listed.text).toContain('(this session)')
-  expect(seen.statuses.at(-1)).toBe('this session · 00000000')
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     const line = await ui.find({ type: 'Text', text: /CodeV/ })
     expect(line?.text).toBe('CodeV · 1 waiting: needs a yes · 1 working · 1 idle')
+    const me = await ui.find({ type: 'Text', text: /this:/ })
+    expect(me?.text).toBe('  ·  this: this session · 00000000')
     await ui.unmount()
   }
 })

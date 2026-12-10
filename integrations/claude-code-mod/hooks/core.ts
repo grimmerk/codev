@@ -167,9 +167,10 @@ export const formatList = (
     const cap = bucket === 'idle' ? idleCap : list.length;
     for (const s of list.slice(0, cap)) {
       const me = s.sessionId === selfId ? ' (this session)' : '';
+      const name = s.title.trim() ? clip(s.title.trim(), 48) : '(untitled)';
       const when = ago(s.lastActivity, nowMs);
       lines.push(
-        `  ${clip(displayName(s), 48)}  ${s.sessionId.slice(0, 8)} ${s.account}${when ? ` ${when}` : ''}${me}`,
+        `  ${name}  ${s.sessionId.slice(0, 8)} ${s.account}${when ? ` ${when}` : ''}${me}`,
       );
     }
     if (list.length > cap) lines.push(`  … ${list.length - cap} more`);
@@ -183,7 +184,7 @@ export const formatSearch = (query: string, sessions: LiveSession[] | null, limi
   if (sessions.length === 0) return `No session mentions "${query}".`;
   return sessions
     .slice(0, limit)
-    .map((s) => `${clip(displayName(s), 48)}  ${s.sessionId.slice(0, 8)} ${s.account}`)
+    .map((s) => `${s.title.trim() ? clip(s.title.trim(), 48) : '(untitled)'}  ${s.sessionId.slice(0, 8)} ${s.account}`)
     .join('\n');
 };
 

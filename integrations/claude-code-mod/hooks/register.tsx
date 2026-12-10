@@ -36,7 +36,7 @@ const NOT_FOUND =
   'CodeV CLI not found — install CodeV 1.0.99+ or put a standalone `codev` on PATH (see integrations/claude-code-mod/README.md)'
 
 // The band's value lives in $.state so a hot reload keeps it on screen.
-const band = atom({ plugin: 'codev-sessions', key: 'band' } as const, null, { shape: 'band-1' })
+const band = atom({ plugin: 'codev-sessions', key: 'band' } as const, null, { shape: 'band-2' })
 
 // Module state: a reload starts these over, and session.start runs again.
 let cli: CliCommand | null = null
@@ -140,19 +140,22 @@ async function poll($: EngineInterface): Promise<boolean> {
     const r = await runCli($, ['list', '--live'])
     const sessions = r && r.exitCode === 0 ? parseSessionList(r.stdout) : null
     let next: Band
-    if (!r) next = { text: NOT_FOUND, waiting: 0, isHint: true }
-    else if (!sessions) next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true }
+    if (!r) next = { text: NOT_FOUND, waiting: 0, isHint: true, self: '' }
+    else if (!sessions)
+      next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true, self: '' }
     else {
       lastSessions = sessions
       await refreshHookStatus($, new Set(sessions.map(s => s.sessionId)))
       const summary = summarize(sessions, statusOf, selfId)
       if (summary.self?.title) selfTitle = summary.self.title
-      next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false }
+      next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false, self: '' }
     }
+    // This session's identity rides at the band's end, dim. (A `$.ui.status`
+    // line is drawn as a pinned notice with a warning mark: too loud for it.)
+    next = { ...next, self: formatSelf(self()) ?? '' }
     const prev = await read($, band)
     const changed = !sameValue(prev, next)
     if (changed) await update($, band, () => next)
-    $.ui.status(formatSelf(self()))
     return changed
   } finally {
     running = false
@@ -190,6 +193,8 @@ export const register: Register = on => {
     // session's start never waits on the CLI.
     delay = 1_000
     schedule($)
+    // 0.1.0 dev builds pinned the identity as a status line; clear it.
+    $.ui.status(undefined)
     return result
   })
 
@@ -245,6 +250,7 @@ export const register: Register = on => {
         <Text color={b.waiting > 0 ? 'yellow' : undefined} dimColor={b.waiting === 0}>
           {b.text}
         </Text>
+        {b.self ? <Text dimColor>{`  ·  this: ${b.self}`}</Text> : null}
       </Box>
     )
   })
