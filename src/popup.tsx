@@ -10,6 +10,7 @@ import {
 } from './session-preview';
 import RemoteAccessSettings from './RemoteAccessSettings';
 import { formatAccelerator } from './key-labels';
+import { hookHealthView } from './status-hook-health-view';
 
 // Brand color theme matching app.tsx
 const THEME = {
@@ -140,6 +141,35 @@ const PopupDefaultExample = ({
     useState('switcher_window');
   const [isMASBuild, setIsMASBuild] = useState(false);
   const [sessionStatusHooks, setSessionStatusHooks] = useState(true);
+  // Is the status hook in place (#93)? null until the first check answers.
+  const [hookHealth, setHookHealth] = useState<Awaited<
+    ReturnType<Window['electronAPI']['getStatusHookHealth']>
+  > | null>(null);
+  const [hookHealthBusy, setHookHealthBusy] = useState(false);
+  const [hookHealthNote, setHookHealthNote] = useState<string | null>(null);
+  const refreshHookHealth = () =>
+    window.electronAPI.getStatusHookHealth().then(setHookHealth).catch(() => undefined);
+  const reinstallHook = async () => {
+    setHookHealthBusy(true);
+    setHookHealthNote(null);
+    try {
+      const r = await window.electronAPI.reinstallStatusHooks();
+      setHookHealth(r);
+      setHookHealthNote(
+        r.ok
+          ? r.health.healthy
+            ? 'Reinstalled.'
+            : 'Reinstalled what could be written; see above.'
+          : r.reason === 'failed'
+            ? `Not reinstalled: ${r.error || 'a write failed'}`
+            : null,
+      );
+    } catch {
+      setHookHealthNote('Not reinstalled: the request failed');
+    } finally {
+      setHookHealthBusy(false);
+    }
+  };
   const [notchPill, setNotchPill] = useState(false);
   const [transcriptArchive, setTranscriptArchive] = useState<
     import('./transcript-archive-service').TranscriptArchiveStatus | null
@@ -540,6 +570,7 @@ const PopupDefaultExample = ({
     window.electronAPI.getSessionStatusHooksEnabled().then((enabled: boolean) => {
       setSessionStatusHooks(enabled);
     });
+    refreshHookHealth();
     window.electronAPI.getNotchPillEnabled().then((enabled: boolean) => {
       setNotchPill(enabled);
     });
@@ -1076,6 +1107,10 @@ const PopupDefaultExample = ({
                     const enabled = e.target.checked;
                     setSessionStatusHooks(enabled);
                     window.electronAPI.setSessionStatusHooksEnabled(enabled);
+                    setHookHealthNote(null);
+                    // The toggle installs or removes in the background (a
+                    // one-way message); look again once that has run.
+                    setTimeout(refreshHookHealth, 600);
                   }}
                   style={{ opacity: 0, width: 0, height: 0 }}
                 />
@@ -1105,6 +1140,52 @@ const PopupDefaultExample = ({
                 />
               </label>
             </div>
+            {sessionStatusHooks && hookHealth && (() => {
+              const view = hookHealthView(hookHealth);
+              return (
+                <div style={{ padding: '0 16px 6px', fontSize: '11px' }}>
+                  {view.lines.map((line) => (
+                    <div
+                      key={line}
+                      style={{ color: view.tone === 'ok' ? '#8a8' : '#e0b060', overflowWrap: 'anywhere' }}
+                    >
+                      {line}
+                    </div>
+                  ))}
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px' }}>
+                    <button
+                      style={{
+                        ...smallButtonStyle,
+                        opacity: view.reinstall.enabled && !hookHealthBusy ? 1 : 0.5,
+                        cursor: view.reinstall.enabled && !hookHealthBusy ? 'pointer' : 'default',
+                      }}
+                      title={
+                        view.reinstall.why ||
+                        'Write the hook script again and register it in every account\'s settings.json, as CodeV does at start'
+                      }
+                      disabled={!view.reinstall.enabled || hookHealthBusy}
+                      onClick={reinstallHook}
+                    >
+                      Reinstall
+                    </button>
+                    <button
+                      style={smallButtonStyle}
+                      title="Read the hook script and each settings.json again"
+                      disabled={hookHealthBusy}
+                      onClick={() => {
+                        setHookHealthNote(null);
+                        refreshHookHealth();
+                      }}
+                    >
+                      Check again
+                    </button>
+                    {(hookHealthNote || view.reinstall.why) && (
+                      <span style={{ color: '#888' }}>{hookHealthNote || view.reinstall.why}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             <div style={rowStyle}>
               <span
                 style={labelStyle}

@@ -81,6 +81,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Session status hooks
   getSessionStatusHooksEnabled: () => ipcRenderer.invoke('get-session-status-hooks-enabled'),
+  getStatusHookHealth: () => ipcRenderer.invoke('get-status-hook-health'),
+  reinstallStatusHooks: () => ipcRenderer.invoke('reinstall-status-hooks'),
   setSessionStatusHooksEnabled: (enabled: boolean) => ipcRenderer.send('set-session-status-hooks-enabled', enabled),
   getTranscriptArchiveStatus: () => ipcRenderer.invoke('get-transcript-archive-status'),
   setTranscriptArchiveEnabled: (enabled: boolean) =>

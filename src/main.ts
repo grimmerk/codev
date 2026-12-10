@@ -120,6 +120,8 @@ import {
   cleanupStaleStatuses,
   readVSCodeIndex,
   SessionStatus,
+  checkHookHealth,
+  reinstallHooks,
 } from './session-status-hooks';
 import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
@@ -2920,6 +2922,26 @@ ipcMain.handle('set-transcript-archive-enabled', async (_event, on: unknown) => 
   await settings.set('transcript-archive', enabled);
   setTranscriptArchiveEnabled(enabled);
   return transcriptArchiveStatus();
+});
+
+// Settings → Sessions: is the status hook in place (#93)? Read-only; the
+// Reinstall button goes through the start-up installer and nothing else, and
+// a test instance refuses it (the hook is the installed app's).
+const statusHooksEnabled = async () => (await settings.get('session-status-hooks')) !== false;
+ipcMain.handle('get-status-hook-health', async () => ({
+  health: checkHookHealth(),
+  enabled: await statusHooksEnabled(),
+  testInstance: !!INSTANCE_NAME,
+}));
+
+ipcMain.handle('reinstall-status-hooks', async () => {
+  const result = await reinstallHooks({
+    testInstance: !!INSTANCE_NAME,
+    enabled: statusHooksEnabled,
+    install: installHooks,
+  });
+  if (result.ok) console.log('[status-hooks] reinstalled from Settings');
+  return { ...result, enabled: await statusHooksEnabled(), testInstance: !!INSTANCE_NAME };
 });
 
 ipcMain.handle('get-session-status-hooks-enabled', async () => {

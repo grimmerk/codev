@@ -104,8 +104,15 @@ const backupSettings = (settingsPath: string): void => {
   }
 };
 
-/** Merge our hook into one account's settings.json (idempotent). */
-const installHookIntoSettings = (settingsPath: string): void => {
+/**
+ * Merge our hook into one account's settings.json (idempotent). `scriptPath`
+ * is the command registered: always `HOOK_SCRIPT_PATH` in the app; a test
+ * passes a temp path.
+ */
+export const installHookIntoSettings = (
+  settingsPath: string,
+  scriptPath: string = HOOK_SCRIPT_PATH,
+): void => {
   // Read existing settings — abort if file exists but can't be parsed (don't overwrite)
   let settings: any = {};
   try {
@@ -125,13 +132,13 @@ const installHookIntoSettings = (settingsPath: string): void => {
 
     // Check if our hook is already installed
     const hasOurHook = settings.hooks[event].some((entry: any) =>
-      entry.hooks?.some((h: any) => h.command === HOOK_SCRIPT_PATH)
+      entry.hooks?.some((h: any) => h.command === scriptPath)
     );
 
     if (!hasOurHook) {
       settings.hooks[event].push({
         matcher: '',
-        hooks: [{ type: 'command', command: HOOK_SCRIPT_PATH, timeout: 5 }],
+        hooks: [{ type: 'command', command: scriptPath, timeout: 5 }],
       });
       modified = true;
     }
@@ -229,6 +236,169 @@ export const isHooksInstalled = (): boolean => {
       return false;
     }
   });
+};
+
+// ---------------------------------------------------------------------------
+// Health (#93): is the hook in place, for every account?
+// ---------------------------------------------------------------------------
+
+/**
+ * The script on disk:
+ * - `ok` — the bytes this build installs, and executable;
+ * - `missing` — no file (deleted by hand, or by another tool);
+ * - `outdated` — another text: an older CodeV wrote it, or it was edited;
+ * - `not-executable` — the right text without the execute bit: Claude Code
+ *   cannot run it.
+ */
+export type HookScriptState = 'ok' | 'missing' | 'outdated' | 'not-executable';
+
+/**
+ * One account's `settings.json`:
+ * - `ok` — the hook is registered for every event this build uses;
+ * - `missing` — registered for none (or the file does not exist);
+ * - `partial` — for some events only: an older CodeV, or a hand edit;
+ * - `unreadable` — not JSON. The installer never rewrites a file it cannot
+ *   parse, so reinstalling cannot fix this one; it needs a hand fix.
+ */
+export type HookRegistrationState = 'ok' | 'missing' | 'partial' | 'unreadable';
+
+export interface HookHealth {
+  script: { path: string; state: HookScriptState };
+  accounts: {
+    label: string;
+    settingsPath: string;
+    state: HookRegistrationState;
+    /** Events the hook is not registered for (all of them when `missing`). */
+    missingEvents: string[];
+  }[];
+  /** Script `ok` and every account `ok`. */
+  healthy: boolean;
+  /** Every event this build registers the hook for. */
+  events: string[];
+}
+
+/** What `checkHookHealth` reads; injectable so the check runs on temp files. */
+export interface HookHealthDeps {
+  scriptPath?: string;
+  accounts?: { label: string; settingsPath: string }[];
+}
+
+const scriptState = (scriptPath: string): HookScriptState => {
+  let text: string;
+  try {
+    text = fs.readFileSync(scriptPath, 'utf-8');
+  } catch {
+    return 'missing';
+  }
+  if (text !== HOOK_SCRIPT) return 'outdated';
+  try {
+    fs.accessSync(scriptPath, fs.constants.X_OK);
+  } catch {
+    return 'not-executable';
+  }
+  return 'ok';
+};
+
+const registrationState = (
+  settingsPath: string,
+  scriptPath: string,
+): { state: HookRegistrationState; missingEvents: string[] } => {
+  let settings: any = {};
+  try {
+    if (fs.existsSync(settingsPath)) {
+      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    }
+  } catch {
+    return { state: 'unreadable', missingEvents: [...HOOK_EVENTS] };
+  }
+  // The same test the installer uses to decide it has nothing to add.
+  const missingEvents = HOOK_EVENTS.filter(
+    (event) =>
+      !(Array.isArray(settings?.hooks?.[event]) &&
+        settings.hooks[event].some((entry: any) =>
+          entry?.hooks?.some?.((h: any) => h?.command === scriptPath),
+        )),
+  );
+  const state: HookRegistrationState =
+    missingEvents.length === 0
+      ? 'ok'
+      : missingEvents.length === HOOK_EVENTS.length
+        ? 'missing'
+        : 'partial';
+  return { state, missingEvents };
+};
+
+/**
+ * Read-only: is the status hook script present and current, and is it
+ * registered in each account's `settings.json`? Writes nothing.
+ */
+export const checkHookHealth = (deps: HookHealthDeps = {}): HookHealth => {
+  const scriptPath = deps.scriptPath ?? HOOK_SCRIPT_PATH;
+  const accounts =
+    deps.accounts ??
+    getScannableAccounts().map((a) => ({
+      label: a.label,
+      settingsPath: path.join(a.dir, 'settings.json'),
+    }));
+  const script = { path: scriptPath, state: scriptState(scriptPath) };
+  const rows = accounts.map((a) => ({
+    label: a.label,
+    settingsPath: a.settingsPath,
+    ...registrationState(a.settingsPath, scriptPath),
+  }));
+  return {
+    script,
+    accounts: rows,
+    healthy: script.state === 'ok' && rows.every((r) => r.state === 'ok'),
+    events: [...HOOK_EVENTS],
+  };
+};
+
+export type ReinstallResult =
+  | { ok: true; health: HookHealth }
+  | {
+      ok: false;
+      /**
+       * `test-instance` — a test instance never writes the hook (it is shared
+       * with the installed app); `disabled` — Session Status is off, and
+       * reinstalling would turn it back on behind the toggle's back;
+       * `failed` — the installer threw (a write was refused).
+       */
+      reason: 'test-instance' | 'disabled' | 'failed';
+      error?: string;
+      health: HookHealth;
+    };
+
+export interface ReinstallDeps {
+  testInstance: boolean;
+  enabled: () => Promise<boolean>;
+  /** The existing installer: `installHooks`. */
+  install?: () => void;
+  check?: () => HookHealth;
+}
+
+/**
+ * Settings → Sessions → Reinstall (#93): rewrite the script and add any
+ * missing registration through the SAME installer the app runs at start
+ * (`installHooks`) — never another writer of `settings.json`. A test instance
+ * refuses before touching anything. The answer carries a fresh health check
+ * either way, so the panel shows what is on disk now.
+ */
+export const reinstallHooks = async (deps: ReinstallDeps): Promise<ReinstallResult> => {
+  const check = deps.check ?? (() => checkHookHealth());
+  if (deps.testInstance) return { ok: false, reason: 'test-instance', health: check() };
+  if (!(await deps.enabled())) return { ok: false, reason: 'disabled', health: check() };
+  try {
+    (deps.install ?? installHooks)();
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'failed',
+      error: String((err as Error)?.message ?? err).slice(0, 200),
+      health: check(),
+    };
+  }
+  return { ok: true, health: check() };
 };
 
 export type SessionStatus = 'working' | 'idle' | 'needs-attention' | 'unknown' | null;

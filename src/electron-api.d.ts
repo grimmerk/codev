@@ -48,6 +48,23 @@ interface AIAssistantOptionsInfo {
   isMac: boolean;
 }
 
+/** Settings → Sessions → Session Status health (#93); see session-status-hooks.ts. */
+interface StatusHookHealthReport {
+  health: {
+    script: { path: string; state: 'ok' | 'missing' | 'outdated' | 'not-executable' };
+    accounts: {
+      label: string;
+      settingsPath: string;
+      state: 'ok' | 'missing' | 'partial' | 'unreadable';
+      missingEvents: string[];
+    }[];
+    healthy: boolean;
+    events: string[];
+  };
+  enabled: boolean;
+  testInstance: boolean;
+}
+
 interface IElectronAPI {
   /** The local NestJS server, e.g. http://localhost:55688 (src/instance.ts). */
   serverUrl: string;
@@ -171,6 +188,16 @@ interface IElectronAPI {
 
   // Session status hooks
   getSessionStatusHooksEnabled: () => Promise<boolean>;
+  /** Is the status hook script current and registered in each account (#93)? Read-only. */
+  getStatusHookHealth: () => Promise<StatusHookHealthReport>;
+  /** Rewrite the hook through the start-up installer; a test instance refuses. */
+  reinstallStatusHooks: () => Promise<
+    StatusHookHealthReport & {
+      ok: boolean;
+      reason?: 'test-instance' | 'disabled' | 'failed';
+      error?: string;
+    }
+  >;
   setSessionStatusHooksEnabled: (enabled: boolean) => void;
   getTranscriptArchiveStatus: () => Promise<import('./transcript-archive-service').TranscriptArchiveStatus>;
   setTranscriptArchiveEnabled: (
