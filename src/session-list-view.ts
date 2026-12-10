@@ -102,6 +102,8 @@ export interface LiveRowInfo {
   tty: string | null;
   uptimeSec: number;
   registered: boolean;
+  /** Its terminal is closed, the process lives on (#94). */
+  terminalGone?: boolean;
 }
 
 export interface BuildListViewArgs {

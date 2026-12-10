@@ -98,6 +98,7 @@ import {
   resolveForegroundOutcome,
 } from './foreground-session';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
+import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
 import {
   asUserPrompt,
@@ -3458,6 +3459,36 @@ ipcMain.handle('get-live-sessions', async () => {
     return null;
   }
 });
+
+// A session whose terminal is gone (#94): stop its process, only after an
+// explicit "Stop" in a dialog, and only if a fresh report still says so
+// before and after the question (src/terminal-gone.ts).
+ipcMain.handle('stop-terminal-gone-session', async (_event, pid: unknown, sessionId: unknown, title: unknown) =>
+  stopTerminalGoneSession(pid, sessionId, {
+    collect: () => collectLiveSessions(),
+    confirm: async (target) => {
+      const label = typeof title === 'string' && title.trim() ? `"${title.trim().slice(0, 80)}"` : `in ${target.cwd || 'an unknown folder'}`;
+      const options = {
+        type: 'warning' as const,
+        buttons: ['Cancel', 'Stop process'],
+        defaultId: 0,
+        cancelId: 0,
+        message: `Stop the Claude Code process ${target.pid}?`,
+        detail:
+          `The session ${label} is running, but the terminal it was started in is closed, so nothing can type into it. ` +
+          'Stopping it sends SIGTERM, as closing a terminal does. The transcript is kept: you can resume the session afterwards.',
+      };
+      const window = getSwitcherWindow();
+      const { response } = window
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options);
+      return response === 1;
+    },
+    kill: (pid) => {
+      process.kill(pid, 'SIGTERM');
+    },
+  }),
+);
 
 ipcMain.handle('detect-active-sessions', async () => {
   const { activeMap, vscodeSessions, entrypoints } = await detectActiveSessions();

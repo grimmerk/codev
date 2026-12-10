@@ -276,6 +276,8 @@ interface IElectronAPI {
       entrypoint?: string;
       accountLabel?: string;
       accountIsAnchor?: boolean;
+      /** A terminal session whose terminal is closed (#94); absent otherwise. */
+      terminalGone?: boolean;
     }[];
     staleRegistrations: { pid: number; sessionId: string; cwd: string }[];
     totalRssKb: number;
@@ -283,6 +285,19 @@ interface IElectronAPI {
     /** Machine-wide swap and pressure level (1 normal, 2 warn, 4 critical); absent when unreadable. */
     memory?: { swapUsedMb: number; swapTotalMb: number; level: number };
   }>;
+
+  /**
+   * Stop a session whose terminal is gone (#94), after the user confirms in
+   * a dialog the main process shows. Refuses anything else.
+   */
+  stopTerminalGoneSession: (
+    pid: number,
+    sessionId: string,
+    title?: string,
+  ) => Promise<
+    | { ok: true }
+    | { ok: false; reason: 'not-terminal-gone' | 'cancelled' | 'changed' | 'failed'; error?: string }
+  >;
 
   // Claude Code sessions
   getClaudeSessions: (limit?: number) => Promise<any>;
