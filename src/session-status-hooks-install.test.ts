@@ -203,7 +203,6 @@ describe('installHooksAt', () => {
       '[]',
       JSON.stringify({ hooks: 'x' }),
       JSON.stringify({ hooks: { Stop: { matcher: '' } } }),
-      JSON.stringify({ hooks: { PostToolBatch: null } }),
     ];
     const oddPaths = odd.map((text, i) => {
       const p = path.join(home, `.claude-odd${i}`, 'settings.json');
@@ -219,6 +218,18 @@ describe('installHooksAt', () => {
     for (const ev of EVENTS) {
       expect(commands(workSettings, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
     }
+  });
+
+  it('installs into a null hooks value or a null event, as into an absent one', () => {
+    writeJson(mainSettings, { model: 'opus', hooks: null });
+    writeJson(workSettings, { hooks: { Stop: null, PostToolBatch: null } });
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    for (const p of [mainSettings, workSettings]) {
+      for (const ev of EVENTS) {
+        expect(commands(p, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
+      }
+    }
+    expect(readJson(mainSettings).model).toBe('opus');
   });
 
   it('registers the other accounts when one cannot be written, then reports it', () => {
@@ -331,6 +342,18 @@ describe('removeHooksAt', () => {
     expect(readJson(workSettings)).toEqual({});
     expect(fs.existsSync(scriptPath)).toBe(false);
     expect(fs.existsSync(batchPath)).toBe(false);
+  });
+
+  // existsSync says false for a file it may not read; that is not "no file".
+  it('keeps both scripts while a settings.json cannot be read', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    fs.chmodSync(path.dirname(workSettings), 0o000);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(fs.existsSync(scriptPath)).toBe(true);
+    expect(fs.existsSync(batchPath)).toBe(true);
+    fs.chmodSync(path.dirname(workSettings), 0o755);
+    expect(commands(workSettings, 'Stop')).toEqual([scriptPath]);
   });
 
   it('deletes the scripts when a settings.json has no hook of ours to remove (null, a list)', () => {

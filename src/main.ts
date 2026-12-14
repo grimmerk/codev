@@ -3017,7 +3017,8 @@ ipcMain.on('terminal-program-status', (_event, payload: unknown) => {
 /**
  * The hook script and its registration in every account's settings.json are
  * shared with the installed app; a test instance only reads the status files
- * they produce.
+ * they produce. Never throws: an account that could not be written must not
+ * stop the callers from starting the status watcher for the others.
  */
 const installStatusHooks = () => {
   if (INSTANCE_NAME) {
@@ -3026,7 +3027,11 @@ const installStatusHooks = () => {
     );
     return;
   }
-  installHooks();
+  try {
+    installHooks();
+  } catch (err) {
+    console.error('[session-status] installing the hook failed:', err);
+  }
 };
 
 const initSessionStatusHooks = async () => {

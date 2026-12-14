@@ -160,7 +160,8 @@ OWNER_FIELD=''
 # PostToolBatch: another hook of this session (a subagent's new request, a
 # SessionEnd) may have written since the read above, while date ran. Write
 # only if the file still holds the line read then. A builtin read, before
-# the temp file, so a skip starts no process and leaves nothing to remove.
+# the temp file: a skip starts no process after date, and leaves nothing to
+# remove.
 if [ "$EVENT" = PostToolBatch ]; then
   AGAIN=''
   [ -f "$STATUS_FILE" ] && IFS= read -r AGAIN < "$STATUS_FILE"
@@ -285,14 +286,15 @@ const isPlainObject = (v: unknown): boolean =>
 /**
  * Why a parsed settings.json is not a shape the installer may edit, or ''
  * when it is: the root must be an object, `hooks` absent or an object, and
- * each event this build registers absent or a list.
+ * each event this build registers absent or a list. `null` counts as
+ * absent, as it always has: the installer fills it in.
  */
 const settingsShapeProblem = (settings: unknown): string => {
   if (!isPlainObject(settings)) return 'its root is not an object';
   const hooks = (settings as any).hooks;
-  if (hooks === undefined) return '';
+  if (hooks === undefined || hooks === null) return '';
   if (!isPlainObject(hooks)) return '"hooks" is not an object';
-  const odd = HOOK_EVENTS.find((e) => hooks[e] !== undefined && !Array.isArray(hooks[e]));
+  const odd = HOOK_EVENTS.find((e) => hooks[e] != null && !Array.isArray(hooks[e]));
   return odd ? `"hooks.${odd}" is not a list` : '';
 };
 
@@ -319,7 +321,8 @@ export const installHookIntoSettings = (
 
   // A file of another shape is left as it is, like one that does not parse:
   // a root that is not an object (`null`, a list), or a `hooks` value, or
-  // one event's value, that is not what Claude Code reads. Rewriting it
+  // one event's value, that is not what Claude Code reads (`null` there
+  // counts as absent). Rewriting it
   // would mean guessing what its writer meant.
   const shapeProblem = settingsShapeProblem(settings);
   if (shapeProblem) {
@@ -408,8 +411,15 @@ export const removeHookFromSettings = (
   scriptPath: string = HOOK_SCRIPT_PATH,
 ): boolean => {
   try {
-    if (!fs.existsSync(settingsPath)) return true;
-    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    // Only a file that is not there is clean: existsSync also says false for
+    // one it may not read (a directory without search permission).
+    let settings: any;
+    try {
+      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return true;
+      throw err;
+    }
     // Not an object, or no hooks object: Claude Code finds no hook of ours.
     if (!isPlainObject(settings)) return true;
     if (!settings.hooks || typeof settings.hooks !== 'object') return true;
