@@ -214,6 +214,20 @@ describe('ranking commands', () => {
     expect(ids('pin')[0]).toBe('session.pin');
   });
 
+  it('on the Sessions tab with no row selected, commands that can run come first', () => {
+    const none = rankCommands(COMMANDS, state({ selected: null }), '', []);
+    const firstDisabled = none.findIndex((c) => c.disabledReason !== null);
+    expect(firstDisabled).toBeGreaterThan(0);
+    expect(none.slice(firstDisabled).every((c) => c.disabledReason !== null)).toBe(true);
+    // The disabled ones are still listed (with their reason), and a query
+    // that matches only them still finds them first.
+    expect(none.some((c) => c.def.id === 'session.conversation')).toBe(true);
+    // With a row selected the session commands lead again.
+    const selected = rankCommands(COMMANDS, state(), '', []);
+    expect(selected[0].disabledReason).toBeNull();
+    expect(byId(selected[0].def.id).sessionsOnly).toBe(true);
+  });
+
   it('names ⌘G and ⌘D after what they will do to the selected row', () => {
     const pinned = state({ selected: { title: 't', pinned: true, expired: false } });
     const g = rankCommands(COMMANDS, pinned, 'group', []).find((c) => c.def.id === 'session.group');

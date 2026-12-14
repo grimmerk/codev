@@ -312,8 +312,8 @@ flowchart TB
   CLICK["click on a running row"]
   OS["openSession(isActive, activePid)<br/>resolveSwitchTerminal(pid): a known answer, else walk the parent processes<br/>the terminal the process lives in wins over the setting"]
   PROV{"isGuessedPid(pid)?"}
-  TTY1["registered, exact<br/>tty → title → activate only"]
-  TITLE1["cwd / tab-title guess<br/>title → tty → activate only"]
+  TTY1["registered, exact<br/>tty → title → nothing raised"]
+  TITLE1["cwd / tab-title guess<br/>title → tty → nothing raised"]
   KEYS["terminal-switch.ts builds the AppleScript<br/>tty: ps -o tty= vs tty of session / tab<br/>title: the /rename title vs name of session / custom title of tab<br/>no title → tty only"]
   GH["Ghostty<br/>tty and title in pid order → cwd → not found: resume command to the clipboard<br/>tty needs a Ghostty tip build (ghostty 11922, issue 63)"]
   CM["cmux<br/>cmux tree --all: title → surface tty → cwd → project name"]
@@ -466,7 +466,9 @@ Detection Flow:
 **Switch matching order follows the pid's provenance (PR #152; `src/terminal-switch.ts`).** Two keys can find the tab, and both are tried — only the order changes (a session with no custom title has only the tty key):
 1. **TTY match** — the process's tty against iTerm2 session ttys. A process has exactly one controlling terminal, so this cannot pick a sibling *when the pid is right*; it jumps to the guessed process's tab when the pid was a guess.
 2. **Title match** — the `/rename` custom title, `name of s contains "title"`. Unique only when the user kept it so (three `/branch` siblings under 2.1.260 shared one; a session opened twice does too).
-3. **Not found** — activates iTerm2 without switching.
+3. **Not found** — nothing is brought forward. Until 2026-12 every switch script opened with `activate`, before any lookup, so a script that found nothing still raised the app's front window — another session's tab, which looked like a switch to the wrong session. Now only a match activates (`hit` in `src/terminal-switch.ts`), in all three apps, and a miss shows a banner (`noteSwitchMissed` in `src/switch-notice.ts`, held for the next window open in Menu Bar mode) that counts the app's processes and names the cause below when there is more than one.
+
+**Several copies of one terminal app.** AppleScript addressed by name (`tell application "Ghostty"`) reaches ONE process of that app. When several run at once (`open -n`), a session in another copy cannot be found by tty, title or cwd. Measured 2026-12-15 with three Ghostty processes: osascript reached a copy holding 4 terminals, while JXA's `Application("Ghostty")` reached another holding 22, so a switch to a session in the big copy returned `not found` and — before the change above — raised the small copy's front tab. The `⌃⌘I` copy (`src/foreground-session.ts`) had the same blind spot: it read the focused tab of the copy AppleScript reached, not of the copy in front. It now checks that the session it found runs under the frontmost app's process (`appAncestorPid` against `NSWorkspace`'s frontmost pid) and refuses with a notification that names both pids when they differ. When either pid cannot be read, it copies as before. Switching into another copy is not supported: AppleScript has no way to address one process of an app by pid.
 
 | Where the pid came from | Order | Why |
 |---|---|---|

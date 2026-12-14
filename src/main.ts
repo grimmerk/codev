@@ -99,10 +99,13 @@ import { pidAlive, TermProgramStatus } from './term-program-status';
 import {
   execFileText,
   FRONTMOST_APP_SCRIPT,
+  FRONTMOST_PID_JXA,
   Notice,
   noticeFor,
   resolveForegroundOutcome,
 } from './foreground-session';
+import { appAncestorPid, parseProcessTable } from './process-tree';
+import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
@@ -2529,6 +2532,13 @@ const trayToggleEvtHandler = async () => {
         titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
         referenceOf: async (s) =>
           (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+        frontmostPid: async () =>
+          Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
+          null,
+        appPidOf: async (pid) => {
+          const ran = await sharedProcessListing(5000);
+          return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
+        },
       });
       if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
       notice = noticeFor(outcome);
