@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
+import {
+  backgroundViewerBadge,
+  showTerminalBadge,
+  terminalBadgeOf,
+  terminalsDiffer,
+} from './terminal-badge';
 
 describe('terminalBadgeOf', () => {
   it('names the terminal of a running session only', () => {
@@ -42,5 +47,18 @@ describe('showTerminalBadge', () => {
 
   it('never shows a row without a badge', () => {
     expect(showTerminalBadge(null, true, ['ghost'])).toBe(false);
+  });
+});
+
+describe('backgroundViewerBadge', () => {
+  it("names the terminal of a background session's open attach viewer", () => {
+    expect(backgroundViewerBadge({ background: true, viewerTerminal: 'ghostty' })).toBe('ghostty');
+  });
+
+  it('is null with no viewer open, an unknown terminal, or an ordinary session', () => {
+    expect(backgroundViewerBadge({ background: true })).toBeNull();
+    expect(backgroundViewerBadge({ background: true, viewerTerminal: 'unknown' })).toBeNull();
+    expect(backgroundViewerBadge({ viewerTerminal: 'ghostty' })).toBeNull();
+    expect(backgroundViewerBadge(undefined)).toBeNull();
   });
 });

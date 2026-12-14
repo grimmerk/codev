@@ -62,7 +62,18 @@ import {
   titleMatchesFirst,
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
-import { readProcessesAsync } from './cli/session-self';
+import {
+  readProcessesAsync,
+  readRegistrations,
+  Registration,
+  sharedProcessListing,
+} from './cli/session-self';
+import {
+  attachIdOf,
+  backgroundSwitchMessage,
+  formatAttachCommand,
+  isBackgroundKind,
+} from './background-session';
 import { createLastAssistantReader } from './last-assistant';
 import {
   EnrichmentState,
@@ -72,6 +83,7 @@ import {
   writeEnrichmentCacheFile,
 } from './enrichment-cache';
 import {
+  collectLiveSessions,
   isSessionArgs,
   readSessionRegistrations,
   runningCheck,
@@ -84,7 +96,30 @@ import {
   splitSwitchOutput,
   switchOrderFor,
 } from './terminal-switch';
-import { noteSwitchKilled } from './switch-notice';
+import {
+  countAppProcesses,
+  noteSwitchKilled,
+  noteSwitchMissed,
+  noteSwitchNotice,
+} from './switch-notice';
+
+/**
+ * A switch script found no tab: say so (the script raised nothing), and
+ * count the app's processes for the banner — several copies of one app is
+ * the case where AppleScript cannot reach the session at all.
+ */
+const reportSwitchMiss = (terminal: string, resumeCopied: boolean): void => {
+  // The shared listing (`ps -axo pid=,ppid=,lstart=,comm=`), not a `ps` of its own.
+  sharedProcessListing(3000)
+    .then((ran) =>
+      noteSwitchMissed(
+        terminal,
+        ran.error ? null : countAppProcesses(ran.stdout, terminal),
+        resumeCopied,
+      ),
+    )
+    .catch(() => noteSwitchMissed(terminal, null, resumeCopied));
+};
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
@@ -1214,6 +1249,131 @@ const buildResumeCommand = (
 };
 
 /**
+ * The registration of `pid` when it is a background session's (`claude
+ * --bg`) and names this session; null otherwise. Read from the file, not a
+ * cache: two small reads, and a background process is never in a tab, so
+ * the answer must not depend on how old a detection is.
+ */
+export const backgroundRegistrationOf = (
+  sessionId: string,
+  pid: number,
+): Registration | null =>
+  readRegistrations(getScannableAccounts(), pid).find(
+    (r) => r.sessionId === sessionId && isBackgroundKind(r.kind),
+  ) ?? null;
+
+/** `claude attach <id>` under the registration's own account; null without a usable id. */
+export const backgroundAttachCommand = (reg: Registration): string | null => {
+  const id = attachIdOf(reg);
+  if (!id) return null;
+  const account = getAccounts().find((a) => a.dir === reg.accountDir);
+  return formatAttachCommand(id, account ? account.configDirEnv : null);
+};
+
+/**
+ * Bring forward the tab of a `claude attach` viewer of this background
+ * session, if one runs. By the viewer's tty only — no title, no cwd: those
+ * would find some other session's tab. True when a tab was brought forward.
+ */
+const switchToAttachViewer = async (sessionId: string, projectPath: string): Promise<boolean> => {
+  let viewer: { pid: number; tty: string } | undefined;
+  try {
+    viewer = (await collectLiveSessions()).live.find(
+      (s) => s.sessionId === sessionId && s.background && s.viewer,
+    )?.viewer;
+  } catch {
+    return false; // could not look: say so the background way
+  }
+  if (!viewer) return false;
+  const { terminal } = await resolveSwitchTerminal(viewer.pid);
+  const script =
+    terminal === 'ghostty'
+      ? buildGhosttySwitchScript(viewer.pid, undefined, 'tty-first', projectPath, false)
+      : terminal === 'iterm2'
+        ? buildITerm2SwitchScript(viewer.pid, undefined, 'tty-first')
+        : terminal === 'terminal'
+          ? buildTerminalAppSwitchScript(viewer.pid, undefined, 'tty-first')
+          : null;
+  if (!script) {
+    console.log(`[openSession] attach viewer ${viewer.pid} runs in ${terminal}, which this cannot switch to`);
+    return false;
+  }
+  const { execFile } = require('child_process');
+  const out = await new Promise<string>((resolve) => {
+    execFile(
+      'osascript',
+      ['-e', script],
+      { encoding: 'utf-8', timeout: 5000 },
+      (error: any, stdout: string) => {
+        noteSwitchKilled(error, terminal);
+        resolve(error ? '' : stdout || '');
+      },
+    );
+  });
+  const found = splitSwitchOutput(out).result === 'found-by-tty';
+  console.log(`[openSession] attach viewer ${viewer.pid} (${viewer.tty}) in ${terminal}: ${found ? 'switched' : 'not found'}`);
+  return found;
+};
+
+/**
+ * The two OS effects of a background session's switch, behind one object so
+ * the tests can replace them (the clipboard is the user's, osascript drives
+ * real terminals).
+ */
+export const backgroundSwitchDeps = {
+  copy: (text: string): void => {
+    const { execFileSync } = require('child_process');
+    execFileSync('pbcopy', { input: text });
+  },
+  switchToViewer: (sessionId: string, projectPath: string): Promise<boolean> =>
+    switchToAttachViewer(sessionId, projectPath),
+};
+
+export type AttachBackgroundResult =
+  | { ok: true; command: string }
+  | { ok: false; reason: 'not-background' | 'no-attach-id' | 'launch-failed'; message: string };
+
+/**
+ * Attach a running background session in a NEW tab (or window, per the
+ * launch setting) of the configured terminal: `claude attach <id>`, the
+ * same launcher a resume uses, so Ghostty gets a tab in the running copy
+ * (`new tab … with configuration`). The session must still be a background
+ * process under `pid` — checked here, not trusted from the renderer.
+ */
+export const attachBackgroundSession = async (
+  sessionId: string,
+  pid: number,
+  terminalApp: string,
+  terminalMode: string,
+): Promise<AttachBackgroundResult> => {
+  const bg = backgroundRegistrationOf(sessionId, pid);
+  const running = bg ? await runningCheck([pid]) : null;
+  if (!bg || (running && !running({ pid, procStart: bg.procStart }))) {
+    return {
+      ok: false,
+      reason: 'not-background',
+      message: 'That session is no longer running in the background; nothing was opened.',
+    };
+  }
+  const command = backgroundAttachCommand(bg);
+  if (!command) {
+    return { ok: false, reason: 'no-attach-id', message: 'Its registration names no id to attach to.' };
+  }
+  // Start where the session works; its own cwd, or home when that cannot be
+  // embedded in the launch strings (isSafeLaunchPath).
+  const cwd = bg.cwd && isSafeLaunchPath(bg.cwd) && fs.existsSync(bg.cwd) ? bg.cwd : os.homedir();
+  // The launchers that know no terminal (VS Code, CodeV's own Term tab) are
+  // not where a person attaches: those fall back to iTerm2, as a resume does.
+  const app = ['ghostty', 'terminal', 'iterm2', 'cmux'].includes(terminalApp) ? terminalApp : 'iterm2';
+  try {
+    await runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, app, terminalMode);
+    return { ok: true, command };
+  } catch (err) {
+    return { ok: false, reason: 'launch-failed', message: `Could not open a tab: ${String(err)}` };
+  }
+};
+
+/**
  * Open a Claude Code session in the configured terminal.
  */
 export const openSession = async (
@@ -1238,6 +1398,33 @@ export const openSession = async (
     console.warn('[openSession] refusing a terminal resume of a running session:', sessionId);
     return;
   }
+  // A background session (`claude --bg`) is in no terminal tab, so every
+  // key a switch script could try — tty, title, cwd — can only find some
+  // other session's tab. Say what it is and put its attach command on the
+  // clipboard instead (background-session.ts).
+  if (isActive && activePid) {
+    const bg = backgroundRegistrationOf(sessionId, activePid);
+    if (bg) {
+      timing?.set({ terminal: 'background', branch: null });
+      // A `claude attach` viewer open in a tab is where the session is
+      // shown: go there, by that tab's tty and nothing else.
+      if (await backgroundSwitchDeps.switchToViewer(sessionId, projectPath)) return;
+      const command = backgroundAttachCommand(bg);
+      let copied = false;
+      if (command) {
+        try {
+          backgroundSwitchDeps.copy(command);
+          copied = true;
+        } catch {
+          // The notice then says only what to do, not that it was copied.
+        }
+      }
+      console.log(`[openSession] background session ${sessionId} (pid ${activePid}): no tab to switch to`);
+      noteSwitchNotice(backgroundSwitchMessage(copied));
+      return;
+    }
+  }
+
   let effectiveTerminal = terminalApp;
 
   // A resume of a session whose transcript Claude Code cleaned up but CodeV
@@ -1882,7 +2069,7 @@ export const openSessionInITerm2 = async (
   if (isActive && activePid) {
     // tty and title, in the order the pid's provenance calls for (see
     // terminal-switch.ts): exact pid → tty first; guessed → title first.
-    // Neither found → iTerm2 is merely activated.
+    // Neither found → nothing is raised, and a banner says so.
     const order = switchOrderFor(!isGuessedPid(activePid));
     const tmpScript = '/tmp/codev-iterm-switch.scpt';
     const switchScript = buildITerm2SwitchScript(activePid, customTitle, order);
@@ -1896,6 +2083,7 @@ export const openSessionInITerm2 = async (
     exec(`osascript ${tmpScript}`, { encoding: 'utf-8' }, (error: any, stdout: string) => {
       timing?.exited(stdout, !!error?.killed);
       console.log(`[iTerm2] switch result: ${(stdout || '').trim()}`, error?.message || '');
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2', false);
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -2778,6 +2966,7 @@ export const openSessionInGhostty = async (
       // `not found (loop)` too: the suffix only says how the script looked.
       if (splitSwitchOutput(result).result === 'not found') {
         copyResumeCommand(sessionId, projectPath, accountLabel);
+        reportSwitchMiss('Ghostty', true);
       }
       try { fs.unlinkSync(tmpScript); } catch {}
     });
@@ -2824,6 +3013,7 @@ export const openSessionInTerminalApp = async (
       timing?.exited(stdout, !!error?.killed);
       noteSwitchKilled(error, 'Terminal.app');
       console.log(`[Terminal.app] switch result: ${(stdout || '').trim()}`, error?.message || '');
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app', false);
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {

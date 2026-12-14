@@ -148,6 +148,27 @@ describe('isIdleBacked', () => {
 
 describe('planLiveReply', () => {
   const base = { status: 'idle' as const, idleBacked: true, codevTty: null };
+  it('a background session with no viewer: refused as what it is, never "not recognised"', () => {
+    // Its own tty is the daemon's pty; detection would answer `unknown`.
+    const bg = proc({ pid: 39839, tty: 'ttys014', background: true, attachId: '5a1e0c3d' });
+    for (const terminal of [undefined, 'unknown', 'ghostty']) {
+      const plan = planLiveReply({ ...base, procs: [bg], terminal });
+      expect(plan).toMatchObject({ kind: 'refuse', result: { via: 'background', pid: 39839 } });
+      expect((plan as { result: { message: string } }).result.message).toMatch(/background session/);
+    }
+  });
+
+  it('a background session with a viewer open: typed into the viewer tab, by its tty', () => {
+    const bg = proc({ pid: 39839, tty: 'ttys014', background: true, viewer: { pid: 45433, tty: 'ttys019' } });
+    expect(planLiveReply({ ...base, procs: [bg] })).toEqual({ kind: 'needs-terminal', pid: 45433, tty: 'ttys019' });
+    expect(planLiveReply({ ...base, procs: [bg], terminal: 'ghostty' })).toEqual({
+      kind: 'send',
+      app: 'ghostty',
+      tty: 'ttys019',
+      pid: 45433,
+    });
+  });
+
   it('refuses without a terminal, or with more than one', () => {
     expect(planLiveReply({ ...base, procs: [proc({ tty: null, entrypoint: 'claude-vscode' })] })).toMatchObject({
       kind: 'refuse',

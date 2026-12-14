@@ -612,7 +612,10 @@ export const SessionConversation: FC<{
       // Before the alive check: a reply sent after the view closed is still sent.
       if (result.ok) replyDrafts.clear(target.sessionId);
       if (!alive.current) return;
-      if (!result.ok && (result.via === 'confirm-busy' || result.via === 'confirm-resume')) {
+      if (
+        !result.ok &&
+        (result.via === 'confirm-busy' || result.via === 'confirm-resume' || result.via === 'background')
+      ) {
         setPending(result);
         return;
       }
@@ -634,6 +637,28 @@ export const SessionConversation: FC<{
 
   const confirmPending = () => {
     if (!pending) return;
+    // A background session (`claude --bg`): nothing to type into, so the
+    // action is to attach it in a new tab; the reply stays in the box.
+    if (pending.via === 'background') {
+      const pid = pending.pid;
+      setPending(null);
+      if (!pid) return;
+      window.electronAPI
+        .attachBackgroundSession(target.sessionId, pid)
+        .then((r) => {
+          if (alive.current) {
+            setOutcome(
+              r.ok === true
+                ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
+                : { ok: false, via: 'background', message: r.message },
+            );
+          }
+        })
+        .catch(() => {
+          if (alive.current) setOutcome({ ok: false, via: 'error', message: 'Not attached: the request failed.' });
+        });
+      return;
+    }
     // The confirmation names the state it was shown for; main refuses it
     // for any other state (session-reply.ts).
     send(pending.via === 'confirm-busy' ? { confirmBusy: pending.confirmKey ?? '' } : { resumeIfNotRunning: true });
@@ -812,7 +837,11 @@ export const SessionConversation: FC<{
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#4a3510', border: '1px solid #a07020', borderRadius: '4px', padding: '6px 8px', marginBottom: '6px', fontSize: '11px' }}>
             <span style={{ flex: 1 }}>{pending.message}</span>
             <button onClick={confirmPending} disabled={sending} style={{ ...navButton, borderColor: '#e0a030', color: '#ffd080' }}>
-              {pending.via === 'confirm-busy' ? 'Send anyway' : 'Resume with this message'}
+              {pending.via === 'confirm-busy'
+                ? 'Send anyway'
+                : pending.via === 'background'
+                  ? 'Attach in a new tab'
+                  : 'Resume with this message'}
             </button>
             <button onClick={() => setPending(null)} style={navButton}>Cancel</button>
           </div>

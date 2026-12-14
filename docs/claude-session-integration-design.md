@@ -312,8 +312,8 @@ flowchart TB
   CLICK["click on a running row"]
   OS["openSession(isActive, activePid)<br/>resolveSwitchTerminal(pid): a known answer, else walk the parent processes<br/>the terminal the process lives in wins over the setting"]
   PROV{"isGuessedPid(pid)?"}
-  TTY1["registered, exact<br/>tty → title → activate only"]
-  TITLE1["cwd / tab-title guess<br/>title → tty → activate only"]
+  TTY1["registered, exact<br/>tty → title → nothing raised"]
+  TITLE1["cwd / tab-title guess<br/>title → tty → nothing raised"]
   KEYS["terminal-switch.ts builds the AppleScript<br/>tty: ps -o tty= vs tty of session / tab<br/>title: the /rename title vs name of session / custom title of tab<br/>no title → tty only"]
   GH["Ghostty<br/>tty and title in pid order → cwd → not found: resume command to the clipboard<br/>tty needs a Ghostty tip build (ghostty 11922, issue 63)"]
   CM["cmux<br/>cmux tree --all: title → surface tty → cwd → project name"]
@@ -329,6 +329,18 @@ flowchart TB
   OS --> CM
   OS --> VS
   OS --> CV
+```
+
+- **A background session (`claude --bg`) never reaches a switch script** (`src/background-session.ts`, since the nightly of 2026-12-15). Its registration says `"kind": "bg"` and carries a short `jobId`, the id `claude attach <id>` takes. Its process does have a tty, but that pty belongs to the daemon's `bg-pty-host` helper: no terminal app has a tab with it, and terminal detection answers `unknown`, so the switch used to fall back to the configured terminal, find nothing by tty and then pick the first tab in the session's directory (measured: two background rows in one project each jumped to an unrelated interactive tab there). Now `openSession` re-reads the pid's registration first. For a background session it looks for a `claude attach` viewer (a process whose arguments are `claude attach <id|name>`, tied to its session in the live join by the exact short id or full id, else by part of the session name when exactly one background session matches) and brings that viewer's tab forward by its tty only — no title, no cwd (`buildGhosttySwitchScript(…, cwdFallback = false)`). With no viewer, nothing is raised: `claude attach <id>` under the session's account is put on the clipboard and a banner says what kind of session it is. `⌘↩` on the row (and the palette's *Attach in a new tab*, and the right-click menu) opens a new tab in the launch terminal running that command — for Ghostty through `new tab … with configuration`, in the copy already running. The reply path (`⌘O`) types into the viewer's tab when one is open and otherwise says it is a background session and offers *Attach in a new tab*; `⌃⌘I` in a viewer's tab copies the background session, and never picks a background session by title or cwd. The row shows a `BG` badge. A background session claimed from the daemon's pre-warmed spare keeps the spare's arguments (`claude bg-spare --bg-spare …`); the live join counts it by its registration, since the argument rule alone dropped it and the reply path then offered to resume a second copy.
+
+```
+ ↩ on a running row
+ ① sessions/<pid>.json says kind "bg" for this session?
+      no ──► the switch below, as before
+ ② a `claude attach` viewer of it runs in a tab?
+      yes ──► bring that tab forward by the viewer's tty (nothing else) ──► done
+ ③ copy `claude attach <id>` (its account), banner: "background session, nothing was switched"
+      ⌘↩ instead of ↩ ──► new tab in the launch terminal running that command
 ```
 
 - The terminal is found by walking the session's parent processes (see "Auto-Detection of Terminal App"), so a session running in cmux is switched with cmux's logic even when the setting says iTerm2; the setting only decides where a *new* session opens.
@@ -466,7 +478,9 @@ Detection Flow:
 **Switch matching order follows the pid's provenance (PR #152; `src/terminal-switch.ts`).** Two keys can find the tab, and both are tried — only the order changes (a session with no custom title has only the tty key):
 1. **TTY match** — the process's tty against iTerm2 session ttys. A process has exactly one controlling terminal, so this cannot pick a sibling *when the pid is right*; it jumps to the guessed process's tab when the pid was a guess.
 2. **Title match** — the `/rename` custom title, `name of s contains "title"`. Unique only when the user kept it so (three `/branch` siblings under 2.1.260 shared one; a session opened twice does too).
-3. **Not found** — activates iTerm2 without switching.
+3. **Not found** — nothing is brought forward. Until 2026-12 every switch script opened with `activate`, before any lookup, so a script that found nothing still raised the app's front window — another session's tab, which looked like a switch to the wrong session. Now only a match activates (`hit` in `src/terminal-switch.ts`), in all three apps, and a miss shows a banner (`noteSwitchMissed` in `src/switch-notice.ts`, held for the next window open in Menu Bar mode) that counts the app's processes and names the cause below when there is more than one.
+
+**Several copies of one terminal app.** AppleScript addressed by name (`tell application "Ghostty"`) reaches ONE process of that app. When several run at once (`open -n`), a session in another copy cannot be found by tty, title or cwd. Measured 2026-12-15 with three Ghostty processes: osascript reached a copy holding 4 terminals, while JXA's `Application("Ghostty")` reached another holding 22, so a switch to a session in the big copy returned `not found` and — before the change above — raised the small copy's front tab. The `⌃⌘I` copy (`src/foreground-session.ts`) had the same blind spot: it read the focused tab of the copy AppleScript reached, not of the copy in front. It now checks that the session it found runs under the frontmost app's process (`appAncestorPid` against `NSWorkspace`'s frontmost pid) and refuses with a notification that names both pids when they differ. When either pid cannot be read, it copies as before. Switching into another copy is not supported: AppleScript has no way to address one process of an app by pid.
 
 | Where the pid came from | Order | Why |
 |---|---|---|
@@ -578,7 +592,7 @@ In the Settings popup:
 
 | Setting | Options | Default | Storage |
 |---------|---------|---------|---------|
-| Default Tab | Projects / Sessions | Projects | `electron-settings` |
+| Default Tab | Projects / Sessions / Terminal | Sessions (was Projects; a stored choice is kept) | `electron-settings` |
 | Launch Terminal | iTerm2 / Ghostty / cmux | iTerm2 | `electron-settings` |
 | Launch Mode | New Tab / New Window | New Tab | `electron-settings` |
 | Session Preview: User prompt | None / First / Last / First + Last | First | `electron-settings` |
