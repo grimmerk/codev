@@ -24,19 +24,23 @@ const HOOK_EVENTS = [
   // Clears a needs-attention once the batch that asked has resolved. Added
   // after 1.0.102; installHooks adds it to an existing install at app start.
   'PostToolBatch',
+  // Denying a permission request, or Esc at one or while Claude works, fires
+  // only this (Claude Code 2.1.335+): no Stop, no PostToolBatch. Without it
+  // a denied request stayed needs-attention until the next prompt.
+  'Interrupt',
 ];
 
 /**
  * Events registered to a second copy of the script, at its own path, instead
- * of `codev-status-hook.sh`. CodeV 1.0.102 and older rewrite that path with
- * their own script at every start and know only the first five events: their
- * script writes `unknown` for any other event (and reads all of a batch's
- * tool output first), and their uninstall leaves a registration they do not
+ * of `codev-status-hook.sh`: PostToolBatch and Interrupt. CodeV 1.0.102 and
+ * older rewrite that path with their own script at every start and know only
+ * the first five events: their script writes `unknown` for any other event
+ * (and reads all of a batch's tool output first), and their uninstall leaves a registration they do not
  * know pointing at the file they delete. A path an older CodeV never writes
  * or deletes keeps PostToolBatch working while an older build runs, side by
  * side or after a downgrade.
  */
-const BATCH_EVENTS = new Set(['PostToolBatch']);
+const BATCH_EVENTS = new Set(['PostToolBatch', 'Interrupt']);
 const BATCH_SCRIPT_NAME = 'codev-status-hook-batch.sh';
 
 /** The batch script's path: beside the main script. */
@@ -90,7 +94,7 @@ if [ -z "$SESSION_ID" ]; then exit 0; fi
 # status of "unknown" would overwrite a real one.
 case "$EVENT" in
   UserPromptSubmit|SubagentStart|PostToolBatch) STATUS="working" ;;
-  Stop)                          STATUS="idle" ;;
+  Stop|Interrupt)                STATUS="idle" ;;
   PermissionRequest)             STATUS="needs-attention" ;;
   SessionEnd)                    STATUS='' ;;
   *)                             exit 0 ;;
@@ -120,6 +124,11 @@ if [ "$EVENT" = PostToolBatch ]; then
   if [[ $LINE =~ $re ]]; then OWNER=\${BASH_REMATCH[1]}; else OWNER=''; fi
   [ "$OWNER" = "$AGENT" ] || exit 0
 fi
+
+# Interrupt is registered to the batch script, which an older CodeV does not
+# know: turning Session Status off there removes the status directory but
+# leaves this registration. Without the directory, write nothing.
+if [ "$EVENT" = Interrupt ] && [ ! -d "$STATUS_DIR" ]; then exit 0; fi
 
 [ -d "$STATUS_DIR" ] || mkdir -p "$STATUS_DIR"
 

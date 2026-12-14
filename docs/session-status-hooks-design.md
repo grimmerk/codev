@@ -9,7 +9,7 @@ Show active session status (working / idle / needs-attention) via colored dots i
 | Status | Dot Color | Meaning | Trigger |
 |---|---|---|---|
 | **Working** | Orange `#E8956A` (pulse animation) | Claude is processing | `UserPromptSubmit` hook; `PostToolBatch` once a permission request is answered (see "Clearing needs-attention") |
-| **Idle** | Green `#66BB6A` | Waiting for user input | `Stop` hook |
+| **Idle** | Green `#66BB6A` | Waiting for user input | `Stop` hook; `Interrupt` when a request is denied or Esc is pressed (see "Deny and Esc") |
 | **Needs attention** | Orange `#FFA726` | Permission prompt or question | `PermissionRequest` hook, or pending `AskUserQuestion` |
 | **Active (unknown)** | Purple `#CE93D8` | Running but no hook data yet | Detected via `sessions/*.json` but no status file |
 
@@ -98,20 +98,26 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
         "matcher": "",
         "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook-batch.sh", "timeout": 5 }]
       }
+    ],
+    "Interrupt": [
+      {
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": "~/.claude/codev-status-hook-batch.sh", "timeout": 5 }]
+      }
     ]
   }
 }
 ```
 
-`PostToolBatch` runs `~/.claude/codev-status-hook-batch.sh`, a second copy of the same script at its own path (see "Older CodeV versions side by side" below).
+`PostToolBatch` and `Interrupt` run `~/.claude/codev-status-hook-batch.sh`, a second copy of the same script at its own path (see "Older CodeV versions side by side" below).
 
 ### Hook script (`~/.claude/codev-status-hook.sh`)
 
-Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh`, and to `~/.claude/codev-status-hook-batch.sh` for `PostToolBatch`, at every app start when the text on disk differs (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
+Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh`, and to `~/.claude/codev-status-hook-batch.sh` for `PostToolBatch` and `Interrupt`, at every app start when the text on disk differs (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
 
 1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id. Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
 2. For a VS Code session (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`), appends the session to `vscode-sessions.jsonl` once.
-3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` → `idle`, `PermissionRequest` → `needs-attention`; `SessionEnd` deletes the status file instead. Any other event, and an empty one (no `hook_event_name` within the 16 KB it reads), exits before writing anything: a newer CodeV may register the script for an event added after it, and the `unknown` this step used to write overwrote a real status. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
+3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` and `Interrupt` → `idle`, `PermissionRequest` → `needs-attention`; `SessionEnd` deletes the status file instead. Any other event, and an empty one (no `hook_event_name` within the 16 KB it reads), exits before writing anything: a newer CodeV may register the script for an event added after it, and the `unknown` this step used to write overwrote a real status. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
 4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file. The temp file is named per process (`.<session_id>.<pid>.tmp`, from bash's `$$`): two hooks of one session can run at once (a subagent's and the main thread's), and with one shared name one could move the other's half-written file into place, or fail its `mv`. A `needs-attention` also names the agent that raised it, right after the status: `{"status":"needs-attention","agent":"<agent_id, empty for the main thread>",…}`.
 
 It reads only the first 16 KB of its input. Every field it uses (`session_id`, `cwd`, `agent_id`, `hook_event_name`) comes before the end of `hook_event_name`, and a path is at most 1 KB on macOS. `read` takes one byte per system call from a pipe, and a `PostToolBatch` input carries its tools' output (up to about 100 KB for a large `Read`): with the whole input read, a 100 KB batch took 72 ms at the median and a 1 MB one 610 ms on a loaded machine. Claude Code does not mind a hook that leaves the rest of its input unread (checked on 2.1.341 with a hook that read 300 bytes of a large `Read` batch: status 0, no error in the debug log).
@@ -139,6 +145,14 @@ Known limits:
 - A Claude Code version without `PostToolBatch` gets no clearing (the earlier behaviour).
 - `PostToolBatch` does not refresh the timestamp of a `working` file, so a turn longer than ten minutes still turns green early under the stale-working rule (`src/session-dot-status.ts`). Refreshing it would cost a `date` and an `mv` per batch.
 
+### Deny and Esc (`Interrupt`)
+
+Measured on Claude Code 2.1.341 with a throwaway session that logged every hook event: denying a permission request ("No"), pressing Esc at a permission prompt, and pressing Esc while Claude works fire **only** `Interrupt` — no `Stop`, no `PostToolBatch`, no `PermissionDenied` (that one is for the auto-mode classifier). Its input carries `source` (`"user"`), `reason` (`"permission_denied"` for a deny or an Esc at a prompt — the two cannot be told apart — and `"stop"` for an Esc while working) and `via` (`"terminal"`). "No, and tell Claude …" is different: the turn goes on, with `PostToolBatch` and then `Stop`. Before this event was registered, a denied request left the session `needs-attention` until the next prompt.
+
+The rule: `Interrupt` → `idle`, whatever the `reason` and whichever agent raised the request. An interrupt stops the turn the person is looking at, and the session then waits for a prompt; a `needs-attention` written by a subagent is cleared too. One exception: when the status directory does not exist, the script writes nothing (an older CodeV that turned Session Status off removed it, and left this registration; see "Older CodeV versions side by side").
+
+**Claude Code versions without the event.** `Interrupt` was added in Claude Code 2.1.335 (its CHANGELOG: "Added an `Interrupt` hook event that fires when a turn is interrupted…"; it is not yet in the hooks reference's event list as of 2026-12-10). An older Claude Code sees an `Interrupt` key in `settings.json` it does not know. Since 2.1.101 that is harmless — its CHANGELOG: "an unrecognized hook event name in `settings.json` no longer causes the entire file to be ignored" — so on 2.1.101–2.1.334 the entry is ignored and deny/Esc keep the old behaviour. Before 2.1.101 an unknown key made Claude Code ignore the whole file; `PostToolBatch` already carries the same risk, so this adds none. Not tested against a real configuration (the tests use temp files only); the conclusion rests on the CHANGELOG.
+
 **It starts as few processes as it can, because Claude Code waits for it.** A command hook runs before Claude Code goes on — for `UserPromptSubmit`, before the prompt is sent — and is dropped after its `timeout` (5 s here). Until 1.0.101 the script started about 20 processes per event (`cat`, then `echo | grep | head | cut` for each of the three fields, `sed` for the cwd, `mkdir`, `date`, `mv`). On a machine short of memory each process start can take hundreds of ms: measured at a 1-minute load of 12 on 10 cores, the old script took 726 ms at the median per event (p90 904 ms), and on a heavily loaded day it passed the 5 s timeout, so Claude Code printed `UserPromptSubmit hook … timed out after 5s` and the status may not have been written. It now reads the input with bash's own `read`, matches the fields with `[[ =~ ]]`, and starts only `date` and `mv` for a status write (plus `mkdir` the first time; `SessionEnd` starts only `rm`): 109 ms at the median (p90 154 ms) under the same load. It is written for macOS's `/bin/bash` 3.2, which has no `$EPOCHSECONDS`, hence `date`. Its output is the same as before for the same input; `src/session-status-hooks.test.ts` runs a status write, in a terminal and in VS Code, with only `date` and `mv` on the `PATH`, and `SessionEnd` with only `rm`.
 
 The hook stays synchronous on purpose. With `"async": true` Claude Code would not wait, but the `working` write of one prompt and the `idle` write at its end could then land in the wrong order on a busy machine and leave a finished session showing as working.
@@ -149,8 +163,8 @@ The hook stays synchronous on purpose. With `"async": true` Claude Code would no
 At app start: write each script only when its text differs (temp file + rename)
 For each event (Stop, UserPromptSubmit, etc.):
   1. Read existing hooks[event] array (or empty if none)
-  2. The event's script: codev-status-hook-batch.sh for PostToolBatch,
-     codev-status-hook.sh for the rest
+  2. The event's script: codev-status-hook-batch.sh for PostToolBatch and
+     Interrupt, codev-status-hook.sh for the rest
   3. Remove our OTHER script from this event, if registered (a build before
      the split registered PostToolBatch to the main script: it is moved)
   4. Check if any entry's hooks[].command equals the event's script
@@ -175,17 +189,17 @@ When user disables in Settings:
 
 CodeV 1.0.102 and older cannot be changed, and they act on the hook files: at every start they rewrite `~/.claude/codev-status-hook.sh` with their own script (no `PostToolBatch` case: it writes `{"status":"unknown"}` for it, over a `needs-attention` or an `idle`, after reading all of the batch's tool output, ~0.5 s per MB), and turning Session Status off in them removes only their five events and deletes that one file.
 
-So `PostToolBatch` is registered to `codev-status-hook-batch.sh`, a path no older CodeV writes or deletes:
+So `PostToolBatch` and `Interrupt` are registered to `codev-status-hook-batch.sh`, a path no older CodeV writes or deletes (the old script would write `unknown` for `Interrupt` too, after every deny or Esc):
 
 | An older CodeV does | Effect with the batch script | Effect if PostToolBatch pointed at the main script |
 |---|---|---|
 | Starts (rewrites the main script) | Tool batches still run the new script: a `needs-attention` clears, nothing else changes. The five older events run the old script, as they did before this version | Every tool batch writes `unknown` |
-| Turns Session Status off | The `PostToolBatch` entry it does not know stays and points at an existing file; with no status directory the script exits without writing | The entry points at a deleted file: every tool batch runs a missing command |
+| Turns Session Status off | The `PostToolBatch` and `Interrupt` entries it does not know stay and point at an existing file; with no status directory the script exits without writing for either | The entry points at a deleted file: every tool batch runs a missing command |
 | Starts after this version ran | Nothing to do: its five events are already registered | — |
 
 What an older CodeV still does, unchanged by this design: its own script handles the five older events (it reads all of its input, and a `cwd` with a backslash or quote is written back mangled, #181), and Settings → Session Status in this version shows the main script as `outdated` until this version starts again or **Reinstall** is pressed. A machine that ran a nightly build from before the split has `PostToolBatch` registered to the main script; the first start of this version moves it (step 3 above). Going back to 1.0.102 before this version has run once leaves that registration in place: remove the `PostToolBatch` entry from each `settings.json` by hand, or start this version once first.
 
-The test `src/session-status-hooks-install.test.ts` installs this version, then writes 1.0.102's script (`src/test-fixtures/codev-status-hook-1.0.102.sh`, taken from the `v1.0.102` tag) over the main one the way the old app does, and runs every command `settings.json` registers for each event, as Claude Code would: a tool batch clears the request and never writes `unknown`.
+The test `src/session-status-hooks-install.test.ts` installs this version, then writes 1.0.102's script (`src/test-fixtures/codev-status-hook-1.0.102.sh`, taken from the `v1.0.102` tag) over the main one the way the old app does, and runs every command `settings.json` registers for each event, as Claude Code would: a tool batch clears the request and never writes `unknown`, and a denied request (`Interrupt`) turns the session idle.
 
 ## CodeV Settings
 
@@ -282,6 +296,7 @@ claude-control uses the same hook mechanism with a similar script. Comparison:
 | PermissionRequest | ✓ | ✓ | → needs-attention |
 | SubagentStart | ✓ | ✓ | → working |
 | PostToolBatch | ✗ | ✓ | → working, only to clear the same agent's needs-attention |
+| Interrupt | ✗ | ✓ | → idle (deny, Esc at a prompt, Esc while working; Claude Code 2.1.335+) |
 | PostToolUseFailure | ✓ | ✗ | Not added — tool failures aren't always severe; no separate error color needed yet |
 
 Key difference: claude-control keys status files by PID (`$PPID`), CodeV keys by sessionId. SessionId is more stable across resume cycles.
@@ -399,7 +414,7 @@ Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environme
 
 **Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill goes on the built-in display when its menu bar is 30 pt or taller, otherwise on the main display; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Measured in a test instance on a 16-inch MacBook Pro (built-in 1710 × 1107 at the left of a 4K main display): the window landed centred on the built-in display (centre x −855 = −1710 + 1710/2) at y = 157, right under its 38 pt menu bar.
 
-**Known limit (inherited from the hooks).** Approving a permission prompt fires no hook of its own: the session goes back to `working` (and leaves the pill) at the `PostToolBatch` that follows, when the approved tool has finished (see "Clearing needs-attention"). A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+**Known limit (inherited from the hooks).** Approving a permission prompt fires no hook of its own: the session goes back to `working` (and leaves the pill) at the `PostToolBatch` that follows, when the approved tool has finished (see "Clearing needs-attention"); denying it, or pressing Esc, turns the session idle at once (`Interrupt`, see "Deny and Esc"). A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
 
 **Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
 

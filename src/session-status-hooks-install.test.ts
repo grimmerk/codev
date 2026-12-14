@@ -32,6 +32,8 @@ const OLD_SCRIPT = fs.readFileSync(
 );
 const OLD_EVENTS = ['Stop', 'UserPromptSubmit', 'PermissionRequest', 'SubagentStart', 'SessionEnd'];
 const EVENTS = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
+/** Events registered to the batch script, which no older CodeV rewrites. */
+const BATCH = ['PostToolBatch', 'Interrupt'];
 
 let home: string;
 let scriptPath: string;
@@ -116,12 +118,12 @@ afterEach(() => {
 });
 
 describe('installHooksAt', () => {
-  it('registers PostToolBatch to the batch script and the rest to the main one', () => {
+  it('registers PostToolBatch and Interrupt to the batch script and the rest to the main one', () => {
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     expect(fs.readFileSync(batchPath, 'utf-8')).toBe(HOOK_SCRIPT);
     for (const p of [mainSettings, workSettings]) {
       for (const ev of EVENTS) {
-        expect(commands(p, ev)).toEqual([ev === 'PostToolBatch' ? batchPath : scriptPath]);
+        expect(commands(p, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
       }
     }
     expect(
@@ -154,11 +156,12 @@ describe('installHooksAt', () => {
     fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
     fs.writeFileSync(scriptPath, HOOK_SCRIPT, { mode: 0o755 });
     fs.writeFileSync(batchPath, HOOK_SCRIPT, { mode: 0o755 });
-    expect(health().accounts[0]).toMatchObject({ state: 'partial', missingEvents: ['PostToolBatch'] });
+    expect(health().accounts[0]).toMatchObject({ state: 'partial', missingEvents: BATCH });
 
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     for (const p of [mainSettings, workSettings]) {
       expect(commands(p, 'PostToolBatch')).toEqual(['/other/tool.sh', batchPath]);
+      expect(commands(p, 'Interrupt')).toEqual([batchPath]);
       expect(commands(p, 'Stop')).toEqual([scriptPath]);
       expect(readJson(p).model).toBe('opus');
     }
@@ -208,6 +211,28 @@ describe('side by side with CodeV 1.0.102', () => {
     }
   });
 
+  // The old script would write `unknown` for Interrupt; registered to the
+  // batch script, a denied request still turns the session idle.
+  it('after the old app rewrites the main script, a denied request still turns idle', () => {
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    oldAppStarts();
+    expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
+    for (const p of [mainSettings, workSettings]) {
+      const sid = `i-${path.basename(path.dirname(p))}`;
+      const base = { session_id: sid, transcript_path: '/t.jsonl', cwd: '/p' };
+      fire(p, 'PermissionRequest', { ...base, hook_event_name: 'PermissionRequest' });
+      expect(status(sid)).toBe('needs-attention');
+      fire(p, 'Interrupt', {
+        ...base,
+        hook_event_name: 'Interrupt',
+        source: 'user',
+        reason: 'permission_denied',
+        via: 'terminal',
+      });
+      expect(status(sid)).toBe('idle');
+    }
+  });
+
   it('after the old app turns Session Status off, nothing points at a missing file', () => {
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     oldAppStarts();
@@ -215,6 +240,7 @@ describe('side by side with CodeV 1.0.102', () => {
     for (const p of [mainSettings, workSettings]) {
       // fire() throws for a registration whose file is gone.
       fire(p, 'PostToolBatch', { session_id: 'r1', cwd: '/p', tool_calls: [] });
+      fire(p, 'Interrupt', { session_id: 'r1', cwd: '/p', reason: 'stop' });
     }
     // With no status file, the batch script wrote nothing.
     expect(fs.existsSync(path.join(home, '.claude', 'codev-status'))).toBe(false);
