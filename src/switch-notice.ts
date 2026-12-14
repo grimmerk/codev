@@ -160,3 +160,15 @@ export const noteSwitchMissed = (
     // A notice that cannot be shown must not disturb the switch path.
   }
 };
+
+/**
+ * Any other one-line notice from the switch path, already worded (a
+ * background session's, background-session.ts). Never throws.
+ */
+export const noteSwitchNotice = (message: string): void => {
+  try {
+    listener?.(message);
+  } catch {
+    // A notice that cannot be shown must not disturb the switch path.
+  }
+};

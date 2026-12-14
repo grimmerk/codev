@@ -91,6 +91,38 @@ describe('buildFocusedTabScript', () => {
 describe('resolveForegroundSession', () => {
   const none = new Map<string, string>();
 
+  describe('background sessions (claude --bg)', () => {
+    const BGID = 'dddddddd-4444-4444-8444-dddddddddddd';
+    const bg = live({ pid: 39839, sessionId: BGID, tty: 'ttys014', cwd: '/work/app', background: true });
+
+    it("a viewer's tab names the background session it shows", () => {
+      const viewed = { ...bg, viewer: { pid: 45433, tty: 'ttys019' } };
+      expect(resolveForegroundSession({ tty: 'ttys019', title: null, cwd: null }, [A, viewed], none)).toEqual({
+        kind: 'found',
+        session: viewed,
+        by: 'tty',
+      });
+    });
+
+    it('is never the cwd or title guess for a tab: it has none', () => {
+      // A plain shell in its directory, on a Ghostty that gives no tty.
+      expect(resolveForegroundSession({ tty: null, title: 'zsh', cwd: '/work/app' }, [bg], none)).toEqual({
+        kind: 'none',
+        tty: null,
+      });
+      // Nor does it make the one real session in that directory ambiguous.
+      expect(resolveForegroundSession({ tty: null, title: null, cwd: '/work/app' }, [A, bg], none)).toMatchObject({
+        kind: 'found',
+        by: 'cwd',
+        session: { sessionId: ID_A },
+      });
+      const titles = new Map([[BGID, 'retry latency']]);
+      expect(
+        resolveForegroundSession({ tty: null, title: '✳ retry latency', cwd: null }, [bg], titles),
+      ).toEqual({ kind: 'none', tty: null });
+    });
+  });
+
   it('finds the one session on the tab tty', () => {
     expect(resolveForegroundSession({ tty: 'ttys002', title: null, cwd: null }, [A, B, C], none)).toEqual({
       kind: 'found',

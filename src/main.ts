@@ -48,6 +48,7 @@ import {
   searchTranscriptSessions,
   detectActiveSessions,
   openSession,
+  attachBackgroundSession,
   copyResumeCommand,
   invalidateSessionCache,
   loadSessionEnrichment,
@@ -3625,6 +3626,17 @@ ipcMain.handle('get-live-sessions', async () => {
     console.error('[live-sessions] collect failed:', err);
     return null;
   }
+});
+
+// A background session (`claude --bg`): attach it in a new tab of the launch
+// terminal. Main re-reads its registration; the renderer's word is not enough.
+ipcMain.handle('attach-background-session', async (_event, sessionId: unknown, pid: unknown) => {
+  if (typeof sessionId !== 'string' || !Number.isInteger(pid) || (pid as number) <= 0) {
+    return { ok: false, reason: 'not-background', message: 'No such background session.' };
+  }
+  const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
+  const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
+  return attachBackgroundSession(sessionId, pid as number, terminalApp, terminalMode);
 });
 
 // A session whose terminal is gone (#94): stop its process, only after an

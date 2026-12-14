@@ -1154,6 +1154,8 @@ function SwitcherApp() {
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // The same for "Stop process…" on a session whose terminal is gone (#94).
   const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // And "Attach in a new tab" on a background session (`claude --bg`).
+  const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
@@ -1162,6 +1164,7 @@ function SwitcherApp() {
     extraItems: (target) => [
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
+      ...backgroundMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
   });
@@ -1612,6 +1615,7 @@ function SwitcherApp() {
       uptimeSec: p.uptimeSec,
       registered: p.registered,
       ...(p.terminalGone ? { terminalGone: true } : {}),
+      ...(p.background ? { background: true } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -1650,6 +1654,13 @@ function SwitcherApp() {
       __live: info,
     });
   }
+  // The pid of a running background session (`claude --bg`) a row stands
+  // for, or undefined: such a row attaches instead of switching.
+  const backgroundPidOf = (s: any): number | undefined => {
+    if (!s?.isActive) return undefined;
+    const info: LiveRowInfo | undefined = s.__live || liveBySession[s.sessionId];
+    return info?.background ? info.pid : undefined;
+  };
   // A live session older than the loaded window is only in the by-id fetch;
   // widen the browse list so the live scope can see it (search widens its
   // own candidates the same way).
@@ -2105,6 +2116,31 @@ function SwitcherApp() {
           },
         }),
       ),
+    ];
+  };
+  // A background session (`claude --bg`) has no tab to switch to: its row
+  // attaches it in a new tab instead (main re-checks the registration).
+  const attachBackground = (sessionId: string, pid: number) => {
+    window.electronAPI
+      .attachBackgroundSession(sessionId, pid)
+      .then((r) =>
+        flashBanner(r.ok === true ? 'Attaching the background session in a new tab' : r.message),
+      )
+      .catch(() => flashBanner('Not attached: the request failed'));
+  };
+  backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const bg = (liveReport?.live ?? []).find(
+      (p) => p.background && p.sessionId === target.sessionId,
+    );
+    if (!bg) return [];
+    return [
+      { kind: 'separator' },
+      {
+        kind: 'action',
+        label: 'Attach in a new tab',
+        preview: bg.attachId ? `claude attach ${bg.attachId}` : `pid ${bg.pid}`,
+        run: () => attachBackground(target.sessionId, bg.pid),
+      },
     ];
   };
   showSessionRef.current = (sessionId: string): boolean => {
@@ -3423,6 +3459,14 @@ function SwitcherApp() {
   // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
   const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
     if (!s || s.__liveOrphan) return;
+    // A background session: ⌘↩ attaches it in a new tab (↩ says why it
+    // cannot switch, and copies the same attach command).
+    const bgPid = backgroundPidOf(s);
+    if (bgPid) {
+      clearSessionSearchOnShowRef.current = true;
+      attachBackground(s.sessionId, bgPid);
+      return;
+    }
     const expired = isExpiredRow(s, expiredSessions);
     const action = modifiedOpenFor({ entrypoint: s.entrypoint, isActive: s.isActive, expired });
     if (action.kind === 'open') {
@@ -3573,6 +3617,7 @@ function SwitcherApp() {
           expired: isExpiredRow(paletteSession, expiredSessions),
           desktop: isDesktopSession(paletteSession),
           running: !!paletteSession.isActive,
+          background: !!backgroundPidOf(paletteSession),
         }
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
@@ -3602,6 +3647,7 @@ function SwitcherApp() {
     copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
     resumeSelected: () => openSessionRow(paletteSession),
     resumeSelectedInTerminal: () => openSessionRowModified(paletteSession, 'enter'),
+    attachSelected: () => openSessionRowModified(paletteSession, 'enter'),
     newSession: (path, terminal) => {
       if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
       else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
@@ -4949,6 +4995,14 @@ function SwitcherApp() {
                             style={LIVE_WARN_STYLE}
                           >
                             terminal closed
+                          </span>
+                        )}
+                        {backgroundPidOf(session) !== undefined && (
+                          <span
+                            data-tip="Runs in the background (claude --bg), in no terminal tab: ↩ switches to an attached viewer's tab, or copies the attach command · ⌘↩ attaches it in a new tab"
+                            style={{ color: '#9ab', fontSize: '9px', border: '1px solid #567', borderRadius: '3px', padding: '1px 4px', textTransform: 'uppercase' }}
+                          >
+                            bg
                           </span>
                         )}
                         {isExpiredRow(session, expiredSessions) && (
