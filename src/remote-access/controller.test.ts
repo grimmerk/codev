@@ -411,10 +411,12 @@ describe('remote access controller', () => {
       await c1.enable({ localPort, httpsPort: 8443 });
       ts.failOffs = 2;
       await c1.disable();
+      const offs = offCalls(ts);
       // Turned on again on the same ports: the leftover entry is reused, not removed.
       const st = await c1.enable({ localPort, httpsPort: 8443 });
       expect(st.serve).toBe('ours');
       expect(st.pendingCleanup).toEqual([]);
+      expect(offCalls(ts)).toBe(offs);
       // Even with a marker naming it (a config written by hand), a running start keeps it.
       await c1.stop();
       fs.writeFileSync(cfgFile(), JSON.stringify({ ...c1.config(), pendingCleanup: [{ httpsPort: 8443, localPort }] }));
@@ -424,6 +426,8 @@ describe('remote access controller', () => {
       expect(st2.serve).toBe('ours');
       expect(ts.serve.TCP['8443']).toBeDefined();
       expect(c.config().pendingCleanup).toEqual([]);
+      // Not removed and added back either: no `off` at all.
+      expect(offCalls(ts)).toBe(offs);
     });
   });
 

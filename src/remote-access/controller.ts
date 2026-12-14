@@ -297,8 +297,6 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
         token: cfg.token || newToken(),
         allowedLogins,
         dnsName: self.dnsName,
-        // The entry being served now is not leftover, even if a removal of it failed before.
-        pendingCleanup: cfg.pendingCleanup.filter((t) => !sameServeTarget(t, { httpsPort, localPort })),
       });
       if (plan.action === 'apply') {
         const r = await run(bin, enableArgs(httpsPort, localPort));
