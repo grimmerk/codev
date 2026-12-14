@@ -131,25 +131,33 @@ describe('a switch that found no tab', () => {
     expect(countAppProcesses(PS, 'cmux')).toBeNull();
   });
 
-  it('says nothing was switched, and why when several copies run', () => {
-    expect(switchMissedMessage('Ghostty', 3, true)).toBe(
-      "Could not find this session's tab in Ghostty, so nothing was switched. 3 Ghostty processes are running, and macOS scripting reaches only one of them; quit the ones you do not use. The resume command is on the clipboard.",
+  it('says nothing was switched, that it still runs, and why when several copies run', () => {
+    expect(switchMissedMessage('Ghostty', 3)).toBe(
+      "Could not find this session's tab in Ghostty, so nothing was switched. The session is still running, in a tab CodeV could not reach. 3 Ghostty processes are running, and macOS scripting reaches only one of them; quit the ones you do not use.",
     );
-    expect(switchMissedMessage('iTerm2', 1, false)).toBe(
-      "Could not find this session's tab in iTerm2, so nothing was switched.",
+    expect(switchMissedMessage('iTerm2', 1)).toBe(
+      "Could not find this session's tab in iTerm2, so nothing was switched. The session is still running, in a tab CodeV could not reach.",
     );
-    expect(switchMissedMessage('Terminal.app', null, false)).not.toMatch(/processes/);
+    expect(switchMissedMessage('Terminal.app', null)).not.toMatch(/processes/);
+  });
+
+  it('never offers a resume command: the session is running', () => {
+    for (const app of ['Ghostty', 'iTerm2', 'Terminal.app', 'cmux']) {
+      for (const n of [null, 1, 3]) {
+        expect(switchMissedMessage(app, n)).not.toMatch(/resume|clipboard/i);
+      }
+    }
   });
 
   it('goes to the same listener as a killed script', () => {
     const got: string[] = [];
     setSwitchKilledListener((m) => got.push(m));
-    noteSwitchMissed('Ghostty', 2, true);
+    noteSwitchMissed('Ghostty', 2);
     expect(got).toHaveLength(1);
     expect(got[0]).toMatch(/^Could not find this session's tab in Ghostty/);
     setSwitchKilledListener(() => {
       throw new Error('no window');
     });
-    expect(() => noteSwitchMissed('Ghostty', 2, true)).not.toThrow();
+    expect(() => noteSwitchMissed('Ghostty', 2)).not.toThrow();
   });
 });

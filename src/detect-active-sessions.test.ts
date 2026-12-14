@@ -14,6 +14,7 @@
  * - `/clear` likewise registers a new id that history does not know yet.
  */
 import * as fs from 'fs';
+import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -100,6 +101,7 @@ const CHILD = '22222222-bbbb-4bbb-8bbb-000000000002';
 const OTHER = '33333333-cccc-4ccc-8ccc-000000000003';
 const OLDER = '44444444-dddd-4ddd-8ddd-000000000004';
 const CLEARED = '55555555-eeee-4eee-8eee-000000000005';
+const VSCODE = '66666666-ffff-4fff-8fff-000000000006';
 const MSG = '99999999-9999-4999-8999-000000000009';
 
 // Fixture pids — never real processes: process.kill is stubbed below.
@@ -449,5 +451,31 @@ describe('detectActiveSessions — a running session history does not list (#149
       project,
       firstUserMessage: 'copied prompt',
     });
+  });
+
+  it('the row from a registration reads no whole-file count; a VS Code row still does', async () => {
+    // Every background session takes this path on every detection, and the
+    // row's count is promptCount, so the `grep -c` was discarded work.
+    const childProcess = createRequire(__filename)('child_process');
+    const realExec = childProcess.exec;
+    const cmds: string[] = [];
+    vi.spyOn(childProcess, 'exec').mockImplementation(((cmd: string, ...rest: unknown[]) => {
+      cmds.push(cmd);
+      return realExec(cmd, ...rest);
+    }) as never);
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('copied (Branch)');
+    register(PID_A, CHILD);
+    writeTranscript(VSCODE, [userRecord(VSCODE, 'one', T0), userRecord(VSCODE, 'two', T0 + 1)]);
+    register(PID_B, VSCODE, { entrypoint: 'claude-vscode' });
+
+    const { vscodeSessions } = await detect();
+    const child = vscodeSessions.find((s) => s.sessionId === CHILD);
+    const vs = vscodeSessions.find((s) => s.sessionId === VSCODE);
+    expect(child).toMatchObject({ firstUserMessage: 'first prompt of the parent', messageCount: 0 });
+    expect(vs).toMatchObject({ firstUserMessage: 'one', messageCount: 2 });
+    const counts = cmds.filter((c) => c.startsWith('grep -c'));
+    expect(counts.some((c) => c.includes(`${VSCODE}.jsonl`))).toBe(true);
+    expect(counts.some((c) => c.includes(`${CHILD}.jsonl`))).toBe(false);
   });
 });

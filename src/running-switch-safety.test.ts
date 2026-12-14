@@ -1,0 +1,186 @@
+/**
+ * A switch to a RUNNING session must never guess and never offer a resume:
+ *
+ * - When a switch script finds no tab, nothing goes on the clipboard and the
+ *   banner names no resume command — pasting one would start a second
+ *   process writing the same transcript (`refusesTerminalResume`).
+ * - A terminal session whose terminal is gone (#94: registered from a
+ *   terminal, its process now has tty `??`) runs no detection and no script:
+ *   tty matches no tab, and title / cwd would raise another session's.
+ *
+ * Synthetic state on disk: one account whose `sessions/<pid>.json` files are
+ * invented. `child_process.exec` and `execFileSync` are replaced, so no
+ * osascript runs and the clipboard is never written; terminal detection is a
+ * spy. The pids and paths name nothing on this machine, so even an
+ * unreplaced script could match no tab.
+ */
+import * as fs from 'fs';
+import { createRequire } from 'module';
+import * as path from 'path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const hoisted = vi.hoisted(() => {
+  const realHome = process.env.HOME;
+  const home = `${process.env.TMPDIR || '/tmp'}/codev-run-switch-home-${process.pid}-${Date.now()}`;
+  process.env.HOME = home;
+  return { realHome, home, accountDir: '', detectCalls: [] as number[] };
+});
+
+vi.mock('./accounts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./accounts')>();
+  const account = () => ({
+    label: 'work',
+    dir: hoisted.accountDir,
+    configDirEnv: hoisted.accountDir,
+    identityFile: `${hoisted.home}/.claude.json`,
+    isAnchor: false,
+  });
+  return {
+    ...actual,
+    getAccounts: () => [account()],
+    getScannableAccounts: () => [account()],
+  };
+});
+
+vi.mock('./terminal-detect', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./terminal-detect')>();
+  return {
+    ...actual,
+    resolveSwitchTerminal: async (pid: number) => {
+      hoisted.detectCalls.push(pid);
+      // 'unknown' keeps the configured terminal: CodeV's own Term tab, a
+      // callback, never a real terminal app.
+      return { terminal: 'unknown', src: 'ps' as const };
+    },
+  };
+});
+
+import {
+  openSession,
+  openSessionInCmux,
+  openSessionInGhostty,
+  terminalGoneSwitchDeps,
+} from './claude-session-utility';
+import { setSwitchKilledListener, TERMINAL_GONE_SWITCH_MESSAGE } from './switch-notice';
+
+// The module object the code under test reaches with `require`.
+const childProcess = createRequire(__filename)('child_process');
+
+const SID = '6b2d4f1a-4444-4444-8444-ddddddddddd4';
+const VS = '7c3e5a2b-5555-4555-8555-eeeeeeeeeee5';
+const PID = 930001;
+const PID_VS = 930002;
+
+let notices: string[];
+let pbcopies: unknown[];
+let execs: string[];
+let execAnswer: (cmd: string) => string;
+let ttyAnswer: string;
+let ttyAsked: number[];
+
+const register = (pid: number, body: Record<string, unknown>) =>
+  fs.writeFileSync(
+    path.join(hoisted.accountDir, 'sessions', `${pid}.json`),
+    JSON.stringify({ pid, cwd: hoisted.home, procStart: 'Mon Dec 14 17:08:07 2026', ...body }),
+  );
+
+beforeEach(() => {
+  hoisted.accountDir = path.join(hoisted.home, '.claude-work');
+  fs.rmSync(hoisted.home, { recursive: true, force: true });
+  fs.mkdirSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
+  hoisted.detectCalls.length = 0;
+  notices = [];
+  pbcopies = [];
+  execs = [];
+  execAnswer = () => '';
+  ttyAnswer = '??';
+  ttyAsked = [];
+  setSwitchKilledListener((m) => notices.push(m));
+  vi.spyOn(childProcess, 'execFileSync').mockImplementation((...args: unknown[]) => {
+    pbcopies.push(args);
+    return '';
+  });
+  vi.spyOn(childProcess, 'exec').mockImplementation(((cmd: string, ...rest: unknown[]) => {
+    execs.push(cmd);
+    const cb = rest.find((a) => typeof a === 'function') as
+      | ((e: unknown, out: string) => void)
+      | undefined;
+    const out = execAnswer(cmd);
+    setImmediate(() => cb?.(null, out));
+    return {} as never;
+  }) as never);
+  terminalGoneSwitchDeps.psTty = async (pid) => {
+    ttyAsked.push(pid);
+    return ttyAnswer;
+  };
+  register(PID, { sessionId: SID, kind: 'interactive', entrypoint: 'cli' });
+  register(PID_VS, { sessionId: VS, kind: 'interactive', entrypoint: 'claude-vscode' });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+afterAll(() => {
+  setSwitchKilledListener(null);
+  fs.rmSync(hoisted.home, { recursive: true, force: true });
+  process.env.HOME = hoisted.realHome;
+});
+
+describe('a switch script that finds no tab for a running session', () => {
+  it('Ghostty: copies nothing, and the banner says it still runs, with no resume command', async () => {
+    execAnswer = (cmd) => (cmd.startsWith('osascript') ? 'not found' : '');
+    await openSessionInGhostty(SID, hoisted.home, true, PID, 'tab', undefined, 'work');
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    expect(execs.some((c) => c.startsWith('osascript'))).toBe(true);
+    expect(pbcopies).toEqual([]);
+    expect(notices[0]).toMatch(/nothing was switched.*still running/);
+    expect(notices[0]).not.toMatch(/resume|clipboard/i);
+  });
+
+  it('cmux that does not answer: copies nothing, and says nothing was switched', async () => {
+    await openSessionInCmux(SID, hoisted.home, true, PID, undefined, 'work');
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    expect(pbcopies).toEqual([]);
+    expect(notices[0]).toMatch(/tab in cmux, so nothing was switched/);
+    expect(notices[0]).not.toMatch(/resume|clipboard/i);
+  });
+});
+
+describe('openSession on a session whose terminal is gone (#94)', () => {
+  it('runs no detection or script, copies nothing, and says what to do', async () => {
+    await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', 'some title', 'work');
+    expect(ttyAsked).toEqual([PID]);
+    expect(hoisted.detectCalls).toEqual([]);
+    expect(execs).toEqual([]);
+    expect(pbcopies).toEqual([]);
+    expect(notices).toEqual([TERMINAL_GONE_SWITCH_MESSAGE]);
+  });
+
+  it('a session with a terminal switches as before', async () => {
+    ttyAnswer = 'ttys004\n';
+    await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+    expect(notices).toEqual([]);
+  });
+
+  it('a process that is gone, or a failed ps, is not "terminal gone"', async () => {
+    ttyAnswer = '';
+    await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+    expect(notices).toEqual([]);
+  });
+
+  it('a VS Code session never had a tty: not asked, switched as before', async () => {
+    await openSession(VS, hoisted.home, true, PID_VS, 'codev', 'tab', undefined, 'work');
+    expect(ttyAsked).toEqual([]);
+    expect(hoisted.detectCalls).toEqual([PID_VS]);
+    expect(notices).toEqual([]);
+  });
+
+  it('a registration for another session under the pid is not trusted', async () => {
+    await openSession(VS, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
+    expect(ttyAsked).toEqual([]);
+    expect(hoisted.detectCalls).toEqual([PID]);
+  });
+});

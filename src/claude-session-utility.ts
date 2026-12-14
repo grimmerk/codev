@@ -84,6 +84,7 @@ import {
 import {
   collectLiveSessions,
   isSessionArgs,
+  isTerminalGone,
   readSessionRegistrations,
   runningCheck,
   sessionIdFromArgs,
@@ -100,6 +101,7 @@ import {
   noteSwitchKilled,
   noteSwitchMissed,
   noteSwitchNotice,
+  TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
 
 /**
@@ -107,17 +109,13 @@ import {
  * count the app's processes for the banner — several copies of one app is
  * the case where AppleScript cannot reach the session at all.
  */
-const reportSwitchMiss = (terminal: string, resumeCopied: boolean): void => {
+const reportSwitchMiss = (terminal: string): void => {
   // The shared listing (`ps -axo pid=,ppid=,lstart=,comm=`), not a `ps` of its own.
   sharedProcessListing(3000)
     .then((ran) =>
-      noteSwitchMissed(
-        terminal,
-        ran.error ? null : countAppProcesses(ran.stdout, terminal),
-        resumeCopied,
-      ),
+      noteSwitchMissed(terminal, ran.error ? null : countAppProcesses(ran.stdout, terminal)),
     )
-    .catch(() => noteSwitchMissed(terminal, null, resumeCopied));
+    .catch(() => noteSwitchMissed(terminal, null));
 };
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
@@ -631,6 +629,9 @@ const readVSCodeSessionFromJSONL = async (
   execPromise: (cmd: string) => Promise<string>,
   isJsonlPath = false,
   projectsDir = getProjectsDir(),
+  // `messageCount` costs a whole-file `grep -c`; a caller that does not use
+  // it passes false and gets 0.
+  countUserRecords = true,
 ): Promise<{
   firstUserMessage: string;
   lastUserMessage: string;
@@ -659,7 +660,9 @@ const readVSCodeSessionFromJSONL = async (
   const [headOutput, tailOutput, countOutput] = await Promise.all([
     execPromise(`head -n 20 "${jsonlPath}" | head -c 1000000`),
     execPromise(`tail -n 100 "${jsonlPath}" | tail -c 1000000`),
-    execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`),
+    countUserRecords
+      ? execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`)
+      : Promise.resolve(''),
   ]);
 
   const headLines = headOutput.split('\n').filter(Boolean);
@@ -866,6 +869,11 @@ const rowFromRegistration = async (
         transcript.path,
         execPromise,
         true,
+        undefined,
+        // The row's count is `promptCount` (below), so the transcript's is
+        // not read: this runs for every background session (never in
+        // history) on every detection.
+        false,
       )
     : null;
   const num = (v: unknown) =>
@@ -1325,6 +1333,49 @@ export const backgroundSwitchDeps = {
     switchToAttachViewer(sessionId, projectPath),
 };
 
+/**
+ * `ps -o tty= -p <pid>`, raw: `ttys004`, `??` for a process with no
+ * controlling terminal, '' when it is gone or `ps` failed. Replaceable so
+ * the tests need no real process.
+ */
+export const terminalGoneSwitchDeps = {
+  psTty: (pid: number): Promise<string> =>
+    new Promise((resolve) => {
+      const { execFile } = require('child_process');
+      execFile(
+        'ps',
+        ['-o', 'tty=', '-p', String(pid)],
+        { encoding: 'utf-8', timeout: 2000 },
+        (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
+      );
+    }),
+};
+
+/**
+ * True when `pid` is this terminal session's registered process and that
+ * process has lost its terminal (#94: the tab was closed, the process lives
+ * on with tty `??`). The rule is the live report's (`isTerminalGone`). Only
+ * an exact `??` counts: a gone process or a failed `ps` prints nothing, and
+ * then the switch runs as before.
+ */
+export const terminalGoneRegistrationOf = async (
+  sessionId: string,
+  pid: number,
+): Promise<boolean> => {
+  const reg = readRegistrations(getScannableAccounts(), pid).find(
+    (r) => r.sessionId === sessionId,
+  );
+  if (!reg) return false;
+  const shape = {
+    registered: true,
+    entrypoint: reg.entrypoint || 'cli',
+    background: isBackgroundKind(reg.kind),
+  };
+  // VS Code, Desktop and background sessions never qualify: no `ps` for them.
+  if (!isTerminalGone({ ...shape, tty: null })) return false;
+  return (await terminalGoneSwitchDeps.psTty(pid)).trim() === '??';
+};
+
 export type AttachBackgroundResult =
   | { ok: true; command: string }
   | { ok: false; reason: 'not-background' | 'no-attach-id' | 'launch-failed'; message: string };
@@ -1417,6 +1468,15 @@ export const openSession = async (
       }
       console.log(`[openSession] background session ${sessionId} (pid ${activePid}): no tab to switch to`);
       noteSwitchNotice(backgroundSwitchMessage(copied));
+      return;
+    }
+    // A terminal session whose terminal is gone (#94) is in no tab either:
+    // its tty prints `??`, which no tab has, and the title and cwd steps
+    // would raise the first tab in its directory — another session's.
+    if (await terminalGoneRegistrationOf(sessionId, activePid)) {
+      timing?.set({ terminal: 'terminal-gone', branch: null });
+      console.log(`[openSession] session ${sessionId} (pid ${activePid}): terminal closed, no tab to switch to`);
+      noteSwitchNotice(TERMINAL_GONE_SWITCH_MESSAGE);
       return;
     }
   }
@@ -2079,7 +2139,7 @@ export const openSessionInITerm2 = async (
     exec(`osascript ${tmpScript}`, { encoding: 'utf-8' }, (error: any, stdout: string) => {
       timing?.exited(stdout, !!error?.killed);
       console.log(`[iTerm2] switch result: ${(stdout || '').trim()}`, error?.message || '');
-      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2', false);
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -2960,10 +3020,9 @@ export const openSessionInGhostty = async (
       const result = (stdout || '').trim();
       console.log('[ghostty] switch result:', result, error?.message || '');
       // `not found (loop)` too: the suffix only says how the script looked.
-      if (splitSwitchOutput(result).result === 'not found') {
-        copyResumeCommand(sessionId, projectPath, accountLabel);
-        reportSwitchMiss('Ghostty', true);
-      }
+      // No resume command goes on the clipboard: the session is running, and
+      // pasting one would start a second process on its transcript.
+      if (splitSwitchOutput(result).result === 'not found') reportSwitchMiss('Ghostty');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -3009,7 +3068,7 @@ export const openSessionInTerminalApp = async (
       timing?.exited(stdout, !!error?.killed);
       noteSwitchKilled(error, 'Terminal.app');
       console.log(`[Terminal.app] switch result: ${(stdout || '').trim()}`, error?.message || '');
-      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app', false);
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -3020,8 +3079,10 @@ export const openSessionInTerminalApp = async (
 
 /**
  * Open a Claude Code session in cmux.
- * Requires cmux socket mode set to 'automation' or 'allowAll'.
- * Falls back to clipboard if socket access denied.
+ * Requires cmux socket mode set to 'automation' or 'allowAll'. When the
+ * socket is denied, a switch to a running session says nothing was switched
+ * (it never copies a resume command: that would be a second process on the
+ * running session's transcript).
  */
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
 
@@ -3071,7 +3132,10 @@ export const openSessionInCmux = async (
       // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
       const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
       if (!treeOutput) {
-        copyResumeCommand(sessionId, projectPath, accountLabel);
+        // cmux did not answer (socket access denied, or not running). The
+        // session is running, so no resume command: a second process on
+        // its transcript. Say that nothing was switched.
+        reportSwitchMiss('cmux');
         exec('osascript -e \'tell application "cmux" to activate\'');
         return;
       }
