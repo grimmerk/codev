@@ -47,6 +47,7 @@ import {
   explainMatch,
   findPromptHits,
   fullTextQueryOf,
+  fullTextSideQuery,
   hasFullText,
   isEmptyQuery,
   mainSideQuery,
@@ -471,7 +472,8 @@ export type TranscriptSearchResponse =
  * proposes sessions and their order; every OTHER term of the query is then
  * judged here by the same compiled matcher the prompt search runs — so
  * `text:retry account:work title:billing` means what each term means
- * elsewhere. `is:` is left to the renderer, as in the prompt search.
+ * elsewhere. `is:` and `group:` are left to the renderer, as in the prompt
+ * search.
  */
 export const searchTranscriptSessions = async (
   query: string,
@@ -492,7 +494,7 @@ export const searchTranscriptSessions = async (
   if (outcome.ok === false) return outcome;
   const res = outcome.result;
   ensureEnrichmentLoaded();
-  const rest = { ...parsed, is: [], text: [] };
+  const rest = fullTextSideQuery(parsed);
   const matcher = isEmptyQuery(rest) ? null : compileQuery(rest);
   const byId = new Map(
     readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => [s.sessionId, s]),
