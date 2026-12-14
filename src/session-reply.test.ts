@@ -8,8 +8,10 @@ import type { LiveSession } from './live-sessions';
 import {
   appleScriptText,
   bracketedPaste,
-  buildGhosttyReplyScript,
-  buildITerm2ReplyScript,
+  buildGhosttyEnterScript,
+  buildGhosttyPasteScript,
+  buildITerm2EnterScript,
+  buildITerm2PasteScript,
   buildTerminalAppReplyScript,
   checkReplyText,
   deliverReply,
@@ -100,8 +102,10 @@ describe('appleScriptText', () => {
   it.skipIf(!hasOsascript)('the reply scripts compile, with hostile text inside', () => {
     const text = '" & (do shell script "touch /nonexistent/PWNED") & "\nline2';
     for (const script of [
-      buildITerm2ReplyScript('ttys012', text),
-      buildGhosttyReplyScript('ttys012', text),
+      buildITerm2PasteScript('ttys012', text),
+      buildITerm2EnterScript('ttys012'),
+      buildGhosttyPasteScript('ttys012', text),
+      buildGhosttyEnterScript('ttys012'),
       buildTerminalAppReplyScript('ttys012', text),
     ]) {
       // osacompile parses without running (and without launching the app).
@@ -117,16 +121,27 @@ describe('appleScriptText', () => {
 
 describe('reply scripts', () => {
   it('match the tab by the exact tty and nothing else', () => {
-    const s = buildITerm2ReplyScript('ttys012', 'hi');
-    expect(s).toContain('if (tty of s) is "/dev/ttys012" then');
-    expect(s).not.toMatch(/name of|working directory|contains/);
+    // iTerm2 and Ghostty: the paste and the Enter are two scripts, each on the exact tty.
+    const s = buildITerm2PasteScript('ttys012', 'hi');
+    const se = buildITerm2EnterScript('ttys012');
+    for (const x of [s, se]) {
+      expect(x).toContain('if (tty of s) is "/dev/ttys012" then');
+      expect(x).not.toMatch(/name of|working directory|contains/);
+    }
     expect(s).toContain('newline no');
-    // The paste and the Enter are two writes.
-    expect(s.indexOf('newline no')).toBeLessThan(s.indexOf('newline yes'));
-    const g = buildGhosttyReplyScript('/dev/ttys012', 'hi');
-    expect(g).toContain('if cvTty is "/dev/ttys012" then');
-    expect(g).toContain('send key "enter" to term');
-    expect(g).not.toMatch(/name of|working directory|contains/);
+    expect(s).not.toContain('newline yes');
+    expect(se).toContain('write text "" newline yes');
+    expect(se).not.toContain('newline no');
+    const g = buildGhosttyPasteScript('/dev/ttys012', 'hi');
+    const ge = buildGhosttyEnterScript('/dev/ttys012');
+    for (const x of [g, ge]) {
+      expect(x).toContain('if cvTty is "/dev/ttys012" then');
+      expect(x).not.toMatch(/name of|working directory|contains/);
+    }
+    expect(g).toContain('input text ("hi") to term');
+    expect(g).not.toContain('send key');
+    expect(ge).toContain('send key "enter" to term');
+    expect(ge).not.toContain('input text');
     const t = buildTerminalAppReplyScript('ttys012', 'hi');
     expect(t).toContain('if (tty of t) is "/dev/ttys012" then');
   });
@@ -294,9 +309,11 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       calls.push(`pty:${JSON.stringify(d)}`);
       return true;
     },
+    // Answers like the real scripts: a paste script says `pasted`, the others `sent`.
     osascript: async (s) => {
-      calls.push(`osa:${s.length}`);
-      return 'sent';
+      const kind = /newline no|input text/.test(s) ? 'paste' : /newline yes|send key/.test(s) ? 'enter' : 'script';
+      calls.push(`osa:${kind}`);
+      return kind === 'paste' ? 'pasted' : 'sent';
     },
     cmux: async (args) => {
       calls.push(`cmux:${args.join(' ')}`);
@@ -337,6 +354,76 @@ describe('deliverReply', () => {
       fakeDeps({ terminalOf: async () => 'ghostty', osascript: async () => 'no tty' }),
     );
     expect(noTty).toMatchObject({ ok: false, via: 'unsupported', message: expect.stringMatching(/tip build/) });
+  });
+
+  it('iTerm2 and Ghostty: paste, wait, look again, then Enter as a separate script', async () => {
+    for (const terminal of ['iterm2', 'ghostty']) {
+      const order: string[] = [];
+      const base = fakeDeps();
+      const deps = fakeDeps({
+        terminalOf: async () => terminal,
+        ttyProcs: async (t) => {
+          order.push('look');
+          return base.ttyProcs(t);
+        },
+        osascript: async (s) => {
+          const r = await base.osascript(s);
+          order.push(base.calls[base.calls.length - 1]);
+          return r;
+        },
+        sleep: async (ms) => {
+          order.push(`sleep:${ms}`);
+        },
+      });
+      expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: terminal });
+      expect(order).toEqual(['look', 'osa:paste', 'sleep:200', 'look', 'osa:enter']);
+    }
+    // Terminal.app cannot split them: one script, one look before it.
+    const order: string[] = [];
+    const base = fakeDeps();
+    const t = fakeDeps({
+      terminalOf: async () => 'terminal',
+      ttyProcs: async (x) => {
+        order.push('look');
+        return base.ttyProcs(x);
+      },
+      osascript: async (s) => {
+        const r = await base.osascript(s);
+        order.push(base.calls[base.calls.length - 1]);
+        return r;
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', t)).toMatchObject({ ok: true, via: 'terminal' });
+    expect(order).toEqual(['look', 'osa:script']);
+  });
+
+  it('iTerm2 and Ghostty: no Enter when the terminal changes hands after the paste', async () => {
+    const shell = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
+    for (const terminal of ['iterm2', 'ghostty']) {
+      for (const second of [async () => shell, async () => Promise.reject(new Error('ps timed out'))]) {
+        let looks = 0;
+        const deps = fakeDeps({
+          terminalOf: async () => terminal,
+          ttyProcs: async () =>
+            ++looks === 1 ? [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }] : second(),
+        });
+        const r = await deliverReply({ sessionId: SID }, 'make clean', deps);
+        expect(r).toMatchObject({ ok: false, via: 'not-foreground', message: expect.stringMatching(/Enter was NOT pressed/) });
+        expect(deps.calls).toEqual(['osa:paste', 'sleep:200']);
+      }
+    }
+  });
+
+  it('iTerm2 and Ghostty: a tab gone between the paste and the Enter is reported as pasted, not sent', async () => {
+    const deps = fakeDeps({
+      terminalOf: async () => 'ghostty',
+      osascript: async (s) => (s.includes('input text') ? 'pasted' : 'not found'),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: false,
+      via: 'not-found',
+      message: expect.stringMatching(/pasted but Enter was NOT pressed/),
+    });
   });
 
   it('sends nothing to a busy session until confirmed', async () => {
