@@ -118,3 +118,31 @@ export const walkToTerminal = (
   }
   return { terminal: 'unknown', hops };
 };
+
+/**
+ * The pid of the app a process runs under: the nearest ancestor (or the
+ * process itself) whose executable sits inside an app bundle
+ * (`…/Ghostty.app/Contents/MacOS/ghostty`), not nested in another bundle.
+ * Null when the chain ends first.
+ *
+ * Two copies of one terminal app can run at once (`open -n`), and AppleScript
+ * addressed by name reaches only one of them; this tells which copy a
+ * session's tab really belongs to.
+ */
+export const appAncestorPid = (table: ProcessTable, pid: number): number | null => {
+  const seen = new Set<number>();
+  let current = pid;
+  while (seen.size < MAX_WALK_HOPS && !seen.has(current)) {
+    seen.add(current);
+    const row = table.get(current);
+    if (!row) return null;
+    // A helper app nested inside another app's bundle (an editor's
+    // `…/Frameworks/Helper.app/Contents/MacOS/…`) is not the app in front.
+    if (row.comm.includes('.app/Contents/MacOS/') && row.comm.split('.app/').length === 2) {
+      return row.pid;
+    }
+    if (!row.ppid || row.ppid <= 1) return null;
+    current = row.ppid;
+  }
+  return null;
+};

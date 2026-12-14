@@ -15,6 +15,8 @@
  *                         no tty (Ghostty before tty support):
  *                         tab title contains one session title  (by title)
  *                         else one live session in the tab's cwd (by cwd)
+ *     same app? ───────► that session runs under the app process in
+ *                         front, not another copy of the same app
  *  ④ identity ─────────► reference → clipboard → notification
  * ```
  *
@@ -55,6 +57,14 @@ export const TERMINAL_NAMES: Readonly<Record<ForegroundTerminal, string>> = {
 
 /** The frontmost app's bundle id. Standard Additions: no Automation prompt. */
 export const FRONTMOST_APP_SCRIPT = 'id of application (path to frontmost application as text)';
+
+/**
+ * The frontmost app's pid, from AppKit (`NSWorkspace`) through JXA's ObjC
+ * bridge: no Apple event, so no Automation prompt, and unlike the bundle id
+ * it tells two copies of one app apart.
+ */
+export const FRONTMOST_PID_JXA =
+  'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier';
 
 /** What the focused tab says about itself. Empty fields come back as null. */
 export interface FocusedTab {
@@ -230,6 +240,11 @@ export type Outcome =
   | { kind: 'codev-not-term' }
   | { kind: 'no-tab'; terminal: ForegroundTerminal; error?: string }
   | { kind: 'no-live'; terminal: ForegroundTerminal; error?: string }
+  /**
+   * The tab AppleScript described belongs to a copy of the terminal app
+   * that is not the one in front (see `ForegroundDeps.appPidOf`).
+   */
+  | { kind: 'other-instance'; terminal: ScriptedTerminal; frontPid: number; tabAppPid: number }
   | { kind: 'unresolved'; terminal: ForegroundTerminal; resolution: Exclude<Resolution, { kind: 'found' }> };
 
 const KEY_WORDS: Record<'tty' | 'title' | 'cwd', string> = {
@@ -264,6 +279,13 @@ export const noticeFor = (outcome: Outcome): Notice => {
         title: 'No session copied',
         body: `Could not read the focused tab from ${TERMINAL_NAMES[outcome.terminal]}${outcome.error ? ` (${outcome.error})` : ''}.`,
       };
+    case 'other-instance': {
+      const name = TERMINAL_NAMES[outcome.terminal];
+      return {
+        title: 'No session copied',
+        body: `More than one ${name} process is running, and macOS scripting answered from one that is not in front (pid ${outcome.tabAppPid}, the front one is ${outcome.frontPid}), so it described another tab. Quit the ${name} processes you do not use.`,
+      };
+    }
     case 'no-live':
       return {
         title: 'No session copied',
@@ -319,6 +341,18 @@ export interface ForegroundDeps {
   titleOf: (s: LiveSession & { sessionId: string }) => Promise<string>;
   /** The reference (`title (full id)`) of the chosen session. */
   referenceOf: (s: LiveSession & { sessionId: string }) => Promise<string>;
+  /**
+   * The pid of the frontmost app; null when unknown. With `appPidOf`, the
+   * check that the tab read is in the app in front: AppleScript addressed by
+   * name reaches ONE process of an app, and when several copies run (two
+   * Ghostty processes from `open -n`) it may be another copy than the one
+   * you are typing in — whose front tab is some other session. Measured
+   * 2026-12-15 with three Ghostty processes: the script read the tab of a
+   * copy that was not in front, and ⌃⌘I copied that session.
+   */
+  frontmostPid?: () => Promise<number | null>;
+  /** The app-bundle process `pid` runs under (`appAncestorPid`); null when unknown. */
+  appPidOf?: (pid: number) => Promise<number | null>;
 }
 
 const errText = (e: unknown): string =>
@@ -376,6 +410,16 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
   }
   const resolution = resolveForegroundSession(tab, live, titles);
   if (resolution.kind !== 'found') return { kind: 'unresolved', terminal, resolution };
+  if (terminal !== 'codev' && deps.frontmostPid && deps.appPidOf) {
+    // Unknown on either side → no verdict, and the copy goes ahead as before.
+    const [frontPid, tabAppPid] = await Promise.all([
+      deps.frontmostPid().catch(() => null),
+      deps.appPidOf(resolution.session.pid).catch(() => null),
+    ]);
+    if (frontPid && tabAppPid && frontPid !== tabAppPid) {
+      return { kind: 'other-instance', terminal, frontPid, tabAppPid };
+    }
+  }
   return {
     kind: 'copied',
     reference: await deps.referenceOf(resolution.session),

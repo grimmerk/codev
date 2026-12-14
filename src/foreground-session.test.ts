@@ -270,6 +270,63 @@ describe('resolveForegroundOutcome', () => {
   });
 });
 
+describe('resolveForegroundOutcome: the tab must be in the app copy in front', () => {
+  // Three Ghostty processes on one machine (2026-12-15): AppleScript reached
+  // a copy that was not in front, and ⌃⌘I copied that copy's front session.
+  const appOf = new Map([[101, 900], [102, 900], [103, 900]]);
+  const appPidOf = async (pid: number) => appOf.get(pid) ?? null;
+
+  it('refuses when the session on the tab runs under another copy of the app', async () => {
+    const out = await resolveForegroundOutcome(deps({ frontmostPid: async () => 800, appPidOf }));
+    expect(out).toEqual({ kind: 'other-instance', terminal: 'ghostty', frontPid: 800, tabAppPid: 900 });
+    const notice = noticeFor(out);
+    expect(notice.title).toBe('No session copied');
+    expect(notice.body).toContain('More than one Ghostty process');
+  });
+
+  it('copies when the session runs under the app in front', async () => {
+    const out = await resolveForegroundOutcome(deps({ frontmostPid: async () => 900, appPidOf }));
+    expect(out).toMatchObject({ kind: 'copied', by: 'tty', reference: expect.stringContaining(ID_A) });
+  });
+
+  it('checks matches by title too', async () => {
+    const out = await resolveForegroundOutcome(
+      deps({
+        frontmostPid: async () => 800,
+        appPidOf,
+        titleOf: async (s) => (s.sessionId === ID_C ? 'docs' : 'other'),
+        runScript: async () => `${US}✳ docs${US}/work/api\n`,
+      }),
+    );
+    expect(out).toMatchObject({ kind: 'other-instance', tabAppPid: 900 });
+  });
+
+  it('copies as before when either pid is unknown or the lookup fails', async () => {
+    for (const over of [
+      { frontmostPid: async () => null, appPidOf },
+      { frontmostPid: async () => 800, appPidOf: async () => null },
+      { frontmostPid: async () => Promise.reject(new Error('osascript failed')), appPidOf },
+      { frontmostPid: async () => 800, appPidOf: async () => Promise.reject(new Error('ps failed')) },
+    ] as Partial<ForegroundDeps>[]) {
+      expect(await resolveForegroundOutcome(deps(over))).toMatchObject({ kind: 'copied' });
+    }
+  });
+
+  it("does not check CodeV's own Term tab: its shell is CodeV's child", async () => {
+    const out = await resolveForegroundOutcome(
+      deps({
+        codevFocused: () => true,
+        codevOnTermTab: () => true,
+        codevShellPid: () => 4242,
+        ttyOfPid: async () => 'ttys003',
+        frontmostPid: async () => 800,
+        appPidOf,
+      }),
+    );
+    expect(out).toMatchObject({ kind: 'copied', terminal: 'codev' });
+  });
+});
+
 describe('noticeFor', () => {
   it('shows the reference, and says how it matched when it was not by tty', () => {
     expect(noticeFor({ kind: 'copied', reference: 'r', by: 'tty', terminal: 'iterm2' }).body).toBe('r');
