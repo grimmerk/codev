@@ -23,6 +23,7 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
   const calls: string[][] = [];
   const runSync = (_bin: string, args: string[]) => {
     calls.push(args);
+    fx.onCall?.(args);
     const out = (v: unknown) => ({ ok: true, stdout: JSON.stringify(v), stderr: '' });
     if (args[0] === 'status') {
       return out({
@@ -70,6 +71,7 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
     dns: DNS,
     holdNextOff: null as Promise<void> | null,
     onHeld: null as (() => void) | null,
+    onCall: null as ((args: string[]) => void) | null,
   };
   return fx;
 };
@@ -429,7 +431,24 @@ describe('remote access controller', () => {
       const held = new Promise<void>((r) => (ts.onHeld = r));
       return { release: () => release(), held };
     };
-    const settle = (ms = 100) => new Promise((r) => setTimeout(r, ms));
+    /**
+     * Start `op` while a retry is held at its `off`, and report whether `op`
+     * issued any tailscale call before the event loop moved on. No timer: up
+     * to its first Serve call (the decision the race is about) `op` runs on
+     * promise callbacks only, so an unserialised `op` has made that call by
+     * the time `setImmediate` fires; a serialised one is queued behind the
+     * retry and has made none.
+     */
+    const startDuringHold = async <T>(ts: ReturnType<typeof fakeTailscale>, op: () => Promise<T>) => {
+      let called = false;
+      ts.onCall = () => {
+        called = true;
+      };
+      const p = op();
+      await new Promise<void>((r) => setImmediate(r));
+      ts.onCall = null;
+      return { p, called };
+    };
 
     it('a retry under way and a turn-on with the same ports: the entry survives', async () => {
       const ts = fakeTailscale();
@@ -441,8 +460,9 @@ describe('remote access controller', () => {
       const h = holdOff(ts);
       const reading = c.getState(); // its retry reads "ours" and is about to remove it
       await h.held;
-      const turningOn = c.enable({ localPort, httpsPort: 8443 });
-      await settle(); // without serialising, the enable finishes here and keeps the entry
+      const { p: turningOn, called } = await startDuringHold(ts, () => c.enable({ localPort, httpsPort: 8443 }));
+      // Unserialised, the enable would read "ours" here and keep the entry the retry is removing.
+      expect(called).toBe(false);
       h.release();
       const [, st] = await Promise.all([reading, turningOn]);
       expect(st.enabled).toBe(true);
@@ -471,8 +491,9 @@ describe('remote access controller', () => {
       const reading = c2.getState(); // retry of A, held at its `off`
       await h.held;
       ts.failOffs = 3; // the turn-off's removal of 8444 fails, and so do the retries after it
-      const turningOff = c2.disable();
-      await settle();
+      const { p: turningOff, called } = await startDuringHold(ts, () => c2.disable());
+      // Unserialised, the disable would add its marker here, under the retry's snapshot.
+      expect(called).toBe(false);
       h.release();
       await Promise.all([reading, turningOff]);
       // No entry of ours is left without a marker.
