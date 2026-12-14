@@ -265,6 +265,45 @@ describe('codev-status-hook.sh', () => {
       expect(fs.existsSync(file('n1'))).toBe(false);
       expect(fs.readdirSync(statusDir()).sort()).toEqual(['i1.json', 'w1.json']);
     });
+
+    // Another hook of the session can write between the batch's read and its
+    // mv: a subagent's new request (lost when the main thread's batch then
+    // wrote working), or a SessionEnd (the mv put the file back). A `date`
+    // that does that write stands in for the window.
+    it('does not overwrite a status written while it ran, and starts no other process', () => {
+      const bin = path.join(home, 'bin-race');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, 'date'),
+        [
+          '#!/bin/bash',
+          'if [ "$RACE" = gone ]; then /bin/rm -f "$RACE_FILE"',
+          'elif [ -n "$RACE" ]; then printf \'%s\\n\' "$RACE" > "$RACE_FILE"; fi',
+          'echo 1700000000',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      // Only the stub and mv: a skip that started rm (or anything) would print an error.
+      const real = execFileSync('/bin/bash', ['-c', 'command -v mv']).toString().trim();
+      fs.symlinkSync(real, path.join(bin, 'mv'));
+      const env = (sid: string, race: string) => ({ PATH: bin, RACE: race, RACE_FILE: file(sid) });
+      const theirs = '{"status":"needs-attention","agent":"agentA","timestamp":2,"cwd":"/p"}';
+
+      run(ev('r1', 'PermissionRequest'));
+      expect(run(ev('r1', 'PostToolBatch'), env('r1', theirs))).toBe('');
+      expect(fs.readFileSync(file('r1'), 'utf-8')).toBe(`${theirs}\n`);
+
+      run(ev('r2', 'PermissionRequest'));
+      expect(run(ev('r2', 'PostToolBatch'), env('r2', 'gone'))).toBe('');
+      expect(fs.existsSync(file('r2'))).toBe(false);
+
+      // Nothing written meanwhile: the batch clears the request as before.
+      run(ev('r3', 'PermissionRequest'));
+      expect(run(ev('r3', 'PostToolBatch'), env('r3', ''))).toBe('');
+      expect(status('r3')).toMatchObject({ status: 'working', timestamp: 1700000000 });
+
+      expect(fs.readdirSync(statusDir()).sort()).toEqual(['r1.json', 'r3.json']);
+    });
   });
 
   // Denying a permission request, Esc at one, and Esc while Claude works
