@@ -13,11 +13,12 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   batchScriptPathFor,
   checkHookHealth,
+  cleanupStaleStatuses,
   HOOK_SCRIPT,
   installHookIntoSettings,
   installHooksAt,
@@ -114,7 +115,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A test may have made a directory read-only; rmSync needs to enter it.
+  for (const d of [path.dirname(mainSettings), path.dirname(workSettings)]) {
+    try { fs.chmodSync(d, 0o755); } catch {}
+  }
   fs.rmSync(home, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 describe('installHooksAt', () => {
@@ -186,6 +192,45 @@ describe('installHooksAt', () => {
     expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(HOOK_SCRIPT);
     expect(fs.statSync(batchPath).mode & 0o111).not.toBe(0);
     expect(fs.readdirSync(path.dirname(scriptPath)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+
+  // A settings.json of a shape it does not know used to throw outside any
+  // try and stop the loop: the accounts after it got no hook.
+  it('leaves a settings.json of another shape alone and still installs the next account', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const odd = [
+      'null',
+      '[]',
+      JSON.stringify({ hooks: 'x' }),
+      JSON.stringify({ hooks: { Stop: { matcher: '' } } }),
+      JSON.stringify({ hooks: { PostToolBatch: null } }),
+    ];
+    const oddPaths = odd.map((text, i) => {
+      const p = path.join(home, `.claude-odd${i}`, 'settings.json');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, text);
+      return p;
+    });
+    installHooksAt(scriptPath, [...oddPaths, workSettings]);
+    oddPaths.forEach((p, i) => {
+      expect(fs.readFileSync(p, 'utf-8')).toBe(odd[i]);
+      expect(fs.existsSync(`${p}.codev-bak`)).toBe(false);
+    });
+    for (const ev of EVENTS) {
+      expect(commands(workSettings, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
+    }
+  });
+
+  it('registers the other accounts when one cannot be written, then reports it', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    writeJson(workSettings, { model: 'opus' });
+    writeJson(mainSettings, {});
+    // The first account's directory (not the scripts') is read-only: no
+    // temp file can be made beside its settings.json.
+    fs.chmodSync(path.dirname(workSettings), 0o555);
+    expect(() => installHooksAt(scriptPath, [workSettings, mainSettings])).toThrow();
+    expect(readJson(workSettings)).toEqual({ model: 'opus' });
+    expect(commands(mainSettings, 'Stop')).toEqual([scriptPath]);
   });
 });
 
@@ -262,6 +307,61 @@ describe('removeHooksAt', () => {
     expect(readJson(workSettings)).toEqual({});
     expect(fs.existsSync(scriptPath)).toBe(false);
     expect(fs.existsSync(batchPath)).toBe(false);
+  });
+
+  // Deleting the scripts while a settings.json still registers them makes
+  // every event of that account fail; a script left on disk does no harm.
+  it('keeps both scripts while a settings.json could not be unregistered', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    // The work account's directory is read-only (the scripts' is not).
+    fs.chmodSync(path.dirname(workSettings), 0o555);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(commands(workSettings, 'Stop')).toEqual([scriptPath]); // still registered
+    expect(readJson(mainSettings)).toEqual({}); // the other account is done
+    expect(fs.existsSync(scriptPath)).toBe(true);
+    expect(fs.existsSync(batchPath)).toBe(true);
+    // fire() throws for a registration whose file is gone.
+    fire(workSettings, 'Stop', { session_id: 'k1', cwd: '/p' });
+    fire(workSettings, 'PostToolBatch', { session_id: 'k1', cwd: '/p' });
+
+    // Once it can be written, a second removal finishes the job.
+    fs.chmodSync(path.dirname(workSettings), 0o755);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(readJson(workSettings)).toEqual({});
+    expect(fs.existsSync(scriptPath)).toBe(false);
+    expect(fs.existsSync(batchPath)).toBe(false);
+  });
+
+  it('deletes the scripts when a settings.json has no hook of ours to remove (null, a list)', () => {
+    installHooksAt(scriptPath, [workSettings]);
+    for (const [i, text] of ['null', '[]'].entries()) {
+      const p = path.join(home, `.claude-odd${i}`, 'settings.json');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, text);
+    }
+    removeHooksAt(scriptPath, [
+      path.join(home, '.claude-odd0', 'settings.json'),
+      path.join(home, '.claude-odd1', 'settings.json'),
+      workSettings,
+    ]);
+    expect(fs.existsSync(scriptPath)).toBe(false);
+    expect(fs.existsSync(batchPath)).toBe(false);
+  });
+});
+
+// A hook killed between writing its temp file and the mv leaves the file.
+describe('cleanupStaleStatuses', () => {
+  it('removes a hook temp file older than a minute and keeps a younger one', () => {
+    const dir = path.join(home, '.claude', 'codev-status');
+    fs.mkdirSync(dir, { recursive: true });
+    const old = Date.now() / 1000 - 120;
+    for (const name of ['.s1.123.tmp', '.codev-s1.tmp', '.s2.456.tmp', '.vs-s3', 's3.json']) {
+      fs.writeFileSync(path.join(dir, name), '{}');
+      if (name !== '.s2.456.tmp') fs.utimesSync(path.join(dir, name), old, old);
+    }
+    cleanupStaleStatuses(new Set(['s3']), dir);
+    expect(fs.readdirSync(dir).sort()).toEqual(['.s2.456.tmp', '.vs-s3', 's3.json']);
   });
 });
 
