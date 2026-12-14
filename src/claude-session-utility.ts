@@ -83,7 +83,23 @@ import {
   splitSwitchOutput,
   switchOrderFor,
 } from './terminal-switch';
-import { noteSwitchKilled } from './switch-notice';
+import { countAppProcesses, noteSwitchKilled, noteSwitchMissed } from './switch-notice';
+
+/**
+ * A switch script found no tab: say so (the script raised nothing), and
+ * count the app's processes for the banner — several copies of one app is
+ * the case where AppleScript cannot reach the session at all.
+ */
+const reportSwitchMiss = (terminal: string, resumeCopied: boolean): void => {
+  const { execFile } = require('child_process');
+  execFile(
+    'ps',
+    ['-Ao', 'comm='],
+    { encoding: 'utf-8', timeout: 3000, maxBuffer: 16 * 1024 * 1024 },
+    (err: unknown, out: string) =>
+      noteSwitchMissed(terminal, err ? null : countAppProcesses(out || '', terminal), resumeCopied),
+  );
+};
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
@@ -1878,7 +1894,7 @@ export const openSessionInITerm2 = async (
   if (isActive && activePid) {
     // tty and title, in the order the pid's provenance calls for (see
     // terminal-switch.ts): exact pid → tty first; guessed → title first.
-    // Neither found → iTerm2 is merely activated.
+    // Neither found → nothing is raised, and a banner says so.
     const order = switchOrderFor(!isGuessedPid(activePid));
     const tmpScript = '/tmp/codev-iterm-switch.scpt';
     const switchScript = buildITerm2SwitchScript(activePid, customTitle, order);
@@ -1892,6 +1908,7 @@ export const openSessionInITerm2 = async (
     exec(`osascript ${tmpScript}`, { encoding: 'utf-8' }, (error: any, stdout: string) => {
       timing?.exited(stdout, !!error?.killed);
       console.log(`[iTerm2] switch result: ${(stdout || '').trim()}`, error?.message || '');
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2', false);
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -2774,6 +2791,7 @@ export const openSessionInGhostty = async (
       // `not found (loop)` too: the suffix only says how the script looked.
       if (splitSwitchOutput(result).result === 'not found') {
         copyResumeCommand(sessionId, projectPath, accountLabel);
+        reportSwitchMiss('Ghostty', true);
       }
       try { fs.unlinkSync(tmpScript); } catch {}
     });
@@ -2820,6 +2838,7 @@ export const openSessionInTerminalApp = async (
       timing?.exited(stdout, !!error?.killed);
       noteSwitchKilled(error, 'Terminal.app');
       console.log(`[Terminal.app] switch result: ${(stdout || '').trim()}`, error?.message || '');
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app', false);
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {

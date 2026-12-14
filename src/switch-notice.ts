@@ -108,3 +108,51 @@ export const createPendingNotice = (
     },
   };
 };
+
+/** The part of each app's executable path that `ps -Ao comm=` prints. */
+const APP_EXECUTABLES: Record<string, string> = {
+  ghostty: '/Ghostty.app/Contents/MacOS/',
+  iterm2: '/iTerm.app/Contents/MacOS/',
+  'terminal.app': '/Terminal.app/Contents/MacOS/',
+};
+
+/** How many processes of `terminal` a `ps -Ao comm=` listing holds; null for an app it does not know. */
+export const countAppProcesses = (psComm: string, terminal: string): number | null => {
+  const marker = APP_EXECUTABLES[terminal.toLowerCase()];
+  if (!marker) return null;
+  return psComm.split('\n').filter((l) => l.includes(marker)).length;
+};
+
+/**
+ * The banner when a switch script found no tab for a running session. The
+ * script raises nothing in that case (only a match activates), so without
+ * this line a miss looks like nothing happened. With more than one copy of
+ * the app running, the likely reason is that the session lives in a copy
+ * AppleScript does not reach — say so, since only the user can fix it.
+ */
+export const switchMissedMessage = (
+  terminal: string,
+  processes: number | null,
+  resumeCopied: boolean,
+): string => {
+  const name = DISPLAY_NAMES[terminal.toLowerCase()] ?? terminal;
+  const why =
+    processes !== null && processes > 1
+      ? ` ${processes} ${name} processes are running, and macOS scripting reaches only one of them; quit the ones you do not use.`
+      : '';
+  const copied = resumeCopied ? ' The resume command is on the clipboard.' : '';
+  return `Could not find this session's tab in ${name}, so nothing was switched.${why}${copied}`;
+};
+
+/** Call when a switch script printed `not found`. Never throws. */
+export const noteSwitchMissed = (
+  terminal: string,
+  processes: number | null,
+  resumeCopied: boolean,
+): void => {
+  try {
+    listener?.(switchMissedMessage(terminal, processes, resumeCopied));
+  } catch {
+    // A notice that cannot be shown must not disturb the switch path.
+  }
+};
