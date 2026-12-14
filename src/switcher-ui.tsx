@@ -61,6 +61,7 @@ import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { createLatestGate } from './latest-gate';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
   COMMAND_IDS,
@@ -980,6 +981,9 @@ function SwitcherApp() {
   // bitten by twice — see sessionSearchRef2).
   const extraPinnedSessionsRef = useRef<ListViewSession[]>([]);
   const extraPinnedKeyRef = useRef('');
+  // Overlapping session refreshes (focus, tab switch): only the latest one
+  // started applies its answers (latest-gate.ts).
+  const detectGateRef = useRef(createLatestGate());
   // The transcript's recap line per session (enrichment), captured into lists.
   const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
   // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
@@ -2672,8 +2676,14 @@ function SwitcherApp() {
   }, [sessionMarks.pins, allSessions]);
 
   const fetchClaudeSessions = async () => {
+    // Overlapping refreshes (focus, tab switch) can answer in either order:
+    // only the latest one started applies its results (latest-gate.ts). The
+    // token is taken before the first await, so it orders refreshes, not
+    // whichever reaches detection first.
+    const isLatestRefresh = detectGateRef.current.next();
     // Step 1: Show sessions immediately, preserve old active states (SWR via ref)
     const result = await window.electronAPI.getClaudeSessions(100);
+    if (!isLatestRefresh()) return;
     const cachedActive = activeStateRef.current;
     const fromHistory = (result || []).map((s: any) => {
       if (s.sessionId in cachedActive) {
@@ -2723,6 +2733,9 @@ function SwitcherApp() {
 
     // Step 3: Detect active sessions in background (spawns processes)
     window.electronAPI.detectActiveSessions().then((result: any) => {
+      // A newer refresh started meanwhile: its answer is the one to keep,
+      // even if this one arrives after it.
+      if (!isLatestRefresh()) return;
       const activeMap: Record<string, number> = result?.activeMap || {};
       const vscodeSessions: any[] = result?.vscodeSessions || [];
       const entrypointMap: Record<string, string> = result?.entrypoints || {};
@@ -2780,6 +2793,7 @@ function SwitcherApp() {
       if (Object.keys(activeMap).length > 0) {
         // Detect terminal apps for active sessions (pass entrypoints to skip process tree walk for VS Code)
         window.electronAPI.detectTerminalApps(activeMap, entrypointMap).then((apps: Record<string, string>) => {
+          if (!isLatestRefresh()) return;
           if (apps && Object.keys(apps).length > 0) {
             setTerminalApps((prev: Record<string, string>) => ({ ...prev, ...apps }));
           }
@@ -2802,6 +2816,7 @@ function SwitcherApp() {
       // Step 5: Scan closed VS Code sessions (reuse activeMap from Step 3, no duplicate call)
       const activeIds = Object.keys(activeMap);
       window.electronAPI.scanClosedVSCodeSessions(activeIds).then((closedVS: any[]) => {
+        if (!isLatestRefresh()) return;
         if (closedVS && closedVS.length > 0) {
           // Merge closed VS Code sessions, deduplicate, sort, cap at 100
           const mergeAndCap = (prev: any[]) => {
