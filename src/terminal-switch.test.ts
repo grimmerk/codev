@@ -93,6 +93,16 @@ describe('switch script order follows pid provenance', () => {
     expect(script).toContain('is "/a \\"b\\" \\\\c"');
   });
 
+  it('Ghostty: without the cwd fallback only the exact tty is tried', () => {
+    // A background session's `claude attach` viewer: its tab or nothing.
+    const script = buildGhosttySwitchScript(45433, undefined, 'tty-first', '/p', false);
+    expect(script).toContain('ps -o tty= -p 45433');
+    expect(script).toContain('found-by-tty');
+    expect(script).not.toContain('found-by-cwd');
+    expect(script).not.toContain('found-by-title');
+    expect(script).not.toContain('working directory');
+  });
+
   it('escapeAppleScript escapes backslashes before quotes', () => {
     expect(escapeAppleScript('a\\"b')).toBe('a\\\\\\"b');
   });

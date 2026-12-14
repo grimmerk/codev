@@ -43,6 +43,8 @@ export interface CommandState {
     desktop?: boolean;
     /** A running process holds it (the green dot). */
     running?: boolean;
+    /** It runs in the background (`claude --bg`): in no terminal tab. */
+    background?: boolean;
   } | null;
   /** Pinned sessions, every account. */
   pinCount: number;
@@ -69,6 +71,8 @@ export interface CommandActions {
   resumeSelected: () => void;
   /** A Claude Desktop session: `claude --resume` in the terminal (#167). */
   resumeSelectedInTerminal: () => void;
+  /** A background session: `claude attach` in a new tab. */
+  attachSelected: () => void;
   /** `terminal`: a LAUNCH_TERMINALS id, or undefined for the setting. */
   newSession: (projectPath: string, terminal?: string) => void;
   togglePin: () => void;
@@ -237,6 +241,21 @@ export const COMMANDS: CommandDef[] = [
         expired: state.selected?.expired,
       }),
     run: ({ actions }) => actions.resumeSelectedInTerminal(),
+  },
+  {
+    id: 'session.attachInNewTab',
+    sessionsOnly: true,
+    title: (state) => `Attach in a new ${launchTerminalLabel(state.defaultTerminal)} tab`,
+    description:
+      'A background session (claude --bg): claude attach in the Launch Terminal (Settings → General)',
+    keywords: ['attach', 'background', 'bg', 'open'],
+    shortcut: '⌘↩',
+    when: (state) =>
+      needsSelection(state) ??
+      (state.selected?.background
+        ? null
+        : 'Only for a session running in the background (claude --bg)'),
+    run: ({ actions }) => actions.attachSelected(),
   },
   {
     id: 'session.conversation',

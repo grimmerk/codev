@@ -23,6 +23,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
+import { attachIdOf, isBackgroundKind } from './background-session';
 import {
   isInteractiveRegistration,
   isLive,
@@ -57,6 +58,12 @@ export interface SessionRegistration {
   accountDir: string;
   /** The anchor (~/.claude) account shows no account badge. */
   accountIsAnchor?: boolean;
+  /** `interactive`, `bg` (a `claude --bg` session), …; absent when the file has none. */
+  kind?: string;
+  /** A background session's short id for `claude attach`; absent otherwise. */
+  jobId?: string;
+  /** The session's name as Claude Code holds it (`claude attach` accepts part of it). */
+  name?: string;
 }
 
 export interface LiveSession {
@@ -82,6 +89,19 @@ export interface LiveSession {
    * or Claude Desktop sessions, which never had a tty.
    */
   terminalGone?: boolean;
+  /**
+   * A background session (`claude --bg`, background-session.ts): its tty is
+   * the daemon's pty, not a terminal tab, so nothing may match a tab to it.
+   */
+  background?: boolean;
+  /** With `background`: the id `claude attach` takes. */
+  attachId?: string;
+  /**
+   * With `background`: a `claude attach` viewer of this session running in
+   * a terminal tab — its process and tty. That tab is where the session can
+   * be seen and typed into; absent when no viewer is attached.
+   */
+  viewer?: { pid: number; tty: string };
 }
 
 /**
@@ -179,6 +199,11 @@ export const parsePsOutput = (out: string): ClaudeProcess[] => {
  * these, which is how a count of orphans came out as 5 instead of 1.
  */
 const NON_SESSION_SUBCOMMANDS = new Set([
+  // A viewer of a background session (`claude attach <id|name>`): it has a
+  // tty and runs the claude binary, but the session lives in the daemon.
+  // Listed as its own process it was an unregistered "orphan" row; it is
+  // tied to its session instead (`viewer`, see attachTargetOf).
+  'attach',
   'daemon',
   'bg-pty-host',
   'bg-spare',
@@ -259,6 +284,68 @@ export const sessionIdFromArgs = (args: string): string | null => {
 };
 
 /**
+ * What a `claude attach <id|name>` command line attaches to, or null when
+ * the line is not that. `ps` prints the arguments without their quoting, so
+ * a name with spaces comes back as the words joined by one space. `attach`
+ * must be the first argument, as Claude Code parses it (the accounts.sh
+ * dispatcher runs `command claude attach …`, so no account word is left).
+ */
+export const attachTargetOf = (args: string): string | null => {
+  const tokens = args.trim().split(/\s+/);
+  if (!tokens[0] || !isClaudeBinary(tokens[0])) return null;
+  if (tokens[1] !== 'attach') return null;
+  const target = tokens.slice(2).join(' ');
+  return target && !target.startsWith('-') ? target : null;
+};
+
+/**
+ * Which background session a viewer's target names, as `claude attach`
+ * resolves it: the short id (or the full session id) exactly, else part of
+ * the session's name. Only an answer with exactly one candidate counts; two
+ * names containing the target is a tie nothing here can break, and a wrong
+ * tab is worse than none.
+ */
+export const backgroundForAttachTarget = <T extends { sessionId: string; attachId?: string; name?: string }>(
+  target: string,
+  candidates: readonly T[],
+): T | null => {
+  const byId = candidates.filter((c) => c.attachId === target || c.sessionId === target);
+  if (byId.length === 1) return byId[0];
+  if (byId.length > 1) return null;
+  const needle = target.toLowerCase();
+  const byName = candidates.filter((c) => !!c.name && c.name.toLowerCase().includes(needle));
+  return byName.length === 1 ? byName[0] : null;
+};
+
+/**
+ * Tie each `claude attach` viewer (a process with a tty) to the background
+ * session it shows. The first viewer found wins when a session has several:
+ * each of them shows that same session, so any is a right tab.
+ */
+const attachViewers = (
+  procs: readonly ClaudeProcess[],
+  live: LiveSession[],
+  regByPid: ReadonlyMap<number, SessionRegistration>,
+): void => {
+  const candidates = live
+    .filter((s) => s.background && s.sessionId)
+    .map((s) => ({
+      session: s,
+      sessionId: s.sessionId as string,
+      attachId: s.attachId,
+      name: regByPid.get(s.pid)?.name,
+    }));
+  if (candidates.length === 0) return;
+  for (const p of procs) {
+    if (p.tty === null) continue;
+    const target = attachTargetOf(p.args);
+    if (!target) continue;
+    const hit = backgroundForAttachTarget(target, candidates);
+    if (hit && !hit.session.viewer) hit.session.viewer = { pid: p.pid, tty: p.tty };
+  }
+};
+
+/**
  * Join `ps` against the registrations.
  *
  * A registration describes a process only when the shared rule says so
@@ -267,10 +354,12 @@ export const sessionIdFromArgs = (args: string): string | null => {
  * whose pid a later process now holds is therefore stale, and that process
  * is listed on its own facts (#175).
  *
- * A process counts as live when it is a session process AND is either
- * registered or attached to a terminal. The tty requirement is what keeps the
- * daemon's helpers out: they are `claude` binaries too, but nothing a person
- * is typing into. VS Code sessions have no tty but are always registered.
+ * A process counts as live when a live registration names it, or when it is
+ * a session process attached to a terminal. The tty requirement is what keeps
+ * the daemon's helpers out: they are `claude` binaries too, but nothing a
+ * person is typing into. VS Code sessions have no tty but are always
+ * registered; a background session claimed from the daemon's spare runs with
+ * the spare's arguments but is registered too.
  */
 export const joinLiveSessions = (
   procs: ClaudeProcess[],
@@ -295,8 +384,13 @@ export const joinLiveSessions = (
 
   const live: LiveSession[] = [];
   for (const p of procs) {
-    if (!isSessionProcess(p)) continue;
     const reg = regByPid.get(p.pid);
+    // A live registration names a session whatever the command line says: a
+    // background session started from the daemon's pre-warmed spare keeps
+    // the spare's arguments (`claude bg-spare --bg-spare …`, measured
+    // 2026-12-15) yet registers as `kind: bg`. Dropped by the argument rule,
+    // it read as "not running", and a reply offered to resume a second copy.
+    if (!reg && !isSessionProcess(p)) continue;
     if (!reg && p.tty === null) continue;
     const session: LiveSession = {
       pid: p.pid,
@@ -310,9 +404,15 @@ export const joinLiveSessions = (
       accountLabel: reg?.accountLabel,
       accountIsAnchor: reg?.accountIsAnchor,
     };
+    if (reg && isBackgroundKind(reg.kind)) {
+      session.background = true;
+      const id = attachIdOf({ jobId: reg.jobId, sessionId: reg.sessionId });
+      if (id) session.attachId = id;
+    }
     if (isTerminalGone(session)) session.terminalGone = true;
     live.push(session);
   }
+  attachViewers(procs, live, regByPid);
   live.sort((a, b) => b.rssKb - a.rssKb);
 
   const staleRegistrations = sessionRegs
@@ -335,7 +435,13 @@ export const isTerminalGone = (s: {
   registered: boolean;
   entrypoint?: string;
   tty: string | null;
-}): boolean => s.registered && s.entrypoint === 'cli' && s.tty === null;
+  background?: boolean;
+}): boolean =>
+  // A background session (`claude --bg`) never had a terminal of its own to
+  // lose: its process lives under the daemon by design, so a missing tty
+  // there is not #94's orphan, and "Stop process (terminal closed)" must
+  // not be offered for it.
+  s.registered && s.entrypoint === 'cli' && s.tty === null && !s.background;
 
 /**
  * Every account's `sessions/<pid>.json`, as written by Claude Code — read by
@@ -355,6 +461,9 @@ export const readSessionRegistrations = (): SessionRegistration[] => {
     accountLabel: r.accountLabel,
     accountDir: r.accountDir,
     accountIsAnchor: anchorOf.get(r.accountDir),
+    kind: r.kind || undefined,
+    jobId: r.jobId || undefined,
+    name: r.name || undefined,
   }));
 };
 
@@ -525,13 +634,15 @@ export const collectLiveSessions = async (
   // fabricated "nothing is running".
   if (procs.length === 0) throw new Error('ps returned no processes');
   let report = joinLiveSessions(procs, readRegs());
-  if (report.live.some((s) => s.tty !== null && ttyOf(s.tty) === null)) {
+  const unnamed = (t: string | null | undefined) => !!t && ttyOf(t) === null;
+  if (report.live.some((s) => unnamed(s.tty) || unnamed(s.viewer?.tty))) {
     procs = parsePsOutput(await psNamed());
     if (procs.length === 0) throw new Error('ps returned no processes');
     report = joinLiveSessions(procs, readRegs());
   }
   for (const s of report.live) {
     if (s.tty !== null) s.tty = ttyOf(s.tty) ?? s.tty;
+    if (s.viewer) s.viewer.tty = ttyOf(s.viewer.tty) ?? s.viewer.tty;
   }
   // `lsof` costs a spawn per process, so only the unregistered ones pay it —
   // a handful at most, and without a cwd their row would name nothing.

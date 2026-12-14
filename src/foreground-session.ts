@@ -11,7 +11,9 @@
  *  ① frontmost app ──► iTerm2 / Terminal.app / Ghostty   (CodeV itself: its
  *                         │                                Term tab's shell)
  *  ② focused tab ──────► tty, title, cwd   (one AppleScript, read only)
- *  ③ live sessions ────► the claude process on that tty        (by tty)
+ *  ③ live sessions ────► the claude process on that tty        (by tty;
+ *                         a `claude attach` viewer's tty names its
+ *                         background session)
  *                         no tty (Ghostty before tty support):
  *                         tab title contains one session title  (by title)
  *                         else one live session in the tab's cwd (by cwd)
@@ -184,6 +186,8 @@ const withId = (s: LiveSession): s is LiveSession & { sessionId: string } => !!s
  *   other session has a title that long that also matches; then the one live
  *   session whose cwd is the tab's cwd. Several candidates at either step
  *   end there, ambiguous, rather than fall through to a weaker key.
+ *   Background sessions (`claude --bg`) are never candidates here: they
+ *   have no tab.
  */
 export const resolveForegroundSession = (
   tab: FocusedTab,
@@ -191,7 +195,9 @@ export const resolveForegroundSession = (
   titles: ReadonlyMap<string, string>,
 ): Resolution => {
   if (tab.tty) {
-    const onTty = live.filter((s) => s.tty === tab.tty);
+    // A `claude attach` viewer's tab shows its background session: the
+    // viewer's tty stands for the session's (whose own tty is the daemon's).
+    const onTty = live.filter((s) => s.tty === tab.tty || s.viewer?.tty === tab.tty);
     if (onTty.length === 0) return { kind: 'none', tty: tab.tty };
     if (onTty.length > 1) return { kind: 'ambiguous', by: 'tty', count: onTty.length };
     const [s] = onTty;
@@ -199,7 +205,11 @@ export const resolveForegroundSession = (
     return { kind: 'found', session: s as LiveSession & { sessionId: string }, by: 'tty' };
   }
 
-  const identified = live.filter(withId);
+  // A background session (`claude --bg`) is in no tab, so it can never be
+  // the one this tab shows: kept out of the title and cwd guesses, where it
+  // would otherwise be picked for a plain shell in its directory or make a
+  // real match look ambiguous.
+  const identified = live.filter(withId).filter((s) => !s.background);
   if (tab.title) {
     const ids = identified.map((s) => s.sessionId);
     const best = pickSessionByTabTitle(tab.title, ids, titles, () => false);
@@ -419,7 +429,11 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
     // Unknown on either side → no verdict, and the copy goes ahead as before.
     const [frontPid, tabAppPid] = await Promise.all([
       frontAtPress,
-      deps.appPidOf(resolution.session.pid).catch(() => null),
+      // A background session's process is under the daemon; the process in
+      // the tab is its viewer.
+      deps
+        .appPidOf(resolution.session.viewer?.pid ?? resolution.session.pid)
+        .catch(() => null),
     ]);
     if (frontPid && tabAppPid && frontPid !== tabAppPid) {
       return { kind: 'other-instance', terminal, frontPid, tabAppPid };

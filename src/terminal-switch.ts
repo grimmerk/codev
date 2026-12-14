@@ -351,12 +351,16 @@ export const buildITerm2SwitchScript = (
  * Ghostty: tty and title in the provenance order, then cwd as a last resort.
  * `pid` is optional — a session with no known process still gets title and
  * cwd, which is all Ghostty could do before its tip builds exposed `tty`.
+ * `cwdFallback` false leaves the cwd step out: for a tab found by an exact
+ * tty or nothing (a background session's `claude attach` viewer), where the
+ * first terminal in the directory would be some other session.
  */
 export const buildGhosttySwitchScript = (
   pid: number | undefined,
   customTitle: string | undefined,
   order: SwitchOrder,
   projectPath: string,
+  cwdFallback = true,
 ): string =>
   assemble(
     'Ghostty',
@@ -373,7 +377,7 @@ export const buildGhosttySwitchScript = (
       ? titleStep(GHOSTTY, 'name', customTitle, GHOSTTY_TITLE_LOOP(customTitle))
       : undefined,
     order,
-    ghosttyCwdStep(projectPath),
+    cwdFallback ? ghosttyCwdStep(projectPath) : undefined,
   );
 
 export const buildTerminalAppSwitchScript = (

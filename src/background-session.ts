@@ -1,0 +1,73 @@
+/**
+ * Background sessions (`claude --bg`): what CodeV can and cannot do with them.
+ *
+ * A background session runs under Claude Code's daemon, not in a terminal
+ * tab. Its registration (`sessions/<pid>.json`) says `"kind": "bg"` and
+ * carries a short `jobId`, the id `claude attach <id>` takes. Its process
+ * does have a tty, but that pty belongs to the daemon's `bg-pty-host`
+ * helper, so no terminal app has a tab with it and terminal detection
+ * answers `unknown` for it.
+ *
+ * Before this module, choosing such a row ran the switch script of the
+ * configured terminal anyway: tty found nothing, and the script went on to
+ * title and then cwd, so it brought forward whichever tab sat in the same
+ * directory (measured 2026-12-15: two background rows in one project jumped
+ * to two unrelated interactive sessions there). A background session is
+ * never in a tab, so every one of those keys can only pick a wrong one. The
+ * rule here: a background session never reaches a switch script, a reply
+ * script, or the foreground-tab title/cwd guess. CodeV says what it is and
+ * offers `claude attach` instead: copied, or run in a new tab.
+ *
+ * Pure: no fs, no Electron, so every caller shares one answer.
+ */
+import { shellQuote } from './cli/session-identity';
+
+/** The registration `kind` of a `claude --bg` session. */
+export const BACKGROUND_KIND = 'bg';
+
+export const isBackgroundKind = (kind: unknown): boolean => kind === BACKGROUND_KIND;
+
+/**
+ * Characters an attach id may hold: it is put into a shell command and into
+ * an AppleScript string literal unescaped (the Ghostty launch script), so
+ * nothing that could end either is accepted.
+ */
+const SAFE_ATTACH_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * The id `claude attach` takes: the registration's `jobId`. Every background
+ * registration measured carried one equal to the session id's first eight
+ * characters (7 of 7 on 2026-12-15), so that prefix stands in when a file
+ * has none. Null when neither is usable.
+ */
+export const attachIdOf = (reg: { jobId?: string; sessionId: string }): string | null => {
+  if (reg.jobId && SAFE_ATTACH_ID.test(reg.jobId)) return reg.jobId;
+  const prefix = reg.sessionId.slice(0, 8);
+  return SAFE_ATTACH_ID.test(prefix) ? prefix : null;
+};
+
+/**
+ * `claude attach <id>` under the session's own account, spelled like the
+ * resume command (`formatResumeCommand`): the anchor with
+ * `CLAUDE_CONFIG_DIR` unset, any other account with it set explicitly. Both
+ * bypass the accounts.sh `claude` dispatcher. The daemon is per config dir,
+ * so the wrong account would not find the session.
+ */
+export const formatAttachCommand = (
+  attachId: string,
+  configDirEnv: string | null | undefined,
+): string =>
+  configDirEnv
+    ? `CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude attach ${attachId}`
+    : `env -u CLAUDE_CONFIG_DIR claude attach ${attachId}`;
+
+/** The banner after choosing a background session's row. */
+export const backgroundSwitchMessage = (copied: boolean): string =>
+  'This is a background session (claude --bg): it has no terminal tab, so nothing was switched. ' +
+  (copied
+    ? 'Its attach command is on the clipboard — paste it into a terminal, or press ⌘↩ on the row to attach in a new tab.'
+    : 'Press ⌘↩ on the row to attach it in a new tab.');
+
+/** The reply view's answer for a background session. */
+export const BACKGROUND_REPLY_MESSAGE =
+  'This is a background session (claude --bg): it has no terminal tab to type into, so nothing was sent. Attach it in a new tab and type there.';

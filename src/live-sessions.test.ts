@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  attachTargetOf,
+  backgroundForAttachTarget,
   collectLiveSessions,
   isSessionProcess,
   isTerminalGone,
@@ -459,5 +461,123 @@ describe('the terminal column as a device number (tdev)', () => {
     });
     expect(named).toBe(1);
     expect(report.live.map((s) => s.tty)).toEqual(['ttys999']);
+  });
+});
+
+// A `claude --bg` session and `claude attach` viewers, in the shapes
+// measured 2026-12-15 (Claude Code 2.1.347): the session process runs the
+// versioned binary under a `bg-pty-host`, so it HAS a tty (the daemon's
+// pty), and a viewer is a plain `claude attach <id>` in a terminal tab.
+// Ids, pids and ttys are invented.
+describe('joinLiveSessions — background sessions and their viewers', () => {
+  const BG = '5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1';
+  const BG2 = '7b2f1d4e-2222-4222-8222-bbbbbbbbbbb2';
+  const FG = '9c3a2e5f-3333-4333-8333-ccccccccccc3';
+  const ps = (lines: string[]) =>
+    parsePsOutput(lines.map((l) => l.replace('@', START)).join('\n'));
+  const bgProcs = [
+    ' 39839 1000 ttys014 01:00 @ /Users/g/.local/share/claude/versions/2.1.347 --resume /Users/g/.claude-work/projects/-w/5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1.jsonl',
+    ' 40254 1000 ttys023 01:00 @ /Users/g/.local/share/claude/versions/2.1.347 --resume /Users/g/.claude-work/projects/-w/7b2f1d4e-2222-4222-8222-bbbbbbbbbbb2.jsonl',
+    ' 39439 1000 ?? 01:00 @ /Users/g/.local/share/claude/ClaudeCode.app/Contents/MacOS/claude --bg-pty-host /tmp/cc-daemon-501/x/spare/a.pty.sock 200 50 -- /Users/g/.local/share/claude/versions/2.1.347',
+    ' 22353 1000 ttys003 01:00 @ claude --resume 9c3a2e5f-3333-4333-8333-ccccccccccc3',
+  ];
+  const regs = [
+    reg(39839, BG, { kind: 'bg', jobId: '5a1e0c3d', name: 'billing retry latency' }),
+    reg(40254, BG2, { kind: 'bg', jobId: '7b2f1d4e', name: 'nightly follow-ups' }),
+    reg(22353, FG, { kind: 'interactive' }),
+  ];
+
+  it('marks a background session, with its attach id, and nothing else', () => {
+    const { live } = joinLiveSessions(ps(bgProcs), regs);
+    expect(mustFind(live, (s) => s.pid === 39839, 'bg')).toMatchObject({
+      background: true,
+      attachId: '5a1e0c3d',
+      tty: 'ttys014',
+    });
+    expect(mustFind(live, (s) => s.pid === 22353, 'fg').background).toBeUndefined();
+  });
+
+  it('a viewer is not a session row: it is tied to the session it shows', () => {
+    const { live } = joinLiveSessions(
+      ps([...bgProcs, ' 45433 1000 ttys019 00:05 @ claude attach 5a1e0c3d']),
+      regs,
+    );
+    expect(live.some((s) => s.pid === 45433)).toBe(false);
+    expect(mustFind(live, (s) => s.pid === 39839, 'bg').viewer).toEqual({ pid: 45433, tty: 'ttys019' });
+    expect(mustFind(live, (s) => s.pid === 40254, 'bg2').viewer).toBeUndefined();
+  });
+
+  it('a viewer attached by part of the name finds its session; an ambiguous name finds none', () => {
+    const byName = joinLiveSessions(ps([...bgProcs, ' 45500 1000 ttys020 00:05 @ claude attach retry latency']), regs);
+    expect(mustFind(byName.live, (s) => s.pid === 39839, 'bg').viewer?.pid).toBe(45500);
+    // `l` is in both names: a tie, so no tab is guessed.
+    const tie = joinLiveSessions(ps([...bgProcs, ' 45501 1000 ttys021 00:05 @ claude attach l']), regs);
+    expect(tie.live.some((s) => s.viewer)).toBe(false);
+  });
+
+  it('a viewer without a terminal is no tab, and an interactive session gets no viewer', () => {
+    const { live } = joinLiveSessions(
+      ps([
+        ...bgProcs,
+        ' 45600 1000 ?? 00:05 @ claude attach 5a1e0c3d',
+        ' 45601 1000 ttys030 00:05 @ claude attach 9c3a2e5f',
+      ]),
+      regs,
+    );
+    expect(live.some((s) => s.viewer)).toBe(false);
+  });
+
+  it('a background session claimed from the daemon spare is live, by its registration', () => {
+    const spare = ' 17894 1000 ttys018 01:00 @ claude bg-spare --bg-spare /tmp/cc-daemon-501/x/spare/c7.claim.sock';
+    const { live } = joinLiveSessions(ps([spare, ' 45433 1000 ttys019 00:05 @ claude attach 6d4b3f60']), [
+      reg(17894, '6d4b3f60-1111-4111-8111-111111111111', { kind: 'bg', jobId: '6d4b3f60' }),
+    ]);
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ pid: 17894, background: true, viewer: { pid: 45433, tty: 'ttys019' } });
+    // An unclaimed spare (no registration) stays out, as before.
+    expect(joinLiveSessions(ps([spare]), []).live).toEqual([]);
+  });
+
+  it('a background session without a tty is not "terminal gone"', () => {
+    const { live } = joinLiveSessions(
+      ps([bgProcs[0].replace('ttys014', '??')]),
+      [regs[0]],
+    );
+    expect(live[0]).toMatchObject({ background: true, tty: null });
+    expect(live[0].terminalGone).toBeUndefined();
+    expect(isTerminalGone({ registered: true, entrypoint: 'cli', tty: null, background: true })).toBe(false);
+  });
+});
+
+describe('attachTargetOf', () => {
+  it('reads what a `claude attach` line attaches to', () => {
+    expect(attachTargetOf('claude attach 5a1e0c3d')).toBe('5a1e0c3d');
+    expect(attachTargetOf('/Users/g/.local/bin/claude attach retry latency')).toBe('retry latency');
+  });
+
+  it('is null for anything else', () => {
+    expect(attachTargetOf('claude attach')).toBeNull();
+    expect(attachTargetOf('claude attach --help')).toBeNull();
+    expect(attachTargetOf('claude please attach the file')).toBeNull();
+    expect(attachTargetOf('script -q /dev/null claude attach 5a1e0c3d')).toBeNull();
+    expect(attachTargetOf('claude --resume 5a1e0c3d')).toBeNull();
+  });
+
+  it('a viewer is not counted as a session process', () => {
+    expect(isSessionProcess({ pid: 1, rssKb: 1, tty: 'ttys019', uptimeSec: 1, startUtc: '', args: 'claude attach 5a1e0c3d' })).toBe(false);
+  });
+});
+
+describe('backgroundForAttachTarget', () => {
+  const a = { sessionId: '5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1', attachId: '5a1e0c3d', name: 'billing retry latency' };
+  const b = { sessionId: '7b2f1d4e-2222-4222-8222-bbbbbbbbbbb2', attachId: '7b2f1d4e', name: 'retry follow-ups' };
+  it('an exact id wins over a name match', () => {
+    expect(backgroundForAttachTarget('5a1e0c3d', [a, b])).toBe(a);
+    expect(backgroundForAttachTarget(b.sessionId, [a, b])).toBe(b);
+  });
+  it('part of one name, case ignored, finds that session; part of two finds none', () => {
+    expect(backgroundForAttachTarget('LATENCY', [a, b])).toBe(a);
+    expect(backgroundForAttachTarget('retry', [a, b])).toBeNull();
+    expect(backgroundForAttachTarget('nothing', [a, b])).toBeNull();
   });
 });
