@@ -411,6 +411,49 @@ describe('races', () => {
     expect((zlib as any).zstdDecompressSync(fs.readFileSync(archivePathOf(ID_A))).toString()).toBe(body);
   });
 
+  // A failed pipeline destroys the read stream, which closes the fd even
+  // with autoClose off; a second close in archiveOne turned the real error
+  // into EBADF (and could close another file given that fd number).
+  it('a write failure mid-read reports the original error and closes the source fd once', async () => {
+    const src = writeSource(ID_A, lines(ID_A, 60_000), 30);
+    const createWriteStream = realFs.createWriteStream;
+    patch('createWriteStream', (p: string, ...rest: unknown[]) => {
+      const ws = createWriteStream(p, ...rest);
+      if (p.includes('.archive-')) {
+        const full = (_c: unknown, cb: (e: Error) => void) =>
+          cb(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }));
+        ws._write = (c: unknown, _e: unknown, cb: (e: Error) => void) => full(c, cb);
+        ws._writev = full;
+      }
+      return ws;
+    });
+    const open = realFs.openSync;
+    const closeSync = realFs.closeSync;
+    const close = realFs.close;
+    let sourceFd: number | null = null;
+    const closes: string[] = [];
+    patch('openSync', (p: string, ...rest: unknown[]) => {
+      const fd = open(p, ...rest);
+      if (p === src) sourceFd = fd;
+      return fd;
+    });
+    patch('closeSync', (fd: number) => {
+      if (fd === sourceFd) closes.push('closeSync');
+      return closeSync(fd);
+    });
+    patch('close', (fd: number, ...rest: unknown[]) => {
+      if (fd === sourceFd) closes.push('close');
+      return close(fd, ...rest);
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.archived).toBe(0);
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0].error).toMatch(/^ENOSPC/);
+    expect(sourceFd).not.toBeNull();
+    expect(closes).toHaveLength(1);
+    expect(fs.readdirSync(path.join(root, 'main', SLUG))).toEqual([]);
+  });
+
   it('plans the oldest transcripts first, whatever the directory order', () => {
     for (const [older, newer] of [
       [ID_A, ID_B],
@@ -492,14 +535,15 @@ describe('archiveRoot', () => {
     else process.env.CODEV_ARCHIVE_DIR = saved;
   });
 
-  it('treats a blank value as unset and makes a relative one absolute', () => {
+  it('treats a blank value as unset, and a relative one as under the home directory', () => {
     const fallback = path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
     process.env.CODEV_ARCHIVE_DIR = '   ';
     expect(archiveRoot()).toBe(fallback);
     process.env.CODEV_ARCHIVE_DIR = '';
     expect(archiveRoot()).toBe(fallback);
     process.env.CODEV_ARCHIVE_DIR = 'some/archive';
-    expect(archiveRoot()).toBe(path.join(process.cwd(), 'some', 'archive'));
+    // Not the working directory: the app's and the CLI's differ.
+    expect(archiveRoot()).toBe(path.join(os.homedir(), 'some', 'archive'));
     process.env.CODEV_ARCHIVE_DIR = ` ${tmp}/archive `;
     expect(archiveRoot()).toBe(path.join(tmp, 'archive'));
   });

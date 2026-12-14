@@ -111,12 +111,15 @@ const SESSION_ID =
 /**
  * Read lazily: tests and the CLI point it elsewhere with $CODEV_ARCHIVE_DIR.
  * A blank value counts as unset (as `instanceArchiveDir` reads it), and a
- * relative one is made absolute here, once: the app and the CLI run from
- * different directories and must not name two archives.
+ * relative one is taken under the home directory, not the working
+ * directory: the app and the CLI run from different directories and must
+ * not name two archives.
  */
 export const archiveRoot = (): string => {
   const set = process.env.CODEV_ARCHIVE_DIR?.trim();
-  return set ? path.resolve(set) : path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
+  return set
+    ? path.resolve(os.homedir(), set)
+    : path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
 };
 
 export interface ArchiveAccount {
@@ -570,17 +573,20 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
   mkdirPrivate(path.dirname(target));
   const tmp = tempName(target, 'archive');
   let fd: number | null = null;
+  let input: fs.ReadStream | null = null;
   try {
     // Opened here and checked through this fd below: Claude Code's cleanup
     // can delete the source mid-read, the fd still reads every byte, and a
     // stat by path would then discard a complete copy — the one the archive
     // exists to keep.
-    fd = fs.openSync(c.source, 'r');
+    const readFd = fs.openSync(c.source, 'r');
+    fd = readFd;
+    input = fs.createReadStream('', { fd: readFd, autoClose: false });
     // One pipeline: an error anywhere (a full disk, a read error) rejects
     // this one promise and destroys every stage — nothing is left unhandled.
     const source = hashingTap();
     await pipeline(
-      fs.createReadStream('', { fd, autoClose: false }),
+      input,
       source.stream,
       zstd.createZstdCompress({
         params: {
@@ -596,7 +602,7 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
       fs.createWriteStream(tmp, { flags: 'wx', mode: FILE_MODE }),
     );
     const read = source.digest();
-    const after = fs.fstatSync(fd);
+    const after = fs.fstatSync(readFd);
     if (read.bytes !== c.size || after.size !== c.size || after.mtimeMs !== c.mtimeMs) {
       throw new Error('source changed while it was read');
     }
@@ -623,7 +629,11 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     unlinkQuiet(tmp);
     throw e;
   } finally {
-    if (fd !== null) fs.closeSync(fd);
+    // A destroyed stream closes the fd itself — a failed pipeline destroys
+    // it, whatever `autoClose` says. Closing it here as well would replace
+    // the real error with EBADF, or close another file that was given the
+    // same number in between.
+    if (fd !== null && !input?.destroyed) fs.closeSync(fd);
   }
 };
 
