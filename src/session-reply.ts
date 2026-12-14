@@ -211,22 +211,34 @@ const TTY_RE = /^(\/dev\/)?tty[a-z0-9]+$/;
 // The scripts — one per app, all keyed on an exact tty
 // ---------------------------------------------------------------------------
 
-/** iTerm2: paste (raw bytes, ESC included), wait, Enter. */
-export const buildITerm2ReplyScript = (tty: string, text: string): string => `tell application "iTerm2"
+/**
+ * iTerm2 and Ghostty get two scripts, the paste and then the Enter, so that
+ * deliverReply can check between them that the session still holds the
+ * terminal (a claude that exits or is suspended meanwhile would leave the
+ * shell to run the pasted text). Each finds the tab by the exact tty again.
+ */
+const iTerm2OnTty = (tty: string, action: string): string => `tell application "iTerm2"
   repeat with w in windows
     repeat with t in tabs of w
       repeat with s in sessions of t
         if (tty of s) is "${escapeAppleScript(devTty(tty))}" then
-          tell s to write text (${appleScriptText(bracketedPaste(text))}) newline no
-          delay 0.2
-          tell s to write text "" newline yes
-          return "sent"
+          ${action}
         end if
       end repeat
     end repeat
   end repeat
   return "not found"
 end tell`;
+
+/** iTerm2, step 1: paste (raw bytes, ESC included). Says `pasted`. */
+export const buildITerm2PasteScript = (tty: string, text: string): string =>
+  iTerm2OnTty(tty, `tell s to write text (${appleScriptText(bracketedPaste(text))}) newline no
+          return "pasted"`);
+
+/** iTerm2, step 2: Enter. Says `sent`. */
+export const buildITerm2EnterScript = (tty: string): string =>
+  iTerm2OnTty(tty, `tell s to write text "" newline yes
+          return "sent"`);
 
 /**
  * Ghostty: `input text` is a paste (bracketed when the app asked for it, as
@@ -235,7 +247,7 @@ end tell`;
  * (see terminal-switch.ts), and a Ghostty where no terminal answers says
  * `no tty` rather than "not found".
  */
-export const buildGhosttyReplyScript = (tty: string, text: string): string => `tell application "Ghostty"
+const ghosttyOnTty = (tty: string, action: string): string => `tell application "Ghostty"
   set cvAnyTty to false
   repeat with w in windows
     repeat with t in tabs of w
@@ -246,10 +258,7 @@ export const buildGhosttyReplyScript = (tty: string, text: string): string => `t
           set cvAnyTty to true
         end try
         if cvTty is "${escapeAppleScript(devTty(tty))}" then
-          input text (${appleScriptText(text)}) to term
-          delay 0.2
-          send key "enter" to term
-          return "sent"
+          ${action}
         end if
       end repeat
     end repeat
@@ -257,6 +266,16 @@ export const buildGhosttyReplyScript = (tty: string, text: string): string => `t
   if cvAnyTty then return "not found"
   return "no tty"
 end tell`;
+
+/** Ghostty, step 1: the paste. Says `pasted`. */
+export const buildGhosttyPasteScript = (tty: string, text: string): string =>
+  ghosttyOnTty(tty, `input text (${appleScriptText(text)}) to term
+          return "pasted"`);
+
+/** Ghostty, step 2: the Enter key. Says `sent`. */
+export const buildGhosttyEnterScript = (tty: string): string =>
+  ghosttyOnTty(tty, `send key "enter" to term
+          return "sent"`);
 
 /**
  * Terminal.app: `do script` types the text and a Return in ONE write (byte
@@ -603,26 +622,45 @@ export const deliverReply = async (
         return sent;
       }
       default: {
-        const script =
-          app === 'iterm2'
-            ? buildITerm2ReplyScript(tty, body)
-            : app === 'ghostty'
-              ? buildGhosttyReplyScript(tty, body)
-              : buildTerminalAppReplyScript(tty, body);
-        // The paste and the Enter happen inside one script, so this is the
-        // last look before both (the script itself takes ~0.1–0.3 s).
+        const notSent = (out: string): ReplyResult =>
+          out === 'no tty'
+            ? {
+                ok: false,
+                via: 'unsupported',
+                message: 'This Ghostty does not report terminal ttys (a tip build does), so the tab cannot be matched exactly; nothing was sent.',
+              }
+            : { ok: false, via: 'not-found', message: `No ${APP_NAME[app]} tab has ${tty}; nothing was sent.` };
         const before = await notForeground();
         if (before) return refuseNotForeground(before);
-        const out = await deps.osascript(script);
-        if (out === 'sent') return sent;
-        if (out === 'no tty') {
-          return {
-            ok: false,
-            via: 'unsupported',
-            message: 'This Ghostty does not report terminal ttys (a tip build does), so the tab cannot be matched exactly; nothing was sent.',
-          };
+        if (app === 'terminal') {
+          // `do script` types the text and the Return in one write, so this is
+          // the last look before both (the script takes ~0.1–0.3 s).
+          const out = await deps.osascript(buildTerminalAppReplyScript(tty, body));
+          return out === 'sent' ? sent : notSent(out);
         }
-        return { ok: false, via: 'not-found', message: `No ${APP_NAME[app]} tab has ${tty}; nothing was sent.` };
+        // iTerm2, Ghostty: paste, wait, look again, then Enter.
+        const pasted = await deps.osascript(
+          app === 'iterm2' ? buildITerm2PasteScript(tty, body) : buildGhosttyPasteScript(tty, body),
+        );
+        if (pasted !== 'pasted') return notSent(pasted);
+        await deps.sleep(200);
+        const between = await notForeground();
+        if (between) return stopBeforeEnter(between);
+        // The text is in the prompt now: a failed Enter must say so, or a
+        // second send would submit both texts together.
+        const pastedNotSent = (why: string): ReplyResult => ({
+          ok: false,
+          via: 'pasted-not-sent',
+          message: `The text was pasted but Enter was not pressed (${why}) — check the tab before sending again.`,
+        });
+        let out: string;
+        try {
+          out = await deps.osascript(app === 'iterm2' ? buildITerm2EnterScript(tty) : buildGhosttyEnterScript(tty));
+        } catch (err) {
+          return pastedNotSent((err as Error)?.message ?? String(err));
+        }
+        if (out === 'sent') return sent;
+        return pastedNotSent(`the ${APP_NAME[app]} tab with ${tty} could not be found again`);
       }
     }
   } catch (err) {
