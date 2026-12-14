@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  appAncestorPid,
   MAX_WALK_HOPS,
   parseCommandLines,
   parseProcessTable,
@@ -198,6 +199,27 @@ describe('walkToTerminal', () => {
       );
       expect(walkToTerminal(nested, 97)).toEqual({ terminal: 'ghostty', hops: 2 });
     });
+  });
+});
+
+describe('appAncestorPid', () => {
+  const table = parseProcessTable(LISTING);
+
+  it('names the terminal app process a session runs under', () => {
+    expect(appAncestorPid(table, 10251)).toBe(4249); // Ghostty
+    expect(appAncestorPid(table, 86720)).toBe(86698); // iTerm2, past its server helper
+    expect(appAncestorPid(table, 903)).toBe(900); // Terminal.app
+    expect(appAncestorPid(table, 4249)).toBe(4249); // the app itself
+  });
+
+  it('skips a helper app nested in another bundle', () => {
+    expect(appAncestorPid(table, 5002)).toBe(5000);
+  });
+
+  it('is null when the chain breaks or loops before an app', () => {
+    expect(appAncestorPid(table, 6001)).toBeNull();
+    expect(appAncestorPid(table, 7001)).toBeNull();
+    expect(appAncestorPid(table, 424242)).toBeNull();
   });
 });
 
