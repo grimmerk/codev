@@ -7,6 +7,7 @@
  */
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import { createRequire, syncBuiltinESMExports } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
@@ -17,6 +18,7 @@ import {
   ARCHIVE_SUFFIX,
   ArchiveAccount,
   archiveOne,
+  archiveRoot,
   assertOutsideAccounts,
   createArchiveIndex,
   isArchiveFresh,
@@ -335,5 +337,170 @@ describe('a source that got shorter', () => {
     expect(fs.readdirSync(path.join(root, 'main', SLUG)).sort()).toEqual(
       [`${ID_A}.jsonl.${Math.floor(firstMtime / 1000)}.zst`, `${ID_A}${ARCHIVE_SUFFIX}`].sort(),
     );
+  });
+});
+
+// A second review (2026-12-15): races between the archiver, Claude Code's
+// cleanup and a second run. The fs calls the module makes are replaced on
+// node:fs itself (`syncBuiltinESMExports`, as the zstd test does for zlib),
+// and put back after each test.
+describe('races', () => {
+  const realFs = createRequire(__filename)('fs');
+  const saved: Record<string, unknown> = {};
+  const patch = (name: string, fn: (...args: any[]) => unknown) => {
+    if (!(name in saved)) saved[name] = realFs[name];
+    realFs[name] = fn;
+    syncBuiltinESMExports();
+  };
+  afterEach(() => {
+    for (const [name, fn] of Object.entries(saved)) realFs[name] = fn;
+    for (const name of Object.keys(saved)) delete saved[name];
+    syncBuiltinESMExports();
+  });
+  const enoent = () => Object.assign(new Error('ENOENT: gone'), { code: 'ENOENT' });
+
+  // R1: the older, longer copy was unlinked before the new one was renamed
+  // in; a crash there left only the kept-aside name, which no lookup reads.
+  it('a longer copy kept aside: <id>.jsonl.zst exists when the new copy is renamed in', async () => {
+    writeSource(ID_A, lines(ID_A, 200), 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    writeSource(ID_A, lines(ID_A, 40), 20);
+    const target = archivePathOf(ID_A);
+    const rename = realFs.renameSync;
+    const seenAtRename: boolean[] = [];
+    patch('renameSync', (from: string, to: string) => {
+      if (to === target) seenAtRename.push(fs.existsSync(target));
+      return rename(from, to);
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.keptAside).toHaveLength(1);
+    expect(seenAtRename).toEqual([true]);
+  });
+
+  it('a failed rename leaves the older copy in place and no kept-aside name', async () => {
+    const long = lines(ID_A, 200);
+    writeSource(ID_A, long, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    writeSource(ID_A, lines(ID_A, 40), 20);
+    const target = archivePathOf(ID_A);
+    const rename = realFs.renameSync;
+    patch('renameSync', (from: string, to: string) => {
+      if (to === target) throw Object.assign(new Error('ENOSPC: no space'), { code: 'ENOSPC' });
+      return rename(from, to);
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.failed).toHaveLength(1);
+    expect(fs.readdirSync(path.dirname(target))).toEqual([`${ID_A}${ARCHIVE_SUFFIX}`]);
+    expect((zlib as any).zstdDecompressSync(fs.readFileSync(target)).toString()).toBe(long);
+  });
+
+  // R2: a source deleted mid-read is still read whole through the open fd;
+  // a stat by path then threw ENOENT and the verified copy was discarded.
+  it('keeps a complete copy of a source Claude Code deletes while it is read', async () => {
+    const body = lines(ID_A, 300);
+    const src = writeSource(ID_A, body, 30);
+    const open = realFs.openSync;
+    patch('openSync', (p: string, ...rest: unknown[]) => {
+      const fd = open(p, ...rest);
+      if (p === src) fs.unlinkSync(src); // the cleanup, right after the open
+      return fd;
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r).toMatchObject({ archived: 1, failed: [] });
+    expect(fs.existsSync(src)).toBe(false);
+    expect((zlib as any).zstdDecompressSync(fs.readFileSync(archivePathOf(ID_A))).toString()).toBe(body);
+  });
+
+  it('plans the oldest transcripts first, whatever the directory order', () => {
+    for (const [older, newer] of [
+      [ID_A, ID_B],
+      [ID_B, ID_A],
+    ]) {
+      fs.rmSync(main.dir, { recursive: true, force: true });
+      writeSource(older, lines(older, 5), 40);
+      writeSource(newer, lines(newer, 5), 30);
+      const plan = planArchive([main], root, NOW);
+      expect(plan.candidates.map((c) => c.sessionId)).toEqual([older, newer]);
+    }
+  });
+
+  // R3: the lock.
+  const lockFile = () => path.join(root, '.lock');
+  const liveLock = JSON.stringify({ pid: process.ppid, token: 'another-run' });
+  const staleLock = JSON.stringify({ pid: 999_999_999, token: 'dead' });
+
+  it('a lock that vanishes while it is read is retried, not unlinked (it may be a new one by then)', () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(lockFile(), staleLock);
+    const read = realFs.readFileSync;
+    let first = true;
+    patch('readFileSync', (p: string, ...rest: unknown[]) => {
+      if (p === lockFile() && first) {
+        first = false;
+        // Gone when read, and another run's lock is in place a moment later.
+        realFs.writeFileSync(lockFile(), liveLock);
+        throw enoent();
+      }
+      return read(p, ...rest);
+    });
+    expect(acquireLock(root)).toBeNull();
+    expect(read(lockFile(), 'utf-8')).toBe(liveLock);
+  });
+
+  it('two runs judging one lock stale: a fresh lock linked in between is never deleted', () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(lockFile(), staleLock);
+    // The other run takes the stale lock over just before this run acts on
+    // it, whether this run unlinks or renames it.
+    let raced = false;
+    const race = () => {
+      if (raced) return;
+      raced = true;
+      realFs.writeFileSync(lockFile(), liveLock);
+    };
+    const unlink = realFs.unlinkSync;
+    const rename = realFs.renameSync;
+    patch('unlinkSync', (p: string) => {
+      if (p === lockFile()) race();
+      return unlink(p);
+    });
+    patch('renameSync', (from: string, to: string) => {
+      if (from === lockFile()) race();
+      return rename(from, to);
+    });
+    expect(acquireLock(root)).toBeNull();
+    expect(fs.readFileSync(lockFile(), 'utf-8')).toBe(liveLock);
+    expect(fs.readdirSync(root)).toEqual(['.lock']);
+  });
+
+  it('a stale lock is still taken over, leaving no temp file', () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(lockFile(), staleLock);
+    const release = acquireLock(root);
+    expect(release).toBeTypeOf('function');
+    expect(fs.readdirSync(root)).toEqual(['.lock']);
+    expect(JSON.parse(fs.readFileSync(lockFile(), 'utf-8')).pid).toBe(process.pid);
+    release!();
+  });
+});
+
+// R4: $CODEV_ARCHIVE_DIR blank or relative.
+describe('archiveRoot', () => {
+  const saved = process.env.CODEV_ARCHIVE_DIR;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CODEV_ARCHIVE_DIR;
+    else process.env.CODEV_ARCHIVE_DIR = saved;
+  });
+
+  it('treats a blank value as unset and makes a relative one absolute', () => {
+    const fallback = path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
+    process.env.CODEV_ARCHIVE_DIR = '   ';
+    expect(archiveRoot()).toBe(fallback);
+    process.env.CODEV_ARCHIVE_DIR = '';
+    expect(archiveRoot()).toBe(fallback);
+    process.env.CODEV_ARCHIVE_DIR = 'some/archive';
+    expect(archiveRoot()).toBe(path.join(process.cwd(), 'some', 'archive'));
+    process.env.CODEV_ARCHIVE_DIR = ` ${tmp}/archive `;
+    expect(archiveRoot()).toBe(path.join(tmp, 'archive'));
   });
 });

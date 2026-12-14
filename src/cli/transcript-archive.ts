@@ -108,10 +108,16 @@ const FILE_MODE = 0o600;
 const SESSION_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Read lazily: tests and the CLI point it elsewhere with $CODEV_ARCHIVE_DIR. */
-export const archiveRoot = (): string =>
-  process.env.CODEV_ARCHIVE_DIR ||
-  path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
+/**
+ * Read lazily: tests and the CLI point it elsewhere with $CODEV_ARCHIVE_DIR.
+ * A blank value counts as unset (as `instanceArchiveDir` reads it), and a
+ * relative one is made absolute here, once: the app and the CLI run from
+ * different directories and must not name two archives.
+ */
+export const archiveRoot = (): string => {
+  const set = process.env.CODEV_ARCHIVE_DIR?.trim();
+  return set ? path.resolve(set) : path.join(os.homedir(), '.config', 'codev', 'transcript-archive');
+};
 
 export interface ArchiveAccount {
   label: string;
@@ -485,6 +491,8 @@ export const planArchive = (
       }
     }
   }
+  // Oldest first: those are the ones Claude Code's cleanup deletes next.
+  plan.candidates.sort((a, b) => a.mtimeMs - b.mtimeMs);
   return plan;
 };
 
@@ -520,10 +528,14 @@ const keptAsideName = (target: string, mtimeMs: number, n: number): string =>
 
 /**
  * When the copy in place holds MORE bytes than the one about to replace it
- * (the transcript was cut short or rewritten), move it aside under
+ * (the transcript was cut short or rewritten), keep it under
  * `keptAsideName` instead of losing it: the archive exists to outlive the
  * source. Lookups go by `<id>.jsonl.zst` only, so the kept copy is never
  * restored by itself; it is there to recover by hand. Returns its path.
+ *
+ * A hard link, and the copy in place is left there: the caller's rename
+ * then replaces it in one step, so `<id>.jsonl.zst` exists at every moment
+ * and a crash in between cannot make the session look unrestorable.
  */
 const setAsideLongerCopy = (target: string, newSize: number): string | null => {
   const head = readHead(target);
@@ -538,7 +550,6 @@ const setAsideLongerCopy = (target: string, newSize: number): string | null => {
       if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
       throw e;
     }
-    fs.unlinkSync(target);
     return kept;
   }
 };
@@ -558,13 +569,18 @@ export interface ArchiveOneResult {
 export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<ArchiveOneResult> => {
   mkdirPrivate(path.dirname(target));
   const tmp = tempName(target, 'archive');
+  let fd: number | null = null;
   try {
-    // One pipeline: an error anywhere (the source deleted by Claude Code's
-    // cleanup between the plan and this read, a full disk) rejects this one
-    // promise and destroys every stage — nothing is left unhandled.
+    // Opened here and checked through this fd below: Claude Code's cleanup
+    // can delete the source mid-read, the fd still reads every byte, and a
+    // stat by path would then discard a complete copy — the one the archive
+    // exists to keep.
+    fd = fs.openSync(c.source, 'r');
+    // One pipeline: an error anywhere (a full disk, a read error) rejects
+    // this one promise and destroys every stage — nothing is left unhandled.
     const source = hashingTap();
     await pipeline(
-      fs.createReadStream(c.source),
+      fs.createReadStream('', { fd, autoClose: false }),
       source.stream,
       zstd.createZstdCompress({
         params: {
@@ -580,7 +596,7 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
       fs.createWriteStream(tmp, { flags: 'wx', mode: FILE_MODE }),
     );
     const read = source.digest();
-    const after = fs.statSync(c.source);
+    const after = fs.fstatSync(fd);
     if (read.bytes !== c.size || after.size !== c.size || after.mtimeMs !== c.mtimeMs) {
       throw new Error('source changed while it was read');
     }
@@ -598,13 +614,16 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     try {
       fs.renameSync(tmp, target);
     } catch (e) {
-      if (keptAside) fs.renameSync(keptAside, target); // put it back
+      // The older copy is still in place: the extra name goes.
+      if (keptAside) unlinkQuiet(keptAside);
       throw e;
     }
     return { bytes: fs.statSync(target).size, keptAside };
   } catch (e) {
     unlinkQuiet(tmp);
     throw e;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
 };
 
@@ -835,22 +854,37 @@ export const acquireLock = (root: string, deps: LockDeps = {}): (() => void) | n
       };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      let seen: string | null = null;
+      let seen: string;
       try {
         seen = fs.readFileSync(lock, 'utf-8');
       } catch {
-        // vanished between the two calls: retry
+        continue; // vanished between the two calls: retry
       }
-      if (seen !== null) {
-        if (ownerHoldsLock(parseLock(seen), deps)) return null;
-        // Still the same stale lock (not one another run just took over)?
+      if (ownerHoldsLock(parseLock(seen), deps)) return null;
+      // Taken over by a rename, not check-then-unlink: two runs can both
+      // judge it stale, and only one rename of `.lock` succeeds. The winner
+      // then checks it moved the stale lock and not a fresh one another run
+      // linked in between; a fresh one is put back. The loser retries.
+      const aside = tempName(lock, 'archive');
+      try {
+        fs.renameSync(lock, aside);
+      } catch {
+        continue;
+      }
+      let moved: string | null = null;
+      try {
+        moved = fs.readFileSync(aside, 'utf-8');
+      } catch {
+        // unreadable: treated as not the stale one
+      }
+      if (moved !== seen) {
         try {
-          if (fs.readFileSync(lock, 'utf-8') !== seen) continue;
+          fs.linkSync(aside, lock);
         } catch {
-          continue;
+          // another run linked one meanwhile: that one stands
         }
       }
-      unlinkQuiet(lock);
+      unlinkQuiet(aside);
     }
   }
   return null;

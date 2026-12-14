@@ -1425,8 +1425,16 @@ export const openSession = async (
 
   // A resume of a session whose transcript Claude Code cleaned up but CodeV
   // archived: put the transcript back first, or `claude --resume` cannot
-  // find it. A running session is switched to, never resumed.
-  if (!isActive) restoreArchivedBeforeResume(sessionId, projectPath, accountLabel);
+  // find it. A running session is switched to, never resumed. When the
+  // restore fails, nothing is launched: `claude --resume` would only say
+  // "No conversation found".
+  if (!isActive) {
+    const restoreError = archivedRestoreError(sessionId, projectPath, accountLabel);
+    if (restoreError !== null) {
+      noteSwitchNotice(archiveRestoreFailedMessage(restoreError));
+      return;
+    }
+  }
 
   // For active sessions, auto-detect which terminal they're running in
   if (isActive && activePid) {
@@ -2703,27 +2711,43 @@ export const restoreArchivedBeforeResume = (
   sessionId: string,
   project: string,
   accountLabel?: string,
-): boolean => {
-  if (!isSessionId(sessionId)) return true;
+): boolean => archivedRestoreError(sessionId, project, accountLabel) === null;
+
+/** The notice when an archived transcript could not be put back, so nothing was resumed. */
+export const archiveRestoreFailedMessage = (why: string): string =>
+  `Could not restore this session's archived transcript, so it was not resumed: ${why}`;
+
+/**
+ * `restoreArchivedBeforeResume`, with the reason: null when nothing had to
+ * be restored or the restore worked (a file already there included), the
+ * error message when a restore was needed and failed (a full disk, no
+ * permission, a damaged copy).
+ */
+export const archivedRestoreError = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): string | null => {
+  if (!isSessionId(sessionId)) return null;
   // The usual case, on the click path: the transcript is under the
   // project's own slug — a few stats, no history read.
   const quickDirs = [
     accountLabel ? getAccountByLabel(accountLabel).dir : undefined,
     ...getScannableAccounts().map((a) => a.dir),
   ].filter((d): d is string => !!d);
-  if (locateTranscript(quickDirs, project, sessionId)) return true;
+  if (locateTranscript(quickDirs, project, sessionId)) return null;
   const loc = locateSessionTranscript(sessionId, project, accountLabel);
-  if (!loc || isLiveTranscript(loc)) return true;
+  if (!loc || isLiveTranscript(loc)) return null;
   const result = restoreTranscript(loc);
   // The transcript index snapshot predates the restored file.
   transcriptIndexCache = null;
   if (result.ok === true) {
     console.log(`[restore] ${sessionId}: restored from the archive to ${result.path}`);
-    return true;
+    return null;
   }
-  if (result.reason === 'exists') return true;
+  if (result.reason === 'exists') return null;
   console.error(`[restore] ${sessionId}: ${result.message}`);
-  return false;
+  return result.message;
 };
 
 /**
@@ -3198,8 +3222,12 @@ export const resumeSessionWithPrompt = async (
     };
   }
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
-  // A transcript Claude Code cleaned up but CodeV archived is put back first.
-  restoreArchivedBeforeResume(sessionId, projectPath, label);
+  // A transcript Claude Code cleaned up but CodeV archived is put back first;
+  // when that fails, nothing is launched (the resume could not find it).
+  const restoreError = archivedRestoreError(sessionId, projectPath, label);
+  if (restoreError !== null) {
+    return { ok: false, via: 'error', message: archiveRestoreFailedMessage(restoreError) };
+  }
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
