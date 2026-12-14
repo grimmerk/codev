@@ -61,6 +61,7 @@ import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
 import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { createLatestGate } from './latest-gate';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
   COMMAND_IDS,
@@ -980,6 +981,9 @@ function SwitcherApp() {
   // bitten by twice — see sessionSearchRef2).
   const extraPinnedSessionsRef = useRef<ListViewSession[]>([]);
   const extraPinnedKeyRef = useRef('');
+  // Overlapping session detections (focus, tab switch): only the latest
+  // answer is applied (latest-gate.ts).
+  const detectGateRef = useRef(createLatestGate());
   // The transcript's recap line per session (enrichment), captured into lists.
   const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
   // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
@@ -2722,7 +2726,11 @@ function SwitcherApp() {
     });
 
     // Step 3: Detect active sessions in background (spawns processes)
+    const isLatestDetection = detectGateRef.current.next();
     window.electronAPI.detectActiveSessions().then((result: any) => {
+      // A newer refresh started meanwhile: its answer is the one to keep,
+      // even if this one arrives after it.
+      if (!isLatestDetection()) return;
       const activeMap: Record<string, number> = result?.activeMap || {};
       const vscodeSessions: any[] = result?.vscodeSessions || [];
       const entrypointMap: Record<string, string> = result?.entrypoints || {};
@@ -2802,6 +2810,7 @@ function SwitcherApp() {
       // Step 5: Scan closed VS Code sessions (reuse activeMap from Step 3, no duplicate call)
       const activeIds = Object.keys(activeMap);
       window.electronAPI.scanClosedVSCodeSessions(activeIds).then((closedVS: any[]) => {
+        if (!isLatestDetection()) return;
         if (closedVS && closedVS.length > 0) {
           // Merge closed VS Code sessions, deduplicate, sort, cap at 100
           const mergeAndCap = (prev: any[]) => {

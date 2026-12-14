@@ -388,6 +388,28 @@ describe('detectActiveSessions — a running session history does not list (#149
     expect(vscodeSessions).toEqual([]);
   });
 
+  it('the same for a registration history does not list: no synthetic row on a reused pid', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('reused');
+    register(PID_A, CHILD);
+    hoisted.starts.set(PID_A, 'Wed Jan 2 11:00:00 2030');
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.size).toBe(0);
+    expect(vscodeSessions).toEqual([]);
+  });
+
+  it('a registration with no procStart cannot prove its process, so it gives no dot and no row', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    register(PID_A, PARENT, { procStart: undefined });
+    writeBranchChild('no start');
+    register(PID_B, CHILD, { procStart: '' });
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect(activeMap.size).toBe(0);
+    expect(vscodeSessions).toEqual([]);
+  });
+
   it('when ps cannot answer, the pid existing decides — never "everything stopped"', async () => {
     addHistory(historyLine(PARENT, 'the parent', T0));
     register(PID_A, PARENT);
