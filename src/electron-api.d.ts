@@ -317,6 +317,8 @@ interface IElectronAPI {
       background?: boolean;
       /** With `background`: the id `claude attach` takes. */
       attachId?: string;
+      /** With `background`: an open `claude attach` viewer and the terminal it runs in. */
+      viewer?: { pid: number; tty: string; terminal?: string };
     }[];
     staleRegistrations: { pid: number; sessionId: string; cwd: string }[];
     totalRssKb: number;

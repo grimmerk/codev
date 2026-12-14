@@ -58,7 +58,12 @@ import {
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
 import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
-import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
+import {
+  backgroundViewerBadge,
+  showTerminalBadge,
+  terminalBadgeOf,
+  terminalsDiffer,
+} from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import { createLatestGate } from './latest-gate';
@@ -1616,6 +1621,7 @@ function SwitcherApp() {
       registered: p.registered,
       ...(p.terminalGone ? { terminalGone: true } : {}),
       ...(p.background ? { background: true } : {}),
+      ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -4999,7 +5005,7 @@ function SwitcherApp() {
                         )}
                         {backgroundPidOf(session) !== undefined && (
                           <span
-                            data-tip="Runs in the background (claude --bg), in no terminal tab: ↩ switches to an attached viewer's tab, or copies the attach command · ⌘↩ attaches it in a new tab"
+                            data-tip="Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab"
                             style={{ color: '#9ab', fontSize: '9px', border: '1px solid #567', borderRadius: '3px', padding: '1px 4px', textTransform: 'uppercase' }}
                           >
                             bg
@@ -5173,10 +5179,16 @@ function SwitcherApp() {
                               </span>
                             );
                           }
+                          // A background session: the terminal of its open
+                          // `claude attach` viewer, always (BG alone = none open).
+                          const viewerBadge =
+                            backgroundPidOf(session) !== undefined
+                              ? backgroundViewerBadge(session.__live || liveBySession[session.sessionId])
+                              : null;
                           // Only show terminal/IDE badge for active sessions,
                           // and only when it tells this row from another.
-                          const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
-                          return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
+                          const badge = viewerBadge ?? terminalBadgeOf(session, terminalApps[session.sessionId]);
+                          return viewerBadge || showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
                               fontSize: '9px',
                               color: '#aaa',

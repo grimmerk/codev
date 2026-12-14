@@ -109,6 +109,8 @@ export interface LiveRowInfo {
   terminalGone?: boolean;
   /** A background session (`claude --bg`): in no terminal tab. */
   background?: boolean;
+  /** With `background`: the terminal an open `claude attach` viewer runs in. */
+  viewerTerminal?: string;
 }
 
 export interface BuildListViewArgs {
