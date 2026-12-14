@@ -19,6 +19,7 @@ import {
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
 import { HINT_TEXT_COLOR } from './ui-tokens';
+import { FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
@@ -170,7 +171,7 @@ const PopupDefaultExample = ({
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
   const [sessionTerminalMode, setSessionTerminalMode] = useState('tab');
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
-  const [defaultSwitcherMode, setDefaultSwitcherMode] = useState('projects');
+  const [defaultSwitcherMode, setDefaultSwitcherMode] = useState<string>(FALLBACK_DEFAULT_TAB);
   const [idePreference, setIdePreference] = useState('VSCode');
   const [leftClickBehavior, setLeftClickBehavior] =
     useState('switcher_window');
@@ -595,7 +596,7 @@ const PopupDefaultExample = ({
       if (preview) setSessionPreview(preview);
     });
     window.electronAPI.getDefaultSwitcherMode().then((mode: string) => {
-      setDefaultSwitcherMode(mode || 'projects');
+      setDefaultSwitcherMode(normalizeDefaultTab(mode));
     });
     window.electronAPI.getIDEPreference().then((ide: string) => {
       setIdePreference(ide || 'VSCode');

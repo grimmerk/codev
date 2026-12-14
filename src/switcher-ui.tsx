@@ -62,6 +62,7 @@ import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import { createLatestGate } from './latest-gate';
+import { normalizeDefaultTab } from './default-tab';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
   COMMAND_IDS,
@@ -826,7 +827,7 @@ function SwitcherApp() {
     const hash = window.location.hash; // e.g. #mode=sessions
     const match = hash.match(/mode=(\w+)/);
     const m = match?.[1];
-    return (m === 'sessions' || m === 'terminal') ? m : 'projects';
+    return normalizeDefaultTab(m);
   })();
   const [mode, setMode] = useState<SwitcherMode>(initialMode);
   // Main reads the Term tab's own shell for the copy-session shortcut only
@@ -3295,12 +3296,19 @@ function SwitcherApp() {
     // Load default switcher mode
     window.electronAPI.getDefaultSwitcherMode().then((defaultMode: string) => {
       if (defaultMode === 'sessions') {
+        // The first paint usually opened on Sessions already (`#mode=`, now
+        // the fallback too) and fetched them: load once, not twice.
+        const alreadyLoading = initialMode === 'sessions';
         modeRef.current = 'sessions';
         setMode('sessions');
-        fetchClaudeSessions();
+        if (!alreadyLoading) fetchClaudeSessions();
       } else if (defaultMode === 'terminal') {
         modeRef.current = 'terminal';
         setMode('terminal');
+      } else if (defaultMode === 'projects' && modeRef.current !== 'projects') {
+        // Projects is no longer the fallback a page without a #mode= opens on.
+        modeRef.current = 'projects';
+        setMode('projects');
       }
     });
 

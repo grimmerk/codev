@@ -109,6 +109,7 @@ import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
+import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import {
   asUserPrompt,
   legacyModeFor,
@@ -834,17 +835,16 @@ app.on('window-all-closed', () => {
 /**
  * Settings → General → Default Tab, read the one way every caller uses.
  * Never throws: electron-settings rejects on an unreadable or malformed file,
- * and a shortcut that awaits this must still open the window. Anything that is
- * not a known tab normalises to 'projects', the renderer's own fallback.
+ * and a shortcut that awaits this must still open the window. Nothing stored,
+ * or anything that is not a known tab, is Sessions (`default-tab.ts`).
  */
-const readDefaultTab = async (): Promise<'projects' | 'sessions' | 'terminal'> => {
+const readDefaultTab = async (): Promise<DefaultTab> => {
   try {
-    const stored = await settings.get('default-switcher-mode');
-    if (stored === 'sessions' || stored === 'terminal') return stored;
+    return normalizeDefaultTab(await settings.get('default-switcher-mode'));
   } catch (err) {
     console.error('[default-tab] could not read the setting:', err);
   }
-  return 'projects';
+  return FALLBACK_DEFAULT_TAB;
 };
 
 /** not triggered yet */
@@ -3293,7 +3293,7 @@ ipcMain.on('set-session-preview-assistant-reply', async (_event, value: unknown)
 });
 
 ipcMain.handle('get-default-switcher-mode', async () => {
-  return (await settings.get('default-switcher-mode')) || 'projects';
+  return readDefaultTab();
 });
 
 ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
