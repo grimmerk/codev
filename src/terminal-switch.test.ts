@@ -193,6 +193,47 @@ describe('switch script: bulk read first, per-item loop only as fallback', () =>
   });
 });
 
+describe('switch script: only a match activates the app', () => {
+  // (That every focus action sits inside a match is the bulk test above,
+  // "a bulk match is read again and brought forward only if it still matches",
+  // and the loops focus only inside their `if`.)
+  // Measured 2026-12-15: with three Ghostty processes, AppleScript reached a
+  // copy that did not hold the session. The script found nothing, but its
+  // opening `activate` had already raised that copy's front window — another
+  // session's tab, which looked like a switch to the wrong session.
+  const scripts = [
+    ['Ghostty', buildGhosttySwitchScript(7, 'gg', 'tty-first', '/p'), 'focus term'],
+    ['Ghostty, no pid', buildGhosttySwitchScript(undefined, 'gg', 'title-first', '/p'), 'focus term'],
+    ['iTerm2', buildITerm2SwitchScript(7, 'gg', 'title-first'), 'set index of w to 1'],
+    ['Terminal.app', buildTerminalAppSwitchScript(7, 'gg', 'tty-first'), 'set index of w to 1'],
+  ] as const;
+
+  for (const [name, script, focus] of scripts) {
+    it(`${name}: nothing is activated before the first match`, () => {
+      const firstFocus = script.indexOf(focus);
+      expect(firstFocus).toBeGreaterThan(-1);
+      expect(script.slice(0, firstFocus)).not.toMatch(/\bactivate\b/);
+    });
+
+    it(`${name}: every found-exit activates, right after the focus; "not found" does not`, () => {
+      const lines = script.split('\n').map((l) => l.trim());
+      const exits = lines.flatMap((l, i) => (/^return "/.test(l) ? [i] : []));
+      expect(exits.length).toBeGreaterThan(1);
+      for (const i of exits) {
+        if (lines[i].startsWith('return "not found"')) {
+          expect(lines[i - 1]).not.toBe('activate');
+        } else {
+          expect(lines[i]).toMatch(/^return "found-by-/);
+          expect(lines[i - 1]).toBe('activate');
+          expect(lines[i - 2]).toBe(focus);
+        }
+      }
+      const activates = lines.filter((l) => l === 'activate').length;
+      expect(activates).toBe(exits.length - 1);
+    });
+  }
+});
+
 describe('splitSwitchOutput', () => {
   it('separates the result from the loop mark', () => {
     expect(splitSwitchOutput('found-by-tty\n')).toEqual({ result: 'found-by-tty', loop: false });

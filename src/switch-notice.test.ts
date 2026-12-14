@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  countAppProcesses,
   createPendingNotice,
   noteSwitchKilled,
+  noteSwitchMissed,
   setSwitchKilledListener,
   SWITCH_NOTICE_TTL_MS,
   switchKilledMessage,
+  switchMissedMessage,
 } from './switch-notice';
 
 describe('switchKilledMessage', () => {
@@ -103,5 +106,50 @@ describe('createPendingNotice', () => {
     now += SWITCH_NOTICE_TTL_MS + 1;
     expect(p.take()).toBeNull();
     expect(p.take()).toBeNull();
+  });
+});
+
+describe('a switch that found no tab', () => {
+  afterEach(() => setSwitchKilledListener(null));
+
+  // `ps -Ao comm=` shape; paths invented except the app bundles' own layout.
+  const PS = [
+    '/sbin/launchd',
+    '/Applications/Ghostty.app/Contents/MacOS/ghostty',
+    '/usr/bin/login',
+    '/Applications/Ghostty.app/Contents/MacOS/ghostty',
+    '/Applications/iTerm.app/Contents/MacOS/iTerm2',
+    '/Users/someone/Library/Application Support/iTerm2/iTermServer-3.7.9',
+    '/Applications/Ghostty.app/Contents/MacOS/ghostty',
+    'claude',
+  ].join('\n');
+
+  it('counts the processes of each app by its bundle path', () => {
+    expect(countAppProcesses(PS, 'Ghostty')).toBe(3);
+    expect(countAppProcesses(PS, 'iTerm2')).toBe(1);
+    expect(countAppProcesses(PS, 'Terminal.app')).toBe(0);
+    expect(countAppProcesses(PS, 'cmux')).toBeNull();
+  });
+
+  it('says nothing was switched, and why when several copies run', () => {
+    expect(switchMissedMessage('Ghostty', 3, true)).toBe(
+      "Could not find this session's tab in Ghostty, so nothing was switched. 3 Ghostty processes are running, and macOS scripting reaches only one of them; quit the ones you do not use. The resume command is on the clipboard.",
+    );
+    expect(switchMissedMessage('iTerm2', 1, false)).toBe(
+      "Could not find this session's tab in iTerm2, so nothing was switched.",
+    );
+    expect(switchMissedMessage('Terminal.app', null, false)).not.toMatch(/processes/);
+  });
+
+  it('goes to the same listener as a killed script', () => {
+    const got: string[] = [];
+    setSwitchKilledListener((m) => got.push(m));
+    noteSwitchMissed('Ghostty', 2, true);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatch(/^Could not find this session's tab in Ghostty/);
+    setSwitchKilledListener(() => {
+      throw new Error('no window');
+    });
+    expect(() => noteSwitchMissed('Ghostty', 2, true)).not.toThrow();
   });
 });

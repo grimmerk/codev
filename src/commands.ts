@@ -592,8 +592,9 @@ export interface RankedCommand extends EvaluatedCommand {
 /**
  * The palette's list for a query. A command matches on its title or on a
  * keyword (a keyword match ranks a band below the same title match). Order:
- * on the Projects tab, Sessions-only commands last; then score, then
- * recently used first, then registry order. With no query the
+ * on the Projects tab, Sessions-only commands last, and on every tab the
+ * commands that cannot run now (disabled) below the ones that can; then
+ * score, then recently used first, then registry order. With no query the
  * recently used come first, then the registry order. Disabled commands stay
  * in the list — with their reason — so "why can't I" has an answer.
  */
@@ -628,9 +629,16 @@ export const rankCommands = (
       order,
     });
   });
-  // On Projects, commands that only work on Sessions go below the rest.
+  // Below the rest, in two bands: on any tab, commands that cannot run now
+  // (on Sessions with no row selected, every session command), so the top
+  // of the list is something Enter will do; lowest, on Projects, commands
+  // that only work on Sessions.
   const demoted = (c: RankedCommand) =>
-    state.tab === 'projects' && c.def.sessionsOnly ? 1 : 0;
+    state.tab === 'projects' && c.def.sessionsOnly
+      ? 2
+      : c.disabledReason !== null
+        ? 1
+        : 0;
   scored.sort((a, b) => {
     const d = demoted(a.cmd) - demoted(b.cmd);
     if (d !== 0) return d;
