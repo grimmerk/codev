@@ -578,7 +578,7 @@ In the Settings popup:
 
 | Setting | Options | Default | Storage |
 |---------|---------|---------|---------|
-| Default Tab | Projects / Sessions / Terminal | Sessions (Projects before 2026-12; a stored choice is kept) | `electron-settings` |
+| Default Tab | Projects / Sessions / Terminal | Sessions (was Projects; a stored choice is kept) | `electron-settings` |
 | Launch Terminal | iTerm2 / Ghostty / cmux | iTerm2 | `electron-settings` |
 | Launch Mode | New Tab / New Window | New Tab | `electron-settings` |
 | Session Preview: User prompt | None / First / Last / First + Last | First | `electron-settings` |

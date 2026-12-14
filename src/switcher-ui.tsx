@@ -3281,9 +3281,12 @@ function SwitcherApp() {
     // Load default switcher mode
     window.electronAPI.getDefaultSwitcherMode().then((defaultMode: string) => {
       if (defaultMode === 'sessions') {
+        // The first paint usually opened on Sessions already (`#mode=`, now
+        // the fallback too) and fetched them: load once, not twice.
+        const alreadyLoading = initialMode === 'sessions';
         modeRef.current = 'sessions';
         setMode('sessions');
-        fetchClaudeSessions();
+        if (!alreadyLoading) fetchClaudeSessions();
       } else if (defaultMode === 'terminal') {
         modeRef.current = 'terminal';
         setMode('terminal');
