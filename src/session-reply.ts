@@ -52,6 +52,7 @@
  * that starts with `!` or `/`, which Claude Code runs as a shell command or
  * a slash command rather than reading as a message.
  */
+import { BACKGROUND_REPLY_MESSAGE } from './background-session';
 import { findCmuxSurfaceByTty } from './cmux-tree';
 import type { LiveSession } from './live-sessions';
 import type { StatusEntry } from './session-status-hooks';
@@ -84,13 +85,17 @@ export interface ReplyResult {
    * `confirm-resume` (not running; send again with `resumeIfNotRunning`),
    * `expired` (not running, and its transcript is gone: no resume),
    * `not-foreground` (the session's process does not have the terminal's
-   * keyboard), `ambiguous`, `unsupported`, `not-found`, `error`.
+   * keyboard), `background` (a `claude --bg` session: no tab to type
+   * into; attach it instead), `ambiguous`, `unsupported`, `not-found`,
+   * `error`.
    */
   via: string;
   /** One sentence for a person. */
   message: string;
   /** With `confirm-busy`: the state being confirmed, to send back as `confirmBusy`. */
   confirmKey?: string;
+  /** With `background`: the process to attach (`attachBackgroundSession`). */
+  pid?: number;
 }
 
 /** What the transcript says about the last turn; see `isIdleBacked`. */
@@ -378,9 +383,24 @@ export const planLiveReply = (facts: {
     kind: 'refuse' as const,
     result: confirmKey ? { ok: false, via, message, confirmKey } : { ok: false, via, message },
   });
-  const withTty = facts.procs.filter((p) => !!p.tty);
+  // A background session's own tty is the daemon's pty, not a tab: no app
+  // has it, so detection said "not recognised" here before. What can be
+  // typed into is a `claude attach` viewer's tab, if one is open: that
+  // viewer's process and tty stand in for the session's. With none, refuse
+  // and say what it is (the view offers to attach it in a new tab).
+  const background = facts.procs.find((p) => p.background && !p.viewer);
+  if (background) {
+    return {
+      kind: 'refuse',
+      result: { ok: false, via: 'background', message: BACKGROUND_REPLY_MESSAGE, pid: background.pid },
+    };
+  }
+  const procs = facts.procs.map((p) =>
+    p.background && p.viewer ? { ...p, pid: p.viewer.pid, tty: p.viewer.tty } : p,
+  );
+  const withTty = procs.filter((p) => !!p.tty);
   if (withTty.length === 0) {
-    const ep = facts.procs[0]?.entrypoint;
+    const ep = procs[0]?.entrypoint;
     return refuse(
       'unsupported',
       ep && ep !== 'cli'

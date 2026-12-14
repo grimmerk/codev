@@ -48,6 +48,7 @@ import {
   searchTranscriptSessions,
   detectActiveSessions,
   openSession,
+  attachBackgroundSession,
   copyResumeCommand,
   invalidateSessionCache,
   loadSessionEnrichment,
@@ -99,13 +100,17 @@ import { pidAlive, TermProgramStatus } from './term-program-status';
 import {
   execFileText,
   FRONTMOST_APP_SCRIPT,
+  FRONTMOST_PID_JXA,
   Notice,
   noticeFor,
   resolveForegroundOutcome,
 } from './foreground-session';
+import { appAncestorPid, parseProcessTable } from './process-tree';
+import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
+import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import {
   asUserPrompt,
   legacyModeFor,
@@ -831,17 +836,16 @@ app.on('window-all-closed', () => {
 /**
  * Settings → General → Default Tab, read the one way every caller uses.
  * Never throws: electron-settings rejects on an unreadable or malformed file,
- * and a shortcut that awaits this must still open the window. Anything that is
- * not a known tab normalises to 'projects', the renderer's own fallback.
+ * and a shortcut that awaits this must still open the window. Nothing stored,
+ * or anything that is not a known tab, is Sessions (`default-tab.ts`).
  */
-const readDefaultTab = async (): Promise<'projects' | 'sessions' | 'terminal'> => {
+const readDefaultTab = async (): Promise<DefaultTab> => {
   try {
-    const stored = await settings.get('default-switcher-mode');
-    if (stored === 'sessions' || stored === 'terminal') return stored;
+    return normalizeDefaultTab(await settings.get('default-switcher-mode'));
   } catch (err) {
     console.error('[default-tab] could not read the setting:', err);
   }
-  return 'projects';
+  return FALLBACK_DEFAULT_TAB;
 };
 
 /** not triggered yet */
@@ -2529,6 +2533,13 @@ const trayToggleEvtHandler = async () => {
         titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
         referenceOf: async (s) =>
           (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
+        frontmostPid: async () =>
+          Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
+          null,
+        appPidOf: async (pid) => {
+          const ran = await sharedProcessListing(5000);
+          return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
+        },
       });
       if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
       notice = noticeFor(outcome);
@@ -3283,7 +3294,7 @@ ipcMain.on('set-session-preview-assistant-reply', async (_event, value: unknown)
 });
 
 ipcMain.handle('get-default-switcher-mode', async () => {
-  return (await settings.get('default-switcher-mode')) || 'projects';
+  return readDefaultTab();
 });
 
 ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
@@ -3615,6 +3626,17 @@ ipcMain.handle('get-live-sessions', async () => {
     console.error('[live-sessions] collect failed:', err);
     return null;
   }
+});
+
+// A background session (`claude --bg`): attach it in a new tab of the launch
+// terminal. Main re-reads its registration; the renderer's word is not enough.
+ipcMain.handle('attach-background-session', async (_event, sessionId: unknown, pid: unknown) => {
+  if (typeof sessionId !== 'string' || !Number.isInteger(pid) || (pid as number) <= 0) {
+    return { ok: false, reason: 'not-background', message: 'No such background session.' };
+  }
+  const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
+  const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
+  return attachBackgroundSession(sessionId, pid as number, terminalApp, terminalMode);
 });
 
 // A session whose terminal is gone (#94): stop its process, only after an

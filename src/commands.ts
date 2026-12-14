@@ -43,6 +43,8 @@ export interface CommandState {
     desktop?: boolean;
     /** A running process holds it (the green dot). */
     running?: boolean;
+    /** It runs in the background (`claude --bg`): in no terminal tab. */
+    background?: boolean;
   } | null;
   /** Pinned sessions, every account. */
   pinCount: number;
@@ -69,6 +71,8 @@ export interface CommandActions {
   resumeSelected: () => void;
   /** A Claude Desktop session: `claude --resume` in the terminal (#167). */
   resumeSelectedInTerminal: () => void;
+  /** A background session: `claude attach` in a new tab. */
+  attachSelected: () => void;
   /** `terminal`: a LAUNCH_TERMINALS id, or undefined for the setting. */
   newSession: (projectPath: string, terminal?: string) => void;
   togglePin: () => void;
@@ -237,6 +241,21 @@ export const COMMANDS: CommandDef[] = [
         expired: state.selected?.expired,
       }),
     run: ({ actions }) => actions.resumeSelectedInTerminal(),
+  },
+  {
+    id: 'session.attachInNewTab',
+    sessionsOnly: true,
+    title: (state) => `Attach in a new ${launchTerminalLabel(state.defaultTerminal)} tab`,
+    description:
+      'A background session (claude --bg): claude attach in the Launch Terminal (Settings → General)',
+    keywords: ['attach', 'background', 'bg', 'open'],
+    shortcut: '⌘↩',
+    when: (state) =>
+      needsSelection(state) ??
+      (state.selected?.background
+        ? null
+        : 'Only for a session running in the background (claude --bg)'),
+    run: ({ actions }) => actions.attachSelected(),
   },
   {
     id: 'session.conversation',
@@ -592,8 +611,9 @@ export interface RankedCommand extends EvaluatedCommand {
 /**
  * The palette's list for a query. A command matches on its title or on a
  * keyword (a keyword match ranks a band below the same title match). Order:
- * on the Projects tab, Sessions-only commands last; then score, then
- * recently used first, then registry order. With no query the
+ * on the Projects tab, Sessions-only commands last, and on every tab the
+ * commands that cannot run now (disabled) below the ones that can; then
+ * score, then recently used first, then registry order. With no query the
  * recently used come first, then the registry order. Disabled commands stay
  * in the list — with their reason — so "why can't I" has an answer.
  */
@@ -628,9 +648,16 @@ export const rankCommands = (
       order,
     });
   });
-  // On Projects, commands that only work on Sessions go below the rest.
+  // Below the rest, in two bands: on any tab, commands that cannot run now
+  // (on Sessions with no row selected, every session command), so the top
+  // of the list is something Enter will do; lowest, on Projects, commands
+  // that only work on Sessions.
   const demoted = (c: RankedCommand) =>
-    state.tab === 'projects' && c.def.sessionsOnly ? 1 : 0;
+    state.tab === 'projects' && c.def.sessionsOnly
+      ? 2
+      : c.disabledReason !== null
+        ? 1
+        : 0;
   scored.sort((a, b) => {
     const d = demoted(a.cmd) - demoted(b.cmd);
     if (d !== 0) return d;

@@ -107,6 +107,8 @@ export interface LiveRowInfo {
   registered: boolean;
   /** Its terminal is closed, the process lives on (#94). */
   terminalGone?: boolean;
+  /** A background session (`claude --bg`): in no terminal tab. */
+  background?: boolean;
 }
 
 export interface BuildListViewArgs {

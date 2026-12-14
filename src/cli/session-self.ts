@@ -60,6 +60,11 @@ export interface Registration {
    * (`SendMessage` to `uds:<path>`); '' when the file has none.
    */
   messagingSocketPath: string;
+  /**
+   * A background session's (`kind` `bg`) short id, the one `claude attach`
+   * takes; '' when the file has none (every other kind).
+   */
+  jobId: string;
   accountLabel: string;
   accountDir: string;
 }
@@ -217,6 +222,7 @@ export const registrationFrom = (
     startedAt: num(r.startedAt),
     updatedAt: num(r.updatedAt),
     messagingSocketPath: str(r.messagingSocketPath),
+    jobId: str(r.jobId),
     accountLabel: account.label,
     accountDir: account.dir,
   };
