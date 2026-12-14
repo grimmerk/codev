@@ -58,9 +58,16 @@ import {
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
 import { HINT_TEXT_COLOR, RAISED_HINT_TEXT_COLOR } from './ui-tokens';
-import { showTerminalBadge, terminalBadgeOf, terminalsDiffer } from './terminal-badge';
+import {
+  backgroundViewerBadge,
+  showTerminalBadge,
+  terminalBadgeOf,
+  terminalsDiffer,
+} from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { createLatestGate } from './latest-gate';
+import { normalizeDefaultTab } from './default-tab';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
   COMMAND_IDS,
@@ -825,7 +832,7 @@ function SwitcherApp() {
     const hash = window.location.hash; // e.g. #mode=sessions
     const match = hash.match(/mode=(\w+)/);
     const m = match?.[1];
-    return (m === 'sessions' || m === 'terminal') ? m : 'projects';
+    return normalizeDefaultTab(m);
   })();
   const [mode, setMode] = useState<SwitcherMode>(initialMode);
   // Main reads the Term tab's own shell for the copy-session shortcut only
@@ -980,6 +987,9 @@ function SwitcherApp() {
   // bitten by twice — see sessionSearchRef2).
   const extraPinnedSessionsRef = useRef<ListViewSession[]>([]);
   const extraPinnedKeyRef = useRef('');
+  // Overlapping session refreshes (focus, tab switch): only the latest one
+  // started applies its answers (latest-gate.ts).
+  const detectGateRef = useRef(createLatestGate());
   // The transcript's recap line per session (enrichment), captured into lists.
   const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
   // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
@@ -1149,6 +1159,8 @@ function SwitcherApp() {
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // The same for "Stop process…" on a session whose terminal is gone (#94).
   const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // And "Attach in a new tab" on a background session (`claude --bg`).
+  const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
@@ -1157,6 +1169,7 @@ function SwitcherApp() {
     extraItems: (target) => [
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
+      ...backgroundMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
   });
@@ -1607,6 +1620,8 @@ function SwitcherApp() {
       uptimeSec: p.uptimeSec,
       registered: p.registered,
       ...(p.terminalGone ? { terminalGone: true } : {}),
+      ...(p.background ? { background: true } : {}),
+      ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -1645,6 +1660,13 @@ function SwitcherApp() {
       __live: info,
     });
   }
+  // The pid of a running background session (`claude --bg`) a row stands
+  // for, or undefined: such a row attaches instead of switching.
+  const backgroundPidOf = (s: any): number | undefined => {
+    if (!s?.isActive) return undefined;
+    const info: LiveRowInfo | undefined = s.__live || liveBySession[s.sessionId];
+    return info?.background ? info.pid : undefined;
+  };
   // A live session older than the loaded window is only in the by-id fetch;
   // widen the browse list so the live scope can see it (search widens its
   // own candidates the same way).
@@ -2100,6 +2122,31 @@ function SwitcherApp() {
           },
         }),
       ),
+    ];
+  };
+  // A background session (`claude --bg`) has no tab to switch to: its row
+  // attaches it in a new tab instead (main re-checks the registration).
+  const attachBackground = (sessionId: string, pid: number) => {
+    window.electronAPI
+      .attachBackgroundSession(sessionId, pid)
+      .then((r) =>
+        flashBanner(r.ok === true ? 'Attaching the background session in a new tab' : r.message),
+      )
+      .catch(() => flashBanner('Not attached: the request failed'));
+  };
+  backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
+    const bg = (liveReport?.live ?? []).find(
+      (p) => p.background && p.sessionId === target.sessionId,
+    );
+    if (!bg) return [];
+    return [
+      { kind: 'separator' },
+      {
+        kind: 'action',
+        label: 'Attach in a new tab',
+        preview: bg.attachId ? `claude attach ${bg.attachId}` : `pid ${bg.pid}`,
+        run: () => attachBackground(target.sessionId, bg.pid),
+      },
     ];
   };
   showSessionRef.current = (sessionId: string): boolean => {
@@ -2672,8 +2719,14 @@ function SwitcherApp() {
   }, [sessionMarks.pins, allSessions]);
 
   const fetchClaudeSessions = async () => {
+    // Overlapping refreshes (focus, tab switch) can answer in either order:
+    // only the latest one started applies its results (latest-gate.ts). The
+    // token is taken before the first await, so it orders refreshes, not
+    // whichever reaches detection first.
+    const isLatestRefresh = detectGateRef.current.next();
     // Step 1: Show sessions immediately, preserve old active states (SWR via ref)
     const result = await window.electronAPI.getClaudeSessions(100);
+    if (!isLatestRefresh()) return;
     const cachedActive = activeStateRef.current;
     const fromHistory = (result || []).map((s: any) => {
       if (s.sessionId in cachedActive) {
@@ -2723,6 +2776,9 @@ function SwitcherApp() {
 
     // Step 3: Detect active sessions in background (spawns processes)
     window.electronAPI.detectActiveSessions().then((result: any) => {
+      // A newer refresh started meanwhile: its answer is the one to keep,
+      // even if this one arrives after it.
+      if (!isLatestRefresh()) return;
       const activeMap: Record<string, number> = result?.activeMap || {};
       const vscodeSessions: any[] = result?.vscodeSessions || [];
       const entrypointMap: Record<string, string> = result?.entrypoints || {};
@@ -2780,6 +2836,7 @@ function SwitcherApp() {
       if (Object.keys(activeMap).length > 0) {
         // Detect terminal apps for active sessions (pass entrypoints to skip process tree walk for VS Code)
         window.electronAPI.detectTerminalApps(activeMap, entrypointMap).then((apps: Record<string, string>) => {
+          if (!isLatestRefresh()) return;
           if (apps && Object.keys(apps).length > 0) {
             setTerminalApps((prev: Record<string, string>) => ({ ...prev, ...apps }));
           }
@@ -2802,6 +2859,7 @@ function SwitcherApp() {
       // Step 5: Scan closed VS Code sessions (reuse activeMap from Step 3, no duplicate call)
       const activeIds = Object.keys(activeMap);
       window.electronAPI.scanClosedVSCodeSessions(activeIds).then((closedVS: any[]) => {
+        if (!isLatestRefresh()) return;
         if (closedVS && closedVS.length > 0) {
           // Merge closed VS Code sessions, deduplicate, sort, cap at 100
           const mergeAndCap = (prev: any[]) => {
@@ -3280,12 +3338,19 @@ function SwitcherApp() {
     // Load default switcher mode
     window.electronAPI.getDefaultSwitcherMode().then((defaultMode: string) => {
       if (defaultMode === 'sessions') {
+        // The first paint usually opened on Sessions already (`#mode=`, now
+        // the fallback too) and fetched them: load once, not twice.
+        const alreadyLoading = initialMode === 'sessions';
         modeRef.current = 'sessions';
         setMode('sessions');
-        fetchClaudeSessions();
+        if (!alreadyLoading) fetchClaudeSessions();
       } else if (defaultMode === 'terminal') {
         modeRef.current = 'terminal';
         setMode('terminal');
+      } else if (defaultMode === 'projects' && modeRef.current !== 'projects') {
+        // Projects is no longer the fallback a page without a #mode= opens on.
+        modeRef.current = 'projects';
+        setMode('projects');
       }
     });
 
@@ -3400,6 +3465,14 @@ function SwitcherApp() {
   // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
   const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
     if (!s || s.__liveOrphan) return;
+    // A background session: ⌘↩ attaches it in a new tab (↩ says why it
+    // cannot switch, and copies the same attach command).
+    const bgPid = backgroundPidOf(s);
+    if (bgPid) {
+      clearSessionSearchOnShowRef.current = true;
+      attachBackground(s.sessionId, bgPid);
+      return;
+    }
     const expired = isExpiredRow(s, expiredSessions);
     const action = modifiedOpenFor({ entrypoint: s.entrypoint, isActive: s.isActive, expired });
     if (action.kind === 'open') {
@@ -3550,6 +3623,7 @@ function SwitcherApp() {
           expired: isExpiredRow(paletteSession, expiredSessions),
           desktop: isDesktopSession(paletteSession),
           running: !!paletteSession.isActive,
+          background: !!backgroundPidOf(paletteSession),
         }
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
@@ -3579,6 +3653,7 @@ function SwitcherApp() {
     copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
     resumeSelected: () => openSessionRow(paletteSession),
     resumeSelectedInTerminal: () => openSessionRowModified(paletteSession, 'enter'),
+    attachSelected: () => openSessionRowModified(paletteSession, 'enter'),
     newSession: (path, terminal) => {
       if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
       else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
@@ -4928,6 +5003,14 @@ function SwitcherApp() {
                             terminal closed
                           </span>
                         )}
+                        {backgroundPidOf(session) !== undefined && (
+                          <span
+                            data-tip="Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab"
+                            style={{ color: '#9ab', fontSize: '9px', border: '1px solid #567', borderRadius: '3px', padding: '1px 4px', textTransform: 'uppercase' }}
+                          >
+                            bg
+                          </span>
+                        )}
                         {isExpiredRow(session, expiredSessions) && (
                           <span
                             data-tip={EXPIRED_HINT}
@@ -5096,10 +5179,16 @@ function SwitcherApp() {
                               </span>
                             );
                           }
+                          // A background session: the terminal of its open
+                          // `claude attach` viewer, always (BG alone = none open).
+                          const viewerBadge =
+                            backgroundPidOf(session) !== undefined
+                              ? backgroundViewerBadge(session.__live || liveBySession[session.sessionId])
+                              : null;
                           // Only show terminal/IDE badge for active sessions,
                           // and only when it tells this row from another.
-                          const badge = terminalBadgeOf(session, terminalApps[session.sessionId]);
-                          return showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
+                          const badge = viewerBadge ?? terminalBadgeOf(session, terminalApps[session.sessionId]);
+                          return viewerBadge || showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
                             <span style={{
                               fontSize: '9px',
                               color: '#aaa',

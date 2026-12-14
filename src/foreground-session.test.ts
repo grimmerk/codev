@@ -91,6 +91,38 @@ describe('buildFocusedTabScript', () => {
 describe('resolveForegroundSession', () => {
   const none = new Map<string, string>();
 
+  describe('background sessions (claude --bg)', () => {
+    const BGID = 'dddddddd-4444-4444-8444-dddddddddddd';
+    const bg = live({ pid: 39839, sessionId: BGID, tty: 'ttys014', cwd: '/work/app', background: true });
+
+    it("a viewer's tab names the background session it shows", () => {
+      const viewed = { ...bg, viewer: { pid: 45433, tty: 'ttys019' } };
+      expect(resolveForegroundSession({ tty: 'ttys019', title: null, cwd: null }, [A, viewed], none)).toEqual({
+        kind: 'found',
+        session: viewed,
+        by: 'tty',
+      });
+    });
+
+    it('is never the cwd or title guess for a tab: it has none', () => {
+      // A plain shell in its directory, on a Ghostty that gives no tty.
+      expect(resolveForegroundSession({ tty: null, title: 'zsh', cwd: '/work/app' }, [bg], none)).toEqual({
+        kind: 'none',
+        tty: null,
+      });
+      // Nor does it make the one real session in that directory ambiguous.
+      expect(resolveForegroundSession({ tty: null, title: null, cwd: '/work/app' }, [A, bg], none)).toMatchObject({
+        kind: 'found',
+        by: 'cwd',
+        session: { sessionId: ID_A },
+      });
+      const titles = new Map([[BGID, 'retry latency']]);
+      expect(
+        resolveForegroundSession({ tty: null, title: '✳ retry latency', cwd: null }, [bg], titles),
+      ).toEqual({ kind: 'none', tty: null });
+    });
+  });
+
   it('finds the one session on the tab tty', () => {
     expect(resolveForegroundSession({ tty: 'ttys002', title: null, cwd: null }, [A, B, C], none)).toEqual({
       kind: 'found',
@@ -267,6 +299,85 @@ describe('resolveForegroundOutcome', () => {
         deps({ codevFocused: () => true, codevOnTermTab: () => true, codevShellPid: () => null }),
       ),
     ).toEqual({ kind: 'no-tab', terminal: 'codev', error: 'the Term tab has no shell running' });
+  });
+});
+
+describe('resolveForegroundOutcome: the tab must be in the app copy in front', () => {
+  // Three Ghostty processes on one machine (2026-12-15): AppleScript reached
+  // a copy that was not in front, and ⌃⌘I copied that copy's front session.
+  const appOf = new Map([[101, 900], [102, 900], [103, 900]]);
+  const appPidOf = async (pid: number) => appOf.get(pid) ?? null;
+
+  it('refuses when the session on the tab runs under another copy of the app', async () => {
+    const out = await resolveForegroundOutcome(deps({ frontmostPid: async () => 800, appPidOf }));
+    expect(out).toEqual({ kind: 'other-instance', terminal: 'ghostty', frontPid: 800, tabAppPid: 900 });
+    const notice = noticeFor(out);
+    expect(notice.title).toBe('No session copied');
+    expect(notice.body).toContain('More than one Ghostty process');
+  });
+
+  it('copies when the session runs under the app in front', async () => {
+    const out = await resolveForegroundOutcome(deps({ frontmostPid: async () => 900, appPidOf }));
+    expect(out).toMatchObject({ kind: 'copied', by: 'tty', reference: expect.stringContaining(ID_A) });
+  });
+
+  it('checks matches by title too', async () => {
+    const out = await resolveForegroundOutcome(
+      deps({
+        frontmostPid: async () => 800,
+        appPidOf,
+        titleOf: async (s) => (s.sessionId === ID_C ? 'docs' : 'other'),
+        runScript: async () => `${US}✳ docs${US}/work/api\n`,
+      }),
+    );
+    expect(out).toMatchObject({ kind: 'other-instance', tabAppPid: 900 });
+  });
+
+  it('copies as before when either pid is unknown or the lookup fails', async () => {
+    for (const over of [
+      { frontmostPid: async () => null, appPidOf },
+      { frontmostPid: async () => 800, appPidOf: async () => null },
+      { frontmostPid: async () => Promise.reject(new Error('osascript failed')), appPidOf },
+      { frontmostPid: async () => 800, appPidOf: async () => Promise.reject(new Error('ps failed')) },
+    ] as Partial<ForegroundDeps>[]) {
+      expect(await resolveForegroundOutcome(deps(over))).toMatchObject({ kind: 'copied' });
+    }
+  });
+
+  it('reads the app in front at the key press, before the tab and the process scan', async () => {
+    const order: string[] = [];
+    await resolveForegroundOutcome(
+      deps({
+        frontmostPid: async () => {
+          order.push('frontmostPid');
+          return 900;
+        },
+        appPidOf,
+        runScript: async () => {
+          order.push('runScript');
+          return `/dev/ttys001${US}✳ Fix${US}/work/app\n`;
+        },
+        liveSessions: async () => {
+          order.push('liveSessions');
+          return [A, B, C];
+        },
+      }),
+    );
+    expect(order).toEqual(['frontmostPid', 'runScript', 'liveSessions']);
+  });
+
+  it("does not check CodeV's own Term tab: its shell is CodeV's child", async () => {
+    const out = await resolveForegroundOutcome(
+      deps({
+        codevFocused: () => true,
+        codevOnTermTab: () => true,
+        codevShellPid: () => 4242,
+        ttyOfPid: async () => 'ttys003',
+        frontmostPid: async () => 800,
+        appPidOf,
+      }),
+    );
+    expect(out).toMatchObject({ kind: 'copied', terminal: 'codev' });
   });
 });
 

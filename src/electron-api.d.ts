@@ -313,6 +313,12 @@ interface IElectronAPI {
       accountIsAnchor?: boolean;
       /** A terminal session whose terminal is closed (#94); absent otherwise. */
       terminalGone?: boolean;
+      /** A background session (`claude --bg`), in no terminal tab; absent otherwise. */
+      background?: boolean;
+      /** With `background`: the id `claude attach` takes. */
+      attachId?: string;
+      /** With `background`: an open `claude attach` viewer and the terminal it runs in. */
+      viewer?: { pid: number; tty: string; terminal?: string };
     }[];
     staleRegistrations: { pid: number; sessionId: string; cwd: string }[];
     totalRssKb: number;
@@ -333,6 +339,15 @@ interface IElectronAPI {
     | { ok: true }
     | { ok: false; reason: 'not-terminal-gone' | 'cancelled' | 'changed' | 'failed'; error?: string }
   >;
+
+  /**
+   * Attach a running background session (`claude --bg`) in a new tab of
+   * the launch terminal: `claude attach <id>` (background-session.ts).
+   */
+  attachBackgroundSession: (
+    sessionId: string,
+    pid: number,
+  ) => Promise<import('./claude-session-utility').AttachBackgroundResult>;
 
   // Claude Code sessions
   getClaudeSessions: (limit?: number) => Promise<any>;
