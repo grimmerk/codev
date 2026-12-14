@@ -101,7 +101,15 @@ export interface LiveSession {
    * a terminal tab — its process and tty. That tab is where the session can
    * be seen and typed into; absent when no viewer is attached.
    */
-  viewer?: { pid: number; tty: string };
+  viewer?: {
+    pid: number;
+    tty: string;
+    /**
+     * The terminal app the viewer runs in (`ghostty`, `iterm2`, …), filled
+     * in by the app for the row badge; absent until detected.
+     */
+    terminal?: string;
+  };
 }
 
 /**

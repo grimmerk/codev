@@ -3619,6 +3619,17 @@ ipcMain.handle('get-live-sessions', async () => {
   try {
     const report = await collectLiveSessions();
     noteLiveReport(report); // the process count and ttys the switch timing log reuses
+    // A background session's row names the terminal its `claude attach`
+    // viewer runs in (its own process is under the daemon: `unknown`). The
+    // badge path reuses the shared process listing, so no extra `ps`.
+    const viewed = report.live.filter((s) => s.viewer);
+    if (viewed.length > 0) {
+      const terminals = await detectTerminals(
+        viewed.map((s) => s.viewer!.pid),
+        'badge',
+      );
+      for (const s of viewed) s.viewer!.terminal = terminals.get(s.viewer!.pid);
+    }
     return report;
   } catch (err) {
     // null, not an empty report: "we could not look" must never render as
