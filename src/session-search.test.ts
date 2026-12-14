@@ -1042,7 +1042,7 @@ describe('title hits first', () => {
 });
 
 describe('a text: query with group: (fullTextSideQuery / rendererOnlyQuery)', () => {
-  const q = parseQuery('text:retry group:work title:billing');
+  const q = parseQuery('text:retry group:work is:pinned title:billing');
   // What the main side sees after the index answered: no pin store, so no group.
   const mainTarget = { sessionId: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', text: 'billing retry', title: 'billing retry' };
 
@@ -1056,7 +1056,9 @@ describe('a text: query with group: (fullTextSideQuery / rendererOnlyQuery)', ()
     const rest = rendererOnlyQuery(q);
     expect(rest).not.toBeNull();
     const m = compileQuery(rest!);
-    expect(m.test({ sessionId: mainTarget.sessionId, text: '', group: 'work' })).toBe(true);
-    expect(m.test({ sessionId: mainTarget.sessionId, text: '', group: 'home' })).toBe(false);
+    const id = mainTarget.sessionId;
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: true })).toBe(true);
+    expect(m.test({ sessionId: id, text: '', group: 'home', isPinned: true })).toBe(false);
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: false })).toBe(false);
   });
 });
