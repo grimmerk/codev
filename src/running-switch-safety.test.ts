@@ -23,7 +23,35 @@ const hoisted = vi.hoisted(() => {
   const realHome = process.env.HOME;
   const home = `${process.env.TMPDIR || '/tmp'}/codev-run-switch-home-${process.pid}-${Date.now()}`;
   process.env.HOME = home;
-  return { realHome, home, accountDir: '', detectCalls: [] as number[] };
+  return {
+    realHome,
+    home,
+    accountDir: '',
+    detectCalls: [] as number[],
+    // What the mocked process read sees: the start time per pid (absent →
+    // not running), and whether `ps` fails outright.
+    starts: new Map<number, string>(),
+    psFails: false,
+  };
+});
+
+vi.mock('./cli/session-self', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cli/session-self')>();
+  return {
+    ...actual,
+    readProcessesAsync: async (pids: number[]) => {
+      if (hoisted.psFails) return { processes: new Map(), failed: true };
+      const processes = new Map(
+        pids
+          .filter((pid) => hoisted.starts.has(pid))
+          .map((pid) => [
+            pid,
+            { pid, ppid: 1, startUtc: hoisted.starts.get(pid) as string, command: 'claude' },
+          ]),
+      );
+      return { processes, failed: false };
+    },
+  };
 });
 
 vi.mock('./accounts', async (importOriginal) => {
@@ -61,7 +89,11 @@ import {
   openSessionInGhostty,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
-import { setSwitchKilledListener, TERMINAL_GONE_SWITCH_MESSAGE } from './switch-notice';
+import {
+  CMUX_NO_ANSWER_MESSAGE,
+  setSwitchKilledListener,
+  TERMINAL_GONE_SWITCH_MESSAGE,
+} from './switch-notice';
 
 // The module object the code under test reaches with `require`.
 const childProcess = createRequire(__filename)('child_process');
@@ -78,17 +110,23 @@ let execAnswer: (cmd: string) => string;
 let ttyAnswer: string;
 let ttyAsked: number[];
 
-const register = (pid: number, body: Record<string, unknown>) =>
+const START = 'Mon Dec 14 17:08:07 2026';
+
+const register = (pid: number, body: Record<string, unknown>) => {
   fs.writeFileSync(
     path.join(hoisted.accountDir, 'sessions', `${pid}.json`),
-    JSON.stringify({ pid, cwd: hoisted.home, procStart: 'Mon Dec 14 17:08:07 2026', ...body }),
+    JSON.stringify({ pid, cwd: hoisted.home, procStart: START, ...body }),
   );
+  hoisted.starts.set(pid, START);
+};
 
 beforeEach(() => {
   hoisted.accountDir = path.join(hoisted.home, '.claude-work');
   fs.rmSync(hoisted.home, { recursive: true, force: true });
   fs.mkdirSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
   hoisted.detectCalls.length = 0;
+  hoisted.starts.clear();
+  hoisted.psFails = false;
   notices = [];
   pbcopies = [];
   execs = [];
@@ -134,16 +172,16 @@ describe('a switch script that finds no tab for a running session', () => {
     await vi.waitFor(() => expect(notices).toHaveLength(1));
     expect(execs.some((c) => c.startsWith('osascript'))).toBe(true);
     expect(pbcopies).toEqual([]);
-    expect(notices[0]).toMatch(/nothing was switched.*still running/);
+    expect(notices[0]).toMatch(/nothing was switched.*last saw this session running/);
     expect(notices[0]).not.toMatch(/resume|clipboard/i);
   });
 
-  it('cmux that does not answer: copies nothing, and says nothing was switched', async () => {
+  it('cmux that does not answer: copies nothing, and says what to check', async () => {
     await openSessionInCmux(SID, hoisted.home, true, PID, undefined, 'work');
     await vi.waitFor(() => expect(notices).toHaveLength(1));
     expect(pbcopies).toEqual([]);
-    expect(notices[0]).toMatch(/tab in cmux, so nothing was switched/);
-    expect(notices[0]).not.toMatch(/resume|clipboard/i);
+    expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
+    expect(notices[0]).toMatch(/cmux is running.*socket mode/);
   });
 });
 
@@ -166,6 +204,20 @@ describe('openSession on a session whose terminal is gone (#94)', () => {
 
   it('a process that is gone, or a failed ps, is not "terminal gone"', async () => {
     ttyAnswer = '';
+    await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+    expect(notices).toEqual([]);
+  });
+
+  it('a pid a later process holds is not this session: switched as before', async () => {
+    hoisted.starts.set(PID, 'Tue Dec 15 09:00:00 2026');
+    await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+    expect(notices).toEqual([]);
+  });
+
+  it('when ps cannot prove the process, the switch runs as before', async () => {
+    hoisted.psFails = true;
     await openSession(SID, hoisted.home, true, PID, 'codev', 'tab', undefined, 'work');
     expect(hoisted.detectCalls).toEqual([PID]);
     expect(notices).toEqual([]);

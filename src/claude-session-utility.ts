@@ -100,6 +100,7 @@ import {
   countAppProcesses,
   noteSwitchKilled,
   noteSwitchMissed,
+  CMUX_NO_ANSWER_MESSAGE,
   noteSwitchNotice,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
@@ -1356,7 +1357,9 @@ export const terminalGoneSwitchDeps = {
  * process has lost its terminal (#94: the tab was closed, the process lives
  * on with tty `??`). The rule is the live report's (`isTerminalGone`). Only
  * an exact `??` counts: a gone process or a failed `ps` prints nothing, and
- * then the switch runs as before.
+ * then the switch runs as before. The process must also be the one the file
+ * describes (the shared `isLive` rule, #175): a later process holding a
+ * reused pid is not this session's.
  */
 export const terminalGoneRegistrationOf = async (
   sessionId: string,
@@ -1373,7 +1376,10 @@ export const terminalGoneRegistrationOf = async (
   };
   // VS Code, Desktop and background sessions never qualify: no `ps` for them.
   if (!isTerminalGone({ ...shape, tty: null })) return false;
-  return (await terminalGoneSwitchDeps.psTty(pid)).trim() === '??';
+  if ((await terminalGoneSwitchDeps.psTty(pid)).trim() !== '??') return false;
+  // Only a `??` pays for this second `ps`. Unanswered → not proven: switch as before.
+  const running = await runningCheck([pid]);
+  return !!running && running({ pid, procStart: reg.procStart });
 };
 
 export type AttachBackgroundResult =
@@ -3079,9 +3085,9 @@ export const openSessionInTerminalApp = async (
 
 /**
  * Open a Claude Code session in cmux.
- * Requires cmux socket mode set to 'automation' or 'allowAll'. When the
- * socket is denied, a switch to a running session says nothing was switched
- * (it never copies a resume command: that would be a second process on the
+ * Requires cmux socket mode set to 'automation' or 'allowAll'. When cmux
+ * does not answer, a switch to a running session says what to check (it
+ * never copies a resume command: that would be a second process on the
  * running session's transcript).
  */
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
@@ -3096,7 +3102,6 @@ export const openSessionInCmux = async (
   timing?: SwitchTiming,
 ): Promise<void> => {
   const { exec } = require('child_process');
-  const command = `cd "${projectPath}" && ${buildResumeCommand(sessionId, accountLabel, projectPath)}`;
 
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
@@ -3132,10 +3137,10 @@ export const openSessionInCmux = async (
       // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
       const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
       if (!treeOutput) {
-        // cmux did not answer (socket access denied, or not running). The
-        // session is running, so no resume command: a second process on
-        // its transcript. Say that nothing was switched.
-        reportSwitchMiss('cmux');
+        // cmux did not answer (socket access denied, or not running). No
+        // resume command: the session may still be running, and a second
+        // process must not write its transcript. Say what to check instead.
+        noteSwitchNotice(CMUX_NO_ANSWER_MESSAGE);
         exec('osascript -e \'tell application "cmux" to activate\'');
         return;
       }

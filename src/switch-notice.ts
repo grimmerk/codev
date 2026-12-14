@@ -134,8 +134,9 @@ export const countAppProcesses = (psComm: string, terminal: string): number | nu
  * the app running, the likely reason is that the session lives in a copy
  * AppleScript does not reach — say so, since only the user can fix it.
  *
- * It offers no resume command: the session is still running, and a second
- * `claude --resume` of it would be another process writing the same
+ * It offers no resume command: the session was running when CodeV last
+ * looked (the row can lag a tab that just closed), and while it runs a
+ * second `claude --resume` of it would be another process writing the same
  * transcript (the rule `refusesTerminalResume` keeps).
  */
 export const switchMissedMessage = (terminal: string, processes: number | null): string => {
@@ -144,7 +145,7 @@ export const switchMissedMessage = (terminal: string, processes: number | null):
     processes !== null && processes > 1
       ? ` ${processes} ${name} processes are running, and macOS scripting reaches only one of them; quit the ones you do not use.`
       : '';
-  return `Could not find this session's tab in ${name}, so nothing was switched. The session is still running, in a tab CodeV could not reach.${why}`;
+  return `Could not find this session's tab in ${name}, so nothing was switched. CodeV last saw this session running, in a tab it could not reach.${why}`;
 };
 
 /** Call when a switch script printed `not found`. Never throws. */
@@ -163,6 +164,14 @@ export const noteSwitchMissed = (terminal: string, processes: number | null): vo
  */
 export const TERMINAL_GONE_SWITCH_MESSAGE =
   "This session's terminal is closed, so there is no tab to switch to; nothing was switched. Right-click the row to stop the process, then resume it.";
+
+/**
+ * The banner when cmux gives CodeV no tree to search (`cmux tree --all`
+ * printed nothing): its socket refused CodeV, or cmux is not running. Only
+ * the user can fix either, so say what to check; nothing is copied.
+ */
+export const CMUX_NO_ANSWER_MESSAGE =
+  "cmux did not answer, so nothing was switched. Check that cmux is running and that its socket mode (cmux Settings) allows automation: 'automation' or 'allowAll'.";
 
 /**
  * Any other one-line notice from the switch path, already worded (a
