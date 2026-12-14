@@ -312,6 +312,28 @@ describe('resolveForegroundOutcome: the tab must be in the app copy in front', (
     }
   });
 
+  it('reads the app in front at the key press, before the tab and the process scan', async () => {
+    const order: string[] = [];
+    await resolveForegroundOutcome(
+      deps({
+        frontmostPid: async () => {
+          order.push('frontmostPid');
+          return 900;
+        },
+        appPidOf,
+        runScript: async () => {
+          order.push('runScript');
+          return `/dev/ttys001${US}✳ Fix${US}/work/app\n`;
+        },
+        liveSessions: async () => {
+          order.push('liveSessions');
+          return [A, B, C];
+        },
+      }),
+    );
+    expect(order).toEqual(['frontmostPid', 'runScript', 'liveSessions']);
+  });
+
   it("does not check CodeV's own Term tab: its shell is CodeV's child", async () => {
     const out = await resolveForegroundOutcome(
       deps({

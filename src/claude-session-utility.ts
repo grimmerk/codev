@@ -61,7 +61,7 @@ import {
   titleMatchesFirst,
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
-import { readProcessesAsync } from './cli/session-self';
+import { readProcessesAsync, sharedProcessListing } from './cli/session-self';
 import { createLastAssistantReader } from './last-assistant';
 import {
   EnrichmentState,
@@ -91,14 +91,16 @@ import { countAppProcesses, noteSwitchKilled, noteSwitchMissed } from './switch-
  * the case where AppleScript cannot reach the session at all.
  */
 const reportSwitchMiss = (terminal: string, resumeCopied: boolean): void => {
-  const { execFile } = require('child_process');
-  execFile(
-    'ps',
-    ['-Ao', 'comm='],
-    { encoding: 'utf-8', timeout: 3000, maxBuffer: 16 * 1024 * 1024 },
-    (err: unknown, out: string) =>
-      noteSwitchMissed(terminal, err ? null : countAppProcesses(out || '', terminal), resumeCopied),
-  );
+  // The shared listing (`ps -axo pid=,ppid=,lstart=,comm=`), not a `ps` of its own.
+  sharedProcessListing(3000)
+    .then((ran) =>
+      noteSwitchMissed(
+        terminal,
+        ran.error ? null : countAppProcesses(ran.stdout, terminal),
+        resumeCopied,
+      ),
+    )
+    .catch(() => noteSwitchMissed(terminal, null, resumeCopied));
 };
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';

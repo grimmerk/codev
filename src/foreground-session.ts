@@ -362,6 +362,10 @@ const errText = (e: unknown): string =>
 export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Outcome> => {
   let terminal: ForegroundTerminal;
   let tab: FocusedTab | null;
+  // The app in front when the key was pressed: asked now, beside the bundle
+  // id, not after the tab read and the process scan — a focus change in
+  // between would make a right tab look like another copy's.
+  let frontAtPress: Promise<number | null> | null = null;
   if (deps.codevFocused()) {
     if (!deps.codevOnTermTab()) return { kind: 'codev-not-term' };
     terminal = 'codev';
@@ -381,6 +385,7 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
     if (!tty) return noShell;
     tab = { tty, title: null, cwd: null };
   } else {
+    if (deps.frontmostPid && deps.appPidOf) frontAtPress = deps.frontmostPid().catch(() => null);
     const bundleId = await deps.frontmostBundleId().catch(() => null);
     const known = bundleId ? TERMINAL_BUNDLE_IDS[bundleId] : undefined;
     if (!known) return { kind: 'not-a-terminal', app: bundleId };
@@ -410,10 +415,10 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
   }
   const resolution = resolveForegroundSession(tab, live, titles);
   if (resolution.kind !== 'found') return { kind: 'unresolved', terminal, resolution };
-  if (terminal !== 'codev' && deps.frontmostPid && deps.appPidOf) {
+  if (terminal !== 'codev' && frontAtPress && deps.appPidOf) {
     // Unknown on either side → no verdict, and the copy goes ahead as before.
     const [frontPid, tabAppPid] = await Promise.all([
-      deps.frontmostPid().catch(() => null),
+      frontAtPress,
       deps.appPidOf(resolution.session.pid).catch(() => null),
     ]);
     if (frontPid && tabAppPid && frontPid !== tabAppPid) {

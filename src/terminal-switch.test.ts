@@ -193,7 +193,10 @@ describe('switch script: bulk read first, per-item loop only as fallback', () =>
   });
 });
 
-describe('switch script: only a match brings the app forward', () => {
+describe('switch script: only a match activates the app', () => {
+  // (That every focus action sits inside a match is the bulk test above,
+  // "a bulk match is read again and brought forward only if it still matches",
+  // and the loops focus only inside their `if`.)
   // Measured 2026-12-15: with three Ghostty processes, AppleScript reached a
   // copy that did not hold the session. The script found nothing, but its
   // opening `activate` had already raised that copy's front window — another

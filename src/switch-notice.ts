@@ -109,14 +109,18 @@ export const createPendingNotice = (
   };
 };
 
-/** The part of each app's executable path that `ps -Ao comm=` prints. */
+/** The part of each app's executable path that `ps`'s `comm` column prints. */
 const APP_EXECUTABLES: Record<string, string> = {
   ghostty: '/Ghostty.app/Contents/MacOS/',
   iterm2: '/iTerm.app/Contents/MacOS/',
   'terminal.app': '/Terminal.app/Contents/MacOS/',
 };
 
-/** How many processes of `terminal` a `ps -Ao comm=` listing holds; null for an app it does not know. */
+/**
+ * How many processes of `terminal` a process listing holds (any listing whose
+ * lines end in `comm`, such as the shared `pid= ppid= lstart= comm=` one);
+ * null for an app it does not know.
+ */
 export const countAppProcesses = (psComm: string, terminal: string): number | null => {
   const marker = APP_EXECUTABLES[terminal.toLowerCase()];
   if (!marker) return null;

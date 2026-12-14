@@ -105,7 +105,7 @@ import {
   resolveForegroundOutcome,
 } from './foreground-session';
 import { appAncestorPid, parseProcessTable } from './process-tree';
-import { runProcessListing } from './cli/session-self';
+import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
@@ -2536,7 +2536,7 @@ const trayToggleEvtHandler = async () => {
           Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
           null,
         appPidOf: async (pid) => {
-          const ran = await runProcessListing(5000);
+          const ran = await sharedProcessListing(5000);
           return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
         },
       });
