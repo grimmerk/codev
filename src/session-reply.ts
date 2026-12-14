@@ -646,13 +646,21 @@ export const deliverReply = async (
         await deps.sleep(200);
         const between = await notForeground();
         if (between) return stopBeforeEnter(between);
-        const out = await deps.osascript(app === 'iterm2' ? buildITerm2EnterScript(tty) : buildGhosttyEnterScript(tty));
-        if (out === 'sent') return sent;
-        return {
+        // The text is in the prompt now: a failed Enter must say so, or a
+        // second send would submit both texts together.
+        const pastedNotSent = (why: string): ReplyResult => ({
           ok: false,
-          via: 'not-found',
-          message: `The text was pasted but Enter was NOT pressed: the ${APP_NAME[app]} tab with ${tty} could not be found again.`,
-        };
+          via: 'pasted-not-sent',
+          message: `The text was pasted but Enter was not pressed (${why}) — check the tab before sending again.`,
+        });
+        let out: string;
+        try {
+          out = await deps.osascript(app === 'iterm2' ? buildITerm2EnterScript(tty) : buildGhosttyEnterScript(tty));
+        } catch (err) {
+          return pastedNotSent((err as Error)?.message ?? String(err));
+        }
+        if (out === 'sent') return sent;
+        return pastedNotSent(`the ${APP_NAME[app]} tab with ${tty} could not be found again`);
       }
     }
   } catch (err) {

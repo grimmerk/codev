@@ -277,7 +277,7 @@ non-UUID id, for `HEAD` and for a commit of another session.
 - **Unit tests** (`src/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
   across chunk boundaries equals one forward read; a half-written last line; a line
   over the 4 MB limit; the text check; AppleScript escaping, evaluated by `osascript`;
-  the three reply scripts compile with hostile text in them; routing decisions; the
+  the reply scripts compile with hostile text in them; routing decisions; the
   send order of every path with fake dependencies.
 - **The pty path through a real pseudo-terminal**: a test writes the bytes
   `deliverReply` produces into a pty whose reader is in raw mode with bracketed paste
@@ -288,7 +288,10 @@ non-UUID id, for `HEAD` and for a commit of another session.
   recorded bytes were the bracketed paste followed by `\r` (in Terminal.app, in the
   same write). The injection text stayed text.
 - **Not verified live**: typing into a real Claude Code session (no real session was
-  used), and the cmux path (cmux was not running; unit tests only).
+  used), and the cmux path (cmux was not running; unit tests only). The byte capture
+  above predates splitting the iTerm2 and Ghostty scripts into a paste script and an
+  Enter script with a foreground check between them: the two scripts and the gap
+  between them have unit tests and compile, but were not run in the real apps.
 - **Real transcripts**: paging backwards over two of the largest transcripts on the
   machine gave exactly the items of one forward read (3,297 and 10,804 items).
 

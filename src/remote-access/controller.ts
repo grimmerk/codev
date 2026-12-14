@@ -93,8 +93,15 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   let server: http.Server | null = null;
   let serverPort = 0;
   let lastError = '';
-  // Enable / disable in progress: status reads leave the config alone meanwhile.
-  let changing = 0;
+  // Enable, disable, start and the cleanup retry each read the Serve status,
+  // act on it and save: they run one at a time, in call order, so one never
+  // acts on what another is changing.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const r = queue.then(fn, fn);
+    queue = r.catch(() => undefined);
+    return r;
+  };
 
   const save = (next: RemoteAccessConfig) => {
     writeRemoteAccessConfig(next, configPath);
@@ -154,9 +161,11 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   const getState = async (): Promise<RemoteAccessState> => {
     const { bin, self } = await tailscaleInfo();
     const running = !!self && self.backendState === 'Running';
-    if (bin && running && changing === 0) {
-      await retryPendingCleanup(bin);
-      refreshDnsName(self?.dnsName);
+    if (bin && running) {
+      await serial(async () => {
+        await retryPendingCleanup(bin);
+        refreshDnsName(self?.dnsName);
+      });
     }
     const entry = bin && running ? await serveEntry(bin, cfg.httpsPort, cfg.localPort) : null;
     const dns = self?.dnsName || cfg.dnsName;
@@ -213,7 +222,8 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   /**
    * Retry the removals that failed earlier. An entry that is gone, or no
    * longer ours, leaves the list; so does the one remote access serves now.
-   * Never throws.
+   * Only the entries handled here leave it: one added meanwhile stays.
+   * Run inside `serial`. Never throws.
    */
   async function retryPendingCleanup(bin: string): Promise<void> {
     const before = cfg.pendingCleanup;
@@ -228,16 +238,14 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
         left.push(t);
       }
     }
-    if (left.length !== before.length) save({ ...cfg, pendingCleanup: left });
+    const done = before.filter((t) => !left.includes(t));
+    if (done.length) {
+      save({ ...cfg, pendingCleanup: cfg.pendingCleanup.filter((t) => !done.some((d) => sameServeTarget(d, t))) });
+    }
   }
 
   const enable = async (opts: EnableOptions = {}): Promise<RemoteAccessState> => {
-    changing++;
-    try {
-      await enableInner(opts);
-    } finally {
-      changing--;
-    }
+    await serial(() => enableInner(opts));
     return getState();
   };
 
@@ -325,27 +333,29 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   };
 
   const disable = async (): Promise<RemoteAccessState> => {
-    lastError = '';
-    changing++;
-    try {
-      let pendingCleanup = cfg.pendingCleanup;
-      try {
-        const bin = findBin();
-        if (bin) await removeOurEntry(bin, cfg.httpsPort, cfg.localPort);
-      } catch (err: any) {
-        lastError = err?.message || String(err);
-        // Off in the config, but the entry may still be there: keep trying,
-        // or it proxies the tailnet to a port anyone on this Mac can take.
-        pendingCleanup = withServeTarget(pendingCleanup, { httpsPort: cfg.httpsPort, localPort: cfg.localPort });
-      }
-      // The token is kept, so turning it back on keeps paired devices working;
-      // "Rotate token" is what revokes them.
-      save({ ...cfg, enabled: false, pendingCleanup });
-      await stopServer();
-    } finally {
-      changing--;
-    }
+    await serial(disableInner);
     return getState();
+  };
+
+  const disableInner = async (): Promise<void> => {
+    lastError = '';
+    let pendingCleanup = cfg.pendingCleanup;
+    const current = { httpsPort: cfg.httpsPort, localPort: cfg.localPort };
+    try {
+      const bin = findBin();
+      if (bin) await removeOurEntry(bin, cfg.httpsPort, cfg.localPort);
+      // No CLI to remove it with now; retried once one is found again.
+      else if (cfg.enabled) pendingCleanup = withServeTarget(pendingCleanup, current);
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      // Off in the config, but the entry may still be there: keep trying,
+      // or it proxies the tailnet to a port anyone on this Mac can take.
+      pendingCleanup = withServeTarget(pendingCleanup, current);
+    }
+    // The token is kept, so turning it back on keeps paired devices working;
+    // "Rotate token" is what revokes them.
+    save({ ...cfg, enabled: false, pendingCleanup });
+    await stopServer();
   };
 
   const rotateToken = async (): Promise<RemoteAccessState> => {
@@ -359,7 +369,9 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
    * server is listening (if the port is taken, something else would get the
    * tailnet's requests), and only on a port nothing else holds.
    */
-  const start = async (): Promise<void> => {
+  const start = (): Promise<void> => serial(startInner);
+
+  const startInner = async (): Promise<void> => {
     cfg = readRemoteAccessConfig(configPath);
     if (!cfg.enabled) {
       if (cfg.pendingCleanup.length === 0) return;

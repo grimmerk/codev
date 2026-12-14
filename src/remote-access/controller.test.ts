@@ -50,9 +50,27 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
     }
     return { ok: false, stdout: '', stderr: 'unexpected' };
   };
-  const run = async (bin: string, args: string[]) => runSync(bin, args);
+  const run = async (bin: string, args: string[]) => {
+    if (args[2] === 'off' && fx.holdNextOff) {
+      const hold = fx.holdNextOff;
+      fx.holdNextOff = null;
+      fx.onHeld?.();
+      await hold;
+    }
+    return runSync(bin, args);
+  };
   // failOffs: how many `serve … off` calls fail next. dns: the Mac's MagicDNS name.
-  const fx = { serve, calls, run, runSync, failOffs: 0, dns: DNS };
+  // holdNextOff: the next async `off` waits for this promise (onHeld fires when it starts waiting).
+  const fx = {
+    serve,
+    calls,
+    run,
+    runSync,
+    failOffs: 0,
+    dns: DNS,
+    holdNextOff: null as Promise<void> | null,
+    onHeld: null as (() => void) | null,
+  };
   return fx;
 };
 
@@ -402,6 +420,94 @@ describe('remote access controller', () => {
       }
       expect(offCalls(ts)).toBe(offs);
       expect(ts.serve.Web[`${DNS}:8443`].Handlers['/'].Proxy).toBe('http://127.0.0.1:1234');
+    });
+
+    /** Hold the next async `off`; resolves `held` once a caller is waiting on it. */
+    const holdOff = (ts: ReturnType<typeof fakeTailscale>) => {
+      let release = () => undefined as void;
+      ts.holdNextOff = new Promise<void>((r) => (release = r));
+      const held = new Promise<void>((r) => (ts.onHeld = r));
+      return { release: () => release(), held };
+    };
+    const settle = (ms = 100) => new Promise((r) => setTimeout(r, ms));
+
+    it('a retry under way and a turn-on with the same ports: the entry survives', async () => {
+      const ts = fakeTailscale();
+      const c = make(ts);
+      const localPort = await freePort();
+      await c.enable({ localPort, httpsPort: 8443 });
+      ts.failOffs = 2;
+      await c.disable(); // marker {8443, localPort}, entry still there
+      const h = holdOff(ts);
+      const reading = c.getState(); // its retry reads "ours" and is about to remove it
+      await h.held;
+      const turningOn = c.enable({ localPort, httpsPort: 8443 });
+      await settle(); // without serialising, the enable finishes here and keeps the entry
+      h.release();
+      const [, st] = await Promise.all([reading, turningOn]);
+      expect(st.enabled).toBe(true);
+      expect(st.listening).toBe(true);
+      expect(st.serve).toBe('ours');
+      expect(ts.serve.TCP['8443']).toBeDefined();
+    });
+
+    it('a retry under way never drops a marker a concurrent turn-off adds', async () => {
+      const ts = fakeTailscale();
+      const c = make(ts);
+      const localPort = await freePort();
+      await c.enable({ localPort, httpsPort: 8443 });
+      ts.failOffs = 2;
+      await c.disable(); // marker A = {8443, localPort}
+      await c.enable({ localPort, httpsPort: 8444 }); // A removed on the move
+      ts.serve.TCP['8443'] = { HTTPS: true }; // ...and left behind again (hand-made)
+      ts.serve.Web[`${DNS}:8443`] = { Handlers: { '/': { Proxy: `http://127.0.0.1:${localPort}` } } };
+      fs.writeFileSync(cfgFile(), JSON.stringify({ ...c.config(), pendingCleanup: [{ httpsPort: 8443, localPort }] }));
+      await c.stop();
+      const c2 = make(ts);
+      ts.failOffs = 1; // start's retry of A fails: A stays
+      await c2.start();
+      expect(c2.config().pendingCleanup).toEqual([{ httpsPort: 8443, localPort }]);
+      const h = holdOff(ts);
+      const reading = c2.getState(); // retry of A, held at its `off`
+      await h.held;
+      ts.failOffs = 3; // the turn-off's removal of 8444 fails, and so do the retries after it
+      const turningOff = c2.disable();
+      await settle();
+      h.release();
+      await Promise.all([reading, turningOff]);
+      // No entry of ours is left without a marker.
+      const pending = c2.config().pendingCleanup.map((t) => t.httpsPort);
+      for (const port of ['8443', '8444']) {
+        if (ts.serve.TCP[port]) expect(pending).toContain(Number(port));
+      }
+      expect(readRemoteAccessConfig(cfgFile()).pendingCleanup).toEqual(c2.config().pendingCleanup);
+    });
+
+    it('a turn-off with no tailscale CLI found records the entry for later', async () => {
+      const ts = fakeTailscale();
+      let bin: string | null = BIN;
+      const c = (ctl = createRemoteAccessController({
+        configPath: cfgFile(),
+        findBin: () => bin,
+        run: ts.run,
+        runSync: ts.runSync,
+        log: () => undefined,
+        server: {
+          listSessions: async () => [],
+          readSession: async () => null,
+          reply: async () => ({ ok: false, via: 'none', message: '' }),
+          replyAvailable: () => false,
+        },
+      }));
+      const localPort = await freePort();
+      await c.enable({ localPort, httpsPort: 8443 });
+      bin = null;
+      await c.disable();
+      expect(readRemoteAccessConfig(cfgFile()).pendingCleanup).toEqual([{ httpsPort: 8443, localPort }]);
+      bin = BIN;
+      await c.getState();
+      expect(ts.serve.TCP['8443']).toBeUndefined();
+      expect(c.config().pendingCleanup).toEqual([]);
     });
 
     it('never removes the entry remote access is serving through', async () => {

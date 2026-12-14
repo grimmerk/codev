@@ -414,16 +414,26 @@ describe('deliverReply', () => {
     }
   });
 
-  it('iTerm2 and Ghostty: a tab gone between the paste and the Enter is reported as pasted, not sent', async () => {
-    const deps = fakeDeps({
-      terminalOf: async () => 'ghostty',
-      osascript: async (s) => (s.includes('input text') ? 'pasted' : 'not found'),
-    });
-    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
-      ok: false,
-      via: 'not-found',
-      message: expect.stringMatching(/pasted but Enter was NOT pressed/),
-    });
+  it('iTerm2 and Ghostty: an Enter that fails after the paste says the text is already in', async () => {
+    for (const terminal of ['iterm2', 'ghostty']) {
+      const isPaste = (s: string) => s.includes('input text') || s.includes('newline no');
+      for (const enter of [
+        async () => 'not found',
+        async () => {
+          throw new Error('AppleEvent timed out');
+        },
+      ]) {
+        const deps = fakeDeps({
+          terminalOf: async () => terminal,
+          osascript: async (s) => (isPaste(s) ? 'pasted' : enter()),
+        });
+        expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+          ok: false,
+          via: 'pasted-not-sent',
+          message: expect.stringMatching(/pasted but Enter was not pressed.*check the tab before sending again/),
+        });
+      }
+    }
   });
 
   it('sends nothing to a busy session until confirmed', async () => {
