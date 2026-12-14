@@ -23,9 +23,27 @@ export interface RemoteAccessConfig {
   /** Pairing secret; '' until remote access is first enabled. */
   token: string;
   allowedLogins: string[];
-  /** The Mac's MagicDNS name, captured at enable time. */
+  /** The Mac's MagicDNS name, captured at enable time and refreshed at start. */
   dnsName: string;
+  /**
+   * Serve entries CodeV turned off in its config but could not remove from
+   * Tailscale (the CLI failed). Retried until removed or no longer CodeV's.
+   */
+  pendingCleanup: ServeTarget[];
 }
+
+/** One Serve entry: the tailnet HTTPS port and the loopback port it proxies to. */
+export interface ServeTarget {
+  httpsPort: number;
+  localPort: number;
+}
+
+export const sameServeTarget = (a: ServeTarget, b: ServeTarget): boolean =>
+  a.httpsPort === b.httpsPort && a.localPort === b.localPort;
+
+/** `list` with `t` added once. Pure. */
+export const withServeTarget = (list: ServeTarget[], t: ServeTarget): ServeTarget[] =>
+  list.some((x) => sameServeTarget(x, t)) ? list : [...list, { httpsPort: t.httpsPort, localPort: t.localPort }];
 
 export const defaultRemoteAccessConfig = (): RemoteAccessConfig => ({
   enabled: false,
@@ -34,6 +52,7 @@ export const defaultRemoteAccessConfig = (): RemoteAccessConfig => ({
   token: '',
   allowedLogins: [],
   dnsName: '',
+  pendingCleanup: [],
 });
 
 /** `CODEV_REMOTE_ACCESS_CONFIG` points a dev or test run at another file. */
@@ -43,8 +62,10 @@ export const getRemoteAccessConfigPath = (): string =>
 
 export const newToken = (): string => randomBytes(32).toString('base64url');
 
-const portOr = (v: unknown, fallback: number): number =>
-  typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535 ? v : fallback;
+const isPort = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535;
+
+const portOr = (v: unknown, fallback: number): number => (isPort(v) ? v : fallback);
 
 /** Parse leniently: a missing or bad field takes its default. */
 export const normalizeRemoteAccessConfig = (raw: unknown): RemoteAccessConfig => {
@@ -60,6 +81,14 @@ export const normalizeRemoteAccessConfig = (raw: unknown): RemoteAccessConfig =>
       ? r.allowedLogins.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
       : [],
     dnsName: typeof r.dnsName === 'string' ? r.dnsName : '',
+    pendingCleanup: Array.isArray(r.pendingCleanup)
+      ? r.pendingCleanup.reduce<ServeTarget[]>((acc, x) => {
+          const t = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+          return isPort(t.httpsPort) && isPort(t.localPort)
+            ? withServeTarget(acc, { httpsPort: t.httpsPort, localPort: t.localPort })
+            : acc;
+        }, [])
+      : [],
   };
 };
 
