@@ -136,6 +136,8 @@ subagent:  the same events, with "agent_id" in the input
 
 The rule, in the script: on `PostToolBatch`, read the status file with bash's own `read` (no process). Unless it says `needs-attention` and was raised by the same agent (`agent_id` of the event equals the file's `agent`; both empty for the main thread), exit without writing. Otherwise write `working`. Why the agent check: a background subagent keeps running tool batches while the main thread waits for an answer, and the main thread keeps working while a background subagent waits; neither must clear the other's request. Why nothing but `needs-attention` is touched: a background subagent's batch can arrive after the main thread's `Stop` (seen in the measurement above), and it must not turn an idle session back to working. A `needs-attention` without an `agent` field (written by the app's startup scan, or by the hook before this change) counts as the main thread's.
 
+Between that read and the write the script runs `date`, a process start that can take hundreds of ms on a loaded machine, and another hook of the same session can write meanwhile: a subagent's new `needs-attention` (the main thread's batch then overwrote it with `working`), or a `SessionEnd` (the `mv` put the file back). So right before the temp file is written, the script reads the first line again, with the same builtin `read`, and writes only if it is still the line it read first. A skip starts no process after `date`, writes no temp file and runs no `mv`. What is left is the time between that second read and the `mv` (one builtin `printf` and the `mv`'s own start); closing it would need a lock, which costs processes. Tested with a `date` that does the other write: `src/session-status-hooks.test.ts`.
+
 `agent_id` is read only from the part of the input before `"hook_event_name"`, where Claude Code puts it: the tool calls come after it and may hold a key of the same name.
 
 Known limits:
@@ -178,11 +180,13 @@ For each event (Stop, UserPromptSubmit, etc.):
 
 Every account's `settings.json` gets the same treatment, so the migration in step 3 runs for both accounts at the first start of a version that has it, and does nothing after.
 
+A file the installer does not understand is left as it is, like one that does not parse: a root that is not an object (`null`, a list), a `hooks` value that is not an object, or a value for one of its events that is not a list (`null` counts as absent and is filled in, as before). Each account is tried on its own: one that cannot be written (a read-only directory) does not stop the accounts after it, and the first such error is thrown after the loop, so Reinstall still reports it; at app start and when the toggle is turned on, the error is logged and the status watcher starts anyway. Before, a `null` root or a non-list event value threw out of the loop and the accounts after it got no hook.
+
 ### Disable behavior
 
 When user disables in Settings:
 1. Remove our hooks (either script) from **every** key of `settings.hooks`, not only the events this build registers: a newer build may have registered one this build does not know. Another tool's hook in the same entry stays.
-2. Delete `~/.claude/codev-status-hook.sh` and `~/.claude/codev-status-hook-batch.sh`
+2. Delete `~/.claude/codev-status-hook.sh` and `~/.claude/codev-status-hook-batch.sh` — only if every account was unregistered cleanly. When one could not be read, parsed or written (a read-only `settings.json`, or one in a directory CodeV may not enter; only a file that is not there counts as clean), both scripts stay and the failure is logged: a registration pointing at a deleted script would fail on every event of that account, while a script left on disk does no harm. Turning Session Status off again once the file can be written finishes the job.
 3. Delete the `~/.claude/codev-status/` directory
 
 ### Older CodeV versions side by side (or after a downgrade)
@@ -266,7 +270,7 @@ All operations are O(n) or better (n = number of active sessions):
 
 Two mechanisms prevent status files from growing indefinitely:
 1. **SessionEnd hook** — removes `{sessionId}.json` when session ends normally
-2. **cleanupStaleStatuses()** — runs on each `get-session-statuses` call (startup + window focus), deletes files for sessions no longer in active set (handles crash/SIGKILL cases)
+2. **cleanupStaleStatuses()** — runs on each `get-session-statuses` call (startup + window focus), deletes files for sessions no longer in active set (handles crash/SIGKILL cases). It also deletes a hook's temp file (`.<session>.<pid>.tmp`) older than a minute: one is left when the hook is killed between writing it and the `mv`. A younger one may be a write in progress.
 
 ### Architecture note: `get-session-statuses` and duplicate detection
 
