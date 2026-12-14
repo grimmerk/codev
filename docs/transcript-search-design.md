@@ -235,8 +235,11 @@ So `text:` is a **separate result mode**:
    same compiled matcher the prompt search uses (`queryTargetOf` in
    `claude-session-utility.ts` builds the target for both), and returns sessions in score
    order with their snippets.
-3. The renderer applies `is:` (only it knows what is live and pinned), keeps the index's order,
-   and shows a status line: how many sessions, how fresh the index is, or why the search is
+3. The renderer applies `is:` and `group:` (only it knows what is live and pinned, and the pin
+   groups), keeps the index's order. Both filter the index's first page of sessions (the
+   search's limit, 100), so a narrow `is:` or `group:` whose matches rank below that page
+   shows fewer sessions than exist — a known limit of filtering after the index. It also
+   shows a status line: how many sessions, how fresh the index is, or why the search is
    unavailable. The plain search's "title hits first" ordering does not apply here: a
    full-text result is ordered by how well a message matched, which is the point of the mode.
    A `text:` query typed before the first background build has finished starts that build and

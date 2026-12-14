@@ -157,6 +157,16 @@ TMPFILE="$STATUS_DIR/.$SESSION_ID.$$.tmp"
 # so that only that agent's PostToolBatch clears it (see above).
 OWNER_FIELD=''
 [ "$STATUS" = needs-attention ] && OWNER_FIELD=",\\"agent\\":\\"$AGENT\\""
+# PostToolBatch: another hook of this session (a subagent's new request, a
+# SessionEnd) may have written since the read above, while date ran. Write
+# only if the file still holds the line read then. A builtin read, before
+# the temp file: a skip starts no process after date, and leaves nothing to
+# remove.
+if [ "$EVENT" = PostToolBatch ]; then
+  AGAIN=''
+  [ -f "$STATUS_FILE" ] && IFS= read -r AGAIN < "$STATUS_FILE"
+  [ "$AGAIN" = "$LINE" ] || exit 0
+fi
 # printf, not echo: an echo that expands backslash escapes (xpg_echo, as in
 # sh mode) would turn the cwd's \\\\ into one backslash.
 printf '%s\\n' "{\\"status\\":\\"$STATUS\\"$OWNER_FIELD,\\"timestamp\\":$NOW,\\"cwd\\":\\"$CWD\\"}" > "$TMPFILE"
@@ -270,6 +280,24 @@ const withoutCommands = (
   return { list, removed };
 };
 
+const isPlainObject = (v: unknown): boolean =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Why a parsed settings.json is not a shape the installer may edit, or ''
+ * when it is: the root must be an object, `hooks` absent or an object, and
+ * each event this build registers absent or a list. `null` counts as
+ * absent, as it always has: the installer fills it in.
+ */
+const settingsShapeProblem = (settings: unknown): string => {
+  if (!isPlainObject(settings)) return 'its root is not an object';
+  const hooks = (settings as any).hooks;
+  if (hooks === undefined || hooks === null) return '';
+  if (!isPlainObject(hooks)) return '"hooks" is not an object';
+  const odd = HOOK_EVENTS.find((e) => hooks[e] != null && !Array.isArray(hooks[e]));
+  return odd ? `"hooks.${odd}" is not a list` : '';
+};
+
 /**
  * Merge our hook into one account's settings.json (idempotent). `scriptPath`
  * is the main script registered: always `HOOK_SCRIPT_PATH` in the app; a
@@ -288,6 +316,17 @@ export const installHookIntoSettings = (
       settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
     }
   } catch {
+    return;
+  }
+
+  // A file of another shape is left as it is, like one that does not parse:
+  // a root that is not an object (`null`, a list), or a `hooks` value, or
+  // one event's value, that is not what Claude Code reads (`null` there
+  // counts as absent). Rewriting it
+  // would mean guessing what its writer meant.
+  const shapeProblem = settingsShapeProblem(settings);
+  if (shapeProblem) {
+    console.warn(`[session-status] not changing ${settingsPath}: ${shapeProblem}`);
     return;
   }
 
@@ -333,14 +372,23 @@ export const installHookIntoSettings = (
 /**
  * Write both scripts (when they differ) and register them in each
  * settings.json. The scripts come first, so a registration never points at
- * a file that is not there yet.
+ * a file that is not there yet. One account that cannot be written does not
+ * stop the others: each is tried, and the first failure is thrown after the
+ * loop (Settings → Reinstall reports it).
  */
 export const installHooksAt = (scriptPath: string, settingsPaths: string[]): void => {
   writeScript(scriptPath);
   writeScript(batchScriptPathFor(scriptPath));
+  let firstError: unknown;
   for (const settingsPath of settingsPaths) {
-    installHookIntoSettings(settingsPath, scriptPath);
+    try {
+      installHookIntoSettings(settingsPath, scriptPath);
+    } catch (err) {
+      console.error(`[session-status] could not register the hook in ${settingsPath}:`, err);
+      firstError ??= err;
+    }
   }
+  if (firstError !== undefined) throw firstError;
 };
 
 /**
@@ -355,16 +403,26 @@ export const installHooks = (): void => {
 /**
  * Remove our hooks from one account's settings.json: either script, under
  * EVERY event key, not only the ones this build registers — a newer build
- * may have registered one this build does not know.
+ * may have registered one this build does not know. Returns false when a
+ * registration may be left: the file could not be read, parsed or written.
  */
 export const removeHookFromSettings = (
   settingsPath: string,
   scriptPath: string = HOOK_SCRIPT_PATH,
-): void => {
+): boolean => {
   try {
-    if (!fs.existsSync(settingsPath)) return;
-    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-    if (!settings.hooks || typeof settings.hooks !== 'object') return;
+    // Only a file that is not there is clean: existsSync also says false for
+    // one it may not read (a directory without search permission).
+    let settings: any;
+    try {
+      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return true;
+      throw err;
+    }
+    // Not an object, or no hooks object: Claude Code finds no hook of ours.
+    if (!isPlainObject(settings)) return true;
+    if (!settings.hooks || typeof settings.hooks !== 'object') return true;
 
     const ours = new Set([scriptPath, batchScriptPathFor(scriptPath)]);
     let modified = false;
@@ -386,13 +444,29 @@ export const removeHookFromSettings = (
       backupSettings(settingsPath);
       writeFileAtomic(settingsPath, JSON.stringify(settings, null, 2));
     }
-  } catch {}
+    return true;
+  } catch (err) {
+    console.error(`[session-status] could not unregister the hook from ${settingsPath}:`, err);
+    return false;
+  }
 };
 
-/** Unregister both scripts from each settings.json, then delete them. */
+/**
+ * Unregister both scripts from each settings.json, then delete them — only
+ * when every account unregistered cleanly. A registration left behind (a
+ * read-only settings.json) pointing at a deleted script would fail on every
+ * event; a script kept on disk does no harm.
+ */
 export const removeHooksAt = (scriptPath: string, settingsPaths: string[]): void => {
+  let clean = true;
   for (const settingsPath of settingsPaths) {
-    removeHookFromSettings(settingsPath, scriptPath);
+    if (!removeHookFromSettings(settingsPath, scriptPath)) clean = false;
+  }
+  if (!clean) {
+    console.error(
+      `[session-status] keeping ${scriptPath} and its batch script: a settings.json may still register them`,
+    );
+    return;
   }
   try { fs.unlinkSync(scriptPath); } catch {}
   try { fs.unlinkSync(batchScriptPathFor(scriptPath)); } catch {}
@@ -790,16 +864,29 @@ export const scanInitialStatuses = async (
 /**
  * Clean up stale status files for sessions that are no longer active.
  * Call on startup to prevent accumulation from crashed sessions or missing SessionEnd hooks.
+ * Also removes a hook's temp file (`.<session>.<pid>.tmp`) older than a
+ * minute: one is left when the hook is killed between writing it and the mv.
  */
-export const cleanupStaleStatuses = (activeSessionIds: Set<string>): void => {
+export const cleanupStaleStatuses = (
+  activeSessionIds: Set<string>,
+  statusDir: string = STATUS_DIR,
+): void => {
   try {
-    if (!fs.existsSync(STATUS_DIR)) return;
-    for (const file of fs.readdirSync(STATUS_DIR)) {
+    if (!fs.existsSync(statusDir)) return;
+    for (const file of fs.readdirSync(statusDir)) {
+      if (file.startsWith('.') && file.endsWith('.tmp')) {
+        const tmp = path.join(statusDir, file);
+        try {
+          // A younger one may be a hook's write in progress.
+          if (Date.now() - fs.statSync(tmp).mtimeMs > 60_000) fs.unlinkSync(tmp);
+        } catch {}
+        continue;
+      }
       if (!file.endsWith('.json')) continue;
       const sessionId = file.replace('.json', '');
       if (!activeSessionIds.has(sessionId)) {
         console.log(`[session-status] cleanup: removing stale status file ${file}`);
-        try { fs.unlinkSync(path.join(STATUS_DIR, file)); } catch (err) {
+        try { fs.unlinkSync(path.join(statusDir, file)); } catch (err) {
           console.error(`[session-status] cleanup: failed to delete ${file}:`, err);
         }
       }
