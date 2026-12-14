@@ -35,6 +35,7 @@ const reg = (over: Partial<Registration> = {}): Registration => ({
   startedAt: 1793527200000,
   updatedAt: 1793527500000,
   messagingSocketPath: '/tmp/cc-socks/800.sock',
+  jobId: '',
   accountLabel: 'main',
   accountDir: '/Users/dev/.claude',
   ...over,

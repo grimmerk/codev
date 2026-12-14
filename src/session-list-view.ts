@@ -107,6 +107,10 @@ export interface LiveRowInfo {
   registered: boolean;
   /** Its terminal is closed, the process lives on (#94). */
   terminalGone?: boolean;
+  /** A background session (`claude --bg`): in no terminal tab. */
+  background?: boolean;
+  /** With `background`: the terminal an open `claude attach` viewer runs in. */
+  viewerTerminal?: string;
 }
 
 export interface BuildListViewArgs {

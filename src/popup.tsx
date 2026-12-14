@@ -21,6 +21,7 @@ import { hookHealthView } from './status-hook-health-view';
 import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
 import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
@@ -172,7 +173,7 @@ const PopupDefaultExample = ({
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
   const [sessionTerminalMode, setSessionTerminalMode] = useState('tab');
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
-  const [defaultSwitcherMode, setDefaultSwitcherMode] = useState('projects');
+  const [defaultSwitcherMode, setDefaultSwitcherMode] = useState<string>(FALLBACK_DEFAULT_TAB);
   const [showProjectsTab, setShowProjectsTabSetting] = useState(() => readShowProjectsTab(window.localStorage));
   const [rowDensity, setRowDensitySetting] = useState<RowDensity>(() => readRowDensity(window.localStorage));
   const [idePreference, setIdePreference] = useState('VSCode');
@@ -599,7 +600,7 @@ const PopupDefaultExample = ({
       if (preview) setSessionPreview(preview);
     });
     window.electronAPI.getDefaultSwitcherMode().then((mode: string) => {
-      setDefaultSwitcherMode(mode || 'projects');
+      setDefaultSwitcherMode(normalizeDefaultTab(mode));
     });
     window.electronAPI.getIDEPreference().then((ide: string) => {
       setIdePreference(ide || 'VSCode');

@@ -15,6 +15,19 @@ export const terminalBadgeOf = (
     ? terminal
     : null;
 
+/**
+ * A background session's (`claude --bg`) terminal badge: the terminal of
+ * its open `claude attach` viewer, or null when no viewer is open (the row
+ * then shows `BG` alone). Shown whatever the other rows use: here it says
+ * that a tab exists at all, which the status dot does not.
+ */
+export const backgroundViewerBadge = (
+  info: { background?: boolean; viewerTerminal?: string } | undefined,
+): string | null =>
+  info?.background && info.viewerTerminal && info.viewerTerminal !== 'unknown'
+    ? info.viewerTerminal
+    : null;
+
 /** True when the rows on screen name more than one terminal. */
 export const terminalsDiffer = (badges: Iterable<string | null>): boolean => {
   const seen = new Set<string>();
