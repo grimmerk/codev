@@ -158,6 +158,7 @@ import {
 } from './transcript-index-service';
 import { isLaunchTerminal } from './launch-terminals';
 import { planTermRun, shellSettled, TermRunResult } from './term-run';
+import { SURFACE } from './ui-tokens';
 import {
   runTranscriptArchiveNow,
   setTranscriptArchiveEnabled,
@@ -622,7 +623,8 @@ const createAIAssistantWindow = (): BrowserWindow => {
     fullscreenable: false,
     resizable: true,
     // Solid background
-    backgroundColor: '#2d2d2d', // Pre-paint with background color
+    // Painted before the page loads: the same colour as ai-assistant.html.
+    backgroundColor: SURFACE.base,
     opacity: 1.0,
     // Always on top to ensure visibility
     alwaysOnTop: true,
