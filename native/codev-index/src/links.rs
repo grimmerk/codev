@@ -767,6 +767,11 @@ mod tests {
         let lq = parse_link_query("https://acme.slack.com/archives/C01ABCDEF/p1733812345123456");
         let (s, r) = link_context(res.as_bytes(), &[], &lq).unwrap();
         assert_eq!(&s[r], "1733812345.123456");
+        // A substring that only a key holds (a channel read): found in the text.
+        let read = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t1","content":"#deploys (C01ABCDEF): the deploy failed again"}]}}).to_string();
+        let (s, r) = link_context(read.as_bytes(), &[], &parse_link_query("c01abcdef")).unwrap();
+        assert_eq!(&s[r], "C01ABCDEF");
         // A substring: found where it was written.
         let t = json!({"type":"user","message":{"role":"user","content":"the docs at https://docs.example.com/page say so"}}).to_string();
         assert_eq!(context_of(&t, "docs.example").unwrap().0, "https://docs.example.com/page");

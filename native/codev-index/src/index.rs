@@ -1459,12 +1459,12 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         None => None,
     };
     // Where each session's transcript is, to read a link hit's line back for
-    // the words around the link. Archived copies are left out: reading one
-    // back means decompressing everything before the line.
+    // the words around the link. An archived session's key is its transcript
+    // path, which is gone (until a resume restores it): its archived copy is
+    // never decompressed for this, so its link lines show the link alone.
     let transcripts: HashMap<(&str, &str), &str> = state
         .files
         .iter()
-        .filter(|(_, fs)| !fs.archived)
         .map(|(p, fs)| ((fs.session_id.as_str(), fs.account.as_str()), p.as_str()))
         .collect();
     // With a text part and link parts, the snippets are shared between them.
