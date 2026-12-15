@@ -31,13 +31,14 @@ const FIRST_UPDATE_DELAY_MS = 20 * 1000;
 // A full first build of a ~7 GB corpus took 8 s on the reference machine;
 // this bounds a pathological run, not a normal one.
 const UPDATE_TIMEOUT_MS = 15 * 60 * 1000;
-const SEARCH_TIMEOUT_MS = 15 * 1000;
+const SEARCH_LIMITS = { timeoutMs: 15 * 1000, maxBuffer: 32 * 1024 * 1024 };
 const LOW_PRIORITY = 10; // nice value
 
 let binary: string | null = null;
 let indexDir = TRANSCRIPT_INDEX_DIR;
 let updating: ChildProcess | null = null;
-let searching: ChildProcess | null = null;
+/** The running search. `superseded` is set only by the newer search that kills it. */
+let searching: { child: ChildProcess; superseded: boolean } | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let lastUpdate: { at: number; ok: boolean; summary: string } | null = null;
 let accountsForUpdate: (() => { label: string; dir: string }[]) | null = null;
@@ -132,7 +133,7 @@ export const stopTranscriptIndexer = (): void => {
   if (timer) clearInterval(timer);
   timer = null;
   updating?.kill();
-  searching?.kill();
+  searching?.child.kill();
 };
 
 export type FullTextOutcome =
@@ -140,14 +141,35 @@ export type FullTextOutcome =
   | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string };
 
 /**
+ * Why a search that no newer one replaced was cut off, or null when the
+ * binary ended on its own (its stderr says why). Pure.
+ */
+const searchCutOff = (
+  error: Error & { code?: unknown; signal?: string | null; killed?: boolean },
+  limits: typeof SEARCH_LIMITS,
+): string | null => {
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return 'the results were too large to read — use a more specific search';
+  }
+  // execFile kills the process itself only for its timeout (and the buffer).
+  if (error.killed) {
+    return `it took longer than ${limits.timeoutMs / 1000} s and was stopped — try again, or use a more specific search`;
+  }
+  return error.signal ? `the codev-index process ended unexpectedly (${error.signal})` : null;
+};
+
+/**
  * Search the index. A newer call kills an older one still running; the older
  * one then resolves `cancelled`, and the renderer drops it anyway (it keeps
- * a sequence number), so a fast typist never waits on a stale process.
+ * a sequence number), so a fast typist never waits on a stale process. Only
+ * that is `cancelled`: a timeout, a crash or too much output is an `error`,
+ * which the renderer shows.
  */
 export const searchTranscriptIndex = (
   query: string,
   limit: number,
   links: string[] = [],
+  limits = SEARCH_LIMITS,
 ): Promise<FullTextOutcome> => {
   if (!binary) {
     return Promise.resolve({
@@ -157,18 +179,25 @@ export const searchTranscriptIndex = (
     });
   }
   if (searching) {
-    searching.kill();
+    searching.superseded = true;
+    searching.child.kill();
     searching = null;
   }
   return new Promise((resolve) => {
     const child = execFile(
       binary as string,
       searchArgs(indexDir, query, limit, 3, links),
-      { timeout: SEARCH_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
+      { timeout: limits.timeoutMs, maxBuffer: limits.maxBuffer },
       (error, stdout, stderr) => {
-        if (searching === child) searching = null;
-        if (child.killed || (error && (error as { signal?: string }).signal)) {
+        if (searching === run) searching = null;
+        if (run.superseded) {
           resolve({ ok: false, reason: 'cancelled', message: 'superseded' });
+          return;
+        }
+        const cutOff = error && searchCutOff(error, limits);
+        if (cutOff) {
+          console.log(`[transcript-search] search failed: ${cutOff}`);
+          resolve({ ok: false, reason: 'error', message: cutOff });
           return;
         }
         if (error) {
@@ -194,7 +223,8 @@ export const searchTranscriptIndex = (
         }
       },
     );
-    searching = child;
+    const run = { child, superseded: false };
+    searching = run;
   });
 };
 
