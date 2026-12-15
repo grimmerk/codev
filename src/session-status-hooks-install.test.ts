@@ -13,11 +13,12 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   batchScriptPathFor,
   checkHookHealth,
+  cleanupStaleStatuses,
   HOOK_SCRIPT,
   installHookIntoSettings,
   installHooksAt,
@@ -32,6 +33,8 @@ const OLD_SCRIPT = fs.readFileSync(
 );
 const OLD_EVENTS = ['Stop', 'UserPromptSubmit', 'PermissionRequest', 'SubagentStart', 'SessionEnd'];
 const EVENTS = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
+/** Events registered to the batch script, which no older CodeV rewrites. */
+const BATCH = ['PostToolBatch', 'Interrupt'];
 
 let home: string;
 let scriptPath: string;
@@ -112,16 +115,21 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A test may have made a directory read-only; rmSync needs to enter it.
+  for (const d of [path.dirname(mainSettings), path.dirname(workSettings)]) {
+    try { fs.chmodSync(d, 0o755); } catch {}
+  }
   fs.rmSync(home, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 describe('installHooksAt', () => {
-  it('registers PostToolBatch to the batch script and the rest to the main one', () => {
+  it('registers PostToolBatch and Interrupt to the batch script and the rest to the main one', () => {
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     expect(fs.readFileSync(batchPath, 'utf-8')).toBe(HOOK_SCRIPT);
     for (const p of [mainSettings, workSettings]) {
       for (const ev of EVENTS) {
-        expect(commands(p, ev)).toEqual([ev === 'PostToolBatch' ? batchPath : scriptPath]);
+        expect(commands(p, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
       }
     }
     expect(
@@ -154,11 +162,12 @@ describe('installHooksAt', () => {
     fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
     fs.writeFileSync(scriptPath, HOOK_SCRIPT, { mode: 0o755 });
     fs.writeFileSync(batchPath, HOOK_SCRIPT, { mode: 0o755 });
-    expect(health().accounts[0]).toMatchObject({ state: 'partial', missingEvents: ['PostToolBatch'] });
+    expect(health().accounts[0]).toMatchObject({ state: 'partial', missingEvents: BATCH });
 
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     for (const p of [mainSettings, workSettings]) {
       expect(commands(p, 'PostToolBatch')).toEqual(['/other/tool.sh', batchPath]);
+      expect(commands(p, 'Interrupt')).toEqual([batchPath]);
       expect(commands(p, 'Stop')).toEqual([scriptPath]);
       expect(readJson(p).model).toBe('opus');
     }
@@ -184,6 +193,56 @@ describe('installHooksAt', () => {
     expect(fs.statSync(batchPath).mode & 0o111).not.toBe(0);
     expect(fs.readdirSync(path.dirname(scriptPath)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
+
+  // A settings.json of a shape it does not know used to throw outside any
+  // try and stop the loop: the accounts after it got no hook.
+  it('leaves a settings.json of another shape alone and still installs the next account', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const odd = [
+      'null',
+      '[]',
+      JSON.stringify({ hooks: 'x' }),
+      JSON.stringify({ hooks: { Stop: { matcher: '' } } }),
+    ];
+    const oddPaths = odd.map((text, i) => {
+      const p = path.join(home, `.claude-odd${i}`, 'settings.json');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, text);
+      return p;
+    });
+    installHooksAt(scriptPath, [...oddPaths, workSettings]);
+    oddPaths.forEach((p, i) => {
+      expect(fs.readFileSync(p, 'utf-8')).toBe(odd[i]);
+      expect(fs.existsSync(`${p}.codev-bak`)).toBe(false);
+    });
+    for (const ev of EVENTS) {
+      expect(commands(workSettings, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
+    }
+  });
+
+  it('installs into a null hooks value or a null event, as into an absent one', () => {
+    writeJson(mainSettings, { model: 'opus', hooks: null });
+    writeJson(workSettings, { hooks: { Stop: null, PostToolBatch: null } });
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    for (const p of [mainSettings, workSettings]) {
+      for (const ev of EVENTS) {
+        expect(commands(p, ev)).toEqual([BATCH.includes(ev) ? batchPath : scriptPath]);
+      }
+    }
+    expect(readJson(mainSettings).model).toBe('opus');
+  });
+
+  it('registers the other accounts when one cannot be written, then reports it', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    writeJson(workSettings, { model: 'opus' });
+    writeJson(mainSettings, {});
+    // The first account's directory (not the scripts') is read-only: no
+    // temp file can be made beside its settings.json.
+    fs.chmodSync(path.dirname(workSettings), 0o555);
+    expect(() => installHooksAt(scriptPath, [workSettings, mainSettings])).toThrow();
+    expect(readJson(workSettings)).toEqual({ model: 'opus' });
+    expect(commands(mainSettings, 'Stop')).toEqual([scriptPath]);
+  });
 });
 
 describe('side by side with CodeV 1.0.102', () => {
@@ -208,6 +267,28 @@ describe('side by side with CodeV 1.0.102', () => {
     }
   });
 
+  // The old script would write `unknown` for Interrupt; registered to the
+  // batch script, a denied request still turns the session idle.
+  it('after the old app rewrites the main script, a denied request still turns idle', () => {
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    oldAppStarts();
+    expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
+    for (const p of [mainSettings, workSettings]) {
+      const sid = `i-${path.basename(path.dirname(p))}`;
+      const base = { session_id: sid, transcript_path: '/t.jsonl', cwd: '/p' };
+      fire(p, 'PermissionRequest', { ...base, hook_event_name: 'PermissionRequest' });
+      expect(status(sid)).toBe('needs-attention');
+      fire(p, 'Interrupt', {
+        ...base,
+        hook_event_name: 'Interrupt',
+        source: 'user',
+        reason: 'permission_denied',
+        via: 'terminal',
+      });
+      expect(status(sid)).toBe('idle');
+    }
+  });
+
   it('after the old app turns Session Status off, nothing points at a missing file', () => {
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     oldAppStarts();
@@ -215,6 +296,7 @@ describe('side by side with CodeV 1.0.102', () => {
     for (const p of [mainSettings, workSettings]) {
       // fire() throws for a registration whose file is gone.
       fire(p, 'PostToolBatch', { session_id: 'r1', cwd: '/p', tool_calls: [] });
+      fire(p, 'Interrupt', { session_id: 'r1', cwd: '/p', reason: 'stop' });
     }
     // With no status file, the batch script wrote nothing.
     expect(fs.existsSync(path.join(home, '.claude', 'codev-status'))).toBe(false);
@@ -236,6 +318,73 @@ describe('removeHooksAt', () => {
     expect(readJson(workSettings)).toEqual({});
     expect(fs.existsSync(scriptPath)).toBe(false);
     expect(fs.existsSync(batchPath)).toBe(false);
+  });
+
+  // Deleting the scripts while a settings.json still registers them makes
+  // every event of that account fail; a script left on disk does no harm.
+  it('keeps both scripts while a settings.json could not be unregistered', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    // The work account's directory is read-only (the scripts' is not).
+    fs.chmodSync(path.dirname(workSettings), 0o555);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(commands(workSettings, 'Stop')).toEqual([scriptPath]); // still registered
+    expect(readJson(mainSettings)).toEqual({}); // the other account is done
+    expect(fs.existsSync(scriptPath)).toBe(true);
+    expect(fs.existsSync(batchPath)).toBe(true);
+    // fire() throws for a registration whose file is gone.
+    fire(workSettings, 'Stop', { session_id: 'k1', cwd: '/p' });
+    fire(workSettings, 'PostToolBatch', { session_id: 'k1', cwd: '/p' });
+
+    // Once it can be written, a second removal finishes the job.
+    fs.chmodSync(path.dirname(workSettings), 0o755);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(readJson(workSettings)).toEqual({});
+    expect(fs.existsSync(scriptPath)).toBe(false);
+    expect(fs.existsSync(batchPath)).toBe(false);
+  });
+
+  // existsSync says false for a file it may not read; that is not "no file".
+  it('keeps both scripts while a settings.json cannot be read', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    fs.chmodSync(path.dirname(workSettings), 0o000);
+    removeHooksAt(scriptPath, [workSettings, mainSettings]);
+    expect(fs.existsSync(scriptPath)).toBe(true);
+    expect(fs.existsSync(batchPath)).toBe(true);
+    fs.chmodSync(path.dirname(workSettings), 0o755);
+    expect(commands(workSettings, 'Stop')).toEqual([scriptPath]);
+  });
+
+  it('deletes the scripts when a settings.json has no hook of ours to remove (null, a list)', () => {
+    installHooksAt(scriptPath, [workSettings]);
+    for (const [i, text] of ['null', '[]'].entries()) {
+      const p = path.join(home, `.claude-odd${i}`, 'settings.json');
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, text);
+    }
+    removeHooksAt(scriptPath, [
+      path.join(home, '.claude-odd0', 'settings.json'),
+      path.join(home, '.claude-odd1', 'settings.json'),
+      workSettings,
+    ]);
+    expect(fs.existsSync(scriptPath)).toBe(false);
+    expect(fs.existsSync(batchPath)).toBe(false);
+  });
+});
+
+// A hook killed between writing its temp file and the mv leaves the file.
+describe('cleanupStaleStatuses', () => {
+  it('removes a hook temp file older than a minute and keeps a younger one', () => {
+    const dir = path.join(home, '.claude', 'codev-status');
+    fs.mkdirSync(dir, { recursive: true });
+    const old = Date.now() / 1000 - 120;
+    for (const name of ['.s1.123.tmp', '.codev-s1.tmp', '.s2.456.tmp', '.vs-s3', 's3.json']) {
+      fs.writeFileSync(path.join(dir, name), '{}');
+      if (name !== '.s2.456.tmp') fs.utimesSync(path.join(dir, name), old, old);
+    }
+    cleanupStaleStatuses(new Set(['s3']), dir);
+    expect(fs.readdirSync(dir).sort()).toEqual(['.s2.456.tmp', '.vs-s3', 's3.json']);
   });
 });
 

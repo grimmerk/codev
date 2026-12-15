@@ -23,7 +23,6 @@ import {
 } from './session-list-view';
 import {
   compileQuery,
-  emptyQuery,
   hasFullText,
   effectiveStatus,
   highlightNeedles,
@@ -1379,8 +1378,8 @@ function SwitcherApp() {
   // then everything re-sorts into the usual recency order, title hits first.
   const applySearchFilter = (allItems: any[], query: string) => {
     // `text:` mode: the index decides which sessions and in what order; the
-    // main side already applied every other term but `is:`, which only this
-    // side can judge (docs/transcript-search-design.md). Until the first
+    // main side already applied every other term but `is:` and `group:`,
+    // which only this side can judge (docs/transcript-search-design.md). Until the first
     // answer for a new query lands, the previous answer stays on screen.
     const parsedQ = parseQuery(query);
     if (hasFullText(parsedQ)) {
@@ -1388,8 +1387,8 @@ function SwitcherApp() {
       if (!res || res.ok === false) return [];
       const loaded = new Map(allItems.map((s: any) => [s.sessionId, s]));
       const liveIds = liveSessionIds();
-      const isMatcher =
-        parsedQ.is.length > 0 ? compileQuery({ ...emptyQuery(), is: parsedQ.is }) : null;
+      const restQuery = rendererOnlyQuery(parsedQ);
+      const isMatcher = restQuery ? compileQuery(restQuery) : null;
       return res.sessions
         .map((s: any) => ({
           ...(loaded.get(s.sessionId) ?? s),
@@ -1405,6 +1404,7 @@ function SwitcherApp() {
               isLive: isRunning(s, liveIds),
               isPinned: s.sessionId in sessionMarks.pins,
               status: effectiveStatus(sessionStatusesRef.current[s.sessionId], terminalGoneIds().has(s.sessionId)),
+              group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
             }),
         );
     }

@@ -507,12 +507,12 @@ describe('joinLiveSessions — background sessions and their viewers', () => {
     expect(mustFind(live, (s) => s.pid === 40254, 'bg2').viewer).toBeUndefined();
   });
 
-  it('a viewer attached by part of the name finds its session; an ambiguous name finds none', () => {
+  it('a viewer attached by name is not tied: names cross accounts and change with /rename', () => {
+    // Its tty would be where a switch goes and a reply is typed.
     const byName = joinLiveSessions(ps([...bgProcs, ' 45500 1000 ttys020 00:05 @ claude attach retry latency']), regs);
-    expect(mustFind(byName.live, (s) => s.pid === 39839, 'bg').viewer?.pid).toBe(45500);
-    // `l` is in both names: a tie, so no tab is guessed.
-    const tie = joinLiveSessions(ps([...bgProcs, ' 45501 1000 ttys021 00:05 @ claude attach l']), regs);
-    expect(tie.live.some((s) => s.viewer)).toBe(false);
+    expect(byName.live.some((s) => s.viewer)).toBe(false);
+    const full = joinLiveSessions(ps([...bgProcs, ' 45501 1000 ttys021 00:05 @ claude attach billing retry latency']), regs);
+    expect(full.live.some((s) => s.viewer)).toBe(false);
   });
 
   it('a viewer without a terminal is no tab, and an interactive session gets no viewer', () => {
@@ -571,13 +571,17 @@ describe('attachTargetOf', () => {
 describe('backgroundForAttachTarget', () => {
   const a = { sessionId: '5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1', attachId: '5a1e0c3d', name: 'billing retry latency' };
   const b = { sessionId: '7b2f1d4e-2222-4222-8222-bbbbbbbbbbb2', attachId: '7b2f1d4e', name: 'retry follow-ups' };
-  it('an exact id wins over a name match', () => {
+  it('the short id or the full session id finds its session', () => {
     expect(backgroundForAttachTarget('5a1e0c3d', [a, b])).toBe(a);
     expect(backgroundForAttachTarget(b.sessionId, [a, b])).toBe(b);
   });
-  it('part of one name, case ignored, finds that session; part of two finds none', () => {
-    expect(backgroundForAttachTarget('LATENCY', [a, b])).toBe(a);
+  it('a name, whole or in part, finds nothing', () => {
+    expect(backgroundForAttachTarget('LATENCY', [a, b])).toBeNull();
+    expect(backgroundForAttachTarget('billing retry latency', [a, b])).toBeNull();
     expect(backgroundForAttachTarget('retry', [a, b])).toBeNull();
     expect(backgroundForAttachTarget('nothing', [a, b])).toBeNull();
+  });
+  it('an id two candidates share is a tie: none', () => {
+    expect(backgroundForAttachTarget('5a1e0c3d', [a, { ...b, attachId: '5a1e0c3d' }])).toBeNull();
   });
 });

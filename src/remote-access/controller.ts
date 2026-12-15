@@ -12,7 +12,9 @@
  * directory would close that without the churn, but measured on Tailscale
  * 1.106.4, the macOS app's sandboxed network extension answers 502 for every
  * `unix:` target, even a world-accessible socket.) A crash or `kill -9`
- * still leaves the entry until the next start or quit.
+ * still leaves the entry until the next start or quit. A removal the CLI
+ * fails (turning off, a failed enable) is recorded in the config
+ * (`pendingCleanup`) and retried at start, at quit and on every status read.
  */
 import type * as http from 'http';
 
@@ -23,6 +25,9 @@ import {
   pairingUrlFor,
   readRemoteAccessConfig,
   RemoteAccessConfig,
+  sameServeTarget,
+  ServeTarget,
+  withServeTarget,
   writeRemoteAccessConfig,
 } from './config';
 import { RemoteServerDeps, startRemoteServer } from './server';
@@ -54,6 +59,8 @@ export interface RemoteAccessState {
   url: string;
   /** The URL with the pairing token; only while enabled. */
   pairingUrl: string;
+  /** HTTPS ports of Serve entries CodeV still has to remove (a failed removal). */
+  pendingCleanup: number[];
   /** One line for the Settings status row. */
   message: string;
   error: string;
@@ -86,6 +93,15 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
   let server: http.Server | null = null;
   let serverPort = 0;
   let lastError = '';
+  // Enable, disable, start and the cleanup retry each read the Serve status,
+  // act on it and save: they run one at a time, in call order, so one never
+  // acts on what another is changing.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const r = queue.then(fn, fn);
+    queue = r.catch(() => undefined);
+    return r;
+  };
 
   const save = (next: RemoteAccessConfig) => {
     writeRemoteAccessConfig(next, configPath);
@@ -130,9 +146,27 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     return json === null ? null : classifyServeEntry(json, httpsPort, localPort);
   };
 
+  /** The entry remote access is serving through right now: not leftover. */
+  const isLive = (t: ServeTarget) =>
+    cfg.enabled && !!server && serverPort === t.localPort && sameServeTarget(t, cfg);
+
+  /** A machine rename changes the name requests arrive with (`allowedHosts`). */
+  const refreshDnsName = (dnsName: string | undefined) => {
+    if (cfg.enabled && dnsName && dnsName !== cfg.dnsName) {
+      log(`MagicDNS name changed: ${cfg.dnsName || '(none)'} → ${dnsName}`);
+      save({ ...cfg, dnsName });
+    }
+  };
+
   const getState = async (): Promise<RemoteAccessState> => {
     const { bin, self } = await tailscaleInfo();
     const running = !!self && self.backendState === 'Running';
+    if (bin && running) {
+      await serial(async () => {
+        await retryPendingCleanup(bin);
+        refreshDnsName(self?.dnsName);
+      });
+    }
     const entry = bin && running ? await serveEntry(bin, cfg.httpsPort, cfg.localPort) : null;
     const dns = self?.dnsName || cfg.dnsName;
     const tailscale: RemoteAccessState['tailscale'] = !bin
@@ -149,6 +183,10 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     else if (entry?.kind === 'absent') message = 'On, but the Tailscale Serve entry is missing — turn off and on again.';
     else if (entry?.kind === 'other') message = `Port ${cfg.httpsPort} is held by another Serve entry.`;
     else message = 'On; Serve status unknown.';
+    const pending = cfg.pendingCleanup.map((p) => p.httpsPort);
+    if (pending.length) {
+      message += ` CodeV could not remove its old Tailscale Serve entry on https port ${pending.join(', ')} yet; it retries on every refresh and at quit.`;
+    }
     return {
       enabled: cfg.enabled,
       localPort: cfg.localPort,
@@ -163,6 +201,7 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
       serve: entry?.kind ?? 'unknown',
       url: dns ? `https://${dns}:${cfg.httpsPort}/` : '',
       pairingUrl: cfg.enabled ? pairingUrlFor({ ...cfg, dnsName: dns }) : '',
+      pendingCleanup: pending,
       message,
       error: lastError,
     };
@@ -180,14 +219,46 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     log(`removed serve entry on https port ${httpsPort}`);
   };
 
+  /**
+   * Retry the removals that failed earlier. An entry that is gone, or no
+   * longer ours, leaves the list; so does the one remote access serves now.
+   * Only the entries handled here leave it: one added meanwhile stays.
+   * Run inside `serial`. Never throws.
+   */
+  async function retryPendingCleanup(bin: string): Promise<void> {
+    const before = cfg.pendingCleanup;
+    if (before.length === 0) return;
+    const left: ServeTarget[] = [];
+    for (const t of before) {
+      if (isLive(t)) continue;
+      try {
+        await removeOurEntry(bin, t.httpsPort, t.localPort);
+      } catch (err: any) {
+        log(`retry: ${err?.message || String(err)}`);
+        left.push(t);
+      }
+    }
+    const done = before.filter((t) => !left.includes(t));
+    if (done.length) {
+      save({ ...cfg, pendingCleanup: cfg.pendingCleanup.filter((t) => !done.some((d) => sameServeTarget(d, t))) });
+    }
+  }
+
   const enable = async (opts: EnableOptions = {}): Promise<RemoteAccessState> => {
+    await serial(() => enableInner(opts));
+    return getState();
+  };
+
+  const enableInner = async (opts: EnableOptions): Promise<void> => {
     lastError = '';
     const localPort = opts.localPort ?? cfg.localPort;
     const httpsPort = opts.httpsPort ?? cfg.httpsPort;
     // Set once something outside this process may have changed; a failure
     // after that point leaves remote access cleanly OFF rather than half on.
-    let changing = false;
+    let touched = false;
     let binUsed: string | null = null;
+    // Removals the CLI failed during this call, to retry later.
+    let failed: ServeTarget[] = [];
     try {
       if (isReservedHttpsPort(httpsPort)) {
         throw new Error(`HTTPS port ${httpsPort} is reserved (443 and 17800–17849 are not used by CodeV)`);
@@ -207,13 +278,17 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
       const allowedLogins = logins.length ? logins : self.loginName ? [self.loginName] : [];
       if (allowedLogins.length === 0) throw new Error('could not read this Mac\'s tailnet login');
 
-      changing = true;
+      touched = true;
       binUsed = bin;
       // The entry for a previous port goes first — only if it is still ours
       // (removeOurEntry checks). Also when remote access is off: a disable
-      // whose removal failed leaves the entry behind, untracked.
+      // whose removal failed leaves the entry behind.
       if (cfg.httpsPort !== httpsPort || cfg.localPort !== localPort) {
-        await removeOurEntry(bin, cfg.httpsPort, cfg.localPort);
+        const prev = { httpsPort: cfg.httpsPort, localPort: cfg.localPort };
+        await removeOurEntry(bin, prev.httpsPort, prev.localPort).catch((err) => {
+          failed = withServeTarget(failed, prev);
+          throw err;
+        });
       }
 
       const entry = await serveEntry(bin, httpsPort, localPort);
@@ -242,30 +317,45 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     } catch (err: any) {
       lastError = err?.message || String(err);
       log(`enable failed: ${lastError}`);
-      if (changing) {
+      if (touched) {
         if (binUsed) {
-          await removeOurEntry(binUsed, httpsPort, localPort).catch(() => undefined);
+          await removeOurEntry(binUsed, httpsPort, localPort).catch(() => {
+            failed = withServeTarget(failed, { httpsPort, localPort });
+          });
         }
-        if (cfg.enabled) save({ ...cfg, enabled: false });
+        const pendingCleanup = failed.reduce(withServeTarget, cfg.pendingCleanup);
+        if (cfg.enabled || pendingCleanup !== cfg.pendingCleanup) {
+          save({ ...cfg, enabled: false, pendingCleanup });
+        }
         await stopServer();
       }
     }
-    return getState();
   };
 
   const disable = async (): Promise<RemoteAccessState> => {
+    await serial(disableInner);
+    return getState();
+  };
+
+  const disableInner = async (): Promise<void> => {
     lastError = '';
+    let pendingCleanup = cfg.pendingCleanup;
+    const current = { httpsPort: cfg.httpsPort, localPort: cfg.localPort };
     try {
       const bin = findBin();
       if (bin) await removeOurEntry(bin, cfg.httpsPort, cfg.localPort);
+      // No CLI to remove it with now; retried once one is found again.
+      else if (cfg.enabled) pendingCleanup = withServeTarget(pendingCleanup, current);
     } catch (err: any) {
       lastError = err?.message || String(err);
+      // Off in the config, but the entry may still be there: keep trying,
+      // or it proxies the tailnet to a port anyone on this Mac can take.
+      pendingCleanup = withServeTarget(pendingCleanup, current);
     }
     // The token is kept, so turning it back on keeps paired devices working;
     // "Rotate token" is what revokes them.
-    save({ ...cfg, enabled: false });
+    save({ ...cfg, enabled: false, pendingCleanup });
     await stopServer();
-    return getState();
   };
 
   const rotateToken = async (): Promise<RemoteAccessState> => {
@@ -279,14 +369,34 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
    * server is listening (if the port is taken, something else would get the
    * tailnet's requests), and only on a port nothing else holds.
    */
-  const start = async (): Promise<void> => {
+  const start = (): Promise<void> => serial(startInner);
+
+  const startInner = async (): Promise<void> => {
     cfg = readRemoteAccessConfig(configPath);
-    if (!cfg.enabled) return;
+    if (!cfg.enabled) {
+      if (cfg.pendingCleanup.length === 0) return;
+      const { bin, self } = await tailscaleInfo();
+      if (bin && self?.backendState === 'Running') await retryPendingCleanup(bin);
+      return;
+    }
     try {
       await ensureServer(cfg.localPort);
     } catch (err: any) {
       lastError = err?.message || String(err);
       log(`start failed: ${lastError}`);
+      // An entry a crash left behind would now proxy the tailnet to whatever
+      // holds the port: remove it if it is still ours, or keep trying.
+      const bin = findBin();
+      if (bin) {
+        await retryPendingCleanup(bin);
+        await removeOurEntry(bin, cfg.httpsPort, cfg.localPort).catch((e: any) => {
+          log(`start: ${e?.message || String(e)}`);
+          save({
+            ...cfg,
+            pendingCleanup: withServeTarget(cfg.pendingCleanup, { httpsPort: cfg.httpsPort, localPort: cfg.localPort }),
+          });
+        });
+      }
       return;
     }
     try {
@@ -294,6 +404,8 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
       if (!bin || !self || self.backendState !== 'Running') {
         throw new Error('Tailscale is not running; the Serve entry was not added');
       }
+      refreshDnsName(self.dnsName);
+      await retryPendingCleanup(bin);
       const entry = await serveEntry(bin, cfg.httpsPort, cfg.localPort);
       if (!entry) throw new Error('could not read tailscale serve status');
       const plan = planEnable(entry, cfg.httpsPort);
@@ -320,19 +432,46 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
    * in the config, so the next start brings it back. Never throws.
    */
   const shutdownSync = (): void => {
-    if (!cfg.enabled) return;
-    try {
-      const bin = findBin();
-      if (!bin) return;
+    if (!cfg.enabled && cfg.pendingCleanup.length === 0) return;
+    const bin = findBin();
+    if (!bin) return;
+    /** `removeOurEntry`, blocking. True when it removed the entry. Throws on a CLI failure. */
+    const removeSync = (t: ServeTarget): boolean => {
       const status = runSync(bin, ['serve', 'status', '--json']);
       if (!status.ok) throw new Error('could not read tailscale serve status');
-      const plan = planDisable(classifyServeEntry(JSON.parse(status.stdout || '{}'), cfg.httpsPort, cfg.localPort));
-      if (plan.action !== 'apply') return;
-      const r = runSync(bin, disableArgs(cfg.httpsPort));
+      const plan = planDisable(classifyServeEntry(JSON.parse(status.stdout || '{}'), t.httpsPort, t.localPort));
+      if (plan.action !== 'apply') return false;
+      const r = runSync(bin, disableArgs(t.httpsPort));
       if (!r.ok) throw new Error(`tailscale serve off failed: ${r.stderr.trim()}`);
-      log(`quit: removed serve entry on https port ${cfg.httpsPort}`);
-    } catch (err: any) {
-      log(`quit: ${err?.message || String(err)}`);
+      log(`quit: removed serve entry on https port ${t.httpsPort}`);
+      return true;
+    };
+    if (cfg.enabled) {
+      try {
+        removeSync(cfg);
+      } catch (err: any) {
+        log(`quit: ${err?.message || String(err)}`);
+      }
+    }
+    const before = cfg.pendingCleanup;
+    if (before.length === 0) return;
+    const left = before.filter((t) => {
+      // The current entry was just handled above.
+      if (cfg.enabled && sameServeTarget(t, cfg)) return false;
+      try {
+        removeSync(t);
+        return false;
+      } catch (err: any) {
+        log(`quit: ${err?.message || String(err)}`);
+        return true;
+      }
+    });
+    if (left.length !== before.length) {
+      try {
+        save({ ...cfg, pendingCleanup: left });
+      } catch (err: any) {
+        log(`quit: could not save the config: ${err?.message || String(err)}`);
+      }
     }
   };
 
