@@ -196,6 +196,17 @@ describe('buildSessionListView — live scope', () => {
     expect(v.canGroupPins).toBe(false);
   });
 
+  it('puts sessions waiting for you first, keeping each half in order', () => {
+    const v = build({
+      sessions: [recent, active, junk],
+      activePids: { junk: 77 },
+      liveOnly: true,
+      liveOrphans: [orphan],
+      isWaiting: (id) => id === 'junk',
+    });
+    expect(ids(v.displayedSessions)).toEqual(['junk', 'active', 'pid:4242']);
+  });
+
   it('never shows a synthetic row for a session a real row already covers', () => {
     // The renderer synthesizes a row for a live id the list did not know;
     // one render later the by-id fetch may have produced the real row.
