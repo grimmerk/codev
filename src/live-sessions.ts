@@ -62,7 +62,10 @@ export interface SessionRegistration {
   kind?: string;
   /** A background session's short id for `claude attach`; absent otherwise. */
   jobId?: string;
-  /** The session's name as Claude Code holds it (`claude attach` accepts part of it). */
+  /**
+   * The session's name as Claude Code holds it. `claude attach` accepts part
+   * of it, but a viewer is never tied by it (`backgroundForAttachTarget`).
+   */
   name?: string;
 }
 
@@ -307,22 +310,21 @@ export const attachTargetOf = (args: string): string | null => {
 };
 
 /**
- * Which background session a viewer's target names, as `claude attach`
- * resolves it: the short id (or the full session id) exactly, else part of
- * the session's name. Only an answer with exactly one candidate counts; two
- * names containing the target is a tie nothing here can break, and a wrong
- * tab is worse than none.
+ * Which background session a viewer's target names: the short id (or the
+ * full session id) exactly, and nothing else. Only an answer with exactly
+ * one candidate counts. A name is not matched: `claude attach <name>`
+ * resolves within its own account while this sees every account's sessions,
+ * and a name changes with /rename — and the viewer's tab is where a switch
+ * goes and where a reply is typed, so a wrong tie is worse than none. A
+ * viewer attached by name is simply not tied (the row's ↩ copies the attach
+ * command instead).
  */
-export const backgroundForAttachTarget = <T extends { sessionId: string; attachId?: string; name?: string }>(
+export const backgroundForAttachTarget = <T extends { sessionId: string; attachId?: string }>(
   target: string,
   candidates: readonly T[],
 ): T | null => {
   const byId = candidates.filter((c) => c.attachId === target || c.sessionId === target);
-  if (byId.length === 1) return byId[0];
-  if (byId.length > 1) return null;
-  const needle = target.toLowerCase();
-  const byName = candidates.filter((c) => !!c.name && c.name.toLowerCase().includes(needle));
-  return byName.length === 1 ? byName[0] : null;
+  return byId.length === 1 ? byId[0] : null;
 };
 
 /**
@@ -330,18 +332,13 @@ export const backgroundForAttachTarget = <T extends { sessionId: string; attachI
  * session it shows. The first viewer found wins when a session has several:
  * each of them shows that same session, so any is a right tab.
  */
-const attachViewers = (
-  procs: readonly ClaudeProcess[],
-  live: LiveSession[],
-  regByPid: ReadonlyMap<number, SessionRegistration>,
-): void => {
+const attachViewers = (procs: readonly ClaudeProcess[], live: LiveSession[]): void => {
   const candidates = live
     .filter((s) => s.background && s.sessionId)
     .map((s) => ({
       session: s,
       sessionId: s.sessionId as string,
       attachId: s.attachId,
-      name: regByPid.get(s.pid)?.name,
     }));
   if (candidates.length === 0) return;
   for (const p of procs) {
@@ -420,7 +417,7 @@ export const joinLiveSessions = (
     if (isTerminalGone(session)) session.terminalGone = true;
     live.push(session);
   }
-  attachViewers(procs, live, regByPid);
+  attachViewers(procs, live);
   live.sort((a, b) => b.rssKb - a.rssKb);
 
   const staleRegistrations = sessionRegs

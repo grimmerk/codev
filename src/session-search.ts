@@ -624,6 +624,19 @@ export const mainSideQuery = (q: ParsedQuery): ParsedQuery => ({
 });
 
 /**
+ * The part of a `text:` query the main side judges after the index answered:
+ * the main-side part without the `text:` and `link:` terms (the index already
+ * applied them). `group:` is left out with `is:`: the main side has no pin
+ * store, so a `group:` term there failed every session and
+ * `text:retry group:work` found nothing.
+ */
+export const fullTextSideQuery = (q: ParsedQuery): ParsedQuery => ({
+  ...mainSideQuery(q),
+  text: [],
+  link: [],
+});
+
+/**
  * The rest: what the renderer must still apply to a main-side match — `is:`
  * and `group:`. Null when the query has none, so the caller can skip it.
  */
