@@ -167,6 +167,42 @@ describe('remote access controller', () => {
     expect(ts.serve).toEqual(taken);
   });
 
+  it('gives out the pairing link only while CodeV itself answers at that address', async () => {
+    const ts = fakeTailscale();
+    const c = make(ts);
+    const localPort = await freePort();
+    const st = await c.enable({ localPort, httpsPort: 8443 });
+    expect(st.pairingUrl).toContain('?t=');
+    expect(st.message).not.toMatch(/No pairing link/);
+    const withheld = async (why: RegExp) => {
+      const s = await ctl!.getState();
+      expect(s.enabled).toBe(true);
+      expect(s.pairingUrl).toBe('');
+      expect(JSON.stringify(s)).not.toContain(c.config().token);
+      expect(s.message).toMatch(why);
+      expect(s.message).toMatch(/No pairing link/);
+    };
+    // The port now belongs to something else: the link would hand it the token.
+    const ours = ts.serve.Web[`${DNS}:8443`];
+    ts.serve.Web[`${DNS}:8443`] = { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } };
+    await withheld(/held by another Serve entry/);
+    // The entry is gone.
+    delete ts.serve.Web[`${DNS}:8443`];
+    delete ts.serve.TCP['8443'];
+    await withheld(/entry is missing/);
+    // Rotating there does not give one out either.
+    expect((await c.rotateToken()).pairingUrl).toBe('');
+    // The entry is ours, but CodeV's server is not listening: another
+    // process may be, on the port the entry points at.
+    ts.serve.Web[`${DNS}:8443`] = ours;
+    ts.serve.TCP['8443'] = { HTTPS: true };
+    expect((await c.getState()).pairingUrl).toContain('?t=');
+    await c.stop();
+    await withheld(/local server is not running/);
+    // Tailscale stopped: nothing can be verified.
+    expect((await make(fakeTailscale({}, 'Stopped')).getState()).pairingUrl).toBe('');
+  });
+
   it('refuses reserved https ports before calling tailscale', async () => {
     const ts = fakeTailscale();
     const c = make(ts);
