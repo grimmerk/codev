@@ -979,7 +979,12 @@ export const cleanupStaleStatuses = (
 const SESSION_ID = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Write a status file for a session (used to persist JSONL-scanned statuses).
+ * Write a status file for a session that has none (used to persist
+ * JSONL-scanned statuses). The scan takes a while, and a hook may have
+ * written meanwhile: that status is live, the scanned one a guess, so a file
+ * that is there is kept. The complete temp file is linked into place: link,
+ * unlike rename, fails when the name is taken, in one step, and a reader
+ * never sees half a file.
  */
 export const writeStatusFile = (sessionId: string, status: string): void => {
   if (!SESSION_ID.test(sessionId)) return;
@@ -987,11 +992,35 @@ export const writeStatusFile = (sessionId: string, status: string): void => {
     fs.mkdirSync(STATUS_DIR, { recursive: true });
     const tmpFile = path.join(STATUS_DIR, `.codev-${sessionId}.tmp`);
     const targetFile = path.join(STATUS_DIR, `${sessionId}.json`);
-    fs.writeFileSync(tmpFile, JSON.stringify({ status, timestamp: Math.floor(Date.now() / 1000), cwd: '' }));
-    fs.renameSync(tmpFile, targetFile);
-  } catch (err) {
+    // One left by a crash between link and unlink is the status file itself.
+    fs.rmSync(tmpFile, { force: true });
+    try {
+      fs.writeFileSync(tmpFile, JSON.stringify({ status, timestamp: Math.floor(Date.now() / 1000), cwd: '' }));
+      fs.linkSync(tmpFile, targetFile);
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') return; // a hook wrote first: its status stays
     console.error(`[session-status] writeStatusFile failed for ${sessionId}:`, err);
   }
+};
+
+/**
+ * The statuses to show for scanned sessions: each session's status file when
+ * a hook wrote one while the scan ran, else what the scan found. `persist`
+ * writes the scanned ones first (a test instance does not write).
+ */
+export const settleScannedStatuses = (
+  scanned: Map<string, SessionStatus>,
+  persist: boolean,
+): Map<string, StatusEntry> => {
+  if (persist) scanned.forEach((status, id) => writeStatusFile(id, status as string));
+  const onDisk = readAllStatuses();
+  const timestamp = Math.floor(Date.now() / 1000);
+  return new Map(
+    Array.from(scanned, ([id, status]) => [id, onDisk.get(id) ?? { status, timestamp }]),
+  );
 };
 
 export { STATUS_DIR, HOOK_SCRIPT_PATH, BATCH_SCRIPT_PATH };

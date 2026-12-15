@@ -1,13 +1,14 @@
 /**
  * The status hook beside other programs' files: settings.json saved by Claude
  * Code or the user while CodeV edits it, a status directory that is a link to
- * someone else's. `fs` is the real one; a test only
+ * someone else's, a hook that writes while the startup scan runs. `fs` is the real one; a test only
  * puts a step of its own right before CodeV's temp file gets its mode, which
  * is after the edit was computed and before the file is replaced.
  *
  * HOME is a temp path before any module computes a path from it, so the real
  * ~/.claude is out of reach even for code that takes no path.
  */
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,6 +39,8 @@ import {
   removeHookFromSettings,
   removeHooks,
   removeHooksAt,
+  scanInitialStatuses,
+  settleScannedStatuses,
   STATUS_DIR,
   writeStatusFile,
 } from './session-status-hooks';
@@ -194,7 +197,71 @@ describe('turning Session Status off', () => {
   });
 });
 
+describe('the startup scan', () => {
+  const statusFile = (id: string) => path.join(STATUS_DIR, `${id}.json`);
+  /** A transcript whose last message is the assistant's: the scan says idle. */
+  const idleSession = (id: string) => {
+    const dir = path.join(home, '.claude', 'projects', '-p');
+    fs.mkdirSync(dir, { recursive: true });
+    const line = { type: 'assistant', message: { content: [{ type: 'text', text: 'done' }] } };
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify(line)}\n`);
+    return { sessionId: id, project: '/p', accountDir: path.join(home, '.claude') };
+  };
+  /** The real hook script, as Claude Code runs it. */
+  const hook = (id: string, event: string, agent: string) => {
+    const r = spawnSync('/bin/bash', [scriptPath], {
+      input: JSON.stringify({ session_id: id, cwd: '/p', agent_id: agent, hook_event_name: event }),
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
+    });
+    expect(r.status).toBe(0);
+  };
+
+  it('writes the scanned status of a session with no file', async () => {
+    const scanned = await scanInitialStatuses([idleSession('s1')]); // no status dir yet either
+    const shown = settleScannedStatuses(scanned, true);
+    expect(shown.get('s1')).toEqual({ status: 'idle', timestamp: expect.any(Number) });
+    expect(readJson(statusFile('s1'))).toMatchObject({ status: 'idle', cwd: '' });
+    expect(fs.readdirSync(STATUS_DIR)).toEqual(['s1.json']);
+  });
+
+  it('keeps and shows what a hook wrote while the scan ran', async () => {
+    installHooks();
+    const scan = scanInitialStatuses([idleSession('s1'), idleSession('s2')]);
+    hook('s1', 'PermissionRequest', 'agentA');
+    const live = fs.readFileSync(statusFile('s1'), 'utf-8');
+    const scanned = await scan;
+    expect(scanned.get('s1')).toBe('idle'); // the scan did not see the hook
+    const shown = settleScannedStatuses(scanned, true);
+    expect(fs.readFileSync(statusFile('s1'), 'utf-8')).toBe(live);
+    expect(shown.get('s1')).toEqual({
+      status: 'needs-attention',
+      timestamp: JSON.parse(live).timestamp,
+    });
+    expect(shown.get('s2')?.status).toBe('idle');
+    expect(fs.readdirSync(STATUS_DIR).sort()).toEqual(['s1.json', 's2.json']);
+  });
+
+  it('a test instance writes nothing and shows the hook\'s status too', () => {
+    installHooks();
+    hook('s1', 'PermissionRequest', '');
+    const shown = settleScannedStatuses(new Map([['s1', 'idle'], ['s2', 'working']]), false);
+    expect(shown.get('s1')?.status).toBe('needs-attention');
+    expect(shown.get('s2')?.status).toBe('working');
+    expect(fs.readdirSync(STATUS_DIR)).toEqual(['s1.json']);
+  });
+});
+
 describe('writeStatusFile', () => {
+  // A crash after the link leaves the temp name on the status file itself.
+  it('does not write through a temp name left linked to a live status file', () => {
+    const file = path.join(STATUS_DIR, 's1.json');
+    writeStatusFile('s1', 'working');
+    fs.linkSync(file, path.join(STATUS_DIR, '.codev-s1.tmp'));
+    writeStatusFile('s1', 'idle');
+    expect(readJson(file).status).toBe('working');
+    expect(fs.readdirSync(STATUS_DIR)).toEqual(['s1.json']);
+  });
+
   it('writes nothing for a session id that is not a plain name', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     fs.mkdirSync(path.join(STATUS_DIR, '.codev-..'), { recursive: true }); // the temp name's path
