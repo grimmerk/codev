@@ -255,7 +255,7 @@ describe('side by side with CodeV 1.0.102', () => {
     expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
 
     for (const p of [mainSettings, workSettings]) {
-      const sid = `s-${path.basename(path.dirname(p))}`;
+      const sid = `s-${p === mainSettings ? 'main' : 'work'}`;
       const base = { session_id: sid, cwd: '/p' };
       fire(p, 'PermissionRequest', base); // the old script writes it
       expect(status(sid)).toBe('needs-attention');
@@ -274,7 +274,7 @@ describe('side by side with CodeV 1.0.102', () => {
     oldAppStarts();
     expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
     for (const p of [mainSettings, workSettings]) {
-      const sid = `i-${path.basename(path.dirname(p))}`;
+      const sid = `i-${p === mainSettings ? 'main' : 'work'}`;
       const base = { session_id: sid, transcript_path: '/t.jsonl', cwd: '/p' };
       fire(p, 'PermissionRequest', { ...base, hook_event_name: 'PermissionRequest' });
       expect(status(sid)).toBe('needs-attention');
@@ -287,6 +287,28 @@ describe('side by side with CodeV 1.0.102', () => {
       });
       expect(status(sid)).toBe('idle');
     }
+  });
+
+  // The old script takes any id; the batch script, which the old app does not
+  // rewrite, refuses one that names a file elsewhere, and the main one does
+  // again once this version has started.
+  it('refuses a session id that leaves the status directory, wherever this version\'s script runs', () => {
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    oldAppStarts();
+    const outside = path.join(home, '.claude', 'other.json');
+    const request = '{"status":"needs-attention","timestamp":1,"cwd":"/p"}';
+    fs.mkdirSync(path.join(home, '.claude', 'codev-status'), { recursive: true });
+    fs.writeFileSync(outside, request);
+    for (const p of [mainSettings, workSettings]) {
+      fire(p, 'PostToolBatch', { session_id: '../other', cwd: '/p', tool_calls: [] });
+      fire(p, 'Interrupt', { session_id: '../other', cwd: '/p', reason: 'stop' });
+    }
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    for (const p of [mainSettings, workSettings]) {
+      for (const ev of EVENTS) fire(p, ev, { session_id: '../other', cwd: '/p' });
+    }
+    expect(fs.readFileSync(outside, 'utf-8')).toBe(request);
+    expect(fs.readdirSync(path.join(home, '.claude', 'codev-status'))).toEqual([]);
   });
 
   it('after the old app turns Session Status off, nothing points at a missing file', () => {

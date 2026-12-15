@@ -39,6 +39,7 @@ import {
   removeHooks,
   removeHooksAt,
   STATUS_DIR,
+  writeStatusFile,
 } from './session-status-hooks';
 
 const { home } = hoisted;
@@ -190,5 +191,18 @@ describe('turning Session Status off', () => {
     fs.mkdirSync(path.join(STATUS_DIR, 'sub.json')); // ours by name, not a file
     removeHooks();
     expect(fs.readdirSync(STATUS_DIR).sort()).toEqual(['a.b.json', 'notes.txt', 'sub.json', 'x.tmp']);
+  });
+});
+
+describe('writeStatusFile', () => {
+  it('writes nothing for a session id that is not a plain name', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fs.mkdirSync(path.join(STATUS_DIR, '.codev-..'), { recursive: true }); // the temp name's path
+    writeJson(settingsPath, {});
+    for (const id of ['../settings', '../new', 'a/b', 'a.b', '']) writeStatusFile(id, 'idle');
+    expect(fs.readdirSync(STATUS_DIR)).toEqual(['.codev-..']);
+    expect(fs.readdirSync(path.join(STATUS_DIR, '.codev-..'))).toEqual([]);
+    expect(fs.readdirSync(path.dirname(STATUS_DIR)).sort()).toEqual(['codev-status', 'settings.json']);
+    expect(readJson(settingsPath)).toEqual({});
   });
 });

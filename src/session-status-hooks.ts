@@ -86,7 +86,10 @@ field session_id; SESSION_ID=$VALUE
 field hook_event_name; EVENT=$VALUE
 field cwd; CWD=$VALUE  # still JSON-escaped (see field)
 
-if [ -z "$SESSION_ID" ]; then exit 0; fi
+# The id becomes a file name below: one holding a "/" could write or delete
+# outside the status directory. An empty one ends here too.
+re='^[A-Za-z0-9_-]+$'
+[[ $SESSION_ID =~ $re ]] || exit 0
 
 # What each event means. An event this script does not know writes nothing,
 # and neither does an empty one (no hook_event_name in the first 16 KB): a
@@ -972,10 +975,14 @@ export const cleanupStaleStatuses = (
   }
 };
 
+/** A session id that is safe as a file name: the same rule as the hook script's. */
+const SESSION_ID = /^[A-Za-z0-9_-]+$/;
+
 /**
  * Write a status file for a session (used to persist JSONL-scanned statuses).
  */
 export const writeStatusFile = (sessionId: string, status: string): void => {
+  if (!SESSION_ID.test(sessionId)) return;
   try {
     fs.mkdirSync(STATUS_DIR, { recursive: true });
     const tmpFile = path.join(STATUS_DIR, `.codev-${sessionId}.tmp`);
