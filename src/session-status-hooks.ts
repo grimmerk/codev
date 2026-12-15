@@ -530,20 +530,39 @@ export const removeHooksAt = (scriptPath: string, settingsPaths: string[]): void
 };
 
 /**
+ * Every name the hook script or the app has ever written in the status dir:
+ * `<session>.json`, the temp files `.<session>.<pid>.tmp` (hook),
+ * `.<session>.tmp` (1.0.102 and older) and `.codev-<session>.tmp` (app),
+ * the `.vs-<session>` markers and the VS Code index.
+ */
+const STATUS_DIR_FILE =
+  /^(?:[A-Za-z0-9_-]+\.json|\.[A-Za-z0-9_-]+(?:\.[0-9]+)?\.tmp|\.vs-[A-Za-z0-9_-]+|vscode-sessions\.jsonl)$/;
+
+/**
+ * Delete the status dir: only the files CodeV writes there, then the dir if
+ * nothing else is in it. A symlink is left alone, with all it points to: the
+ * files there may be another program's.
+ */
+const removeStatusDir = (): void => {
+  try {
+    if (!fs.lstatSync(STATUS_DIR).isDirectory()) return;
+    for (const f of fs.readdirSync(STATUS_DIR)) {
+      if (!STATUS_DIR_FILE.test(f)) continue;
+      try { fs.unlinkSync(path.join(STATUS_DIR, f)); } catch {}
+    }
+    fs.rmdirSync(STATUS_DIR);
+  } catch {
+    // not there, or not empty
+  }
+};
+
+/**
  * Remove our hooks from every account's settings.json + delete the shared
  * hook scripts and status dir.
  */
 export const removeHooks = (): void => {
   removeHooksAt(HOOK_SCRIPT_PATH, getSettingsPaths());
-
-  try {
-    if (fs.existsSync(STATUS_DIR)) {
-      for (const f of fs.readdirSync(STATUS_DIR)) {
-        fs.unlinkSync(path.join(STATUS_DIR, f));
-      }
-      fs.rmdirSync(STATUS_DIR);
-    }
-  } catch {}
+  removeStatusDir();
 };
 
 /**

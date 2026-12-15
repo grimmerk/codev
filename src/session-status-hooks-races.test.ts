@@ -1,6 +1,7 @@
 /**
- * What another program does at the worst moment: Claude Code or the user
- * saves settings.json while CodeV edits it. `fs` is the real one; a test only
+ * The status hook beside other programs' files: settings.json saved by Claude
+ * Code or the user while CodeV edits it, a status directory that is a link to
+ * someone else's. `fs` is the real one; a test only
  * puts a step of its own right before CodeV's temp file gets its mode, which
  * is after the edit was computed and before the file is replaced.
  *
@@ -32,8 +33,10 @@ vi.mock('fs', async (importOriginal) => {
 import {
   batchScriptPathFor,
   installHookIntoSettings,
+  installHooks,
   installHooksAt,
   removeHookFromSettings,
+  removeHooks,
   removeHooksAt,
   STATUS_DIR,
 } from './session-status-hooks';
@@ -144,5 +147,48 @@ describe('settings.json saved by someone else during the edit', () => {
     whileEditing(settingsPath, () => fs.writeFileSync(settingsPath, '{"model": "op'));
     expect(() => installHookIntoSettings(settingsPath, scriptPath)).toThrow();
     expect(fs.readFileSync(settingsPath, 'utf-8')).toBe('{"model": "op');
+  });
+});
+
+// Runs the real removeHooks, on the temp HOME.
+describe('turning Session Status off', () => {
+  // Every name in use, with the ones older versions left behind.
+  const ours = [
+    '0b1c2d3e-aaaa-bbbb-cccc-000000000001.json',
+    '.0b1c2d3e-aaaa-bbbb-cccc-000000000001.4242.tmp',
+    '.0b1c2d3e-aaaa-bbbb-cccc-000000000001.tmp',
+    '.codev-0b1c2d3e-aaaa-bbbb-cccc-000000000001.tmp',
+    '.vs-0b1c2d3e-aaaa-bbbb-cccc-000000000001',
+    'vscode-sessions.jsonl',
+  ];
+  const fill = (dir: string, names: string[]) => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of names) fs.writeFileSync(path.join(dir, n), 'x');
+  };
+
+  it('deletes the directory with every file CodeV writes there', () => {
+    installHooks();
+    fill(STATUS_DIR, ours);
+    removeHooks();
+    expect(fs.existsSync(STATUS_DIR)).toBe(false);
+  });
+
+  it('deletes nothing through a link to another directory, and keeps the link', () => {
+    const other = path.join(home, 'dotfiles', 'status');
+    const names = [...ours, 'notes.txt'].sort();
+    fill(other, names);
+    fs.symlinkSync(other, STATUS_DIR);
+    installHooks();
+    removeHooks();
+    expect(fs.readdirSync(other).sort()).toEqual(names);
+    expect(fs.lstatSync(STATUS_DIR).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(scriptPath)).toBe(false); // the hook itself is off
+  });
+
+  it('keeps a file it did not write, and deletes its own beside it', () => {
+    fill(STATUS_DIR, [...ours, 'notes.txt', 'a.b.json', 'x.tmp']);
+    fs.mkdirSync(path.join(STATUS_DIR, 'sub.json')); // ours by name, not a file
+    removeHooks();
+    expect(fs.readdirSync(STATUS_DIR).sort()).toEqual(['a.b.json', 'notes.txt', 'sub.json', 'x.tmp']);
   });
 });
