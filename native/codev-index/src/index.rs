@@ -2692,7 +2692,7 @@ mod tests {
         let mut b = Agg::new(true);
         b.add(hit(7, 350, 4), 0, 2);
         b.add(hit(8, 60, 6), 0, 2);
-        a.merge(b, 3);
+        a.merge(b, 5);
         assert_eq!(a.hits, 6);
         // Key 4 from both segments: listed once, at its earliest line.
         assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [60, 100, 300]);
