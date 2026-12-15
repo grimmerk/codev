@@ -1,7 +1,8 @@
 /**
  * The match lines of one full-text search result (`text:` / `link:`) in the
- * Sessions list: the best snippet on every row, up to three on the selected
- * row, each line saying what matched (who said it, or where a link was) and
+ * Sessions list: the best snippet on every row, up to three on the row the
+ * keyboard selected (not the hovered one: a hover never reflows the list),
+ * each line saying what matched (who said it, or where a link was) and
  * jumping to that message in the conversation view when clicked.
  *
  * Styles come from the caller, so a restyle of the list (switcher-ui.tsx)
@@ -23,7 +24,7 @@ import {
 
 export const FullTextMatchLines: FC<{
   match: { hits: number; hitsByField?: { text?: number; link?: number }; snippets: FullTextSnippet[] };
-  /** The row is the selected one: show more than the best line. */
+  /** The row is the keyboard-selected one: show more than the best line. */
   selected: boolean;
   /** Open the conversation at this message. */
   onJump: (jump: JumpTo) => void;

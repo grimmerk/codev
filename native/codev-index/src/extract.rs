@@ -53,12 +53,16 @@ pub struct Extracted {
     pub timestamp: Option<String>,
     /// What kind of record the line is, for which lines may hold links
     /// (`links_allowed` in index.rs): its top-level `type` when a string,
-    /// `isMeta` / `isCompactSummary` (JS truthiness), and an `attachment`
-    /// record's own `attachment.type`.
+    /// `isMeta` / `isCompactSummary` (JS truthiness), `origin.kind` (`peer`:
+    /// a message another session sent in), and an `attachment` record's own
+    /// `attachment.type`, `attachment.commandMode` and `attachment.origin.kind`.
     pub record_type: Option<String>,
     pub is_meta: bool,
     pub is_compact: bool,
+    pub origin_kind: Option<String>,
     pub attachment_type: Option<String>,
+    pub attachment_mode: Option<String>,
+    pub attachment_origin_kind: Option<String>,
 }
 
 /// ECMAScript WhiteSpace + LineTerminator — what JS `\s` and `trim()` mean.
@@ -312,14 +316,27 @@ struct Record {
     timestamp: Option<Value>,
     cwd: Option<Value>,
     forked_from: Option<Value>,
-    attachment_type: Option<String>,
+    origin_kind: Option<String>,
+    attachment: Option<AttachmentHead>,
 }
 
-/// An `attachment` record's head: only its `type` is read.
-#[derive(serde::Deserialize)]
+/// An `attachment` record's head: its type, command mode and origin.
+#[derive(serde::Deserialize, Default, Clone)]
 struct AttachmentHead {
     #[serde(rename = "type")]
     ty: Option<Value>,
+    #[serde(rename = "commandMode")]
+    command_mode: Option<Value>,
+    origin: Option<Value>,
+}
+
+/// `origin.kind` of a raw `origin` value, when it is a string.
+fn origin_kind(v: Option<&Value>) -> Option<String> {
+    v?.get("kind")?.as_str().map(str::to_owned)
+}
+
+fn as_string(v: Option<&Value>) -> Option<String> {
+    v?.as_str().map(str::to_owned)
 }
 
 struct RecordVisitor;
@@ -351,11 +368,9 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 "forkedFrom" => r.forked_from = lenient(map.next_value()?),
                 "attachment" => {
                     let raw: Box<serde_json::value::RawValue> = map.next_value()?;
-                    r.attachment_type = serde_json::from_str::<AttachmentHead>(raw.get())
-                        .ok()
-                        .and_then(|a| a.ty)
-                        .and_then(|v| v.as_str().map(str::to_owned));
+                    r.attachment = serde_json::from_str::<AttachmentHead>(raw.get()).ok();
                 }
+                "origin" => r.origin_kind = origin_kind(lenient(map.next_value()?).as_ref()),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -411,7 +426,11 @@ fn message_of(r: Record) -> Extracted {
         _ => None,
     };
     let record_type = r.ty.as_ref().and_then(|v| v.as_str()).map(str::to_owned);
-    let (is_meta, is_compact, attachment_type) = (r.meta, r.compact, r.attachment_type.clone());
+    let (is_meta, is_compact, origin) = (r.meta, r.compact, r.origin_kind.clone());
+    let att = r.attachment.clone().unwrap_or_default();
+    let attachment_type = as_string(att.ty.as_ref());
+    let attachment_mode = as_string(att.command_mode.as_ref());
+    let attachment_origin_kind = origin_kind(att.origin.as_ref());
     let base = |message: Option<Message>| Extracted {
         message,
         cwd: cwd.clone(),
@@ -420,7 +439,10 @@ fn message_of(r: Record) -> Extracted {
         record_type: record_type.clone(),
         is_meta,
         is_compact,
+        origin_kind: origin.clone(),
         attachment_type: attachment_type.clone(),
+        attachment_mode: attachment_mode.clone(),
+        attachment_origin_kind: attachment_origin_kind.clone(),
     };
     let role: &'static str = match r.ty.as_ref().and_then(|v| v.as_str()) {
         Some("user") => "user",

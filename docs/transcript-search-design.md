@@ -355,8 +355,9 @@ release build, a second language for contributors, and one more binary to sign.
 
 ## 13. `link:` — links anywhere in a transcript
 
-> Added 2026-12-10 (branch `search-links-anywhere`, schema 5: schemas 3 and 4 were earlier cuts
-> of this branch, never released; 5 narrowed which records hold links, see "What is indexed").
+> Added 2026-12-10 (branch `search-links-anywhere`, schema 6: schemas 3 to 5 were earlier cuts
+> of this branch, never released; 5 narrowed which records hold links, 6 took messages from
+> other sessions back in, see "What is indexed").
 
 **Why.** `text:` indexes what was said (§4). The link a user wants to find a session by is
 usually not said: Claude reads a Slack thread through a Slack tool call that carries
@@ -377,10 +378,12 @@ indexes 2,348 / 31,764; spoken text it excludes (meta, harness wrappers, system 
 
 **What is indexed.** The conversation's lines are scanned for links — user and assistant records,
 their tool calls and tool results included — plus a prompt queued while Claude was busy (an
-`attachment` of type `queued_command`, which is what you typed). Every other record is left out:
-the loaded CLAUDE.md and memory (`instructions`, `nested_memory`), skill and tool listings, MCP
-instructions, the API request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta` and
-compact-summary user records. Schema 4 scanned every record, and those records are in nearly
+`attachment` of type `queued_command`, which is what you typed), and a message another session
+sent in: an `isMeta` user record, or a queued one, whose `origin.kind` is `peer` (a session is
+often handed its link that way). Every other record is left out: the loaded CLAUDE.md and memory
+(`instructions`, `nested_memory`), skill and tool listings, MCP instructions, the API request copy
+(`api-request-*`), `last-prompt`, `pr-link`, compact summaries, and the other `isMeta` user
+records (skill bodies, reminders). Schema 4 scanned every record, and those records are in nearly
 every transcript: on 30 copied transcripts a pull-request link written in the global CLAUDE.md
 matched all 30 sessions (186 hits, 72 of the 73 snippets from such records); with schema 5 it
 matches the one session whose tool result returned it, the link documents fall from 27,054 to
@@ -408,7 +411,8 @@ matches the one session whose tool result returned it, the link documents fall f
    └─④─ any terms from ②, ③ or ③a ──▶ link document (links field; all ③a keys,
             ≤ 64 other keys, ≤ 64 written links), same session, path, offset and
             timestamp as the line, plus links_key (role + terms + message text);
-            role = user (a queued prompt too) / assistant / tool_use / tool_result
+            role = user (a queued prompt too) / assistant / tool_use / tool_result /
+            peer (another session's message) / other (a queued task notification)
 ```
 
 | Step | What it does | Where |

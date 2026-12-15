@@ -413,6 +413,7 @@ export const snippetLabel = (sn: { field?: string; role: string }): string => {
       assistant: 'link·asst',
       tool_use: 'link·call',
       tool_result: 'link·tool',
+      peer: 'link·peer',
     };
     return (where[sn.role] ?? 'link     ').padEnd(9);
   }

@@ -9,11 +9,12 @@ export interface FullTextSnippet {
   /**
    * What matched: a message's `text`, or a `link` anywhere on a transcript
    * line (then `text` is the matching link terms, and `role` is where the
-   * line came from — `tool_result` and `other` included). Absent from an
+   * line came from — `tool_result`, `peer` (a message another session sent)
+   * and `other` (a queued task notification) included). Absent from an
    * index binary older than the `links` field.
    */
   field?: 'text' | 'link';
-  role: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'other';
+  role: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'peer' | 'other';
   /** Byte offset of the line in its transcript, for a jump to it. */
   offset?: number;
   /** ISO time of the message, '' when the record had none. */

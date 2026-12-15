@@ -5646,7 +5646,10 @@ function SwitcherApp() {
                     {isFullTextSearch && fullTextMatches[session.sessionId] && (
                       <FullTextMatchLines
                         match={fullTextMatches[session.sessionId]}
-                        selected={index === selectedSessionIndex}
+                        // The keyboard-selected row, not the hovered one: a
+                        // hover never opens a row (the list must not reflow
+                        // under the pointer), as for the plain-search lines.
+                        selected={index === expandedIndex}
                         linkNeedle={searchLinkNeedle}
                         onJump={(jumpTo) => {
                           const t = identityTargetOf(session, customTitles, expiredSessions);
@@ -5750,7 +5753,9 @@ function SwitcherApp() {
                                   data-tip={
                                     `Prompt #${hit.promptIndex + 1}` +
                                     (hits.length > 1 ? ` · ${hits.length} of your prompts match` : '') +
-                                    (hitJump ? ' · click: open the conversation here (⌘O too); Enter in its Find steps to the next' : '')
+                                    (hitJump
+                                      ? ' · click: open the conversation at this prompt; ⌘O: at the latest matching prompt, or at the end when the title matched; Enter in its Find steps to the next'
+                                      : '')
                                   }
                                 >
                                   {plainMatchLabel('prompt')} #{hit.promptIndex + 1}

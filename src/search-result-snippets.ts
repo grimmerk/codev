@@ -19,7 +19,11 @@ export interface JumpTo {
   find?: string;
 }
 
-/** Match lines on the selected row; every other row shows one (UX review P7). */
+/**
+ * Match lines on the keyboard-selected row (the one ↑↓ moved to, never the
+ * hovered one: a hover must not reflow the list); every other row shows one
+ * (UX review P7).
+ */
 export const SELECTED_ROW_LINES = 3;
 
 /**
@@ -85,6 +89,7 @@ export const snippetKindLabel = (sn: Pick<FullTextSnippet, 'field' | 'role'>): s
       tool_result: 'link · tool result',
       assistant: 'link · claude',
       user: 'link · you',
+      peer: 'link · peer',
     };
     return where[sn.role] ?? 'link · other';
   }

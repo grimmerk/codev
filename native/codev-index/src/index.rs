@@ -37,7 +37,7 @@ use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -730,8 +730,6 @@ fn index_file(
     })
 }
 
-/// Where a link line came from, as far as the raw bytes tell: a tool result
-/// (a user record carrying one), or the record's own role.
 /// Which records may hold links: the conversation — user and assistant
 /// records, their tool calls and tool results included — and a prompt queued
 /// while Claude was busy (an `attachment` of type `queued_command`; the
@@ -740,23 +738,31 @@ fn index_file(
 /// `nested_memory`), skill and tool listings, MCP instructions, the API
 /// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
 /// and compact-summary user records. Most of them are in nearly every
-/// transcript, so a link written in CLAUDE.md matched every session. Pure.
+/// transcript, so a link written in CLAUDE.md matched every session. One
+/// kind of `isMeta` record is kept: a message another session sent in
+/// (`origin.kind` `peer`), which is how a session is often handed a link;
+/// skill bodies and other injected text stay out. Pure.
 fn links_allowed(e: &Extracted) -> bool {
     match e.record_type.as_deref() {
-        Some("user") => !e.is_meta && !e.is_compact,
+        Some("user") => !e.is_compact && (!e.is_meta || e.origin_kind.as_deref() == Some("peer")),
         Some("assistant") => !e.is_compact,
         Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
         _ => false,
     }
 }
 
-/// Where a link line came from (`links_allowed` lines only). A queued
-/// prompt is yours: `user`. Pure.
+/// Where a link line came from (`links_allowed` lines only): `peer` for a
+/// message another session sent (directly, or queued), `other` for a queued
+/// task notification, and a prompt you queued is yours (`user`). Pure.
 fn link_role(line: &[u8], e: &Extracted) -> &'static str {
     let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
     match e.record_type.as_deref() {
+        Some("user") if e.origin_kind.as_deref() == Some("peer") => "peer",
         Some("user") if has(b"\"type\":\"tool_result\"") => "tool_result",
-        Some("user") | Some("attachment") => "user",
+        Some("user") => "user",
+        Some("attachment") if e.attachment_mode.as_deref() == Some("task-notification") => "other",
+        Some("attachment") if e.attachment_origin_kind.as_deref() == Some("peer") => "peer",
+        Some("attachment") => "user",
         Some("assistant") if has(b"\"type\":\"tool_use\"") => "tool_use",
         Some("assistant") => "assistant",
         _ => "other",
@@ -1120,12 +1126,14 @@ fn build_query(text: Field, q: &str) -> (Option<Box<dyn Query>>, Vec<String>) {
     }
 }
 
-/// One kept hit: its score, address and line offset.
+/// One kept hit: its score, address and line offset, and for a link line
+/// its `links_key`.
 #[derive(Clone, Copy)]
 struct Hit {
     score: Score,
     addr: DocAddress,
     offset: u64,
+    key: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -1144,8 +1152,8 @@ impl Agg {
     fn new(links: bool) -> Agg {
         Agg { best: 0.0, hits: 0, top: Vec::new(), first_ts: 0, last_ts: 0, seen: links.then(HashSet::new) }
     }
-    fn add(&mut self, hit: Hit, key: Option<u64>, ts: i64, keep: usize) {
-        if let (Some(seen), Some(k)) = (self.seen.as_mut(), key) {
+    fn add(&mut self, hit: Hit, ts: i64, keep: usize) {
+        if let (Some(seen), Some(k)) = (self.seen.as_mut(), hit.key) {
             if !seen.insert(k) {
                 return;
             }
@@ -1164,10 +1172,13 @@ impl Agg {
         }
     }
     /// Keep the best `keep` hits: by score for text, the earliest lines for
-    /// links (every link hit scores alike).
+    /// links (every link hit scores alike), a repeated line listed once (the
+    /// same line from two segments, `merge`).
     fn trim(&mut self, keep: usize) {
         if self.seen.is_some() {
             self.top.sort_by_key(|h| (h.offset, h.addr));
+            let mut listed = HashSet::new();
+            self.top.retain(|h| h.key.map_or(true, |k| listed.insert(k)));
         } else {
             self.top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         }
@@ -1257,8 +1268,7 @@ impl SegmentCollector for BySessionSegment {
         let key = self.keys.as_ref().and_then(|k| k.first(doc));
         let (keep, links) = (self.keep, self.links);
         self.aggs.entry(ord).or_insert_with(|| Agg::new(links)).add(
-            Hit { score, addr: DocAddress::new(self.segment, doc), offset },
-            key,
+            Hit { score, addr: DocAddress::new(self.segment, doc), offset, key },
             ts,
             keep,
         );
@@ -2583,6 +2593,40 @@ mod tests {
     }
 
     #[test]
+    fn a_message_from_another_session_keeps_its_links_a_skill_body_does_not() {
+        let meta = |extra: Value, text: &str| {
+            let mut r = json!({"type":"user","isMeta":true,"timestamp":"2026-11-05T10:00:00.000Z","message":{"role":"user","content":text}});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r.to_string()
+        };
+        let peer = json!({"origin":{"kind":"peer","from":"uds:/tmp/a.sock","name":"other session"}});
+        let queued_as = |mode: &str, kind: &str, text: &str| {
+            json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z","attachment":{"type":"queued_command",
+                "commandMode":mode,"origin":{"kind":kind},"prompt":text}}).to_string()
+        };
+        let e = Env::new("link-peer");
+        e.write("peer", &lines(&[meta(peer, "Message from another session: please look at https://github.com/acme/app/pull/41")]));
+        e.write("skill", &lines(&[meta(json!({}), "Base directory for this skill. See https://github.com/acme/app/pull/41")]));
+        e.write("queued-peer", &lines(&[queued_as("prompt", "peer", "and https://example.com/handed here")]));
+        e.write("queued-you", &lines(&[queued_as("prompt", "human", "and https://example.com/handed too")]));
+        e.write("queued-task", &lines(&[queued_as("task-notification", "task-notification", "done: https://example.com/handed")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["acme/app#41"]), ["peer"]);
+        let role = |sid: &str| {
+            let r = e.link_search("", &["example.com/handed"]);
+            let s = r["sessions"].as_array().unwrap().iter().find(|s| s["sessionId"] == sid).unwrap().clone();
+            s["snippets"][0]["role"].as_str().unwrap().to_string()
+        };
+        let r = e.link_search("", &["acme/app#41"]);
+        assert_eq!(r["sessions"][0]["snippets"][0]["role"], "peer");
+        assert_eq!(role("queued-peer"), "peer");
+        assert_eq!(role("queued-you"), "user");
+        assert_eq!(role("queued-task"), "other");
+    }
+
+    #[test]
     fn a_branch_copy_of_a_queued_prompt_is_its_sources() {
         let e = Env::new("link-fork-queued");
         e.write("p1", &lines(&[queued("check https://example.com/queued please")]));
@@ -2636,25 +2680,26 @@ mod tests {
 
     #[test]
     fn link_aggregation_counts_a_repeated_line_once_and_keeps_the_earliest() {
-        let hit = |doc: u32, offset: u64| Hit { score: 1.0, addr: DocAddress::new(0, doc), offset };
+        let hit = |doc: u32, offset: u64, key: u64| Hit { score: 1.0, addr: DocAddress::new(0, doc), offset, key: Some(key) };
         let mut a = Agg::new(true);
         for (doc, offset, key) in [(5, 500, 1), (1, 100, 2), (2, 200, 2), (9, 900, 3), (3, 300, 4), (4, 400, 5)] {
-            a.add(hit(doc, offset), Some(key), 0, 2);
+            a.add(hit(doc, offset, key), 0, 2);
         }
         assert_eq!(a.hits, 5, "key 2 twice");
         a.trim(2);
         assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [100, 300]);
         // Merging another segment: the union of keys, the earliest lines.
         let mut b = Agg::new(true);
-        b.add(hit(7, 50), Some(3), 0, 2);
-        b.add(hit(8, 60), Some(6), 0, 2);
-        a.merge(b, 2);
+        b.add(hit(7, 350, 4), 0, 2);
+        b.add(hit(8, 60, 6), 0, 2);
+        a.merge(b, 3);
         assert_eq!(a.hits, 6);
-        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [50, 60]);
+        // Key 4 from both segments: listed once, at its earliest line.
+        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [60, 100, 300]);
         // Text parts count every hit and keep the best scores.
         let mut t = Agg::new(false);
-        t.add(Hit { score: 1.0, ..hit(1, 10) }, None, 0, 1);
-        t.add(Hit { score: 3.0, ..hit(2, 20) }, None, 0, 1);
+        t.add(Hit { score: 1.0, key: None, ..hit(1, 10, 0) }, 0, 1);
+        t.add(Hit { score: 3.0, key: None, ..hit(2, 20, 0) }, 0, 1);
         t.trim(1);
         assert_eq!((t.hits, t.top[0].offset), (2, 20));
     }

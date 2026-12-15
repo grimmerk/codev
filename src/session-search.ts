@@ -816,6 +816,9 @@ const capContext = (s: string | undefined): string | undefined => {
     : `${points.slice(0, CONTEXT_CAP).join('')}…`;
 };
 
+/** How many prompt hits a row carries (`findPromptHits`). */
+export const PROMPT_HITS_LIMIT = 20;
+
 /**
  * EVERY prompt a query hits, in order, up to `limit` — `findPromptMatch`
  * returns only the first, which is why a session with twelve hits used to
@@ -829,7 +832,7 @@ export const findPromptHits = (
   wordsLower: string[],
   prRefs: PrRef[] = [],
   repos?: string[],
-  limit = 20,
+  limit = PROMPT_HITS_LIMIT,
 ): PromptHit[] => {
   const hits: PromptHit[] = [];
   for (let i = 0; i < prompts.length && hits.length < limit; i++) {

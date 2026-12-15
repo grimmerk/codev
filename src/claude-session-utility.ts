@@ -47,6 +47,7 @@ import {
   explainMatch,
   findLastPromptHit,
   findPromptHits,
+  PROMPT_HITS_LIMIT,
   fullTextQueryOf,
   fullTextSideQuery,
   hasFullText,
@@ -435,9 +436,9 @@ export const searchClaudeSessions = (
     );
     if (hits.length > 0 || reasons.length > 0) {
       const first = hits[0];
-      // Only past the first 20 is the last one elsewhere: read it from the end.
+      // Only past the limit is the last hit elsewhere: read it from the end.
       const lastHit =
-        hits.length >= 20
+        hits.length >= PROMPT_HITS_LIMIT
           ? (findLastPromptHit(sessionPrompts, promptTimesBySession.get(id) || [], needles, parsed.prRefs, repos) ??
             hits[hits.length - 1])
           : hits[hits.length - 1];

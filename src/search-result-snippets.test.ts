@@ -32,6 +32,7 @@ describe('snippetKindLabel', () => {
     expect(snippetKindLabel(sn({}))).toBe('claude said');
     expect(snippetKindLabel(sn({ field: 'link', role: 'tool_result' }))).toBe('link · tool result');
     expect(snippetKindLabel(sn({ field: 'link', role: 'tool_use' }))).toBe('link · tool call');
+    expect(snippetKindLabel(sn({ field: 'link', role: 'peer' }))).toBe('link · peer');
     expect(snippetKindLabel(sn({ field: 'link', role: 'other' }))).toBe('link · other');
   });
 });
