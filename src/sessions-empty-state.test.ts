@@ -12,6 +12,15 @@ const base: SessionsEmptyInput = {
 };
 
 describe('sessionsEmptyMessage', () => {
+  it('answers a status-only query with the state, not "try fewer words"', () => {
+    expect(sessionsEmptyMessage({ ...base, query: 'is:waiting' })).toBe('Nothing is waiting for you');
+    expect(sessionsEmptyMessage({ ...base, query: ' is:working ' })).toBe('No session is working right now');
+    expect(sessionsEmptyMessage({ ...base, query: 'is:idle', liveOnly: true })).toBe('No running session is idle');
+    // Mixed with words or other terms: the generic miss.
+    expect(sessionsEmptyMessage({ ...base, query: 'is:waiting codev' })).toMatch(/^No session matches/);
+    expect(sessionsEmptyMessage({ ...base, query: 'is:live' })).toMatch(/^No session matches/);
+  });
+
   it('does not claim "no sessions" before the first read has finished', () => {
     expect(sessionsEmptyMessage({ ...base, loaded: false })).toBe('Reading sessions…');
     expect(sessionsEmptyMessage({ ...base, loaded: false, query: 'x' })).toBe('Reading sessions…');

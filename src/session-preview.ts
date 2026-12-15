@@ -117,3 +117,17 @@ export const matchingReply = (
   replies: readonly (string | undefined)[],
 ): string | undefined =>
   replies.find((r): r is string => !!r && words.some((w) => holdsWord(r, w)));
+
+/**
+ * A first prompt the row need not show: a slash command (`/effort`,
+ * `/rename …`, `/clear`) carries no topic, and a prompt equal to the row's
+ * title repeats line 1. Hiding it gives the row a line back (review item:
+ * rows were 73px, 6.5 to a 600px window). A search still shows it, since a
+ * query may have matched it.
+ */
+export const isQuietPrompt = (prompt: string | undefined, title: string): boolean => {
+  const p = (prompt || '').trim();
+  if (!p) return false;
+  if (/^\/[a-z][\w-]*(\s|$)/i.test(p)) return true;
+  return title !== '' && p.toLowerCase() === title.trim().toLowerCase();
+};
