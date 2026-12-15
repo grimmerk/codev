@@ -25,6 +25,10 @@ import {
   nextDelay,
   parseArgs,
   parseHookStatus,
+  parseHookEntry,
+  effectiveHookStatus,
+  STALE_WORKING_SEC,
+  listKey,
   parseSessionList,
   summarize,
 } from '../hooks/core';
@@ -74,9 +78,89 @@ describe('hook status and buckets', () => {
     expect(bucketOf(row(id(1), 'a', 'busy'), 'needs-attention')).toBe('waiting');
     expect(bucketOf(row(id(1), 'a', 'waiting'), null)).toBe('waiting');
     expect(bucketOf(row(id(1), 'a', 'busy'), 'working')).toBe('working');
-    expect(bucketOf(row(id(1), 'a', 'idle'), 'working')).toBe('idle');
     expect(bucketOf(row(id(1), 'a', 'shell'), null)).toBe('idle');
     expect(bucketOf(row(id(1), 'a', null), null)).toBe('idle');
+  });
+
+  it('the hook file decides working/idle, as the window dots do; the registration only without a file', () => {
+    // The registration lags (the CLI runs every 15-60 s); the file is read every tick.
+    expect(bucketOf(row(id(1), 'a', 'idle'), 'working')).toBe('working');
+    // Answered and stopped (Stop -> idle) while the registration still says busy.
+    expect(bucketOf(row(id(1), 'a', 'busy'), 'idle')).toBe('idle');
+    expect(bucketOf(row(id(1), 'a', 'busy'), null)).toBe('working');
+    expect(bucketOf(row(id(1), 'a', 'idle'), null)).toBe('idle');
+  });
+
+  it("this session's engine state decides alone", () => {
+    expect(bucketOf(row(SELF, 'me', 'idle'), 'idle', 'busy')).toBe('working');
+    expect(bucketOf(row(SELF, 'me', 'busy'), 'needs-attention', 'idle')).toBe('idle');
+    expect(bucketOf(row(SELF, 'me', 'idle'), null, 'waiting')).toBe('waiting');
+    expect(bucketOf(row(SELF, 'me', 'busy'), null, null)).toBe('working');
+  });
+
+  it('reads the timestamp, and a working file untouched for 10 minutes reads as idle', () => {
+    const now = 1_000_000;
+    const e = parseHookEntry(`{"status":"working","timestamp":${now - STALE_WORKING_SEC - 1}}`);
+    expect(e).toEqual({ status: 'working', timestamp: now - STALE_WORKING_SEC - 1 });
+    expect(effectiveHookStatus(e, now)).toBe('idle');
+    expect(effectiveHookStatus({ status: 'working', timestamp: now - 5 }, now)).toBe('working');
+    expect(effectiveHookStatus({ status: 'needs-attention', timestamp: 1 }, now)).toBe('needs-attention');
+    expect(effectiveHookStatus({ status: 'working', timestamp: null }, now)).toBe('working');
+    expect(effectiveHookStatus(null, now)).toBeNull();
+    expect(parseHookEntry('{')).toEqual({ status: null, timestamp: null });
+  });
+});
+
+// grimmer's live test (2026-12): the band lagged or miscounted. Each case is
+// the situation as fixtures: registrations as the CLI lists them, status
+// files as CodeV's hooks write them, this session's engine state.
+describe('band counts in the reported cases', () => {
+  const others = (n: number) => Array.from({ length: n }, (_, i) => row(id(i + 10), `idle ${i}`, 'idle'));
+  const files = (m: Record<string, string>) => (sid: string) => m[sid] ?? 'idle';
+
+  it('a: this session runs a turn while every other is idle: it counts as working', () => {
+    const sessions = [row(SELF, 'this one', 'idle'), ...others(29)];
+    const s = summarize(sessions, files({}), SELF, 'busy');
+    expect(formatBand(s)).toBe('CodeV · 0 waiting · 1 working · 29 idle');
+  });
+
+  it('b: another session shows an AskUserQuestion dialog (PermissionRequest -> needs-attention): waiting, not working', () => {
+    const asking = row(id(1), 'prompt test', 'busy');
+    const s = summarize([row(SELF, 'this one', 'idle'), asking, ...others(28)], files({ [id(1)]: 'needs-attention' }), SELF, 'idle');
+    expect(formatBand(s)).toBe('CodeV · 1 waiting: prompt test → /codev waiting · 0 working · 29 idle');
+  });
+
+  it('c: one session waits while this session works: 1 waiting, 1 working', () => {
+    const s = summarize(
+      [row(SELF, 'this one', 'idle'), row(id(1), 'prompt test', 'busy'), ...others(28)],
+      files({ [id(1)]: 'needs-attention' }),
+      SELF,
+      'busy',
+    );
+    expect(formatBand(s)).toBe('CodeV · 1 waiting: prompt test → /codev waiting · 1 working · 28 idle');
+  });
+
+  it('d: after the dialog is answered (PostToolBatch -> working, then Stop -> idle) nothing waits', () => {
+    const sessions = [row(SELF, 'this one', 'idle'), row(id(1), 'prompt test', 'busy'), row(id(2), 'bg agent left', 'busy'), ...others(27)];
+    // The registration still says busy for both; the files have moved on.
+    const answered = summarize(sessions, files({ [id(1)]: 'working' }), SELF, 'idle');
+    expect(formatBand(answered)).toBe('CodeV · 0 waiting · 1 working · 29 idle');
+    const stopped = summarize(sessions, files({ [id(1)]: 'idle' }), SELF, 'idle');
+    expect(formatBand(stopped)).toBe('CodeV · 0 waiting · 0 working · 30 idle');
+  });
+
+  it('counts this session from its engine state even when the list lacks it', () => {
+    const s = summarize(others(2), files({}), SELF, 'busy');
+    expect(formatBand(s)).toBe('CodeV · 0 waiting · 1 working · 2 idle');
+    expect(summarize(others(2), files({}), SELF, 'waiting').waiting).toEqual(['this session']);
+    expect(formatBand(summarize(others(2), files({}), SELF, null))).toBe('CodeV · 0 waiting · 0 working · 2 idle');
+  });
+
+  it('the CLI poll backs off on lastActivity alone, not on a title or status change', () => {
+    const a = [row(id(1), 'a', 'busy', '2026-01-01T00:00:00.000Z')];
+    expect(listKey(a)).toBe(listKey([row(id(1), 'a', 'busy', '2026-01-01T00:05:00.000Z')]));
+    expect(listKey(a)).not.toBe(listKey([row(id(1), 'a', 'idle')]));
+    expect(listKey(a)).not.toBe(listKey([row(id(1), 'b', 'busy')]));
   });
 });
 
@@ -90,13 +174,15 @@ describe('summarize + formatBand', () => {
   ];
   const hooks: Record<string, string> = { [id(1)]: 'needs-attention', [id(2)]: 'needs-attention', [SELF]: 'needs-attention' };
 
-  it('leaves this session out of the counts and names the waiting ones, sorted', () => {
-    const s = summarize(sessions, (sid) => hooks[sid] ?? null, SELF);
+  it('counts this session too (by its engine state) and names the waiting ones, sorted', () => {
+    const s = summarize(sessions, (sid) => hooks[sid] ?? null, SELF, 'busy');
     expect(s.self?.title).toBe('this one');
     expect(s.waiting).toEqual(['Alpha build', 'Zeta review']);
-    expect(s.working).toBe(1);
+    expect(s.working).toBe(2);
     expect(s.idle).toBe(1);
-    expect(formatBand(s)).toBe('CodeV · 2 waiting: Alpha build, Zeta review → /codev waiting · 1 working · 1 idle');
+    expect(formatBand(s)).toBe('CodeV · 2 waiting: Alpha build, Zeta review → /codev waiting · 2 working · 1 idle');
+    // Without an engine state, this session goes by its file like the rest.
+    expect(summarize(sessions, (sid) => hooks[sid] ?? null, SELF).waiting).toEqual(['Alpha build', 'this session', 'Zeta review']);
   });
 
   it('caps the names and counts the rest; clips a long title', () => {

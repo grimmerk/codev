@@ -1,8 +1,9 @@
 // CodeV sessions mod for Claude Code (2.1.287+ function hooks).
 //
 // Shows, inside a Claude Code session, what CodeV's `codev session` CLI knows:
-//   - a band above the prompt: how many of your other live sessions are
-//     waiting for you / working / idle, and the names of the waiting ones;
+//   - a band above the prompt: how many of your live sessions, this one
+//     included, are waiting for you / working / idle, and the names of the
+//     waiting ones;
 //   - a status-line entry: this session's title and short id;
 //   - `/codev`, `/codev find <text>`, `/codev copy`.
 // Pure logic lives in ./core.ts (unit-tested with Vitest from the repo).
@@ -30,17 +31,25 @@ import {
   formatReference,
   formatSearch,
   formatSelf,
+  effectiveHookStatus,
+  listKey,
   nextDelay,
   parseArgs,
-  parseHookStatus,
+  parseHookEntry,
   parseSessionList,
   sameValue,
   summarize,
 } from './core.ts'
-import type { CliCommand, Ledger, LiveSession, SelfIdentity } from './core.ts'
+import type { CliCommand, HookEntry, Ledger, LiveSession, SelfIdentity, SelfState } from './core.ts'
 
+// Two cadences. Every TICK_MS the band re-reads CodeV's status files (one
+// directory listing, plus a read of each file whose mtime moved: no process,
+// no tokens), so a session that starts working, asks for the person or is
+// answered shows within a couple of seconds. The CLI (a 0.25-0.3 s process)
+// runs only every BASE_MS..MAX_MS, for which sessions run at all.
+const TICK_MS = 2_000
 const BASE_MS = 15_000
-const MAX_MS = 120_000
+const MAX_MS = 60_000
 const CLI_TIMEOUT_MS = 10_000
 const NOT_FOUND =
   'CodeV CLI not found — install CodeV 1.0.99+ or put a standalone `codev` on PATH (see integrations/claude-code-mod/README.md)'
@@ -52,6 +61,13 @@ const band = atom({ plugin: 'codev-sessions', key: 'band' } as const, null, { sh
 let cli: CliCommand | null = null
 let selfId: string | null = null
 let selfTitle: string | null = null
+// This session's own state, from the engine (`session.state`): the band
+// counts it from this, not from a file a hook writes a moment later.
+let selfState: SelfState | null = null
+// What the last CLI poll found: the band's counts, or a one-line hint.
+// 'pending' until the first poll: a `session.state` at start must not draw
+// "0 working · 0 idle" from an empty list.
+let cliOutcome: 'pending' | 'ok' | 'missing' | 'failed' = 'pending'
 let running = false
 let pendingPrompt: string | null = null
 // Last /codev ask submit outcome, shown by `/codev` help (debugging aid).
@@ -75,9 +91,13 @@ async function tickRun($: EngineInterface, sessions: LiveSession[]): Promise<voi
   if (newlyWaiting.length) $.ui.toast(`Needs you: ${newlyWaiting.join(', ')} — /codev waiting`, { timeoutMs: 15000 })
 }
 let delay = BASE_MS
+let nextCliAt = 0
 let timer: { cancel: () => void } | null = null
 let lastSessions: LiveSession[] = []
-const hookStatus = new Map<string, { mtimeMs: number; status: string | null }>()
+let home: string | null = null
+const hookStatus = new Map<string, HookEntry & { mtimeMs: number }>()
+// Unix seconds of the last status read, for the stale-working rule.
+let nowSec = 0
 
 async function exists($: EngineInterface, path: string): Promise<boolean> {
   try {
@@ -129,7 +149,8 @@ async function runCli($: EngineInterface, args: string[], timeoutMs = CLI_TIMEOU
 // Refresh the cache of CodeV's hook status files: list the folder once and
 // read only the files whose mtime changed since the last poll.
 async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
-  const home = (await $.env.get('HOME')) ?? ''
+  if (home === null) home = (await $.env.get('HOME')) ?? ''
+  nowSec = (await $.clock.now()) / 1000
   const dir = `${home}/.claude/codev-status`
   let entries: { name: string; mtimeMs: number }[] = []
   try {
@@ -147,10 +168,7 @@ async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
     if (cached && cached.mtimeMs === entry.mtimeMs) continue
     try {
       const text = await $.fs.read(`${dir}/${entry.name}`)
-      hookStatus.set(id, {
-        mtimeMs: entry.mtimeMs,
-        status: parseHookStatus(typeof text === 'string' ? text : ''),
-      })
+      hookStatus.set(id, { mtimeMs: entry.mtimeMs, ...parseHookEntry(typeof text === 'string' ? text : '') })
     } catch {
       hookStatus.delete(id)
     }
@@ -158,59 +176,90 @@ async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
   for (const id of [...hookStatus.keys()]) if (!seen.has(id)) hookStatus.delete(id)
 }
 
-const statusOf = (id: string) => hookStatus.get(id)?.status ?? null
+const statusOf = (id: string) => effectiveHookStatus(hookStatus.get(id), nowSec)
 
 const self = (): SelfIdentity | null =>
   selfId ? { sessionId: selfId, title: selfTitle ?? '' } : null
 
-// One poll. The timer never starts one while another runs; `/codev` runs
-// its own (the person asked now), so at most two overlap, and only then.
+// The band from what is known now: the last CLI list, the status files
+// (re-read here, cheaply) and this session's own state. Renders run one at a
+// time, in order, so an older one never overwrites a newer band.
+let renderChain: Promise<boolean> = Promise.resolve(false)
+function render($: EngineInterface): Promise<boolean> {
+  renderChain = renderChain.then(
+    () => renderNow($),
+    () => renderNow($),
+  )
+  return renderChain
+}
+
+async function renderNow($: EngineInterface): Promise<boolean> {
+  if (cliOutcome === 'pending') return false
+  let next: Band
+  if (cliOutcome === 'missing') next = { text: NOT_FOUND, waiting: 0, isHint: true, self: '' }
+  else if (cliOutcome === 'failed')
+    next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true, self: '' }
+  else {
+    await refreshHookStatus($, new Set(lastSessions.map(s => s.sessionId)))
+    const summary = summarize(lastSessions, statusOf, selfId, selfState)
+    if (summary.self?.title) selfTitle = summary.self.title
+    next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false, self: '' }
+    if (run) next = { ...next, text: `${next.text} · orchestrating (watch-only)` }
+  }
+  // This session's identity rides at the band's end, dim. (A `$.ui.status`
+  // line is drawn as a pinned notice with a warning mark: too loud for it.)
+  next = { ...next, self: formatSelf(self()) ?? '' }
+  const prev = await read($, band)
+  const changed = !sameValue(prev, next)
+  if (changed) await update($, band, () => next)
+  return changed
+}
+
+// One CLI poll: which sessions run, then the band. Returns whether the list
+// changed. The timer never starts one while another runs; `/codev` runs its
+// own (the person asked now), so at most two overlap, and only then.
 async function poll($: EngineInterface): Promise<boolean> {
   running = true
   try {
     const r = await runCli($, ['list', '--live'])
     const sessions = r && r.exitCode === 0 ? parseSessionList(r.stdout) : null
-    let next: Band
-    if (!r) next = { text: NOT_FOUND, waiting: 0, isHint: true, self: '' }
-    else if (!sessions)
-      next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true, self: '' }
+    const before = `${cliOutcome}${listKey(lastSessions)}`
+    if (!r) cliOutcome = 'missing'
+    else if (!sessions) cliOutcome = 'failed'
     else {
+      cliOutcome = 'ok'
       lastSessions = sessions
-      await refreshHookStatus($, new Set(sessions.map(s => s.sessionId)))
-      const summary = summarize(sessions, statusOf, selfId)
-      if (summary.self?.title) selfTitle = summary.self.title
-      next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false, self: '' }
       if (run) {
+        await refreshHookStatus($, new Set(sessions.map(s => s.sessionId)))
         await tickRun($, sessions)
-        next = { ...next, text: `${next.text} · orchestrating (watch-only)` }
       }
     }
-    // This session's identity rides at the band's end, dim. (A `$.ui.status`
-    // line is drawn as a pinned notice with a warning mark: too loud for it.)
-    next = { ...next, self: formatSelf(self()) ?? '' }
-    const prev = await read($, band)
-    const changed = !sameValue(prev, next)
-    if (changed) await update($, band, () => next)
-    return changed
+    await render($)
+    return before !== `${cliOutcome}${listKey(lastSessions)}`
   } finally {
     running = false
   }
 }
 
-function schedule($: EngineInterface) {
+// One tick: the CLI when it is due, else the status files alone.
+async function tick($: EngineInterface): Promise<void> {
+  if (running) return
+  const now = await $.clock.now()
+  if (now >= nextCliAt) {
+    const changed = await poll($).catch(() => false)
+    delay = nextDelay(delay, changed, BASE_MS, MAX_MS)
+    nextCliAt = (await $.clock.now()) + delay
+  } else {
+    await render($)
+  }
+}
+
+function schedule($: EngineInterface, ms = TICK_MS) {
   timer?.cancel()
-  timer = $.clock.after(delay, () => {
-    if (running) return schedule($)
-    void poll($).then(
-      changed => {
-        delay = nextDelay(delay, changed, BASE_MS, MAX_MS)
-        schedule($)
-      },
-      () => {
-        delay = nextDelay(delay, false, BASE_MS, MAX_MS)
-        schedule($)
-      },
-    )
+  timer = $.clock.after(ms, () => {
+    void tick($)
+      .catch(() => undefined)
+      .then(() => schedule($))
   })
 }
 
@@ -238,6 +287,12 @@ export const register: Register = on => {
 
   on('session.state', async ($, e, next) => {
     const result = await next(e)
+    // This session's own state, straight into the band: no CLI, no wait for
+    // the next tick.
+    if (e.status !== selfState) {
+      selfState = e.status
+      void render($).catch(() => undefined)
+    }
     if (e.status === 'idle') void submitPending($)
     return result
   })
@@ -251,10 +306,13 @@ export const register: Register = on => {
     const info = await $.session.info()
     const m = info.transcriptPath.match(/([0-9a-f-]{36})\.jsonl$/)
     selfId = m?.[1] ?? null
+    const st = (info as { state?: { status?: unknown } }).state?.status
+    if (st === 'busy' || st === 'waiting' || st === 'idle') selfState = st
     // The first poll runs from the timer, a second after start, so the
     // session's start never waits on the CLI.
-    delay = 1_000
-    schedule($)
+    delay = BASE_MS
+    nextCliAt = 0
+    schedule($, 1_000)
     // 0.1.0 dev builds pinned the identity as a status line; clear it.
     $.ui.status(undefined)
     return result
@@ -369,9 +427,10 @@ export const register: Register = on => {
     }
     const changed = await poll($)
     if (changed) delay = BASE_MS
+    nextCliAt = (await $.clock.now()) + delay
     const b = await read($, band)
     if (b?.isHint) return { text: b.text }
-    return { text: formatList(lastSessions, statusOf, selfId, await $.clock.now()) }
+    return { text: formatList(lastSessions, statusOf, selfId, await $.clock.now(), 8, selfState) }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

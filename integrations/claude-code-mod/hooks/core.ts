@@ -23,6 +23,9 @@ export type Summary = {
   self: LiveSession | null;
 };
 
+/** This session's state as the engine reports it (`session.state`). */
+export type SelfState = 'busy' | 'waiting' | 'idle';
+
 export type SelfIdentity = { sessionId: string; title: string };
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -62,22 +65,59 @@ export const parseSessionList = (text: string): LiveSession[] | null => {
  * by CodeV's Claude Code hooks): `{"status":"needs-attention", …}`. Anything
  * unreadable is null.
  */
-export const parseHookStatus = (text: string): string | null => {
+export const parseHookStatus = (text: string): string | null => parseHookEntry(text).status;
+
+/** One hook status file: its status and the Unix second the hook wrote it. */
+export type HookEntry = { status: string | null; timestamp: number | null };
+
+export const parseHookEntry = (text: string): HookEntry => {
   try {
-    return str((JSON.parse(text) as { status?: unknown })?.status);
+    const j = JSON.parse(text) as { status?: unknown; timestamp?: unknown };
+    const t = j?.timestamp;
+    return { status: str(j?.status), timestamp: typeof t === 'number' && Number.isFinite(t) ? t : null };
   } catch {
-    return null;
+    return { status: null, timestamp: null };
   }
 };
 
 /**
- * Which bucket a live session belongs to. Waiting = it asked for the person
- * (CodeV's hook wrote `needs-attention`: a permission prompt or a question),
- * or Claude Code itself reports `waiting`. Working = Claude Code reports it
- * `busy`. Everything else that runs is idle (`idle`, `shell`, unknown).
+ * A `working` file no hook has touched for this long is a session parked at
+ * a prompt Claude Code fires no hook for. The same rule and number as the
+ * CodeV window's dots (src/session-dot-status.ts, STALE_WORKING_SEC); a
+ * repo test checks the two agree, since this file cannot import from src/.
  */
-export const bucketOf = (session: LiveSession, hookStatus: string | null): Bucket => {
+export const STALE_WORKING_SEC = 10 * 60;
+
+/** The status a hook file stands for now: a stale `working` reads as idle. */
+export const effectiveHookStatus = (entry: HookEntry | null | undefined, nowSec: number): string | null => {
+  if (!entry) return null;
+  if (
+    entry.status === 'working' &&
+    entry.timestamp !== null &&
+    entry.timestamp > 0 &&
+    nowSec - entry.timestamp > STALE_WORKING_SEC
+  )
+    return 'idle';
+  return entry.status;
+};
+
+/**
+ * Which bucket a live session belongs to, by the rule CodeV's window and
+ * notch pill use: CodeV's hook status file first, so the band, the dots and
+ * the pill agree. Waiting = the hook wrote `needs-attention` (a permission
+ * prompt, or an AskUserQuestion dialog: both fire PermissionRequest), or
+ * Claude Code's own registration says `waiting`. Then the hook's `working` /
+ * `idle`. Only a session with no hook file (CodeV's hooks not installed)
+ * falls back to the registration: `busy` is working, anything else idle.
+ *
+ * `selfState`, for this session only, is the engine's own word
+ * (`session.state`), fresher than any file: it decides alone.
+ */
+export const bucketOf = (session: LiveSession, hookStatus: string | null, selfState?: SelfState | null): Bucket => {
+  if (selfState) return selfState === 'busy' ? 'working' : selfState;
   if (hookStatus === 'needs-attention' || session.status === 'waiting') return 'waiting';
+  if (hookStatus === 'working') return 'working';
+  if (hookStatus === 'idle') return 'idle';
   if (session.status === 'busy') return 'working';
   return 'idle';
 };
@@ -85,26 +125,41 @@ export const bucketOf = (session: LiveSession, hookStatus: string | null): Bucke
 export const displayName = (s: LiveSession): string =>
   s.title.trim() || s.sessionId.slice(0, 8);
 
-/** Counts the live sessions, leaving this session out of the counts. */
+/**
+ * Counts the live sessions, this one included: while this session runs a
+ * turn it is working. Its bucket comes from `selfState` (the engine's
+ * `session.state`) when known, else from the same files as the others. When
+ * the list lacks this session but its state is known, it is still counted.
+ */
 export const summarize = (
   sessions: LiveSession[],
   hookStatus: (sessionId: string) => string | null,
   selfId: string | null,
+  selfState: SelfState | null = null,
 ): Summary => {
   const summary: Summary = { waiting: [], working: 0, idle: 0, self: null };
-  for (const s of sessions) {
-    if (selfId && s.sessionId === selfId) {
-      summary.self = s;
-      continue;
-    }
-    const bucket = bucketOf(s, hookStatus(s.sessionId));
-    if (bucket === 'waiting') summary.waiting.push(displayName(s));
+  const add = (bucket: Bucket, name: string) => {
+    if (bucket === 'waiting') summary.waiting.push(name);
     else if (bucket === 'working') summary.working += 1;
     else summary.idle += 1;
+  };
+  for (const s of sessions) {
+    const isSelf = !!selfId && s.sessionId === selfId;
+    if (isSelf) summary.self = s;
+    add(bucketOf(s, hookStatus(s.sessionId), isSelf ? selfState : null), isSelf ? 'this session' : displayName(s));
   }
+  if (selfId && !summary.self && selfState) add(selfState === 'busy' ? 'working' : selfState, 'this session');
   summary.waiting.sort((a, b) => a.localeCompare(b));
   return summary;
 };
+
+/**
+ * What a CLI poll can change for the band: which sessions run, their titles
+ * and their registration status. `lastActivity` is left out: it moves on
+ * every turn and would keep the CLI poll from ever backing off.
+ */
+export const listKey = (sessions: LiveSession[]): string =>
+  JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.status]));
 
 /** Whether two JSON-shaped values are equal (the band, a summary). */
 export const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -153,10 +208,12 @@ export const formatList = (
   selfId: string | null,
   nowMs: number,
   idleCap = 8,
+  selfState: SelfState | null = null,
 ): string => {
   if (sessions.length === 0) return 'No live Claude Code sessions.';
   const groups: Record<Bucket, LiveSession[]> = { waiting: [], working: [], idle: [] };
-  for (const s of sessions) groups[bucketOf(s, hookStatus(s.sessionId))].push(s);
+  for (const s of sessions)
+    groups[bucketOf(s, hookStatus(s.sessionId), s.sessionId === selfId ? selfState : null)].push(s);
   const lines: string[] = [];
   for (const bucket of ['waiting', 'working', 'idle'] as const) {
     const list = [...groups[bucket]].sort(
@@ -210,8 +267,9 @@ export const appCli = (app: string): CliCommand => ({
 });
 
 /**
- * The next poll delay: back to `base` when something changed, otherwise
- * doubled up to `max`, so a quiet machine is polled rarely.
+ * The next CLI poll delay: back to `base` when the session list changed,
+ * otherwise doubled up to `max`. Status changes do not wait for it: the
+ * status files are re-read on every short tick (see register.tsx).
  */
 export const nextDelay = (prev: number, changed: boolean, base = 15_000, max = 120_000): number =>
   changed ? base : Math.min(max, Math.max(base, prev * 2));

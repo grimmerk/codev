@@ -12,12 +12,12 @@ A Claude Code mod (a plugin with a function-hooks module, Claude Code 2.1.287 or
    CodeV · 2 waiting: release notes, api review → /codev waiting · 3 working · 41 idle  ·  this: my session · 1a2b3c4d
    ```
 
-   - **waiting** — another running session asked for you: a permission prompt or a question. These are named (up to three, then `+N`), because they are the ones that need you. The line turns yellow when any session waits.
-   - **working** — Claude Code reports the session `busy`.
+   - **waiting** — a running session asked for you: a permission prompt or an AskUserQuestion dialog (both fire Claude Code's `PermissionRequest` hook). These are named (up to three, then `+N`), because they are the ones that need you. The line turns yellow when any session waits.
+   - **working** — the session is running a turn.
    - **idle** — every other running session.
    - **this:** — this session's title and the first 8 characters of its id, dim. It is the same identity CodeV's ⌃⌘I copies.
 
-   This session is never counted in the three numbers.
+   This session is counted too: while it runs a turn it is one of the working sessions. Its state comes from Claude Code itself (the `session.state` event), so it changes the moment a turn starts or ends.
 
 2. **`/codev`** — a slash command:
 
@@ -45,8 +45,8 @@ Two engine rules this depends on, measured on Claude Code 2.1.341: a prompt subm
 ## How it works
 
 - **Sessions:** `codev session list --live` (JSON). It covers every account CodeV knows (`~/.claude`, `~/.claude-work`, …), which Claude Code alone cannot see.
-- **Waiting:** CodeV's own Claude Code hooks write `~/.claude/codev-status/<session id>.json`; a running session whose file says `needs-attention` counts as waiting. This is the same rule CodeV's notch pill uses (`src/notch-pill.ts`). The mod lists that folder once per poll and re-reads only the files whose modification time changed. If CodeV's status hooks are not installed (Settings → Sessions), nothing is ever "waiting"; the other counts still work.
-- **Polling:** the first poll runs one second after the session starts (so the start never waits on the CLI). Then every 15 seconds while something changes, doubling to at most 2 minutes while nothing does. Polls never overlap; `/codev` runs one at once. One CLI call takes about 0.25–0.3 seconds.
+- **Waiting / working / idle:** CodeV's own Claude Code hooks write `~/.claude/codev-status/<session id>.json` (`needs-attention`, `working` or `idle`), the files CodeV's window dots and notch pill read, so the band agrees with them. A `working` file no hook has touched for 10 minutes reads as idle, the window's rule. A session with no file (CodeV's status hooks not installed, Settings → Sessions) falls back to Claude Code's own registration: `busy` is working, `waiting` is waiting, anything else idle. This session goes by `session.state` instead (see above).
+- **Two cadences:** every 2 seconds the mod lists the status folder and re-reads only the files whose modification time changed: no process, no model tokens. So a session that starts working, asks for you or is answered shows within about 2 seconds. The CLI, which decides which sessions run at all, runs one second after the session starts (so the start never waits on it), then every 15 seconds while the list changes, doubling to at most 1 minute while it does not. CLI polls never overlap; `/codev` runs one at once. One CLI call takes about 0.25–0.3 seconds. A new session therefore appears within a minute; a status change within 2 seconds.
 - **Finding the CLI** (the `codev` shell function from `~/.config/codev/accounts.sh` does not exist inside a mod), in this order:
   1. the app that `~/.config/codev/accounts.sh` runs for `codev session` — the CodeV app launched last, which may be a development build outside `/Applications`;
   2. `/Applications/CodeV.app`;
