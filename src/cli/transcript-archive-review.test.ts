@@ -428,6 +428,60 @@ describe('an older copy is replaced only when the new one holds all of it', () =
   });
 });
 
+// Opening an archived conversation pruned every old `*.jsonl` in the view
+// cache, through a symlink too: real transcripts, when it led to them.
+describe('the view cache', () => {
+  const uuid = (i: number) => `cccccccc-0000-4000-8000-00000000000${i}`;
+  const archivedA = async () => {
+    const src = writeSource(ID_A, lines(ID_A, 20), 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    fs.unlinkSync(src);
+    return createArchiveIndex(root).find([main.dir], ID_A)!;
+  };
+
+  it('refuses a symlinked cache directory, changing nothing behind it', async () => {
+    const archived = await archivedA();
+    const real = path.join(tmp, 'real-transcripts');
+    fs.mkdirSync(real, { mode: 0o755 });
+    fs.chmodSync(real, 0o755);
+    for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(real, `${uuid(i)}.jsonl`), 'x');
+    const before = fs.readdirSync(real);
+    fs.symlinkSync(real, viewCacheDir(root));
+    expect(() => materializeForView(archived, root)).toThrow(/symlink/);
+    expect(fs.readdirSync(real)).toEqual(before);
+    expect(fs.statSync(real).mode & 0o777).toBe(0o755);
+  });
+
+  it('prunes only regular files it named itself, the oldest ones', async () => {
+    const archived = await archivedA();
+    const dir = viewCacheDir(root);
+    fs.mkdirSync(dir, { recursive: true });
+    const outside = path.join(tmp, 'outside.jsonl');
+    fs.writeFileSync(outside, 'x');
+    const at = (p: string, i: number) => fs.utimesSync(p, new Date(NOW - (20 - i) * DAY), new Date(NOW));
+    const own = Array.from({ length: 7 }, (_, i) => path.join(dir, `${uuid(i)}-0123456789ab.jsonl`));
+    own.forEach((p, i) => {
+      fs.writeFileSync(p, 'x');
+      at(p, i);
+    });
+    const foreign = [`${uuid(1)}.jsonl`, 'notes.jsonl', `${uuid(1)}-0123456789ab.jsonl.jsonl`, `x-${uuid(1)}-0123456789ab.jsonl`].map(
+      (n) => path.join(dir, n),
+    );
+    for (const p of foreign) {
+      fs.writeFileSync(p, 'x');
+      at(p, 0);
+    }
+    const link = path.join(dir, `${uuid(8)}-0123456789ab.jsonl`);
+    fs.symlinkSync(outside, link);
+    at(outside, 0);
+
+    const file = materializeForView(archived, root);
+    // The one just written and the newest four of the seven.
+    const left = [file, ...own.slice(3), ...foreign, link].map((p) => path.basename(p)).sort();
+    expect(fs.readdirSync(dir).sort()).toEqual(left);
+  });
+});
+
 // A second review (2026-12-15): races between the archiver, Claude Code's
 // cleanup and a second run. The fs calls the module makes are replaced on
 // node:fs itself (`syncBuiltinESMExports`, as the zstd test does for zlib),

@@ -100,6 +100,9 @@ export const MEASURED_RATIO = 4.4;
 const ACCOUNT_FILE = 'account.json';
 const LOCK_FILE = '.lock';
 const VIEW_CACHE = '.view-cache';
+/** The file names `materializeForView` writes there: `<id>-<12 hex>.jsonl`. */
+const VIEW_CACHE_FILE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{12}\.jsonl$/i;
 /** How many decompressed copies the conversation view keeps around. */
 const VIEW_CACHE_KEEP = 5;
 const DIR_MODE = 0o700;
@@ -1169,6 +1172,11 @@ export const materializeForView = (
   root: string = archiveRoot(),
 ): string => {
   const dir = viewCacheDir(root);
+  // Not through a symlink: this directory is chmodded, written to and pruned,
+  // and the link could lead to a directory of real transcripts.
+  if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`${dir} is a symlink; refusing to use it as the view cache`);
+  }
   mkdirPrivate(dir);
   const sessionId = path.basename(a.archivePath, ARCHIVE_SUFFIX);
   // Keyed by the archive file too: two accounts can each keep a copy of one
@@ -1198,14 +1206,15 @@ export const materializeForView = (
       throw e;
     }
   }
-  // Keep the newest few by access, this one included.
+  // Keep the newest few by access, this one included. Only files this
+  // function wrote are ever deleted.
   const now = new Date();
   fs.utimesSync(file, now, fs.statSync(file).mtime);
   try {
     const entries = fs
-      .readdirSync(dir)
-      .filter((n) => n.endsWith('.jsonl'))
-      .map((n) => ({ p: path.join(dir, n), at: fs.statSync(path.join(dir, n)).atimeMs }))
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && VIEW_CACHE_FILE.test(e.name))
+      .map((e) => ({ p: path.join(dir, e.name), at: fs.statSync(path.join(dir, e.name)).atimeMs }))
       .sort((x, y) => y.at - x.at);
     for (const e of entries.slice(VIEW_CACHE_KEEP)) {
       if (e.p !== file) unlinkQuiet(e.p);
