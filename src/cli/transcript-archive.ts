@@ -503,18 +503,36 @@ export const planArchive = (
 // Archive one
 // ---------------------------------------------------------------------------
 
-/** A pass-through stage that hashes what flows through it. */
-const hashingTap = () => {
+/**
+ * A pass-through stage that hashes what flows through it — and, given
+ * `prefixBytes`, its first that many bytes too (`prefix`: null when fewer
+ * flowed through, or when not asked for).
+ */
+const hashingTap = (prefixBytes: number | null = null) => {
   const h = crypto.createHash('sha256');
   let bytes = 0;
+  let prefix: string | null = null;
   const stream = new Transform({
     transform(chunk: Buffer, _enc, cb) {
-      h.update(u8(chunk));
+      const cut = prefixBytes === null ? -1 : prefixBytes - bytes;
+      if (cut >= 0 && cut < chunk.length) {
+        h.update(u8(chunk.subarray(0, cut)));
+        prefix = h.copy().digest('hex');
+        h.update(u8(chunk.subarray(cut)));
+      } else {
+        h.update(u8(chunk));
+      }
       bytes += chunk.length;
       cb(null, chunk);
     },
   });
-  return { stream, digest: () => ({ hash: h.digest('hex'), bytes }) };
+  return {
+    stream,
+    digest: () => {
+      const hash = h.digest('hex');
+      return { hash, bytes, prefix: prefixBytes === bytes ? hash : prefix };
+    },
+  };
 };
 
 /** The end of a pipeline whose bytes are only hashed. */
@@ -525,26 +543,50 @@ const discard = (): Writable =>
     },
   });
 
-/** `<id>.jsonl.<seconds>.zst`: a longer older copy, kept aside (see archiveOne). */
+/** `<id>.jsonl.<seconds>.zst`: an older copy kept aside (see setAsideOldCopy). */
 const keptAsideName = (target: string, mtimeMs: number, n: number): string =>
   `${target.slice(0, -ARCHIVE_SUFFIX.length)}.jsonl.${Math.floor(mtimeMs / 1000)}${n > 1 ? `-${n}` : ''}.zst`;
 
 /**
- * When the copy in place holds MORE bytes than the one about to replace it
- * (the transcript was cut short or rewritten), keep it under
- * `keptAsideName` instead of losing it: the archive exists to outlive the
- * source. Lookups go by `<id>.jsonl.zst` only, so the kept copy is never
- * restored by itself; it is there to recover by hand. Returns its path.
+ * Whether the copy at `target` decompresses to bytes whose hash is `prefix`
+ * (the hash of the new content's first bytes, as many as that copy records).
+ * False whenever that cannot be shown: unreadable, damaged, no size recorded.
+ */
+const isPrefixCopy = async (target: string, prefix: string | null): Promise<boolean> => {
+  if (prefix === null) return false;
+  try {
+    const old = hashingTap();
+    await pipeline(fs.createReadStream(target), zstd.createZstdDecompress(), old.stream, discard());
+    return old.digest().hash === prefix;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Unless the new content starts with everything the copy in place holds (a
+ * transcript normally only grows), keep that copy under `keptAsideName`
+ * instead of losing it: the archive exists to outlive the source. So a
+ * transcript cut short or rewritten, whatever its length now, loses nothing,
+ * and neither does a copy that cannot be read or checked. Lookups go by
+ * `<id>.jsonl.zst` only, so the kept copy is never restored by itself; it is
+ * there to recover by hand. Returns its path, or null when none was kept.
  *
  * A hard link, and the copy in place is left there: the caller's rename
  * then replaces it in one step, so `<id>.jsonl.zst` exists at every moment
  * and a crash in between cannot make the session look unrestorable.
  */
-const setAsideLongerCopy = (target: string, newSize: number): string | null => {
-  const head = readHead(target);
-  const old = head ? zstdContentSize(head) : null;
-  if (old === null || old <= newSize) return null;
-  const mtimeMs = fs.statSync(target).mtimeMs;
+const setAsideOldCopy = async (target: string, prefix: string | null): Promise<string | null> => {
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(target).mtimeMs;
+  } catch (e) {
+    // Only "no copy yet" means there is nothing to keep; any other error
+    // fails this file and leaves the copy in place.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  if (await isPrefixCopy(target, prefix)) return null;
   for (let n = 1; ; n++) {
     const kept = keptAsideName(target, mtimeMs, n);
     try {
@@ -560,7 +602,7 @@ const setAsideLongerCopy = (target: string, newSize: number): string | null => {
 export interface ArchiveOneResult {
   /** The copy's size on disk. */
   bytes: number;
-  /** A longer older copy moved aside rather than replaced, if any. */
+  /** An older copy kept aside: the new one does not hold everything it does. */
   keptAside: string | null;
 }
 
@@ -584,7 +626,10 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     input = fs.createReadStream('', { fd: readFd, autoClose: false });
     // One pipeline: an error anywhere (a full disk, a read error) rejects
     // this one promise and destroys every stage — nothing is left unhandled.
-    const source = hashingTap();
+    // The first bytes, as many as the copy in place holds, are hashed on
+    // the way, to tell whether that copy may be replaced (setAsideOldCopy).
+    const oldHead = readHead(target);
+    const source = hashingTap(oldHead && zstdContentSize(oldHead));
     await pipeline(
       input,
       source.stream,
@@ -614,7 +659,7 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     }
     const mtime = new Date(c.mtimeMs);
     fs.utimesSync(tmp, mtime, mtime);
-    const keptAside = setAsideLongerCopy(target, c.size);
+    const keptAside = await setAsideOldCopy(target, read.prefix);
     // Replacing an older copy of the archive's own file is fine; the source
     // is never a rename target.
     try {
@@ -650,7 +695,7 @@ export interface ArchiveReport {
   /** Copies written (or, on a dry run, that would be). */
   archived: number;
   failed: { source: string; error: string }[];
-  /** Longer older copies moved aside instead of replaced by a shorter source. */
+  /** Older copies kept aside: their transcripts no longer hold everything they do. */
   keptAside: string[];
   /** Leftover temp files of a crashed run or restore, older than a day, deleted. */
   tempsRemoved: number;

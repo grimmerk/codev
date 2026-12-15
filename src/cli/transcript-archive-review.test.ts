@@ -29,6 +29,7 @@ import {
   restoreTranscript,
   runArchive,
   viewCacheDir,
+  zstdContentSize,
   zstdHasChecksum,
 } from './transcript-archive';
 
@@ -337,6 +338,93 @@ describe('a source that got shorter', () => {
     expect(fs.readdirSync(path.join(root, 'main', SLUG)).sort()).toEqual(
       [`${ID_A}.jsonl.${Math.floor(firstMtime / 1000)}.zst`, `${ID_A}${ARCHIVE_SUFFIX}`].sort(),
     );
+  });
+});
+
+// A third review (2026-12-16): only byte lengths were compared, so a rewritten
+// transcript that had grown past its archived copy replaced the only copy of
+// what it no longer held; and a copy that could not be read counted as none.
+describe('an older copy is replaced only when the new one holds all of it', () => {
+  const unzst = (p: string): string => (zlib as any).zstdDecompressSync(fs.readFileSync(p)).toString();
+  const slugDir = () => path.join(root, 'main', SLUG);
+  const asideOf = (mtimeMs: number) =>
+    path.join(slugDir(), `${ID_A}.jsonl.${Math.floor(mtimeMs / 1000)}.zst`);
+  const run = () => runArchive({ accounts: [main], root, now: NOW });
+
+  it.each([
+    ['longer', 400],
+    ['of the same length', 200],
+  ])('a rewritten transcript, now %s: the older copy is kept aside', async (_name, n) => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await run();
+    const aside = asideOf(fs.statSync(archivePathOf(ID_A)).mtimeMs);
+    const after = lines(ID_A, n).replace('"line 7"', '"LINE 7"');
+    writeSource(ID_A, after, 20);
+    const r = await run();
+    expect(r).toMatchObject({ archived: 1, failed: [], keptAside: [aside] });
+    expect(unzst(aside)).toBe(before);
+    expect(unzst(archivePathOf(ID_A))).toBe(after);
+  });
+
+  it('a transcript that only grew replaces its copy, across many read chunks too', async () => {
+    // Over 64 KB, so the old copy's end falls inside a later chunk of the read.
+    const before = lines(ID_A, 3000);
+    expect(before.length).toBeGreaterThan(3 * 64 * 1024);
+    writeSource(ID_A, before, 30);
+    await run();
+    writeSource(ID_A, before + lines(ID_A, 2000), 20);
+    expect(await run()).toMatchObject({ archived: 1, keptAside: [] });
+    expect(fs.readdirSync(slugDir())).toEqual([`${ID_A}${ARCHIVE_SUFFIX}`]);
+  });
+
+  it('a touched transcript (same bytes, an empty one too) replaces its copy', async () => {
+    for (const [id, body] of [[ID_A, lines(ID_A, 50)], [ID_B, '']]) {
+      writeSource(id, body, 30);
+      await run();
+      writeSource(id, body, 20);
+      expect(await run()).toMatchObject({ archived: 1, keptAside: [] });
+    }
+  });
+
+  it('a copy that cannot be read is kept aside, not replaced', async () => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await run();
+    const target = archivePathOf(ID_A);
+    const aside = asideOf(fs.statSync(target).mtimeMs);
+    fs.chmodSync(target, 0o000);
+    writeSource(ID_A, before + lines(ID_A, 5), 20);
+    expect(await run()).toMatchObject({ archived: 1, failed: [], keptAside: [aside] });
+    fs.chmodSync(aside, 0o600);
+    expect(unzst(aside)).toBe(before);
+  });
+
+  it('a copy that records no size, is no zstd file, or is damaged is kept aside', async () => {
+    const before = lines(ID_A, 200);
+    const after = before + lines(ID_A, 5);
+    const good = (zlib as any).zstdCompressSync(Buffer.from(before), { pledgedSrcSize: before.length }) as Buffer;
+    const streamed = await new Promise<Buffer>((resolve, reject) => {
+      const z = (zlib as any).createZstdCompress();
+      const out: Buffer[] = [];
+      z.on('data', (b: Buffer) => out.push(b)).on('end', () => resolve(Buffer.concat(out as any))).on('error', reject);
+      z.write(before.slice(0, 100));
+      z.end(before.slice(100));
+    });
+    expect(zstdContentSize(streamed.subarray(0, 18))).toBeNull();
+    const copies = [streamed, Buffer.from('not zstd at all'), good.subarray(0, good.length - 20)];
+    writeSource(ID_A, after, 20);
+    for (const copy of copies) {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(slugDir(), { recursive: true });
+      fs.writeFileSync(path.join(root, 'main', 'account.json'), JSON.stringify({ dir: main.dir, label: 'main' }));
+      fs.writeFileSync(archivePathOf(ID_A), copy as any);
+      const r = await run();
+      expect(r).toMatchObject({ archived: 1, failed: [] });
+      expect(r.keptAside).toHaveLength(1);
+      expect(fs.readFileSync(r.keptAside[0]).equals(copy as any)).toBe(true);
+      expect(unzst(archivePathOf(ID_A))).toBe(after);
+    }
   });
 });
 
