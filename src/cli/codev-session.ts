@@ -1421,7 +1421,7 @@ export const runArchiveCli = async (
       );
     }
     for (const k of report.keptAside ?? []) {
-      o(`Kept a longer older copy aside (its transcript is now shorter): ${tildify(k)}`);
+      o(`Kept an older copy aside (its transcript no longer holds all of it, or it could not be checked): ${tildify(k)}`);
     }
     o(`Archive size now: ${mb(report.totalArchiveBytes)}`);
     for (const f of report.failed) deps.err(`failed: ${tildify(f.source)}: ${f.error}`);

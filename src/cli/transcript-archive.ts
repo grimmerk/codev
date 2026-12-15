@@ -100,6 +100,9 @@ export const MEASURED_RATIO = 4.4;
 const ACCOUNT_FILE = 'account.json';
 const LOCK_FILE = '.lock';
 const VIEW_CACHE = '.view-cache';
+/** The file names `materializeForView` writes there: `<id>-<12 hex>.jsonl`. */
+const VIEW_CACHE_FILE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{12}\.jsonl$/i;
 /** How many decompressed copies the conversation view keeps around. */
 const VIEW_CACHE_KEEP = 5;
 const DIR_MODE = 0o700;
@@ -136,6 +139,20 @@ const mkdirPrivate = (dir: string): void => {
 
 const tempName = (target: string, tag: string): string =>
   `${target}.${tag}-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
+
+/**
+ * Flush a finished file to disk before it is given its final name, so a power
+ * loss cannot leave that name on a file with missing bytes. (Node's fsync is
+ * already the strong one on macOS: libuv issues F_FULLFSYNC.)
+ */
+const syncFile = async (file: string): Promise<void> => {
+  const fd = fs.openSync(file, 'r');
+  try {
+    await new Promise<void>((resolve, reject) => fs.fsync(fd, (e) => (e ? reject(e) : resolve())));
+  } finally {
+    fs.closeSync(fd);
+  }
+};
 
 const unlinkQuiet = (p: string): void => {
   try {
@@ -373,6 +390,12 @@ export interface ArchiveCandidate {
   reason: 'missing' | 'stale';
 }
 
+export interface ArchiveFailure {
+  /** The transcript, or the directory of transcripts. */
+  source: string;
+  error: string;
+}
+
 export interface ArchivePlan {
   candidates: ArchiveCandidate[];
   /** Top-level transcripts seen, in every account. */
@@ -387,6 +410,8 @@ export interface ArchivePlan {
    * and link): exactly `<id>.jsonl.codev-restore-<pid>-<hex>.tmp`, nothing else.
    */
   restoreTemps: string[];
+  /** Directories and transcripts that could not be listed or read (not: absent). */
+  failed: ArchiveFailure[];
 }
 
 /**
@@ -431,6 +456,14 @@ export const planArchive = (
     tooRecent: 0,
     candidateBytes: 0,
     restoreTemps: [],
+    failed: [],
+  };
+  // What is not there (an account without `projects/`, a file deleted since
+  // it was listed) is nothing to archive; what cannot be read is a failure,
+  // or a run that missed transcripts would look complete.
+  const skipped = (source: string, e: unknown): void => {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    plan.failed.push({ source, error: (e as Error).message });
   };
   const known = readArchiveAccounts(root);
   const seen = new Set<string>();
@@ -441,7 +474,8 @@ export const planArchive = (
     let slugs: fs.Dirent[];
     try {
       slugs = fs.readdirSync(projects, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      skipped(projects, e);
       continue;
     }
     const minAge = minAgeMs ?? minAgeDaysFor(account.dir) * DAY_MS;
@@ -451,7 +485,8 @@ export const planArchive = (
       let files: fs.Dirent[];
       try {
         files = fs.readdirSync(path.join(projects, slug.name), { withFileTypes: true });
-      } catch {
+      } catch (e) {
+        skipped(path.join(projects, slug.name), e);
         continue;
       }
       for (const f of files) {
@@ -466,7 +501,8 @@ export const planArchive = (
         let st: fs.Stats;
         try {
           st = fs.statSync(source);
-        } catch {
+        } catch (e) {
+          skipped(source, e);
           continue;
         }
         plan.scanned++;
@@ -503,18 +539,36 @@ export const planArchive = (
 // Archive one
 // ---------------------------------------------------------------------------
 
-/** A pass-through stage that hashes what flows through it. */
-const hashingTap = () => {
+/**
+ * A pass-through stage that hashes what flows through it — and, given
+ * `prefixBytes`, its first that many bytes too (`prefix`: null when fewer
+ * flowed through, or when not asked for).
+ */
+const hashingTap = (prefixBytes: number | null = null) => {
   const h = crypto.createHash('sha256');
   let bytes = 0;
+  let prefix: string | null = null;
   const stream = new Transform({
     transform(chunk: Buffer, _enc, cb) {
-      h.update(u8(chunk));
+      const cut = prefixBytes === null ? -1 : prefixBytes - bytes;
+      if (cut >= 0 && cut < chunk.length) {
+        h.update(u8(chunk.subarray(0, cut)));
+        prefix = h.copy().digest('hex');
+        h.update(u8(chunk.subarray(cut)));
+      } else {
+        h.update(u8(chunk));
+      }
       bytes += chunk.length;
       cb(null, chunk);
     },
   });
-  return { stream, digest: () => ({ hash: h.digest('hex'), bytes }) };
+  return {
+    stream,
+    digest: () => {
+      const hash = h.digest('hex');
+      return { hash, bytes, prefix: prefixBytes === bytes ? hash : prefix };
+    },
+  };
 };
 
 /** The end of a pipeline whose bytes are only hashed. */
@@ -525,26 +579,50 @@ const discard = (): Writable =>
     },
   });
 
-/** `<id>.jsonl.<seconds>.zst`: a longer older copy, kept aside (see archiveOne). */
+/** `<id>.jsonl.<seconds>.zst`: an older copy kept aside (see setAsideOldCopy). */
 const keptAsideName = (target: string, mtimeMs: number, n: number): string =>
   `${target.slice(0, -ARCHIVE_SUFFIX.length)}.jsonl.${Math.floor(mtimeMs / 1000)}${n > 1 ? `-${n}` : ''}.zst`;
 
 /**
- * When the copy in place holds MORE bytes than the one about to replace it
- * (the transcript was cut short or rewritten), keep it under
- * `keptAsideName` instead of losing it: the archive exists to outlive the
- * source. Lookups go by `<id>.jsonl.zst` only, so the kept copy is never
- * restored by itself; it is there to recover by hand. Returns its path.
+ * Whether the copy at `target` decompresses to bytes whose hash is `prefix`
+ * (the hash of the new content's first bytes, as many as that copy records).
+ * False whenever that cannot be shown: unreadable, damaged, no size recorded.
+ */
+const isPrefixCopy = async (target: string, prefix: string | null): Promise<boolean> => {
+  if (prefix === null) return false;
+  try {
+    const old = hashingTap();
+    await pipeline(fs.createReadStream(target), zstd.createZstdDecompress(), old.stream, discard());
+    return old.digest().hash === prefix;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Unless the new content starts with everything the copy in place holds (a
+ * transcript normally only grows), keep that copy under `keptAsideName`
+ * instead of losing it: the archive exists to outlive the source. So a
+ * transcript cut short or rewritten, whatever its length now, loses nothing,
+ * and neither does a copy that cannot be read or checked. Lookups go by
+ * `<id>.jsonl.zst` only, so the kept copy is never restored by itself; it is
+ * there to recover by hand. Returns its path, or null when none was kept.
  *
  * A hard link, and the copy in place is left there: the caller's rename
  * then replaces it in one step, so `<id>.jsonl.zst` exists at every moment
  * and a crash in between cannot make the session look unrestorable.
  */
-const setAsideLongerCopy = (target: string, newSize: number): string | null => {
-  const head = readHead(target);
-  const old = head ? zstdContentSize(head) : null;
-  if (old === null || old <= newSize) return null;
-  const mtimeMs = fs.statSync(target).mtimeMs;
+const setAsideOldCopy = async (target: string, prefix: string | null): Promise<string | null> => {
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(target).mtimeMs;
+  } catch (e) {
+    // Only "no copy yet" means there is nothing to keep; any other error
+    // fails this file and leaves the copy in place.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  if (await isPrefixCopy(target, prefix)) return null;
   for (let n = 1; ; n++) {
     const kept = keptAsideName(target, mtimeMs, n);
     try {
@@ -560,7 +638,7 @@ const setAsideLongerCopy = (target: string, newSize: number): string | null => {
 export interface ArchiveOneResult {
   /** The copy's size on disk. */
   bytes: number;
-  /** A longer older copy moved aside rather than replaced, if any. */
+  /** An older copy kept aside: the new one does not hold everything it does. */
   keptAside: string | null;
 }
 
@@ -584,7 +662,10 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     input = fs.createReadStream('', { fd: readFd, autoClose: false });
     // One pipeline: an error anywhere (a full disk, a read error) rejects
     // this one promise and destroys every stage — nothing is left unhandled.
-    const source = hashingTap();
+    // The first bytes, as many as the copy in place holds, are hashed on
+    // the way, to tell whether that copy may be replaced (setAsideOldCopy).
+    const oldHead = readHead(target);
+    const source = hashingTap(oldHead && zstdContentSize(oldHead));
     await pipeline(
       input,
       source.stream,
@@ -614,7 +695,8 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     }
     const mtime = new Date(c.mtimeMs);
     fs.utimesSync(tmp, mtime, mtime);
-    const keptAside = setAsideLongerCopy(target, c.size);
+    await syncFile(tmp);
+    const keptAside = await setAsideOldCopy(target, read.prefix);
     // Replacing an older copy of the archive's own file is fine; the source
     // is never a rename target.
     try {
@@ -649,8 +731,9 @@ export interface ArchiveReport {
   tooRecent: number;
   /** Copies written (or, on a dry run, that would be). */
   archived: number;
-  failed: { source: string; error: string }[];
-  /** Longer older copies moved aside instead of replaced by a shorter source. */
+  /** Transcripts not copied, and (a dry run too) directories that could not be listed. */
+  failed: ArchiveFailure[];
+  /** Older copies kept aside: their transcripts no longer hold everything they do. */
   keptAside: string[];
   /** Leftover temp files of a crashed run or restore, older than a day, deleted. */
   tempsRemoved: number;
@@ -969,7 +1052,7 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
     upToDate: plan.upToDate,
     tooRecent: plan.tooRecent,
     archived: 0,
-    failed: [],
+    failed: [...plan.failed],
     keptAside: [],
     tempsRemoved: 0,
     sourceBytes: 0,
@@ -1074,7 +1157,13 @@ export const restoreTranscript = (a: ArchivedTranscript): RestoreResult => {
     // Written beside the destination (same filesystem), then linked: `link`
     // fails with EEXIST instead of replacing, unlike `rename`.
     tmp = tempName(dest, 'codev-restore');
-    fs.writeFileSync(tmp, u8(data), { flag: 'wx', mode: FILE_MODE });
+    const fd = fs.openSync(tmp, 'wx', FILE_MODE);
+    try {
+      fs.writeFileSync(fd, u8(data));
+      fs.fsyncSync(fd); // see syncFile
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.linkSync(tmp, dest);
     return { ok: true, path: dest };
   } catch (e) {
@@ -1103,6 +1192,11 @@ export const materializeForView = (
   root: string = archiveRoot(),
 ): string => {
   const dir = viewCacheDir(root);
+  // Not through a symlink: this directory is chmodded, written to and pruned,
+  // and the link could lead to a directory of real transcripts.
+  if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`${dir} is a symlink; refusing to use it as the view cache`);
+  }
   mkdirPrivate(dir);
   const sessionId = path.basename(a.archivePath, ARCHIVE_SUFFIX);
   // Keyed by the archive file too: two accounts can each keep a copy of one
@@ -1132,14 +1226,15 @@ export const materializeForView = (
       throw e;
     }
   }
-  // Keep the newest few by access, this one included.
+  // Keep the newest few by access, this one included. Only files this
+  // function wrote are ever deleted.
   const now = new Date();
   fs.utimesSync(file, now, fs.statSync(file).mtime);
   try {
     const entries = fs
-      .readdirSync(dir)
-      .filter((n) => n.endsWith('.jsonl'))
-      .map((n) => ({ p: path.join(dir, n), at: fs.statSync(path.join(dir, n)).atimeMs }))
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && VIEW_CACHE_FILE.test(e.name))
+      .map((e) => ({ p: path.join(dir, e.name), at: fs.statSync(path.join(dir, e.name)).atimeMs }))
       .sort((x, y) => y.at - x.at);
     for (const e of entries.slice(VIEW_CACHE_KEEP)) {
       if (e.p !== file) unlinkQuiet(e.p);
