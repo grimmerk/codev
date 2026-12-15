@@ -58,14 +58,7 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
-import {
-  ExpandedRow,
-  expandedRowIndex,
-  readRowDensity,
-  ROW_DENSITY_EVENT,
-  RowDensity,
-  showsPreviewLines,
-} from './row-density';
+import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
 import { hoverSelects, PointerPoint } from './hover-selection';
 import {
   cycleTab,
@@ -932,24 +925,30 @@ function SwitcherApp() {
     window.addEventListener(ROW_DENSITY_EVENT, onChange);
     return () => window.removeEventListener(ROW_DENSITY_EVENT, onChange);
   }, []);
-  // The open row, by session (src/row-density.ts, ExpandedRow); the effect
-  // that sets it sits below displayedSessions.
-  const [expandedRow, setExpandedRow] = useState<ExpandedRow>(null);
-  // The index a hover or a re-anchor selected, or -1: the open row does not
-  // follow those. A hover is the mouse; a re-anchor keeps the selection on
-  // the same session after rows moved (waiting set, pins), and was not a
-  // choice — following it opened a row that was only hover-selected. An
-  // index rather than a flag: a flag left set could swallow the next
-  // selection change that was neither (one from a timeout, say).
-  const quietSelectRef = useRef(-1);
-  // Where the last mousemove was (src/hover-selection.ts): the mouse selects
-  // a row only when the pointer moved, not when a row slid under it.
-  const lastPointerRef = useRef<PointerPoint | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState(-1);
+  // The index a hover selected, or -1. An index rather than a flag: a flag
+  // left set by a hover could swallow the next selection change that was not
+  // a hover (one from a timeout, say), and the open row would not follow it.
+  const hoverSelectRef = useRef(-1);
+  // The pointer (src/hover-selection.ts): where it is now, and where it was
+  // when the selection last changed. The mouse selects a row only after the
+  // pointer travelled from the anchor, not when a row slid under it.
+  const pointerNowRef = useRef<PointerPoint | null>(null);
+  const pointerAnchorRef = useRef<PointerPoint | null>(null);
+  useEffect(() => {
+    const hovered = hoverSelectRef.current;
+    hoverSelectRef.current = -1;
+    if (hovered === selectedSessionIndex) return;
+    setExpandedIndex(selectedSessionIndex);
+    // A selection the mouse did not make: jitter from here on is not a move.
+    pointerAnchorRef.current = pointerNowRef.current;
+  }, [selectedSessionIndex]);
   useEffect(() => {
     // Bubble phase on window: runs after React's row handlers for the same
-    // event, so they compare against the point BEFORE this move.
+    // event. The first point after the window shows becomes the anchor.
     const onMove = (e: MouseEvent) => {
-      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      pointerNowRef.current = { x: e.clientX, y: e.clientY };
+      if (!pointerAnchorRef.current) pointerAnchorRef.current = pointerNowRef.current;
     };
     window.addEventListener('mousemove', onMove, { passive: true });
     return () => window.removeEventListener('mousemove', onMove);
@@ -959,7 +958,7 @@ function SwitcherApp() {
   const searchingForExpandRef = useRef(false);
   useEffect(() => {
     const searching = sessionSearchValue.trim().length > 0;
-    if (searchingForExpandRef.current && !searching) setExpandedRow(null);
+    if (searchingForExpandRef.current && !searching) setExpandedIndex(-1);
     searchingForExpandRef.current = searching;
   }, [sessionSearchValue]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -1890,10 +1889,7 @@ function SwitcherApp() {
         break;
       }
     }
-    if (next >= 0 && next !== selectedSessionIndex) {
-      quietSelectRef.current = next;
-      setSelectedSessionIndex(next);
-    }
+    if (next >= 0 && next !== selectedSessionIndex) setSelectedSessionIndex(next);
     // Only the waiting set triggers this; the list and index are read as of now.
   }, [waitingKey]);
   // Declared after the effect above, so that effect still sees the id the
@@ -1901,17 +1897,6 @@ function SwitcherApp() {
   useEffect(() => {
     selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
   });
-  // A selection change that was neither a hover nor a re-anchor (the arrow
-  // keys, a snap to the top after a scope or search change) opens that row.
-  useEffect(() => {
-    const quiet = quietSelectRef.current;
-    quietSelectRef.current = -1;
-    if (quiet === selectedSessionIndex) return;
-    const s = displayedSessions[selectedSessionIndex];
-    setExpandedRow(s ? { sessionId: s.sessionId, index: selectedSessionIndex } : null);
-    // Only a selection change opens a row; the list is read as of now.
-  }, [selectedSessionIndex]);
-  const expandedIndex = expandedRowIndex(displayedSessions, expandedRow, selectedSessionIndex);
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -1997,13 +1982,14 @@ function SwitcherApp() {
       !hoverSelects({
         suppressed: ignoreMouseEnterRef.current,
         alreadySelected: index === selectedSessionIndex,
-        last: lastPointerRef.current,
+        anchor: pointerAnchorRef.current,
         now: { x: e.clientX, y: e.clientY },
       })
     ) {
       return;
     }
-    quietSelectRef.current = index;
+    pointerAnchorRef.current = { x: e.clientX, y: e.clientY };
+    hoverSelectRef.current = index;
     setSelectedSessionIndex(index);
   };
 
@@ -2854,8 +2840,6 @@ function SwitcherApp() {
       }
     }
     if (next >= 0) {
-      // Same session, new position: not a choice, so the open row stays put.
-      quietSelectRef.current = next;
       setSelectedSessionIndex(next);
     } else {
       // The session left the visible list (hidden into a collapsed fold) —
@@ -3495,7 +3479,8 @@ function SwitcherApp() {
       // The pointer moved anywhere while the window was hidden: until the
       // next mousemove, where it is now is unknown, and nothing it rests on
       // is a hover (src/hover-selection.ts).
-      lastPointerRef.current = null;
+      pointerNowRef.current = null;
+      pointerAnchorRef.current = null;
       // Re-focus search input so arrow keys work (not captured by scroll container)
       // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
