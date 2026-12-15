@@ -14,6 +14,7 @@ import {
   buildITerm2PasteScript,
   buildTerminalAppReplyScript,
   checkReplyText,
+  clearLeftovers,
   codevPtyAccess,
   deliverReply,
   isIdleBacked,
@@ -295,6 +296,7 @@ describe('planLiveReply', () => {
 const term = (tty = 'ttys012') => ({ tty, handle: 'pty-1' });
 
 const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] } => {
+  clearLeftovers(); // a new fake terminal has an empty input box
   const calls: string[] = [];
   return {
     calls,
@@ -506,6 +508,39 @@ describe('deliverReply', () => {
         expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
       }
     }
+  });
+
+  it('text left in the input box is named before the next reply is added to it', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      const seq = ['idle', 'idle', 'working', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle'];
+      const deps = fakeDeps({ ...over, ...statuses(...seq) });
+      expect(await deliverReply({ sessionId: SID }, 'yes do it', deps)).toMatchObject({ via: 'pasted-not-sent' });
+      const asked = await deliverReply({ sessionId: SID.toUpperCase() }, 'stop', deps);
+      expect(asked).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
+      expect(asked.message).toMatch(/may still be in its input box/);
+      expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      // Confirmed: sent, and the box is known to be empty again.
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'leftover' }, 'stop', deps)).toMatchObject({ ok: true });
+      expect(await deliverReply({ sessionId: SID }, 'next', deps)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('cmux: an Enter that fails after the paste says the text is already in', async () => {
+    const way = ways.find((w) => w.over.terminalOf && w.split && /cmux/.test(String(w.paste)));
+    expect(way).toBeDefined();
+    const base = fakeDeps({ ...way!.over });
+    const deps: ReplyDeps = {
+      ...base,
+      cmux: async (args) => {
+        if (args[0] === 'send-key') throw new Error('socket closed');
+        return base.cmux(args);
+      },
+    };
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: false,
+      via: 'pasted-not-sent',
+      message: expect.stringMatching(/pasted but Enter was not pressed \(socket closed\)/),
+    });
   });
 
   it('a state that was confirmed, or became idle, does not stop the send', async () => {

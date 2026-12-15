@@ -518,7 +518,11 @@ export const SessionConversation: FC<{
           // A read that fails ends as one that finds nothing: the jump then
           // says the message could not be loaded.
           const page = await window.electronAPI.transcriptEarlier(path, start).catch((): null => null);
-          if (!alive.current || !page) break;
+          if (!alive.current) break;
+          if (!page) {
+            jumpPages.current = MAX_JUMP_PAGES; // no more reads for this jump
+            break;
+          }
           pages.unshift(page);
           start = page.start;
           done = page.atStart;
