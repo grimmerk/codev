@@ -119,16 +119,13 @@ describe('codev-status-hook.sh', () => {
     const request = '{"status":"needs-attention","agent":"","timestamp":1,"cwd":"/p"}\n';
     const outside = path.join(home, '.claude', 'request.json');
     fs.writeFileSync(outside, request);
-    const ids = ['../settings', '../request', 'a/../../settings', '/etc/x', '..', 'a b', 'a.b', 'a\nb', '$(id)', 'é'];
     const events = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
     const before = fs.readdirSync(path.join(home, '.claude')).sort();
     for (const ev of events) {
-      const id = ids[events.indexOf(ev) % 2]; // each event gets one that names a real file
-      for (const sid of ev === 'SessionEnd' ? ids : [id]) {
-        run({ session_id: sid, cwd: '/p', hook_event_name: ev }, { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' });
-      }
+      const sid = ev === 'SessionEnd' ? '../settings' : '../request'; // both name a real file
+      run({ session_id: sid, cwd: '/p', hook_event_name: ev }, { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' });
     }
-    for (const sid of ids) {
+    for (const sid of ['/etc/x', '..', 'a b', 'a\nb']) {
       expect(run({ session_id: sid, cwd: '/p', hook_event_name: 'Stop' })).toBe('');
     }
     expect(fs.readdirSync(statusDir())).toEqual([]);

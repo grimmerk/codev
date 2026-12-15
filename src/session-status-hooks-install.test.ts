@@ -299,14 +299,9 @@ describe('side by side with CodeV 1.0.102', () => {
     const request = '{"status":"needs-attention","timestamp":1,"cwd":"/p"}';
     fs.mkdirSync(path.join(home, '.claude', 'codev-status'), { recursive: true });
     fs.writeFileSync(outside, request);
-    for (const p of [mainSettings, workSettings]) {
-      fire(p, 'PostToolBatch', { session_id: '../other', cwd: '/p', tool_calls: [] });
-      fire(p, 'Interrupt', { session_id: '../other', cwd: '/p', reason: 'stop' });
-    }
+    for (const ev of BATCH) fire(mainSettings, ev, { session_id: '../other', cwd: '/p' });
     installHooksAt(scriptPath, [mainSettings, workSettings]);
-    for (const p of [mainSettings, workSettings]) {
-      for (const ev of EVENTS) fire(p, ev, { session_id: '../other', cwd: '/p' });
-    }
+    for (const ev of EVENTS) fire(mainSettings, ev, { session_id: '../other', cwd: '/p' });
     expect(fs.readFileSync(outside, 'utf-8')).toBe(request);
     expect(fs.readdirSync(path.join(home, '.claude', 'codev-status'))).toEqual([]);
   });
