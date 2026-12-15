@@ -52,9 +52,9 @@ import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs } from './cli/full-text-view';
 import { FullTextMatchLines } from './search-result-card';
 import {
+  currentFullTextMatches,
   JumpTo,
   jumpOf,
-  linkFindNeedle,
   pickResultSnippets,
   plainMatchLabel,
   plainSearchJump,
@@ -1706,19 +1706,20 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
-  // What Find gets when a link line is opened: the searched link's shared part.
-  const searchLinkNeedle = parsedSearch.link[0] ? linkFindNeedle(parsedSearch.link[0]) : null;
-  // ⌘O on a full-text result opens the conversation at its best match.
+  // ⌘O on a full-text result opens the conversation at its best match — at
+  // the end while the answer on screen is still the previous query's.
   // ⌘O on a plain-search result opens it at the most recent matching
   // prompt, or at the end when the title matched (plainSearchJump).
   const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
     if (!t) return t;
     let jumpTo: JumpTo | null = null;
     if (isFullTextSearch) {
-      const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
-      jumpTo = best ? jumpOf(best, searchLinkNeedle) : null;
+      const current = currentFullTextMatches(fullText, sessionSearchValue);
+      const best = pickResultSnippets(current?.[t.sessionId]?.snippets ?? [], 1)[0];
+      jumpTo = best ? jumpOf(best, parsedSearch.link[0]) : null;
     } else {
-      jumpTo = plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch));
+      const current = searchSnippetsQueryRef.current === sessionSearchValue;
+      jumpTo = current ? plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch)) : null;
     }
     return jumpTo ? { ...t, jumpTo } : t;
   };
@@ -5660,7 +5661,7 @@ function SwitcherApp() {
                         // hover never opens a row (the list must not reflow
                         // under the pointer), as for the plain-search lines.
                         selected={index === expandedIndex}
-                        linkNeedle={searchLinkNeedle}
+                        searchedLink={parsedSearch.link[0]}
                         onJump={(jumpTo) => {
                           const t = identityTargetOf(session, customTitles, expiredSessions);
                           if (t) identityUi.runAction('conversation', { ...t, jumpTo });

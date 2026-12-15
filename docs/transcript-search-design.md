@@ -357,7 +357,10 @@ release build, a second language for contributors, and one more binary to sign.
 
 > Added 2026-12-10 (branch `search-links-anywhere`, schema 6: schemas 3 to 5 were earlier cuts
 > of this branch, never released; 5 narrowed which records hold links, 6 took messages from
-> other sessions back in, see "What is indexed").
+> other sessions back in, see "What is indexed"). Schema 7 (2026-12-16, a review's findings): calls
+> waiting for a result are kept between updates (③a), a subagent's records hold no links, schemes
+> match in any case, a number with a leading zero is no reference, and a `gh` flag without a value
+> no longer hides the number after it.
 
 **Why.** `text:` indexes what was said (§4). The link a user wants to find a session by is
 usually not said: Claude reads a Slack thread through a Slack tool call that carries
@@ -382,8 +385,8 @@ their tool calls and tool results included — plus a prompt queued while Claude
 sent in: an `isMeta` user record, or a queued one, whose `origin.kind` is `peer` (a session is
 often handed its link that way). Every other record is left out: the loaded CLAUDE.md and memory
 (`instructions`, `nested_memory`), skill and tool listings, MCP instructions, the API request copy
-(`api-request-*`), `last-prompt`, `pr-link`, compact summaries, and the other `isMeta` user
-records (skill bodies, reminders). Schema 4 scanned every record, and those records are in nearly
+(`api-request-*`), `last-prompt`, `pr-link`, compact summaries, a subagent's records
+(`isSidechain`, as for messages, §4), and the other `isMeta` records (skill bodies, reminders). Schema 4 scanned every record, and those records are in nearly
 every transcript: on 30 copied transcripts a pull-request link written in the global CLAUDE.md
 matched all 30 sessions (186 hits, 72 of the 73 snippets from such records); with schema 5 it
 matches the one session whose tool result returned it, the link documents fall from 27,054 to
@@ -394,10 +397,10 @@ matches the one session whose tool result returned it, the link documents fall f
  one transcript line (raw bytes)
    │
    ├─①─ may_hold_message or "queued_command"? ──no──▶ skipped
-   │        └─ parse_line: the record's type, isMeta, isCompactSummary, attachment.type
+   │        └─ parse_line: the record's type, isMeta, isSidechain, isCompactSummary, attachment.type
    │           ──▶ message document (text field, §4); links only if links_allowed
    │
-   ├─②─ byte scan: every http(s):// … up to a JSON quote, backslash, space, ) ] > `
+   ├─②─ byte scan: every http(s):// (any case) … up to a JSON quote, backslash, space, ) ] > `
    │        └─ canonical_keys: <team>.slack.com/archives/<C…>/p<16 digits>[?thread_ts=…]
    │                           app.slack.com/client/<T>/<C>/thread/<C>-<ts>
    │                           github.com/<owner>/<repo>/(pull|issues)/<n>
@@ -418,9 +421,9 @@ matches the one session whose tool result returned it, the link documents fall f
 | Step | What it does | Where |
 |---|---|---|
 | ① | Unchanged: messages as in §4 | `extract.rs` |
-| ② | A cheap byte scan; a line without `http` costs one `memmem` | `links.rs` `scan_urls`, `canonical_keys` |
-| ③ | The only JSON parse added, and only for lines that can hold a Slack call or a `gh` command. A `gh pr view 12` with no `--repo` gives nothing: its repo is the working directory's. Commands are cut at `\|`, `;`, `&&` and newlines first, so a number and a repo from two commands are never paired | `links.rs` `tool_calls`, `gh_command_keys` |
-| ③a | A channel read returns many messages; each one's ts becomes a key, so a link to any of them finds the session. Calls are remembered for one read of the file (at most 256 waiting): a call before an update's start offset and its result after it are not paired — rare, a result follows its call within seconds | `links.rs` `LineLinker` |
+| ② | A cheap byte scan; a line without `://` costs one `memmem` | `links.rs` `scan_urls`, `canonical_keys` |
+| ③ | The only JSON parse added, and only for lines that can hold a Slack call or a `gh` command. A `gh pr view 12` with no `--repo` gives nothing: its repo is the working directory's. Commands are cut at `\|`, `;`, `&&` and newlines first, so a number and a repo from two commands are never paired. A flag's value is not the number: flags that take none (`--web`, `--squash`) are listed per verb, any other is taken to have one | `links.rs` `tool_calls`, `gh_command_keys` |
+| ③a | A channel read returns many messages; each one's ts becomes a key, so a link to any of them finds the session. Calls still waiting for a result when an update ends (at most 256) are kept in the file's state (`pendingCalls`), so a result the next update reads is paired with its call: a live session is updated while its calls run | `links.rs` `LineLinker` |
 | ④ | One extra document per line with links; a `/branch` copy's line (`forkedFrom`, read on every parsed line, a queued prompt's too) is skipped as in §4 | `index.rs` `index_file` |
 
 Terms are lowercased: `slack:<channel>/<ts>` (a thread link gives both its message's key and its
@@ -442,7 +445,8 @@ channel read with 64 or more timestamps kept the oldest 64 and lost every writte
   distinct link and is small next to `text`'s.
 
 A value loses its scheme and is cut at 300 bytes, as the indexed links are, so a pasted signed
-URL longer than that still matches. A session's hits count each distinct line once (`links_key`:
+URL longer than that still matches; a value with a `/` also ends where an indexed link ends
+(`url_body`), so one pasted with its sentence's full stop or bracket is still that link. A session's hits count each distinct line once (`links_key`:
 role, terms and message text), so a tool re-run with the same result, or a message repeated,
 is one hit; the snippets are that session's earliest lines, in file order (`offset` is a fast
 field for this).
@@ -452,7 +456,7 @@ different documents): each part is grouped by session and the sessions are inter
 A link snippet lists the matching terms with the match highlighted, and says where the line
 came from; for an exact query it shows the link as written on that line (when there is one)
 rather than the key. Every snippet now carries the line's `offset`, which the conversation view
-jumps to. A link snippet also carries `context` when its line has words around the link: the
+jumps to, and a link snippet the `link` value it answers. A link snippet also carries `context` when its line has words around the link: the
 search reads that line back from the transcript (at most 512 KB, not from an archived copy) and
 takes the string that holds the written link — a message, a queued prompt, a tool result — or,
 with no written link, the `gh` command that names the reference or the longer text holding a

@@ -37,7 +37,7 @@ use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -152,6 +152,11 @@ pub struct FileState {
     /// disk: once it is not, this file is indexed again with its copies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fork_parents: Vec<String>,
+    /// Slack calls read before `offset` whose result was not there yet
+    /// (`LineLinker`): `(tool_use_id, channel)`. The result is in the bytes
+    /// the next update reads, its call is not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_calls: Vec<(String, String)>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -622,7 +627,7 @@ fn index_file(
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut linker = LineLinker::default();
+    let mut linker = LineLinker::resume(prev.as_ref().map(|p| p.pending_calls.clone()).unwrap_or_default());
     let (mut added, mut links_added, mut fork_skipped) = (0u64, 0u64, 0u64);
     loop {
         buf.clear();
@@ -721,6 +726,7 @@ fn index_file(
             messages,
             archived: c.archive.is_some(),
             fork_parents,
+            pending_calls: linker.into_pending(),
         },
         kind,
         added,
@@ -738,14 +744,18 @@ fn index_file(
 /// `nested_memory`), skill and tool listings, MCP instructions, the API
 /// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
 /// and compact-summary user records. Most of them are in nearly every
-/// transcript, so a link written in CLAUDE.md matched every session. One
-/// kind of `isMeta` record is kept: a message another session sent in
-/// (`origin.kind` `peer`), which is how a session is often handed a link;
-/// skill bodies and other injected text stay out. Pure.
+/// transcript, so a link written in CLAUDE.md matched every session. A
+/// subagent's records (`isSidechain`) are left out as they are from messages
+/// (extract.rs). One kind of `isMeta` record is kept: a message another
+/// session sent in (`origin.kind` `peer`), which is how a session is often
+/// handed a link; skill bodies and other injected text stay out. Pure.
 fn links_allowed(e: &Extracted) -> bool {
+    if e.is_sidechain || e.is_compact {
+        return false;
+    }
     match e.record_type.as_deref() {
-        Some("user") => !e.is_compact && (!e.is_meta || e.origin_kind.as_deref() == Some("peer")),
-        Some("assistant") => !e.is_compact,
+        Some("user") => !e.is_meta || e.origin_kind.as_deref() == Some("peer"),
+        Some("assistant") => !e.is_meta,
         Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
         _ => false,
     }
@@ -1465,7 +1475,8 @@ fn read_line_at(path: &str, offset: u64) -> Option<Vec<u8>> {
 
 enum Part {
     Text(Box<dyn Query>),
-    Link(Box<dyn Query>, LinkQuery),
+    /// The query, what it was parsed from, and the value as it was given.
+    Link(Box<dyn Query>, LinkQuery, String),
 }
 
 pub fn search(opts: &SearchOpts) -> Res<Value> {
@@ -1502,14 +1513,14 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
             merge_into(&mut v, freshness);
             return Ok(v);
         };
-        parts.push(Part::Link(q, lq));
+        parts.push(Part::Link(q, lq, l.clone()));
     }
     let keep = opts.snippets.max(1);
     // Each part grouped by session, then only the sessions every part found.
     let mut per_part: Vec<HashMap<String, Agg>> = Vec::new();
     for p in &parts {
         let q = match p {
-            Part::Text(q) | Part::Link(q, _) => q.as_ref(),
+            Part::Text(q) | Part::Link(q, ..) => q.as_ref(),
         };
         let links = matches!(p, Part::Link(..));
         per_part.push(searcher.search(q, &BySession { keep, links }).map_err(err("search"))?);
@@ -1603,7 +1614,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                             let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
                             ("text", snip, hl)
                         }
-                        Part::Link(_, lq) => {
+                        Part::Link(_, lq, _) => {
                             let terms: Vec<String> =
                                 doc.get_all(f.links).filter_map(|v| v.as_str().map(str::to_string)).collect();
                             let (snip, hl) = link_snippet(&terms, lq);
@@ -1625,6 +1636,10 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                         "text": snip,
                         "highlights": hl,
                     });
+                    if let Part::Link(_, _, value) = part {
+                        // Which of several `link:` values this line answers.
+                        sn["link"] = json!(value);
+                    }
                     if let Some((text, highlights)) = context {
                         sn["context"] = json!({ "text": text, "highlights": highlights });
                     }
@@ -2730,6 +2745,84 @@ mod tests {
         assert_eq!(e.link_search("", &["example.com/late"])["totalHits"], 1);
         let r = e.update();
         assert_eq!(r["linkDocsAdded"], 0);
+    }
+
+    fn channel_read(id: &str, channel: &str) -> String {
+        json!({"type":"assistant","timestamp":"2026-11-03T10:00:00.000Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"mcp__plugin_slack_slack__slack_read_channel","input":{"channel_id":channel}}]}}).to_string()
+    }
+    fn channel_result(id: &str, text: &str) -> String {
+        json!({"type":"user","timestamp":"2026-11-03T10:00:05.000Z","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":text}]}}).to_string()
+    }
+
+    #[test]
+    fn a_slack_call_and_its_result_pair_across_updates() {
+        let e = Env::new("link-split-call");
+        e.write("s1", &lines(&[user("read the channel"), channel_read("r1", "C01ABCDEF")]));
+        e.update();
+        assert!(e.link_sessions("", &[THREAD_URL]).is_empty(), "the result is not there yet");
+        // Two updates with other lines between: the call is still waited for.
+        e.append("s1", &lines(&[assistant("waiting")]));
+        assert_eq!(e.update()["files"]["appended"], 1);
+        e.append("s1", &lines(&[channel_result("r1", "Message TS: 1733812345.123456")]));
+        assert_eq!(e.update()["files"]["appended"], 1, "only the new lines are read");
+        assert_eq!(e.link_sessions("", &[THREAD_URL]), ["s1"]);
+        // Answered: nothing is carried on, so a repeat of the id pairs with nothing.
+        let (_, state) = open_for_read(&e.index_dir()).unwrap();
+        assert!(state.files.values().all(|f| f.pending_calls.is_empty()));
+    }
+
+    #[test]
+    fn a_rewritten_file_forgets_the_calls_it_was_waiting_for() {
+        let e = Env::new("link-split-rewrite");
+        e.write("s1", &lines(&[user("read the channel please"), channel_read("r1", "C01ABCDEF")]));
+        e.update();
+        e.write("s1", &lines(&[channel_result("r1", "Message TS: 1733812345.123456")]));
+        e.touch("s1", 5);
+        assert_eq!(e.update()["files"]["reindexed"], 1);
+        assert!(e.link_sessions("", &[THREAD_URL]).is_empty());
+    }
+
+    #[test]
+    fn links_in_a_subagents_or_meta_assistant_records_match_no_session() {
+        let doc = "https://github.com/acme/app/pull/51";
+        let rec = |ty: &str, extra: Value| {
+            let mut r = json!({"type":ty,"timestamp":"2026-11-05T10:00:00.000Z","message":{"role":ty,"content":[{"type":"text","text":format!("see {doc}")}]}});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r.to_string()
+        };
+        let e = Env::new("link-sidechain");
+        e.write("side-asst", &lines(&[rec("assistant", json!({"isSidechain":true}))]));
+        e.write("side-user", &lines(&[rec("user", json!({"isSidechain":true}))]));
+        e.write("meta-asst", &lines(&[rec("assistant", json!({"isMeta":true}))]));
+        e.write("main-asst", &lines(&[rec("assistant", json!({"isSidechain":false}))]));
+        e.write("peer", &lines(&[rec("user", json!({"isMeta":true,"isSidechain":false,"origin":{"kind":"peer"}}))]));
+        e.update();
+        assert_eq!(e.link_sessions("", &[doc]), ["main-asst", "peer"]);
+    }
+
+    #[test]
+    fn a_link_snippet_names_the_value_it_answers() {
+        let e = Env::new("link-two-values");
+        e.write("s1", &lines(&[user("a https://example.com/one here"), user("b https://github.com/acme/app/pull/12 there")]));
+        e.update();
+        let r = e.link_search("", &["acme/app#12", "example.com/one"]);
+        let got: Vec<(String, String)> = r["sessions"][0]["snippets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["text"].as_str().unwrap().to_string(), s["link"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("github.com/acme/app/pull/12".to_string(), "acme/app#12".to_string()),
+                ("example.com/one".to_string(), "example.com/one".to_string())
+            ]
+        );
     }
 
     #[test]

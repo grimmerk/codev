@@ -28,19 +28,19 @@ export const FullTextMatchLines: FC<{
   selected: boolean;
   /** Open the conversation at this message. */
   onJump: (jump: JumpTo) => void;
-  /** Find's needle for a link line (`linkFindNeedle` of the searched link). */
-  linkNeedle?: string | null;
+  /** The searched link, for a link line that does not say which it answers (`jumpOf`). */
+  searchedLink?: string | null;
   lineStyle: CSSProperties;
   markerStyle: CSSProperties;
   highlightStyle: CSSProperties;
-}> = ({ match, selected, onJump, linkNeedle, lineStyle, markerStyle, highlightStyle }) => {
+}> = ({ match, selected, onJump, searchedLink, lineStyle, markerStyle, highlightStyle }) => {
   const shown = pickResultSnippets(match.snippets, selected ? SELECTED_ROW_LINES : 1);
   if (shown.length === 0) return null;
   return (
     <>
       {shown.map((sn, k) => {
         const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
-        const jump = jumpOf(sn, linkNeedle);
+        const jump = jumpOf(sn, searchedLink);
         const go = (e: React.SyntheticEvent) => {
           // The row's own click opens the session in its terminal: a click on
           // a match line is a different request.

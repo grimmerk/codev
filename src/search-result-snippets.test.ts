@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import type { FullTextSnippet } from './cli/full-text-view';
 import {
+  currentFullTextMatches,
   displaySnippet,
   findStartAfterJump,
   itemAtOffset,
   itemAtTime,
+  jumpLanding,
+  jumpNeedsEarlier,
   jumpOf,
   linkFindNeedle,
   pickResultSnippets,
@@ -117,6 +120,8 @@ describe('jumpOf', () => {
   it('puts the searched link\'s needle in Find for a link line', () => {
     const link = sn({ field: 'link', offset: 7, text: 'slack:c1/1.2', highlights: [[0, 12]] });
     expect(jumpOf(link, 'C0123ABCD')).toEqual({ offset: 7, find: 'C0123ABCD' });
+    // With several links searched, each line has its own.
+    expect(jumpOf({ ...link, link: 'acme/app#12' }, 'C0123ABCD')).toEqual({ offset: 7, find: '#12' });
     // A text line keeps its own words.
     expect(jumpOf(sn({ offset: 120 }), 'C0123ABCD')).toEqual({ offset: 120, find: 'retry' });
   });
@@ -187,7 +192,9 @@ describe('linkFindNeedle', () => {
     expect(linkFindNeedle(pr)).toBe('acme/app/pull/12');
     expect(linkFindNeedle('github.com/acme/app/issues/7#issuecomment-1')).toBe('acme/app/issues/7');
     expect(linkFindNeedle('acme/app#12')).toBe('#12');
-    expect(linkFindNeedle('gh:acme/app#012')).toBe('#12');
+    // A leading zero names no pull request, as in the index.
+    expect(linkFindNeedle('gh:acme/app#012')).toBe('gh:acme/app#012');
+    expect(linkFindNeedle('https://github.com/acme/app/pull/012')).toBe('https://github.com/acme/app/pull/012');
     expect(linkFindNeedle('docs.example')).toBe('docs.example');
     expect(linkFindNeedle('  ')).toBeNull();
   });
@@ -210,6 +217,28 @@ describe('linkFindNeedle', () => {
     message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name, input }] },
   });
 
+  it('takes a path only from the real host, with a whole number', () => {
+    for (const v of [
+      'https://example.com/github.com/acme/app/pull/12',
+      'https://example.com/?to=https://github.com/acme/app/pull/12',
+      'https://mirror.github.com/acme/app/pull/12',
+      'https://github.com/acme/app/pull/12abc',
+      'https://example.com/slack.com/archives/C0123ABCD/x',
+    ]) {
+      expect(linkFindNeedle(v)).toBe(v);
+    }
+    expect(linkFindNeedle('https://www.github.com/acme/app/pull/12/files')).toBe('acme/app/pull/12');
+    expect(linkFindNeedle('github.com/acme/app/pull/12?diff=split')).toBe('acme/app/pull/12');
+  });
+
+  it('drops the punctuation a link was pasted with', () => {
+    expect(linkFindNeedle(`${pr}.`)).toBe('acme/app/pull/12');
+    expect(linkFindNeedle('acme/app#12,')).toBe('#12');
+    expect(linkFindNeedle('https://docs.example.com/page).')).toBe('https://docs.example.com/page');
+    // A word being typed is not a link.
+    expect(linkFindNeedle('acme_')).toBe('acme_');
+  });
+
   it('is found in the messages and tool calls a link hit lands on', () => {
     const s = linkFindNeedle(slack);
     // The link pasted with words, as written (upper case), and the Slack
@@ -223,6 +252,47 @@ describe('linkFindNeedle', () => {
     expect(found(linkFindNeedle('acme/app#12'), said('acme/app#12 is green'))).toBe(true);
     // Another channel's link is not.
     expect(found(s, user('https://acme.slack.com/archives/C0999ZZZZ/p1700000000000100'))).toBe(false);
+  });
+});
+
+describe('jumpLanding', () => {
+  const items = [
+    { id: '1000:0', kind: 'user', timestamp: '2026-11-01T10:00:00.000Z' },
+    { id: '2000:0', kind: 'assistant', timestamp: '2026-11-01T10:05:00.000Z' },
+  ];
+  const at = (iso: string) => ({ at: Date.parse(iso) });
+
+  it('says so, rather than land on the oldest loaded message, when the target was not reached', () => {
+    const loaded = { items, start: 900, atStart: false };
+    expect(jumpNeedsEarlier({ offset: 500 }, loaded)).toBe(true);
+    expect(jumpLanding({ offset: 500 }, loaded)).toEqual({ id: null, notLoaded: true });
+    expect(jumpLanding(at('2026-11-01T09:00:00.000Z'), loaded)).toEqual({ id: null, notLoaded: true });
+  });
+
+  it('lands on the item at or before the line, or on the first when the line is before every item', () => {
+    const loaded = { items, start: 900, atStart: false };
+    expect(jumpLanding({ offset: 2500 }, loaded)).toEqual({ id: '2000:0', notLoaded: false });
+    // The line is loaded but shows no item of its own (a queued prompt).
+    expect(jumpLanding({ offset: 950 }, loaded)).toEqual({ id: '1000:0', notLoaded: false });
+  });
+
+  it('is not "not loaded" when the view has everything and does not show the prompt', () => {
+    const whole = { items, start: 0, atStart: true };
+    expect(jumpLanding(at('2026-11-01T09:00:00.000Z'), whole)).toEqual({ id: null, notLoaded: false });
+    expect(jumpLanding(at('2026-11-01T10:00:00.010Z'), whole)).toEqual({ id: '1000:0', notLoaded: false });
+  });
+});
+
+describe('currentFullTextMatches', () => {
+  const response = { ok: true as const, matches: { s1: 'hit' } };
+
+  it('gives the matches only for the query in the box, once answered', () => {
+    expect(currentFullTextMatches({ query: 'text:a', pending: false, response }, 'text:a')).toEqual({ s1: 'hit' });
+    // Still the previous answer while the new one is on its way.
+    expect(currentFullTextMatches({ query: 'text:b', pending: true, response }, 'text:b')).toBeNull();
+    expect(currentFullTextMatches({ query: 'text:a', pending: false, response }, 'text:b')).toBeNull();
+    expect(currentFullTextMatches({ query: 'text:a', pending: false, response: { ok: false } }, 'text:a')).toBeNull();
+    expect(currentFullTextMatches(null, 'text:a')).toBeNull();
   });
 });
 

@@ -53,11 +53,12 @@ pub struct Extracted {
     pub timestamp: Option<String>,
     /// What kind of record the line is, for which lines may hold links
     /// (`links_allowed` in index.rs): its top-level `type` when a string,
-    /// `isMeta` / `isCompactSummary` (JS truthiness), `origin.kind` (`peer`:
+    /// `isMeta` / `isSidechain` / `isCompactSummary` (JS truthiness), `origin.kind` (`peer`:
     /// a message another session sent in), and an `attachment` record's own
     /// `attachment.type`, `attachment.commandMode` and `attachment.origin.kind`.
     pub record_type: Option<String>,
     pub is_meta: bool,
+    pub is_sidechain: bool,
     pub is_compact: bool,
     pub origin_kind: Option<String>,
     pub attachment_type: Option<String>,
@@ -426,7 +427,7 @@ fn message_of(r: Record) -> Extracted {
         _ => None,
     };
     let record_type = r.ty.as_ref().and_then(|v| v.as_str()).map(str::to_owned);
-    let (is_meta, is_compact, origin) = (r.meta, r.compact, r.origin_kind.clone());
+    let (is_meta, is_sidechain, is_compact, origin) = (r.meta, r.sidechain, r.compact, r.origin_kind.clone());
     let att = r.attachment.clone().unwrap_or_default();
     let attachment_type = as_string(att.ty.as_ref());
     let attachment_mode = as_string(att.command_mode.as_ref());
@@ -438,6 +439,7 @@ fn message_of(r: Record) -> Extracted {
         timestamp: timestamp.clone(),
         record_type: record_type.clone(),
         is_meta,
+        is_sidechain,
         is_compact,
         origin_kind: origin.clone(),
         attachment_type: attachment_type.clone(),

@@ -101,15 +101,15 @@ Today's rows answer 1 and half of 2; 3 does not exist; 4 is the stepper.
 D2:
 
 ```
- text:retry  (selected row expanded, others one line)
+ text:retry link:github.com  (selected row expanded, others one line)
  ┌────────────────────────────────────────────────────────────────┐
  │ ● billing fix                         main · 2h                 │
- │   [claude said · 7] …fix the «retry» loop in the worker…        │
+ │   [claude said · 7] …fix the «retry» loop in the worker…        │  (its link line: on selection)
  ├────────────────────────────────────────────────────────────────┤
  │▌● api cleanup                         work · 1d   (selected)    │
  │   [you said · 3] …why does the «retry» fire twice…              │  ← click: jump
  │   [claude said] …the «retry» budget is reset on…               │  ← click: jump
- │   [link · tool result] github.com/acme/app/pull/«12»           │  ← click: jump
+ │   [link · tool result] «github.com»/acme/app/pull/12           │  ← click: jump
  └────────────────────────────────────────────────────────────────┘
         ⌘O  → conversation view at the best line, Find = "retry", Enter = next match
 ```
@@ -121,7 +121,7 @@ D2:
   conversation view.
 - **Cons.** Reading a match is one key away rather than visible at once. The conversation view
   reads the transcript from the end, so a jump to an early message reads earlier pages first
-  (bounded; a few hundred milliseconds on a large transcript).
+  (bounded at 400 pages; about 2 s for a prompt 8 MB back in a 46 MB transcript, §9).
 
 ### Option B — a preview pane beside the list
 
@@ -191,8 +191,10 @@ Two rules come with A, so it does not drift back to D1:
   `link · you`, `link · claude`, `link · tool call`, `link · tool result`, `link · other`, and
   for the plain search `you said #N`, `path`,
   `recap`, `branch`. Not `match …`.
-- **One line per row, three on the selected row (P7).** The selected row is where the eye is;
-  the others only need the best reason.
+- **One line per row, more on the selected row (P7).** The selected row is where the eye is;
+  the others only need the best reason. "More" is up to three lines for the full-text search, which
+  can have thousands of hits, and every line the plain search has (at most one per field that
+  matched).
 
 ## 8. Keyboard flow (option A)
 
@@ -217,13 +219,13 @@ view's Find already steps; ③ starts it at the right item.
 |---|---|---|
 | Match lines for `text:` / `link:` | `src/search-result-card.tsx` (`FullTextMatchLines`) | Styles passed in by the caller, so a restyle of the list carries over |
 | Which snippets, labels, jump target | `src/search-result-snippets.ts` (+ test) | Repeats dropped; a mixed text + link result shows both kinds; `itemAtOffset` lands a tool-result link on the call it answers |
-| Jump into the conversation | `src/session-conversation-ui.tsx` (`ConversationTarget.jumpTo`) | Reads earlier pages until the line is loaded (at most 400), outlines the item, opens a tool row, fills Find, stops the view following new messages |
+| Jump into the conversation | `src/session-conversation-ui.tsx` (`ConversationTarget.jumpTo`) | Reads earlier pages until the line is loaded (at most 400; when that is not enough the view stays at the end and says the message could not be loaded), outlines the item, opens a tool row, fills Find, stops the view following new messages |
 | Plain search on the same design | `src/switcher-ui.tsx` (its match-line block), `plainMatchLabel` / `promptJump` / `itemAtTime` in `src/search-result-snippets.ts` | `match #N ‹k/n›` became `you said #N · n`; `match path / assistant / recap / reply` became `path`, `claude said`, `recap`; one line per row, every line (and `▸ context`) on the selected row; a click or `⌘O` jumps to the prompt — history.jsonl has its time, not an offset, so the view lands on the user message nearest that time (within a minute) |
 | Faster jump | `src/session-conversation-ui.tsx` (`readBackFor`) | Earlier pages are read in one go and rendered once. A prompt 8 MB back in a 46 MB transcript took about 15 s page by page (the whole list re-rendered per page), about 2 s now |
 | Wiring | `src/switcher-ui.tsx` (the full-text snippet block, the plain match lines, the `⌘O` target), `src/session-identity-ui.tsx` (`jumpTo` passed through) | |
 | Offsets | `native/codev-index` | Every snippet carries its line's byte offset — the same offsets the conversation view's item ids start with |
 | A link line shows its sentence | `native/codev-index` (`link_context`), `displaySnippet` | A `link:` line used to show the link alone; it now shows the words around it on that line (what you wrote with the pasted link, what Claude said, the tool result or `gh` command), the link highlighted. A Slack call's bare channel and ts keep the key's name. Repeats are judged by that sentence, so one link in three messages is three lines |
-| Find for a link | `linkFindNeedle` in `src/search-result-snippets.ts` | Find gets the part every spelling of the searched link shares, checked against what Find matches (message text, a tool call's name and summary): a Slack link's channel id (the call that read the thread shows only the channel), a pull-request link's path (`acme/app/pull/12`), `#12` for `acme/app#12`, else the value |
+| Find for a link | `linkFindNeedle` in `src/search-result-snippets.ts` | Find gets the part every spelling of the searched link shares, checked against what Find matches (message text, a tool call's name and summary): a Slack link's channel id (the call that read the thread shows only the channel), a pull-request link's path (`acme/app/pull/12`), `#12` for `acme/app#12`, else the value. With several `link:` values each line uses the one it answers (the snippet's `link`) |
 | Find after a jump | `findStartAfterJump` / `stepFindFrom` in `src/search-result-snippets.ts`, used by `src/session-conversation-ui.tsx` | When the jumped-to item does not hold the needle (a tool result's link lands on the call before it; a `gh pr view 12 --repo acme/app` summary holds neither `acme/app/pull/12` nor `#12`), Find starts at the first match AFTER it, and the jumped-to item stays outlined and in view until the first `Enter`, which goes to that match. It used to start at the first match in the loaded pages, often far above |
 | `⌘O` on a plain-search row | `plainSearchJump` in `src/search-result-snippets.ts` | **A default for grimmer to confirm.** A row whose title matched opens at the end, as before: a title word is usually in prompt #1 too, and jumping there put a long session at its start. Otherwise the conversation opens at the most recent matching prompt (read from the end past the first 20 hits), not the first. A prompt the view does not show (one queued while Claude was busy) opens at the end instead of the first loaded item |
 
