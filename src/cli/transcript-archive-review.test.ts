@@ -542,6 +542,62 @@ describe('races', () => {
     expect(fs.readdirSync(path.join(root, 'main', SLUG))).toEqual([]);
   });
 
+  // A power loss after the rename could otherwise leave the final name on a
+  // file whose bytes never reached the disk, its predecessor gone.
+  it('the finished temp file is flushed before it gets its final name, for a copy and for a restore', async () => {
+    const steps: string[] = [];
+    const names = new Map<number, string>();
+    const open = realFs.openSync;
+    patch('openSync', (p: string, ...rest: unknown[]) => {
+      const fd = open(p, ...rest);
+      names.set(fd, String(p));
+      return fd;
+    });
+    const spy = (name: string, describeCall: (...a: any[]) => string) => {
+      const real = realFs[name];
+      patch(name, (...a: any[]) => {
+        steps.push(describeCall(...a));
+        return real(...a);
+      });
+    };
+    spy('fsync', (fd) => `flush ${names.get(fd)} ${fs.statSync(names.get(fd)!).size}`);
+    spy('fsyncSync', (fd) => `flush ${names.get(fd)} ${fs.statSync(names.get(fd)!).size}`);
+    spy('renameSync', (from, to) => `publish ${from} ${fs.statSync(from).size} ${to}`);
+    spy('linkSync', (from, to) => `publish ${from} ${fs.statSync(from).size} ${to}`);
+    const of = (target: string) => steps.filter((s) => s.includes(`${target}.`));
+
+    const src = writeSource(ID_A, lines(ID_A, 300), 30);
+    expect((await runArchive({ accounts: [main], root, now: NOW })).archived).toBe(1);
+    fs.unlinkSync(src);
+    expect(restoreTranscript(createArchiveIndex(root).find([main.dir], ID_A)!).ok).toBe(true);
+    for (const target of [archivePathOf(ID_A), src]) {
+      const [flush, publish, ...rest] = of(target);
+      expect(rest).toEqual([]);
+      const size = fs.statSync(target).size;
+      expect(flush).toMatch(new RegExp(`^flush .*\\.tmp ${size}$`));
+      expect(publish).toBe(`publish ${flush.slice('flush '.length)} ${target}`);
+    }
+  });
+
+  it('a copy or a restore that cannot be flushed is not published', async () => {
+    const eio = () => Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' });
+    const src = writeSource(ID_A, lines(ID_A, 50), 30);
+    const fsync = realFs.fsync;
+    patch('fsync', (_fd: number, cb: (e: Error) => void) => cb(eio()));
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.failed.map((f) => f.error)).toEqual(['EIO: i/o error, fsync']);
+    expect(fs.readdirSync(path.dirname(archivePathOf(ID_A)))).toEqual([]);
+
+    patch('fsync', fsync);
+    await runArchive({ accounts: [main], root, now: NOW });
+    fs.unlinkSync(src);
+    patch('fsyncSync', () => {
+      throw eio();
+    });
+    expect(restoreTranscript(createArchiveIndex(root).find([main.dir], ID_A)!)).toMatchObject({ ok: false, reason: 'error' });
+    expect(fs.readdirSync(path.dirname(src))).toEqual([]);
+  });
+
   it('plans the oldest transcripts first, whatever the directory order', () => {
     for (const [older, newer] of [
       [ID_A, ID_B],

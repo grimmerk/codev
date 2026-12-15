@@ -137,6 +137,20 @@ const mkdirPrivate = (dir: string): void => {
 const tempName = (target: string, tag: string): string =>
   `${target}.${tag}-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
 
+/**
+ * Flush a finished file to disk before it is given its final name, so a power
+ * loss cannot leave that name on a file with missing bytes. (Node's fsync is
+ * already the strong one on macOS: libuv issues F_FULLFSYNC.)
+ */
+const syncFile = async (file: string): Promise<void> => {
+  const fd = fs.openSync(file, 'r');
+  try {
+    await new Promise<void>((resolve, reject) => fs.fsync(fd, (e) => (e ? reject(e) : resolve())));
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
 const unlinkQuiet = (p: string): void => {
   try {
     fs.unlinkSync(p);
@@ -659,6 +673,7 @@ export const archiveOne = async (c: ArchiveCandidate, target: string): Promise<A
     }
     const mtime = new Date(c.mtimeMs);
     fs.utimesSync(tmp, mtime, mtime);
+    await syncFile(tmp);
     const keptAside = await setAsideOldCopy(target, read.prefix);
     // Replacing an older copy of the archive's own file is fine; the source
     // is never a rename target.
@@ -1119,7 +1134,13 @@ export const restoreTranscript = (a: ArchivedTranscript): RestoreResult => {
     // Written beside the destination (same filesystem), then linked: `link`
     // fails with EEXIST instead of replacing, unlike `rename`.
     tmp = tempName(dest, 'codev-restore');
-    fs.writeFileSync(tmp, u8(data), { flag: 'wx', mode: FILE_MODE });
+    const fd = fs.openSync(tmp, 'wx', FILE_MODE);
+    try {
+      fs.writeFileSync(fd, u8(data));
+      fs.fsyncSync(fd); // see syncFile
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.linkSync(tmp, dest);
     return { ok: true, path: dest };
   } catch (e) {
