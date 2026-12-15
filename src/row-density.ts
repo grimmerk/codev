@@ -31,3 +31,27 @@ export const showsPreviewLines = (opts: {
   keyboardSelected: boolean;
   waiting: boolean;
 }): boolean => opts.density === 'comfortable' || opts.keyboardSelected || opts.waiting;
+
+/**
+ * The row the keyboard opened, by session AND position: a pinned session is
+ * listed twice (the pinned zone and the timeline), and only the copy the
+ * keyboard chose opens. Stored by session so a reorder (a session starting
+ * to wait, a pin) cannot hand the open row to another session.
+ */
+export type ExpandedRow = { sessionId: string; index: number } | null;
+
+/** Which position is open now: the stored copy if it is still there, else
+ *  the selected copy of the same session, else its last (timeline) copy. */
+export const expandedRowIndex = (
+  rows: ReadonlyArray<{ sessionId: string }>,
+  expanded: ExpandedRow,
+  selectedIndex: number,
+): number => {
+  if (!expanded) return -1;
+  if (rows[expanded.index]?.sessionId === expanded.sessionId) return expanded.index;
+  if (rows[selectedIndex]?.sessionId === expanded.sessionId) return selectedIndex;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].sessionId === expanded.sessionId) return i;
+  }
+  return -1;
+};

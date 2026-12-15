@@ -58,7 +58,15 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { formatAccelerator } from './key-labels';
-import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
+import {
+  ExpandedRow,
+  expandedRowIndex,
+  readRowDensity,
+  ROW_DENSITY_EVENT,
+  RowDensity,
+  showsPreviewLines,
+} from './row-density';
+import { hoverSelects, PointerPoint } from './hover-selection';
 import {
   cycleTab,
   readShowProjectsTab,
@@ -924,23 +932,34 @@ function SwitcherApp() {
     window.addEventListener(ROW_DENSITY_EVENT, onChange);
     return () => window.removeEventListener(ROW_DENSITY_EVENT, onChange);
   }, []);
-  const [expandedIndex, setExpandedIndex] = useState(-1);
-  // The index a hover selected, or -1. An index rather than a flag: a flag
-  // left set by a hover could swallow the next selection change that was not
-  // a hover (one from a timeout, say), and the open row would not follow it.
-  const hoverSelectRef = useRef(-1);
+  // The open row, by session (src/row-density.ts, ExpandedRow); the effect
+  // that sets it sits below displayedSessions.
+  const [expandedRow, setExpandedRow] = useState<ExpandedRow>(null);
+  // The index a hover or a re-anchor selected, or -1: the open row does not
+  // follow those. A hover is the mouse; a re-anchor keeps the selection on
+  // the same session after rows moved (waiting set, pins), and was not a
+  // choice — following it opened a row that was only hover-selected. An
+  // index rather than a flag: a flag left set could swallow the next
+  // selection change that was neither (one from a timeout, say).
+  const quietSelectRef = useRef(-1);
+  // Where the last mousemove was (src/hover-selection.ts): the mouse selects
+  // a row only when the pointer moved, not when a row slid under it.
+  const lastPointerRef = useRef<PointerPoint | null>(null);
   useEffect(() => {
-    const hovered = hoverSelectRef.current;
-    hoverSelectRef.current = -1;
-    if (hovered === selectedSessionIndex) return;
-    setExpandedIndex(selectedSessionIndex);
-  }, [selectedSessionIndex]);
+    // Bubble phase on window: runs after React's row handlers for the same
+    // event, so they compare against the point BEFORE this move.
+    const onMove = (e: MouseEvent) => {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener('mousemove', onMove, { passive: true });
+    return () => window.removeEventListener('mousemove', onMove);
+  }, []);
   // Clearing the search closes the open row: the list underneath is a
   // different list, and its first row was not chosen with the keyboard.
   const searchingForExpandRef = useRef(false);
   useEffect(() => {
     const searching = sessionSearchValue.trim().length > 0;
-    if (searchingForExpandRef.current && !searching) setExpandedIndex(-1);
+    if (searchingForExpandRef.current && !searching) setExpandedRow(null);
     searchingForExpandRef.current = searching;
   }, [sessionSearchValue]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -1846,6 +1865,9 @@ function SwitcherApp() {
   const waitingIds = [...liveSessionIds()].filter(isWaitingId).sort();
   const waitingCount = waitingIds.length;
   const waitingKey = waitingIds.join(',');
+  // The chip's own set: a compact row opens for exactly the sessions the
+  // `N waiting` chip counts (the live report), not the detection cache.
+  const waitingIdSet = new Set(waitingIds);
   // A session starting or stopping to wait moves rows: in the live scope it
   // reorders them (waiting first), in compact mode it opens or closes a row.
   // Keep the selection on the same SESSION (a position would now name a
@@ -1868,7 +1890,10 @@ function SwitcherApp() {
         break;
       }
     }
-    if (next >= 0 && next !== selectedSessionIndex) setSelectedSessionIndex(next);
+    if (next >= 0 && next !== selectedSessionIndex) {
+      quietSelectRef.current = next;
+      setSelectedSessionIndex(next);
+    }
     // Only the waiting set triggers this; the list and index are read as of now.
   }, [waitingKey]);
   // Declared after the effect above, so that effect still sees the id the
@@ -1876,6 +1901,17 @@ function SwitcherApp() {
   useEffect(() => {
     selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
   });
+  // A selection change that was neither a hover nor a re-anchor (the arrow
+  // keys, a snap to the top after a scope or search change) opens that row.
+  useEffect(() => {
+    const quiet = quietSelectRef.current;
+    quietSelectRef.current = -1;
+    if (quiet === selectedSessionIndex) return;
+    const s = displayedSessions[selectedSessionIndex];
+    setExpandedRow(s ? { sessionId: s.sessionId, index: selectedSessionIndex } : null);
+    // Only a selection change opens a row; the list is read as of now.
+  }, [selectedSessionIndex]);
+  const expandedIndex = expandedRowIndex(displayedSessions, expandedRow, selectedSessionIndex);
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -1886,7 +1922,7 @@ function SwitcherApp() {
     showsPreviewLines({
       density: rowDensity,
       keyboardSelected: index === expandedIndex,
-      waiting: !!session.isActive && isWaitingId(session.sessionId),
+      waiting: waitingIdSet.has(session.sessionId),
     });
   const toggleWaitingScope = () =>
     setSessionSearchText(sessionSearchValue.trim() === 'is:waiting' ? '' : 'is:waiting');
@@ -1954,6 +1990,21 @@ function SwitcherApp() {
         ignoreMouseEnterRef.current = false;
       }
     }, ms);
+  };
+  // A mouse event over a Sessions row: select it, if the pointer moved.
+  const hoverSelectRow = (e: { clientX: number; clientY: number }, index: number) => {
+    if (
+      !hoverSelects({
+        suppressed: ignoreMouseEnterRef.current,
+        alreadySelected: index === selectedSessionIndex,
+        last: lastPointerRef.current,
+        now: { x: e.clientX, y: e.clientY },
+      })
+    ) {
+      return;
+    }
+    quietSelectRef.current = index;
+    setSelectedSessionIndex(index);
   };
 
   // Arm the re-anchor together with the marks update (same commit): arming at
@@ -2803,6 +2854,8 @@ function SwitcherApp() {
       }
     }
     if (next >= 0) {
+      // Same session, new position: not a choice, so the open row stays put.
+      quietSelectRef.current = next;
       setSelectedSessionIndex(next);
     } else {
       // The session left the visible list (hidden into a collapsed fold) —
@@ -3439,6 +3492,10 @@ function SwitcherApp() {
       // Ignore mouse hover briefly to prevent selected item jumping to mouse position
       ignoreMouseEnterRef.current = true;
       setTimeout(() => { ignoreMouseEnterRef.current = false; }, 300);
+      // The pointer moved anywhere while the window was hidden: until the
+      // next mousemove, where it is now is unknown, and nothing it rests on
+      // is a hover (src/hover-selection.ts).
+      lastPointerRef.current = null;
       // Re-focus search input so arrow keys work (not captured by scroll container)
       // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
@@ -5121,11 +5178,11 @@ function SwitcherApp() {
                     cursor: 'pointer',
                     transition: 'background-color 0.15s',
                   }}
-                  onMouseEnter={() => {
-                    if (ignoreMouseEnterRef.current || index === selectedSessionIndex) return;
-                    hoverSelectRef.current = index;
-                    setSelectedSessionIndex(index);
-                  }}
+                  // Enter and move both select, but only for a pointer that
+                  // moved (src/hover-selection.ts): a row that slid under a
+                  // still pointer, after ↑↓ opened another row, does not.
+                  onMouseEnter={(e) => hoverSelectRow(e, index)}
+                  onMouseMove={(e) => hoverSelectRow(e, index)}
                 >
                   {/* Fixed-width dot container for alignment. Its tooltip,
                       only for the Term tab's session while its program

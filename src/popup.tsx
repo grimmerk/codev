@@ -1503,7 +1503,18 @@ const PopupDefaultExample = ({
                           if (e.key === 'Enter') {
                             handleRenameAccount(a.label, renameInput.trim());
                           } else if (e.key === 'Escape') {
+                            // Cancels the rename only: the panel's own Esc
+                            // (close Settings) must not see this one.
+                            e.preventDefault();
+                            e.stopPropagation();
                             setRenamingLabel(null);
+                            // The field unmounts: keep focus inside Settings,
+                            // so the next Esc reaches the panel.
+                            setTimeout(() => {
+                              document
+                                .querySelector<HTMLElement>('[data-settings-panel] [data-settings-tab="accounts"]')
+                                ?.focus({ preventScroll: true });
+                            }, 0);
                           }
                         }}
                         autoFocus
