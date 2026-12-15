@@ -6,6 +6,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // integrations/**/*.spec.ts: pure logic of the Claude Code mod (its
+    // *.test.ts files belong to `claude plugin test`, not Vitest).
+    include: ['src/**/*.test.ts', 'integrations/**/*.spec.ts'],
   },
 });
