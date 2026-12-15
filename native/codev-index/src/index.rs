@@ -2560,7 +2560,8 @@ mod tests {
         let instructions = json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z",
             "attachment":{"type":"instructions","files":[{"path":"CLAUDE.md","content":format!("rules: see {doc} first")}]}}).to_string();
         let memory = json!({"type":"attachment","attachment":{"type":"nested_memory","content":format!("memo {doc}")}}).to_string();
-        let blob = json!({"type":"api-request-blob","message":{"content":[{"type":"text","text":format!("system {doc}")}]}}).to_string();
+        // The request copy holds the conversation's own records, nested.
+        let blob = json!({"type":"api-request-blob","messages":[{"type":"user","message":{"role":"user","content":format!("system {doc}")}}]}).to_string();
         let last = json!({"type":"last-prompt","lastPrompt":format!("about {doc}")}).to_string();
         let meta = json!({"type":"user","isMeta":true,"message":{"role":"user","content":format!("skill body {doc}")}}).to_string();
         let compact = json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":format!("summary {doc}")}}).to_string();
@@ -2617,6 +2618,45 @@ mod tests {
         sorted.sort();
         assert_eq!(offsets, sorted, "earliest line first");
         assert_eq!(s1["snippets"][0]["context"]["text"], "first https://example.com/run/1 look");
+    }
+
+    #[test]
+    fn a_session_shows_its_earliest_link_lines() {
+        let e = Env::new("link-earliest");
+        let ls: Vec<String> = (0..12).map(|i| user(&format!("step {i} https://example.com/run/2"))).collect();
+        e.write("s1", &lines(&ls));
+        e.update();
+        let r = e.link_search("", &["example.com/run/2"]);
+        let s1 = &r["sessions"][0];
+        assert_eq!(s1["hits"], 12);
+        let said: Vec<String> =
+            s1["snippets"].as_array().unwrap().iter().map(|s| s["context"]["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(said, ["step 0 https://example.com/run/2", "step 1 https://example.com/run/2", "step 2 https://example.com/run/2"]);
+    }
+
+    #[test]
+    fn link_aggregation_counts_a_repeated_line_once_and_keeps_the_earliest() {
+        let hit = |doc: u32, offset: u64| Hit { score: 1.0, addr: DocAddress::new(0, doc), offset };
+        let mut a = Agg::new(true);
+        for (doc, offset, key) in [(5, 500, 1), (1, 100, 2), (2, 200, 2), (9, 900, 3), (3, 300, 4), (4, 400, 5)] {
+            a.add(hit(doc, offset), Some(key), 0, 2);
+        }
+        assert_eq!(a.hits, 5, "key 2 twice");
+        a.trim(2);
+        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [100, 300]);
+        // Merging another segment: the union of keys, the earliest lines.
+        let mut b = Agg::new(true);
+        b.add(hit(7, 50), Some(3), 0, 2);
+        b.add(hit(8, 60), Some(6), 0, 2);
+        a.merge(b, 2);
+        assert_eq!(a.hits, 6);
+        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [50, 60]);
+        // Text parts count every hit and keep the best scores.
+        let mut t = Agg::new(false);
+        t.add(Hit { score: 1.0, ..hit(1, 10) }, None, 0, 1);
+        t.add(Hit { score: 3.0, ..hit(2, 20) }, None, 0, 1);
+        t.trim(1);
+        assert_eq!((t.hits, t.top[0].offset), (2, 20));
     }
 
     #[test]
