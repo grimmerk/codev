@@ -133,33 +133,45 @@ export const countAppProcesses = (psComm: string, terminal: string): number | nu
  * this line a miss looks like nothing happened. With more than one copy of
  * the app running, the likely reason is that the session lives in a copy
  * AppleScript does not reach — say so, since only the user can fix it.
+ *
+ * It offers no resume command: the session was running when CodeV last
+ * looked (the row can lag a tab that just closed), and while it runs a
+ * second `claude --resume` of it would be another process writing the same
+ * transcript (the rule `refusesTerminalResume` keeps).
  */
-export const switchMissedMessage = (
-  terminal: string,
-  processes: number | null,
-  resumeCopied: boolean,
-): string => {
+export const switchMissedMessage = (terminal: string, processes: number | null): string => {
   const name = DISPLAY_NAMES[terminal.toLowerCase()] ?? terminal;
   const why =
     processes !== null && processes > 1
       ? ` ${processes} ${name} processes are running, and macOS scripting reaches only one of them; quit the ones you do not use.`
       : '';
-  const copied = resumeCopied ? ' The resume command is on the clipboard.' : '';
-  return `Could not find this session's tab in ${name}, so nothing was switched.${why}${copied}`;
+  return `Could not find this session's tab in ${name}, so nothing was switched. CodeV last saw this session running, in a tab it could not reach.${why}`;
 };
 
 /** Call when a switch script printed `not found`. Never throws. */
-export const noteSwitchMissed = (
-  terminal: string,
-  processes: number | null,
-  resumeCopied: boolean,
-): void => {
+export const noteSwitchMissed = (terminal: string, processes: number | null): void => {
   try {
-    listener?.(switchMissedMessage(terminal, processes, resumeCopied));
+    listener?.(switchMissedMessage(terminal, processes));
   } catch {
     // A notice that cannot be shown must not disturb the switch path.
   }
 };
+
+/**
+ * The banner for a terminal session whose terminal is gone (#94: registered
+ * from a terminal, its process now has no tty). No tab holds it, so every
+ * key a switch script tries could only find another session's tab.
+ */
+export const TERMINAL_GONE_SWITCH_MESSAGE =
+  "This session's terminal is closed, so there is no tab to switch to; nothing was switched. Right-click the row to stop the process, then resume it.";
+
+/**
+ * The banner when cmux gives CodeV no tree to search (`cmux tree --all`
+ * printed nothing): its socket refused CodeV, or cmux is not running. Only
+ * the user can fix either, so say what to check; nothing is copied.
+ */
+export const CMUX_NO_ANSWER_MESSAGE =
+  "cmux did not answer, so nothing was switched. Check that cmux is running and that its socket mode (cmux Settings) allows automation: 'automation' or 'allowAll'.";
 
 /**
  * Any other one-line notice from the switch path, already worded (a

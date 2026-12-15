@@ -123,4 +123,52 @@ describe('loadSessionEnrichment expired marks', () => {
     expect(restoreArchivedBeforeResume(gone, PROJECT)).toBe(true);
     expect(fs.readdirSync(path.dirname(file)).sort()).toEqual([`${archivedId}.jsonl`]);
   });
+
+  it('does not launch a resume whose archived transcript cannot be restored, and says why', async () => {
+    const archivedId = 'bbbbbbbb-0000-4000-8000-000000000005';
+    writeTranscript(OWN_SLUG, archivedId);
+    const file = path.join(home, '.claude', 'projects', OWN_SLUG, `${archivedId}.jsonl`);
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(file, old, old);
+    const { runArchive } = await import('./cli/transcript-archive');
+    const report = await runArchive({ accounts: [{ label: 'main', dir: path.join(home, '.claude') }] });
+    expect(report.root.startsWith(home)).toBe(true);
+    expect(report.archived).toBe(1);
+    fs.unlinkSync(file);
+    const copy = path.join(report.root, 'main', OWN_SLUG, `${archivedId}.jsonl.zst`);
+    // `as any`: this repo's @types/node and TS lib disagree on Buffer vs Uint8Array.
+    const good: any = fs.readFileSync(copy);
+
+    const { openSession, setCodevTerminalCallback } = await import('./claude-session-utility');
+    const { setSwitchKilledListener } = await import('./switch-notice');
+    const launched: string[] = [];
+    const notices: string[] = [];
+    setCodevTerminalCallback((id) => launched.push(id));
+    setSwitchKilledListener((m) => notices.push(m));
+    try {
+      // Damaged (its checksum fails): the restore fails, nothing is launched.
+      const bad: any = Buffer.from(good);
+      bad[bad.length - 6] ^= 0xff;
+      fs.writeFileSync(copy, bad);
+      await openSession(archivedId, PROJECT, false, undefined, 'codev');
+      expect(launched).toEqual([]);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatch(/^Could not restore this session's archived transcript, so it was not resumed: ./);
+      expect(fs.existsSync(file)).toBe(false);
+
+      // Intact: restored, then launched, no notice.
+      fs.writeFileSync(copy, good);
+      await openSession(archivedId, PROJECT, false, undefined, 'codev');
+      expect(launched).toEqual([archivedId]);
+      expect(notices).toHaveLength(1);
+      expect(fs.existsSync(file)).toBe(true);
+
+      // Nothing to restore (gone from both): launched as before, no notice.
+      await openSession(gone, PROJECT, false, undefined, 'codev');
+      expect(launched).toEqual([archivedId, gone]);
+      expect(notices).toHaveLength(1);
+    } finally {
+      setSwitchKilledListener(null);
+    }
+  });
 });

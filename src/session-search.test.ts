@@ -9,6 +9,7 @@ import {
   findPrRef,
   findPromptMatch,
   fullTextQueryOf,
+  fullTextSideQuery,
   hasFullText,
   highlightNeedles,
   isEmptyQuery,
@@ -22,6 +23,7 @@ import {
   parseQuery,
   parseQueryDate,
   promptNeedles,
+  rendererOnlyQuery,
   QueryTarget,
   sessionRepos,
   titleMatchesFirst,
@@ -1036,5 +1038,27 @@ describe('title hits first', () => {
     expect(
       titleMatchesFirst(rows, () => false).map((r) => r.id),
     ).toEqual(rows.map((r) => r.id));
+  });
+});
+
+describe('a text: query with group: (fullTextSideQuery / rendererOnlyQuery)', () => {
+  const q = parseQuery('text:retry group:work is:pinned title:billing');
+  // What the main side sees after the index answered: no pin store, so no group.
+  const mainTarget = { sessionId: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', text: 'billing retry', title: 'billing retry' };
+
+  it('the main side does not judge group: (it has no pin store), and keeps the other terms', () => {
+    const main = compileQuery(fullTextSideQuery(q));
+    expect(main.test(mainTarget)).toBe(true);
+    expect(main.test({ ...mainTarget, title: 'other' })).toBe(false);
+  });
+
+  it('the renderer side judges group: (and is:)', () => {
+    const rest = rendererOnlyQuery(q);
+    expect(rest).not.toBeNull();
+    const m = compileQuery(rest!);
+    const id = mainTarget.sessionId;
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: true })).toBe(true);
+    expect(m.test({ sessionId: id, text: '', group: 'home', isPinned: true })).toBe(false);
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: false })).toBe(false);
   });
 });

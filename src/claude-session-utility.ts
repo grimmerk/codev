@@ -47,6 +47,7 @@ import {
   explainMatch,
   findPromptHits,
   fullTextQueryOf,
+  fullTextSideQuery,
   hasFullText,
   isEmptyQuery,
   mainSideQuery,
@@ -84,6 +85,7 @@ import {
 import {
   collectLiveSessions,
   isSessionArgs,
+  isTerminalGone,
   readSessionRegistrations,
   runningCheck,
   sessionIdFromArgs,
@@ -99,7 +101,9 @@ import {
   countAppProcesses,
   noteSwitchKilled,
   noteSwitchMissed,
+  CMUX_NO_ANSWER_MESSAGE,
   noteSwitchNotice,
+  TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
 
 /**
@@ -107,17 +111,13 @@ import {
  * count the app's processes for the banner — several copies of one app is
  * the case where AppleScript cannot reach the session at all.
  */
-const reportSwitchMiss = (terminal: string, resumeCopied: boolean): void => {
+const reportSwitchMiss = (terminal: string): void => {
   // The shared listing (`ps -axo pid=,ppid=,lstart=,comm=`), not a `ps` of its own.
   sharedProcessListing(3000)
     .then((ran) =>
-      noteSwitchMissed(
-        terminal,
-        ran.error ? null : countAppProcesses(ran.stdout, terminal),
-        resumeCopied,
-      ),
+      noteSwitchMissed(terminal, ran.error ? null : countAppProcesses(ran.stdout, terminal)),
     )
-    .catch(() => noteSwitchMissed(terminal, null, resumeCopied));
+    .catch(() => noteSwitchMissed(terminal, null));
 };
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
@@ -471,7 +471,8 @@ export type TranscriptSearchResponse =
  * proposes sessions and their order; every OTHER term of the query is then
  * judged here by the same compiled matcher the prompt search runs — so
  * `text:retry account:work title:billing` means what each term means
- * elsewhere. `is:` is left to the renderer, as in the prompt search.
+ * elsewhere. `is:` and `group:` are left to the renderer, as in the prompt
+ * search.
  */
 export const searchTranscriptSessions = async (
   query: string,
@@ -492,7 +493,7 @@ export const searchTranscriptSessions = async (
   if (outcome.ok === false) return outcome;
   const res = outcome.result;
   ensureEnrichmentLoaded();
-  const rest = { ...parsed, is: [], text: [] };
+  const rest = fullTextSideQuery(parsed);
   const matcher = isEmptyQuery(rest) ? null : compileQuery(rest);
   const byId = new Map(
     readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => [s.sessionId, s]),
@@ -631,6 +632,9 @@ const readVSCodeSessionFromJSONL = async (
   execPromise: (cmd: string) => Promise<string>,
   isJsonlPath = false,
   projectsDir = getProjectsDir(),
+  // `messageCount` costs a whole-file `grep -c`; a caller that does not use
+  // it passes false and gets 0.
+  countUserRecords = true,
 ): Promise<{
   firstUserMessage: string;
   lastUserMessage: string;
@@ -659,7 +663,9 @@ const readVSCodeSessionFromJSONL = async (
   const [headOutput, tailOutput, countOutput] = await Promise.all([
     execPromise(`head -n 20 "${jsonlPath}" | head -c 1000000`),
     execPromise(`tail -n 100 "${jsonlPath}" | tail -c 1000000`),
-    execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`),
+    countUserRecords
+      ? execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`)
+      : Promise.resolve(''),
   ]);
 
   const headLines = headOutput.split('\n').filter(Boolean);
@@ -866,6 +872,11 @@ const rowFromRegistration = async (
         transcript.path,
         execPromise,
         true,
+        undefined,
+        // The row's count is `promptCount` (below), so the transcript's is
+        // not read: this runs for every background session (never in
+        // history) on every detection.
+        false,
       )
     : null;
   const num = (v: unknown) =>
@@ -1325,6 +1336,54 @@ export const backgroundSwitchDeps = {
     switchToAttachViewer(sessionId, projectPath),
 };
 
+/**
+ * `ps -o tty= -p <pid>`, raw: `ttys004`, `??` for a process with no
+ * controlling terminal, '' when it is gone or `ps` failed. Replaceable so
+ * the tests need no real process.
+ */
+export const terminalGoneSwitchDeps = {
+  psTty: (pid: number): Promise<string> =>
+    new Promise((resolve) => {
+      const { execFile } = require('child_process');
+      execFile(
+        'ps',
+        ['-o', 'tty=', '-p', String(pid)],
+        { encoding: 'utf-8', timeout: 2000 },
+        (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
+      );
+    }),
+};
+
+/**
+ * True when `pid` is this terminal session's registered process and that
+ * process has lost its terminal (#94: the tab was closed, the process lives
+ * on with tty `??`). The rule is the live report's (`isTerminalGone`). Only
+ * an exact `??` counts: a gone process or a failed `ps` prints nothing, and
+ * then the switch runs as before. The process must also be the one the file
+ * describes (the shared `isLive` rule, #175): a later process holding a
+ * reused pid is not this session's.
+ */
+export const terminalGoneRegistrationOf = async (
+  sessionId: string,
+  pid: number,
+): Promise<boolean> => {
+  const reg = readRegistrations(getScannableAccounts(), pid).find(
+    (r) => r.sessionId === sessionId,
+  );
+  if (!reg) return false;
+  const shape = {
+    registered: true,
+    entrypoint: reg.entrypoint || 'cli',
+    background: isBackgroundKind(reg.kind),
+  };
+  // VS Code, Desktop and background sessions never qualify: no `ps` for them.
+  if (!isTerminalGone({ ...shape, tty: null })) return false;
+  if ((await terminalGoneSwitchDeps.psTty(pid)).trim() !== '??') return false;
+  // Only a `??` pays for this second `ps`. Unanswered → not proven: switch as before.
+  const running = await runningCheck([pid]);
+  return !!running && running({ pid, procStart: reg.procStart });
+};
+
 export type AttachBackgroundResult =
   | { ok: true; command: string }
   | { ok: false; reason: 'not-background' | 'no-attach-id' | 'launch-failed'; message: string };
@@ -1419,14 +1478,31 @@ export const openSession = async (
       noteSwitchNotice(backgroundSwitchMessage(copied));
       return;
     }
+    // A terminal session whose terminal is gone (#94) is in no tab either:
+    // its tty prints `??`, which no tab has, and the title and cwd steps
+    // would raise the first tab in its directory — another session's.
+    if (await terminalGoneRegistrationOf(sessionId, activePid)) {
+      timing?.set({ terminal: 'terminal-gone', branch: null });
+      console.log(`[openSession] session ${sessionId} (pid ${activePid}): terminal closed, no tab to switch to`);
+      noteSwitchNotice(TERMINAL_GONE_SWITCH_MESSAGE);
+      return;
+    }
   }
 
   let effectiveTerminal = terminalApp;
 
   // A resume of a session whose transcript Claude Code cleaned up but CodeV
   // archived: put the transcript back first, or `claude --resume` cannot
-  // find it. A running session is switched to, never resumed.
-  if (!isActive) restoreArchivedBeforeResume(sessionId, projectPath, accountLabel);
+  // find it. A running session is switched to, never resumed. When the
+  // restore fails, nothing is launched: `claude --resume` would only say
+  // "No conversation found".
+  if (!isActive) {
+    const restoreError = archivedRestoreError(sessionId, projectPath, accountLabel);
+    if (restoreError !== null) {
+      noteSwitchNotice(archiveRestoreFailedMessage(restoreError));
+      return;
+    }
+  }
 
   // For active sessions, auto-detect which terminal they're running in
   if (isActive && activePid) {
@@ -2079,7 +2155,7 @@ export const openSessionInITerm2 = async (
     exec(`osascript ${tmpScript}`, { encoding: 'utf-8' }, (error: any, stdout: string) => {
       timing?.exited(stdout, !!error?.killed);
       console.log(`[iTerm2] switch result: ${(stdout || '').trim()}`, error?.message || '');
-      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2', false);
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('iTerm2');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -2703,27 +2779,43 @@ export const restoreArchivedBeforeResume = (
   sessionId: string,
   project: string,
   accountLabel?: string,
-): boolean => {
-  if (!isSessionId(sessionId)) return true;
+): boolean => archivedRestoreError(sessionId, project, accountLabel) === null;
+
+/** The notice when an archived transcript could not be put back, so nothing was resumed. */
+export const archiveRestoreFailedMessage = (why: string): string =>
+  `Could not restore this session's archived transcript, so it was not resumed: ${why}`;
+
+/**
+ * `restoreArchivedBeforeResume`, with the reason: null when nothing had to
+ * be restored or the restore worked (a file already there included), the
+ * error message when a restore was needed and failed (a full disk, no
+ * permission, a damaged copy).
+ */
+export const archivedRestoreError = (
+  sessionId: string,
+  project: string,
+  accountLabel?: string,
+): string | null => {
+  if (!isSessionId(sessionId)) return null;
   // The usual case, on the click path: the transcript is under the
   // project's own slug — a few stats, no history read.
   const quickDirs = [
     accountLabel ? getAccountByLabel(accountLabel).dir : undefined,
     ...getScannableAccounts().map((a) => a.dir),
   ].filter((d): d is string => !!d);
-  if (locateTranscript(quickDirs, project, sessionId)) return true;
+  if (locateTranscript(quickDirs, project, sessionId)) return null;
   const loc = locateSessionTranscript(sessionId, project, accountLabel);
-  if (!loc || isLiveTranscript(loc)) return true;
+  if (!loc || isLiveTranscript(loc)) return null;
   const result = restoreTranscript(loc);
   // The transcript index snapshot predates the restored file.
   transcriptIndexCache = null;
   if (result.ok === true) {
     console.log(`[restore] ${sessionId}: restored from the archive to ${result.path}`);
-    return true;
+    return null;
   }
-  if (result.reason === 'exists') return true;
+  if (result.reason === 'exists') return null;
   console.error(`[restore] ${sessionId}: ${result.message}`);
-  return false;
+  return result.message;
 };
 
 /**
@@ -2960,10 +3052,9 @@ export const openSessionInGhostty = async (
       const result = (stdout || '').trim();
       console.log('[ghostty] switch result:', result, error?.message || '');
       // `not found (loop)` too: the suffix only says how the script looked.
-      if (splitSwitchOutput(result).result === 'not found') {
-        copyResumeCommand(sessionId, projectPath, accountLabel);
-        reportSwitchMiss('Ghostty', true);
-      }
+      // No resume command goes on the clipboard: the session is running, and
+      // pasting one would start a second process on its transcript.
+      if (splitSwitchOutput(result).result === 'not found') reportSwitchMiss('Ghostty');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -3009,7 +3100,7 @@ export const openSessionInTerminalApp = async (
       timing?.exited(stdout, !!error?.killed);
       noteSwitchKilled(error, 'Terminal.app');
       console.log(`[Terminal.app] switch result: ${(stdout || '').trim()}`, error?.message || '');
-      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app', false);
+      if (splitSwitchOutput(stdout).result === 'not found') reportSwitchMiss('Terminal.app');
       try { fs.unlinkSync(tmpScript); } catch {}
     });
   } else {
@@ -3020,8 +3111,10 @@ export const openSessionInTerminalApp = async (
 
 /**
  * Open a Claude Code session in cmux.
- * Requires cmux socket mode set to 'automation' or 'allowAll'.
- * Falls back to clipboard if socket access denied.
+ * Requires cmux socket mode set to 'automation' or 'allowAll'. When cmux
+ * does not answer, a switch to a running session says what to check (it
+ * never copies a resume command: that would be a second process on the
+ * running session's transcript).
  */
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
 
@@ -3035,7 +3128,6 @@ export const openSessionInCmux = async (
   timing?: SwitchTiming,
 ): Promise<void> => {
   const { exec } = require('child_process');
-  const command = `cd "${projectPath}" && ${buildResumeCommand(sessionId, accountLabel, projectPath)}`;
 
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
@@ -3071,7 +3163,10 @@ export const openSessionInCmux = async (
       // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
       const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
       if (!treeOutput) {
-        copyResumeCommand(sessionId, projectPath, accountLabel);
+        // cmux did not answer (socket access denied, or not running). No
+        // resume command: the session may still be running, and a second
+        // process must not write its transcript. Say what to check instead.
+        noteSwitchNotice(CMUX_NO_ANSWER_MESSAGE);
         exec('osascript -e \'tell application "cmux" to activate\'');
         return;
       }
@@ -3198,8 +3293,12 @@ export const resumeSessionWithPrompt = async (
     };
   }
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
-  // A transcript Claude Code cleaned up but CodeV archived is put back first.
-  restoreArchivedBeforeResume(sessionId, projectPath, label);
+  // A transcript Claude Code cleaned up but CodeV archived is put back first;
+  // when that fails, nothing is launched (the resume could not find it).
+  const restoreError = archivedRestoreError(sessionId, projectPath, label);
+  if (restoreError !== null) {
+    return { ok: false, via: 'error', message: archiveRestoreFailedMessage(restoreError) };
+  }
   // A prompt starting with `-` would be read as an option; a leading space
   // keeps it an argument and changes nothing the model sees.
   const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;

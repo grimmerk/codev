@@ -34,9 +34,11 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       calls.push('pty');
       return true;
     },
-    osascript: async () => {
-      calls.push('osascript');
-      return 'sent';
+    // iTerm2 gets a paste script (says `pasted`), then an Enter script (says `sent`).
+    osascript: async (s) => {
+      const paste = s.includes('newline no');
+      calls.push(paste ? 'osascript:paste' : 'osascript:enter');
+      return paste ? 'pasted' : 'sent';
     },
     cmux: async () => '',
     hasTranscript: async () => true,
@@ -97,7 +99,7 @@ describe('deliverRemoteReply: the two-step flow through the real deliverReply', 
     expect(deps.calls).toEqual([]); // nothing typed
     const second = await deliverRemoteReply(base, 'go on', { busy: first.confirmKey }, viaReal(deps));
     expect(second).toMatchObject({ ok: true, via: 'iterm2' });
-    expect(deps.calls).toEqual(['osascript']);
+    expect(deps.calls).toEqual(['osascript:paste', 'osascript:enter']);
   });
 
   it('a confirmation given for "working" does not answer a prompt that opened meanwhile', async () => {
@@ -135,7 +137,7 @@ describe('deliverRemoteReply: the two-step flow through the real deliverReply', 
   it('an idle session is sent on the first request', async () => {
     const deps = fakeDeps();
     expect(await deliverRemoteReply(base, 'hi', {}, viaReal(deps))).toMatchObject({ ok: true, via: 'iterm2' });
-    expect(deps.calls).toEqual(['osascript']);
+    expect(deps.calls).toEqual(['osascript:paste', 'osascript:enter']);
   });
 
   it('a stopped session is refused with confirm-resume, and resumed with the text only when confirmed', async () => {
