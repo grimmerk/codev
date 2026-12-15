@@ -426,7 +426,15 @@ different documents): each part is grouped by session and the sessions are inter
 A link snippet lists the matching terms with the match highlighted, and says where the line
 came from; for an exact query it shows the link as written on that line (when there is one)
 rather than the key. Every snippet now carries the line's `offset`, which the conversation view
-jumps to.
+jumps to. A link snippet also carries `context` when its line has words around the link: the
+search reads that line back from the transcript (at most 512 KB, not from an archived copy) and
+takes the string that holds the written link — a message, a queued prompt, a tool result — or,
+with no written link, the `gh` command that names the reference or the longer text holding a
+Slack ts, cut to a window with the link highlighted (`link_context` in `links.rs`). A string that
+is the link alone (a `url` field, a Slack call's `channel_id`) is no context. Measured on a copy of
+the real index, 100 sessions × 3 snippets with a warm cache: `--link slack.com/archives` 29–36 ms
+before, 50–62 ms after; `--link github.com` 40–63 ms before, 90–133 ms after; every one of the
+545 link snippets of those two queries had a context.
 
 **Measured** (same corpus, release build, one machine):
 

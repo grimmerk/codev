@@ -1267,7 +1267,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                   (s.live ? ' · running' : ''),
               );
               for (const sn of h.snippets) {
-                const marked = snippetPieces(sn.text, sn.highlights)
+                // A link hit: the sentence it was written in, when there is one.
+                const shown = sn.context?.text ? sn.context : sn;
+                const marked = snippetPieces(shown.text, shown.highlights)
                   .map((p) => (p.hit ? `«${p.text}»` : p.text))
                   .join('');
                 out(`  ${snippetLabel(sn)} ${marked}`);

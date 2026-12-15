@@ -81,14 +81,17 @@ const GH_KEY = /^gh:([^/\s]+\/[^#\s]+#\d+)$/;
  * A link snippet as a person reads it: the index's canonical keys turned
  * back into names (`slack:c045…/1762179394.216534` → `Slack C045… · <its
  * local time>`, `gh:acme/app#12` → `acme/app#12`), links left as written.
- * A term with any highlight in it is highlighted whole. Text snippets are
- * returned as they are. `now`-free: the time is formatted by `formatTime`. Pure.
+ * A term with any highlight in it is highlighted whole. A link hit with
+ * `context` shows that instead: the sentence the link was written in says
+ * why it is there, the link alone does not. Text snippets are returned as
+ * they are. `now`-free: the time is formatted by `formatTime`. Pure.
  */
 export const displaySnippet = (
-  sn: Pick<FullTextSnippet, 'field' | 'text' | 'highlights'>,
+  sn: Pick<FullTextSnippet, 'field' | 'text' | 'highlights' | 'context'>,
   formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString(),
 ): { text: string; highlights: [number, number][] } => {
   if (sn.field !== 'link') return { text: sn.text, highlights: sn.highlights };
+  if (sn.context?.text) return { text: sn.context.text, highlights: sn.context.highlights };
   const out: string[] = [];
   const hl: [number, number][] = [];
   let at = 0;
@@ -121,8 +124,9 @@ export const pickResultSnippets = (snippets: readonly FullTextSnippet[], max: nu
   const seen = new Set<string>();
   const unique = snippets.filter((s) => {
     // The same text from two places (you pasted it, a tool returned it) is
-    // two reasons; from one place twice is one.
-    const key = `${s.field ?? 'text'}\u0000${s.role}\u0000${s.text}`;
+    // two reasons; from one place twice is one. A link hit is told apart by
+    // its sentence: one link in three messages is three lines.
+    const key = `${s.field ?? 'text'}\u0000${s.role}\u0000${s.context?.text ?? s.text}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -139,16 +143,51 @@ export const pickResultSnippets = (snippets: readonly FullTextSnippet[], max: nu
   return out;
 };
 
+const SLACK_ARCHIVES = /(?:^|[/.])slack\.com\/archives\/([a-z0-9]+)(?:[/?#]|$)/i;
+const SLACK_CLIENT_THREAD = /(?:^|[/.])slack\.com\/client\/[^/]+\/[^/]+\/thread\/([a-z0-9]+)-\d{10}\.\d{6}/i;
+const SLACK_KEY_VALUE = /^slack:([a-z0-9]+)\/\d{10}\.\d{6}$/i;
+const GH_URL_PATH = /(?:^|[/.])github\.com\/([^/\s]+\/[^/\s]+\/(?:pull|issues)\/\d+)/i;
+const GH_REF = /^(?:gh:)?[^/\s#]+\/[^/\s#]+#0*(\d+)$/i;
+
+/**
+ * What goes in the conversation view's Find box for a `link:` value, so
+ * Enter steps through the messages that hold the link. Find matches what
+ * the view shows — a message's text, a tool call's name and one-line
+ * summary — where one link is spelled several ways, so the needle is the
+ * part those spellings share:
+ * - a Slack link (or `slack:<channel>/<ts>`) → its channel id: in the
+ *   pasted link, and in a Slack tool call's summary (its first field, the
+ *   channel; the ts is not shown). It also finds other threads of that
+ *   channel; a ts would miss every tool call;
+ * - a GitHub pull request or issue link → its path (`acme/app/pull/12`),
+ *   which every written form of the link holds (any scheme, a Markdown link);
+ * - `acme/app#12` → `#12`, as prose and Markdown link labels write it;
+ * - anything else (`link:slack`, `link:C0123ABCD`) → the value itself.
+ * Null for an empty value. Pure.
+ */
+export const linkFindNeedle = (value: string): string | null => {
+  const v = value.trim();
+  if (!v) return null;
+  const slack = SLACK_ARCHIVES.exec(v) ?? SLACK_CLIENT_THREAD.exec(v) ?? SLACK_KEY_VALUE.exec(v);
+  if (slack) return slack[1].toUpperCase();
+  const gh = GH_URL_PATH.exec(v);
+  if (gh) return gh[1];
+  const ref = GH_REF.exec(v);
+  if (ref) return `#${ref[1]}`;
+  return v;
+};
+
 /**
  * The jump target of a snippet, or null when the index gave no offset (a
  * binary older than the `offset` output). The Find box gets the highlighted
  * words of a text snippet — what the user searched for, as the message
- * spells it; a link snippet's term is a normalised key, which the message
- * may not spell the same way, so it gets none. Pure.
+ * spells it. A link snippet's term is a normalised key, which the message
+ * may not spell the same way, so it gets `linkNeedle` instead: the
+ * `linkFindNeedle` of the searched link (none when not given). Pure.
  */
-export const jumpOf = (sn: FullTextSnippet): JumpTo | null => {
+export const jumpOf = (sn: FullTextSnippet, linkNeedle?: string | null): JumpTo | null => {
   if (typeof sn.offset !== 'number' || !Number.isFinite(sn.offset) || sn.offset < 0) return null;
-  if (sn.field === 'link') return { offset: sn.offset };
+  if (sn.field === 'link') return linkNeedle ? { offset: sn.offset, find: linkNeedle } : { offset: sn.offset };
   const first = sn.highlights[0];
   const find = first ? sn.text.slice(first[0], first[1]).trim() : '';
   return find ? { offset: sn.offset, find } : { offset: sn.offset };

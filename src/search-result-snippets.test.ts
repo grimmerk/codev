@@ -6,11 +6,13 @@ import {
   itemAtOffset,
   itemAtTime,
   jumpOf,
+  linkFindNeedle,
   pickResultSnippets,
   plainMatchLabel,
   promptJump,
   snippetKindLabel,
 } from './search-result-snippets';
+import { itemsFromRecord, TranscriptItem } from './transcript-pages';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
   role: 'assistant',
@@ -41,6 +43,13 @@ describe('pickResultSnippets', () => {
     expect(two).toHaveLength(2);
   });
 
+  it('keeps one link said in different sentences as different lines', () => {
+    const hit = (said: string) =>
+      sn({ field: 'link', role: 'user', text: 'example.com/x', context: { text: said, highlights: [[0, 3]] } });
+    const got = pickResultSnippets([hit('one'), hit('two'), hit('one'), hit('three')], 3);
+    expect(got.map((s) => s.context?.text)).toEqual(['one', 'two', 'three']);
+  });
+
   it('shows both kinds when the result mixes text and link hits', () => {
     const text = [sn({ text: 't1' }), sn({ text: 't2' }), sn({ text: 't3' })];
     const link = sn({ field: 'link', text: 'gh:acme/app#12' });
@@ -65,6 +74,23 @@ describe('displaySnippet', () => {
     ]);
   });
 
+  it('shows a link hit as the sentence it was written in, when there is one', () => {
+    const said = 'why did https://example.com/x fail?';
+    const link = sn({
+      field: 'link',
+      role: 'user',
+      text: 'example.com/x',
+      highlights: [[0, 13]],
+      context: { text: said, highlights: [[8, 29]] },
+    });
+    const d = displaySnippet(link, fmt);
+    expect(d.text).toBe(said);
+    expect(d.highlights.map(([a, b]) => d.text.slice(a, b))).toEqual(['https://example.com/x']);
+    // Without one (a Slack call's bare fields), the key's name as before.
+    const call = sn({ field: 'link', role: 'tool_use', text: 'slack:c045abcde/1762179394.216534', highlights: [[0, 33]] });
+    expect(displaySnippet(call, fmt).text).toBe('Slack C045ABCDE · 2025-11-03T14:16:34.216Z');
+  });
+
   it('leaves written links and text snippets as they are', () => {
     const link = sn({ field: 'link', text: 'github.com/acme/app/pull/12  example.com/x', highlights: [[0, 5]] });
     const d = displaySnippet(link, fmt);
@@ -82,6 +108,13 @@ describe('jumpOf', () => {
 
   it('jumps to a link line without a Find term (the key is normalised)', () => {
     expect(jumpOf(sn({ field: 'link', offset: 7, text: 'slack:c1/1.2', highlights: [[0, 12]] }))).toEqual({ offset: 7 });
+  });
+
+  it('puts the searched link\'s needle in Find for a link line', () => {
+    const link = sn({ field: 'link', offset: 7, text: 'slack:c1/1.2', highlights: [[0, 12]] });
+    expect(jumpOf(link, 'C0123ABCD')).toEqual({ offset: 7, find: 'C0123ABCD' });
+    // A text line keeps its own words.
+    expect(jumpOf(sn({ offset: 120 }), 'C0123ABCD')).toEqual({ offset: 120, find: 'retry' });
   });
 
   it('cannot jump without an offset (an older index binary)', () => {
@@ -134,5 +167,57 @@ describe('itemAtTime', () => {
   it('is null when no user message is within a minute', () => {
     expect(itemAtTime(items, Date.parse('2026-11-01T10:02:30.000Z'))).toBeNull();
     expect(itemAtTime([], 5)).toBeNull();
+  });
+});
+
+describe('linkFindNeedle', () => {
+  // Query values arrive lowercased (parseQuery).
+  const slack = 'https://acme.slack.com/archives/c0123abcd/p1700000000000100?thread_ts=1699999999.000200&cid=c0123abcd';
+  const pr = 'https://github.com/acme/app/pull/12';
+
+  it('picks the part every spelling of the link shares', () => {
+    expect(linkFindNeedle(slack)).toBe('C0123ABCD');
+    expect(linkFindNeedle('acme.slack.com/archives/c0123abcd/p1700000000000100')).toBe('C0123ABCD');
+    expect(linkFindNeedle('https://app.slack.com/client/t0123/c0123abcd/thread/c0123abcd-1700000000.000100')).toBe('C0123ABCD');
+    expect(linkFindNeedle('slack:c0123abcd/1700000000.000100')).toBe('C0123ABCD');
+    expect(linkFindNeedle(pr)).toBe('acme/app/pull/12');
+    expect(linkFindNeedle('github.com/acme/app/issues/7#issuecomment-1')).toBe('acme/app/issues/7');
+    expect(linkFindNeedle('acme/app#12')).toBe('#12');
+    expect(linkFindNeedle('gh:acme/app#012')).toBe('#12');
+    expect(linkFindNeedle('docs.example')).toBe('docs.example');
+    expect(linkFindNeedle('  ')).toBeNull();
+  });
+
+  // What the conversation view's Find matches (session-conversation-ui's
+  // itemText): a message's text, a tool call's name and summary.
+  const searchable = (items: TranscriptItem[]) =>
+    items.map((i) => (i.kind === 'tool' ? `${i.name} ${i.summary}` : i.text).toLowerCase());
+  const found = (needle: string | null, record: unknown) =>
+    !!needle && searchable(itemsFromRecord(record, 0).items).some((t) => t.includes(needle.toLowerCase()));
+  const user = (text: string) => ({ type: 'user', timestamp: 't', message: { role: 'user', content: text } });
+  const said = (text: string) => ({
+    type: 'assistant',
+    timestamp: 't',
+    message: { role: 'assistant', content: [{ type: 'text', text }] },
+  });
+  const call = (name: string, input: Record<string, string>) => ({
+    type: 'assistant',
+    timestamp: 't',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name, input }] },
+  });
+
+  it('is found in the messages and tool calls a link hit lands on', () => {
+    const s = linkFindNeedle(slack);
+    // The link pasted with words, as written (upper case), and the Slack
+    // call that read the thread with no link at all.
+    expect(found(s, user('why did this fail? https://acme.slack.com/archives/C0123ABCD/p1700000000000100 thanks'))).toBe(true);
+    expect(found(s, call('mcp__slack__slack_read_thread', { channel_id: 'C0123ABCD', message_ts: '1699999999.000200' }))).toBe(true);
+    // A pull request: a bare link and a Markdown one.
+    expect(found(linkFindNeedle(pr), said('merged https://github.com/acme/app/pull/12.'))).toBe(true);
+    expect(found(linkFindNeedle(pr), said('see [#12](https://github.com/acme/app/pull/12)'))).toBe(true);
+    expect(found(linkFindNeedle('acme/app#12'), said('see [#12](https://github.com/acme/app/pull/12)'))).toBe(true);
+    expect(found(linkFindNeedle('acme/app#12'), said('acme/app#12 is green'))).toBe(true);
+    // Another channel's link is not.
+    expect(found(s, user('https://acme.slack.com/archives/C0999ZZZZ/p1700000000000100'))).toBe(false);
   });
 });

@@ -222,6 +222,8 @@ view's Find already steps; ③ starts it at the right item.
 | Faster jump | `src/session-conversation-ui.tsx` (`readBackFor`) | Earlier pages are read in one go and rendered once. A prompt 8 MB back in a 46 MB transcript took about 15 s page by page (the whole list re-rendered per page), about 2 s now |
 | Wiring | `src/switcher-ui.tsx` (the full-text snippet block, the plain match lines, the `⌘O` target), `src/session-identity-ui.tsx` (`jumpTo` passed through) | |
 | Offsets | `native/codev-index` | Every snippet carries its line's byte offset — the same offsets the conversation view's item ids start with |
+| A link line shows its sentence | `native/codev-index` (`link_context`), `displaySnippet` | A `link:` line used to show the link alone; it now shows the words around it on that line (what you wrote with the pasted link, what Claude said, the tool result or `gh` command), the link highlighted. A Slack call's bare channel and ts keep the key's name. Repeats are judged by that sentence, so one link in three messages is three lines |
+| Find for a link | `linkFindNeedle` in `src/search-result-snippets.ts` | Find gets the part every spelling of the searched link shares, checked against what Find matches (message text, a tool call's name and summary): a Slack link's channel id (the call that read the thread shows only the channel), a pull-request link's path (`acme/app/pull/12`), `#12` for `acme/app#12`, else the value |
 
 ## 10. Not done, and open questions
 

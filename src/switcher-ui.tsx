@@ -49,7 +49,14 @@ import { buildProjectOptions, liveCountsByProject, ProjectOption } from './proje
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs } from './cli/full-text-view';
 import { FullTextMatchLines } from './search-result-card';
-import { JumpTo, jumpOf, pickResultSnippets, plainMatchLabel, promptJump } from './search-result-snippets';
+import {
+  JumpTo,
+  jumpOf,
+  linkFindNeedle,
+  pickResultSnippets,
+  plainMatchLabel,
+  promptJump,
+} from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
   LIVE_PREVIEW_INTERVAL_MS,
@@ -1555,6 +1562,8 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
+  // What Find gets when a link line is opened: the searched link's shared part.
+  const searchLinkNeedle = parsedSearch.link[0] ? linkFindNeedle(parsedSearch.link[0]) : null;
   // ⌘O on a full-text result opens the conversation at its best match.
   // ⌘O on a plain-search result opens it at the first matching prompt.
   const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
@@ -1562,7 +1571,7 @@ function SwitcherApp() {
     let jumpTo: JumpTo | null = null;
     if (isFullTextSearch) {
       const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
-      jumpTo = best ? jumpOf(best) : null;
+      jumpTo = best ? jumpOf(best, searchLinkNeedle) : null;
     } else if (searchSnippets[t.sessionId]?.hits?.length) {
       jumpTo = promptJump(searchSnippets[t.sessionId].hits[0].at, highlightNeedles(parsedSearch));
     }
@@ -5298,6 +5307,7 @@ function SwitcherApp() {
                       <FullTextMatchLines
                         match={fullTextMatches[session.sessionId]}
                         selected={index === selectedSessionIndex}
+                        linkNeedle={searchLinkNeedle}
                         onJump={(jumpTo) => {
                           const t = identityTargetOf(session, customTitles, expiredSessions);
                           if (t) identityUi.runAction('conversation', { ...t, jumpTo });

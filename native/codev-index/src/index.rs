@@ -31,7 +31,7 @@ use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
 
 use crate::extract::{extract_line, may_hold_message, Extracted};
-use crate::links::{canonical_keys, parse_link_query, LineLinker, LinkQuery};
+use crate::links::{canonical_keys, link_context, parse_link_query, written_matches, LineLinker, LinkQuery};
 use crate::time::parse_iso_ms;
 use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
@@ -1349,6 +1349,26 @@ fn link_snippet(terms: &[String], lq: &LinkQuery) -> (String, Vec<[usize; 2]>) {
     (text, hl)
 }
 
+/// The longest transcript line read back for a link hit's context
+/// (`link_context`); a longer one (a big tool result) shows the link alone.
+const MAX_CONTEXT_LINE: u64 = 512 * 1024;
+
+/// The transcript line at `offset`, or None when it cannot be read whole
+/// within `MAX_CONTEXT_LINE`. The file may have changed since it was
+/// indexed: the caller checks that the line still holds the link.
+fn read_line_at(path: &str, offset: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    BufReader::new(file.take(MAX_CONTEXT_LINE + 1)).read_until(b'\n', &mut buf).ok()?;
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() as u64 > MAX_CONTEXT_LINE {
+        return None;
+    }
+    Some(buf)
+}
+
 enum Part {
     Text(Box<dyn Query>),
     Link(Box<dyn Query>, LinkQuery),
@@ -1438,6 +1458,15 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         }
         None => None,
     };
+    // Where each session's transcript is, to read a link hit's line back for
+    // the words around the link. Archived copies are left out: reading one
+    // back means decompressing everything before the line.
+    let transcripts: HashMap<(&str, &str), &str> = state
+        .files
+        .iter()
+        .filter(|(_, fs)| !fs.archived)
+        .map(|(p, fs)| ((fs.session_id.as_str(), fs.account.as_str()), p.as_str()))
+        .collect();
     // With a text part and link parts, the snippets are shared between them.
     let per = if parts.len() > 1 { opts.snippets.div_ceil(parts.len()).max(1) } else { opts.snippets };
     let mut sessions = Vec::new();
@@ -1463,6 +1492,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                     let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
                     let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let offset = doc.get_first(f.offset).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let mut context = None;
                     let (field, snip, hl) = match part {
                         Part::Text(_) => {
                             let text = get(f.text);
@@ -1480,10 +1510,16 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                             let terms: Vec<String> =
                                 doc.get_all(f.links).filter_map(|v| v.as_str().map(str::to_string)).collect();
                             let (snip, hl) = link_snippet(&terms, lq);
+                            // The sentence the link was in, when the line has one.
+                            context = transcripts
+                                .get(&(sid.as_str(), get(f.account).as_str()))
+                                .and_then(|p| read_line_at(p, offset))
+                                .and_then(|line| link_context(&line, &written_matches(&terms, lq), lq))
+                                .map(|(text, r)| make_snippet(&text, &[r], 80, 240));
                             ("link", snip, hl)
                         }
                     };
-                    snippets.push(json!({
+                    let mut sn = json!({
                         "field": field,
                         "role": get(f.role),
                         "timestamp": get(f.ts_iso),
@@ -1491,7 +1527,11 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                         "score": score,
                         "text": snip,
                         "highlights": hl,
-                    }));
+                    });
+                    if let Some((text, highlights)) = context {
+                        sn["context"] = json!({ "text": text, "highlights": highlights });
+                    }
+                    snippets.push(sn);
                 }
             }
         }
@@ -2372,6 +2412,35 @@ mod tests {
         assert_eq!(by_sid("s1")["role"], "tool_use");
         assert_eq!(by_sid("s1")["text"], "slack:c01abcdef/1733812345.123456");
         assert_eq!(by_sid("s2")["text"], THREAD_URL[8..].to_ascii_lowercase());
+    }
+
+    #[test]
+    fn a_link_hit_carries_the_words_around_it() {
+        let e = Env::new("link-context");
+        let said = format!("why did this fail? {THREAD_URL} please look");
+        e.write("s1", &lines(&[user("first"), user(&said), slack_tool_call("C01ABCDEF", "1733812345.123456")]));
+        e.update();
+        let r = e.link_search("", &[THREAD_URL]);
+        let sns = r["sessions"][0]["snippets"].as_array().unwrap().clone();
+        let spoken = sns.iter().find(|s| s["role"] == "user").unwrap();
+        // The link terms stay in `text`; `context` is the sentence, the link
+        // (as written, scheme included) highlighted.
+        assert_eq!(spoken["text"], THREAD_URL[8..].to_ascii_lowercase());
+        let c = &spoken["context"];
+        assert_eq!(c["text"], said);
+        let h = c["highlights"].as_array().unwrap();
+        assert_eq!(h.len(), 1);
+        let (a, b) = (h[0][0].as_u64().unwrap() as usize, h[0][1].as_u64().unwrap() as usize);
+        assert_eq!(&said[a..b], THREAD_URL, "ASCII text: UTF-16 and byte offsets agree");
+        // A Slack call with two bare fields has no sentence: no context.
+        let call = sns.iter().find(|s| s["role"] == "tool_use").unwrap();
+        assert!(call.get("context").is_none());
+        // A transcript only in the archive is not read back.
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        e.update();
+        let r = e.link_search("", &[THREAD_URL]);
+        assert!(r["sessions"][0]["snippets"].as_array().unwrap().iter().all(|s| s.get("context").is_none()));
     }
 
     #[test]

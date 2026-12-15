@@ -23,6 +23,15 @@ export interface FullTextSnippet {
   text: string;
   /** [start, end) in UTF-16 code units — JavaScript string indices into `text`. */
   highlights: [number, number][];
+  /**
+   * A link hit only: the words around the link on its line — the message,
+   * queued prompt, tool result or command it was written in — cut to a
+   * window, the link highlighted (same units as `highlights`). Absent when
+   * the line has no such text (a Slack call's bare channel and ts, a link
+   * alone in a field), when the line is too long to read back or only in the
+   * archive, and from an index binary older than the field.
+   */
+  context?: { text: string; highlights: [number, number][] };
 }
 
 export interface FullTextSession {

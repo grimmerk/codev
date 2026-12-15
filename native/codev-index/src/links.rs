@@ -435,6 +435,132 @@ pub fn parse_link_query(raw: &str) -> LinkQuery {
     LinkQuery::Substring(v.trim_end_matches('/').to_string())
 }
 
+/// The written links among a hit's terms that the query matched: for a
+/// link or reference, those whose canonical keys include one of the query's;
+/// for a substring, those that contain it. Keys (`slack:` / `gh:`) are not
+/// written links. Pure.
+pub fn written_matches<'a>(terms: &'a [String], lq: &LinkQuery) -> Vec<&'a str> {
+    terms
+        .iter()
+        .filter(|t| !t.starts_with("slack:") && !t.starts_with("gh:"))
+        .filter(|t| match lq {
+            LinkQuery::Keys(ks) => canonical_keys(t).iter().any(|k| ks.contains(k)),
+            LinkQuery::Substring(s) => t.contains(s.as_str()),
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// The commands of a shell string, as `gh_command_keys` cuts them (at `|`,
+/// `;`, `&&` and newlines), as byte ranges with surrounding blanks trimmed.
+fn command_spans(s: &str) -> Vec<std::ops::Range<usize>> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i <= b.len() {
+        let cut = if i == b.len() {
+            Some(1)
+        } else if matches!(b[i], b'|' | b';' | b'\n') {
+            Some(1)
+        } else if b[i..].starts_with(b"&&") {
+            Some(2)
+        } else {
+            None
+        };
+        match cut {
+            Some(w) => {
+                let seg = &s[start..i];
+                let lead = seg.len() - seg.trim_start().len();
+                let trimmed = seg.trim();
+                if !trimmed.is_empty() {
+                    out.push(start + lead..start + lead + trimmed.len());
+                }
+                i += w;
+                start = i;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// The text around a link hit, so a result line can show the sentence the
+/// link was written in rather than the link alone: the string on the hit's
+/// transcript line (a message, a queued prompt, a tool result, a command)
+/// that holds what matched, with the byte range of the match in it. Looks
+/// for, in order:
+/// 1. a written link that matched (`written`: lowercased, scheme-less terms,
+///    from `written_matches`), the scheme taken in when it was written;
+/// 2. for a GitHub key, the `gh` command that names it;
+/// 3. for a Slack key, its ts inside longer text (a channel read's result);
+/// 4. for a substring query, the substring.
+///
+/// A string that is the match and next to nothing else (a `url` field, a
+/// `channel_id`) says nothing the link does not, and is skipped — except a
+/// command, which IS the context. None when no string qualifies or the line
+/// does not parse. Pure.
+pub fn link_context(line: &[u8], written: &[&str], lq: &LinkQuery) -> Option<(String, std::ops::Range<usize>)> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let mut strs = Vec::new();
+    strings_of(&v, &mut strs);
+    // More than the match: a few characters of other text around it.
+    let says_more = |s: &str, r: &std::ops::Range<usize>| s[..r.start].trim().len() + s[r.end..].trim().len() >= 3;
+    // to_ascii_lowercase keeps every byte offset and char boundary.
+    let lower: Vec<String> = strs.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let found = |needle: &str, with_scheme: bool| -> Option<(String, std::ops::Range<usize>)> {
+        if needle.is_empty() {
+            return None;
+        }
+        for (s, l) in strs.iter().zip(&lower) {
+            let mut from = 0;
+            while let Some(i) = l[from..].find(needle) {
+                let at = from + i;
+                let mut start = at;
+                if with_scheme {
+                    if let Some(sch) = ["https://", "http://"].iter().find(|sch| l[..at].ends_with(*sch)) {
+                        start = at - sch.len();
+                    }
+                }
+                let r = start..at + needle.len();
+                if says_more(s, &r) {
+                    return Some((s.to_string(), r));
+                }
+                from = at + needle.len();
+            }
+        }
+        None
+    };
+    for w in written {
+        if let Some(c) = found(w, true) {
+            return Some(c);
+        }
+    }
+    match lq {
+        LinkQuery::Keys(ks) => {
+            for k in ks {
+                if k.starts_with("gh:") {
+                    for s in &strs {
+                        if !s.contains("gh ") {
+                            continue;
+                        }
+                        for r in command_spans(s) {
+                            if gh_command_keys(&s[r.clone()]).iter().any(|g| g == k) {
+                                return Some((s.to_string(), r));
+                            }
+                        }
+                    }
+                } else if let Some((_, ts)) = k.strip_prefix("slack:").and_then(|r| r.split_once('/')) {
+                    if let Some(c) = found(ts, false) {
+                        return Some(c);
+                    }
+                }
+            }
+            None
+        }
+        LinkQuery::Substring(sub) => found(sub, false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,5 +708,74 @@ mod tests {
         assert!(l.terms(result("s1").as_bytes()).is_empty());
         // Without the call earlier in the stream: nothing to pair with.
         assert!(link_terms(result("s1").as_bytes()).is_empty());
+    }
+
+    use serde_json::json;
+
+    /// `link_context` with the terms the index would hold for the line.
+    fn context_of(line: &str, query: &str) -> Option<(String, String)> {
+        let terms = link_terms(line.as_bytes());
+        let lq = parse_link_query(query);
+        let written = written_matches(&terms, &lq);
+        link_context(line.as_bytes(), &written, &lq).map(|(s, r)| (s[r.clone()].to_string(), s))
+    }
+
+    #[test]
+    fn a_link_hit_shows_the_sentence_it_was_written_in() {
+        let url = "https://Acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF";
+        let said = format!("can you check {url} and tell me why it failed");
+        let line = json!({"type":"user","cwd":"/w/acme","message":{"role":"user","content":said}}).to_string();
+        // Pasted as written, scheme and case included, whichever form is searched.
+        for q in [url, "acme.slack.com/archives/c01abcdef", "https://acme.slack.com/archives/C01ABCDEF/p1733812345123456"] {
+            let (hit, text) = context_of(&line, q).unwrap_or_else(|| panic!("no context for {q}"));
+            assert_eq!(hit, url, "{q}");
+            assert_eq!(text, said);
+        }
+        // A queued prompt (an `attachment` record) and an assistant message too.
+        let queued = json!({"type":"attachment","attachment":{"type":"queued_command","prompt":said}}).to_string();
+        assert_eq!(context_of(&queued, url).unwrap().1, said);
+        let md = "Done: [#12](https://github.com/acme/app/pull/12) is merged.".to_string();
+        let a = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":md}]}}).to_string();
+        let (hit, text) = context_of(&a, "acme/app#12").unwrap();
+        assert_eq!(hit, "https://github.com/acme/app/pull/12");
+        assert_eq!(text, md);
+    }
+
+    #[test]
+    fn a_link_alone_in_its_field_is_no_context() {
+        let line = json!({"type":"pr-link","prUrl":"https://github.com/acme/app/pull/12"}).to_string();
+        assert!(context_of(&line, "acme/app#12").is_none());
+        // A Slack call names the thread in two bare fields: no sentence to show.
+        let call = json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"t1","name":"slack_read_thread","input":{"channel_id":"C01ABCDEF","message_ts":"1733812345.123456"}}]}}).to_string();
+        assert!(context_of(&call, "https://acme.slack.com/archives/C01ABCDEF/p1733812345123456").is_none());
+        assert!(context_of("not json", "acme/app#12").is_none());
+    }
+
+    #[test]
+    fn a_gh_command_and_a_channel_read_are_their_own_context() {
+        let cmd = "cd /w/acme && gh pr view 12 --repo acme/app --json title | head -5";
+        let call = json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"t1","name":"Bash","input":{"command":cmd}}]}}).to_string();
+        let (hit, text) = context_of(&call, "https://github.com/acme/app/pull/12").unwrap();
+        assert_eq!(hit, "gh pr view 12 --repo acme/app --json title");
+        assert_eq!(text, cmd);
+        // A channel read's result: the message around the ts.
+        let body = "=== Message from A (ts 1733812345.123456) ===\nthe deploy failed again";
+        let res = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t1","content":body}]}}).to_string();
+        let lq = parse_link_query("https://acme.slack.com/archives/C01ABCDEF/p1733812345123456");
+        let (s, r) = link_context(res.as_bytes(), &[], &lq).unwrap();
+        assert_eq!(&s[r], "1733812345.123456");
+        // A substring: found where it was written.
+        let t = json!({"type":"user","message":{"role":"user","content":"the docs at https://docs.example.com/page say so"}}).to_string();
+        assert_eq!(context_of(&t, "docs.example").unwrap().0, "https://docs.example.com/page");
+    }
+
+    #[test]
+    fn command_spans_cut_like_gh_command_keys() {
+        let s = " a | b;c && d\n e ";
+        let got: Vec<&str> = command_spans(s).into_iter().map(|r| &s[r]).collect();
+        assert_eq!(got, ["a", "b", "c", "d", "e"]);
     }
 }
