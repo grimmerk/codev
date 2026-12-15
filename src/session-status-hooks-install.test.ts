@@ -403,6 +403,17 @@ describe('cleanupStaleStatuses', () => {
     cleanupStaleStatuses(new Set(['s3']), dir);
     expect(fs.readdirSync(dir).sort()).toEqual(['.s2.456.tmp', '.vs-s3', 's3.json']);
   });
+
+  it('deletes nothing through a symlinked status directory', () => {
+    const elsewhere = path.join(home, 'elsewhere');
+    const dir = path.join(home, '.claude', 'codev-status');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'package.json'), '{}');
+    fs.symlinkSync(elsewhere, dir);
+    cleanupStaleStatuses(new Set(), dir);
+    expect(fs.readdirSync(elsewhere)).toEqual(['package.json']);
+  });
 });
 
 describe('writing settings.json', () => {

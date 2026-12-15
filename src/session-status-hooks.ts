@@ -951,7 +951,9 @@ export const cleanupStaleStatuses = (
   statusDir: string = STATUS_DIR,
 ): void => {
   try {
-    if (!fs.existsSync(statusDir)) return;
+    // A symlinked directory holds someone else's files (as on uninstall):
+    // a `*.json` in it that is no active session is not ours to delete.
+    if (!fs.lstatSync(statusDir, { throwIfNoEntry: false })?.isDirectory()) return;
     for (const file of fs.readdirSync(statusDir)) {
       if (file.startsWith('.') && file.endsWith('.tmp')) {
         const tmp = path.join(statusDir, file);
