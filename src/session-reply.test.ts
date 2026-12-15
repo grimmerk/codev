@@ -14,6 +14,8 @@ import {
   buildITerm2PasteScript,
   buildTerminalAppReplyScript,
   checkReplyText,
+  clearLeftovers,
+  codevPtyAccess,
   deliverReply,
   isIdleBacked,
   planLiveReply,
@@ -290,7 +292,11 @@ describe('planLiveReply', () => {
   });
 });
 
+/** CodeV's Term tab. */
+const term = (tty = 'ttys012') => ({ tty, handle: 'pty-1' });
+
 const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] } => {
+  clearLeftovers(); // a new fake terminal has an empty input box
   const calls: string[] = [];
   return {
     calls,
@@ -304,7 +310,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       { pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' },
     ],
     terminalOf: async () => 'iterm2',
-    codevPtyTty: () => null,
+    codevPty: () => null,
     writeCodevPty: (d) => {
       calls.push(`pty:${JSON.stringify(d)}`);
       return true;
@@ -333,7 +339,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
 
 describe('deliverReply', () => {
   it('pastes into the Term tab, then presses Enter as a separate write', async () => {
-    const deps = fakeDeps({ codevPtyTty: () => 'ttys012' });
+    const deps = fakeDeps({ codevPty: () => term() });
     const r = await deliverReply({ sessionId: SID }, 'one\r\ntwo', deps);
     expect(r).toMatchObject({ ok: true, via: 'codev-pty' });
     expect(deps.calls).toEqual([
@@ -442,6 +448,200 @@ describe('deliverReply', () => {
     expect(first).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
     expect(deps.calls).toEqual([]);
     expect(await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps)).toMatchObject({ ok: true });
+  });
+
+  // Each way of typing: the deps that select it, whether a call is a write,
+  // and the call that is its paste (Terminal.app has no separate Enter).
+  const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
+    { name: 'codev-pty', over: { codevPty: () => term() }, paste: /^pty:.*200~/, split: true },
+    { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
+    { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
+    { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
+    { name: 'terminal', over: { terminalOf: async () => 'terminal' }, paste: /^osa:script$/, split: false },
+  ];
+  const writes = (calls: string[]) => calls.filter((c) => !/^(sleep|cmux:tree)/.test(c));
+  /** The session's status, one entry per read (the last one repeats). */
+  const statuses = (...seq: (string | Error)[]): Partial<ReplyDeps> => {
+    let i = 0;
+    return {
+      statusOf: async () => {
+        const s = seq[Math.min(i++, seq.length - 1)];
+        if (s instanceof Error) throw s;
+        return { status: s as 'idle', timestamp: 1_000_000 };
+      },
+    };
+  };
+
+  it('types nothing when a permission prompt opens between the checks and the paste', async () => {
+    for (const { over } of ways) {
+      const idle = fakeDeps({ ...over, ...statuses('idle', 'needs-attention') });
+      const r = await deliverReply({ sessionId: SID }, 'hi', idle);
+      expect(r).toMatchObject({
+        ok: false,
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+        message: expect.stringMatching(/changed just before sending.*permission prompt/),
+      });
+      expect(writes(idle.calls)).toEqual([]);
+      // A confirmation given for `working` does not cover it either.
+      const busy = fakeDeps({ ...over, ...statuses('working', 'needs-attention') });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+      });
+      expect(writes(busy.calls)).toEqual([]);
+    }
+  });
+
+  it('does not press Enter when the state changes after the paste, and says the text is in', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      for (const [first, then, why] of [
+        ['idle', 'needs-attention', /waits for an answer/],
+        ['working', 'needs-attention', /waits for an answer/],
+        ['idle', 'working', /started working/],
+        ['idle', new Error('EIO'), /could not be read/],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(first, first, then) });
+        const r = await deliverReply({ sessionId: SID, confirmBusy: first === 'idle' ? undefined : first }, 'hi', deps);
+        expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(why) });
+        expect(r.message).toMatch(/pasted but Enter was not pressed/);
+        expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      }
+    }
+  });
+
+  it('text left in the input box is named before the next reply is added to it', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      const seq = ['idle', 'idle', 'working', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle'];
+      const deps = fakeDeps({ ...over, ...statuses(...seq) });
+      expect(await deliverReply({ sessionId: SID }, 'yes do it', deps)).toMatchObject({ via: 'pasted-not-sent' });
+      const asked = await deliverReply({ sessionId: SID.toUpperCase() }, 'stop', deps);
+      expect(asked).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
+      expect(asked.message).toMatch(/may still be in its input box/);
+      expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      // Confirmed: sent, and the box is known to be empty again.
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'leftover' }, 'stop', deps)).toMatchObject({ ok: true });
+      expect(await deliverReply({ sessionId: SID }, 'next', deps)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('cmux: an Enter that fails after the paste says the text is already in', async () => {
+    const way = ways.find((w) => w.over.terminalOf && w.split && /cmux/.test(String(w.paste)));
+    expect(way).toBeDefined();
+    const base = fakeDeps({ ...way!.over });
+    const deps: ReplyDeps = {
+      ...base,
+      cmux: async (args) => {
+        if (args[0] === 'send-key') throw new Error('socket closed');
+        return base.cmux(args);
+      },
+    };
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: false,
+      via: 'pasted-not-sent',
+      message: expect.stringMatching(/pasted but Enter was not pressed \(socket closed\)/),
+    });
+  });
+
+  it('a state that was confirmed, or became idle, does not stop the send', async () => {
+    for (const { over, split } of ways) {
+      for (const [seq, target] of [
+        [['needs-attention'], { confirmBusy: 'needs-attention' }],
+        [['working', 'working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working+command', confirmCommands: true }],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(...seq) });
+        expect(await deliverReply({ sessionId: SID, ...target }, '/compact', deps)).toMatchObject({ ok: true });
+        expect(writes(deps.calls)).toHaveLength(split ? 2 : 1);
+      }
+    }
+  });
+
+  it('two replies to one session run one after the other, the second from a fresh look', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    let status = 'idle';
+    const log: string[] = [];
+    const deps = fakeDeps({
+      codevPty: () => term(),
+      liveProcesses: async () => {
+        log.push('look');
+        return [proc()];
+      },
+      statusOf: async () => ({ status: status as 'idle', timestamp: 1_000_000 }),
+      writeCodevPty: (d) => {
+        log.push(d === '\r' ? 'enter' : 'paste');
+        // Submitting the first one starts a turn that asks for permission.
+        if (d === '\r') status = 'needs-attention';
+        return true;
+      },
+      sleep: () => gate,
+    });
+    const first = deliverReply({ sessionId: SID }, 'one', deps);
+    const second = deliverReply({ sessionId: SID.toUpperCase() }, 'two', deps);
+    await new Promise((r) => setImmediate(r));
+    expect(log).toEqual(['look', 'paste']);
+    // Another session is not held up by it.
+    const other = fakeDeps();
+    expect(await deliverReply({ sessionId: SID.replace('0f4c', 'aaaa') }, 'hi', other)).toMatchObject({ ok: true });
+    open();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(log).toEqual(['look', 'paste', 'enter', 'look']);
+  });
+
+  it('a delivery that failed does not hold up the next one', async () => {
+    const bad = fakeDeps({
+      osascript: async () => {
+        throw new Error('osascript timed out');
+      },
+    });
+    const [a, b] = await Promise.all([
+      deliverReply({ sessionId: SID }, 'one', bad),
+      deliverReply({ sessionId: SID }, 'two', fakeDeps()),
+    ]);
+    expect(a).toMatchObject({ ok: false, via: 'error' });
+    expect(b).toMatchObject({ ok: true });
+  });
+
+  it('never writes to a Term tab that was respawned or closed after it was looked up', async () => {
+    // Even with the same tty name: the system hands a freed one out again.
+    const spawn1 = () => {
+      const got: string[] = [];
+      return { got, ptsName: '/dev/ttys012', write: (d: string) => void got.push(d) };
+    };
+    for (const next of [spawn1(), null]) {
+      for (const at of ['before the paste', 'before the Enter']) {
+        const old = spawn1();
+        let current: ReturnType<typeof spawn1> | null = old;
+        let looks = 0;
+        const deps = fakeDeps({
+          ...codevPtyAccess(() => current),
+          ttyProcs: async () => {
+            // The swap happens while this check is out; the check still passes.
+            if (++looks === (at === 'before the paste' ? 1 : 2)) current = next;
+            return [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }];
+          },
+        });
+        const r = await deliverReply({ sessionId: SID }, 'make clean', deps);
+        if (at === 'before the paste') {
+          expect(r).toMatchObject({ ok: false, via: 'codev-pty', message: expect.stringMatching(/nothing was sent/) });
+          expect(old.got).toEqual([]);
+        } else {
+          expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/closed or restarted/) });
+          expect(old.got).toEqual([bracketedPaste('make clean')]);
+        }
+        expect(next?.got ?? []).toEqual([]);
+      }
+    }
+    // Unchanged: both writes reach it.
+    const same = spawn1();
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(codevPtyAccess(() => same)))).toMatchObject({
+      ok: true,
+      via: 'codev-pty',
+    });
+    expect(same.got).toEqual([bracketedPaste('hi'), '\r']);
   });
 
   it('asks before resuming a stopped session, then resumes with the text', async () => {
@@ -572,7 +772,7 @@ describe('deliverReply', () => {
       ] as const) {
         const deps = fakeDeps({
           terminalOf: async () => (terminal === 'pty' ? 'iterm2' : terminal),
-          codevPtyTty: () => (terminal === 'pty' ? 'ttys012' : null),
+          codevPty: () => (terminal === 'pty' ? term() : null),
           ttyProcs: async () => [...procs],
         });
         expect(await deliverReply({ sessionId: SID }, 'make clean\nmake', deps)).toMatchObject({
@@ -601,7 +801,7 @@ describe('deliverReply', () => {
     for (const viaCmux of [false, true]) {
       let looks = 0;
       const deps = fakeDeps({
-        codevPtyTty: () => (viaCmux ? null : 'ttys012'),
+        codevPty: () => (viaCmux ? null : term()),
         terminalOf: async () => 'cmux',
         ttyProcs: async () =>
           ++looks === 1
@@ -694,7 +894,7 @@ describe.skipIf(!hasPython)('pty delivery through a real pseudo-terminal', () =>
         });
       });
       const deps = fakeDeps({
-        codevPtyTty: () => 'ttys999',
+        codevPty: () => term('ttys999'),
         liveProcesses: async () => [proc({ tty: 'ttys999' })],
         writeCodevPty: (d) => child.stdin.write(d),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

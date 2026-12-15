@@ -24,7 +24,7 @@ import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
-import { findStartAfterJump, itemAtOffset, itemAtTime, JumpTo, stepFindFrom } from './search-result-snippets';
+import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 
 export interface ConversationTarget {
@@ -491,6 +491,8 @@ export const SessionConversation: FC<{
   // The jumped-to item is not a Find match: it stays outlined until the
   // first step (findStartAfterJump).
   const [jumpPending, setJumpPending] = useState(false);
+  // The target was before everything the jump could load: nothing to jump to.
+  const [jumpMissed, setJumpMissed] = useState(false);
   const jumpDone = useRef(false);
   const jumpPages = useRef(0);
   // Bumped after each read for the jump: a read the tail poll kept out
@@ -513,8 +515,14 @@ export const SessionConversation: FC<{
         const pages: TranscriptPage[] = [];
         while (!done && jumpPages.current < MAX_JUMP_PAGES) {
           jumpPages.current += 1;
-          const page = await window.electronAPI.transcriptEarlier(path, start);
-          if (!alive.current || !page) break;
+          // A read that fails ends as one that finds nothing: the jump then
+          // says the message could not be loaded.
+          const page = await window.electronAPI.transcriptEarlier(path, start).catch((): null => null);
+          if (!alive.current) break;
+          if (!page) {
+            jumpPages.current = MAX_JUMP_PAGES; // no more reads for this jump
+            break;
+          }
           pages.unshift(page);
           start = page.start;
           done = page.atStart;
@@ -541,12 +549,8 @@ export const SessionConversation: FC<{
     const j = target.jumpTo;
     if (!j || jumpDone.current || loadState !== 'ready' || !path || loadingEarlier) return;
     // Loaded far enough? By offset (a full-text hit) or by time (a prompt).
-    const firstAt = items.length ? Date.parse(items[0].timestamp) : NaN;
-    const needEarlier =
-      j.offset !== undefined
-        ? cursor.current.start > j.offset
-        : j.at !== undefined && (!Number.isFinite(firstAt) || firstAt > j.at);
-    if (needEarlier && !atStart && jumpPages.current < MAX_JUMP_PAGES) {
+    const loaded = { items, start: cursor.current.start, atStart };
+    if (jumpNeedsEarlier(j, loaded) && jumpPages.current < MAX_JUMP_PAGES) {
       const reached = (start: number, first: number) =>
         j.offset !== undefined ? start <= j.offset : j.at !== undefined && Number.isFinite(first) && first <= j.at;
       readBackFor(reached).then((read) => {
@@ -555,16 +559,13 @@ export const SessionConversation: FC<{
       return;
     }
     jumpDone.current = true;
-    // By offset, the nearest item at or before the line (the first loaded
-    // one when reading back stopped short). By time, only a user message
-    // within a minute: a prompt the view does not show (one queued while
-    // Claude was busy) opens at the end, not at the first item.
-    const id =
-      j.offset !== undefined
-        ? (itemAtOffset(items.map((i) => i.id), j.offset) ?? items[0]?.id ?? null)
-        : j.at !== undefined
-          ? itemAtTime(items, j.at)
-          : null;
+    const { id, notLoaded } = jumpLanding(j, loaded);
+    if (notLoaded) {
+      // Stay at the end, as without a jump, and say why.
+      setJumpMissed(true);
+      setTimeout(scrollToBottom, 0);
+      return;
+    }
     if (!id) return;
     // The tail poll must not pull the view back to the end.
     stickToBottom.current = false;
@@ -804,6 +805,15 @@ export const SessionConversation: FC<{
                 : `Memory changes${memory?.error ? ' ⚠' : ` (${memory?.changes.length ?? 0}${memory?.truncated ? '+' : ''})`}`}
             </button>
           ))}
+        </div>
+      )}
+
+      {jumpMissed && (
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
+          <span style={{ flex: 1 }}>
+            ⚠ The matching message could not be loaded — it may be too far back in this session. Showing the end instead.
+          </span>
+          <button onClick={() => setJumpMissed(false)} style={navButton} title="Dismiss" aria-label="Dismiss this notice">✕</button>
         </div>
       )}
 

@@ -110,6 +110,43 @@ describe('codev-status-hook.sh', () => {
     expect(fs.readdirSync(statusDir())).toEqual([]);
   });
 
+  // The id becomes a file name. SessionEnd for "../settings" used to delete
+  // ~/.claude/settings.json.
+  it('writes and deletes nothing for a session id that is not a plain name', () => {
+    fs.mkdirSync(statusDir(), { recursive: true });
+    const settings = path.join(home, '.claude', 'settings.json');
+    fs.writeFileSync(settings, '{}');
+    const request = '{"status":"needs-attention","agent":"","timestamp":1,"cwd":"/p"}\n';
+    const outside = path.join(home, '.claude', 'request.json');
+    fs.writeFileSync(outside, request);
+    const events = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
+    const before = fs.readdirSync(path.join(home, '.claude')).sort();
+    for (const ev of events) {
+      const sid = ev === 'SessionEnd' ? '../settings' : '../request'; // both name a real file
+      run({ session_id: sid, cwd: '/p', hook_event_name: ev }, { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' });
+    }
+    for (const sid of ['/etc/x', '..', 'a b', 'a\nb']) {
+      expect(run({ session_id: sid, cwd: '/p', hook_event_name: 'Stop' })).toBe('');
+    }
+    expect(fs.readdirSync(statusDir())).toEqual([]);
+    expect(fs.readdirSync(path.join(home, '.claude')).sort()).toEqual(before);
+    expect(fs.readFileSync(settings, 'utf-8')).toBe('{}');
+    expect(fs.readFileSync(outside, 'utf-8')).toBe(request);
+  });
+
+  it('starts no process to refuse a session id, and accepts the ids in use', () => {
+    fs.mkdirSync(statusDir(), { recursive: true });
+    expect(
+      run({ session_id: '../x', cwd: '/p', hook_event_name: 'SessionEnd' }, onlyOnPath()),
+    ).toBe('');
+    for (const sid of ['0b1c2d3e-4f5a-6789-abcd-ef0123456789', 'session_01AbC', '-x']) {
+      run({ session_id: sid, cwd: '/p', hook_event_name: 'Stop' });
+      expect(status(sid).status).toBe('idle');
+      run({ session_id: sid, cwd: '/p', hook_event_name: 'SessionEnd' });
+    }
+    expect(fs.readdirSync(statusDir())).toEqual([]);
+  });
+
   it('indexes a VS Code session once', () => {
     const vs = { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' };
     run(

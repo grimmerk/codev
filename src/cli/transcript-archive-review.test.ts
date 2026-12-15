@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { runArchiveCli } from './codev-session';
 import {
   acquireLock,
   ARCHIVE_SUFFIX,
@@ -29,6 +30,7 @@ import {
   restoreTranscript,
   runArchive,
   viewCacheDir,
+  zstdContentSize,
   zstdHasChecksum,
 } from './transcript-archive';
 
@@ -37,6 +39,8 @@ const ID_B = 'bbbbbbbb-0000-4000-8000-000000000002';
 const SLUG = '-Users-someone-acme-app';
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 10);
+// Root reads and writes whatever the mode says, so a chmod denies it nothing.
+const isRoot = process.getuid?.() === 0;
 
 let tmp: string;
 let root: string;
@@ -340,6 +344,205 @@ describe('a source that got shorter', () => {
   });
 });
 
+// A third review (2026-12-16): only byte lengths were compared, so a rewritten
+// transcript that had grown past its archived copy replaced the only copy of
+// what it no longer held; and a copy that could not be read counted as none.
+describe('an older copy is replaced only when the new one holds all of it', () => {
+  const unzst = (p: string): string => (zlib as any).zstdDecompressSync(fs.readFileSync(p)).toString();
+  const slugDir = () => path.join(root, 'main', SLUG);
+  const asideOf = (mtimeMs: number) =>
+    path.join(slugDir(), `${ID_A}.jsonl.${Math.floor(mtimeMs / 1000)}.zst`);
+  const run = () => runArchive({ accounts: [main], root, now: NOW });
+
+  it.each([
+    ['longer', 400],
+    ['of the same length', 200],
+  ])('a rewritten transcript, now %s: the older copy is kept aside', async (_name, n) => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await run();
+    const aside = asideOf(fs.statSync(archivePathOf(ID_A)).mtimeMs);
+    const after = lines(ID_A, n).replace('"line 7"', '"LINE 7"');
+    writeSource(ID_A, after, 20);
+    const r = await run();
+    expect(r).toMatchObject({ archived: 1, failed: [], keptAside: [aside] });
+    expect(unzst(aside)).toBe(before);
+    expect(unzst(archivePathOf(ID_A))).toBe(after);
+  });
+
+  it('a transcript that only grew replaces its copy, across many read chunks too', async () => {
+    // Over 64 KB, so the old copy's end falls inside a later chunk of the read.
+    const before = lines(ID_A, 3000);
+    expect(before.length).toBeGreaterThan(3 * 64 * 1024);
+    writeSource(ID_A, before, 30);
+    await run();
+    writeSource(ID_A, before + lines(ID_A, 2000), 20);
+    expect(await run()).toMatchObject({ archived: 1, keptAside: [] });
+    expect(fs.readdirSync(slugDir())).toEqual([`${ID_A}${ARCHIVE_SUFFIX}`]);
+  });
+
+  it('a touched transcript (same bytes, an empty one too) replaces its copy', async () => {
+    for (const [id, body] of [[ID_A, lines(ID_A, 50)], [ID_B, '']]) {
+      writeSource(id, body, 30);
+      await run();
+      writeSource(id, body, 20);
+      expect(await run()).toMatchObject({ archived: 1, keptAside: [] });
+    }
+  });
+
+  it.skipIf(isRoot)('a copy that cannot be read is kept aside, not replaced', async () => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await run();
+    const target = archivePathOf(ID_A);
+    const aside = asideOf(fs.statSync(target).mtimeMs);
+    fs.chmodSync(target, 0o000);
+    writeSource(ID_A, before + lines(ID_A, 5), 20);
+    expect(await run()).toMatchObject({ archived: 1, failed: [], keptAside: [aside] });
+    fs.chmodSync(aside, 0o600);
+    expect(unzst(aside)).toBe(before);
+  });
+
+  it('a copy that records no size, is no zstd file, or is damaged is kept aside', async () => {
+    const before = lines(ID_A, 200);
+    const after = before + lines(ID_A, 5);
+    const good = (zlib as any).zstdCompressSync(Buffer.from(before), { pledgedSrcSize: before.length }) as Buffer;
+    const streamed = await new Promise<Buffer>((resolve, reject) => {
+      const z = (zlib as any).createZstdCompress();
+      const out: Buffer[] = [];
+      z.on('data', (b: Buffer) => out.push(b)).on('end', () => resolve(Buffer.concat(out as any))).on('error', reject);
+      z.write(before.slice(0, 100));
+      z.end(before.slice(100));
+    });
+    expect(zstdContentSize(streamed.subarray(0, 18))).toBeNull();
+    const copies = [streamed, Buffer.from('not zstd at all'), good.subarray(0, good.length - 20)];
+    writeSource(ID_A, after, 20);
+    for (const copy of copies) {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(slugDir(), { recursive: true });
+      fs.writeFileSync(path.join(root, 'main', 'account.json'), JSON.stringify({ dir: main.dir, label: 'main' }));
+      fs.writeFileSync(archivePathOf(ID_A), copy as any);
+      const r = await run();
+      expect(r).toMatchObject({ archived: 1, failed: [] });
+      expect(r.keptAside).toHaveLength(1);
+      expect(fs.readFileSync(r.keptAside[0]).equals(copy as any)).toBe(true);
+      expect(unzst(archivePathOf(ID_A))).toBe(after);
+    }
+  });
+});
+
+// Opening an archived conversation pruned every old `*.jsonl` in the view
+// cache, through a symlink too: real transcripts, when it led to them.
+describe('the view cache', () => {
+  const uuid = (i: number) => `cccccccc-0000-4000-8000-00000000000${i}`;
+  const archivedA = async () => {
+    const src = writeSource(ID_A, lines(ID_A, 20), 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    fs.unlinkSync(src);
+    return createArchiveIndex(root).find([main.dir], ID_A)!;
+  };
+
+  it('refuses a symlinked cache directory, changing nothing behind it', async () => {
+    const archived = await archivedA();
+    const real = path.join(tmp, 'real-transcripts');
+    fs.mkdirSync(real, { mode: 0o755 });
+    fs.chmodSync(real, 0o755);
+    for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(real, `${uuid(i)}.jsonl`), 'x');
+    const before = fs.readdirSync(real);
+    fs.symlinkSync(real, viewCacheDir(root));
+    expect(() => materializeForView(archived, root)).toThrow(/symlink/);
+    expect(fs.readdirSync(real)).toEqual(before);
+    expect(fs.statSync(real).mode & 0o777).toBe(0o755);
+  });
+
+  it('prunes only regular files it named itself, the oldest ones', async () => {
+    const archived = await archivedA();
+    const dir = viewCacheDir(root);
+    fs.mkdirSync(dir, { recursive: true });
+    const outside = path.join(tmp, 'outside.jsonl');
+    fs.writeFileSync(outside, 'x');
+    const at = (p: string, i: number) => fs.utimesSync(p, new Date(NOW - (20 - i) * DAY), new Date(NOW));
+    const own = Array.from({ length: 7 }, (_, i) => path.join(dir, `${uuid(i)}-0123456789ab.jsonl`));
+    own.forEach((p, i) => {
+      fs.writeFileSync(p, 'x');
+      at(p, i);
+    });
+    const foreign = [`${uuid(1)}.jsonl`, 'notes.jsonl', `${uuid(1)}-0123456789ab.jsonl.jsonl`, `x-${uuid(1)}-0123456789ab.jsonl`].map(
+      (n) => path.join(dir, n),
+    );
+    for (const p of foreign) {
+      fs.writeFileSync(p, 'x');
+      at(p, 0);
+    }
+    const link = path.join(dir, `${uuid(8)}-0123456789ab.jsonl`);
+    fs.symlinkSync(outside, link);
+    at(outside, 0);
+
+    const file = materializeForView(archived, root);
+    // The one just written and the newest four of the seven.
+    const left = [file, ...own.slice(3), ...foreign, link].map((p) => path.basename(p)).sort();
+    expect(fs.readdirSync(dir).sort()).toEqual(left);
+  });
+});
+
+// A directory that could not be listed was skipped in silence, and the run
+// reported success while Claude Code went on to delete what was in it.
+describe('transcripts that cannot be listed', () => {
+  const locked: string[] = [];
+  const lock = (dir: string) => {
+    fs.chmodSync(dir, 0o000);
+    locked.push(dir);
+  };
+  afterEach(() => {
+    for (const d of locked.splice(0)) fs.chmodSync(d, 0o700);
+  });
+  const run = (dryRun = false) => runArchive({ accounts: [main], root, now: NOW, dryRun });
+
+  it.skipIf(isRoot)('an unreadable slug directory fails the run, dry runs too, and the rest is archived', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const other = path.join(main.dir, 'projects', '-Users-someone-other');
+    fs.mkdirSync(other);
+    lock(other);
+    const failed = [{ source: other, error: expect.stringMatching(/^EACCES/) }];
+    expect(await run(true)).toMatchObject({ archived: 1, failed });
+    expect(await run()).toMatchObject({ archived: 1, failed });
+  });
+
+  it.skipIf(isRoot)('an unreadable projects directory fails the run', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const projects = path.join(main.dir, 'projects');
+    lock(projects);
+    expect(await run()).toMatchObject({ scanned: 0, failed: [{ source: projects, error: expect.stringMatching(/^EACCES/) }] });
+  });
+
+  it.skipIf(isRoot)('a transcript that can be listed but not statted fails the run', async () => {
+    const src = writeSource(ID_A, lines(ID_A, 20), 30);
+    fs.chmodSync(path.dirname(src), 0o400); // names only
+    locked.push(path.dirname(src));
+    expect(await run()).toMatchObject({ archived: 0, failed: [{ source: src, error: expect.stringMatching(/^EACCES/) }] });
+  });
+
+  it('an account without a projects directory is not a failure', async () => {
+    expect(await run()).toMatchObject({ scanned: 0, failed: [] });
+    expect(planArchive([main], root, NOW).failed).toEqual([]);
+  });
+
+  it.skipIf(isRoot)('the command prints it and exits 1', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const projects = path.join(main.dir, 'projects');
+    lock(projects);
+    const err: string[] = [];
+    const code = await runArchiveCli(['archive', '--dry-run', '--pretty'], {
+      out: () => undefined,
+      err: (l) => err.push(l),
+      accounts: () => [main as any],
+      archiveRoot: () => root,
+    });
+    expect(code).toBe(1);
+    expect(err.join('\n')).toMatch(/^failed: .*projects: EACCES/);
+  });
+});
+
 // A second review (2026-12-15): races between the archiver, Claude Code's
 // cleanup and a second run. The fs calls the module makes are replaced on
 // node:fs itself (`syncBuiltinESMExports`, as the zstd test does for zlib),
@@ -452,6 +655,79 @@ describe('races', () => {
     expect(sourceFd).not.toBeNull();
     expect(closes).toHaveLength(1);
     expect(fs.readdirSync(path.join(root, 'main', SLUG))).toEqual([]);
+  });
+
+  // A power loss after the rename could otherwise leave the final name on a
+  // file whose bytes never reached the disk, its predecessor gone.
+  it('the finished temp file is flushed before it gets its final name, for a copy and for a restore', async () => {
+    const steps: string[] = [];
+    const names = new Map<number, string>();
+    const open = realFs.openSync;
+    patch('openSync', (p: string, ...rest: unknown[]) => {
+      const fd = open(p, ...rest);
+      names.set(fd, String(p));
+      return fd;
+    });
+    const spy = (name: string, describeCall: (...a: any[]) => string) => {
+      const real = realFs[name];
+      patch(name, (...a: any[]) => {
+        steps.push(describeCall(...a));
+        return real(...a);
+      });
+    };
+    spy('fsync', (fd) => `flush ${names.get(fd)} ${fs.statSync(names.get(fd)!).size}`);
+    spy('fsyncSync', (fd) => `flush ${names.get(fd)} ${fs.statSync(names.get(fd)!).size}`);
+    spy('renameSync', (from, to) => `publish ${from} ${fs.statSync(from).size} ${to}`);
+    spy('linkSync', (from, to) => `publish ${from} ${fs.statSync(from).size} ${to}`);
+    const of = (target: string) => steps.filter((s) => s.includes(`${target}.`));
+
+    const src = writeSource(ID_A, lines(ID_A, 300), 30);
+    expect((await runArchive({ accounts: [main], root, now: NOW })).archived).toBe(1);
+    fs.unlinkSync(src);
+    expect(restoreTranscript(createArchiveIndex(root).find([main.dir], ID_A)!).ok).toBe(true);
+    for (const target of [archivePathOf(ID_A), src]) {
+      const [flush, publish, ...rest] = of(target);
+      expect(rest).toEqual([]);
+      const size = fs.statSync(target).size;
+      expect(flush).toMatch(new RegExp(`^flush .*\\.tmp ${size}$`));
+      expect(publish).toBe(`publish ${flush.slice('flush '.length)} ${target}`);
+    }
+  });
+
+  it('a copy or a restore that cannot be flushed is not published', async () => {
+    const eio = () => Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' });
+    const src = writeSource(ID_A, lines(ID_A, 50), 30);
+    const fsync = realFs.fsync;
+    patch('fsync', (_fd: number, cb: (e: Error) => void) => cb(eio()));
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.failed.map((f) => f.error)).toEqual(['EIO: i/o error, fsync']);
+    expect(fs.readdirSync(path.dirname(archivePathOf(ID_A)))).toEqual([]);
+
+    patch('fsync', fsync);
+    await runArchive({ accounts: [main], root, now: NOW });
+    fs.unlinkSync(src);
+    patch('fsyncSync', () => {
+      throw eio();
+    });
+    expect(restoreTranscript(createArchiveIndex(root).find([main.dir], ID_A)!)).toMatchObject({ ok: false, reason: 'error' });
+    expect(fs.readdirSync(path.dirname(src))).toEqual([]);
+  });
+
+  it('a copy that cannot even be statted stays in place, and the file fails', async () => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    writeSource(ID_A, lines(ID_A, 40), 20);
+    const target = archivePathOf(ID_A);
+    const stat = realFs.statSync;
+    patch('statSync', (p: string, ...rest: unknown[]) => {
+      if (p === target) throw Object.assign(new Error('EIO: i/o error, stat'), { code: 'EIO' });
+      return stat(p, ...rest);
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.failed.map((f) => f.error)).toEqual(['EIO: i/o error, stat']);
+    expect(fs.readdirSync(path.dirname(target))).toEqual([`${ID_A}${ARCHIVE_SUFFIX}`]);
+    expect((zlib as any).zstdDecompressSync(fs.readFileSync(target)).toString()).toBe(before);
   });
 
   it('plans the oldest transcripts first, whatever the directory order', () => {

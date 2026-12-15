@@ -165,11 +165,35 @@ export const pickResultSnippets = (snippets: readonly FullTextSnippet[], max: nu
   return out;
 };
 
-const SLACK_ARCHIVES = /(?:^|[/.])slack\.com\/archives\/([a-z0-9]+)(?:[/?#]|$)/i;
-const SLACK_CLIENT_THREAD = /(?:^|[/.])slack\.com\/client\/[^/]+\/[^/]+\/thread\/([a-z0-9]+)-\d{10}\.\d{6}/i;
+// Slack's and GitHub's own hosts, from the start of the value: a link that
+// only carries such a path inside it (a redirect, another host) is not one.
+const SLACK_ARCHIVES = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*slack\.com\/archives\/([a-z0-9]+)(?:[/?#]|$)/i;
+const SLACK_CLIENT_THREAD =
+  /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*slack\.com\/client\/[^/]+\/[^/]+\/thread\/([a-z0-9]+)-\d{10}\.\d{6}/i;
 const SLACK_KEY_VALUE = /^slack:([a-z0-9]+)\/\d{10}\.\d{6}$/i;
-const GH_URL_PATH = /(?:^|[/.])github\.com\/([^/\s]+\/[^/\s]+\/(?:pull|issues)\/\d+)/i;
-const GH_REF = /^(?:gh:)?[^/\s#]+\/[^/\s#]+#0*(\d+)$/i;
+// The number is whole and has no leading zero, as the index reads it
+// (`is_gh_number` in native/codev-index/src/links.rs).
+const GH_URL_PATH =
+  /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+\/[^/\s?#]+\/(?:pull|issues)\/[1-9]\d*)(?:[/?#]|$)/i;
+const GH_REF = /^(?:gh:)?[^/\s#]+\/[^/\s#]+#([1-9]\d*)$/i;
+
+/** A value with no scheme that starts with a host: `example.com/a`, not `acme/app`. */
+const HOST_START = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?(?:[/?#]|$)/i;
+
+/**
+ * A link (with a scheme, or starting with a host) or a reference without the
+ * punctuation of the sentence it was pasted with, cut where the index cuts.
+ * Any other value is a substring and is kept as typed. The same rule as
+ * `cut_link_value` in native/codev-index/src/links.rs; both are tested with
+ * its fixtures/link-value-cases.json. Pure.
+ */
+export const trimLink = (v: string): string => {
+  const scheme = /^https?:\/\//i.exec(v)?.[0] ?? '';
+  // eslint-disable-next-line no-control-regex
+  const body = v.slice(scheme.length).replace(/["\\'<>`)\]}|{^\u0000-\u0020\u007f-\uffff][\s\S]*$/, '');
+  const cut = scheme + body.replace(/[.,:;!?*_]+$/, '');
+  return scheme || HOST_START.test(cut) || SLACK_KEY_VALUE.test(cut) || GH_REF.test(cut) ? cut : v;
+};
 
 /**
  * What goes in the conversation view's Find box for a `link:` value, so
@@ -185,10 +209,11 @@ const GH_REF = /^(?:gh:)?[^/\s#]+\/[^/\s#]+#0*(\d+)$/i;
  *   which every written form of the link holds (any scheme, a Markdown link);
  * - `acme/app#12` → `#12`, as prose and Markdown link labels write it;
  * - anything else (`link:slack`, `link:C0123ABCD`) → the value itself.
+ * Punctuation pasted after a link is dropped first, as the index does (`trimLink`).
  * Null for an empty value. Pure.
  */
 export const linkFindNeedle = (value: string): string | null => {
-  const v = value.trim();
+  const v = trimLink(value.trim());
   if (!v) return null;
   const slack = SLACK_ARCHIVES.exec(v) ?? SLACK_CLIENT_THREAD.exec(v) ?? SLACK_KEY_VALUE.exec(v);
   if (slack) return slack[1].toUpperCase();
@@ -204,12 +229,16 @@ export const linkFindNeedle = (value: string): string | null => {
  * binary older than the `offset` output). The Find box gets the highlighted
  * words of a text snippet — what the user searched for, as the message
  * spells it. A link snippet's term is a normalised key, which the message
- * may not spell the same way, so it gets `linkNeedle` instead: the
- * `linkFindNeedle` of the searched link (none when not given). Pure.
+ * may not spell the same way, so it gets the `linkFindNeedle` of the
+ * searched link it answers: its own `link`, or, from an index binary that
+ * does not say which, `searchedLink` (none when not given). Pure.
  */
-export const jumpOf = (sn: FullTextSnippet, linkNeedle?: string | null): JumpTo | null => {
+export const jumpOf = (sn: FullTextSnippet, searchedLink?: string | null): JumpTo | null => {
   if (typeof sn.offset !== 'number' || !Number.isFinite(sn.offset) || sn.offset < 0) return null;
-  if (sn.field === 'link') return linkNeedle ? { offset: sn.offset, find: linkNeedle } : { offset: sn.offset };
+  if (sn.field === 'link') {
+    const needle = linkFindNeedle(sn.link ?? searchedLink ?? '');
+    return needle ? { offset: sn.offset, find: needle } : { offset: sn.offset };
+  }
   const first = sn.highlights[0];
   const find = first ? sn.text.slice(first[0], first[1]).trim() : '';
   return find ? { offset: sn.offset, find } : { offset: sn.offset };
@@ -250,6 +279,58 @@ export const stepFindFrom = (at: number, count: number, delta: number, pending: 
   if (pending && delta > 0) return from;
   return (from + delta + count) % count;
 };
+
+/** What the conversation view has loaded, for a jump into it. */
+export interface LoadedPages {
+  items: readonly { id: string; kind: string; timestamp: string }[];
+  /** Byte offset the loaded pages start at. */
+  start: number;
+  /** The loaded pages reach the start of the transcript. */
+  atStart: boolean;
+}
+
+/** Whether a jump's target is before everything loaded, so earlier pages are needed. Pure. */
+export const jumpNeedsEarlier = (jump: JumpTo, loaded: LoadedPages): boolean => {
+  if (loaded.atStart) return false;
+  if (jump.offset !== undefined) return loaded.start > jump.offset;
+  if (jump.at === undefined) return false;
+  const firstAt = loaded.items.length ? Date.parse(loaded.items[0].timestamp) : NaN;
+  return !Number.isFinite(firstAt) || firstAt > jump.at;
+};
+
+/**
+ * Where a jump lands once reading back has ended. `notLoaded`: it ended
+ * before the target (the page limit, or a page that could not be read) —
+ * there is nowhere to jump, and the oldest loaded message is not the match,
+ * so the view says so instead. Otherwise the item at or before the line (the
+ * first one when the line comes before every item the view shows), or, by
+ * time, the user message within a minute: null when the view does not show
+ * that prompt (one queued while Claude was busy), and the view stays at the
+ * end. Pure.
+ */
+export const jumpLanding = (jump: JumpTo, loaded: LoadedPages): { id: string | null; notLoaded: boolean } => {
+  if (jumpNeedsEarlier(jump, loaded)) return { id: null, notLoaded: true };
+  if (jump.offset !== undefined) {
+    const id = itemAtOffset(loaded.items.map((i) => i.id), jump.offset) ?? loaded.items[0]?.id ?? null;
+    return { id, notLoaded: false };
+  }
+  return { id: jump.at !== undefined ? itemAtTime(loaded.items, jump.at) : null, notLoaded: false };
+};
+
+/**
+ * A `text:` / `link:` answer's matches for the query in the box, or null
+ * while there is none: the previous answer stays on screen until the next
+ * one arrives, and its offsets belong to the previous words. Pure.
+ */
+export const currentFullTextMatches = <M>(
+  state: {
+    query: string;
+    pending: boolean;
+    response: { ok: true; matches: Record<string, M> } | { ok: false } | null;
+  } | null,
+  query: string,
+): Record<string, M> | null =>
+  state && !state.pending && state.query === query && state.response?.ok ? state.response.matches : null;
 
 /** The line offset an item id (`<line offset>:<n>`) starts with; NaN when none. Pure. */
 const offsetOfId = (id: string): number => {

@@ -72,6 +72,7 @@ import {
 } from './session-identity';
 import {
   describeAge,
+  describeHits,
   findIndexBinary,
   FullTextResult,
   indexAgeMs,
@@ -414,6 +415,8 @@ export const snippetLabel = (sn: { field?: string; role: string }): string => {
       tool_use: 'link·call',
       tool_result: 'link·tool',
       peer: 'link·peer',
+      // A queued task notification, the only line indexed as `other`.
+      other: 'link·task',
     };
     return (where[sn.role] ?? 'link     ').padEnd(9);
   }
@@ -1229,6 +1232,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         emit(
           {
             query,
+            links,
             index: indexInfo,
             total: res.totalSessions,
             totalHits: res.totalHits,
@@ -1238,6 +1242,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 ...summaryOf(s),
                 score: h.score,
                 hits: h.hits,
+                hitsByField: h.hitsByField,
                 firstHitAt: h.firstHitAt,
                 lastHitAt: h.lastHitAt,
                 snippets: h.snippets,
@@ -1250,8 +1255,10 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               out(`Nothing matched "${asked}" (index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))})`);
               return;
             }
+            // With words and a link the total adds two kinds up; each row splits them.
+            const unit = links.length === 0 ? 'message' : query ? 'match' : 'line';
             out(
-              `${res.totalSessions} session${res.totalSessions === 1 ? '' : 's'} · ${res.totalHits} ${links.length ? 'line' : 'message'}${res.totalHits === 1 ? '' : 's'}` +
+              `${res.totalSessions} session${res.totalSessions === 1 ? '' : 's'} · ${res.totalHits} ${unit}${res.totalHits === 1 ? '' : unit === 'match' ? 'es' : 's'}` +
                 (res.totalSessions > rows.length ? ` · best ${rows.length} shown (--limit)` : '') +
                 ` · index checked ${describeAge(indexAgeMs(res.indexCheckedAt, now))}`,
             );
@@ -1263,7 +1270,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 `${clip(what, 70)}  ·  ${s.sessionId.slice(0, 8)}  ·  ${s.accountLabel}  ·  ${clip(tildify(s.project), 40)}`,
               );
               out(
-                `  ${h.hits} matching ${links.length ? 'line' : 'message'}${h.hits === 1 ? '' : 's'}` +
+                `  ${describeHits(h, { text: !!query, link: links.length > 0 })}` +
                   (h.lastHitAt ? ` · last ${localTime(Date.parse(h.lastHitAt))}` : '') +
                   (s.live ? ' · running' : ''),
               );
@@ -1421,7 +1428,7 @@ export const runArchiveCli = async (
       );
     }
     for (const k of report.keptAside ?? []) {
-      o(`Kept a longer older copy aside (its transcript is now shorter): ${tildify(k)}`);
+      o(`Kept an older copy aside (its transcript no longer holds all of it, or it could not be checked): ${tildify(k)}`);
     }
     o(`Archive size now: ${mb(report.totalArchiveBytes)}`);
     for (const f of report.failed) deps.err(`failed: ${tildify(f.source)}: ${f.error}`);

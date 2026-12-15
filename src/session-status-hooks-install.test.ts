@@ -35,6 +35,8 @@ const OLD_EVENTS = ['Stop', 'UserPromptSubmit', 'PermissionRequest', 'SubagentSt
 const EVENTS = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
 /** Events registered to the batch script, which no older CodeV rewrites. */
 const BATCH = ['PostToolBatch', 'Interrupt'];
+// Root reads and writes whatever the mode says, so a chmod denies it nothing.
+const isRoot = process.getuid?.() === 0;
 
 let home: string;
 let scriptPath: string;
@@ -232,7 +234,7 @@ describe('installHooksAt', () => {
     expect(readJson(mainSettings).model).toBe('opus');
   });
 
-  it('registers the other accounts when one cannot be written, then reports it', () => {
+  it.skipIf(isRoot)('registers the other accounts when one cannot be written, then reports it', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     writeJson(workSettings, { model: 'opus' });
     writeJson(mainSettings, {});
@@ -255,7 +257,7 @@ describe('side by side with CodeV 1.0.102', () => {
     expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
 
     for (const p of [mainSettings, workSettings]) {
-      const sid = `s-${path.basename(path.dirname(p))}`;
+      const sid = `s-${p === mainSettings ? 'main' : 'work'}`;
       const base = { session_id: sid, cwd: '/p' };
       fire(p, 'PermissionRequest', base); // the old script writes it
       expect(status(sid)).toBe('needs-attention');
@@ -274,7 +276,7 @@ describe('side by side with CodeV 1.0.102', () => {
     oldAppStarts();
     expect(fs.readFileSync(scriptPath, 'utf-8')).toBe(OLD_SCRIPT);
     for (const p of [mainSettings, workSettings]) {
-      const sid = `i-${path.basename(path.dirname(p))}`;
+      const sid = `i-${p === mainSettings ? 'main' : 'work'}`;
       const base = { session_id: sid, transcript_path: '/t.jsonl', cwd: '/p' };
       fire(p, 'PermissionRequest', { ...base, hook_event_name: 'PermissionRequest' });
       expect(status(sid)).toBe('needs-attention');
@@ -287,6 +289,23 @@ describe('side by side with CodeV 1.0.102', () => {
       });
       expect(status(sid)).toBe('idle');
     }
+  });
+
+  // The old script takes any id; the batch script, which the old app does not
+  // rewrite, refuses one that names a file elsewhere, and the main one does
+  // again once this version has started.
+  it('refuses a session id that leaves the status directory, wherever this version\'s script runs', () => {
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    oldAppStarts();
+    const outside = path.join(home, '.claude', 'other.json');
+    const request = '{"status":"needs-attention","timestamp":1,"cwd":"/p"}';
+    fs.mkdirSync(path.join(home, '.claude', 'codev-status'), { recursive: true });
+    fs.writeFileSync(outside, request);
+    for (const ev of BATCH) fire(mainSettings, ev, { session_id: '../other', cwd: '/p' });
+    installHooksAt(scriptPath, [mainSettings, workSettings]);
+    for (const ev of EVENTS) fire(mainSettings, ev, { session_id: '../other', cwd: '/p' });
+    expect(fs.readFileSync(outside, 'utf-8')).toBe(request);
+    expect(fs.readdirSync(path.join(home, '.claude', 'codev-status'))).toEqual([]);
   });
 
   it('after the old app turns Session Status off, nothing points at a missing file', () => {
@@ -322,7 +341,7 @@ describe('removeHooksAt', () => {
 
   // Deleting the scripts while a settings.json still registers them makes
   // every event of that account fail; a script left on disk does no harm.
-  it('keeps both scripts while a settings.json could not be unregistered', () => {
+  it.skipIf(isRoot)('keeps both scripts while a settings.json could not be unregistered', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     // The work account's directory is read-only (the scripts' is not).
@@ -345,7 +364,7 @@ describe('removeHooksAt', () => {
   });
 
   // existsSync says false for a file it may not read; that is not "no file".
-  it('keeps both scripts while a settings.json cannot be read', () => {
+  it.skipIf(isRoot)('keeps both scripts while a settings.json cannot be read', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     fs.chmodSync(path.dirname(workSettings), 0o000);
@@ -385,6 +404,17 @@ describe('cleanupStaleStatuses', () => {
     }
     cleanupStaleStatuses(new Set(['s3']), dir);
     expect(fs.readdirSync(dir).sort()).toEqual(['.s2.456.tmp', '.vs-s3', 's3.json']);
+  });
+
+  it('deletes nothing through a symlinked status directory', () => {
+    const elsewhere = path.join(home, 'elsewhere');
+    const dir = path.join(home, '.claude', 'codev-status');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'package.json'), '{}');
+    fs.symlinkSync(elsewhere, dir);
+    cleanupStaleStatuses(new Set(), dir);
+    expect(fs.readdirSync(elsewhere)).toEqual(['package.json']);
   });
 });
 

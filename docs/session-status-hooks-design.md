@@ -36,7 +36,8 @@ CodeV starts
     3. Compare: which active sessions have no status file?
     4. scanInitialStatuses() — read JSONL tail (100 lines) for those
        → find last assistant entry → determine idle / needs-attention
-    5. writeStatusFile() — persist scan results as status files
+    5. writeStatusFile() — persist scan results as status files (only where a hook has
+       not written one meanwhile: link, not rename)
        (so fs.watch replace won't lose them)
     6. cleanupStaleStatuses() — delete files for sessions no longer active
 ```
@@ -115,7 +116,7 @@ CodeV merges hook entries into the user's existing `~/.claude/settings.json`, ne
 
 Receives JSON via stdin with `session_id`, `hook_event_name`, `cwd`, etc. The script is `HOOK_SCRIPT` in `src/session-status-hooks.ts`, written to `~/.claude/codev-status-hook.sh`, and to `~/.claude/codev-status-hook-batch.sh` for `PostToolBatch` and `Interrupt`, at every app start when the text on disk differs (so a new CodeV version replaces it at its first launch). A test instance (`CODEV_INSTANCE=<name>`, see `src/instance.ts`) skips the install and the removal, and neither cleans nor writes status files: it reads what the installed app's hook produces. Two things it still does: its watcher creates the status directory when it is missing (empty), and for running sessions with no status file it derives a status from the transcript, as the installed app does, but keeps it in memory instead of writing a status file. What it does:
 
-1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id. Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
+1. Reads `session_id`, `hook_event_name` and `cwd` from the input — the first `"name":"value"` of each — and exits if there is no session id, or if it holds anything but letters, digits, `_` and `-`: the id becomes a file name, and one like `../settings` would make `SessionEnd` delete a file outside the status directory (the app's own status writer has the same check). Each value is matched as a whole JSON string, so an escaped quote or backslash inside it is part of the value, and it is kept JSON-escaped: the `cwd` is written back into the status file exactly as it came, with no second escape. Until the fix for [#181](https://github.com/grimmerk/codev/issues/181) the match stopped at the first `"` (an escaped quote cut the path) and the script escaped the value again (a path with one backslash was read back by CodeV with two).
 2. For a VS Code session (`CLAUDE_CODE_ENTRYPOINT=claude-vscode`), appends the session to `vscode-sessions.jsonl` once.
 3. Maps the event to a status: `UserPromptSubmit` / `SubagentStart` → `working`, `Stop` and `Interrupt` → `idle`, `PermissionRequest` → `needs-attention`; `SessionEnd` deletes the status file instead. Any other event, and an empty one (no `hook_event_name` within the 16 KB it reads), exits before writing anything: a newer CodeV may register the script for an event added after it, and the `unknown` this step used to write overwrote a real status. `PostToolBatch` → `working`, but only to clear a `needs-attention` (see "Clearing needs-attention" below); for any other status it exits without writing.
 4. Writes `{"status":…,"timestamp":<epoch seconds>,"cwd":…}` to a temp file and renames it to `<session_id>.json`, so CodeV never reads a half-written file. The temp file is named per process (`.<session_id>.<pid>.tmp`, from bash's `$$`): two hooks of one session can run at once (a subagent's and the main thread's), and with one shared name one could move the other's half-written file into place, or fail its `mv`. A `needs-attention` also names the agent that raised it, right after the status: `{"status":"needs-attention","agent":"<agent_id, empty for the main thread>",…}`.
@@ -176,6 +177,9 @@ For each event (Stop, UserPromptSubmit, etc.):
   7. If anything changed: back up, then write settings.json to a temp file
      and rename it over the real path (fs.realpathSync: a symlinked
      settings.json stays a symlink; its mode is kept)
+  8. Right before that rename, read the file again: when its bytes are not
+     the ones from step 1 (Claude Code or the user saved it meanwhile), start
+     over on the new content; after 5 attempts, leave it and report a failure
 ```
 
 Every account's `settings.json` gets the same treatment, so the migration in step 3 runs for both accounts at the first start of a version that has it, and does nothing after.
@@ -187,7 +191,9 @@ A file the installer does not understand is left as it is, like one that does no
 When user disables in Settings:
 1. Remove our hooks (either script) from **every** key of `settings.hooks`, not only the events this build registers: a newer build may have registered one this build does not know. Another tool's hook in the same entry stays.
 2. Delete `~/.claude/codev-status-hook.sh` and `~/.claude/codev-status-hook-batch.sh` — only if every account was unregistered cleanly. When one could not be read, parsed or written (a read-only `settings.json`, or one in a directory CodeV may not enter; only a file that is not there counts as clean), both scripts stay and the failure is logged: a registration pointing at a deleted script would fail on every event of that account, while a script left on disk does no harm. Turning Session Status off again once the file can be written finishes the job.
-3. Delete the `~/.claude/codev-status/` directory
+3. Delete the files CodeV writes in `~/.claude/codev-status/` (status files, temp files, `.vs-*` markers, `vscode-sessions.jsonl`), then the directory when nothing else is in it. When `codev-status` is a symlink, nothing is deleted: the files it leads to may be another program's.
+
+Unregistering edits `settings.json` the way the installer does, step 8 included. What step 8 cannot close is the rename itself: a save between that last read and the rename is still lost.
 
 ### Older CodeV versions side by side (or after a downgrade)
 

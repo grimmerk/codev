@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readRowDensity, showsPreviewLines } from './row-density';
+import { readRowDensity, ROW_DENSITY_KEY, showsPreviewLines } from './row-density';
 
 const row = { density: 'compact' as const, keyboardSelected: false, waiting: false };
 
@@ -21,7 +21,9 @@ describe('showsPreviewLines', () => {
 describe('readRowDensity', () => {
   it('defaults to compact, keeps comfortable, and survives a throwing store', () => {
     expect(readRowDensity({ getItem: () => null })).toBe('compact');
-    expect(readRowDensity({ getItem: () => 'comfortable' })).toBe('comfortable');
+    // Only the density's own key answers, as a real store would.
+    const stored = { getItem: (key: string) => (key === ROW_DENSITY_KEY ? 'comfortable' : null) };
+    expect(readRowDensity(stored)).toBe('comfortable');
     expect(readRowDensity({ getItem: () => 'nonsense' })).toBe('compact');
     expect(readRowDensity({ getItem: () => { throw new Error('x'); } })).toBe('compact');
     expect(readRowDensity(undefined)).toBe('compact');

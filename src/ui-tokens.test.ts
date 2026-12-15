@@ -60,7 +60,8 @@ describe('HINT_TEXT_COLOR', () => {
 describe('the token set', () => {
   it('keeps every text / surface pair the app draws at 4.5:1 or more', () => {
     const failures = CONTRAST_PAIRS
-      .map(([fg, bg, where]) => ({ where, ratio: +contrastRatio(fg, bg).toFixed(2) }))
+      .map(([fg, bg, where]) => ({ where, ratio: contrastRatio(fg, bg) }))
+      // The raw ratio: rounded first, a failing 4.496 would pass as 4.5.
       .filter((p) => p.ratio < 4.5);
     expect(failures).toEqual([]);
   });
@@ -96,6 +97,7 @@ describe('the token set', () => {
   });
 
   it('uses four reading sizes and two heading sizes, all distinct', () => {
+    expect(Object.keys(FONT).sort()).toEqual(['display', 'heading', 'lg', 'md', 'sm', 'xs']);
     const sizes = Object.values(FONT).map((v) => parseFloat(v));
     expect(new Set(sizes).size).toBe(sizes.length);
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(10);

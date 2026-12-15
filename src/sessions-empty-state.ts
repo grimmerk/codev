@@ -34,34 +34,38 @@ export interface SessionsEmptyInput {
 }
 
 /**
- * A query that is only status terms (`is:waiting`, `is:working is:idle`, …):
- * "try fewer words" is the wrong advice for it — the answer is that no
- * session is in that state now.
+ * A query that is only status terms (`is:waiting`, `is:busy`, …): "try fewer
+ * words" is the wrong advice for it — the answer is that no session is in
+ * that state now. Terms are ANDed, so two different states (`is:working
+ * is:idle`) can never match: naming one of them would mislead, and the
+ * generic miss answers it.
  */
-const STATUS_EMPTY: Record<string, string> = {
-  waiting: 'Nothing is waiting for you',
-  attention: 'Nothing is waiting for you',
-  'needs-attention': 'Nothing is waiting for you',
-  working: 'No session is working right now',
-  busy: 'No session is working right now',
-  idle: 'No running session is idle',
-};
+const STATUS_EMPTY: ReadonlyMap<string, string> = new Map([
+  // A Map, not an object: `is:__proto__` must not find an inherited key.
+  ['waiting', 'Nothing is waiting for you'],
+  ['attention', 'Nothing is waiting for you'],
+  ['needs-attention', 'Nothing is waiting for you'],
+  ['working', 'No session is working right now'],
+  ['busy', 'No session is working right now'],
+  ['idle', 'No running session is idle'],
+]);
 const statusOnlyMessage = (query: string): string | null => {
   const terms = query.trim().split(/\s+/);
   if (terms.length === 0 || terms[0] === '') return null;
   const msgs = terms.map((t) => {
     const m = /^is:(.+)$/i.exec(t);
-    return m ? STATUS_EMPTY[m[1].toLowerCase()] : undefined;
+    return m ? STATUS_EMPTY.get(m[1].toLowerCase()) : undefined;
   });
-  if (msgs.some((m) => !m)) return null;
-  return msgs[0] as string;
+  return new Set(msgs).size === 1 ? msgs[0] ?? null : null;
 };
 
 export const sessionsEmptyMessage = (s: SessionsEmptyInput): string => {
   const searching = s.query.trim().length > 0;
   if (!s.loaded) return 'Reading sessions…';
   const statusOnly = searching ? statusOnlyMessage(s.query) : null;
-  if (statusOnly && !s.viewingList && !s.pinnedOnly) return statusOnly;
+  // While the live scope is still measuring, "nothing is waiting" is not known.
+  const measuring = s.liveOnly && !s.liveMeasured;
+  if (statusOnly && !s.viewingList && !s.pinnedOnly && !measuring) return statusOnly;
   // Full-text states come before the scopes: whichever scope is on, the
   // reason nothing is listed is then the index, not the scope.
   if (searching && s.fullText) {
@@ -73,7 +77,7 @@ export const sessionsEmptyMessage = (s: SessionsEmptyInput): string => {
   }
   if (s.viewingList) return searching ? 'No session in this list matches' : '🗂 This list is empty';
   if (s.liveOnly) {
-    if (!s.liveMeasured) return '● Looking for running sessions…';
+    if (measuring) return '● Looking for running sessions…';
     return searching ? 'No running session matches' : '● No running Claude Code session';
   }
   if (s.pinnedOnly) return 'No pinned session matches — click "only" above to leave pinned-only';

@@ -618,7 +618,8 @@ export const CommandPalette = ({
               </span>
               <span
                 style={{
-                  color: disabled ? STATE.pin.text : TEXT.raisedHint,
+                  // Gold means pinned; a reason reads by being the brighter grey.
+                  color: disabled ? TEXT.secondary : TEXT.raisedHint,
                   fontSize: FONT.sm,
                   flex: 1,
                   overflow: 'hidden',

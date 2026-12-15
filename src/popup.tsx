@@ -144,6 +144,9 @@ const smallButtonStyle: React.CSSProperties = {
   outline: 'none',
 };
 
+/** The update actions beside the version: one text button, a colour per state. */
+const UPDATE_ACTION_STYLE = { ...buttonStyle('quiet'), fontSize: FONT.xs, padding: '0 4px' };
+
 const PopupDefaultExample = ({
   workingFolderPath,
   saveCallback,
@@ -823,7 +826,7 @@ const PopupDefaultExample = ({
                 <button
                   type="button"
                   onClick={triggerUpdateCheck}
-                  style={{ ...buttonStyle('quiet'), color: ACCENT.text, fontSize: FONT.xs, padding: '0 4px' }}
+                  style={{ ...UPDATE_ACTION_STYLE, color: ACCENT.text }}
                 >
                   Check for update
                 </button>
@@ -835,28 +838,32 @@ const PopupDefaultExample = ({
                 <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Downloading...</span>
               )}
               {updateStatus === 'ready' && (
-                <span
+                <button
+                  type="button"
                   onClick={() => window.electronAPI.installUpdate()}
-                  style={{ fontSize: FONT.xs, color: STATE.live.text, cursor: 'pointer', fontWeight: 600 }}
+                  style={{ ...UPDATE_ACTION_STYLE, color: STATE.live.text, fontWeight: 600 }}
                 >
                   {updateReleaseName ? `${updateReleaseName} ready — ` : ''}Install & Restart
-                </span>
+                </button>
               )}
               {updateStatus === 'up-to-date' && (
-                <span
+                <button
+                  type="button"
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
+                  title="Up to date. Click to check again"
+                  style={{ ...UPDATE_ACTION_STYLE, color: HINT_TEXT_COLOR }}
                 >
                   Latest ↻
-                </span>
+                </button>
               )}
               {updateStatus === 'error' && (
-                <span
+                <button
+                  type="button"
                   onClick={triggerUpdateCheck}
-                  style={{ fontSize: FONT.xs, color: STATE.danger.text, cursor: 'pointer' }}
+                  style={{ ...UPDATE_ACTION_STYLE, color: STATE.danger.text }}
                 >
                   Retry
-                </span>
+                </button>
               )}
             </div>
             <button

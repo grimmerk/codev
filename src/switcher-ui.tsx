@@ -52,9 +52,9 @@ import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs } from './cli/full-text-view';
 import { FullTextMatchLines } from './search-result-card';
 import {
+  currentFullTextMatches,
   JumpTo,
   jumpOf,
-  linkFindNeedle,
   pickResultSnippets,
   plainMatchLabel,
   plainSearchJump,
@@ -902,7 +902,17 @@ function SwitcherApp() {
     showProjectsTabRef.current = showProjectsTab;
   }, [showProjectsTab]);
   useEffect(() => {
-    const onChange = (e: Event) => setShowProjectsTab((e as CustomEvent<boolean>).detail !== false);
+    const onChange = (e: Event) => {
+      const show = (e as CustomEvent<boolean>).detail !== false;
+      setShowProjectsTab(show);
+      // Hidden while Projects is on screen: leave it, or its button would stay
+      // in the header until the next tab switch. ⌘1 can still open it later.
+      const tab = startTab(modeRef.current, show);
+      if (tab === modeRef.current) return;
+      modeRef.current = tab;
+      setMode(tab);
+      fetchClaudeSessions();
+    };
     window.addEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
     return () => window.removeEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
   }, []);
@@ -1696,19 +1706,22 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
-  // What Find gets when a link line is opened: the searched link's shared part.
-  const searchLinkNeedle = parsedSearch.link[0] ? linkFindNeedle(parsedSearch.link[0]) : null;
-  // ⌘O on a full-text result opens the conversation at its best match.
+  // Null while those are still the previous query's: the rows stay, but
+  // nothing jumps to them.
+  const jumpableMatches = currentFullTextMatches(fullText, sessionSearchValue);
+  // ⌘O on a full-text result opens the conversation at its best match — at
+  // the end while the answer on screen is still the previous query's.
   // ⌘O on a plain-search result opens it at the most recent matching
   // prompt, or at the end when the title matched (plainSearchJump).
   const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
     if (!t) return t;
     let jumpTo: JumpTo | null = null;
     if (isFullTextSearch) {
-      const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
-      jumpTo = best ? jumpOf(best, searchLinkNeedle) : null;
+      const best = pickResultSnippets(jumpableMatches?.[t.sessionId]?.snippets ?? [], 1)[0];
+      jumpTo = best ? jumpOf(best, parsedSearch.link[0]) : null;
     } else {
-      jumpTo = plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch));
+      const current = searchSnippetsQueryRef.current === sessionSearchValue;
+      jumpTo = current ? plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch)) : null;
     }
     return jumpTo ? { ...t, jumpTo } : t;
   };
@@ -5650,11 +5663,14 @@ function SwitcherApp() {
                         // hover never opens a row (the list must not reflow
                         // under the pointer), as for the plain-search lines.
                         selected={index === expandedIndex}
-                        linkNeedle={searchLinkNeedle}
-                        onJump={(jumpTo) => {
-                          const t = identityTargetOf(session, customTitles, expiredSessions);
-                          if (t) identityUi.runAction('conversation', { ...t, jumpTo });
-                        }}
+                        searchedLink={parsedSearch.link[0]}
+                        onJump={
+                          jumpableMatches &&
+                          ((jumpTo) => {
+                            const t = identityTargetOf(session, customTitles, expiredSessions);
+                            if (t) identityUi.runAction('conversation', { ...t, jumpTo });
+                          })
+                        }
                         lineStyle={SNIPPET_LINE_STYLE}
                         markerStyle={SNIPPET_MARKER_STYLE}
                         highlightStyle={SEARCH_HIGHLIGHT_STYLE}

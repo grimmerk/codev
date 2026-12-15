@@ -46,36 +46,34 @@ fn ends_url(b: u8) -> bool {
         || b >= 0x7f
 }
 
-/// Every `http://` / `https://` link in the bytes, scheme removed, trailing
-/// sentence punctuation trimmed, lowercased. Pure.
+/// The link at the start of `s` (its scheme already removed): up to the first
+/// byte that ends a URL, without trailing sentence punctuation. Both sides
+/// cut with it — the indexed line (`scan_urls`) and a searched value
+/// (`parse_link_query`) — so a link pasted with its sentence's full stop is
+/// the link the index holds. Pure.
+fn url_body(s: &[u8]) -> &[u8] {
+    let mut body = &s[..s.iter().position(|&b| ends_url(b)).unwrap_or(s.len())];
+    while let Some((b'.' | b',' | b':' | b';' | b'!' | b'?' | b'*' | b'_', rest)) = body.split_last() {
+        body = rest;
+    }
+    body
+}
+
+/// Every `http://` / `https://` link in the bytes (the scheme in any case),
+/// scheme removed, trailing sentence punctuation trimmed, lowercased. Pure.
 pub fn scan_urls(line: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(i) = memchr::memmem::find(&line[from..], b"http") {
-        let at = from + i;
-        let rest = &line[at..];
-        let skip = if rest.starts_with(b"https://") {
-            8
-        } else if rest.starts_with(b"http://") {
-            7
-        } else {
-            from = at + 4;
+    while let Some(i) = memchr::memmem::find(&line[from..], b"://") {
+        let before = &line[from..from + i];
+        let body_start = from + i + 3;
+        from = body_start;
+        let is_scheme = |s: &[u8]| before.len() >= s.len() && before[before.len() - s.len()..].eq_ignore_ascii_case(s);
+        if !is_scheme(b"http") && !is_scheme(b"https") {
             continue;
-        };
-        let body_start = at + skip;
-        let mut end = body_start;
-        while end < line.len() && !ends_url(line[end]) {
-            end += 1;
         }
-        from = end.max(at + 4);
-        let mut body = &line[body_start..end];
-        while let Some(&last) = body.last() {
-            if matches!(last, b'.' | b',' | b':' | b';' | b'!' | b'?' | b'*' | b'_') {
-                body = &body[..body.len() - 1];
-            } else {
-                break;
-            }
-        }
+        let body = url_body(&line[body_start..]);
+        from = body_start + body.len();
         // A host needs a dot or is localhost; `http://` alone is not a link.
         let host_end = body.iter().position(|&b| b == b'/').unwrap_or(body.len());
         let host = &body[..host_end];
@@ -114,6 +112,13 @@ fn ts_of_p(p: &str) -> Option<String> {
     }
 }
 
+/// A pull request or issue number: digits with no leading zero, as GitHub
+/// writes it — `#012` names nothing, so it must not be read as `#12`. The one
+/// rule for links, references and `gh` commands. Pure.
+fn is_gh_number(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('0') && s.bytes().all(|c| c.is_ascii_digit())
+}
+
 fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
     let q = url.split_once('?')?.1;
     q.split(['&', '#']).find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('=')))
@@ -147,10 +152,9 @@ pub fn canonical_keys(link: &str) -> Vec<String> {
     } else if host == "github.com" || host == "www.github.com" {
         if segs.len() >= 4
             && (segs[2] == "pull" || segs[2] == "issues")
-            && !segs[3].is_empty()
-            && segs[3].bytes().all(|c| c.is_ascii_digit())
+            && is_gh_number(segs[3])
         {
-            out.push(format!("gh:{}/{}#{}", segs[0], segs[1], segs[3].trim_start_matches('0')));
+            out.push(format!("gh:{}/{}#{}", segs[0], segs[1], segs[3]));
         }
     }
     out
@@ -174,6 +178,43 @@ const GH_VERBS: &[&str] = &[
     "develop", "lock", "unlock", "pin", "unpin", "transfer", "delete", "status",
 ];
 
+/// Whether a `gh pr|issue <verb>` flag stands alone (`--web`) rather than
+/// taking the next token as its value (gh 2.102's help). A flag not listed
+/// counts as taking one: a number after it is then not read as the pull
+/// request's, which can miss a key but never makes a wrong one. The short
+/// ones depend on the verb: `-c` is `--comments` for `view` and a comment's
+/// text for `close`. Pure.
+fn gh_flag_stands_alone(verb: &str, flag: &str) -> bool {
+    if flag.starts_with("--") {
+        return match flag {
+            "--comment" => verb == "review",
+            _ => matches!(
+                flag,
+                "--admin" | "--allow-escape-sequences" | "--approve" | "--auto" | "--checkout" | "--comments"
+                    | "--conflict-status" | "--create-if-none" | "--delete-branch" | "--delete-last" | "--detach"
+                    | "--disable-auto" | "--edit-last" | "--editor" | "--fail-fast" | "--force" | "--help" | "--list"
+                    | "--merge" | "--name-only" | "--patch" | "--rebase" | "--recurse-submodules"
+                    | "--remove-milestone" | "--remove-parent" | "--remove-type" | "--request-changes" | "--required"
+                    | "--squash" | "--undo" | "--watch" | "--web" | "--yes"
+            ),
+        };
+    }
+    let alone = match verb {
+        "view" => "cw",
+        "diff" | "checks" => "w",
+        "comment" => "ew",
+        "merge" => "dmrs",
+        "close" => "d",
+        "review" => "acr",
+        "checkout" => "f",
+        "status" => "c",
+        "develop" => "cl",
+        _ => "",
+    };
+    // `-sd` is `-s -d`.
+    flag.len() > 1 && flag[1..].chars().all(|c| alone.contains(c))
+}
+
 /// The number a `gh pr|issue <verb> …` command acts on: the first argument
 /// that is a number (`12` or `#12`) and is not a flag's value. Pure.
 fn gh_pr_number(seg: &str) -> Option<String> {
@@ -181,17 +222,19 @@ fn gh_pr_number(seg: &str) -> Option<String> {
     let at = toks.windows(3).position(|w| {
         w[0] == "gh" && (w[1] == "pr" || w[1] == "issue") && GH_VERBS.contains(&w[2])
     })?;
+    let verb = toks[at + 2];
     let mut prev_flag = false;
     for t in &toks[at + 3..] {
         let t = t.trim_matches(|c| c == '\'' || c == '"');
         if t.starts_with('-') {
-            // `--flag value` takes the next token; `--flag=value` does not.
-            prev_flag = !t.contains('=');
+            // `--flag value` takes the next token; `--flag=value` and a flag
+            // with no value do not.
+            prev_flag = !t.contains('=') && !gh_flag_stands_alone(verb, t);
             continue;
         }
         let n = t.strip_prefix('#').unwrap_or(t);
-        if !prev_flag && !n.is_empty() && n.len() <= 7 && n.bytes().all(|c| c.is_ascii_digit()) {
-            return Some(n.trim_start_matches('0').to_string());
+        if !prev_flag && n.len() <= 7 && is_gh_number(n) {
+            return Some(n.to_string());
         }
         prev_flag = false;
     }
@@ -208,7 +251,7 @@ fn gh_repo_flag() -> &'static regex::Regex {
 fn gh_api_path() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
-        regex::Regex::new(r"\bgh\s+api\b[^|;&\n]*?/?repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pulls|issues)/(\d{1,7})\b")
+        regex::Regex::new(r"\bgh\s+api\b[^|;&\n]*?/?repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pulls|issues)/([1-9]\d{0,6})\b")
             .expect("gh api regex")
     })
 }
@@ -226,7 +269,7 @@ pub fn gh_command_keys(command: &str) -> Vec<String> {
             continue;
         }
         for c in gh_api_path().captures_iter(seg) {
-            out.push(format!("gh:{}/{}#{}", c[1].to_ascii_lowercase(), c[2].to_ascii_lowercase(), c[3].trim_start_matches('0')));
+            out.push(format!("gh:{}/{}#{}", c[1].to_ascii_lowercase(), c[2].to_ascii_lowercase(), &c[3]));
         }
         let Some(repo) = gh_repo_flag().captures(seg) else { continue };
         if let Some(n) = gh_pr_number(seg) {
@@ -333,26 +376,31 @@ fn scan_ts(line: &[u8]) -> Vec<String> {
     out
 }
 
-/// Cheap reject: a line with none of these holds no link term.
-pub fn may_hold_link(line: &[u8]) -> bool {
-    memchr::memmem::find(line, b"http").is_some()
-}
-
 /// Calls whose result is waited for: at most this many are remembered.
 const MAX_PENDING_CALLS: usize = 256;
 
 /// Link terms line by line through one transcript, remembering the Slack
 /// calls that named a channel so their RESULT's message timestamps become
 /// `slack:<channel>/<ts>` keys (a channel read returns many messages, each a
-/// thread someone may later paste a link to). The memory starts empty at
-/// each read: a call before the update's start offset and its result after
-/// it are not paired — rare, since a result follows its call within seconds.
+/// thread someone may later paste a link to). An update that ends between a
+/// call and its result hands `into_pending` to the next one (`FileState`),
+/// which continues from it: a live session is updated while its calls run.
 #[derive(Default)]
 pub struct LineLinker {
     pending: Vec<(String, String)>,
 }
 
 impl LineLinker {
+    /// Continue a transcript where an earlier read stopped.
+    pub fn resume(pending: Vec<(String, String)>) -> LineLinker {
+        LineLinker { pending }
+    }
+
+    /// The calls still waiting for their result: `(tool_use_id, channel)`.
+    pub fn into_pending(self) -> Vec<(String, String)> {
+        self.pending
+    }
+
     pub fn terms(&mut self, line: &[u8]) -> Vec<String> {
         let mut result_keys: BTreeSet<String> = BTreeSet::new();
         let mut keys: BTreeSet<String> = BTreeSet::new();
@@ -375,13 +423,11 @@ impl LineLinker {
                 }
             }
         }
-        if may_hold_link(line) {
-            for u in scan_urls(line) {
-                for k in canonical_keys(&u) {
-                    keys.insert(k);
-                }
-                links.insert(u);
+        for u in scan_urls(line) {
+            for k in canonical_keys(&u) {
+                keys.insert(k);
             }
+            links.insert(u);
         }
         let mut out: Vec<String> = result_keys.into_iter().take(MAX_RESULT_KEYS_PER_LINE).collect();
         let kept: BTreeSet<String> = out.iter().cloned().collect();
@@ -413,10 +459,53 @@ pub enum LinkQuery {
     Substring(String),
 }
 
+/// Whether a value with no scheme starts with a host: `example.com/a`,
+/// `localhost:3000`, not `acme/app`. Pure.
+fn starts_with_host(v: &str) -> bool {
+    let host = v.split(['/', '?', '#']).next().unwrap_or("");
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let is_label = |l: &str| !l.is_empty() && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    name == "localhost" || (name.contains('.') && name.split('.').all(is_label))
+}
+
+/// The key of a (lowercased) reference: `slack:<channel>/<ts>`,
+/// `owner/repo#12` or `gh:owner/repo#12`. Pure.
+fn reference_key(v: &str) -> Option<String> {
+    if let Some((c, t)) = v.strip_prefix("slack:").and_then(|r| r.split_once('/')) {
+        if is_channel_id(c) && is_ts(t) {
+            return Some(v.to_string());
+        }
+    }
+    let (repo, n) = v.strip_prefix("gh:").unwrap_or(v).split_once('#')?;
+    let (owner, name) = repo.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/') && is_gh_number(n))
+        .then(|| format!("gh:{owner}/{name}#{n}"))
+}
+
+/// A (trimmed, lowercased) `link:` value without the punctuation of the
+/// sentence it was pasted with. A link (with a scheme, or starting with a
+/// host) or a reference ends where an indexed link does (`url_body`); any
+/// other value is a substring and is kept as typed. `trimLink` in
+/// src/search-result-snippets.ts is the same rule for the Find box, and
+/// `fixtures/link-value-cases.json` tests both. Pure.
+fn cut_link_value(v: &str) -> &str {
+    let scheme = ["https://", "http://"].iter().find(|s| v.starts_with(*s)).map_or(0, |s| s.len());
+    let cut = &v[..scheme + url_body(&v.as_bytes()[scheme..]).len()];
+    if scheme > 0 || starts_with_host(cut) || reference_key(cut).is_some() {
+        cut
+    } else {
+        v
+    }
+}
+
 /// Parse one `link:` value. Pure.
 pub fn parse_link_query(raw: &str) -> LinkQuery {
-    let v = raw.trim().to_ascii_lowercase();
-    let body = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://")).unwrap_or(&v);
+    let lower = raw.trim().to_ascii_lowercase();
+    let v = cut_link_value(&lower);
+    let body = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://")).unwrap_or(v);
     // Cut as the indexed links are (`scan_urls`), or a pasted link longer
     // than that would match nothing.
     let mut end = body.len().min(MAX_LINK_LEN);
@@ -433,24 +522,11 @@ pub fn parse_link_query(raw: &str) -> LinkQuery {
         }
         return LinkQuery::Keys(keys);
     }
-    if let Some((c, t)) = v.strip_prefix("slack:").and_then(|r| r.split_once('/')) {
-        if is_channel_id(c) && is_ts(t) {
-            return LinkQuery::Keys(vec![v.clone()]);
-        }
-    }
-    // owner/repo#12 (also gh:owner/repo#12)
-    let r = v.strip_prefix("gh:").unwrap_or(&v);
-    if let Some((repo, n)) = r.split_once('#') {
-        let mut parts = repo.split('/');
-        let (o, rp, extra) = (parts.next(), parts.next(), parts.next());
-        if let (Some(o), Some(rp), None) = (o, rp, extra) {
-            if !o.is_empty() && !rp.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) {
-                return LinkQuery::Keys(vec![format!("gh:{o}/{rp}#{}", n.trim_start_matches('0'))]);
-            }
-        }
+    if let Some(key) = reference_key(v) {
+        return LinkQuery::Keys(vec![key]);
     }
     // A bare ts with a dot (`1733812345.123456`) or a `p…` id: both forms.
-    if let Some(ts) = ts_of_p(&v) {
+    if let Some(ts) = ts_of_p(v) {
         return LinkQuery::Substring(ts);
     }
     // Without its scheme: the indexed links have none.
@@ -608,6 +684,62 @@ mod tests {
     }
 
     #[test]
+    fn a_scheme_in_any_case_starts_a_link() {
+        assert_eq!(
+            scan_urls(br#"{"t":"HTTPS://GitHub.com/acme/app/pull/12 and Http://example.com/A"}"#),
+            vec!["github.com/acme/app/pull/12", "example.com/a"]
+        );
+        assert!(scan_urls(b"ftp://example.com/a and s3://example.com/b and ://example.com").is_empty());
+        assert_eq!(link_terms(b"see HTTPS://github.com/acme/app/pull/12")[0], "gh:acme/app#12");
+    }
+
+    #[test]
+    fn a_link_pasted_with_its_punctuation_is_the_indexed_link() {
+        let key = LinkQuery::Keys(vec!["gh:acme/app#12".into()]);
+        for q in [
+            "https://github.com/acme/app/pull/12.",
+            "HTTPS://github.com/acme/app/pull/12),",
+            "github.com/acme/app/pull/12!",
+            "acme/app#12,",
+        ] {
+            assert_eq!(parse_link_query(q), key, "{q}");
+        }
+        let thread = "https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456.";
+        assert_eq!(parse_link_query(thread), LinkQuery::Keys(vec!["slack:c01abcdef/1733812345.123456".into()]));
+        // The same cut as the indexed side, whatever the link.
+        for written in ["https://docs.example.com/a/b?x=1.", "https://docs.example.com/a/b*).", "https://docs.example.com/a/b\u{ff0c}and"] {
+            let LinkQuery::Substring(q) = parse_link_query(written) else { panic!("{written}") };
+            assert_eq!(scan_urls(format!("see {written}").as_bytes()), vec![q], "{written}");
+        }
+        // A host alone is a link too.
+        assert_eq!(parse_link_query("example.com."), LinkQuery::Substring("example.com".into()));
+        // A bare word being typed keeps its last character.
+        assert_eq!(parse_link_query("acme_"), LinkQuery::Substring("acme_".into()));
+    }
+
+    #[test]
+    fn a_link_value_is_cut_as_the_shared_cases_say() {
+        // src/search-result-snippets.test.ts runs the same file on `trimLink`.
+        let cases: Vec<[String; 2]> =
+            serde_json::from_str(include_str!("../fixtures/link-value-cases.json")).unwrap();
+        assert!(!cases.is_empty());
+        for [value, cut] in &cases {
+            assert_eq!(cut_link_value(value), cut, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_number_with_a_leading_zero_names_no_pull_request() {
+        assert!(canonical_keys("github.com/acme/app/pull/012").is_empty());
+        assert!(canonical_keys("github.com/acme/app/pull/0").is_empty());
+        assert!(matches!(parse_link_query("acme/app#012"), LinkQuery::Substring(_)));
+        assert!(matches!(parse_link_query("acme/app#0"), LinkQuery::Substring(_)));
+        assert!(gh_command_keys("gh pr view 012 --repo acme/app").is_empty());
+        assert!(gh_command_keys("gh api repos/acme/app/pulls/012").is_empty());
+        assert_eq!(parse_link_query("acme/app#120"), LinkQuery::Keys(vec!["gh:acme/app#120".into()]));
+    }
+
+    #[test]
     fn slack_thread_link_yields_message_and_thread_keys() {
         let k = canonical_keys("acme.slack.com/archives/c01abcdef/p1733812399000200?thread_ts=1733812345.123456&cid=c01abcdef");
         assert_eq!(k, vec!["slack:c01abcdef/1733812399.000200", "slack:c01abcdef/1733812345.123456"]);
@@ -724,6 +856,31 @@ mod tests {
         assert_eq!(gh_command_keys("gh pr checks 12 --repo=acme/app"), vec!["gh:acme/app#12"]);
         assert_eq!(gh_command_keys("gh api repos/acme/app/pulls/12/comments --paginate"), vec!["gh:acme/app#12"]);
         assert_eq!(gh_command_keys("gh api -X PATCH /repos/acme/app/issues/3"), vec!["gh:acme/app#3"]);
+    }
+
+    #[test]
+    fn a_gh_flag_without_a_value_does_not_hide_the_number() {
+        for c in [
+            "gh pr view --web 12 -R acme/app",
+            "gh pr view -c 12 -R acme/app",
+            "gh pr merge --squash --delete-branch 12 -R acme/app",
+            "gh pr merge -sd 12 -R acme/app",
+            "gh pr review --comment 12 -R acme/app",
+            "gh pr checks --watch --interval 30 12 -R acme/app",
+        ] {
+            assert_eq!(gh_command_keys(c), vec!["gh:acme/app#12"], "{c}");
+        }
+        // The same letters take a value under another verb, and an unknown
+        // flag is taken to have one.
+        for c in [
+            "gh pr checks --interval 30 -R acme/app",
+            "gh pr close -c 12 -R acme/app",
+            "gh pr close --comment 12 -R acme/app",
+            "gh issue edit -m 12 -R acme/app",
+            "gh pr view --someday 12 -R acme/app",
+        ] {
+            assert!(gh_command_keys(c).is_empty(), "{c}");
+        }
     }
 
     #[test]

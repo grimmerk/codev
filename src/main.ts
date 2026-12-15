@@ -128,7 +128,7 @@ import {
   readAllStatuses,
   watchStatusDir,
   scanInitialStatuses,
-  writeStatusFile,
+  settleScannedStatuses,
   cleanupStaleStatuses,
   readVSCodeIndex,
   SessionStatus,
@@ -139,7 +139,7 @@ import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
-import { deliverReply, setReplyDeps } from './session-reply';
+import { codevPtyAccess, deliverReply, setReplyDeps } from './session-reply';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
@@ -158,6 +158,7 @@ import {
 } from './transcript-index-service';
 import { isLaunchTerminal } from './launch-terminals';
 import { planTermRun, shellSettled, TermRunResult } from './term-run';
+import { SURFACE } from './ui-tokens';
 import {
   runTranscriptArchiveNow,
   setTranscriptArchiveEnabled,
@@ -622,7 +623,8 @@ const createAIAssistantWindow = (): BrowserWindow => {
     fullscreenable: false,
     resizable: true,
     // Solid background
-    backgroundColor: '#2d2d2d', // Pre-paint with background color
+    // Painted before the page loads: the same colour as ai-assistant.html.
+    backgroundColor: SURFACE.base,
     opacity: 1.0,
     // Always on top to ensure visibility
     alwaysOnTop: true,
@@ -3175,11 +3177,9 @@ ipcMain.handle('get-session-statuses', async () => {
       if (isDebug) {
         console.log('[session-status] scan results:', Array.from(scanned.entries()));
       }
-      scanned.forEach((v, k) => {
-        obj[k] = { status: v, timestamp: Math.floor(Date.now() / 1000) };
-        // Persist scanned status to file so fs.watch treats all statuses uniformly
-        if (!INSTANCE_NAME) writeStatusFile(k, v as string);
-      });
+      // Persist scanned statuses to files so fs.watch treats all statuses
+      // uniformly; one a hook wrote during the scan wins, on disk and here.
+      settleScannedStatuses(scanned, !INSTANCE_NAME).forEach((v, k) => { obj[k] = v; });
     }
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
@@ -4025,19 +4025,12 @@ ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) 
 // The pty half of reply delivery: CodeV's own Term tab lives in this file.
 setReplyDeps(
   createReplyDeps({
-    codevPtyTty: () => {
-      const name = ptyProcess?.ptsName;
-      return typeof name === 'string' && name ? name.replace(/^\/dev\//, '') : null;
-    },
-    writeCodevPty: (data: string) => {
-      if (!ptyProcess) return false;
-      ptyProcess.write(data);
-      return true;
-    },
+    ...codevPtyAccess(() => ptyProcess),
     runInCodevPty: async (command: string) => {
       // Never interrupt a claude already running in the Term tab (the
       // new-session launcher Ctrl-C's it; a reply must not).
-      const name = ptyProcess?.ptsName;
+      const looked = ptyProcess;
+      const name = looked?.ptsName;
       if (typeof name === 'string' && name) {
         try {
           const { execFileSync } = require('child_process');
@@ -4052,11 +4045,13 @@ setReplyDeps(
         // the tab's foreground process, which may be an editor, a REPL, ssh
         // or a claude pgrep does not know by name (tty-foreground.ts).
         try {
-          const shellPid = ptyProcess?.pid;
+          const shellPid = looked.pid;
           if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
         } catch {
           return false;
         }
+        // Respawned during the check: what was checked is not what is there.
+        if (ptyProcess && ptyProcess !== looked) return false;
       }
       showSwitcherWindow();
       switcherWindow?.webContents.send('switch-to-terminal');

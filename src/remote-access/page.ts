@@ -152,7 +152,10 @@ export const PAGE_JS = `
   var PAGE = 30;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {} };
+  // loaded: the opened session's detail has arrived; nothing is sent before.
+  // drafts: text typed and not sent, by session id. The box is one element for
+  // every session, so leaving a session takes its text out of the box.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -286,6 +289,7 @@ export const PAGE_JS = `
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
       state.replyAvailable = !!r.data.replyAvailable;
       state.expired = r.data.expired === true;
+      state.loaded = true;
       state.error = ''; state.lastOk = Date.now();
       var msgs = r.data.messages || [];
       var last = msgs[msgs.length - 1];
@@ -301,8 +305,9 @@ export const PAGE_JS = `
     // and not archived) could only be resumed, and that would fail.
     var on = state.replyAvailable && !state.expired;
     $('replyText').disabled = !on;
-    $('replySend').disabled = !on || state.busy;
-    $('replyConfirmBtn').disabled = !on || state.busy;
+    $('replySend').disabled = !on || !state.loaded || state.busy;
+    $('replyConfirmBtn').disabled = !on || !state.loaded || state.busy;
+    if (!state.loaded) return;
     if (!state.replyAvailable) $('replyNote').textContent = 'Replying is not available in this build.';
     else if (state.expired) $('replyNote').textContent = 'Claude Code cleaned up this session\u2019s transcript, so it cannot be resumed \u2014 no reply.';
     else if ($('replyNote').dataset.kind !== 'result') $('replyNote').textContent = '';
@@ -312,14 +317,19 @@ export const PAGE_JS = `
     var m = /^#s=([0-9a-fA-F-]+)$/.exec(location.hash);
     var id = m ? m[1] : null;
     if (id === state.id) return;
-    state.id = id; state.limit = PAGE; state.detailKey = ''; state.expired = false;
+    var box = $('replyText');
+    if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
+    if (id && state.drafts[id]) box.value = state.drafts[id];
+    state.id = id; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
     $('listView').hidden = !!id;
     $('detailView').hidden = !id;
     $('replyBar').hidden = !id;
     $('back').hidden = !id;
     $('replyNote').textContent = ''; delete $('replyNote').dataset.kind;
     clearPending();
+    setReplyState();
     if (id) {
+      autoGrow();
       $('msgs').textContent = ''; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {
@@ -344,15 +354,19 @@ export const PAGE_JS = `
   // confirms) or 'resume' on the second.
   function sendReply(text, confirm, confirmState) {
     var id = state.id;
-    if (!text.trim() || !id || state.busy || state.expired) return Promise.resolve();
+    if (!text.trim() || !id || state.busy || state.expired || !state.loaded) return Promise.resolve();
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var body = { id: id, text: text };
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
-      if (id !== state.id) return;
       var d = r.data || {};
+      if (id !== state.id) {
+        // Sent after the person moved on: its kept draft is no longer one.
+        if (d.ok && state.drafts[id] === text) delete state.drafts[id];
+        return;
+      }
       var ask = !d.ok && CONFIRM_OF[d.via];
       if (ask) {
         // Not sent: CodeV wants a second, explicit tap. Say why, plainly.

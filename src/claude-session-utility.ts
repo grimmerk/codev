@@ -450,7 +450,7 @@ export const searchClaudeSessions = (
         promptCount: sessionPrompts.length,
         hits,
         lastHit,
-        matchedAt: hits.reduce((m, h) => Math.max(m, h.at), 0),
+        matchedAt: hits.reduce((m, h) => Math.max(m, h.at), lastHit?.at ?? 0),
         reasons,
       };
     }

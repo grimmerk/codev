@@ -46,8 +46,9 @@ export const toggleTab = (current: SwitcherTab, showProjects: boolean): Switcher
 };
 
 /**
- * The tab a window opens on. A default of Projects with Projects hidden
- * opens Sessions instead, so a hidden tab is never the first thing seen.
+ * The tab a window opens on, and the tab to be on after the setting changes.
+ * Projects with Projects hidden becomes Sessions, so a hidden tab is never the
+ * first thing seen, and hiding Projects while on it leaves it.
  */
 export const startTab = (requested: SwitcherTab, showProjects: boolean): SwitcherTab =>
   requested === 'projects' && !showProjects ? 'sessions' : requested;
