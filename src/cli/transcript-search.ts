@@ -119,6 +119,7 @@ export const searchArgs = (
   query: string,
   limit: number,
   snippets = 3,
+  links: string[] = [],
 ): string[] => [
   'search',
   '--index',
@@ -127,6 +128,8 @@ export const searchArgs = (
   String(limit),
   '--snippets',
   String(snippets),
+  // codev-index takes the next argument as the value, whatever it starts with.
+  ...links.flatMap((l) => ['--link', l]),
   '--json',
   // After `--`, a query word that starts with dashes is still a word.
   '--',

@@ -112,6 +112,16 @@ export interface ParsedQuery {
    */
   text: string[];
   /**
+   * `link:` values (lowercased): a link to find ANYWHERE in a transcript —
+   * prose, tool calls and tool results — through the same index's `links`
+   * field (native/codev-index/src/links.rs). A pasted Slack or GitHub link,
+   * or `owner/repo#N`, matches exactly (a Slack thread read through a tool
+   * call, with no URL in the transcript, included); anything else is a
+   * substring (`link:slack`, `link:C0123ABCD`). Like `text:`, a separate
+   * result mode.
+   */
+  link: string[];
+  /**
    * Terms recognised as operators whose value could not be used
    * (`after:soon`, `has:tea`, `title:`). Dropped from matching and reported,
    * so the search box can say so rather than silently ignoring them.
@@ -126,11 +136,17 @@ export const emptyQuery = (): ParsedQuery => ({
   has: [],
   is: [],
   text: [],
+  link: [],
   ignored: [],
 });
 
 /** Does the query ask the full-text index (`text:`)? Then results come from it. */
-export const hasFullText = (q: ParsedQuery): boolean => q.text.length > 0;
+export const hasFullText = (q: ParsedQuery): boolean =>
+  q.text.length > 0 || q.link.length > 0;
+
+/** The `link:` values the index binary gets, one `--link` each. Pure. */
+export const linkValuesOf = (q: ParsedQuery): string[] =>
+  q.link.map((v) => v.replace(/"/g, '').trim()).filter(Boolean);
 
 /**
  * The query the index binary runs: every `text:` value, ANDed; a value with
@@ -295,6 +311,7 @@ const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'after',
   'before',
   'text',
+  'link',
 ]);
 
 /** Is this token itself an operator (`is:live`), rather than a plain value? */
@@ -343,6 +360,14 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
   for (let i = 0; i < tokens.length; i++) {
     const raw = tokens[i].text;
     const token = raw.toLowerCase();
+    // `link:<url>` first: a pasted GitHub link is the VALUE here, not a PR
+    // reference of its own.
+    if (token.startsWith('link:') && token.length > 'link:'.length) {
+      const v = token.slice('link:'.length).replace(/"/g, '').trim();
+      if (v) q.link.push(v);
+      else q.ignored.push(raw);
+      continue;
+    }
     const pr = parsePrRef(token);
     if (pr) {
       q.prRefs.push(pr);
@@ -383,6 +408,10 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
       else q.ignored.push(shown);
     } else if (key === 'text') {
       if (value.replace(/"/g, '').trim()) q.text.push(value);
+      else q.ignored.push(shown);
+    } else if (key === 'link') {
+      // Only `link: <value>` (with a space) reaches here.
+      if (value.replace(/"/g, '').trim()) q.link.push(value.replace(/"/g, '').trim());
       else q.ignored.push(shown);
     } else if (key === 'after' || key === 'before') {
       const t = parseQueryDate(value, now);
@@ -637,14 +666,15 @@ export const mainSideQuery = (q: ParsedQuery): ParsedQuery => ({
 
 /**
  * The part of a `text:` query the main side judges after the index answered:
- * the main-side part without the `text:` terms (the index already applied
- * them). `group:` is left out with `is:`: the main side has no pin store, so
- * a `group:` term there failed every session and `text:retry group:work`
- * found nothing.
+ * the main-side part without the `text:` and `link:` terms (the index already
+ * applied them). `group:` is left out with `is:`: the main side has no pin
+ * store, so a `group:` term there failed every session and
+ * `text:retry group:work` found nothing.
  */
 export const fullTextSideQuery = (q: ParsedQuery): ParsedQuery => ({
   ...mainSideQuery(q),
   text: [],
+  link: [],
 });
 
 /**
@@ -786,6 +816,9 @@ const capContext = (s: string | undefined): string | undefined => {
     : `${points.slice(0, CONTEXT_CAP).join('')}…`;
 };
 
+/** How many prompt hits a row carries (`findPromptHits`). */
+export const PROMPT_HITS_LIMIT = 20;
+
 /**
  * EVERY prompt a query hits, in order, up to `limit` — `findPromptMatch`
  * returns only the first, which is why a session with twelve hits used to
@@ -799,23 +832,55 @@ export const findPromptHits = (
   wordsLower: string[],
   prRefs: PrRef[] = [],
   repos?: string[],
-  limit = 20,
+  limit = PROMPT_HITS_LIMIT,
 ): PromptHit[] => {
   const hits: PromptHit[] = [];
   for (let i = 0; i < prompts.length && hits.length < limit; i++) {
-    // A wide snippet: the row caps it to its width (#148), so a wider
-    // window shows more of the sentence rather than the same 80 characters.
-    const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
-    if (!one) continue;
-    hits.push({
-      promptIndex: i,
-      snippet: one.snippet,
-      at: times[i] ?? 0,
-      before: capContext(i > 0 ? prompts[i - 1] : undefined),
-      after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
-    });
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) hits.push(hit);
   }
   return hits;
+};
+
+/** Prompt `i` as a hit, or null when the query does not hit it. */
+const promptHitAt = (
+  prompts: string[],
+  times: number[],
+  i: number,
+  wordsLower: string[],
+  prRefs: PrRef[],
+  repos?: string[],
+): PromptHit | null => {
+  // A wide snippet: the row caps it to its width (#148), so a wider
+  // window shows more of the sentence rather than the same 80 characters.
+  const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
+  if (!one) return null;
+  return {
+    promptIndex: i,
+    snippet: one.snippet,
+    at: times[i] ?? 0,
+    before: capContext(i > 0 ? prompts[i - 1] : undefined),
+    after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
+  };
+};
+
+/**
+ * The LAST prompt a query hits (`findPromptHits` stops at its limit, so its
+ * last hit is not the most recent one in a long session), read from the
+ * end. Null when none. Pure.
+ */
+export const findLastPromptHit = (
+  prompts: string[],
+  times: number[],
+  wordsLower: string[],
+  prRefs: PrRef[] = [],
+  repos?: string[],
+): PromptHit | null => {
+  for (let i = prompts.length - 1; i >= 0; i--) {
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) return hit;
+  }
+  return null;
 };
 
 /** Which fields of a target a query touched — the answer to "why is this row here" (issue #141). */

@@ -45,10 +45,13 @@ import {
 import {
   compileQuery,
   explainMatch,
+  findLastPromptHit,
   findPromptHits,
+  PROMPT_HITS_LIMIT,
   fullTextQueryOf,
   fullTextSideQuery,
   hasFullText,
+  linkValuesOf,
   isEmptyQuery,
   mainSideQuery,
   MatchField,
@@ -278,6 +281,8 @@ export interface SessionSearchMatch extends PromptMatch {
   promptCount: number;
   /** Every hit (up to 20), first one mirrored in the fields above. */
   hits: PromptHit[];
+  /** The most recent hit (beyond the first 20 when there are more): where ⌘O opens. */
+  lastHit?: PromptHit;
   /** Epoch ms of the latest hit — what "sort by match" orders on. */
   matchedAt: number;
   /** Which fields matched, for the "why is this row here" marker (#141). */
@@ -431,6 +436,12 @@ export const searchClaudeSessions = (
     );
     if (hits.length > 0 || reasons.length > 0) {
       const first = hits[0];
+      // Only past the limit is the last hit elsewhere: read it from the end.
+      const lastHit =
+        hits.length >= PROMPT_HITS_LIMIT
+          ? (findLastPromptHit(sessionPrompts, promptTimesBySession.get(id) || [], needles, parsed.prRefs, repos) ??
+            hits[hits.length - 1])
+          : hits[hits.length - 1];
       snippets[id] = {
         promptIndex: first?.promptIndex ?? -1,
         snippet: first?.snippet ?? '',
@@ -438,6 +449,7 @@ export const searchClaudeSessions = (
           !!first && first.promptIndex === sessionPrompts.length - 1,
         promptCount: sessionPrompts.length,
         hits,
+        lastHit,
         matchedAt: hits.reduce((m, h) => Math.max(m, h.at), 0),
         reasons,
       };
@@ -449,6 +461,7 @@ export const searchClaudeSessions = (
 export interface FullTextSessionMatch {
   score: number;
   hits: number;
+  hitsByField?: FullTextSession['hitsByField'];
   lastHitAt: string | null;
   snippets: FullTextSession['snippets'];
 }
@@ -479,6 +492,7 @@ export const searchTranscriptSessions = async (
   runIndex: (
     q: string,
     limit: number,
+    links: string[],
   ) => Promise<
     | { ok: true; result: FullTextResult }
     | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string }
@@ -487,9 +501,9 @@ export const searchTranscriptSessions = async (
 ): Promise<TranscriptSearchResponse> => {
   const parsed = parseQuery(query);
   if (!hasFullText(parsed)) {
-    return { ok: false, reason: 'error', message: 'no text: term in the query' };
+    return { ok: false, reason: 'error', message: 'no text: or link: term in the query' };
   }
-  const outcome = await runIndex(fullTextQueryOf(parsed), limit);
+  const outcome = await runIndex(fullTextQueryOf(parsed), limit, linkValuesOf(parsed));
   if (outcome.ok === false) return outcome;
   const res = outcome.result;
   ensureEnrichmentLoaded();
@@ -526,6 +540,7 @@ export const searchTranscriptSessions = async (
     matches[s.sessionId] = {
       score: hit.score,
       hits: hit.hits,
+      hitsByField: hit.hitsByField,
       lastHitAt: hit.lastHitAt,
       snippets: hit.snippets,
     };

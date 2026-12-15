@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::{Column, StrColumn};
-use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, RegexQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value as _, FAST, STORED, STRING,
 };
@@ -30,13 +30,14 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{DocAddress, DocId, Index, IndexWriter, Score, SegmentOrdinal, SegmentReader, TantivyDocument, Term};
 
-use crate::extract::{extract_line, may_hold_message};
+use crate::extract::{extract_line, may_hold_message, parse_line, Extracted};
+use crate::links::{canonical_keys, link_context, parse_link_query, written_matches, LineLinker, LinkQuery};
 use crate::time::parse_iso_ms;
 use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 6;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -56,6 +57,8 @@ struct Fields {
     ts_iso: Field,
     offset: Field,
     text: Field,
+    links: Field,
+    links_key: Field,
 }
 
 fn build_schema() -> (Schema, Fields) {
@@ -77,8 +80,15 @@ fn build_schema() -> (Schema, Fields) {
         ts: b.add_i64_field("ts", FAST | STORED),
         ts_iso: b.add_text_field("ts_iso", STORED),
         // Byte offset of the line in its transcript, for a later "jump to".
-        offset: b.add_u64_field("offset", STORED),
+        // FAST too: link hits are listed in line order (`BySession`).
+        offset: b.add_u64_field("offset", FAST | STORED),
         text: b.add_text_field("text", text_opts),
+        // Link terms of the line (links.rs), each one whole and lowercased;
+        // a document holds either `text` (a message) or `links`.
+        links: b.add_text_field("links", STRING | STORED),
+        // A link document's identity (`link_line_key`): repeats of one line
+        // are counted once.
+        links_key: b.add_u64_field("links_key", FAST),
     };
     (b.build(), f)
 }
@@ -95,6 +105,8 @@ fn fields_of(schema: &Schema) -> Res<Fields> {
         ts_iso: g("ts_iso")?,
         offset: g("offset")?,
         text: g("text")?,
+        links: g("links")?,
+        links_key: g("links_key")?,
     })
 }
 
@@ -326,6 +338,7 @@ struct Outcome {
     state: FileState,
     kind: Kind,
     added: u64,
+    links_added: u64,
     fork_skipped: u64,
     bytes_read: u64,
 }
@@ -609,7 +622,8 @@ fn index_file(
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-    let (mut added, mut fork_skipped) = (0u64, 0u64);
+    let mut linker = LineLinker::default();
+    let (mut added, mut links_added, mut fork_skipped) = (0u64, 0u64, 0u64);
     loop {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf).map_err(err("read transcript"))?;
@@ -629,41 +643,67 @@ fn index_file(
         tail_len = tail.len() as u32;
         tail_hash = fnv1a(tail);
         let line = if ended { &buf[..buf.len() - 1] } else { &buf[..] };
-        if !may_hold_message(line) {
+        // Links come from the WHOLE line of a conversation record — tool
+        // inputs and results too (links.rs) — and from a prompt queued while
+        // Claude was busy; a message only from what was said (extract.rs).
+        let holds_message = may_hold_message(line);
+        let queued = memchr::memmem::find(line, b"\"queued_command\"").is_some();
+        if !holds_message && !queued {
             continue;
         }
-        let text = String::from_utf8_lossy(line);
-        let e = extract_line(&text);
+        let e = parse_line(&String::from_utf8_lossy(line));
+        let links = if links_allowed(&e) { linker.terms(line) } else { Vec::new() };
         if project.is_empty() {
-            if let Some(cwd) = e.cwd {
-                project = cwd;
+            if let Some(cwd) = &e.cwd {
+                project = cwd.clone();
             }
         }
-        let Some(m) = e.message else { continue };
+        if e.message.is_none() && links.is_empty() {
+            continue;
+        }
         // A /branch copy of a session whose transcript is on disk: that
-        // session's own documents hold this message. (Not an archived copy:
-        // it can predate the message, so it is no evidence of holding it.)
+        // session's own documents hold this line. (Not an archived copy:
+        // it can predate the line, so it is no evidence of holding it.)
         if let Some(parent) = &e.forked_from {
             if parent != &c.session_id && disk_ids.contains(parent) {
                 if !fork_parents.contains(parent) {
                     fork_parents.push(parent.clone());
                 }
-                fork_skipped += 1;
+                if e.message.is_some() {
+                    fork_skipped += 1;
+                }
                 continue;
             }
         }
-        let mut doc = TantivyDocument::default();
-        doc.add_text(f.path, &c.path);
-        doc.add_text(f.session_id, &c.session_id);
-        doc.add_text(f.account, &c.account);
-        doc.add_text(f.project, &project);
-        doc.add_text(f.role, m.role);
-        doc.add_i64(f.ts, parse_iso_ms(&m.timestamp).unwrap_or(0));
-        doc.add_text(f.ts_iso, &m.timestamp);
-        doc.add_u64(f.offset, line_offset);
-        doc.add_text(f.text, &m.text);
-        writer.add_document(doc).map_err(err("add document"))?;
-        added += 1;
+        let base = |role: &str, timestamp: &str| {
+            let mut doc = TantivyDocument::default();
+            doc.add_text(f.path, &c.path);
+            doc.add_text(f.session_id, &c.session_id);
+            doc.add_text(f.account, &c.account);
+            doc.add_text(f.project, &project);
+            doc.add_text(f.role, role);
+            doc.add_i64(f.ts, parse_iso_ms(timestamp).unwrap_or(0));
+            doc.add_text(f.ts_iso, timestamp);
+            doc.add_u64(f.offset, line_offset);
+            doc
+        };
+        if let Some(m) = &e.message {
+            let mut doc = base(m.role, &m.timestamp);
+            doc.add_text(f.text, &m.text);
+            writer.add_document(doc).map_err(err("add document"))?;
+            added += 1;
+        }
+        if !links.is_empty() {
+            let timestamp = e.timestamp.clone().or_else(|| timestamp_of_line(line)).unwrap_or_default();
+            let role = link_role(line, &e);
+            let mut doc = base(role, &timestamp);
+            for l in &links {
+                doc.add_text(f.links, l);
+            }
+            doc.add_u64(f.links_key, link_line_key(role, &links, e.message.as_ref().map(|m| m.text.as_str())));
+            writer.add_document(doc).map_err(err("add document"))?;
+            links_added += 1;
+        }
     }
     messages += added;
     Ok(Outcome {
@@ -684,9 +724,75 @@ fn index_file(
         },
         kind,
         added,
+        links_added,
         fork_skipped,
         bytes_read: seen - start,
     })
+}
+
+/// Which records may hold links: the conversation — user and assistant
+/// records, their tool calls and tool results included — and a prompt queued
+/// while Claude was busy (an `attachment` of type `queued_command`; the
+/// conversation view does not show it, but you wrote it). Everything else
+/// is left out on purpose: the loaded CLAUDE.md and memory (`instructions`,
+/// `nested_memory`), skill and tool listings, MCP instructions, the API
+/// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
+/// and compact-summary user records. Most of them are in nearly every
+/// transcript, so a link written in CLAUDE.md matched every session. One
+/// kind of `isMeta` record is kept: a message another session sent in
+/// (`origin.kind` `peer`), which is how a session is often handed a link;
+/// skill bodies and other injected text stay out. Pure.
+fn links_allowed(e: &Extracted) -> bool {
+    match e.record_type.as_deref() {
+        Some("user") => !e.is_compact && (!e.is_meta || e.origin_kind.as_deref() == Some("peer")),
+        Some("assistant") => !e.is_compact,
+        Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
+        _ => false,
+    }
+}
+
+/// Where a link line came from (`links_allowed` lines only): `peer` for a
+/// message another session sent (directly, or queued), `other` for a queued
+/// task notification, and a prompt you queued is yours (`user`). Pure.
+fn link_role(line: &[u8], e: &Extracted) -> &'static str {
+    let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
+    match e.record_type.as_deref() {
+        Some("user") if e.origin_kind.as_deref() == Some("peer") => "peer",
+        Some("user") if has(b"\"type\":\"tool_result\"") => "tool_result",
+        Some("user") => "user",
+        Some("attachment") if e.attachment_mode.as_deref() == Some("task-notification") => "other",
+        Some("attachment") if e.attachment_origin_kind.as_deref() == Some("peer") => "peer",
+        Some("attachment") => "user",
+        Some("assistant") if has(b"\"type\":\"tool_use\"") => "tool_use",
+        Some("assistant") => "assistant",
+        _ => "other",
+    }
+}
+
+/// One link line's identity, so a session's repeats of the same line (the
+/// same link in the same words, a tool re-run with the same result's links)
+/// count once: its role, its link terms and, for a message, its text. Pure.
+fn link_line_key(role: &str, terms: &[String], text: Option<&str>) -> u64 {
+    let mut b: Vec<u8> = Vec::new();
+    b.extend_from_slice(role.as_bytes());
+    for t in terms {
+        b.push(0);
+        b.extend_from_slice(t.as_bytes());
+    }
+    b.push(1);
+    b.extend_from_slice(text.unwrap_or("").as_bytes());
+    fnv1a(&b)
+}
+
+/// The record's `timestamp`, read from the bytes of a line that is not
+/// parsed: the LAST unescaped `"timestamp":"` key (Claude Code writes the
+/// record's own one after its payload). Pure.
+fn timestamp_of_line(line: &[u8]) -> Option<String> {
+    let key = b"\"timestamp\":\"";
+    let at = memchr::memmem::rfind(line, key)? + key.len();
+    let end = at + memchr::memchr(b'"', &line[at..])?;
+    let v = std::str::from_utf8(&line[at..end]).ok()?;
+    (v.len() <= 40).then(|| v.to_string())
 }
 
 /// A file lock held for the life of the value.
@@ -846,7 +952,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                 "new": 0, "appended": 0, "reindexed": 0, "deleted": 0, "keptFromArchive": 0,
                 "unscanned": unscanned.0.len(),
             },
-            "messagesAdded": 0, "bytesRead": 0, "commits": 0,
+            "messagesAdded": 0, "linkDocsAdded": 0, "bytesRead": 0, "commits": 0,
             "tookMs": t0.elapsed().as_millis() as u64,
         }));
     }
@@ -868,7 +974,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
         .and_then(|d| t0.checked_add(d));
     let stopped = AtomicBool::new(false);
     let (mut n_new, mut n_app, mut n_re) = (0usize, 0usize, 0usize);
-    let (mut added, mut forks, mut bytes) = (0u64, 0u64, 0u64);
+    let (mut added, mut links_added, mut forks, mut bytes) = (0u64, 0u64, 0u64, 0u64);
     let mut commits = 0usize;
     let mut failures: Vec<Value> = Vec::new();
     let mut remaining = work.len();
@@ -909,6 +1015,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
                         Kind::Reindex => n_re += 1,
                     }
                     added += o.added;
+                    links_added += o.links_added;
                     forks += o.fork_skipped;
                     bytes += o.bytes_read;
                     state.files.insert(o.path, o.state);
@@ -950,7 +1057,7 @@ pub fn update(opts: &UpdateOpts) -> Res<Value> {
             "unscanned": unscanned.0.len(),
         },
         "failures": failures,
-        "messagesAdded": added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
+        "messagesAdded": added, "linkDocsAdded": links_added, "forkCopiesSkipped": forks, "bytesRead": bytes, "commits": commits,
         "tookMs": t0.elapsed().as_millis() as u64,
     }))
 }
@@ -1019,36 +1126,72 @@ fn build_query(text: Field, q: &str) -> (Option<Box<dyn Query>>, Vec<String>) {
     }
 }
 
+/// One kept hit: its score, address and line offset, and for a link line
+/// its `links_key`.
+#[derive(Clone, Copy)]
+struct Hit {
+    score: Score,
+    addr: DocAddress,
+    offset: u64,
+    key: Option<u64>,
+}
+
 #[derive(Clone)]
 struct Agg {
     best: Score,
     hits: u32,
-    top: Vec<(Score, DocAddress)>,
+    top: Vec<Hit>,
     first_ts: i64,
     last_ts: i64,
+    /// Link parts only (`BySession::links`): the `links_key` of every line
+    /// counted, so a repeated line counts once; `top` is kept in line order.
+    seen: Option<HashSet<u64>>,
 }
 
 impl Agg {
-    fn add(&mut self, score: Score, addr: DocAddress, ts: i64, keep: usize) {
+    fn new(links: bool) -> Agg {
+        Agg { best: 0.0, hits: 0, top: Vec::new(), first_ts: 0, last_ts: 0, seen: links.then(HashSet::new) }
+    }
+    fn add(&mut self, hit: Hit, ts: i64, keep: usize) {
+        if let (Some(seen), Some(k)) = (self.seen.as_mut(), hit.key) {
+            if !seen.insert(k) {
+                return;
+            }
+        }
         self.hits += 1;
-        if score > self.best {
-            self.best = score;
+        if hit.score > self.best {
+            self.best = hit.score;
         }
         if ts > 0 {
             self.first_ts = if self.first_ts == 0 { ts } else { self.first_ts.min(ts) };
             self.last_ts = self.last_ts.max(ts);
         }
-        self.top.push((score, addr));
+        self.top.push(hit);
         if self.top.len() > keep * 4 {
             self.trim(keep);
         }
     }
+    /// Keep the best `keep` hits: by score for text, the earliest lines for
+    /// links (every link hit scores alike), a repeated line listed once (the
+    /// same line from two segments, `merge`).
     fn trim(&mut self, keep: usize) {
-        self.top.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        if self.seen.is_some() {
+            self.top.sort_by_key(|h| (h.offset, h.addr));
+            let mut listed = HashSet::new();
+            self.top.retain(|h| h.key.map_or(true, |k| listed.insert(k)));
+        } else {
+            self.top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        }
         self.top.truncate(keep);
     }
     fn merge(&mut self, o: Agg, keep: usize) {
-        self.hits += o.hits;
+        match (self.seen.as_mut(), o.seen) {
+            (Some(mine), Some(theirs)) => {
+                mine.extend(theirs);
+                self.hits = mine.len() as u32;
+            }
+            _ => self.hits += o.hits,
+        }
         self.best = self.best.max(o.best);
         if o.first_ts > 0 {
             self.first_ts = if self.first_ts == 0 { o.first_ts } else { self.first_ts.min(o.first_ts) };
@@ -1060,16 +1203,21 @@ impl Agg {
 }
 
 /// Groups every matching message by session: best score, hit count, the top
-/// few messages and the time span of the hits.
+/// few messages and the time span of the hits. For a `link:` part (`links`),
+/// repeated identical lines count once and the earliest lines are kept.
 struct BySession {
     keep: usize,
+    links: bool,
 }
 
 struct BySessionSegment {
     segment: SegmentOrdinal,
     keep: usize,
+    links: bool,
     sids: Option<StrColumn>,
     ts: Column<i64>,
+    offsets: Column<u64>,
+    keys: Option<Column<u64>>,
     aggs: HashMap<u64, Agg>,
 }
 
@@ -1081,8 +1229,11 @@ impl Collector for BySession {
         Ok(BySessionSegment {
             segment,
             keep: self.keep,
+            links: self.links,
             sids: ff.str("session_id")?,
             ts: ff.i64("ts")?,
+            offsets: ff.u64("offset")?,
+            keys: if self.links { Some(ff.u64("links_key")?) } else { None },
             aggs: HashMap::new(),
         })
     }
@@ -1113,11 +1264,14 @@ impl SegmentCollector for BySessionSegment {
         let Some(sids) = &self.sids else { return };
         let Some(ord) = sids.term_ords(doc).next() else { return };
         let ts = self.ts.first(doc).unwrap_or(0);
-        let keep = self.keep;
-        self.aggs
-            .entry(ord)
-            .or_insert_with(|| Agg { best: 0.0, hits: 0, top: Vec::new(), first_ts: 0, last_ts: 0 })
-            .add(score, DocAddress::new(self.segment, doc), ts, keep);
+        let offset = self.offsets.first(doc).unwrap_or(0);
+        let key = self.keys.as_ref().and_then(|k| k.first(doc));
+        let (keep, links) = (self.keep, self.links);
+        self.aggs.entry(ord).or_insert_with(|| Agg::new(links)).add(
+            Hit { score, addr: DocAddress::new(self.segment, doc), offset, key },
+            ts,
+            keep,
+        );
     }
     fn harvest(self) -> HashMap<String, Agg> {
         let mut out = HashMap::new();
@@ -1213,8 +1367,105 @@ pub fn make_snippet(text: &str, highlights: &[std::ops::Range<usize>], before: u
 pub struct SearchOpts {
     pub index_dir: PathBuf,
     pub query: String,
+    /// `link:` values (links.rs): each one must match a link somewhere in
+    /// the session — ANDed with each other and with `query`, per SESSION
+    /// (a message and a link are different documents).
+    pub links: Vec<String>,
     pub limit: usize,
     pub snippets: usize,
+}
+
+/// One `link:` value as a query on the `links` field. `None` when it can
+/// match nothing (an empty value).
+fn link_query(links: Field, lq: &LinkQuery) -> Res<Option<Box<dyn Query>>> {
+    Ok(match lq {
+        LinkQuery::Keys(ks) => {
+            let subs: Vec<(Occur, Box<dyn Query>)> = ks
+                .iter()
+                .map(|k| {
+                    let q: Box<dyn Query> =
+                        Box::new(TermQuery::new(Term::from_field_text(links, k), IndexRecordOption::Basic));
+                    (Occur::Should, q)
+                })
+                .collect();
+            if subs.is_empty() {
+                None
+            } else {
+                Some(Box::new(BooleanQuery::new(subs)))
+            }
+        }
+        LinkQuery::Substring(s) if s.is_empty() => None,
+        // The term dictionary of `links` is small next to `text`'s (one term
+        // per distinct link), so a substring automaton over it is cheap.
+        LinkQuery::Substring(s) => Some(Box::new(
+            RegexQuery::from_pattern(&format!(".*{}.*", regex::escape(s)), links).map_err(err("link query"))?,
+        )),
+    })
+}
+
+/// The link terms of one document that a `link:` value matched, and where
+/// (byte = UTF-16 offsets: link terms are ASCII).
+///
+/// For an exact (key) query the link as it was written is shown when the
+/// line has one — `github.com/acme/app/pull/12/files` says more than
+/// `gh:acme/app#12` — and the key itself only when it came from a tool call.
+fn link_snippet(terms: &[String], lq: &LinkQuery) -> (String, Vec<[usize; 2]>) {
+    let mut text = String::new();
+    let mut hl = Vec::new();
+    let mut shown = 0;
+    let written: Vec<&String> = match lq {
+        LinkQuery::Keys(ks) => terms
+            .iter()
+            .filter(|t| !t.starts_with("slack:") && !t.starts_with("gh:"))
+            .filter(|t| canonical_keys(t).iter().any(|k| ks.contains(k)))
+            .collect(),
+        LinkQuery::Substring(_) => Vec::new(),
+    };
+    for t in terms {
+        let at = match lq {
+            LinkQuery::Keys(_) if !written.is_empty() => written.contains(&t).then_some((0, t.len())),
+            LinkQuery::Keys(ks) => ks.iter().any(|k| k == t).then_some((0, t.len())),
+            LinkQuery::Substring(s) => t.find(s.as_str()).map(|i| (i, i + s.len())),
+        };
+        let Some((a, b)) = at else { continue };
+        if shown == 3 {
+            text.push_str("  …");
+            break;
+        }
+        if shown > 0 {
+            text.push_str("  ");
+        }
+        let base = text.len();
+        text.push_str(t);
+        hl.push([base + a, base + b]);
+        shown += 1;
+    }
+    (text, hl)
+}
+
+/// The longest transcript line read back for a link hit's context
+/// (`link_context`); a longer one (a big tool result) shows the link alone.
+const MAX_CONTEXT_LINE: u64 = 512 * 1024;
+
+/// The transcript line at `offset`, or None when it cannot be read whole
+/// within `MAX_CONTEXT_LINE`. The file may have changed since it was
+/// indexed: the caller checks that the line still holds the link.
+fn read_line_at(path: &str, offset: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    BufReader::new(file.take(MAX_CONTEXT_LINE + 1)).read_until(b'\n', &mut buf).ok()?;
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() as u64 > MAX_CONTEXT_LINE {
+        return None;
+    }
+    Some(buf)
+}
+
+enum Part {
+    Text(Box<dyn Query>),
+    Link(Box<dyn Query>, LinkQuery),
 }
 
 pub fn search(opts: &SearchOpts) -> Res<Value> {
@@ -1226,57 +1477,169 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
         "indexCheckedAt": iso(read_checked_at(&opts.index_dir).max(state.updated_at)),
         "indexComplete": state.complete,
     });
-    let (query, unsearchable) = build_query(f.text, &opts.query);
-    let Some(query) = query else {
+    let empty = |unsearchable: &[String]| {
         let mut v = json!({ "query": opts.query, "totalSessions": 0, "totalHits": 0, "sessions": [], "tookMs": 0 });
         if !unsearchable.is_empty() {
             // Not indexed (see tokenizer.rs), so no message can hold it.
             v["unsearchable"] = json!(unsearchable);
         }
-        merge_into(&mut v, freshness);
-        return Ok(v);
+        v
     };
+    let mut parts: Vec<Part> = Vec::new();
+    if !opts.query.trim().is_empty() || opts.links.is_empty() {
+        let (query, unsearchable) = build_query(f.text, &opts.query);
+        let Some(query) = query else {
+            let mut v = empty(&unsearchable);
+            merge_into(&mut v, freshness);
+            return Ok(v);
+        };
+        parts.push(Part::Text(query));
+    }
+    for l in &opts.links {
+        let lq = parse_link_query(l);
+        let Some(q) = link_query(f.links, &lq)? else {
+            let mut v = empty(&[]);
+            merge_into(&mut v, freshness);
+            return Ok(v);
+        };
+        parts.push(Part::Link(q, lq));
+    }
     let keep = opts.snippets.max(1);
-    let groups = searcher.search(query.as_ref(), &BySession { keep }).map_err(err("search"))?;
-    let total_hits: u64 = groups.values().map(|a| a.hits as u64).sum();
-    let total_sessions = groups.len();
-    let mut ranked: Vec<(String, Agg)> = groups.into_iter().collect();
-    ranked.sort_by(|a, b| {
+    // Each part grouped by session, then only the sessions every part found.
+    let mut per_part: Vec<HashMap<String, Agg>> = Vec::new();
+    for p in &parts {
+        let q = match p {
+            Part::Text(q) | Part::Link(q, _) => q.as_ref(),
+        };
+        let links = matches!(p, Part::Link(..));
+        per_part.push(searcher.search(q, &BySession { keep, links }).map_err(err("search"))?);
+    }
+    let mut combined: Vec<(String, Agg, Vec<Agg>)> = Vec::new();
+    if let Some((first, rest)) = per_part.split_first() {
+        for (sid, a) in first {
+            let mut each = vec![a.clone()];
+            for other in rest {
+                match other.get(sid) {
+                    Some(o) => each.push(o.clone()),
+                    None => break,
+                }
+            }
+            if each.len() != per_part.len() {
+                continue;
+            }
+            let mut total = Agg::new(false);
+            for e in &each {
+                total.best += e.best;
+                total.hits += e.hits;
+                if e.first_ts > 0 {
+                    total.first_ts = if total.first_ts == 0 { e.first_ts } else { total.first_ts.min(e.first_ts) };
+                }
+                total.last_ts = total.last_ts.max(e.last_ts);
+            }
+            combined.push((sid.clone(), total, each));
+        }
+    }
+    let total_hits: u64 = combined.iter().map(|c| c.1.hits as u64).sum();
+    let total_sessions = combined.len();
+    combined.sort_by(|a, b| {
         b.1.best.partial_cmp(&a.1.best).unwrap_or(std::cmp::Ordering::Equal).then(b.1.last_ts.cmp(&a.1.last_ts))
     });
-    ranked.truncate(opts.limit);
-    let mut gen = SnippetGenerator::create(&searcher, query.as_ref(), f.text).map_err(err("snippets"))?;
-    gen.set_max_num_chars(usize::MAX / 2);
+    combined.truncate(opts.limit);
+    let mut gen = match parts.iter().find_map(|p| if let Part::Text(q) = p { Some(q) } else { None }) {
+        Some(q) => {
+            let mut g = SnippetGenerator::create(&searcher, q.as_ref(), f.text).map_err(err("snippets"))?;
+            g.set_max_num_chars(usize::MAX / 2);
+            Some(g)
+        }
+        None => None,
+    };
+    // Where each session's transcript is, to read a link hit's line back for
+    // the words around the link. An archived session's key is its transcript
+    // path, which is gone (until a resume restores it): its archived copy is
+    // never decompressed for this, so its link lines show the link alone.
+    let transcripts: HashMap<(&str, &str), &str> = state
+        .files
+        .iter()
+        .map(|(p, fs)| ((fs.session_id.as_str(), fs.account.as_str()), p.as_str()))
+        .collect();
+    // With a text part and link parts, the snippets are shared between them.
+    let per = if parts.len() > 1 { opts.snippets.div_ceil(parts.len()).max(1) } else { opts.snippets };
     let mut sessions = Vec::new();
-    for (sid, a) in ranked {
+    for (sid, a, each) in combined {
         let mut snippets = Vec::new();
         // The session's account and project, from its best hit — read even
         // when no snippets are asked for (`--snippets 0`).
         let (mut account, mut project) = (String::new(), String::new());
-        if let Some((_, addr)) = a.top.first() {
+        if let Some(Hit { addr, .. }) = each.first().and_then(|e| e.top.first()) {
             let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
             let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
             account = get(f.account);
             project = get(f.project);
         }
-        for (score, addr) in a.top.iter().take(opts.snippets) {
-            let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
-            let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let text = get(f.text);
-            let sn = gen.snippet(&text);
-            let ranges: Vec<std::ops::Range<usize>> = sn
-                .highlighted()
-                .iter()
-                .map(|r| r.start + sn.fragment_range().start..r.end + sn.fragment_range().start)
-                .collect();
-            let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
-            snippets.push(json!({
-                "role": get(f.role),
-                "timestamp": get(f.ts_iso),
-                "score": score,
-                "text": snip,
-                "highlights": hl,
-            }));
+        if opts.snippets > 0 {
+            for (part, agg) in parts.iter().zip(each.iter()) {
+                let mut top = agg.top.clone();
+                if matches!(part, Part::Link(..)) {
+                    // All link hits score alike: the earliest line first.
+                    top.sort_by_key(|h| (h.offset, h.addr));
+                } else {
+                    top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+                }
+                for Hit { score, addr, .. } in top.iter().take(per) {
+                    let doc: TantivyDocument = searcher.doc(*addr).map_err(err("load document"))?;
+                    let get = |fld: Field| doc.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let offset = doc.get_first(f.offset).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let mut context = None;
+                    let (field, snip, hl) = match part {
+                        Part::Text(_) => {
+                            let text = get(f.text);
+                            let Some(g) = gen.as_mut() else { continue };
+                            let sn = g.snippet(&text);
+                            let ranges: Vec<std::ops::Range<usize>> = sn
+                                .highlighted()
+                                .iter()
+                                .map(|r| r.start + sn.fragment_range().start..r.end + sn.fragment_range().start)
+                                .collect();
+                            let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
+                            ("text", snip, hl)
+                        }
+                        Part::Link(_, lq) => {
+                            let terms: Vec<String> =
+                                doc.get_all(f.links).filter_map(|v| v.as_str().map(str::to_string)).collect();
+                            let (snip, hl) = link_snippet(&terms, lq);
+                            // The sentence the link was in, when the line has one.
+                            context = transcripts
+                                .get(&(sid.as_str(), get(f.account).as_str()))
+                                .and_then(|p| read_line_at(p, offset))
+                                .and_then(|line| link_context(&line, &written_matches(&terms, lq), lq))
+                                .map(|(text, r)| make_snippet(&text, &[r], 80, 240));
+                            ("link", snip, hl)
+                        }
+                    };
+                    let mut sn = json!({
+                        "field": field,
+                        "role": get(f.role),
+                        "timestamp": get(f.ts_iso),
+                        "offset": offset,
+                        "score": score,
+                        "text": snip,
+                        "highlights": hl,
+                    });
+                    if let Some((text, highlights)) = context {
+                        sn["context"] = json!({ "text": text, "highlights": highlights });
+                    }
+                    snippets.push(sn);
+                }
+            }
+        }
+        // Hits per kind: "3 messages said it" and "2,000 lines hold a
+        // github.com link" are different counts, and the row shows the one
+        // its line is about.
+        let mut by_field = serde_json::Map::new();
+        for (part, agg) in parts.iter().zip(each.iter()) {
+            let k = if matches!(part, Part::Text(_)) { "text" } else { "link" };
+            let n = by_field.get(k).and_then(|v| v.as_u64()).unwrap_or(0) + agg.hits as u64;
+            by_field.insert(k.into(), json!(n));
         }
         sessions.push(json!({
             "sessionId": sid,
@@ -1284,6 +1647,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
             "project": project,
             "score": a.best,
             "hits": a.hits,
+            "hitsByField": by_field,
             "firstHitAt": iso(a.first_ts),
             "lastHitAt": iso(a.last_ts),
             "snippets": snippets,
@@ -1291,6 +1655,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
     }
     let mut v = json!({
         "query": opts.query,
+        "links": opts.links,
         "totalSessions": total_sessions,
         "totalHits": total_hits,
         "sessions": sessions,
@@ -1329,7 +1694,9 @@ pub fn stats(index_dir: &Path) -> Res<Value> {
         "schema": state.schema,
         "files": state.files.len(),
         "sessions": sessions.len(),
-        "messages": searcher.num_docs(),
+        // Message documents; the rest are link documents (links.rs).
+        "messages": state.files.values().map(|s| s.messages).sum::<u64>(),
+        "linkDocuments": searcher.num_docs().saturating_sub(state.files.values().map(|s| s.messages).sum::<u64>()),
         "segments": searcher.segment_readers().len(),
         "bytesIndexed": state.files.values().map(|s| s.offset).sum::<u64>(),
         "indexBytes": dir_size(&tantivy_dir(index_dir)),
@@ -1485,7 +1852,7 @@ mod tests {
             self.update_with(None)
         }
         fn search(&self, q: &str) -> Value {
-            search(&SearchOpts { index_dir: self.index_dir(), query: q.into(), limit: 10, snippets: 3 }).unwrap()
+            search(&SearchOpts { index_dir: self.index_dir(), query: q.into(), links: vec![], limit: 10, snippets: 3 }).unwrap()
         }
         fn sessions(&self, q: &str) -> Vec<String> {
             self.search(q)["sessions"]
@@ -2040,7 +2407,7 @@ mod tests {
         let e = Env::new("no-snippets");
         e.write("s1", &lines(&[user("alpha")]));
         e.update();
-        let s = search(&SearchOpts { index_dir: e.index_dir(), query: "alpha".into(), limit: 10, snippets: 0 }).unwrap();
+        let s = search(&SearchOpts { index_dir: e.index_dir(), query: "alpha".into(), links: vec![], limit: 10, snippets: 0 }).unwrap();
         let hit = &s["sessions"][0];
         assert_eq!(hit["account"], "main");
         assert_eq!(hit["project"], "/w/acme");
@@ -2081,5 +2448,311 @@ mod tests {
         let work: Vec<Work> = cs.iter().map(|c| Work { c, kind: Kind::New, prev: None }).collect();
         assert_eq!(batch_end(&work, 0), 2, "a size that is not known is as much as a batch holds");
         assert_eq!(batch_end(&work, 2), 3);
+    }
+
+    // --- link: (links.rs) -------------------------------------------------
+
+    const THREAD_URL: &str = "https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF";
+
+    fn slack_tool_call(channel: &str, ts: &str) -> String {
+        json!({"type":"assistant","timestamp":"2026-11-03T10:00:00.000Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"t1","name":"mcp__plugin_slack_slack__slack_read_thread","input":{"channel_id":channel,"message_ts":ts}}]}}).to_string()
+    }
+    fn tool_result(text: &str) -> String {
+        json!({"type":"user","timestamp":"2026-11-04T10:00:00.000Z","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t1","content":text}]}}).to_string()
+    }
+    fn attachment(text: &str) -> String {
+        json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z","attachment":{"content":text}}).to_string()
+    }
+    fn queued(text: &str) -> String {
+        json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z","attachment":{"type":"queued_command","prompt":text}}).to_string()
+    }
+
+    impl Env {
+        fn link_search(&self, q: &str, links: &[&str]) -> Value {
+            search(&SearchOpts {
+                index_dir: self.index_dir(),
+                query: q.into(),
+                links: links.iter().map(|s| s.to_string()).collect(),
+                limit: 10,
+                snippets: 3,
+            })
+            .unwrap()
+        }
+        fn link_sessions(&self, q: &str, links: &[&str]) -> Vec<String> {
+            let mut v: Vec<String> = self.link_search(q, links)["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["sessionId"].as_str().unwrap().to_string())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+
+    #[test]
+    fn a_pasted_thread_link_finds_the_session_that_only_called_the_slack_tool() {
+        let e = Env::new("link-mcp");
+        e.write("s1", &lines(&[user("summarise that thread"), slack_tool_call("C01ABCDEF", "1733812345.123456")]));
+        e.write("s2", &lines(&[user(&format!("look at {THREAD_URL}"))]));
+        e.write("s3", &lines(&[slack_tool_call("C01ABCDEF", "1733899999.000001")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &[THREAD_URL]), ["s1", "s2"]);
+        let r = e.link_search("", &[THREAD_URL]);
+        let sn = &r["sessions"][0]["snippets"][0];
+        assert_eq!(sn["field"], "link");
+        assert_eq!(sn["text"], "slack:c01abcdef/1733812345.123456");
+        assert_eq!(sn["highlights"], json!([[0, 33]]));
+        // Where the link was written, the written link is shown, not the key.
+        let by_sid = |sid: &str| {
+            r["sessions"].as_array().unwrap().iter().find(|x| x["sessionId"] == sid).unwrap()["snippets"][0].clone()
+        };
+        assert_eq!(by_sid("s1")["role"], "tool_use");
+        assert_eq!(by_sid("s1")["text"], "slack:c01abcdef/1733812345.123456");
+        assert_eq!(by_sid("s2")["text"], THREAD_URL[8..].to_ascii_lowercase());
+    }
+
+    #[test]
+    fn a_link_hit_carries_the_words_around_it() {
+        let e = Env::new("link-context");
+        let said = format!("why did this fail? {THREAD_URL} please look");
+        e.write("s1", &lines(&[user("first"), user(&said), slack_tool_call("C01ABCDEF", "1733812345.123456")]));
+        e.update();
+        let r = e.link_search("", &[THREAD_URL]);
+        let sns = r["sessions"][0]["snippets"].as_array().unwrap().clone();
+        let spoken = sns.iter().find(|s| s["role"] == "user").unwrap();
+        // The link terms stay in `text`; `context` is the sentence, the link
+        // (as written, scheme included) highlighted.
+        assert_eq!(spoken["text"], THREAD_URL[8..].to_ascii_lowercase());
+        let c = &spoken["context"];
+        assert_eq!(c["text"], said);
+        let h = c["highlights"].as_array().unwrap();
+        assert_eq!(h.len(), 1);
+        let (a, b) = (h[0][0].as_u64().unwrap() as usize, h[0][1].as_u64().unwrap() as usize);
+        assert_eq!(&said[a..b], THREAD_URL, "ASCII text: UTF-16 and byte offsets agree");
+        // A Slack call with two bare fields has no sentence: no context.
+        let call = sns.iter().find(|s| s["role"] == "tool_use").unwrap();
+        assert!(call.get("context").is_none());
+        // A transcript only in the archive is not read back.
+        e.archive("s1");
+        fs::remove_file(e.file("s1")).unwrap();
+        e.update();
+        let r = e.link_search("", &[THREAD_URL]);
+        assert!(r["sessions"][0]["snippets"].as_array().unwrap().iter().all(|s| s.get("context").is_none()));
+    }
+
+    #[test]
+    fn links_in_tool_results_and_queued_prompts_are_found_by_substring() {
+        let e = Env::new("link-anywhere");
+        e.write("s1", &lines(&[tool_result("see https://github.com/acme/app/pull/12 for details")]));
+        e.write("s2", &lines(&[queued("and look at https://docs.example.com/page too")]));
+        e.write("s3", &lines(&[user("no links here")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["acme/app#12"]), ["s1"]);
+        assert_eq!(e.link_sessions("", &["github.com/acme"]), ["s1"]);
+        assert_eq!(e.link_sessions("", &["docs.example"]), ["s2"]);
+        assert!(e.link_sessions("", &["acme/app#1"]).is_empty(), "a reference matches its number exactly");
+        // A prompt queued while Claude was busy is yours.
+        let sn = &e.link_search("", &["docs.example"])["sessions"][0]["snippets"][0];
+        assert_eq!(sn["role"], "user");
+        assert_eq!(sn["timestamp"], "2026-11-05T10:00:00.000Z");
+    }
+
+    #[test]
+    fn links_in_loaded_instructions_and_other_records_match_no_session() {
+        // What nearly every transcript carries: the loaded CLAUDE.md and
+        // memory, the API request copy, the last prompt, a skill body
+        // (isMeta), a compact summary, a pr-link record. A link written in
+        // CLAUDE.md must not match every session.
+        let doc = "https://github.com/acme/rules/pull/7";
+        let instructions = json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z",
+            "attachment":{"type":"instructions","files":[{"path":"CLAUDE.md","content":format!("rules: see {doc} first")}]}}).to_string();
+        let memory = json!({"type":"attachment","attachment":{"type":"nested_memory","content":format!("memo {doc}")}}).to_string();
+        // The request copy holds the conversation's own records, nested.
+        let blob = json!({"type":"api-request-blob","messages":[{"type":"user","message":{"role":"user","content":format!("system {doc}")}}]}).to_string();
+        let last = json!({"type":"last-prompt","lastPrompt":format!("about {doc}")}).to_string();
+        let meta = json!({"type":"user","isMeta":true,"message":{"role":"user","content":format!("skill body {doc}")}}).to_string();
+        let compact = json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":format!("summary {doc}")}}).to_string();
+        let pr = json!({"type":"pr-link","prUrl":doc}).to_string();
+        let others = [instructions, memory, blob, last, meta, compact, pr, attachment(doc)];
+        let e = Env::new("link-not-config");
+        e.write("cfg", &lines(&others));
+        let mut with_user: Vec<String> = others.to_vec();
+        with_user.push(user("can you review https://github.com/acme/rules/pull/7 today?"));
+        e.write("said", &lines(&with_user));
+        e.update();
+        assert_eq!(e.link_sessions("", &["https://github.com/acme/rules/pull/7"]), ["said"]);
+        assert_eq!(e.link_sessions("", &["acme/rules"]), ["said"]);
+        let r = e.link_search("", &["acme/rules#7"]);
+        let sns = r["sessions"][0]["snippets"].as_array().unwrap();
+        assert_eq!(sns.len(), 1, "only the user line: {sns:?}");
+        assert_eq!(sns[0]["role"], "user");
+        assert_eq!(r["sessions"][0]["hits"], 1);
+    }
+
+    #[test]
+    fn a_message_from_another_session_keeps_its_links_a_skill_body_does_not() {
+        let meta = |extra: Value, text: &str| {
+            let mut r = json!({"type":"user","isMeta":true,"timestamp":"2026-11-05T10:00:00.000Z","message":{"role":"user","content":text}});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r.to_string()
+        };
+        let peer = json!({"origin":{"kind":"peer","from":"uds:/tmp/a.sock","name":"other session"}});
+        let queued_as = |mode: &str, kind: &str, text: &str| {
+            json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z","attachment":{"type":"queued_command",
+                "commandMode":mode,"origin":{"kind":kind},"prompt":text}}).to_string()
+        };
+        let e = Env::new("link-peer");
+        e.write("peer", &lines(&[meta(peer, "Message from another session: please look at https://github.com/acme/app/pull/41")]));
+        e.write("skill", &lines(&[meta(json!({}), "Base directory for this skill. See https://github.com/acme/app/pull/41")]));
+        e.write("queued-peer", &lines(&[queued_as("prompt", "peer", "and https://example.com/handed here")]));
+        e.write("queued-you", &lines(&[queued_as("prompt", "human", "and https://example.com/handed too")]));
+        e.write("queued-task", &lines(&[queued_as("task-notification", "task-notification", "done: https://example.com/handed")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["acme/app#41"]), ["peer"]);
+        let role = |sid: &str| {
+            let r = e.link_search("", &["example.com/handed"]);
+            let s = r["sessions"].as_array().unwrap().iter().find(|s| s["sessionId"] == sid).unwrap().clone();
+            s["snippets"][0]["role"].as_str().unwrap().to_string()
+        };
+        let r = e.link_search("", &["acme/app#41"]);
+        assert_eq!(r["sessions"][0]["snippets"][0]["role"], "peer");
+        assert_eq!(role("queued-peer"), "peer");
+        assert_eq!(role("queued-you"), "user");
+        assert_eq!(role("queued-task"), "other");
+    }
+
+    #[test]
+    fn a_branch_copy_of_a_queued_prompt_is_its_sources() {
+        let e = Env::new("link-fork-queued");
+        e.write("p1", &lines(&[queued("check https://example.com/queued please")]));
+        let copy = json!({"type":"attachment","forkedFrom":{"sessionId":"p1","messageUuid":"m"},"timestamp":"2026-11-05T10:00:00.000Z",
+            "attachment":{"type":"queued_command","prompt":"check https://example.com/queued please"}}).to_string();
+        e.write("c1", &lines(&[copy, user("my own words")]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["example.com/queued"]), ["p1"]);
+    }
+
+    #[test]
+    fn repeated_link_lines_count_once_and_snippets_follow_line_order() {
+        let e = Env::new("link-repeat");
+        let said = "the deploy https://example.com/run/1 failed";
+        e.write(
+            "s1",
+            &lines(&[
+                user("first https://example.com/run/1 look"),
+                tool_result("log at https://example.com/run/1"),
+                tool_result("log at https://example.com/run/1"),
+                user(said),
+                user(said),
+            ]),
+        );
+        e.update();
+        let r = e.link_search("", &["example.com/run/1"]);
+        let s1 = &r["sessions"][0];
+        // Five lines, three distinct: the repeated tool result and the
+        // repeated message count once each (role, links and text alike).
+        assert_eq!(s1["hits"], 3);
+        let offsets: Vec<u64> = s1["snippets"].as_array().unwrap().iter().map(|s| s["offset"].as_u64().unwrap()).collect();
+        let mut sorted = offsets.clone();
+        sorted.sort();
+        assert_eq!(offsets, sorted, "earliest line first");
+        assert_eq!(s1["snippets"][0]["context"]["text"], "first https://example.com/run/1 look");
+    }
+
+    #[test]
+    fn a_session_shows_its_earliest_link_lines() {
+        let e = Env::new("link-earliest");
+        let ls: Vec<String> = (0..12).map(|i| user(&format!("step {i} https://example.com/run/2"))).collect();
+        e.write("s1", &lines(&ls));
+        e.update();
+        let r = e.link_search("", &["example.com/run/2"]);
+        let s1 = &r["sessions"][0];
+        assert_eq!(s1["hits"], 12);
+        let said: Vec<String> =
+            s1["snippets"].as_array().unwrap().iter().map(|s| s["context"]["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(said, ["step 0 https://example.com/run/2", "step 1 https://example.com/run/2", "step 2 https://example.com/run/2"]);
+    }
+
+    #[test]
+    fn link_aggregation_counts_a_repeated_line_once_and_keeps_the_earliest() {
+        let hit = |doc: u32, offset: u64, key: u64| Hit { score: 1.0, addr: DocAddress::new(0, doc), offset, key: Some(key) };
+        let mut a = Agg::new(true);
+        for (doc, offset, key) in [(5, 500, 1), (1, 100, 2), (2, 200, 2), (9, 900, 3), (3, 300, 4), (4, 400, 5)] {
+            a.add(hit(doc, offset, key), 0, 2);
+        }
+        assert_eq!(a.hits, 5, "key 2 twice");
+        a.trim(2);
+        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [100, 300]);
+        // Merging another segment: the union of keys, the earliest lines.
+        let mut b = Agg::new(true);
+        b.add(hit(7, 350, 4), 0, 2);
+        b.add(hit(8, 60, 6), 0, 2);
+        a.merge(b, 5);
+        assert_eq!(a.hits, 6);
+        // Key 4 from both segments: listed once, at its earliest line.
+        assert_eq!(a.top.iter().map(|h| h.offset).collect::<Vec<_>>(), [60, 100, 300]);
+        // Text parts count every hit and keep the best scores.
+        let mut t = Agg::new(false);
+        t.add(Hit { score: 1.0, key: None, ..hit(1, 10, 0) }, 0, 1);
+        t.add(Hit { score: 3.0, key: None, ..hit(2, 20, 0) }, 0, 1);
+        t.trim(1);
+        assert_eq!((t.hits, t.top[0].offset), (2, 20));
+    }
+
+    #[test]
+    fn text_and_link_must_both_hold_in_the_same_session() {
+        let e = Env::new("link-and-text");
+        e.write("s1", &lines(&[user("billing retry"), tool_result("https://example.com/x")]));
+        e.write("s2", &lines(&[user("billing retry")]));
+        e.write("s3", &lines(&[tool_result("https://example.com/x")]));
+        e.update();
+        assert_eq!(e.link_sessions("billing", &["example.com/x"]), ["s1"]);
+        let r = e.link_search("billing", &["example.com/x"]);
+        assert_eq!(r["sessions"][0]["hitsByField"], json!({"text": 1, "link": 1}));
+        assert_eq!(r["sessions"][0]["hits"], 2);
+        // A link is not text: `text:` does not see the tool result.
+        assert!(e.sessions("example").is_empty());
+    }
+
+    #[test]
+    fn a_link_appended_later_is_indexed_once() {
+        let e = Env::new("link-append");
+        e.write("s1", &lines(&[user("alpha")]));
+        e.update();
+        e.append("s1", &lines(&[tool_result("https://example.com/late")]));
+        let r = e.update();
+        assert_eq!(r["linkDocsAdded"], 1);
+        assert_eq!(e.link_search("", &["example.com/late"])["totalHits"], 1);
+        let r = e.update();
+        assert_eq!(r["linkDocsAdded"], 0);
+    }
+
+    #[test]
+    fn a_branch_copy_does_not_repeat_its_sources_links() {
+        let e = Env::new("link-fork");
+        e.write("p1", &lines(&[user("https://example.com/shared")]));
+        e.append("p1", &lines(&[tool_result("https://example.com/result")]));
+        // A spoken line, and a tool result that is no message at all.
+        let copy = json!({"type":"user","forkedFrom":{"sessionId":"p1","messageUuid":"m"},"timestamp":"2026-11-01T10:00:00.000Z",
+            "message":{"content":"https://example.com/shared"}}).to_string();
+        let copied_result = json!({"type":"user","forkedFrom":{"sessionId":"p1","messageUuid":"m2"},"timestamp":"2026-11-04T10:00:00.000Z",
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"https://example.com/result"}]}}).to_string();
+        e.write("c1", &lines(&[copy, copied_result]));
+        e.update();
+        assert_eq!(e.link_sessions("", &["example.com/shared"]), ["p1"]);
+        assert_eq!(e.link_sessions("", &["example.com/result"]), ["p1"]);
+    }
+
+    #[test]
+    fn an_empty_link_value_matches_nothing() {
+        let e = Env::new("link-empty");
+        e.write("s1", &lines(&[tool_result("https://example.com/x")]));
+        e.update();
+        assert!(e.link_sessions("", &[" "]).is_empty());
     }
 }

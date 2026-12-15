@@ -49,7 +49,17 @@ import {
 import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
-import { describeAge, indexAgeMs, snippetPieces } from './cli/full-text-view';
+import { describeAge, indexAgeMs } from './cli/full-text-view';
+import { FullTextMatchLines } from './search-result-card';
+import {
+  JumpTo,
+  jumpOf,
+  linkFindNeedle,
+  pickResultSnippets,
+  plainMatchLabel,
+  plainSearchJump,
+  promptJump,
+} from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
   LIVE_PREVIEW_INTERVAL_MS,
@@ -1686,6 +1696,22 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
+  // What Find gets when a link line is opened: the searched link's shared part.
+  const searchLinkNeedle = parsedSearch.link[0] ? linkFindNeedle(parsedSearch.link[0]) : null;
+  // ⌘O on a full-text result opens the conversation at its best match.
+  // ⌘O on a plain-search result opens it at the most recent matching
+  // prompt, or at the end when the title matched (plainSearchJump).
+  const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
+    if (!t) return t;
+    let jumpTo: JumpTo | null = null;
+    if (isFullTextSearch) {
+      const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
+      jumpTo = best ? jumpOf(best, searchLinkNeedle) : null;
+    } else {
+      jumpTo = plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch));
+    }
+    return jumpTo ? { ...t, jumpTo } : t;
+  };
   const searchHighlightWords = highlightNeedles(parsedSearch);
   const searchWordsLower = searchHighlightWords.map((w) => w.toLowerCase());
   // One rule for every length-capped line in a row: while searching, the window
@@ -4229,7 +4255,9 @@ function SwitcherApp() {
                 if (
                   identityUi.handleKey(
                     e,
-                    identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                    withSearchJump(
+                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                    ),
                   )
                 ) {
                   return;
@@ -4677,6 +4705,10 @@ function SwitcherApp() {
                   [
                     ['text:x', 'text:"two words"'],
                     'full text: everything you and Claude said, in any language, best match first; other terms still filter',
+                  ],
+                  [
+                    ['link:<pasted link>', 'link:slack', 'link:owner/repo#12'],
+                    'a link anywhere in the transcript, tool calls and results too; a pasted Slack or GitHub link finds its thread or PR exactly',
                   ],
                   null,
                   [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
@@ -5608,36 +5640,26 @@ function SwitcherApp() {
                       </div>
                       );
                     })()}
-                    {/* Full-text (`text:`) hit: the best message's snippet, with
-                        who said it and how many messages in the session match. */}
-                    {isFullTextSearch && (() => {
-                      const ft = fullTextMatches[session.sessionId];
-                      const sn = ft?.snippets[0];
-                      if (!ft || !sn) return null;
-                      const at = sn.timestamp ? Date.parse(sn.timestamp) : NaN;
-                      return (
-                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                          <span style={SNIPPET_LINE_STYLE}>
-                            <span
-                              style={SNIPPET_MARKER_STYLE}
-                              data-tip={`${ft.hits} matching message${ft.hits === 1 ? '' : 's'} in this session${Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : ''}`}
-                            >
-                              {sn.role === 'user' ? 'you said' : 'claude said'}
-                              {ft.hits > 1 ? ` · ${ft.hits}` : ''}
-                            </span>{' '}
-                            {snippetPieces(sn.text, sn.highlights).map((p, i) =>
-                              p.hit ? (
-                                <mark key={i} style={SEARCH_HIGHLIGHT_STYLE}>
-                                  {p.text}
-                                </mark>
-                              ) : (
-                                <span key={i}>{p.text}</span>
-                              ),
-                            )}
-                          </span>
-                        </div>
-                      );
-                    })()}
+                    {/* Full-text (`text:` / `link:`) hit: the best snippet, up to
+                        three on the selected row; a click opens the conversation
+                        at that message (search-result-card.tsx). */}
+                    {isFullTextSearch && fullTextMatches[session.sessionId] && (
+                      <FullTextMatchLines
+                        match={fullTextMatches[session.sessionId]}
+                        // The keyboard-selected row, not the hovered one: a
+                        // hover never opens a row (the list must not reflow
+                        // under the pointer), as for the plain-search lines.
+                        selected={index === expandedIndex}
+                        linkNeedle={searchLinkNeedle}
+                        onJump={(jumpTo) => {
+                          const t = identityTargetOf(session, customTitles, expiredSessions);
+                          if (t) identityUi.runAction('conversation', { ...t, jumpTo });
+                        }}
+                        lineStyle={SNIPPET_LINE_STYLE}
+                        markerStyle={SNIPPET_MARKER_STYLE}
+                        highlightStyle={SEARCH_HIGHLIGHT_STYLE}
+                      />
+                    )}
                     {/* Matched-prompt snippet (main-side deep search) — shown when the
                         match isn't already visible in the first/last lines above */}
                     {(() => {
@@ -5696,8 +5718,9 @@ function SwitcherApp() {
                         const dupLast = hit.promptIndex === lastIndex && onRow.last;
                         const expanded = expandedHits.has(id);
                         const hasContext = !!(hit.before || hit.after);
-                        const prevHit = () => setHitIndex((h) => ({ ...h, [id]: (k - 1 + hits.length) % hits.length }));
-                        const nextHit = () => setHitIndex((h) => ({ ...h, [id]: (k + 1) % hits.length }));
+                        // Stepping through the other hits happens in the
+                        // conversation (its Find), not on the row (UX proposal A).
+                        const hitJump = promptJump(hit.at, words);
                         const toggleContext = () =>
                           setExpandedHits((prev) => {
                             const next = new Set(prev);
@@ -5709,37 +5732,35 @@ function SwitcherApp() {
                         if (!(dupFirst || dupLast) || hits.length > 1 || expanded) {
                           hitLineShown = true;
                           lines.push(
-                            <div key="hit" style={lineStyle}>
+                            <div
+                              key="hit"
+                              data-search-match-line
+                              style={{ ...lineStyle, cursor: hitJump ? 'pointer' : undefined }}
+                              onMouseDown={hitJump ? keepFocus : undefined}
+                              onClick={
+                                hitJump
+                                  ? (e) => {
+                                      stop(e);
+                                      const t = identityTargetOf(session, customTitles, expiredSessions);
+                                      if (t) identityUi.runAction('conversation', { ...t, jumpTo: hitJump });
+                                    }
+                                  : undefined
+                              }
+                            >
                               <span style={SNIPPET_LINE_STYLE}>
-                                <span style={SNIPPET_MARKER_STYLE}>match #{hit.promptIndex + 1}</span>
-                                {hits.length > 1 && (
-                                  <span style={{ color: HINT_TEXT_COLOR, fontSize: FONT.xs }} onClick={stop} onMouseDown={keepFocus}>
-                                    {' '}
-                                    <span
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label="Previous hit in this session"
-                                      data-tip="Previous hit in this session"
-                                      style={{ cursor: 'pointer', padding: '0 2px' }}
-                                      onClick={prevHit}
-                                      onKeyDown={onKeyActivate(prevHit)}
-                                    >
-                                      ‹
-                                    </span>
-                                    {k + 1}/{hits.length}
-                                    <span
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label="Next hit in this session"
-                                      data-tip="Next hit in this session"
-                                      style={{ cursor: 'pointer', padding: '0 2px' }}
-                                      onClick={nextHit}
-                                      onKeyDown={onKeyActivate(nextHit)}
-                                    >
-                                      ›
-                                    </span>
-                                  </span>
-                                )}
+                                <span
+                                  style={SNIPPET_MARKER_STYLE}
+                                  data-tip={
+                                    `Prompt #${hit.promptIndex + 1}` +
+                                    (hits.length > 1 ? ` · ${hits.length} of your prompts match` : '') +
+                                    (hitJump
+                                      ? ' · click: open the conversation at this prompt; ⌘O: at the latest matching prompt, or at the end when the title matched; Enter in its Find steps to the next'
+                                      : '')
+                                  }
+                                >
+                                  {plainMatchLabel('prompt')} #{hit.promptIndex + 1}
+                                  {hits.length > 1 ? ` · ${hits.length}` : ''}
+                                </span>
                                 {hasContext && (
                                   <span
                                     role="button"
@@ -5844,11 +5865,7 @@ function SwitcherApp() {
                                 {/* One name per idea (review P10): a text:
                                     search already says "claude said" /
                                     "you said" for the same thing. */}
-                                {field === 'assistant' || field === 'reply'
-                                  ? 'claude said'
-                                  : field === 'prompt'
-                                    ? 'you said'
-                                    : `match ${field}`}
+                                {plainMatchLabel(field)}
                               </span>{' '}
                               <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(text, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
                             </span>

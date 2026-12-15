@@ -921,6 +921,33 @@ describe('codev session search', () => {
     expect(r.stdout).toContain('billing fix');
   });
 
+  it('searches links with --link, words optional, and labels link snippets', () => {
+    const linkHit = {
+      ...hit(ID_A, 'main', app),
+      snippets: [
+        {
+          field: 'link',
+          role: 'tool_result',
+          timestamp: '2026-11-02T10:00:00.000Z',
+          offset: 120,
+          score: 1,
+          text: 'slack:c01abcdef/1733812345.123456',
+          highlights: [[0, 33]],
+        },
+      ],
+    };
+    const { deps, calls } = fakeIndex({ checkedAt: '2026-12-10T11:59:00.000Z', hits: [linkHit] });
+    const url = 'https://acme.slack.com/archives/C01ABCDEF/p1733812345123456';
+    const r = runWith(deps, 'search', '--link', url, '--pretty');
+    expect(r.code).toBe(0);
+    const search = calls.find((c) => c[0] === 'search')!;
+    expect(search[search.indexOf('--link') + 1]).toBe(url);
+    expect(search[search.length - 1]).toBe('');
+    expect(r.stdout).toContain('link·tool «slack:c01abcdef/1733812345.123456»');
+    expect(r.stdout).toContain('1 session · 1 line');
+    expect(r.stdout).toContain('2 matching lines');
+  });
+
   it('refuses an empty query and a bad --limit', () => {
     const { deps } = fakeIndex({});
     expect(runWith(deps, 'search').code).toBe(2);

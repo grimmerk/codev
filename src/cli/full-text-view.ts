@@ -6,7 +6,17 @@
  */
 
 export interface FullTextSnippet {
-  role: 'user' | 'assistant';
+  /**
+   * What matched: a message's `text`, or a `link` anywhere on a transcript
+   * line (then `text` is the matching link terms, and `role` is where the
+   * line came from — `tool_result`, `peer` (a message another session sent)
+   * and `other` (a queued task notification) included). Absent from an
+   * index binary older than the `links` field.
+   */
+  field?: 'text' | 'link';
+  role: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'peer' | 'other';
+  /** Byte offset of the line in its transcript, for a jump to it. */
+  offset?: number;
   /** ISO time of the message, '' when the record had none. */
   timestamp: string;
   score: number;
@@ -14,6 +24,15 @@ export interface FullTextSnippet {
   text: string;
   /** [start, end) in UTF-16 code units — JavaScript string indices into `text`. */
   highlights: [number, number][];
+  /**
+   * A link hit only: the words around the link on its line — the message,
+   * queued prompt, tool result or command it was written in — cut to a
+   * window, the link highlighted (same units as `highlights`). Absent when
+   * the line has no such text (a Slack call's bare channel and ts, a link
+   * alone in a field), when the line is too long to read back or only in the
+   * archive, and from an index binary older than the field.
+   */
+  context?: { text: string; highlights: [number, number][] };
 }
 
 export interface FullTextSession {
@@ -25,6 +44,8 @@ export interface FullTextSession {
   score: number;
   /** Messages in the session that match. */
   hits: number;
+  /** `hits` split by what matched (`text` messages, `link` lines). */
+  hitsByField?: { text?: number; link?: number };
   firstHitAt: string | null;
   lastHitAt: string | null;
   snippets: FullTextSnippet[];
@@ -32,6 +53,8 @@ export interface FullTextSession {
 
 export interface FullTextResult {
   query: string;
+  /** The `--link` values, when any were given. */
+  links?: string[];
   totalSessions: number;
   totalHits: number;
   sessions: FullTextSession[];

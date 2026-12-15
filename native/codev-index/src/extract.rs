@@ -48,6 +48,21 @@ pub struct Extracted {
     pub cwd: Option<String>,
     /// `forkedFrom.sessionId`: the line is a `/branch` copy of that session's.
     pub forked_from: Option<String>,
+    /// The record's `timestamp`, when it is a string — kept even when the
+    /// record says nothing, for the line's link document (links.rs).
+    pub timestamp: Option<String>,
+    /// What kind of record the line is, for which lines may hold links
+    /// (`links_allowed` in index.rs): its top-level `type` when a string,
+    /// `isMeta` / `isCompactSummary` (JS truthiness), `origin.kind` (`peer`:
+    /// a message another session sent in), and an `attachment` record's own
+    /// `attachment.type`, `attachment.commandMode` and `attachment.origin.kind`.
+    pub record_type: Option<String>,
+    pub is_meta: bool,
+    pub is_compact: bool,
+    pub origin_kind: Option<String>,
+    pub attachment_type: Option<String>,
+    pub attachment_mode: Option<String>,
+    pub attachment_origin_kind: Option<String>,
 }
 
 /// ECMAScript WhiteSpace + LineTerminator — what JS `\s` and `trim()` mean.
@@ -301,6 +316,27 @@ struct Record {
     timestamp: Option<Value>,
     cwd: Option<Value>,
     forked_from: Option<Value>,
+    origin_kind: Option<String>,
+    attachment: Option<AttachmentHead>,
+}
+
+/// An `attachment` record's head: its type, command mode and origin.
+#[derive(serde::Deserialize, Default, Clone)]
+struct AttachmentHead {
+    #[serde(rename = "type")]
+    ty: Option<Value>,
+    #[serde(rename = "commandMode")]
+    command_mode: Option<Value>,
+    origin: Option<Value>,
+}
+
+/// `origin.kind` of a raw `origin` value, when it is a string.
+fn origin_kind(v: Option<&Value>) -> Option<String> {
+    v?.get("kind")?.as_str().map(str::to_owned)
+}
+
+fn as_string(v: Option<&Value>) -> Option<String> {
+    v?.as_str().map(str::to_owned)
 }
 
 struct RecordVisitor;
@@ -330,6 +366,11 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 "timestamp" => r.timestamp = lenient(map.next_value()?),
                 "cwd" => r.cwd = lenient(map.next_value()?),
                 "forkedFrom" => r.forked_from = lenient(map.next_value()?),
+                "attachment" => {
+                    let raw: Box<serde_json::value::RawValue> = map.next_value()?;
+                    r.attachment = serde_json::from_str::<AttachmentHead>(raw.get()).ok();
+                }
+                "origin" => r.origin_kind = origin_kind(lenient(map.next_value()?).as_ref()),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -380,10 +421,33 @@ fn message_of(r: Record) -> Extracted {
         .and_then(|f| f.get("sessionId"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    let timestamp = match &r.timestamp {
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let record_type = r.ty.as_ref().and_then(|v| v.as_str()).map(str::to_owned);
+    let (is_meta, is_compact, origin) = (r.meta, r.compact, r.origin_kind.clone());
+    let att = r.attachment.clone().unwrap_or_default();
+    let attachment_type = as_string(att.ty.as_ref());
+    let attachment_mode = as_string(att.command_mode.as_ref());
+    let attachment_origin_kind = origin_kind(att.origin.as_ref());
+    let base = |message: Option<Message>| Extracted {
+        message,
+        cwd: cwd.clone(),
+        forked_from: forked_from.clone(),
+        timestamp: timestamp.clone(),
+        record_type: record_type.clone(),
+        is_meta,
+        is_compact,
+        origin_kind: origin.clone(),
+        attachment_type: attachment_type.clone(),
+        attachment_mode: attachment_mode.clone(),
+        attachment_origin_kind: attachment_origin_kind.clone(),
+    };
     let role: &'static str = match r.ty.as_ref().and_then(|v| v.as_str()) {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return Extracted { message: None, cwd, forked_from },
+        _ => return base(None),
     };
     let message = (|| {
         if r.sidechain || r.meta || r.compact {
@@ -405,7 +469,7 @@ fn message_of(r: Record) -> Extracted {
         };
         Some(Message { role, timestamp, text: text.to_owned() })
     })();
-    Extracted { message, cwd, forked_from }
+    base(message)
 }
 
 /// The same cheap reject the TypeScript does before parsing: neither kind of
@@ -420,6 +484,12 @@ pub fn extract_line(line: &str) -> Extracted {
     if !may_hold_message(line.as_bytes()) {
         return Extracted::default();
     }
+    parse_line(line)
+}
+
+/// `extract_line` without its cheap reject: any record, for the facts a
+/// link document needs (an `attachment` record holds no message). Pure.
+pub fn parse_line(line: &str) -> Extracted {
     match parse_record(line) {
         Some(r) => message_of(r),
         None => {

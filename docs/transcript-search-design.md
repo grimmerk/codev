@@ -20,10 +20,13 @@
 10. [Privacy](#10-privacy)
 11. [Packaging and CI](#11-packaging-and-ci)
 12. [Known limits and follow-ups](#12-known-limits-and-follow-ups)
+13. [`link:` — links anywhere in a transcript](#13-link--links-anywhere-in-a-transcript) — diagram D3
 
 Diagrams: **D1** (§3) shows the processes and files involved; **D2** (§6) shows how one
 update decides what to read in each transcript. D2 zooms into the `update` box of D1; **D2a**
 (§6.1) replaces D2's step ⑦ for a transcript that is gone from disk when `--archive` is given.
+**D3** (§13) shows where a link comes from on one transcript line, and which document holds it;
+it zooms into D2's "read new bytes" step for the `links` field.
 
 ## 1. What the user gets
 
@@ -342,8 +345,149 @@ release build, a second language for contributors, and one more binary to sign.
   `failures` and `files.failed`, and tried again at every update; `complete` stays about the
   time limit only. `codev session search` says when its refresh had failures. An archive
   directory whose label has no `--root` is ignored.
-- No recency boost in ranking; no "jump to the match" in a reader yet (the byte offset is stored
-  for it); Bash commands from tool calls are not searchable.
+- No recency boost in ranking. A match line in the Sessions list now jumps to its message in the
+  conversation view (`⌘O` or a click, docs/search-results-ux-proposal.md), using the stored
+  byte offset. Bash commands from tool calls are still not searchable as words; their links are
+  (§13).
 - The Sessions tab shows at most 100 sessions per `text:` query.
 - The real-app UI (status line, snippet row, debounce feel) was not exercised by the agent that
   built this; it was verified by unit tests, type checks and the CLI against the real corpus.
+
+## 13. `link:` — links anywhere in a transcript
+
+> Added 2026-12-10 (branch `search-links-anywhere`, schema 6: schemas 3 to 5 were earlier cuts
+> of this branch, never released; 5 narrowed which records hold links, 6 took messages from
+> other sessions back in, see "What is indexed").
+
+**Why.** `text:` indexes what was said (§4). The link a user wants to find a session by is
+usually not said: Claude reads a Slack thread through a Slack tool call that carries
+`channel_id` and `thread_ts` and no URL at all, or a pull request link sits in a `gh` command's
+output. Measured over 440 top-level transcripts (7.2 GB, both accounts, 2026-12-10, counts only):
+
+| | (session, thread or PR) pairs | link in spoken text (`text:` can see it) | only elsewhere |
+|---|---|---|---|
+| Slack threads (link or tool call) | 2,577 | 1,167 (45%) | 1,410 (55%) |
+| … of the 1,410, seen through a Slack tool call | 387 | — | 265 of them ONLY as a tool call, no URL anywhere |
+| GitHub pull requests and issues | 12,995 | 5,771 (44%) | 7,224 (56%) |
+
+Where the link occurrences sit (Slack URLs / GitHub pull-request and issue URLs): tool results
+and their `toolUseResult` copies 8,496 / 65,532; records that are not messages (attachments,
+progress, system) 6,622 / 71,518; tool-call inputs 1,075 / 6,603; spoken text that `text:`
+indexes 2,348 / 31,764; spoken text it excludes (meta, harness wrappers, system reminders)
+566 / 3,722. 3,137 Slack tool calls carried a channel and a ts.
+
+**What is indexed.** The conversation's lines are scanned for links — user and assistant records,
+their tool calls and tool results included — plus a prompt queued while Claude was busy (an
+`attachment` of type `queued_command`, which is what you typed), and a message another session
+sent in: an `isMeta` user record, or a queued one, whose `origin.kind` is `peer` (a session is
+often handed its link that way). Every other record is left out: the loaded CLAUDE.md and memory
+(`instructions`, `nested_memory`), skill and tool listings, MCP instructions, the API request copy
+(`api-request-*`), `last-prompt`, `pr-link`, compact summaries, and the other `isMeta` user
+records (skill bodies, reminders). Schema 4 scanned every record, and those records are in nearly
+every transcript: on 30 copied transcripts a pull-request link written in the global CLAUDE.md
+matched all 30 sessions (186 hits, 72 of the 73 snippets from such records); with schema 5 it
+matches the one session whose tool result returned it, the link documents fall from 27,054 to
+12,301 and the index from 17.4 to 16.2 MB, with the same 11,301 messages (`links_allowed` in
+`index.rs`). Diagram D3:
+
+```
+ one transcript line (raw bytes)
+   │
+   ├─①─ may_hold_message or "queued_command"? ──no──▶ skipped
+   │        └─ parse_line: the record's type, isMeta, isCompactSummary, attachment.type
+   │           ──▶ message document (text field, §4); links only if links_allowed
+   │
+   ├─②─ byte scan: every http(s):// … up to a JSON quote, backslash, space, ) ] > `
+   │        └─ canonical_keys: <team>.slack.com/archives/<C…>/p<16 digits>[?thread_ts=…]
+   │                           app.slack.com/client/<T>/<C>/thread/<C>-<ts>
+   │                           github.com/<owner>/<repo>/(pull|issues)/<n>
+   ├─③─ tool call? (`"tool_use"` plus `slack`+`channel`, or `gh `, on the line → parse it):
+   │        Slack call: input channel_id + thread_ts | message_ts → slack:<C>/<ts>;
+   │                    the call's id + channel are remembered for ③a
+   │        any call:   `gh pr|issue <verb> N --repo o/r`, `gh api repos/o/r/pulls/N`
+   │                    in any string of the input → gh:o/r#N
+   ├─③a─ result of a remembered Slack call (same tool_use_id)? every ts in it → slack:<C>/<ts>
+   │
+   └─④─ any terms from ②, ③ or ③a ──▶ link document (links field; all ③a keys,
+            ≤ 64 other keys, ≤ 64 written links), same session, path, offset and
+            timestamp as the line, plus links_key (role + terms + message text);
+            role = user (a queued prompt too) / assistant / tool_use / tool_result /
+            peer (another session's message) / other (a queued task notification)
+```
+
+| Step | What it does | Where |
+|---|---|---|
+| ① | Unchanged: messages as in §4 | `extract.rs` |
+| ② | A cheap byte scan; a line without `http` costs one `memmem` | `links.rs` `scan_urls`, `canonical_keys` |
+| ③ | The only JSON parse added, and only for lines that can hold a Slack call or a `gh` command. A `gh pr view 12` with no `--repo` gives nothing: its repo is the working directory's. Commands are cut at `\|`, `;`, `&&` and newlines first, so a number and a repo from two commands are never paired | `links.rs` `tool_calls`, `gh_command_keys` |
+| ③a | A channel read returns many messages; each one's ts becomes a key, so a link to any of them finds the session. Calls are remembered for one read of the file (at most 256 waiting): a call before an update's start offset and its result after it are not paired — rare, a result follows its call within seconds | `links.rs` `LineLinker` |
+| ④ | One extra document per line with links; a `/branch` copy's line (`forkedFrom`, read on every parsed line, a queued prompt's too) is skipped as in §4 | `index.rs` `index_file` |
+
+Terms are lowercased: `slack:<channel>/<ts>` (a thread link gives both its message's key and its
+thread's key), `gh:<owner>/<repo>#<n>`, and the link itself without its scheme, cut at 300
+bytes. Caps per line are separate, so one kind cannot push out another: every ts of a Slack read's
+result (③a; a channel read returns a few hundred at most, bounded at 5,000), at most 64 other
+keys, at most 64 written links. A line past them is a web search result or a link dump, rarely
+the thing being looked for. (Schema 4 had one cap of 64 over all of them in sorted order, so a
+channel read with 64 or more timestamps kept the oldest 64 and lost every written link.)
+
+**Querying.** `link:<value>` in the Sessions box (`ParsedQuery.link`), `--link <value>` on
+`codev session search` and `codev-index search`:
+
+- a pasted Slack or GitHub link, `owner/repo#N`, or `slack:<C…>/<ts>` matches its canonical key
+  exactly — so a pasted thread link finds the session that read the thread through a tool call;
+  a thread link (`?thread_ts=`) asks for the thread, not the reply it points at;
+- anything else is a substring of any term (`link:slack`, `link:C0123ABCD`, `link:p1733812345`):
+  a regular-expression query over the `links` term dictionary, which holds one term per
+  distinct link and is small next to `text`'s.
+
+A value loses its scheme and is cut at 300 bytes, as the indexed links are, so a pasted signed
+URL longer than that still matches. A session's hits count each distinct line once (`links_key`:
+role, terms and message text), so a tool re-run with the same result, or a message repeated,
+is one hit; the snippets are that session's earliest lines, in file order (`offset` is a fast
+field for this).
+
+`text:` and `link:` together must both hold in the **same session** (a message and a link are
+different documents): each part is grouped by session and the sessions are intersected.
+A link snippet lists the matching terms with the match highlighted, and says where the line
+came from; for an exact query it shows the link as written on that line (when there is one)
+rather than the key. Every snippet now carries the line's `offset`, which the conversation view
+jumps to. A link snippet also carries `context` when its line has words around the link: the
+search reads that line back from the transcript (at most 512 KB, not from an archived copy) and
+takes the string that holds the written link — a message, a queued prompt, a tool result — or,
+with no written link, the `gh` command that names the reference or the longer text holding a
+Slack ts, cut to a window with the link highlighted (`link_context` in `links.rs`). A string that
+is the link alone (a `url` field, a Slack call's `channel_id`) is no context. Measured on a copy of
+the real index, 100 sessions × 3 snippets with a warm cache: `--link slack.com/archives` 29–36 ms
+before, 50–62 ms after; `--link github.com` 40–63 ms before, 90–133 ms after; every one of the
+545 link snippets of those two queries had a context.
+
+**Measured** (same corpus, release build, one machine):
+
+| | schema 2 (`text:` only) | schema 4 (+ links) |
+|---|---|---|
+| Full build, back to back with a warm file cache | 7.4 s | 6.7 s |
+| Full build, first run (cold cache), links without ③ / ③a | 7.7 s | 12.1 s |
+| Index size | 70.6 MB | 86.6 MB (+23%) |
+| Documents | 59,124 messages | 59,124 messages + 139,113 link documents (123,177 before ③'s `gh` commands and ③a) |
+| `--link slack` / `github.com/` / `localhost` (substring, 1,000 sessions, no snippets) | — | 97 / 162 / 56 ms (first measurement: 239 / 145 / 172) |
+
+Build times vary with the file cache more than with the schema: the two warm runs differ by less
+than their noise. The rebuild happens once (schema 2 → 4). Incremental updates read the same new bytes as before
+(the scan is per line, from the stored offset); only lines with links add a document.
+
+Recall, checked against the corpus by asking the index for a random sample of known pairs:
+all Slack-tool-call-only threads (60 sampled of 131 with no thread URL anywhere in the session)
+and all GitHub references (100 sampled) were found, except those whose only occurrence was a
+copied line in a `/branch` child — which the index attributes, by design (§4), to the session
+the line was copied from (18 of 60 and 27 of 100 in the samples).
+
+A search result reports `hitsByField` (`text` messages, `link` lines) besides `hits`: with
+`text:retry link:github.com` the two counts differ by orders of magnitude, and a row shows the
+count of the kind its line is about.
+
+**Not done.** A `gh pr view 12` run inside a repository's directory without `--repo` (the
+common case in that repository's own sessions) is not turned into a key: the repository would
+have to be read from the session's working directory. A Slack search result (`slack_search_*`)
+names many channels and is not paired. Shortcut, Notion and Google Docs links are indexed as
+plain links, with no canonical key.

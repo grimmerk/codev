@@ -80,6 +80,12 @@ describe('arguments', () => {
     const a = searchArgs('/i', '--limit 5', 10);
     expect(a.slice(-2)).toEqual(['--', '--limit 5']);
   });
+
+  it('passes each link: value as its own --link, before --', () => {
+    const a = searchArgs('/i', '', 10, 3, ['slack', '-odd']);
+    expect(a.slice(-7)).toEqual(['--link', 'slack', '--link', '-odd', '--json', '--', '']);
+    expect(searchArgs('/i', 'x', 10)).not.toContain('--link');
+  });
 });
 
 describe('snippetPieces', () => {
@@ -169,6 +175,52 @@ describe.skipIf(!built)('codev-index with the transcript archive', () => {
       const r2 = run(updateArgs(indexDir, [account]));
       expect(r2.files.deleted).toBe(2);
       expect(found('zeppelin')).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(!built)('codev-index link: search', () => {
+  it('finds a Slack thread read only through a tool call, from its pasted link', () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-ft-links-')));
+    try {
+      const account = { label: 'main', dir: path.join(tmp, 'claude') };
+      const indexDir = path.join(tmp, 'index');
+      const dir = path.join(account.dir, 'projects', '-Users-someone-acme-app');
+      fs.mkdirSync(dir, { recursive: true });
+      const id = 'bbbbbbbb-0000-4000-8000-000000000001';
+      const lines = [
+        { type: 'user', cwd: '/Users/someone/acme-app', timestamp: '2026-06-01T00:00:00Z', message: { role: 'user', content: 'summarise it' } },
+        {
+          type: 'assistant',
+          timestamp: '2026-06-01T00:00:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 't1',
+                name: 'mcp__plugin_slack_slack__slack_read_thread',
+                input: { channel_id: 'C01ABCDEF', message_ts: '1733812345.123456' },
+              },
+            ],
+          },
+        },
+      ];
+      fs.writeFileSync(path.join(dir, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+      const run = (args: string[]) => {
+        const r = spawnSync(built!, args, { encoding: 'utf-8' });
+        expect(r.status, r.stderr).toBe(0);
+        return JSON.parse(r.stdout);
+      };
+      run(updateArgs(indexDir, [account]));
+      const url = 'https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF';
+      const res = run(searchArgs(indexDir, '', 10, 3, [url]));
+      expect(res.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual([id]);
+      expect(res.sessions[0].snippets[0]).toMatchObject({ field: 'link', role: 'tool_use' });
+      // Not a word anyone said: text search does not see it.
+      expect(run(searchArgs(indexDir, 'c01abcdef', 10)).sessions).toEqual([]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
