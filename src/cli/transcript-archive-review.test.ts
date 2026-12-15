@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { runArchiveCli } from './codev-session';
 import {
   acquireLock,
   ARCHIVE_SUFFIX,
@@ -479,6 +480,64 @@ describe('the view cache', () => {
     // The one just written and the newest four of the seven.
     const left = [file, ...own.slice(3), ...foreign, link].map((p) => path.basename(p)).sort();
     expect(fs.readdirSync(dir).sort()).toEqual(left);
+  });
+});
+
+// A directory that could not be listed was skipped in silence, and the run
+// reported success while Claude Code went on to delete what was in it.
+describe('transcripts that cannot be listed', () => {
+  const locked: string[] = [];
+  const lock = (dir: string) => {
+    fs.chmodSync(dir, 0o000);
+    locked.push(dir);
+  };
+  afterEach(() => {
+    for (const d of locked.splice(0)) fs.chmodSync(d, 0o700);
+  });
+  const run = (dryRun = false) => runArchive({ accounts: [main], root, now: NOW, dryRun });
+
+  it('an unreadable slug directory fails the run, dry runs too, and the rest is archived', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const other = path.join(main.dir, 'projects', '-Users-someone-other');
+    fs.mkdirSync(other);
+    lock(other);
+    const failed = [{ source: other, error: expect.stringMatching(/^EACCES/) }];
+    expect(await run(true)).toMatchObject({ archived: 1, failed });
+    expect(await run()).toMatchObject({ archived: 1, failed });
+  });
+
+  it('an unreadable projects directory fails the run', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const projects = path.join(main.dir, 'projects');
+    lock(projects);
+    expect(await run()).toMatchObject({ scanned: 0, failed: [{ source: projects, error: expect.stringMatching(/^EACCES/) }] });
+  });
+
+  it('a transcript that can be listed but not statted fails the run', async () => {
+    const src = writeSource(ID_A, lines(ID_A, 20), 30);
+    fs.chmodSync(path.dirname(src), 0o400); // names only
+    locked.push(path.dirname(src));
+    expect(await run()).toMatchObject({ archived: 0, failed: [{ source: src, error: expect.stringMatching(/^EACCES/) }] });
+  });
+
+  it('an account without a projects directory is not a failure', async () => {
+    expect(await run()).toMatchObject({ scanned: 0, failed: [] });
+    expect(planArchive([main], root, NOW).failed).toEqual([]);
+  });
+
+  it('the command prints it and exits 1', async () => {
+    writeSource(ID_A, lines(ID_A, 20), 30);
+    const projects = path.join(main.dir, 'projects');
+    lock(projects);
+    const err: string[] = [];
+    const code = await runArchiveCli(['archive', '--dry-run', '--pretty'], {
+      out: () => undefined,
+      err: (l) => err.push(l),
+      accounts: () => [main as any],
+      archiveRoot: () => root,
+    });
+    expect(code).toBe(1);
+    expect(err.join('\n')).toMatch(/^failed: .*projects: EACCES/);
   });
 });
 

@@ -390,6 +390,12 @@ export interface ArchiveCandidate {
   reason: 'missing' | 'stale';
 }
 
+export interface ArchiveFailure {
+  /** The transcript, or the directory of transcripts. */
+  source: string;
+  error: string;
+}
+
 export interface ArchivePlan {
   candidates: ArchiveCandidate[];
   /** Top-level transcripts seen, in every account. */
@@ -404,6 +410,8 @@ export interface ArchivePlan {
    * and link): exactly `<id>.jsonl.codev-restore-<pid>-<hex>.tmp`, nothing else.
    */
   restoreTemps: string[];
+  /** Directories and transcripts that could not be listed or read (not: absent). */
+  failed: ArchiveFailure[];
 }
 
 /**
@@ -448,6 +456,14 @@ export const planArchive = (
     tooRecent: 0,
     candidateBytes: 0,
     restoreTemps: [],
+    failed: [],
+  };
+  // What is not there (an account without `projects/`, a file deleted since
+  // it was listed) is nothing to archive; what cannot be read is a failure,
+  // or a run that missed transcripts would look complete.
+  const skipped = (source: string, e: unknown): void => {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    plan.failed.push({ source, error: (e as Error).message });
   };
   const known = readArchiveAccounts(root);
   const seen = new Set<string>();
@@ -458,7 +474,8 @@ export const planArchive = (
     let slugs: fs.Dirent[];
     try {
       slugs = fs.readdirSync(projects, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      skipped(projects, e);
       continue;
     }
     const minAge = minAgeMs ?? minAgeDaysFor(account.dir) * DAY_MS;
@@ -468,7 +485,8 @@ export const planArchive = (
       let files: fs.Dirent[];
       try {
         files = fs.readdirSync(path.join(projects, slug.name), { withFileTypes: true });
-      } catch {
+      } catch (e) {
+        skipped(path.join(projects, slug.name), e);
         continue;
       }
       for (const f of files) {
@@ -483,7 +501,8 @@ export const planArchive = (
         let st: fs.Stats;
         try {
           st = fs.statSync(source);
-        } catch {
+        } catch (e) {
+          skipped(source, e);
           continue;
         }
         plan.scanned++;
@@ -712,7 +731,8 @@ export interface ArchiveReport {
   tooRecent: number;
   /** Copies written (or, on a dry run, that would be). */
   archived: number;
-  failed: { source: string; error: string }[];
+  /** Transcripts not copied, and (a dry run too) directories that could not be listed. */
+  failed: ArchiveFailure[];
   /** Older copies kept aside: their transcripts no longer hold everything they do. */
   keptAside: string[];
   /** Leftover temp files of a crashed run or restore, older than a day, deleted. */
@@ -1032,7 +1052,7 @@ export const runArchive = async (opts: RunArchiveOptions): Promise<ArchiveReport
     upToDate: plan.upToDate,
     tooRecent: plan.tooRecent,
     archived: 0,
-    failed: [],
+    failed: [...plan.failed],
     keptAside: [],
     tempsRemoved: 0,
     sourceBytes: 0,
