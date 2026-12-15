@@ -450,9 +450,11 @@ URL longer than that still matches. A value that is a link (it has a scheme or s
 one pasted with its sentence's full stop or bracket is still that link; any other value is a
 substring and is kept as typed (`cut_link_value`, and `trimLink` in
 `src/search-result-snippets.ts` for the Find box, both tested with
-`fixtures/link-value-cases.json`). A session's hits count each distinct line once (`links_key`:
-role, terms and message text), so a tool re-run with the same result, or a message repeated,
-is one hit; the snippets are that session's earliest lines, in file order (`offset` is a fast
+`fixtures/link-value-cases.json`). A session's `link:` hits count each distinct line once
+(`links_key`: role, terms and message text), so a tool re-run with the same result, or a
+message repeated, is one hit. With `text:` as well, a session's `hits` is the sum of its text
+messages and its link lines, so a line that matches both counts twice (`hitsByField` has the
+two numbers); the snippets are that session's earliest lines, in file order (`offset` is a fast
 field for this).
 
 `text:` and `link:` together must both hold in the **same session** (a message and a link are
