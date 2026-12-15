@@ -519,6 +519,53 @@ describe('deliverReply', () => {
     }
   });
 
+  it('two replies to one session run one after the other, the second from a fresh look', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    let status = 'idle';
+    const log: string[] = [];
+    const deps = fakeDeps({
+      codevPtyTty: () => 'ttys012',
+      liveProcesses: async () => {
+        log.push('look');
+        return [proc()];
+      },
+      statusOf: async () => ({ status: status as 'idle', timestamp: 1_000_000 }),
+      writeCodevPty: (d) => {
+        log.push(d === '\r' ? 'enter' : 'paste');
+        // Submitting the first one starts a turn that asks for permission.
+        if (d === '\r') status = 'needs-attention';
+        return true;
+      },
+      sleep: () => gate,
+    });
+    const first = deliverReply({ sessionId: SID }, 'one', deps);
+    const second = deliverReply({ sessionId: SID.toUpperCase() }, 'two', deps);
+    await new Promise((r) => setImmediate(r));
+    expect(log).toEqual(['look', 'paste']);
+    // Another session is not held up by it.
+    const other = fakeDeps();
+    expect(await deliverReply({ sessionId: SID.replace('0f4c', 'aaaa') }, 'hi', other)).toMatchObject({ ok: true });
+    open();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(log).toEqual(['look', 'paste', 'enter', 'look']);
+  });
+
+  it('a delivery that failed does not hold up the next one', async () => {
+    const bad = fakeDeps({
+      osascript: async () => {
+        throw new Error('osascript timed out');
+      },
+    });
+    const [a, b] = await Promise.all([
+      deliverReply({ sessionId: SID }, 'one', bad),
+      deliverReply({ sessionId: SID }, 'two', fakeDeps()),
+    ]);
+    expect(a).toMatchObject({ ok: false, via: 'error' });
+    expect(b).toMatchObject({ ok: true });
+  });
+
   it('asks before resuming a stopped session, then resumes with the text', async () => {
     const deps = fakeDeps({ liveProcesses: async () => [] });
     expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps)).toMatchObject({

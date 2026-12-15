@@ -27,6 +27,10 @@
  *   The state is read again right before the paste and right before the
  *   Enter: finding the terminal and the pause between the two take long
  *   enough for a permission prompt to open.
+ * - **One reply at a time per session.** Two sends to one session (two paired
+ *   devices, or a phone and the Sessions tab) run one after the other, each
+ *   from its own first look to its Enter: interleaved, two pastes would
+ *   become one message, and the second Enter would go to whatever is next.
  * - **Check who has the keyboard, right before typing.** Typing goes to the
  *   terminal's foreground process group. A suspended claude (Ctrl-Z) or one
  *   that just exited leaves a shell there, which would run the text as
@@ -507,11 +511,35 @@ export const setReplyDeps = (deps: ReplyDeps): void => {
   configured = deps;
 };
 
-/** Send `text` to the session `target` names. Never throws. */
+/** The last delivery of each session that has one running or waiting. */
+const deliveries = new Map<string, Promise<ReplyResult>>();
+
+/**
+ * Send `text` to the session `target` names, after any delivery to the same
+ * session that started earlier. Never throws.
+ */
 export const deliverReply = async (
   target: ReplyTarget,
   text: string,
   deps: ReplyDeps | null = configured,
+): Promise<ReplyResult> => {
+  const key = String(target?.sessionId).toLowerCase();
+  const before = deliveries.get(key);
+  // deliverNow never rejects, so the next in line always gets its turn.
+  const mine = before ? before.then(() => deliverNow(target, text, deps)) : deliverNow(target, text, deps);
+  deliveries.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (deliveries.get(key) === mine) deliveries.delete(key);
+  }
+};
+
+/** One delivery, from looking up the process to the Enter. Never throws. */
+const deliverNow = async (
+  target: ReplyTarget,
+  text: string,
+  deps: ReplyDeps | null,
 ): Promise<ReplyResult> => {
   if (!deps) return { ok: false, via: 'error', message: 'Reply delivery is not set up in this process.' };
   const checked = checkReplyText(text);

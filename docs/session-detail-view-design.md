@@ -85,6 +85,10 @@ decided in the main process by `deliverReply(target, text)` in
 `src/session-reply.ts`. It returns `{ ok, via, message }`, and the view prints
 `message` under the box. Other main-process code can import the same function; the remote page does (`src/remote-access/reply-adapter.ts`, with the same two confirmations as a second tap on the page — [docs/remote-access-design.md](remote-access-design.md) § Replying).
 
+Replies to one session run one at a time, whoever sends them (the Sessions tab, paired
+devices): the next one starts at ① after the Enter of the one before it, so two texts
+never end up in one prompt and the second sees the state the first left.
+
 Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
 
 ```
