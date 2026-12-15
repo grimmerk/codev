@@ -444,6 +444,81 @@ describe('deliverReply', () => {
     expect(await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps)).toMatchObject({ ok: true });
   });
 
+  // Each way of typing: the deps that select it, whether a call is a write,
+  // and the call that is its paste (Terminal.app has no separate Enter).
+  const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
+    { name: 'codev-pty', over: { codevPtyTty: () => 'ttys012' }, paste: /^pty:.*200~/, split: true },
+    { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
+    { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
+    { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
+    { name: 'terminal', over: { terminalOf: async () => 'terminal' }, paste: /^osa:script$/, split: false },
+  ];
+  const writes = (calls: string[]) => calls.filter((c) => !/^(sleep|cmux:tree)/.test(c));
+  /** The session's status, one entry per read (the last one repeats). */
+  const statuses = (...seq: (string | Error)[]): Partial<ReplyDeps> => {
+    let i = 0;
+    return {
+      statusOf: async () => {
+        const s = seq[Math.min(i++, seq.length - 1)];
+        if (s instanceof Error) throw s;
+        return { status: s as 'idle', timestamp: 1_000_000 };
+      },
+    };
+  };
+
+  it('types nothing when a permission prompt opens between the checks and the paste', async () => {
+    for (const { over } of ways) {
+      const idle = fakeDeps({ ...over, ...statuses('idle', 'needs-attention') });
+      const r = await deliverReply({ sessionId: SID }, 'hi', idle);
+      expect(r).toMatchObject({
+        ok: false,
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+        message: expect.stringMatching(/changed just before sending.*permission prompt/),
+      });
+      expect(writes(idle.calls)).toEqual([]);
+      // A confirmation given for `working` does not cover it either.
+      const busy = fakeDeps({ ...over, ...statuses('working', 'needs-attention') });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+      });
+      expect(writes(busy.calls)).toEqual([]);
+    }
+  });
+
+  it('does not press Enter when the state changes after the paste, and says the text is in', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      for (const [first, then, why] of [
+        ['idle', 'needs-attention', /waits for an answer/],
+        ['working', 'needs-attention', /waits for an answer/],
+        ['idle', 'working', /started working/],
+        ['idle', new Error('EIO'), /could not be read/],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(first, first, then) });
+        const r = await deliverReply({ sessionId: SID, confirmBusy: first === 'idle' ? undefined : first }, 'hi', deps);
+        expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(why) });
+        expect(r.message).toMatch(/pasted but Enter was not pressed/);
+        expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      }
+    }
+  });
+
+  it('a state that was confirmed, or became idle, does not stop the send', async () => {
+    for (const { over, split } of ways) {
+      for (const [seq, target] of [
+        [['needs-attention'], { confirmBusy: 'needs-attention' }],
+        [['working', 'working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working+command', confirmCommands: true }],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(...seq) });
+        expect(await deliverReply({ sessionId: SID, ...target }, '/compact', deps)).toMatchObject({ ok: true });
+        expect(writes(deps.calls)).toHaveLength(split ? 2 : 1);
+      }
+    }
+  });
+
   it('asks before resuming a stopped session, then resumes with the text', async () => {
     const deps = fakeDeps({ liveProcesses: async () => [] });
     expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps)).toMatchObject({

@@ -107,8 +107,10 @@ Diagram 2 — how a reply finds its way. Each step can stop the send with a reas
  ④b who has the keyboard of ttysNNN NOW? (`ps -t`, right before the write)
        └─ the session's process gone, stopped (Ctrl-Z) or not in the
           foreground group → refuse, nothing typed
+ ④c the status of ③ NOW? (read again, right before the write)
+       └─ a state the person did not confirm → ask again, nothing typed
              │
- ⑤ paste the text, then press Enter (④b again before Enter where it is a separate write)
+ ⑤ paste the text, then press Enter (④b and ④c again before Enter where it is a separate write)
 ```
 
 ③ **Waiting for input, and confirming exactly what was seen.** Only `idle` is sent
@@ -145,6 +147,13 @@ pressed and the message says the text was pasted. Terminal.app's `do script` wri
 text and the Return together, so there the check runs just before `osascript` (the
 script takes about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
 fails counts as "no".
+
+④c **The state, once more.** Finding the terminal and the pause between the paste and the
+Enter take long enough for a permission prompt to open. So with each ④b check the state of
+③ is read again. A state the person did not confirm stops the send: before the paste as a
+new `confirm-busy`, after it as `pasted-not-sent` — the text stays in the prompt, the Enter
+is not pressed, and the message says why. Terminal.app has only the check before its one
+write. A prompt that opens in the last moment, after the check, is still not caught.
 
 **Command text.** A caller can set `confirmCommands`: then text starting with `!` or `/`
 (after leading blanks) — a shell command or a slash command to Claude Code, not a

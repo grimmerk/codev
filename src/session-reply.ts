@@ -24,6 +24,9 @@
  *   `confirmKey` naming that exact state. The caller may send again with
  *   `confirmBusy: <that key>`; it covers that state only, so a confirmation
  *   given for `working` never answers a permission prompt that opened since.
+ *   The state is read again right before the paste and right before the
+ *   Enter: finding the terminal and the pause between the two take long
+ *   enough for a permission prompt to open.
  * - **Check who has the keyboard, right before typing.** Typing goes to the
  *   terminal's foreground process group. A suspended claude (Ctrl-Z) or one
  *   that just exited leaves a shell there, which would run the text as
@@ -86,7 +89,8 @@ export interface ReplyResult {
    * `expired` (not running, and its transcript is gone: no resume),
    * `not-foreground` (the session's process does not have the terminal's
    * keyboard), `background` (a `claude --bg` session: no tab to type
-   * into; attach it instead), `ambiguous`, `unsupported`, `not-found`,
+   * into; attach it instead), `pasted-not-sent` (the text is in the prompt,
+   * the Enter was not pressed), `ambiguous`, `unsupported`, `not-found`,
    * `error`.
    */
   via: string;
@@ -338,6 +342,14 @@ const STATE_NOTE: Record<string, string> = {
     'says it is idle, but its transcript does not show a finished turn — a turn it started itself, or a dialog, may be open',
 };
 
+/** Why the Enter was held back after the paste: the state the session is in now. */
+const STOPPED_NOTE: Record<string, string> = {
+  working: 'the session started working meanwhile',
+  'needs-attention': 'the session now waits for an answer, maybe at a permission prompt, and Enter could give it',
+  unknown: "the session's state is now unknown",
+  'idle-unverified': 'the session says it is idle, but its transcript no longer shows a finished turn',
+};
+
 const COMMAND_NOTE =
   'The text starts with "!" or "/", so Claude Code will run it as a shell command or a slash command, not read it as a message.';
 
@@ -359,7 +371,7 @@ export const confirmationNeeded = (facts: {
   status: string | null | undefined;
   idleBacked: boolean;
   command: boolean;
-}): { key: string; message: string } | null => {
+}): { key: string; message: string; state: string | null } | null => {
   const raw = facts.status ?? 'unknown';
   const state =
     raw === 'idle'
@@ -376,8 +388,16 @@ export const confirmationNeeded = (facts: {
     facts.command ? COMMAND_NOTE : '',
     'Send anyway?',
   ].filter(Boolean);
-  return { key: parts.join('+'), message: sentences.join(' ') };
+  return { key: parts.join('+'), message: sentences.join(' '), state };
 };
+
+/** The `confirm-busy` refusal for `need`; says so when an earlier confirmation no longer covers it. Pure. */
+const refuseUnconfirmed = (need: { key: string; message: string }, changed: string): ReplyResult => ({
+  ok: false,
+  via: 'confirm-busy',
+  message: `${changed}${need.message}`,
+  confirmKey: need.key,
+});
 
 /**
  * Where a reply to a running session goes, decided from facts alone. Pure.
@@ -398,9 +418,9 @@ export const planLiveReply = (facts: {
   | { kind: 'refuse'; result: ReplyResult }
   | { kind: 'needs-terminal'; pid: number; tty: string }
   | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string; pid: number } => {
-  const refuse = (via: string, message: string, confirmKey?: string) => ({
+  const refuse = (via: string, message: string) => ({
     kind: 'refuse' as const,
-    result: confirmKey ? { ok: false, via, message, confirmKey } : { ok: false, via, message },
+    result: { ok: false, via, message },
   });
   // A background session's own tty is the daemon's pty, not a tab: no app
   // has it, so detection said "not recognised" here before. What can be
@@ -444,7 +464,7 @@ export const planLiveReply = (facts: {
   // A confirmation covers exactly the state it was given for.
   if (need && facts.confirmed !== need.key) {
     const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
-    return refuse('confirm-busy', `${changed}${need.message}`, need.key);
+    return { kind: 'refuse', result: refuseUnconfirmed(need, changed) };
   }
   if (facts.codevTty && devTty(facts.codevTty) === devTty(tty)) {
     return { kind: 'send', app: 'codev-pty', tty, pid: proc.pid };
@@ -538,17 +558,20 @@ export const deliverReply = async (
       });
     }
 
-    const entry = await deps.statusOf(target.sessionId);
-    let idleBacked = false;
-    if (entry?.status === 'idle') {
-      const proc = procs.find((p) => !!p.tty) ?? procs[0];
-      const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
-      idleBacked = isIdleBacked(entry.timestamp, ev);
-    }
+    /** The session's state NOW: read to plan, and again right before each write. */
+    const readState = async () => {
+      const entry = await deps.statusOf(target.sessionId);
+      let idleBacked = false;
+      if (entry?.status === 'idle') {
+        const proc = procs.find((p) => !!p.tty) ?? procs[0];
+        const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
+        idleBacked = isIdleBacked(entry.timestamp, ev);
+      }
+      return { status: entry?.status, idleBacked };
+    };
     const facts = {
       procs,
-      status: entry?.status,
-      idleBacked,
+      ...(await readState()),
       command,
       confirmed: target.confirmBusy,
       codevTty: deps.codevPtyTty(),
@@ -575,13 +598,47 @@ export const deliverReply = async (
       const v = foregroundVerdict(procsOnTty, pid);
       return 'message' in v ? v.message : null;
     };
-    const refuseNotForeground = (message: string): ReplyResult => ({ ok: false, via: 'not-foreground', message });
-    /** Between the paste and the Enter: the paste is in, the Enter must not follow. */
-    const stopBeforeEnter = (why: string): ReplyResult => ({
+    /**
+     * A state the person did not confirm, if the session is in one NOW. A
+     * command alone is not one: it was settled when planning.
+     */
+    const unconfirmed = async () => {
+      const need = confirmationNeeded({ ...(await readState()), command });
+      return need?.state && need.key !== target.confirmBusy ? need : null;
+    };
+    /** The last look before the paste: the refusal, or null to go on. */
+    const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
+      const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
+      if (hands) return { ok: false, via: 'not-foreground', message: hands };
+      return need ? refuseUnconfirmed(need, 'The session changed just before sending. ') : null;
+    };
+    /**
+     * The text is in the prompt but not submitted: say so, or a second send
+     * would submit both texts together.
+     */
+    const pastedNotSent = (why: string): ReplyResult => ({
       ok: false,
-      via: 'not-foreground',
-      message: `The text was pasted but Enter was NOT pressed: the terminal changed hands in between. ${why.replace(/;? ?nothing was sent\.$/, '.')}`,
+      via: 'pasted-not-sent',
+      message: `The text was pasted but Enter was not pressed (${why}) — check the tab before sending again.`,
     });
+    /** The last look between the paste and the Enter: why the Enter must not follow, or null. */
+    const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
+      const [changed, hands] = await Promise.all([
+        unconfirmed().then(
+          (need) => (need?.state ? STOPPED_NOTE[need.state] : null),
+          () => "the session's state could not be read again",
+        ),
+        notForeground(),
+      ]);
+      if (hands) {
+        return {
+          ok: false,
+          via: 'not-foreground',
+          message: `The text was pasted but Enter was NOT pressed: the terminal changed hands in between. ${hands.replace(/;? ?nothing was sent\.$/, '.')}`,
+        };
+      }
+      return changed ? pastedNotSent(changed) : null;
+    };
 
     const sent: ReplyResult = {
       ok: true,
@@ -590,14 +647,14 @@ export const deliverReply = async (
     };
     switch (app) {
       case 'codev-pty': {
-        const before = await notForeground();
-        if (before) return refuseNotForeground(before);
+        const before = await refuseBeforePaste();
+        if (before) return before;
         if (!deps.writeCodevPty(bracketedPaste(body))) {
           return { ok: false, via: app, message: "CodeV's Term tab is not running." };
         }
         await deps.sleep(150);
-        const between = await notForeground();
-        if (between) return stopBeforeEnter(between);
+        const stopped = await stopBeforeEnter();
+        if (stopped) return stopped;
         deps.writeCodevPty('\r');
         return sent;
       }
@@ -612,12 +669,12 @@ export const deliverReply = async (
         const surface = findCmuxSurfaceByTty(await deps.cmux(['tree', '--all']), tty);
         if (!surface) return { ok: false, via: 'not-found', message: `No cmux surface has ${tty}; nothing was sent.` };
         const where = ['--workspace', surface.workspace, '--surface', surface.surface];
-        const before = await notForeground();
-        if (before) return refuseNotForeground(before);
+        const before = await refuseBeforePaste();
+        if (before) return before;
         await deps.cmux(['send', ...where, '--', body]);
         await deps.sleep(150);
-        const between = await notForeground();
-        if (between) return stopBeforeEnter(between);
+        const stopped = await stopBeforeEnter();
+        if (stopped) return stopped;
         await deps.cmux(['send-key', ...where, 'enter']);
         return sent;
       }
@@ -630,8 +687,8 @@ export const deliverReply = async (
                 message: 'This Ghostty does not report terminal ttys (a tip build does), so the tab cannot be matched exactly; nothing was sent.',
               }
             : { ok: false, via: 'not-found', message: `No ${APP_NAME[app]} tab has ${tty}; nothing was sent.` };
-        const before = await notForeground();
-        if (before) return refuseNotForeground(before);
+        const before = await refuseBeforePaste();
+        if (before) return before;
         if (app === 'terminal') {
           // `do script` types the text and the Return in one write, so this is
           // the last look before both (the script takes ~0.1–0.3 s).
@@ -644,15 +701,8 @@ export const deliverReply = async (
         );
         if (pasted !== 'pasted') return notSent(pasted);
         await deps.sleep(200);
-        const between = await notForeground();
-        if (between) return stopBeforeEnter(between);
-        // The text is in the prompt now: a failed Enter must say so, or a
-        // second send would submit both texts together.
-        const pastedNotSent = (why: string): ReplyResult => ({
-          ok: false,
-          via: 'pasted-not-sent',
-          message: `The text was pasted but Enter was not pressed (${why}) — check the tab before sending again.`,
-        });
+        const stopped = await stopBeforeEnter();
+        if (stopped) return stopped;
         let out: string;
         try {
           out = await deps.osascript(app === 'iterm2' ? buildITerm2EnterScript(tty) : buildGhosttyEnterScript(tty));
