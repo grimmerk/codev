@@ -85,6 +85,10 @@ decided in the main process by `deliverReply(target, text)` in
 `src/session-reply.ts`. It returns `{ ok, via, message }`, and the view prints
 `message` under the box. Other main-process code can import the same function; the remote page does (`src/remote-access/reply-adapter.ts`, with the same two confirmations as a second tap on the page — [docs/remote-access-design.md](remote-access-design.md) § Replying).
 
+Replies to one session run one at a time, whoever sends them (the Sessions tab, paired
+devices): the next one starts at ① after the Enter of the one before it, so two texts
+never end up in one prompt and the second sees the state the first left.
+
 Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
 
 ```
@@ -107,8 +111,10 @@ Diagram 2 — how a reply finds its way. Each step can stop the send with a reas
  ④b who has the keyboard of ttysNNN NOW? (`ps -t`, right before the write)
        └─ the session's process gone, stopped (Ctrl-Z) or not in the
           foreground group → refuse, nothing typed
+ ④c the status of ③ NOW? (read again, right before the write)
+       └─ a state the person did not confirm → ask again, nothing typed
              │
- ⑤ paste the text, then press Enter (④b again before Enter where it is a separate write)
+ ⑤ paste the text, then press Enter (④b and ④c again before Enter where it is a separate write)
 ```
 
 ③ **Waiting for input, and confirming exactly what was seen.** Only `idle` is sent
@@ -145,6 +151,17 @@ pressed and the message says the text was pasted. Terminal.app's `do script` wri
 text and the Return together, so there the check runs just before `osascript` (the
 script takes about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
 fails counts as "no".
+
+④c **The state, once more.** Finding the terminal and the pause between the paste and the
+Enter take long enough for a permission prompt to open. So with each ④b check the state of
+③ is read again. A state the person did not confirm stops the send: before the paste as a
+new `confirm-busy`, after it as `pasted-not-sent` — the text stays in the prompt, the Enter
+is not pressed, and the message says why. Terminal.app has only the check before its one
+write. A prompt that opens in the last moment, after the check, is still not caught.
+
+**The Term tab can be respawned.** A reply to CodeV's own Term tab is bound to the pty that
+was looked up in ④, not to its tty name (the system reuses those). If the tab was closed or
+restarted since, the write is refused; a refused Enter is reported as `pasted-not-sent`.
 
 **Command text.** A caller can set `confirmCommands`: then text starting with `!` or `/`
 (after leading blanks) — a shell command or a slash command to Claude Code, not a

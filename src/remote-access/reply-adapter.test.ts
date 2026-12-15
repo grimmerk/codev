@@ -29,7 +29,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
     turnEvidence: async () => ({ lastAssistantStop: 'end_turn', lastConversationMs: 1_000_000_000 }),
     ttyProcs: async () => [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }],
     terminalOf: async () => 'iterm2',
-    codevPtyTty: () => null,
+    codevPty: () => null,
     writeCodevPty: () => {
       calls.push('pty');
       return true;

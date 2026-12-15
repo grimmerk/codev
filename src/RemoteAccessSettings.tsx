@@ -180,27 +180,32 @@ const RemoteAccessSettings = () => {
         <div style={{ padding: '2px 16px', fontSize: '12px', color: THEME.warning }}>{state?.error || notice}</div>
       )}
 
-      {enabled && state?.pairingUrl && (
+      {enabled && state && (
         <>
-          <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
-            <span
-              style={{ fontSize: '12px', fontFamily: 'monospace', color: THEME.text.primary, wordBreak: 'break-all', flex: 1 }}
-              title="The pairing link; the token is hidden here"
-            >
-              {maskToken(state.pairingUrl)}
-            </span>
-          </div>
+          {state.pairingUrl && (
+            <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
+              <span
+                style={{ fontSize: '12px', fontFamily: 'monospace', color: THEME.text.primary, wordBreak: 'break-all', flex: 1 }}
+                title="The pairing link; the token is hidden here"
+              >
+                {maskToken(state.pairingUrl)}
+              </span>
+            </div>
+          )}
           <div style={{ ...rowStyle, justifyContent: 'flex-start' }}>
-            <button
-              style={buttonStyle}
-              onClick={async () => {
-                const ok = await window.electronAPI.copyText(state.pairingUrl);
-                setNotice('');
-                if (ok) setState({ ...state, message: 'Pairing link copied — open it once on the other device.' });
-              }}
-            >
-              Copy pairing link
-            </button>
+            {/* No link while something else may answer there; state.message says why. */}
+            {state.pairingUrl && (
+              <button
+                style={buttonStyle}
+                onClick={async () => {
+                  const ok = await window.electronAPI.copyText(state.pairingUrl);
+                  setNotice('');
+                  if (ok) setState({ ...state, message: 'Pairing link copied — open it once on the other device.' });
+                }}
+              >
+                Copy pairing link
+              </button>
+            )}
             <button
               style={buttonStyle}
               disabled={busy}
@@ -213,10 +218,12 @@ const RemoteAccessSettings = () => {
               Refresh
             </button>
           </div>
-          <div style={noteStyle}>
-            The link carries a secret: send it only to yourself. Opening it sets a cookie and
-            removes the secret from the address bar. Rotate token unpairs every device.
-          </div>
+          {state.pairingUrl && (
+            <div style={noteStyle}>
+              The link carries a secret: send it only to yourself. Opening it sets a cookie and
+              removes the secret from the address bar. Rotate token unpairs every device.
+            </div>
+          )}
         </>
       )}
     </div>

@@ -57,7 +57,11 @@ export interface RemoteAccessState {
   serve: ServeEntry['kind'] | 'unknown';
   /** https URL on the tailnet, '' when unknown. */
   url: string;
-  /** The URL with the pairing token; only while enabled. */
+  /**
+   * The URL with the pairing token; only while CodeV itself answers there
+   * (its server listens and the Serve entry is CodeV's). Anything else on
+   * that address would receive the token. Empty otherwise.
+   */
   pairingUrl: string;
   /** HTTPS ports of Serve entries CodeV still has to remove (a failed removal). */
   pendingCleanup: number[];
@@ -183,6 +187,8 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     else if (entry?.kind === 'absent') message = 'On, but the Tailscale Serve entry is missing — turn off and on again.';
     else if (entry?.kind === 'other') message = `Port ${cfg.httpsPort} is held by another Serve entry.`;
     else message = 'On; Serve status unknown.';
+    const serving = cfg.enabled && !!server && entry?.kind === 'ours';
+    if (cfg.enabled && !serving) message += ' No pairing link until CodeV is serving there.';
     const pending = cfg.pendingCleanup.map((p) => p.httpsPort);
     if (pending.length) {
       message += ` CodeV could not remove its old Tailscale Serve entry on https port ${pending.join(', ')} yet; it retries on every refresh and at quit.`;
@@ -200,7 +206,7 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
       tailscale,
       serve: entry?.kind ?? 'unknown',
       url: dns ? `https://${dns}:${cfg.httpsPort}/` : '',
-      pairingUrl: cfg.enabled ? pairingUrlFor({ ...cfg, dnsName: dns }) : '',
+      pairingUrl: serving ? pairingUrlFor({ ...cfg, dnsName: dns }) : '',
       pendingCleanup: pending,
       message,
       error: lastError,
