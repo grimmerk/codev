@@ -30,7 +30,7 @@ import {
 import { ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
-import { HINT_TEXT_COLOR } from './ui-tokens';
+import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
 /** What the row knows about its session — enough to ask main for the rest. */
 export interface IdentityTarget {
@@ -76,15 +76,14 @@ export const identityTargetOf = (
 };
 
 const PANEL_STYLE = {
-  background: '#252526',
-  border: '1px solid #454545',
-  borderRadius: '8px',
+  background: SURFACE.panel,
+  border: `1px solid ${LINE.default}`,
+  borderRadius: RADIUS.window,
   boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
   outline: 'none',
 } as const;
-const ACTIVE_BG = '#094771';
-const FOCUS_RING = 'inset 0 0 0 1px #007fd4';
-const TEXT = '#e9e9e9';
+const ACTIVE_BG = SURFACE.cursor;
+const FOCUS_RING = `inset 0 0 0 1px ${ACCENT.base}`;
 const DIM = HINT_TEXT_COLOR;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 
@@ -240,21 +239,21 @@ const SessionDetail: FC<{
               display: 'flex',
               gap: '10px',
               padding: '3px 8px',
-              borderRadius: '4px',
+              borderRadius: RADIUS.control,
               cursor: empty ? 'default' : 'pointer',
               backgroundColor: i === activeIndex ? ACTIVE_BG : 'transparent',
               outline: 'none',
             }}
           >
-            <span style={{ width: '104px', flexShrink: 0, color: DIM, fontSize: '11px', paddingTop: '1px' }}>
+            <span style={{ width: '104px', flexShrink: 0, color: i === activeIndex ? TEXT.secondary : DIM, fontSize: FONT.sm, paddingTop: '1px' }}>
               {row.label}
             </span>
             <span
               style={{
                 flex: 1,
                 minWidth: 0,
-                color: empty ? DIM : TEXT,
-                fontSize: '11px',
+                color: empty ? DIM : TEXT.primary,
+                fontSize: FONT.sm,
                 fontFamily:
                   row.key === 'title' || row.key === 'account' || row.key === 'branchedFrom'
                     ? undefined
@@ -264,9 +263,9 @@ const SessionDetail: FC<{
               }}
             >
               {empty ? `(${EMPTY_NOTE[row.key as IdentityFieldKey] ?? 'none'})` : row.value}
-              {row.note && <span style={{ color: '#c89030', fontFamily: 'inherit' }}>{`  — ${row.note}`}</span>}
+              {row.note && <span style={{ color: STATE.warn.text, fontFamily: 'inherit' }}>{`  — ${row.note}`}</span>}
             </span>
-            <span style={{ width: '46px', flexShrink: 0, textAlign: 'right', color: '#66BB6A', fontSize: '10px' }}>
+            <span style={{ width: '46px', flexShrink: 0, textAlign: 'right', color: STATE.live.text, fontSize: FONT.xs }}>
               {copiedKey === row.key ? 'copied' : ''}
             </span>
           </div>
@@ -300,7 +299,7 @@ const SessionDetailInline: FC<{
     }}
   >
     <SessionDetail identity={identity} onCopy={onCopy} onShowSession={onShowSession} />
-    <div style={{ color: HINT_TEXT_COLOR, fontSize: '10px', padding: '2px 8px 0' }}>
+    <div style={{ color: HINT_TEXT_COLOR, fontSize: FONT.xs, padding: '2px 8px 0' }}>
       click a line to copy · ⌘← or Esc closes · ⌘I for keyboard access · ⌘O conversation
     </div>
   </div>
@@ -396,10 +395,11 @@ const SessionDetailOverlay: FC<{
           // the keyboard scrolls the focused row into view.
           maxHeight: 'calc(100vh - 110px)',
           overflowY: 'auto',
+          overflowX: 'hidden',
           boxSizing: 'border-box',
         }}
       >
-        <div style={{ fontSize: '11px', color: DIM, padding: '2px 8px 6px' }}>
+        <div style={{ fontSize: FONT.sm, color: DIM, padding: '2px 8px 6px' }}>
           Session details — click a line to copy (↑↓ or Tab · Enter copies · ⌘O conversation · Esc)
         </div>
         <SessionDetail
@@ -419,7 +419,7 @@ const SessionDetailOverlay: FC<{
 // ---------------------------------------------------------------------------
 
 export type MenuItem =
-  | { kind: 'action'; label: string; preview?: string; hint?: string; disabled?: boolean; run: () => void }
+  | { kind: 'action'; label: string; preview?: string; hint?: string; key?: string; disabled?: boolean; run: () => void }
   | { kind: 'separator' };
 
 const MENU_WIDTH = 360;
@@ -488,7 +488,7 @@ const SessionContextMenu: FC<{
       >
         {items.map((item, i) =>
           item.kind === 'separator' ? (
-            <div key={i} role="separator" style={{ borderTop: '1px solid #3a3a3a', margin: '4px 2px' }} />
+            <div key={i} role="separator" style={{ borderTop: `1px solid ${LINE.default}`, margin: '4px 2px' }} />
           ) : (
             <div
               key={i}
@@ -502,13 +502,13 @@ const SessionContextMenu: FC<{
                 alignItems: 'baseline',
                 gap: '10px',
                 padding: '4px 8px',
-                borderRadius: '4px',
+                borderRadius: RADIUS.control,
                 cursor: item.disabled ? 'default' : 'pointer',
                 backgroundColor: i === active ? ACTIVE_BG : 'transparent',
                 whiteSpace: 'nowrap',
               }}
             >
-              <span style={{ color: item.disabled ? '#666' : TEXT, fontSize: '12px', flexShrink: 0 }}>
+              <span style={{ color: item.disabled ? TEXT.disabled : TEXT.primary, fontSize: FONT.md, flexShrink: 0 }}>
                 {item.label}
               </span>
               <span
@@ -518,13 +518,18 @@ const SessionContextMenu: FC<{
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   textAlign: 'right',
-                  color: item.disabled ? '#555' : DIM,
-                  fontSize: '10px',
+                  color: item.disabled ? TEXT.disabled : i === active ? TEXT.secondary : DIM,
+                  fontSize: FONT.xs,
                   fontFamily: item.hint ? undefined : MONO,
                 }}
               >
                 {item.hint ?? item.preview ?? ''}
               </span>
+              {item.key && (
+                <span style={{ color: item.disabled ? TEXT.disabled : i === active ? TEXT.secondary : DIM, fontSize: FONT.xs, flexShrink: 0 }}>
+                  {item.key}
+                </span>
+              )}
             </div>
           ),
         )}
@@ -843,6 +848,9 @@ export const useSessionIdentityUi = (opts: {
         kind: 'action' as const,
         label: `Copy ${label.toLowerCase()}`,
         preview: value ? truncateMiddle(value, 42) : `(${EMPTY_NOTE[key] ?? 'none'})`,
+        // Review P12: the one copy action with a key now shows it, after
+        // the preview, like the actions below.
+        ...(key === 'reference' ? { key: '⇧⌘C' } : {}),
         disabled: !value,
         run: () => {
           copy(label, value);

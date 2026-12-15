@@ -33,9 +33,35 @@ export interface SessionsEmptyInput {
   fullText: FullTextEmptyState | null;
 }
 
+/**
+ * A query that is only status terms (`is:waiting`, `is:working is:idle`, …):
+ * "try fewer words" is the wrong advice for it — the answer is that no
+ * session is in that state now.
+ */
+const STATUS_EMPTY: Record<string, string> = {
+  waiting: 'Nothing is waiting for you',
+  attention: 'Nothing is waiting for you',
+  'needs-attention': 'Nothing is waiting for you',
+  working: 'No session is working right now',
+  busy: 'No session is working right now',
+  idle: 'No running session is idle',
+};
+const statusOnlyMessage = (query: string): string | null => {
+  const terms = query.trim().split(/\s+/);
+  if (terms.length === 0 || terms[0] === '') return null;
+  const msgs = terms.map((t) => {
+    const m = /^is:(.+)$/i.exec(t);
+    return m ? STATUS_EMPTY[m[1].toLowerCase()] : undefined;
+  });
+  if (msgs.some((m) => !m)) return null;
+  return msgs[0] as string;
+};
+
 export const sessionsEmptyMessage = (s: SessionsEmptyInput): string => {
   const searching = s.query.trim().length > 0;
   if (!s.loaded) return 'Reading sessions…';
+  const statusOnly = searching ? statusOnlyMessage(s.query) : null;
+  if (statusOnly && !s.viewingList && !s.pinnedOnly) return statusOnly;
   // Full-text states come before the scopes: whichever scope is on, the
   // reason nothing is listed is then the index, not the scope.
   if (searching && s.fullText) {
