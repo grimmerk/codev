@@ -45,6 +45,7 @@ import {
 import {
   compileQuery,
   explainMatch,
+  findLastPromptHit,
   findPromptHits,
   fullTextQueryOf,
   fullTextSideQuery,
@@ -279,6 +280,8 @@ export interface SessionSearchMatch extends PromptMatch {
   promptCount: number;
   /** Every hit (up to 20), first one mirrored in the fields above. */
   hits: PromptHit[];
+  /** The most recent hit (beyond the first 20 when there are more): where ⌘O opens. */
+  lastHit?: PromptHit;
   /** Epoch ms of the latest hit — what "sort by match" orders on. */
   matchedAt: number;
   /** Which fields matched, for the "why is this row here" marker (#141). */
@@ -432,6 +435,12 @@ export const searchClaudeSessions = (
     );
     if (hits.length > 0 || reasons.length > 0) {
       const first = hits[0];
+      // Only past the first 20 is the last one elsewhere: read it from the end.
+      const lastHit =
+        hits.length >= 20
+          ? (findLastPromptHit(sessionPrompts, promptTimesBySession.get(id) || [], needles, parsed.prRefs, repos) ??
+            hits[hits.length - 1])
+          : hits[hits.length - 1];
       snippets[id] = {
         promptIndex: first?.promptIndex ?? -1,
         snippet: first?.snippet ?? '',
@@ -439,6 +448,7 @@ export const searchClaudeSessions = (
           !!first && first.promptIndex === sessionPrompts.length - 1,
         promptCount: sessionPrompts.length,
         hits,
+        lastHit,
         matchedAt: hits.reduce((m, h) => Math.max(m, h.at), 0),
         reasons,
       };

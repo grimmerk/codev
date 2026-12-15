@@ -24,7 +24,7 @@ import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { EXPIRED_HINT } from './session-expired';
-import { itemAtOffset, itemAtTime, JumpTo } from './search-result-snippets';
+import { findStartAfterJump, itemAtOffset, itemAtTime, JumpTo, stepFindFrom } from './search-result-snippets';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 
 export interface ConversationTarget {
@@ -488,6 +488,9 @@ export const SessionConversation: FC<{
   // A jump (target.jumpTo): read earlier pages until its line is loaded,
   // then outline the item and put the searched words in Find.
   const [jumpHit, setJumpHit] = useState<string | null>(null);
+  // The jumped-to item is not a Find match: it stays outlined until the
+  // first step (findStartAfterJump).
+  const [jumpPending, setJumpPending] = useState(false);
   const jumpDone = useRef(false);
   const jumpPages = useRef(0);
   // Bumped after each read for the jump: a read the tail poll kept out
@@ -552,12 +555,16 @@ export const SessionConversation: FC<{
       return;
     }
     jumpDone.current = true;
+    // By offset, the nearest item at or before the line (the first loaded
+    // one when reading back stopped short). By time, only a user message
+    // within a minute: a prompt the view does not show (one queued while
+    // Claude was busy) opens at the end, not at the first item.
     const id =
-      (j.offset !== undefined
-        ? itemAtOffset(items.map((i) => i.id), j.offset)
+      j.offset !== undefined
+        ? (itemAtOffset(items.map((i) => i.id), j.offset) ?? items[0]?.id ?? null)
         : j.at !== undefined
           ? itemAtTime(items, j.at)
-          : null) ?? items[0]?.id ?? null;
+          : null;
     if (!id) return;
     // The tail poll must not pull the view back to the end.
     stickToBottom.current = false;
@@ -578,23 +585,31 @@ export const SessionConversation: FC<{
     return items.filter((i) => itemText(i).toLowerCase().includes(q)).map((i) => i.id);
   }, [items, find]);
   const currentMatch = matches.length ? matches[Math.min(findAt, matches.length - 1)] : null;
-  // Find starts at the jumped-to item when it is one of the matches.
+  // Find starts at the jumped-to item when it is one of the matches, else
+  // at the first match after it, with the jumped-to item kept in view.
   useEffect(() => {
     if (!jumpHit) return;
-    const at = matches.indexOf(jumpHit);
-    if (at >= 0) setFindAt(at);
+    const start = findStartAfterJump(
+      items.map((i) => i.id),
+      matches,
+      jumpHit,
+    );
+    if (!start) return;
+    setFindAt(start.at);
+    setJumpPending(start.pending);
     // Only when the jump lands (or Find changes), not on every new message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpHit, find]);
   useEffect(() => {
-    if (!currentMatch) return;
+    if (!currentMatch || jumpPending) return;
     listRef.current
       ?.querySelector(`[data-conv-item="${CSS.escape(currentMatch)}"]`)
       ?.scrollIntoView({ block: 'center' });
-  }, [currentMatch]);
+  }, [currentMatch, jumpPending]);
   const stepFind = (delta: number) => {
     if (!matches.length) return;
-    setFindAt((i) => (Math.min(i, matches.length - 1) + delta + matches.length) % matches.length);
+    setFindAt((i) => stepFindFrom(i, matches.length, delta, jumpPending));
+    setJumpPending(false);
   };
 
   const send = async (extra: { confirmBusy?: string; resumeIfNotRunning?: boolean } = {}) => {
@@ -671,7 +686,7 @@ export const SessionConversation: FC<{
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
 
   const rows = items.map((item) => {
-    const current = item.id === (currentMatch ?? jumpHit);
+    const current = item.id === (jumpPending ? jumpHit : (currentMatch ?? jumpHit));
     if (item.kind === 'tool') {
       return (
         <ToolRow

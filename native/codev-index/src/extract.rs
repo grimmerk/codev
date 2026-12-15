@@ -51,6 +51,14 @@ pub struct Extracted {
     /// The record's `timestamp`, when it is a string — kept even when the
     /// record says nothing, for the line's link document (links.rs).
     pub timestamp: Option<String>,
+    /// What kind of record the line is, for which lines may hold links
+    /// (`links_allowed` in index.rs): its top-level `type` when a string,
+    /// `isMeta` / `isCompactSummary` (JS truthiness), and an `attachment`
+    /// record's own `attachment.type`.
+    pub record_type: Option<String>,
+    pub is_meta: bool,
+    pub is_compact: bool,
+    pub attachment_type: Option<String>,
 }
 
 /// ECMAScript WhiteSpace + LineTerminator — what JS `\s` and `trim()` mean.
@@ -304,6 +312,14 @@ struct Record {
     timestamp: Option<Value>,
     cwd: Option<Value>,
     forked_from: Option<Value>,
+    attachment_type: Option<String>,
+}
+
+/// An `attachment` record's head: only its `type` is read.
+#[derive(serde::Deserialize)]
+struct AttachmentHead {
+    #[serde(rename = "type")]
+    ty: Option<Value>,
 }
 
 struct RecordVisitor;
@@ -333,6 +349,13 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 "timestamp" => r.timestamp = lenient(map.next_value()?),
                 "cwd" => r.cwd = lenient(map.next_value()?),
                 "forkedFrom" => r.forked_from = lenient(map.next_value()?),
+                "attachment" => {
+                    let raw: Box<serde_json::value::RawValue> = map.next_value()?;
+                    r.attachment_type = serde_json::from_str::<AttachmentHead>(raw.get())
+                        .ok()
+                        .and_then(|a| a.ty)
+                        .and_then(|v| v.as_str().map(str::to_owned));
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -387,10 +410,22 @@ fn message_of(r: Record) -> Extracted {
         Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     };
+    let record_type = r.ty.as_ref().and_then(|v| v.as_str()).map(str::to_owned);
+    let (is_meta, is_compact, attachment_type) = (r.meta, r.compact, r.attachment_type.clone());
+    let base = |message: Option<Message>| Extracted {
+        message,
+        cwd: cwd.clone(),
+        forked_from: forked_from.clone(),
+        timestamp: timestamp.clone(),
+        record_type: record_type.clone(),
+        is_meta,
+        is_compact,
+        attachment_type: attachment_type.clone(),
+    };
     let role: &'static str = match r.ty.as_ref().and_then(|v| v.as_str()) {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return Extracted { message: None, cwd, forked_from, timestamp },
+        _ => return base(None),
     };
     let message = (|| {
         if r.sidechain || r.meta || r.compact {
@@ -412,7 +447,7 @@ fn message_of(r: Record) -> Extracted {
         };
         Some(Message { role, timestamp, text: text.to_owned() })
     })();
-    Extracted { message, cwd, forked_from, timestamp }
+    base(message)
 }
 
 /// The same cheap reject the TypeScript does before parsing: neither kind of
@@ -427,6 +462,12 @@ pub fn extract_line(line: &str) -> Extracted {
     if !may_hold_message(line.as_bytes()) {
         return Extracted::default();
     }
+    parse_line(line)
+}
+
+/// `extract_line` without its cheap reject: any record, for the facts a
+/// link document needs (an `attachment` record holds no message). Pure.
+pub fn parse_line(line: &str) -> Extracted {
     match parse_record(line) {
         Some(r) => message_of(r),
         None => {

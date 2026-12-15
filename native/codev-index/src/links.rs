@@ -23,10 +23,17 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-/// More than this many distinct terms on one line (a web search result, a
-/// long list of links) and the rest are dropped: such a line is rarely what
-/// the user is looking for, and it would bloat the index.
-pub const MAX_TERMS_PER_LINE: usize = 64;
+/// More than this many distinct written links on one line (a web search
+/// result, a long list of links) and the rest are dropped: such a line is
+/// rarely what the user is looking for, and it would bloat the index.
+pub const MAX_LINKS_PER_LINE: usize = 64;
+/// The same for canonical keys from tool calls and links. Counted apart from
+/// the written links, so a line full of keys cannot push its links out.
+pub const MAX_KEYS_PER_LINE: usize = 64;
+/// The message timestamps of a Slack read's result, each the key of a thread
+/// someone may later paste: all of them are kept (a channel read returns a
+/// few hundred at most); this bound is only against a pathological line.
+pub const MAX_RESULT_KEYS_PER_LINE: usize = 5000;
 /// A link longer than this is cut (a signed URL, a data blob).
 const MAX_LINK_LEN: usize = 300;
 
@@ -347,6 +354,7 @@ pub struct LineLinker {
 
 impl LineLinker {
     pub fn terms(&mut self, line: &[u8]) -> Vec<String> {
+        let mut result_keys: BTreeSet<String> = BTreeSet::new();
         let mut keys: BTreeSet<String> = BTreeSet::new();
         let mut links: BTreeSet<String> = BTreeSet::new();
         let calls = tool_calls(line);
@@ -362,7 +370,7 @@ impl LineLinker {
                 if let Some(at) = self.pending.iter().position(|(p, _)| p == id) {
                     let (_, ch) = self.pending.remove(at);
                     for ts in scan_ts(line) {
-                        keys.insert(format!("slack:{ch}/{ts}"));
+                        result_keys.insert(format!("slack:{ch}/{ts}"));
                     }
                 }
             }
@@ -375,12 +383,18 @@ impl LineLinker {
                 links.insert(u);
             }
         }
-        keys.into_iter().chain(links).take(MAX_TERMS_PER_LINE).collect()
+        let mut out: Vec<String> = result_keys.into_iter().take(MAX_RESULT_KEYS_PER_LINE).collect();
+        let kept: BTreeSet<String> = out.iter().cloned().collect();
+        out.extend(keys.into_iter().filter(|k| !kept.contains(k)).take(MAX_KEYS_PER_LINE));
+        out.extend(links.into_iter().take(MAX_LINKS_PER_LINE));
+        out
     }
 }
 
-/// Every link term on one line, deduplicated, at most `MAX_TERMS_PER_LINE`,
-/// canonical keys first (they are what a pasted link is matched by). Pure:
+/// Every link term on one line, deduplicated: a Slack read's timestamps,
+/// then at most `MAX_KEYS_PER_LINE` other keys, then at most
+/// `MAX_LINKS_PER_LINE` written links (keys first: they are what a pasted
+/// link is matched by). Pure:
 /// no memory of earlier lines (see `LineLinker`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn link_terms(line: &[u8]) -> Vec<String> {
@@ -403,6 +417,13 @@ pub enum LinkQuery {
 pub fn parse_link_query(raw: &str) -> LinkQuery {
     let v = raw.trim().to_ascii_lowercase();
     let body = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://")).unwrap_or(&v);
+    // Cut as the indexed links are (`scan_urls`), or a pasted link longer
+    // than that would match nothing.
+    let mut end = body.len().min(MAX_LINK_LEN);
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let body = &body[..end];
     let keys = canonical_keys(body);
     if !keys.is_empty() {
         // A thread link also names its reply; the THREAD is what to find.
@@ -432,7 +453,8 @@ pub fn parse_link_query(raw: &str) -> LinkQuery {
     if let Some(ts) = ts_of_p(&v) {
         return LinkQuery::Substring(ts);
     }
-    LinkQuery::Substring(v.trim_end_matches('/').to_string())
+    // Without its scheme: the indexed links have none.
+    LinkQuery::Substring(body.trim_end_matches('/').to_string())
 }
 
 /// The written links among a hit's terms that the query matched: for a
@@ -625,9 +647,44 @@ mod tests {
         }
         s.push_str("\"}");
         let t = link_terms(s.as_bytes());
-        assert_eq!(t.len(), MAX_TERMS_PER_LINE);
+        assert_eq!(t.len(), MAX_LINKS_PER_LINE);
         let uniq: BTreeSet<_> = t.iter().collect();
         assert_eq!(uniq.len(), t.len());
+    }
+
+    #[test]
+    fn a_pasted_link_longer_than_the_indexed_cut_still_matches() {
+        let long = format!("https://example.com/a?sig={}", "x".repeat(400));
+        let terms = link_terms(format!("{{\"t\":\"{long}\"}}").as_bytes());
+        assert_eq!(terms.len(), 1);
+        match parse_link_query(&long) {
+            LinkQuery::Substring(q) => assert!(terms[0].contains(&q), "query {} not in term", q.len()),
+            other => panic!("{other:?}"),
+        }
+        // A scheme is not part of what is matched.
+        assert_eq!(parse_link_query("https://docs.example.com/page/"), LinkQuery::Substring("docs.example.com/page".into()));
+    }
+
+    #[test]
+    fn a_long_channel_read_keeps_every_timestamp_and_its_links() {
+        let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"r1",
+            "name":"mcp__slack__slack_read_channel","input":{"channel_id":"C01ABCDEF"}}]}}).to_string();
+        let mut body = String::new();
+        for i in 0..300 {
+            body.push_str(&format!("ts 1733800{i:03}.000100 msg\n"));
+        }
+        // Written links after the timestamps, and sorting after `slack:`.
+        body.push_str("see https://zz.example.com/a and https://acme.slack.com/archives/C01ABCDEF/p1733899999000100");
+        let result = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":body}]}}).to_string();
+        let mut l = LineLinker::default();
+        assert!(l.terms(call.as_bytes()).is_empty());
+        let t = l.terms(result.as_bytes());
+        for i in [0, 150, 299] {
+            assert!(t.contains(&format!("slack:c01abcdef/1733800{i:03}.000100")), "ts {i}");
+        }
+        assert!(t.contains(&"zz.example.com/a".to_string()));
+        assert!(t.contains(&"acme.slack.com/archives/c01abcdef/p1733899999000100".to_string()));
+        assert!(t.contains(&"slack:c01abcdef/1733899999.000100".to_string()));
     }
 
     #[test]

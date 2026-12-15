@@ -33,6 +33,23 @@ export const plainMatchLabel = (field: string): string =>
 export const promptJump = (at: number, words: readonly string[]): JumpTo | null =>
   at > 0 ? (words[0] ? { at, find: words[0] } : { at }) : null;
 
+/**
+ * Where `⌘O` on a plain-search row opens the conversation. A row whose
+ * TITLE matched opens at the end, as before the jump existed: a title word
+ * is usually in the first prompt too, and landing there would put you at
+ * the start of a long session for a search that was about its name.
+ * Otherwise at the most recent matching prompt (`lastHit`, else the last of
+ * `hits`). Null = open at the end. Pure.
+ */
+export const plainSearchJump = (
+  match: { reasons?: readonly string[]; hits?: readonly { at: number }[]; lastHit?: { at: number } } | undefined,
+  words: readonly string[],
+): JumpTo | null => {
+  if (!match || match.reasons?.includes('title')) return null;
+  const hit = match.lastHit ?? match.hits?.[match.hits.length - 1];
+  return hit ? promptJump(hit.at, words) : null;
+};
+
 /** How close a transcript message must be to a prompt's history time. */
 const PROMPT_TIME_SLACK_MS = 60_000;
 
@@ -191,6 +208,42 @@ export const jumpOf = (sn: FullTextSnippet, linkNeedle?: string | null): JumpTo 
   const first = sn.highlights[0];
   const find = first ? sn.text.slice(first[0], first[1]).trim() : '';
   return find ? { offset: sn.offset, find } : { offset: sn.offset };
+};
+
+/**
+ * Where Find starts after a jump, given the conversation's item ids in
+ * order and the ids Find matched. The jumped-to item when it is a match.
+ * Otherwise — a tool result's link lands on the call before it, a queued
+ * prompt on the item before it, and neither need hold the needle — the
+ * first match AFTER it (wrapping to the first), with `pending` set: the
+ * jumped-to item stays outlined and in view until the first step. Null when
+ * nothing matches. Pure.
+ */
+export const findStartAfterJump = (
+  ids: readonly string[],
+  matches: readonly string[],
+  hit: string,
+): { at: number; pending: boolean } | null => {
+  if (matches.length === 0) return null;
+  const exact = matches.indexOf(hit);
+  if (exact >= 0) return { at: exact, pending: false };
+  const pos = new Map(ids.map((id, i) => [id, i]));
+  const hitAt = pos.get(hit) ?? -1;
+  const after = matches.findIndex((m) => (pos.get(m) ?? -1) > hitAt);
+  return { at: after >= 0 ? after : 0, pending: true };
+};
+
+/**
+ * One Find step (`delta` +1 = Enter, -1 = ⇧Enter) from match `at` of
+ * `count`. While a jump is `pending` (`findStartAfterJump`), `at` is the
+ * first match after the jumped-to item: Enter goes to it, ⇧Enter to the one
+ * before it. Pure.
+ */
+export const stepFindFrom = (at: number, count: number, delta: number, pending: boolean): number => {
+  if (count <= 0) return 0;
+  const from = Math.min(Math.max(at, 0), count - 1);
+  if (pending && delta > 0) return from;
+  return (from + delta + count) % count;
 };
 
 /** The line offset an item id (`<line offset>:<n>`) starts with; NaN when none. Pure. */

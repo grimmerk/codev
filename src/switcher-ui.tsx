@@ -57,6 +57,7 @@ import {
   linkFindNeedle,
   pickResultSnippets,
   plainMatchLabel,
+  plainSearchJump,
   promptJump,
 } from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
@@ -1698,15 +1699,16 @@ function SwitcherApp() {
   // What Find gets when a link line is opened: the searched link's shared part.
   const searchLinkNeedle = parsedSearch.link[0] ? linkFindNeedle(parsedSearch.link[0]) : null;
   // ⌘O on a full-text result opens the conversation at its best match.
-  // ⌘O on a plain-search result opens it at the first matching prompt.
+  // ⌘O on a plain-search result opens it at the most recent matching
+  // prompt, or at the end when the title matched (plainSearchJump).
   const withSearchJump = <T extends { sessionId: string }>(t: T | null): T | null => {
     if (!t) return t;
     let jumpTo: JumpTo | null = null;
     if (isFullTextSearch) {
       const best = pickResultSnippets(fullTextMatches[t.sessionId]?.snippets ?? [], 1)[0];
       jumpTo = best ? jumpOf(best, searchLinkNeedle) : null;
-    } else if (searchSnippets[t.sessionId]?.hits?.length) {
-      jumpTo = promptJump(searchSnippets[t.sessionId].hits[0].at, highlightNeedles(parsedSearch));
+    } else {
+      jumpTo = plainSearchJump(searchSnippets[t.sessionId], highlightNeedles(parsedSearch));
     }
     return jumpTo ? { ...t, jumpTo } : t;
   };

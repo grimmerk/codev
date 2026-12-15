@@ -3,14 +3,17 @@ import { describe, expect, it } from 'vitest';
 import type { FullTextSnippet } from './cli/full-text-view';
 import {
   displaySnippet,
+  findStartAfterJump,
   itemAtOffset,
   itemAtTime,
   jumpOf,
   linkFindNeedle,
   pickResultSnippets,
   plainMatchLabel,
+  plainSearchJump,
   promptJump,
   snippetKindLabel,
+  stepFindFrom,
 } from './search-result-snippets';
 import { itemsFromRecord, TranscriptItem } from './transcript-pages';
 
@@ -219,5 +222,48 @@ describe('linkFindNeedle', () => {
     expect(found(linkFindNeedle('acme/app#12'), said('acme/app#12 is green'))).toBe(true);
     // Another channel's link is not.
     expect(found(s, user('https://acme.slack.com/archives/C0999ZZZZ/p1700000000000100'))).toBe(false);
+  });
+});
+
+describe('Find after a jump', () => {
+  const ids = ['0:t', '10:0', '20:t', '30:0', '40:t'];
+
+  it('starts at the jumped-to item when it matches', () => {
+    expect(findStartAfterJump(ids, ['0:t', '20:t', '40:t'], '20:t')).toEqual({ at: 1, pending: false });
+  });
+
+  it('starts at the first match after it, keeping it outlined, when it does not', () => {
+    // A tool-result link lands on the call (10:0), whose summary lacks the needle.
+    expect(findStartAfterJump(ids, ['0:t', '20:t', '40:t'], '10:0')).toEqual({ at: 1, pending: true });
+    // Nothing after it: wrap to the first.
+    expect(findStartAfterJump(ids, ['0:t', '20:t'], '30:0')).toEqual({ at: 0, pending: true });
+    expect(findStartAfterJump(ids, [], '10:0')).toBeNull();
+  });
+
+  it('lets the first Enter land on that match, and ⇧Enter on the one before', () => {
+    expect(stepFindFrom(1, 3, 1, true)).toBe(1);
+    expect(stepFindFrom(1, 3, -1, true)).toBe(0);
+    expect(stepFindFrom(0, 3, -1, true)).toBe(2);
+    // Then it steps as usual.
+    expect(stepFindFrom(1, 3, 1, false)).toBe(2);
+    expect(stepFindFrom(2, 3, 1, false)).toBe(0);
+    expect(stepFindFrom(5, 3, 1, false)).toBe(0);
+    expect(stepFindFrom(0, 0, 1, false)).toBe(0);
+  });
+});
+
+describe('plainSearchJump', () => {
+  const hits = [{ at: 100 }, { at: 200 }, { at: 300 }];
+
+  it('opens at the end when the title matched', () => {
+    expect(plainSearchJump({ reasons: ['title', 'prompt'], hits }, ['retry'])).toBeNull();
+  });
+
+  it('opens at the most recent matching prompt otherwise', () => {
+    expect(plainSearchJump({ reasons: ['prompt'], hits }, ['retry'])).toEqual({ at: 300, find: 'retry' });
+    // Past the first 20 hits, the one read from the end.
+    expect(plainSearchJump({ reasons: [], hits, lastHit: { at: 900 } }, ['retry'])).toEqual({ at: 900, find: 'retry' });
+    expect(plainSearchJump({ reasons: ['path'], hits: [] }, ['retry'])).toBeNull();
+    expect(plainSearchJump(undefined, ['retry'])).toBeNull();
   });
 });

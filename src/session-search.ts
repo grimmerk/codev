@@ -833,19 +833,51 @@ export const findPromptHits = (
 ): PromptHit[] => {
   const hits: PromptHit[] = [];
   for (let i = 0; i < prompts.length && hits.length < limit; i++) {
-    // A wide snippet: the row caps it to its width (#148), so a wider
-    // window shows more of the sentence rather than the same 80 characters.
-    const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
-    if (!one) continue;
-    hits.push({
-      promptIndex: i,
-      snippet: one.snippet,
-      at: times[i] ?? 0,
-      before: capContext(i > 0 ? prompts[i - 1] : undefined),
-      after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
-    });
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) hits.push(hit);
   }
   return hits;
+};
+
+/** Prompt `i` as a hit, or null when the query does not hit it. */
+const promptHitAt = (
+  prompts: string[],
+  times: number[],
+  i: number,
+  wordsLower: string[],
+  prRefs: PrRef[],
+  repos?: string[],
+): PromptHit | null => {
+  // A wide snippet: the row caps it to its width (#148), so a wider
+  // window shows more of the sentence rather than the same 80 characters.
+  const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
+  if (!one) return null;
+  return {
+    promptIndex: i,
+    snippet: one.snippet,
+    at: times[i] ?? 0,
+    before: capContext(i > 0 ? prompts[i - 1] : undefined),
+    after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
+  };
+};
+
+/**
+ * The LAST prompt a query hits (`findPromptHits` stops at its limit, so its
+ * last hit is not the most recent one in a long session), read from the
+ * end. Null when none. Pure.
+ */
+export const findLastPromptHit = (
+  prompts: string[],
+  times: number[],
+  wordsLower: string[],
+  prRefs: PrRef[] = [],
+  repos?: string[],
+): PromptHit | null => {
+  for (let i = prompts.length - 1; i >= 0; i--) {
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) return hit;
+  }
+  return null;
 };
 
 /** Which fields of a target a query touched — the answer to "why is this row here" (issue #141). */

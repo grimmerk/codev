@@ -10,6 +10,7 @@ import {
   findPrRef,
   findPromptMatch,
   fullTextQueryOf,
+  findLastPromptHit,
   fullTextSideQuery,
   hasFullText,
   highlightNeedles,
@@ -1120,5 +1121,18 @@ describe('a text: query with group: (fullTextSideQuery / rendererOnlyQuery)', ()
     expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: true })).toBe(true);
     expect(m.test({ sessionId: id, text: '', group: 'home', isPinned: true })).toBe(false);
     expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: false })).toBe(false);
+  });
+});
+
+describe('findLastPromptHit', () => {
+  it('finds the most recent hit, past the first-20 limit of findPromptHits', () => {
+    const prompts = Array.from({ length: 30 }, (_, i) => (i % 2 === 0 ? `retry ${i}` : `other ${i}`));
+    const times = prompts.map((_, i) => 1000 + i);
+    expect(findPromptHits(prompts, times, ['retry']).at(-1)?.promptIndex).toBe(28);
+    expect(findPromptHits(prompts.concat(prompts), times.concat(times), ['retry']).at(-1)?.promptIndex).toBe(38);
+    const last = findLastPromptHit(prompts.concat(prompts), times.concat(times), ['retry']);
+    expect(last?.promptIndex).toBe(58);
+    expect(last?.at).toBe(1028);
+    expect(findLastPromptHit(prompts, times, ['absent'])).toBeNull();
   });
 });

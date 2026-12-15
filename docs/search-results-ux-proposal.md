@@ -224,6 +224,8 @@ view's Find already steps; ③ starts it at the right item.
 | Offsets | `native/codev-index` | Every snippet carries its line's byte offset — the same offsets the conversation view's item ids start with |
 | A link line shows its sentence | `native/codev-index` (`link_context`), `displaySnippet` | A `link:` line used to show the link alone; it now shows the words around it on that line (what you wrote with the pasted link, what Claude said, the tool result or `gh` command), the link highlighted. A Slack call's bare channel and ts keep the key's name. Repeats are judged by that sentence, so one link in three messages is three lines |
 | Find for a link | `linkFindNeedle` in `src/search-result-snippets.ts` | Find gets the part every spelling of the searched link shares, checked against what Find matches (message text, a tool call's name and summary): a Slack link's channel id (the call that read the thread shows only the channel), a pull-request link's path (`acme/app/pull/12`), `#12` for `acme/app#12`, else the value |
+| Find after a jump | `findStartAfterJump` / `stepFindFrom` in `src/search-result-snippets.ts`, used by `src/session-conversation-ui.tsx` | When the jumped-to item does not hold the needle (a tool result's link lands on the call before it; a `gh pr view 12 --repo acme/app` summary holds neither `acme/app/pull/12` nor `#12`), Find starts at the first match AFTER it, and the jumped-to item stays outlined and in view until the first `Enter`, which goes to that match. It used to start at the first match in the loaded pages, often far above |
+| `⌘O` on a plain-search row | `plainSearchJump` in `src/search-result-snippets.ts` | **A default for grimmer to confirm.** A row whose title matched opens at the end, as before: a title word is usually in prompt #1 too, and jumping there put a long session at its start. Otherwise the conversation opens at the most recent matching prompt (read from the end past the first 20 hits), not the first. A prompt the view does not show (one queued while Claude was busy) opens at the end instead of the first loaded item |
 
 ## 10. Not done, and open questions
 
@@ -237,6 +239,11 @@ view's Find already steps; ③ starts it at the right item.
   one hit count covered both messages and link lines; the page-by-page jump was slow.
 - The plain search and the full-text lines still render through two code paths that follow the
   same names and rules; one component for both waits for `ux-overhaul` (both touch the same block).
+- A prompt queued while Claude was busy (a `queued_command` attachment) is found by `link:` and
+  shown as `link · you`, but the conversation view does not render it, so a jump to it lands on
+  the item before. Rendering those items is a follow-up.
+- Find needles are substrings: `#12` also finds `#123`, and `acme/app/pull/12` finds
+  `acme/app/pull/120`. Whole-word needles are a follow-up.
 - Find in the conversation covers the loaded pages only, so its `n/m` can be lower than the
   row's count until earlier pages are loaded.
 - Should `Enter` on a full-text result jump (read) rather than switch (act)? Today it switches,
