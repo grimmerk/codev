@@ -91,4 +91,18 @@ describe('searchClaudeSessions ranking', () => {
       searchClaudeSessions('step').sessions.map((s) => s.sessionId),
     ).toEqual(ids);
   });
+
+  it('dates a match by its newest hit, past the first 20', async () => {
+    writeFixture({});
+    const at = (i: number) => Date.UTC(2026, 10, 1, i);
+    const lines = Array.from({ length: 25 }, (_, i) =>
+      JSON.stringify({ display: `retry number ${i}`, pastedContents: {}, timestamp: at(i), project: '/Users/someone/acme-app', sessionId: ids[0] }),
+    );
+    fs.writeFileSync(path.join(home, '.claude', 'history.jsonl'), lines.join('\n') + '\n');
+    const { searchClaudeSessions } = await import('./claude-session-utility');
+    const m = searchClaudeSessions('retry').snippets[ids[0]];
+    expect(m.hits).toHaveLength(20);
+    expect(m.lastHit?.at).toBe(at(24));
+    expect(m.matchedAt).toBe(at(24));
+  });
 });
