@@ -1,7 +1,7 @@
 # Search results: how they should look and be navigated
 
-> Status: proposal, 2026-12-10, with option A's first step built on branch `search-links-anywhere`
-> (draft pull request, not merged). Builds on the UI/UX review (`docs/ui-ux-review-2026-12.md`,
+> Status: proposal, 2026-12-10. Option A's first step is built (grimmerk/codev#231) and released in
+> 1.0.103. Builds on the UI/UX review (`docs/ui-ux-review-2026-12.md`,
 > F18, F21, P7, P10) and the full-text design (`docs/transcript-search-design.md`, §7 and §13).
 
 ## Contents

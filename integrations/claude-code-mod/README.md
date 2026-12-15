@@ -2,7 +2,7 @@
 
 A Claude Code mod (a plugin with a function-hooks module, Claude Code 2.1.287 or newer) that shows, inside any Claude Code session, what CodeV knows about your other sessions. It reads the same data as CodeV's Sessions tab, through the `codev session` command-line interface (CLI).
 
-**Status: draft.** It is not installed anywhere by default. The install steps below are for when you decide to try it.
+**Status: opt-in.** It is not installed anywhere by default. The install steps below are for when you decide to try it.
 
 ## What it shows
 

@@ -1,9 +1,9 @@
 # CodeV roadmap notes from the 2026-12-10 nightly run
 
 This document records what the 2026-12-10 nightly run did with each idea on the owner's list, and what it
-recommends for the ideas it did not build. Everything listed as built is on the `nightly-20261210` branch,
-not on `main`; each feature landed as its own merge commit, so any one of them can be taken out with
-`git revert -m 1 <merge>`.
+recommends for the ideas it did not build. Everything listed as built was
+developed on the `nightly-20261210` branch and released to `main` in 1.0.103, together with the
+later work on that branch (grimmerk/codev#230 to #244). The table is as of 2026-12-10.
 
 ## Contents
 1. Summary table (what was built, and where)
