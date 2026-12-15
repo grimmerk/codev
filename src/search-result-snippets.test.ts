@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { FullTextSnippet } from './cli/full-text-view';
+import { FullTextMatchLines } from './search-result-card';
 import {
   currentFullTextMatches,
   displaySnippet,
@@ -17,6 +20,7 @@ import {
   promptJump,
   snippetKindLabel,
   stepFindFrom,
+  trimLink,
 } from './search-result-snippets';
 import { itemsFromRecord, TranscriptItem } from './transcript-pages';
 
@@ -235,8 +239,19 @@ describe('linkFindNeedle', () => {
     expect(linkFindNeedle(`${pr}.`)).toBe('acme/app/pull/12');
     expect(linkFindNeedle('acme/app#12,')).toBe('#12');
     expect(linkFindNeedle('https://docs.example.com/page).')).toBe('https://docs.example.com/page');
-    // A word being typed is not a link.
+    expect(linkFindNeedle('example.com.')).toBe('example.com');
+    // A word being typed is not a link, nor is other text with a slash.
     expect(linkFindNeedle('acme_')).toBe('acme_');
+    expect(linkFindNeedle('acme/app review')).toBe('acme/app review');
+  });
+
+  it('cuts a link value where the index does', () => {
+    // The Rust side (`cut_link_value`) runs the same file.
+    const cases: [string, string][] = JSON.parse(
+      readFileSync(join(__dirname, '../native/codev-index/fixtures/link-value-cases.json'), 'utf8'),
+    );
+    expect(cases.length).toBeGreaterThan(0);
+    expect(cases.map(([value]) => [value, trimLink(value)])).toEqual(cases);
   });
 
   it('is found in the messages and tool calls a link hit lands on', () => {
@@ -293,6 +308,38 @@ describe('currentFullTextMatches', () => {
     expect(currentFullTextMatches({ query: 'text:a', pending: false, response }, 'text:b')).toBeNull();
     expect(currentFullTextMatches({ query: 'text:a', pending: false, response: { ok: false } }, 'text:a')).toBeNull();
     expect(currentFullTextMatches(null, 'text:a')).toBeNull();
+  });
+});
+
+describe('FullTextMatchLines', () => {
+  const lineOf = (onJump: ((jump: unknown) => void) | null) => {
+    // The component has no hooks: its output is read without a DOM.
+    const out: any = FullTextMatchLines({
+      match: { hits: 1, snippets: [sn({ offset: 120 })] },
+      selected: false,
+      onJump,
+      lineStyle: {},
+      markerStyle: {},
+      highlightStyle: {},
+    });
+    return [out.props.children].flat()[0].props;
+  };
+  const click = (props: any) => {
+    const e = { stopPropagation: vi.fn(), preventDefault: vi.fn() };
+    props.onClick(e);
+    return e;
+  };
+
+  it('a click on a line jumps to it', () => {
+    const onJump = vi.fn();
+    click(lineOf(onJump));
+    expect(onJump).toHaveBeenCalledWith({ offset: 120, find: 'retry' });
+  });
+
+  it('while the lines are the previous query\'s, a click does nothing, not even open the row', () => {
+    const line = lineOf(null);
+    expect(click(line).stopPropagation).toHaveBeenCalled();
+    expect(line.style.cursor).toBe('default');
   });
 });
 

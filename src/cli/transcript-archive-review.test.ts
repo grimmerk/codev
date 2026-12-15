@@ -39,6 +39,8 @@ const ID_B = 'bbbbbbbb-0000-4000-8000-000000000002';
 const SLUG = '-Users-someone-acme-app';
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 10);
+// Root reads and writes whatever the mode says, so a chmod denies it nothing.
+const isRoot = process.getuid?.() === 0;
 
 let tmp: string;
 let root: string;
@@ -388,7 +390,7 @@ describe('an older copy is replaced only when the new one holds all of it', () =
     }
   });
 
-  it('a copy that cannot be read is kept aside, not replaced', async () => {
+  it.skipIf(isRoot)('a copy that cannot be read is kept aside, not replaced', async () => {
     const before = lines(ID_A, 200);
     writeSource(ID_A, before, 30);
     await run();
@@ -496,7 +498,7 @@ describe('transcripts that cannot be listed', () => {
   });
   const run = (dryRun = false) => runArchive({ accounts: [main], root, now: NOW, dryRun });
 
-  it('an unreadable slug directory fails the run, dry runs too, and the rest is archived', async () => {
+  it.skipIf(isRoot)('an unreadable slug directory fails the run, dry runs too, and the rest is archived', async () => {
     writeSource(ID_A, lines(ID_A, 20), 30);
     const other = path.join(main.dir, 'projects', '-Users-someone-other');
     fs.mkdirSync(other);
@@ -506,14 +508,14 @@ describe('transcripts that cannot be listed', () => {
     expect(await run()).toMatchObject({ archived: 1, failed });
   });
 
-  it('an unreadable projects directory fails the run', async () => {
+  it.skipIf(isRoot)('an unreadable projects directory fails the run', async () => {
     writeSource(ID_A, lines(ID_A, 20), 30);
     const projects = path.join(main.dir, 'projects');
     lock(projects);
     expect(await run()).toMatchObject({ scanned: 0, failed: [{ source: projects, error: expect.stringMatching(/^EACCES/) }] });
   });
 
-  it('a transcript that can be listed but not statted fails the run', async () => {
+  it.skipIf(isRoot)('a transcript that can be listed but not statted fails the run', async () => {
     const src = writeSource(ID_A, lines(ID_A, 20), 30);
     fs.chmodSync(path.dirname(src), 0o400); // names only
     locked.push(path.dirname(src));
@@ -525,7 +527,7 @@ describe('transcripts that cannot be listed', () => {
     expect(planArchive([main], root, NOW).failed).toEqual([]);
   });
 
-  it('the command prints it and exits 1', async () => {
+  it.skipIf(isRoot)('the command prints it and exits 1', async () => {
     writeSource(ID_A, lines(ID_A, 20), 30);
     const projects = path.join(main.dir, 'projects');
     lock(projects);

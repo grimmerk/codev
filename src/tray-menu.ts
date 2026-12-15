@@ -4,8 +4,9 @@
 // Conventions (macOS menus): Title Case labels, "…" on an item that opens a
 // window asking for more input, shortcuts shown in the menu's own
 // right-hand column (`accelerator`) rather than typed into the label. The keys
-// there are display only: every such row is `enabled: false` with no click, so
-// it does nothing even while the menu is open, and macOS matches a menu's keys
+// in Keyboard Shortcuts are display only: every row there is `enabled: false`
+// with no click, so it does nothing even while the menu is open (Quit, with
+// its ⌘Q, is live), and macOS matches a menu's keys
 // only for the app's main menu or a menu that is open. `registerAccelerator:
 // false` is for Windows and Linux; macOS ignores it.
 

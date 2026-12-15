@@ -809,11 +809,11 @@ export const SessionConversation: FC<{
       )}
 
       {jumpMissed && (
-        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 10px', fontSize: FONT.sm, color: STATE.pin.text, borderBottom: `1px solid ${LINE.subtle}` }}>
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
           <span style={{ flex: 1 }}>
             ⚠ The matching message could not be loaded — it may be too far back in this session. Showing the end instead.
           </span>
-          <button onClick={() => setJumpMissed(false)} style={navButton} title="Dismiss">✕</button>
+          <button onClick={() => setJumpMissed(false)} style={navButton} title="Dismiss" aria-label="Dismiss this notice">✕</button>
         </div>
       )}
 

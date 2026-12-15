@@ -177,17 +177,22 @@ const GH_URL_PATH =
   /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+\/[^/\s?#]+\/(?:pull|issues)\/[1-9]\d*)(?:[/?#]|$)/i;
 const GH_REF = /^(?:gh:)?[^/\s#]+\/[^/\s#]+#([1-9]\d*)$/i;
 
+/** A value with no scheme that starts with a host: `example.com/a`, not `acme/app`. */
+const HOST_START = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?(?:[/?#]|$)/i;
+
 /**
- * A link without the punctuation of the sentence it was pasted with, cut
- * where the index cuts (`url_body` in links.rs). A value with no `/` is a
- * word, not a link, and is kept. Pure.
+ * A link (with a scheme, or starting with a host) or a reference without the
+ * punctuation of the sentence it was pasted with, cut where the index cuts.
+ * Any other value is a substring and is kept as typed. The same rule as
+ * `cut_link_value` in native/codev-index/src/links.rs; both are tested with
+ * its fixtures/link-value-cases.json. Pure.
  */
-const trimLink = (v: string): string => {
-  if (!v.includes('/')) return v;
+export const trimLink = (v: string): string => {
   const scheme = /^https?:\/\//i.exec(v)?.[0] ?? '';
   // eslint-disable-next-line no-control-regex
   const body = v.slice(scheme.length).replace(/["\\'<>`)\]}|{^\u0000-\u0020\u007f-\uffff][\s\S]*$/, '');
-  return scheme + body.replace(/[.,:;!?*_]+$/, '');
+  const cut = scheme + body.replace(/[.,:;!?*_]+$/, '');
+  return scheme || HOST_START.test(cut) || SLACK_KEY_VALUE.test(cut) || GH_REF.test(cut) ? cut : v;
 };
 
 /**
@@ -204,7 +209,7 @@ const trimLink = (v: string): string => {
  *   which every written form of the link holds (any scheme, a Markdown link);
  * - `acme/app#12` → `#12`, as prose and Markdown link labels write it;
  * - anything else (`link:slack`, `link:C0123ABCD`) → the value itself.
- * Punctuation pasted after a link is dropped first, as the index does.
+ * Punctuation pasted after a link is dropped first, as the index does (`trimLink`).
  * Null for an empty value. Pure.
  */
 export const linkFindNeedle = (value: string): string | null => {

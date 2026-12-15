@@ -1706,6 +1706,9 @@ function SwitcherApp() {
   const isFullTextSearch = hasFullText(parsedSearch);
   const fullTextMatches =
     fullText?.response && fullText.response.ok ? fullText.response.matches : {};
+  // Null while those are still the previous query's: the rows stay, but
+  // nothing jumps to them.
+  const jumpableMatches = currentFullTextMatches(fullText, sessionSearchValue);
   // ⌘O on a full-text result opens the conversation at its best match — at
   // the end while the answer on screen is still the previous query's.
   // ⌘O on a plain-search result opens it at the most recent matching
@@ -1714,8 +1717,7 @@ function SwitcherApp() {
     if (!t) return t;
     let jumpTo: JumpTo | null = null;
     if (isFullTextSearch) {
-      const current = currentFullTextMatches(fullText, sessionSearchValue);
-      const best = pickResultSnippets(current?.[t.sessionId]?.snippets ?? [], 1)[0];
+      const best = pickResultSnippets(jumpableMatches?.[t.sessionId]?.snippets ?? [], 1)[0];
       jumpTo = best ? jumpOf(best, parsedSearch.link[0]) : null;
     } else {
       const current = searchSnippetsQueryRef.current === sessionSearchValue;
@@ -5662,10 +5664,13 @@ function SwitcherApp() {
                         // under the pointer), as for the plain-search lines.
                         selected={index === expandedIndex}
                         searchedLink={parsedSearch.link[0]}
-                        onJump={(jumpTo) => {
-                          const t = identityTargetOf(session, customTitles, expiredSessions);
-                          if (t) identityUi.runAction('conversation', { ...t, jumpTo });
-                        }}
+                        onJump={
+                          jumpableMatches &&
+                          ((jumpTo) => {
+                            const t = identityTargetOf(session, customTitles, expiredSessions);
+                            if (t) identityUi.runAction('conversation', { ...t, jumpTo });
+                          })
+                        }
                         lineStyle={SNIPPET_LINE_STYLE}
                         markerStyle={SNIPPET_MARKER_STYLE}
                         highlightStyle={SEARCH_HIGHLIGHT_STYLE}

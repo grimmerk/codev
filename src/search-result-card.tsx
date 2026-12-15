@@ -3,7 +3,8 @@
  * Sessions list: the best snippet on every row, up to three on the row the
  * keyboard selected (not the hovered one: a hover never reflows the list),
  * each line saying what matched (who said it, or where a link was) and
- * jumping to that message in the conversation view when clicked.
+ * jumping to that message in the conversation view when clicked (not while
+ * a newer query's answer is on its way).
  *
  * Styles come from the caller, so a restyle of the list (switcher-ui.tsx)
  * carries over without touching this file. Design and alternatives:
@@ -26,8 +27,11 @@ export const FullTextMatchLines: FC<{
   match: { hits: number; hitsByField?: { text?: number; link?: number }; snippets: FullTextSnippet[] };
   /** The row is the keyboard-selected one: show more than the best line. */
   selected: boolean;
-  /** Open the conversation at this message. */
-  onJump: (jump: JumpTo) => void;
+  /**
+   * Open the conversation at this message. Null while the lines still answer
+   * the previous query: a click then does nothing.
+   */
+  onJump: ((jump: JumpTo) => void) | null;
   /** The searched link, for a link line that does not say which it answers (`jumpOf`). */
   searchedLink?: string | null;
   lineStyle: CSSProperties;
@@ -46,7 +50,7 @@ export const FullTextMatchLines: FC<{
           // a match line is a different request.
           e.stopPropagation();
           e.preventDefault();
-          if (jump) onJump(jump);
+          if (jump) onJump?.(jump);
         };
         const field = sn.field ?? 'text';
         // The count of this line's kind, shown on the first line of each kind.
@@ -56,7 +60,7 @@ export const FullTextMatchLines: FC<{
         const tip =
           (firstOfKind ? `${count} matching ${unit}${count === 1 ? '' : 's'} (${field === 'link' ? 'links' : 'what was said'}) in this session` : 'another match') +
           (Number.isFinite(at) ? ` · this one ${new Date(at).toLocaleString()}` : '') +
-          (jump ? ' · click: open the conversation here (⌘O does the same for the best one)' : '');
+          (jump && onJump ? ' · click: open the conversation here (⌘O does the same for the best one)' : '');
         return (
           <div
             key={k}
@@ -66,7 +70,7 @@ export const FullTextMatchLines: FC<{
               whiteSpace: 'nowrap',
               textOverflow: 'ellipsis',
               marginTop: '1px',
-              cursor: jump ? 'pointer' : undefined,
+              cursor: jump ? (onJump ? 'pointer' : 'default') : undefined,
             }}
             onMouseDown={jump ? (e) => e.preventDefault() : undefined}
             onClick={jump ? go : undefined}

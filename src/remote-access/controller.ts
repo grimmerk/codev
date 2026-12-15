@@ -171,7 +171,10 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
         refreshDnsName(self?.dnsName);
       });
     }
-    const entry = bin && running ? await serveEntry(bin, cfg.httpsPort, cfg.localPort) : null;
+    const target: ServeTarget = { httpsPort: cfg.httpsPort, localPort: cfg.localPort };
+    const entry = bin && running ? await serveEntry(bin, target.httpsPort, target.localPort) : null;
+    // Asked after the read: the ports may have changed while it ran.
+    const live = isLive(target);
     const dns = self?.dnsName || cfg.dnsName;
     const tailscale: RemoteAccessState['tailscale'] = !bin
       ? 'missing'
@@ -182,12 +185,12 @@ export const createRemoteAccessController = (deps: ControllerDeps) => {
     if (tailscale === 'missing') message = 'Tailscale is not installed (no tailscale CLI found).';
     else if (tailscale === 'not-running') message = 'Tailscale is not running or not logged in.';
     else if (!cfg.enabled) message = 'Off.';
-    else if (!server) message = 'On, but the local server is not running.';
+    else if (!live) message = 'On, but the local server is not running.';
     else if (entry?.kind === 'ours') message = `Serving on the tailnet at https://${dns}:${cfg.httpsPort}/`;
     else if (entry?.kind === 'absent') message = 'On, but the Tailscale Serve entry is missing — turn off and on again.';
     else if (entry?.kind === 'other') message = `Port ${cfg.httpsPort} is held by another Serve entry.`;
     else message = 'On; Serve status unknown.';
-    const serving = cfg.enabled && !!server && entry?.kind === 'ours';
+    const serving = live && entry?.kind === 'ours';
     if (cfg.enabled && !serving) message += ' No pairing link until CodeV is serving there.';
     const pending = cfg.pendingCleanup.map((p) => p.httpsPort);
     if (pending.length) {

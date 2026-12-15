@@ -40,11 +40,17 @@ afterAll(() => {
 const LONG = 30_000;
 
 describe('searchTranscriptIndex', () => {
-  it('is cancelled only when a newer search replaced it', async () => {
+  it('is cancelled when a newer search replaced it', async () => {
     const first = service.searchTranscriptIndex('slow', 10);
     const second = service.searchTranscriptIndex('anything', 10);
     expect(await first).toEqual({ ok: false, reason: 'cancelled', message: 'superseded' });
     expect(await second).toEqual({ ok: true, result: { sessions: [] } });
+  }, LONG);
+
+  it('is cancelled, not timed out, when the app stops it to quit', async () => {
+    const running = service.searchTranscriptIndex('slow', 10);
+    service.stopTranscriptIndexer();
+    expect(await running).toMatchObject({ ok: false, reason: 'cancelled' });
   }, LONG);
 
   it('reports a timeout as an error', async () => {

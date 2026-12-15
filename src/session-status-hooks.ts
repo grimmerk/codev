@@ -266,7 +266,8 @@ const SETTINGS_ATTEMPTS = 5;
  * lock.
  *
  * `edit` gets the current bytes (null: no file) and returns the new text, or
- * null when there is nothing to write. `redo` is true after a collision.
+ * null when there is nothing to write — which is also only true of the bytes it
+ * got, so they are read again then too. `redo` is true after a collision.
  */
 const editSettings = (
   settingsPath: string,
@@ -275,11 +276,14 @@ const editSettings = (
   for (let attempt = 0; attempt < SETTINGS_ATTEMPTS; attempt++) {
     const before = readSettingsBytes(settingsPath);
     const text = edit(before, attempt > 0);
-    if (text === null) return;
-    backupSettings(settingsPath);
     // latin1 maps each byte to one character, so this compares bytes.
     const unchanged = () =>
       readSettingsBytes(settingsPath)?.toString('latin1') === before?.toString('latin1');
+    if (text === null) {
+      if (unchanged()) return;
+      continue;
+    }
+    backupSettings(settingsPath);
     if (writeFileAtomic(settingsPath, text, undefined, unchanged)) return;
   }
   throw new Error(`${settingsPath} kept changing while CodeV edited it; left as it is`);

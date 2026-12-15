@@ -90,7 +90,10 @@ devices): the next one starts at ① after the one before it has finished, so th
 sees the state the first left. When a paste was not followed by its Enter (the state or
 the keyboard changed in between, or the Enter failed), its text may still be in the input
 box, and the next reply to that session asks for confirmation (`leftover`) before adding to
-it. The record is in memory and clears when an Enter goes in.
+it. This is CodeV's own record of its pastes, not a look at the input box. It is kept in memory
+only, so it is gone after CodeV restarts, and it clears when a later reply from CodeV gets its Enter
+in, or when the Term tab that held the text was closed or restarted. Text sent or deleted by hand in
+the terminal does not clear it: the next reply then asks once without need.
 
 Diagram 2 — how a reply finds its way. Each step can stop the send with a reason.
 

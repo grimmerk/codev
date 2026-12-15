@@ -26,7 +26,7 @@ typing a query to reading the match in the conversation.
 | | |
 |---|---|
 | Problem | A result row says *that* a session matched, badly says *why*, and gives no way to read the match where it happened. Stepping through matches inside one session (`match #1 ‹1/20›`) is a 10-pixel control on a row. |
-| Recommendation | **Option A, result cards:** one labelled match line per row, up to three on the selected row; a click on a line, or `⌘O`, opens the conversation view **at that message**, with the searched words in its Find box so `Enter` / `⇧Enter` there step through the rest. |
+| Recommendation | **Option A, result cards:** one labelled match line per row, more on the selected row (how many: §7, P7); a click on a line, or `⌘O`, opens the conversation view **at that message**, with the searched words in its Find box so `Enter` / `⇧Enter` there step through the rest. |
 | Built | Both search modes: labelled match lines (one per row, more on the selected row), the jump into the conversation (click and `⌘O`) — by line offset for `text:` / `link:`, by prompt time for the plain search. The `‹k/n›` stepper is gone. Checked in a running test instance (§9). |
 | Not built | A preview pane (option B); one shared component for both modes (the plain search keeps its own rendering code, on the same names and rules). |
 
@@ -202,7 +202,7 @@ D5:
 
 ```
  ① type  text:retry  or  link:<pasted Slack link>
- ② ↓ ↑            move the selection; the selected row shows up to 3 match lines
+ ② ↓ ↑            move the selection; the selected row shows more match lines (§7, P7)
  ③ ⌘O             conversation view opens AT the best match line (outlined),
                   Find pre-filled with the matched words
  ④ Enter / ⇧Enter (in Find) next / previous match in this session
@@ -210,7 +210,8 @@ D5:
  ⑥ Enter          (on the row) switch to the session's terminal, as today
 ```
 
-A click on any match line does ③ for that line. Step ④ needs nothing new: the conversation
+A click on any match line does ③ for that line (nothing while the line is still the previous
+query's, until the new answer arrives). Step ④ needs nothing new: the conversation
 view's Find already steps; ③ starts it at the right item.
 
 ## 9. What is built on this branch

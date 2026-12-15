@@ -35,6 +35,8 @@ const OLD_EVENTS = ['Stop', 'UserPromptSubmit', 'PermissionRequest', 'SubagentSt
 const EVENTS = checkHookHealth({ scriptPath: '/nonexistent', accounts: [] }).events;
 /** Events registered to the batch script, which no older CodeV rewrites. */
 const BATCH = ['PostToolBatch', 'Interrupt'];
+// Root reads and writes whatever the mode says, so a chmod denies it nothing.
+const isRoot = process.getuid?.() === 0;
 
 let home: string;
 let scriptPath: string;
@@ -232,7 +234,7 @@ describe('installHooksAt', () => {
     expect(readJson(mainSettings).model).toBe('opus');
   });
 
-  it('registers the other accounts when one cannot be written, then reports it', () => {
+  it.skipIf(isRoot)('registers the other accounts when one cannot be written, then reports it', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     writeJson(workSettings, { model: 'opus' });
     writeJson(mainSettings, {});
@@ -339,7 +341,7 @@ describe('removeHooksAt', () => {
 
   // Deleting the scripts while a settings.json still registers them makes
   // every event of that account fail; a script left on disk does no harm.
-  it('keeps both scripts while a settings.json could not be unregistered', () => {
+  it.skipIf(isRoot)('keeps both scripts while a settings.json could not be unregistered', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     // The work account's directory is read-only (the scripts' is not).
@@ -362,7 +364,7 @@ describe('removeHooksAt', () => {
   });
 
   // existsSync says false for a file it may not read; that is not "no file".
-  it('keeps both scripts while a settings.json cannot be read', () => {
+  it.skipIf(isRoot)('keeps both scripts while a settings.json cannot be read', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     installHooksAt(scriptPath, [mainSettings, workSettings]);
     fs.chmodSync(path.dirname(workSettings), 0o000);

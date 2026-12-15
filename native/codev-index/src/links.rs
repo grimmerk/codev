@@ -459,18 +459,53 @@ pub enum LinkQuery {
     Substring(String),
 }
 
+/// Whether a value with no scheme starts with a host: `example.com/a`,
+/// `localhost:3000`, not `acme/app`. Pure.
+fn starts_with_host(v: &str) -> bool {
+    let host = v.split(['/', '?', '#']).next().unwrap_or("");
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let is_label = |l: &str| !l.is_empty() && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    name == "localhost" || (name.contains('.') && name.split('.').all(is_label))
+}
+
+/// The key of a (lowercased) reference: `slack:<channel>/<ts>`,
+/// `owner/repo#12` or `gh:owner/repo#12`. Pure.
+fn reference_key(v: &str) -> Option<String> {
+    if let Some((c, t)) = v.strip_prefix("slack:").and_then(|r| r.split_once('/')) {
+        if is_channel_id(c) && is_ts(t) {
+            return Some(v.to_string());
+        }
+    }
+    let (repo, n) = v.strip_prefix("gh:").unwrap_or(v).split_once('#')?;
+    let (owner, name) = repo.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/') && is_gh_number(n))
+        .then(|| format!("gh:{owner}/{name}#{n}"))
+}
+
+/// A (trimmed, lowercased) `link:` value without the punctuation of the
+/// sentence it was pasted with. A link (with a scheme, or starting with a
+/// host) or a reference ends where an indexed link does (`url_body`); any
+/// other value is a substring and is kept as typed. `trimLink` in
+/// src/search-result-snippets.ts is the same rule for the Find box, and
+/// `fixtures/link-value-cases.json` tests both. Pure.
+fn cut_link_value(v: &str) -> &str {
+    let scheme = ["https://", "http://"].iter().find(|s| v.starts_with(*s)).map_or(0, |s| s.len());
+    let cut = &v[..scheme + url_body(&v.as_bytes()[scheme..]).len()];
+    if scheme > 0 || starts_with_host(cut) || reference_key(cut).is_some() {
+        cut
+    } else {
+        v
+    }
+}
+
 /// Parse one `link:` value. Pure.
 pub fn parse_link_query(raw: &str) -> LinkQuery {
-    let mut v = raw.trim().to_ascii_lowercase();
-    // A link or a reference ends where an indexed one does: pasted with its
-    // sentence's punctuation it is still that link. (Not a bare word, where
-    // `acme_` is the start of something.)
-    if v.contains('/') {
-        let scheme = ["https://", "http://"].iter().find(|s| v.starts_with(*s)).map_or(0, |s| s.len());
-        let len = url_body(&v.as_bytes()[scheme..]).len();
-        v.truncate(scheme + len);
-    }
-    let body = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://")).unwrap_or(&v);
+    let lower = raw.trim().to_ascii_lowercase();
+    let v = cut_link_value(&lower);
+    let body = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://")).unwrap_or(v);
     // Cut as the indexed links are (`scan_urls`), or a pasted link longer
     // than that would match nothing.
     let mut end = body.len().min(MAX_LINK_LEN);
@@ -487,24 +522,11 @@ pub fn parse_link_query(raw: &str) -> LinkQuery {
         }
         return LinkQuery::Keys(keys);
     }
-    if let Some((c, t)) = v.strip_prefix("slack:").and_then(|r| r.split_once('/')) {
-        if is_channel_id(c) && is_ts(t) {
-            return LinkQuery::Keys(vec![v.clone()]);
-        }
-    }
-    // owner/repo#12 (also gh:owner/repo#12)
-    let r = v.strip_prefix("gh:").unwrap_or(&v);
-    if let Some((repo, n)) = r.split_once('#') {
-        let mut parts = repo.split('/');
-        let (o, rp, extra) = (parts.next(), parts.next(), parts.next());
-        if let (Some(o), Some(rp), None) = (o, rp, extra) {
-            if !o.is_empty() && !rp.is_empty() && is_gh_number(n) {
-                return LinkQuery::Keys(vec![format!("gh:{o}/{rp}#{n}")]);
-            }
-        }
+    if let Some(key) = reference_key(v) {
+        return LinkQuery::Keys(vec![key]);
     }
     // A bare ts with a dot (`1733812345.123456`) or a `p…` id: both forms.
-    if let Some(ts) = ts_of_p(&v) {
+    if let Some(ts) = ts_of_p(v) {
         return LinkQuery::Substring(ts);
     }
     // Without its scheme: the indexed links have none.
@@ -689,8 +711,21 @@ mod tests {
             let LinkQuery::Substring(q) = parse_link_query(written) else { panic!("{written}") };
             assert_eq!(scan_urls(format!("see {written}").as_bytes()), vec![q], "{written}");
         }
+        // A host alone is a link too.
+        assert_eq!(parse_link_query("example.com."), LinkQuery::Substring("example.com".into()));
         // A bare word being typed keeps its last character.
         assert_eq!(parse_link_query("acme_"), LinkQuery::Substring("acme_".into()));
+    }
+
+    #[test]
+    fn a_link_value_is_cut_as_the_shared_cases_say() {
+        // src/search-result-snippets.test.ts runs the same file on `trimLink`.
+        let cases: Vec<[String; 2]> =
+            serde_json::from_str(include_str!("../fixtures/link-value-cases.json")).unwrap();
+        assert!(!cases.is_empty());
+        for [value, cut] in &cases {
+            assert_eq!(cut_link_value(value), cut, "{value}");
+        }
     }
 
     #[test]

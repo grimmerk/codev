@@ -20,7 +20,7 @@ const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 /** `line  text` of every match of `re` in `source`, which may span lines. */
 const matchesIn = (source: string, re: RegExp): string[] => {
   // Comment lines are blanked, not removed, so line numbers stay right.
-  const code = source.replace(/^\s*(\/\/|\*|\/\*).*$/gm, '');
+  const code = source.replace(/^[ \t]*(\/\/|\*|\/\*).*$/gm, '');
   return [...code.matchAll(re)].map(
     (m) => `${code.slice(0, m.index).split('\n').length}  ${m[0].replace(/\s+/g, ' ')}`,
   );
@@ -41,7 +41,8 @@ const lineTokenAsText = (source: string): string[] =>
 const quotedInterpolations = (source: string, file: string): string[] => {
   // Parsing every file is slow on a busy machine: skip those with no candidate.
   if (!/["'][^"'`\n]*\$\{\s*[A-Z_]+\./.test(source)) return [];
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  // No script kind: the file name decides, and `<T>(` in a .ts file is not JSX.
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) && /\$\{\s*[A-Z_]+\./.test(node.text)) {
@@ -81,6 +82,9 @@ describe('token usage in src/', () => {
     expect(find('const a = <p style={{ border: "1px solid ${LINE.strong}" }} />;')).toBe(1);
     expect(find('const a = `<meta content="${SURFACE.base}">`;')).toBe(0);
     expect(find('const a = `1px solid ${on ? `${LINE.strong}` : "red"}`;')).toBe(0);
+    // A generic arrow in a .ts file, which reads as a tag in a .tsx one.
+    const generic = "const id = <T>(v: T): T => v;\nconst a = '1px solid ${LINE.strong}';";
+    expect(quotedInterpolations(generic, 'x.ts')).toEqual(["2  '1px solid ${LINE.strong}'"]);
   });
 
   it('finds a line token used as a text colour however it is spaced', () => {
@@ -96,5 +100,7 @@ describe('token usage in src/', () => {
     expect(find('.a { border-color: ${LINE.strong}; }')).toBe(0);
     expect(find('{ color: TEXT.hint,\n  border: LINE.default }')).toBe(0);
     expect(find('// color: LINE.default')).toBe(0);
+    // Comments and blank lines before it do not move the reported line.
+    expect(lineTokenAsText('\n\n  // note\n{ color: LINE.default }')[0]).toMatch(/^4 /);
   });
 });

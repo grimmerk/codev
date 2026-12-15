@@ -3,7 +3,8 @@
  * Code or the user while CodeV edits it, a status directory that is a link to
  * someone else's, a hook that writes while the startup scan runs. `fs` is the real one; a test only
  * puts a step of its own right before CodeV's temp file gets its mode, which
- * is after the edit was computed and before the file is replaced.
+ * is after the edit was computed and before the file is replaced, or right
+ * after CodeV read a settings.json.
  *
  * HOME is a temp path before any module computes a path from it, so the real
  * ~/.claude is out of reach even for code that takes no path.
@@ -18,7 +19,7 @@ const hoisted = vi.hoisted(() => {
   const tmp = (process.env.TMPDIR || '/tmp').replace(/\/+$/, '');
   const home = `${tmp}/codev-hook-races-${process.pid}-${Date.now()}`;
   process.env.HOME = home;
-  return { realHome, home, beforeReplace: null as null | ((tmp: string) => void) };
+  return { realHome, home, beforeReplace: null as null | ((tmp: string) => void), afterRead: null as null | ((p: string) => void) };
 });
 
 vi.mock('fs', async (importOriginal) => {
@@ -27,7 +28,12 @@ vi.mock('fs', async (importOriginal) => {
     if (String(p).endsWith('.tmp')) hoisted.beforeReplace?.(String(p));
     actual.chmodSync(p, mode);
   };
-  const mocked = { ...actual, chmodSync };
+  const readFileSync = ((p: any, ...rest: any[]) => {
+    const out = (actual.readFileSync as any)(p, ...rest);
+    hoisted.afterRead?.(String(p));
+    return out;
+  }) as typeof actual.readFileSync;
+  const mocked = { ...actual, chmodSync, readFileSync };
   return { ...mocked, default: mocked };
 });
 
@@ -77,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   hoisted.beforeReplace = null;
+  hoisted.afterRead = null;
   vi.restoreAllMocks();
   fs.rmSync(home, { recursive: true, force: true });
 });
@@ -119,6 +126,34 @@ describe('settings.json saved by someone else during the edit', () => {
     expect(removeHookFromSettings(settingsPath, scriptPath)).toBe(true);
     expect(readJson(settingsPath)).toEqual({ model: 'opus' });
     expect(tempFiles(settingsPath)).toEqual([]);
+  });
+
+  // Nothing to write, going by the bytes read: the file may be another by then.
+  it('remove with nothing to remove still sees a registration saved meanwhile', () => {
+    installHooksAt(scriptPath, [settingsPath]);
+    const registered = fs.readFileSync(settingsPath, 'utf-8');
+    writeJson(settingsPath, { model: 'opus' });
+    hoisted.afterRead = (p) => {
+      if (p !== settingsPath) return;
+      hoisted.afterRead = null;
+      fs.writeFileSync(settingsPath, registered);
+    };
+    removeHooksAt(scriptPath, [settingsPath]);
+    expect(hoisted.afterRead).toBeNull();
+    expect(readJson(settingsPath)).toEqual({});
+    expect(fs.existsSync(scriptPath)).toBe(false);
+  });
+
+  it('install with nothing to add still sees a registration dropped meanwhile', () => {
+    installHooksAt(scriptPath, [settingsPath]);
+    hoisted.afterRead = (p) => {
+      if (p !== settingsPath) return;
+      hoisted.afterRead = null;
+      writeJson(settingsPath, { model: 'opus' });
+    };
+    installHookIntoSettings(settingsPath, scriptPath);
+    expect(readJson(settingsPath).model).toBe('opus');
+    expect(commands(settingsPath, 'Stop')).toEqual([scriptPath]);
   });
 
   it('install gives up on a file that keeps changing, reports it, and does the next account', () => {

@@ -197,11 +197,12 @@ describe('buildSessionListView — live scope', () => {
   });
 
   it('puts sessions waiting for you first, keeping each half in order', () => {
-    // Two of each, interleaved, so a reordered half cannot pass.
-    const running2 = { ...active, sessionId: 'running2', lastTimestamp: 250 };
-    const waiting2 = { ...active, sessionId: 'waiting2', lastTimestamp: 100 };
+    // Two of each, interleaved. In each half the second is the newer one, so a
+    // half sorted by recency cannot pass.
+    const running2 = { ...active, sessionId: 'running2', lastTimestamp: 450 };
+    const waiting2 = { ...active, sessionId: 'waiting2', lastTimestamp: 250 };
     const v = build({
-      sessions: [recent, active, running2, junk, waiting2],
+      sessions: [recent, active, junk, running2, waiting2],
       activePids: { junk: 77 },
       liveOnly: true,
       liveOrphans: [orphan],

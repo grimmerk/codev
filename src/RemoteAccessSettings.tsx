@@ -218,12 +218,11 @@ const RemoteAccessSettings = () => {
               Refresh
             </button>
           </div>
-          {state.pairingUrl && (
-            <div style={noteStyle}>
-              The link carries a secret: send it only to yourself. Opening it sets a cookie and
-              removes the secret from the address bar. Rotate token unpairs every device.
-            </div>
-          )}
+          <div style={noteStyle}>
+            {state.pairingUrl &&
+              'The link carries a secret: send it only to yourself. Opening it sets a cookie and removes the secret from the address bar. '}
+            Rotate token unpairs every device.
+          </div>
         </>
       )}
     </div>

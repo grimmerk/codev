@@ -37,7 +37,7 @@ const LOW_PRIORITY = 10; // nice value
 let binary: string | null = null;
 let indexDir = TRANSCRIPT_INDEX_DIR;
 let updating: ChildProcess | null = null;
-/** The running search. `superseded` is set only by the newer search that kills it. */
+/** The running search. `superseded`: CodeV killed it on purpose, for a newer search or to quit. */
 let searching: { child: ChildProcess; superseded: boolean } | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let lastUpdate: { at: number; ok: boolean; summary: string } | null = null;
@@ -133,7 +133,10 @@ export const stopTranscriptIndexer = (): void => {
   if (timer) clearInterval(timer);
   timer = null;
   updating?.kill();
-  searching?.child.kill();
+  if (searching) {
+    searching.superseded = true;
+    searching.child.kill();
+  }
 };
 
 export type FullTextOutcome =
@@ -141,8 +144,8 @@ export type FullTextOutcome =
   | { ok: false; reason: 'unavailable' | 'cancelled' | 'error'; message: string };
 
 /**
- * Why a search that no newer one replaced was cut off, or null when the
- * binary ended on its own (its stderr says why). Pure.
+ * Why a search CodeV did not stop itself (`superseded`) was cut off, or null
+ * when the binary ended on its own (its stderr says why). Pure.
  */
 const searchCutOff = (
   error: Error & { code?: unknown; signal?: string | null; killed?: boolean },
@@ -162,8 +165,8 @@ const searchCutOff = (
  * Search the index. A newer call kills an older one still running; the older
  * one then resolves `cancelled`, and the renderer drops it anyway (it keeps
  * a sequence number), so a fast typist never waits on a stale process. Only
- * that is `cancelled`: a timeout, a crash or too much output is an `error`,
- * which the renderer shows.
+ * that, and a search stopped because the app quits, is `cancelled`: a timeout,
+ * a crash or too much output is an `error`, which the renderer shows.
  */
 export const searchTranscriptIndex = (
   query: string,

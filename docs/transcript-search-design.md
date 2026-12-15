@@ -445,8 +445,12 @@ channel read with 64 or more timestamps kept the oldest 64 and lost every writte
   distinct link and is small next to `text`'s.
 
 A value loses its scheme and is cut at 300 bytes, as the indexed links are, so a pasted signed
-URL longer than that still matches; a value with a `/` also ends where an indexed link ends
-(`url_body`), so one pasted with its sentence's full stop or bracket is still that link. A session's hits count each distinct line once (`links_key`:
+URL longer than that still matches. A value that is a link (it has a scheme or starts with a host,
+`example.com` alone included) or a reference also ends where an indexed link ends (`url_body`), so
+one pasted with its sentence's full stop or bracket is still that link; any other value is a
+substring and is kept as typed (`cut_link_value`, and `trimLink` in
+`src/search-result-snippets.ts` for the Find box, both tested with
+`fixtures/link-value-cases.json`). A session's hits count each distinct line once (`links_key`:
 role, terms and message text), so a tool re-run with the same result, or a message repeated,
 is one hit; the snippets are that session's earliest lines, in file order (`offset` is a fast
 field for this).
@@ -456,7 +460,7 @@ different documents): each part is grouped by session and the sessions are inter
 A link snippet lists the matching terms with the match highlighted, and says where the line
 came from; for an exact query it shows the link as written on that line (when there is one)
 rather than the key. Every snippet now carries the line's `offset`, which the conversation view
-jumps to, and a link snippet the `link` value it answers. A link snippet also carries `context` when its line has words around the link: the
+jumps to, and a link snippet carries the `link` value it answers. A link snippet also carries `context` when its line has words around the link: the
 search reads that line back from the transcript (at most 512 KB, not from an archived copy) and
 takes the string that holds the written link — a message, a queued prompt, a tool result — or,
 with no written link, the `gh` command that names the reference or the longer text holding a

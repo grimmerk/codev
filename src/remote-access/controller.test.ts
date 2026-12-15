@@ -58,9 +58,17 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
       fx.onHeld?.();
       await hold;
     }
+    if (args[0] === 'serve' && args[1] === 'status') {
+      // Answered first, held after: the caller gets what was true before.
+      const read = runSync(bin, args);
+      await fx.hold?.(args);
+      return read;
+    }
+    await fx.hold?.(args);
     return runSync(bin, args);
   };
   // failOffs: how many `serve … off` calls fail next. dns: the Mac's MagicDNS name.
+  // hold: makes any async call wait, when it returns a promise for it.
   // holdNextOff: the next async `off` waits for this promise (onHeld fires when it starts waiting).
   const fx = {
     serve,
@@ -71,6 +79,7 @@ const fakeTailscale = (initial: Record<string, any> = {}, backend = 'Running') =
     dns: DNS,
     holdNextOff: null as Promise<void> | null,
     onHeld: null as (() => void) | null,
+    hold: null as ((args: string[]) => Promise<void> | undefined) | null,
     onCall: null as ((args: string[]) => void) | null,
   };
   return fx;
@@ -197,10 +206,49 @@ describe('remote access controller', () => {
     ts.serve.Web[`${DNS}:8443`] = ours;
     ts.serve.TCP['8443'] = { HTTPS: true };
     expect((await c.getState()).pairingUrl).toContain('?t=');
+    // CodeV's server listens, but not on the port the entry points at.
+    const elsewhere = await freePort();
+    c.config().localPort = elsewhere;
+    ts.serve.Web[`${DNS}:8443`] = { Handlers: { '/': { Proxy: `http://127.0.0.1:${elsewhere}` } } };
+    await withheld(/local server is not running/);
+    c.config().localPort = localPort;
+    ts.serve.Web[`${DNS}:8443`] = ours;
+    expect((await c.getState()).pairingUrl).toContain('?t=');
     await c.stop();
     await withheld(/local server is not running/);
     // Tailscale stopped: nothing can be verified.
     expect((await make(fakeTailscale({}, 'Stopped')).getState()).pairingUrl).toBe('');
+  });
+
+  it('a status read that a port change overtook gives out no link for the new port', async () => {
+    const ts = fakeTailscale();
+    const c = make(ts);
+    const localPort = await freePort();
+    await c.enable({ localPort, httpsPort: 8443 });
+    const gate = () => {
+      let open!: () => void;
+      const p = new Promise<void>((r) => (open = r));
+      return { p, open };
+    };
+    const [readHeld, readGo, addHeld, addGo] = [gate(), gate(), gate(), gate()];
+    ts.hold = (args) => {
+      if (args[1] !== 'status') return undefined;
+      ts.hold = (next) => {
+        if (next[1] !== '--bg') return undefined;
+        addHeld.open();
+        return addGo.p;
+      };
+      readHeld.open();
+      return readGo.p;
+    };
+    const reading = c.getState(); // reads "ours" for 8443
+    await readHeld.p;
+    const moving = c.enable({ localPort, httpsPort: 8444 });
+    await addHeld.p; // 8444 is configured, its entry not added yet
+    readGo.open();
+    expect((await reading).pairingUrl).toBe('');
+    addGo.open();
+    expect((await moving).pairingUrl).toContain(':8444/');
   });
 
   it('refuses reserved https ports before calling tailscale', async () => {
