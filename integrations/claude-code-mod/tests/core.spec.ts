@@ -27,6 +27,7 @@ import {
   parseHookStatus,
   parseHookEntry,
   effectiveHookStatus,
+  statusFromSources,
   STALE_WORKING_SEC,
   listKey,
   parseSessionList,
@@ -155,7 +156,7 @@ describe('band counts in the reported cases', () => {
     const selfWaits = summarize(others(2), files({}), SELF, 'waiting');
     // Counted, but not named: the person is looking at this session.
     expect(selfWaits.waiting).toEqual([]);
-    expect(formatBand(selfWaits)).toBe('CodeV · 1 waiting · 0 working · 2 idle');
+    expect(formatBand(selfWaits)).toBe('CodeV · 1 waiting (incl. this) · 0 working · 2 idle');
     expect(formatBand(summarize(others(2), files({}), SELF, null))).toBe('CodeV · 0 waiting · 0 working · 2 idle');
   });
 
@@ -169,6 +170,19 @@ describe('band counts in the reported cases', () => {
     expect(listKey(a, noFile)).not.toBe(listKey([row(id(1), 'a', 'idle')], noFile));
     expect(listKey(a, withFile)).not.toBe(listKey([row(id(1), 'b', 'busy')], withFile));
     expect(listKey(a, withFile)).not.toBe(listKey([...a, row(id(2), 'new', 'idle')], withFile));
+  });
+
+  it('of a registration wait and a hook file, the newer one decides', () => {
+    const now = 1_000_000;
+    const poll = 5_000;
+    // The file was written after the poll (the person approved): the file wins.
+    expect(statusFromSources({ status: 'working', timestamp: now, mtimeMs: poll + 1 }, 'waiting', poll, now)).toBe('working');
+    // The poll is newer than the file: a wait the hook never writes (input
+    // needed, a dialog, a goal proposal) shows, and so does a stale file's.
+    expect(statusFromSources({ status: 'idle', timestamp: now, mtimeMs: poll - 1 }, 'waiting', poll, now)).toBe('needs-attention');
+    expect(statusFromSources({ status: 'working', timestamp: now, mtimeMs: poll - 1 }, 'busy', poll, now)).toBe('working');
+    expect(statusFromSources(null, 'waiting', poll, now)).toBeNull();
+    expect(statusFromSources({ status: 'working', timestamp: now - 3_600, mtimeMs: poll + 1 }, 'busy', poll, now)).toBe('idle');
   });
 
   it("a registration's waiting, from a poll up to a minute old, never outvotes a newer hook file", () => {
@@ -199,7 +213,7 @@ describe('summarize + formatBand', () => {
     // Without an engine state, this session goes by its file like the rest.
     const byFile = summarize(sessions, (sid) => hooks[sid] ?? null, SELF);
     expect(byFile.waiting).toEqual(['Alpha build', 'Zeta review']);
-    expect(formatBand(byFile)).toBe('CodeV · 3 waiting: Alpha build, Zeta review → /codev waiting · 1 working · 1 idle');
+    expect(formatBand(byFile)).toBe('CodeV · 3 waiting (incl. this): Alpha build, Zeta review → /codev waiting · 1 working · 1 idle');
   });
 
   it('caps the names and counts the rest; clips a long title', () => {

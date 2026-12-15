@@ -31,7 +31,7 @@ import {
   formatReference,
   formatSearch,
   formatSelf,
-  effectiveHookStatus,
+  statusFromSources,
   listKey,
   nextDelay,
   parseArgs,
@@ -82,11 +82,14 @@ let run: { ledger: Ledger; path: string } | null = null
 // CLI interval is still escalated; the file is rewritten only when a
 // session, an event or an escalation changed, not for the tick count.
 async function tickRun($: EngineInterface, sessions: LiveSession[]): Promise<void> {
-  if (!run) return
+  const current = run
+  if (!current) return
   const now = new Date(await $.clock.now()).toISOString()
-  const before = run.ledger
+  // `/codev orchestrate stop` (or a new run) may have landed during the await.
+  if (run !== current) return
+  const before = current.ledger
   const { ledger, newlyWaiting } = tickLedger(before, sessions, statusOf, selfId, now)
-  run = { ...run, ledger }
+  run = { ...current, ledger }
   const moved = (l: Ledger) => JSON.stringify([l.sessions, l.events, l.escalations])
   if (before.ticks === 0 || moved(before) !== moved(ledger)) {
     try {
@@ -99,6 +102,14 @@ async function tickRun($: EngineInterface, sessions: LiveSession[]): Promise<voi
 }
 let delay = BASE_MS
 let nextCliAt = 0
+// When the last CLI poll started (wall clock ms): a registration it read is
+// as old as this. `statusFromSources` compares a status file's mtime with it.
+let lastPollAt = 0
+const registration = new Map<string, string | null>()
+// Polling starts once something can show the band: an interactive start, a
+// client attaching (a background session's viewer), or the band's first
+// render. A `claude -p` run does none of these.
+let started = false
 let timer: { cancel: () => void } | null = null
 let lastSessions: LiveSession[] = []
 let home: string | null = null
@@ -169,7 +180,13 @@ async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
   const seen = new Set<string>()
   for (const entry of entries) {
     const id = entry.name.replace(/\.json$/, '')
-    if (!ids.has(id)) continue
+    if (!ids.has(id)) {
+      // A session the last poll did not list just wrote its first status:
+      // poll at the next tick, so it appears within ~2 s. Files of sessions
+      // that ended long ago are older than the poll and change nothing.
+      if (id !== selfId && entry.name.endsWith('.json') && entry.mtimeMs > lastPollAt) nextCliAt = 0
+      continue
+    }
     seen.add(id)
     const cached = hookStatus.get(id)
     if (cached && cached.mtimeMs === entry.mtimeMs) continue
@@ -183,12 +200,38 @@ async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
   for (const id of [...hookStatus.keys()]) if (!seen.has(id)) hookStatus.delete(id)
 }
 
-const statusOf = (id: string) => effectiveHookStatus(hookStatus.get(id), nowSec)
+const statusOf = (id: string) => statusFromSources(hookStatus.get(id), registration.get(id), lastPollAt, nowSec)
 
-const idFromTranscript = (path: string): string | null => path.match(/([0-9a-f-]{36})\.jsonl$/)?.[1] ?? null
-
+// The engine's current binding: changes on /clear, /branch, /resume.
 async function sessionIdOf($: EngineInterface): Promise<string | null> {
-  return idFromTranscript((await $.session.info()).transcriptPath)
+  const id = await $.session.id()
+  return typeof id === 'string' && id ? id : null
+}
+
+// This session's id changed (session.load). The last CLI list still holds
+// the old id: rename that row now, or it counts as another session (and
+// this session again through selfState) until the next poll, which is
+// asked for at once.
+function rebind($: EngineInterface, id: string | null) {
+  const old = selfId
+  selfId = id
+  selfTitle = null
+  if (old && id) {
+    lastSessions = lastSessions.map(s => (s.sessionId === old ? { ...s, sessionId: id, title: '' } : s))
+    registration.delete(old)
+  }
+  nextCliAt = 0
+  void render($).catch(() => undefined)
+}
+
+function start($: EngineInterface) {
+  if (started) return
+  started = true
+  // The first poll runs from the timer, a second later, so nothing that
+  // starts polling waits on the CLI.
+  delay = BASE_MS
+  nextCliAt = 0
+  schedule($, 1_000)
 }
 
 const self = (): SelfIdentity | null =>
@@ -235,6 +278,7 @@ async function renderNow($: EngineInterface): Promise<boolean> {
 async function poll($: EngineInterface): Promise<boolean> {
   running = true
   try {
+    const pollAt = await $.clock.now()
     const r = await runCli($, ['list', '--live'])
     const sessions = r && r.exitCode === 0 ? parseSessionList(r.stdout) : null
     const hasFile = (id: string) => hookStatus.has(id)
@@ -244,6 +288,9 @@ async function poll($: EngineInterface): Promise<boolean> {
     else {
       cliOutcome = 'ok'
       lastSessions = sessions
+      lastPollAt = pollAt
+      registration.clear()
+      for (const s of sessions) registration.set(s.sessionId, s.status)
     }
     await render($)
     return before !== `${cliOutcome}${listKey(lastSessions, hasFile)}`
@@ -320,12 +367,15 @@ export const register: Register = on => {
       return await next(e)
     } finally {
       const id = await sessionIdOf($).catch(() => selfId)
-      if (id !== selfId) {
-        selfId = id
-        selfTitle = null
-        void render($).catch(() => undefined)
-      }
+      if (id !== selfId) rebind($, id)
     }
+  })
+
+  // A client attaching: a background session's viewer (`claude attach`).
+  on('session.attach', async ($, e, next) => {
+    const result = await next(e)
+    start($)
+    return result
   })
 
   on('session.start', async ($, e, next) => {
@@ -334,18 +384,14 @@ export const register: Register = on => {
       name: 'codev',
       description: 'CodeV sessions: /codev · /codev find <text> · /codev copy',
     })
+    selfId = await sessionIdOf($).catch(() => null)
     const info = await $.session.info()
-    selfId = idFromTranscript(info.transcriptPath)
     const st = (info as { state?: { status?: unknown } }).state?.status
     if (st === 'busy' || st === 'waiting' || st === 'idle') selfState = st
-    // No person at the prompt (`claude -p`, the SDK): nobody sees the band,
-    // so no CLI and no ticks. `/codev` still answers when called.
-    if (!e.isInteractive) return result
-    // The first poll runs from the timer, a second after start, so the
-    // session's start never waits on the CLI.
-    delay = BASE_MS
-    nextCliAt = 0
-    schedule($, 1_000)
+    // No person at the prompt (`claude -p`, the SDK, a background session no
+    // one has attached to): no CLI and no ticks until a client attaches or
+    // the band is first drawn. `/codev` still answers when called.
+    if (e.isInteractive) start($)
     // 0.1.0 dev builds pinned the identity as a status line; clear it.
     $.ui.status(undefined)
     return result
@@ -360,9 +406,10 @@ export const register: Register = on => {
       if (r && r.exitCode === 0) {
         try {
           const j = JSON.parse(r.stdout) as { sessionId?: string; title?: string; reference?: string }
-          if (j.sessionId) {
+          // The engine's id wins; the CLI gives only the title, and only
+          // when it resolved the same session.
+          if (j.sessionId && (!selfId || j.sessionId === selfId)) {
             id = { sessionId: j.sessionId, title: j.title ?? '' }
-            selfId = j.sessionId
             if (j.title) selfTitle = j.title
           }
         } catch {
@@ -375,6 +422,8 @@ export const register: Register = on => {
       return { text: copied.isCopied ? `Copied: ${text}` : `${text}  (copy it by hand: ${copied.reason ?? 'no clipboard'})` }
     }
     if (parsed.cmd === 'orchestrate') {
+      // The run ticks with the band; with no band (a `-p` run) it never would.
+      if (!started) return { text: 'codev orchestrate needs a session someone is looking at (no ticks run in a `claude -p` run).' }
       const now = new Date(await $.clock.now()).toISOString()
       const ledger = newLedger(parsed.goal, selfId, now)
       // ORCHESTRATOR.md: ~/.config/codev/orchestrator/<run-id>.json, not the
@@ -384,7 +433,7 @@ export const register: Register = on => {
       run = { ledger, path: `${home}/.config/codev/orchestrator/${ledger.runId}.json` }
       await poll($)
       return {
-        text: `Watch-only orchestrator on: ${parsed.goal}\nLedger: ${run.path} (updated every poll). It spawns nothing and sends nothing; it reports sessions that need you. /codev orchestrate — status · /codev orchestrate stop`,
+        text: `Watch-only orchestrator on: ${parsed.goal}\nLedger: ${run.path} (written when a session's state changes). It spawns nothing and sends nothing; it reports sessions that need you. /codev orchestrate — status · /codev orchestrate stop`,
       }
     }
     if (parsed.cmd === 'orchestrate-status') {
@@ -472,6 +521,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    start($)
     const b = await read($, band)
     if (!b || e.props.hasSurvey) return next(e)
     const { Box, Text } = $.ui.resolve(e)

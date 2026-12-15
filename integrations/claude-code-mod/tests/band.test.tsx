@@ -76,6 +76,8 @@ function host(on: any, cli: boolean, files: Files = defaultFiles(), clock = true
   })
   on('env.get', () => ({ value: HOME }))
   on('session.info', () => ({ value: { transcriptPath: `${HOME}/.claude/projects/x/${seen.current}.jsonl` } }))
+  on('session.id', () => ({ value: seen.current }))
+  on('session.attach', (_: unknown, e: any) => ({ clientId: e.clientId }))
   on('command.register', () => ({ value: { command: 'codev' } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.state', (_: unknown, e: any) => ({ status: e.status }))
@@ -241,18 +243,25 @@ test("this session's state change shows at once, from the engine, not a file", a
 
 test('after /clear (session.load) this session is the new id: counted once, shown, and never asked', async ($, on) => {
   const rows = defaultRows()
-  host(on, true, defaultFiles(), true, rows)
+  const clock = mock.clock(on, { now: T })
+  const seen = host(on, true, defaultFiles(), false, rows)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await run($, '')
+  await clock.advance(1_000)
+  expect(lists(seen)).toBe(1)
   await $.session.load({ messages: [] }).catch(() => undefined)
-  // The CLI now lists the process under its new id.
-  rows[0] = { ...rows[0]!, sessionId: NEW, title: 'cleared' }
   await $.session.state({ status: 'busy' })
-  await run($, '')
+  await clock.settle()
+  // Before any poll: the old id's row is this session under its new id, counted once.
+  expect(lists(seen)).toBe(1)
+  expect(await bandLine($)).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 2 working · 1 idle')
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /CodeV/ }))?.text).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 2 working · 1 idle')
-  expect((await ui.find({ type: 'Text', text: /this:/ }))?.text).toBe('  ·  this: cleared · 44444444')
+  expect((await ui.find({ type: 'Text', text: /this:/ }))?.text).toBe('  ·  this: 44444444')
   await ui.unmount()
+  // The next tick polls at once (not up to a minute later); the CLI lists the new id.
+  rows[0] = { ...rows[0]!, sessionId: NEW, title: 'cleared' }
+  await clock.advance(2_000)
+  expect(lists(seen)).toBe(2)
+  expect(await bandLine($)).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 2 working · 1 idle')
   expect((await run($, 'ask cleared hi')).text).toBe('That is this session.')
 })
 
@@ -262,9 +271,62 @@ test('a `claude -p` run (not interactive) starts no polling: no CLI, no ticks', 
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   await clock.advance(60_000)
   expect(lists(seen)).toBe(0)
+  expect((await run($, 'orchestrate "x"')).text).toMatch(/needs a session someone is looking at/)
   // /codev still answers when called.
   expect((await run($, '')).text).toContain('waiting (1)')
   expect(lists(seen)).toBe(1)
+})
+
+test('a background session starts polling when a viewer attaches, or when the band is first drawn', async ($, on) => {
+  const clock = mock.clock(on, { now: T })
+  const seen = host(on, true, defaultFiles(), false)
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await clock.advance(10_000)
+  expect(lists(seen)).toBe(0)
+  await $.session.attach({ surface: 'terminal', clientId: 'terminal:default' })
+  await clock.advance(1_000)
+  expect(lists(seen)).toBe(1)
+})
+
+test('the band drawn for the first time starts polling (no attach event seen)', async ($, on) => {
+  const clock = mock.clock(on, { now: T })
+  const seen = host(on, true, defaultFiles(), false)
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await clock.advance(10_000)
+  expect(lists(seen)).toBe(0)
+  await bandLine($)
+  await clock.advance(1_000)
+  expect(lists(seen)).toBe(1)
+})
+
+test('a registration wait the hook never writes (input needed, a dialog) shows while the file is older than the poll', async ($, on) => {
+  const files = defaultFiles()
+  files[A] = { text: at('idle'), mtimeMs: T - 60_000 }
+  const rows = defaultRows()
+  rows[1] = { ...rows[1]!, status: 'waiting' }
+  const clock = mock.clock(on, { now: T })
+  host(on, true, files, false, rows)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1_000)
+  expect(await bandLine($)).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 2 working · 1 idle')
+})
+
+test('a status file from a session the last poll did not list makes the next tick poll', async ($, on) => {
+  const files = defaultFiles()
+  const clock = mock.clock(on, { now: T })
+  const seen = host(on, true, files, false)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1_000)
+  expect(lists(seen)).toBe(1)
+  // An old file of a session that ended long ago changes nothing.
+  // (Two ticks: the one that reads it, and the one that would poll.)
+  files['55555555-5555-4555-8555-555555555555'] = { text: at('idle'), mtimeMs: T - 600_000 }
+  await clock.advance(4_000)
+  expect(lists(seen)).toBe(1)
+  // A new session's first hook write: polled at the next tick, not 15 s later.
+  files['66666666-6666-4666-8666-666666666666'] = { text: at('working'), mtimeMs: T + 5_500 }
+  await clock.advance(4_000)
+  expect(lists(seen)).toBe(2)
 })
 
 test("a poll's registration `waiting` does not outlive the hook file: approved -> not waiting at the next tick", async ($, on) => {
@@ -276,8 +338,8 @@ test("a poll's registration `waiting` does not outlive the hook file: approved -
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(1_000)
   expect(await bandLine($)).toBe('CodeV · 1 waiting: needs a yes → /codev waiting · 2 working · 1 idle')
-  // The person approves; PostToolBatch writes working. The CLI's row still says waiting.
-  files[A] = { text: at('working'), mtimeMs: 6 }
+  // The person approves; PostToolBatch writes working, after that poll. The CLI's row still says waiting.
+  files[A] = { text: at('working'), mtimeMs: T + 2_000 }
   await clock.advance(2_000)
   expect(lists(seen)).toBe(1)
   expect(await bandLine($)).toBe('CodeV · 0 waiting · 3 working · 1 idle')

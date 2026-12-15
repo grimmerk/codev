@@ -91,6 +91,25 @@ export const parseHookEntry = (text: string): HookEntry => {
  */
 export const STALE_WORKING_SEC = 10 * 60;
 
+/**
+ * A session's status from both sources, the newer one winning on a wait.
+ * CodeV's hook writes `needs-attention` only for PermissionRequest, but
+ * Claude Code's registration also says `waiting` for input, a dialog, a goal
+ * proposal, a sandbox or worker request. So a registration `waiting` read at
+ * `pollAtMs` counts (as `needs-attention`) unless the hook file was written
+ * after that poll: then the file is fresher (the person answered) and wins.
+ * With no file at all, `bucketOf` reads the registration itself.
+ */
+export const statusFromSources = (
+  file: (HookEntry & { mtimeMs: number }) | null | undefined,
+  registrationStatus: string | null | undefined,
+  pollAtMs: number,
+  nowSec: number,
+): string | null => {
+  if (file && registrationStatus === 'waiting' && file.mtimeMs <= pollAtMs) return 'needs-attention';
+  return effectiveHookStatus(file, nowSec);
+};
+
 /** The status a hook file stands for now: a stale `working` reads as idle. */
 export const effectiveHookStatus = (entry: HookEntry | null | undefined, nowSec: number): string | null => {
   if (!entry) return null;
@@ -105,16 +124,16 @@ export const effectiveHookStatus = (entry: HookEntry | null | undefined, nowSec:
 };
 
 /**
- * Which bucket a live session belongs to. A session with a CodeV hook status
- * file goes by that file alone, the file the window's dots and the notch
- * pill read for a Claude Code session (the window also merges a Term-tab
- * program's own OSC 7501 report, which the mod does not read):
- * `needs-attention` (a permission prompt, or an AskUserQuestion dialog: both
- * fire PermissionRequest) is waiting, then `working` / `idle`. The file is
- * re-read every tick; the registration comes from a CLI poll up to a minute
- * old, so it must not outvote the file. Only a session with no file (CodeV's
- * hooks not installed) falls back to the registration: `waiting` is
- * waiting, `busy` working, anything else idle.
+ * Which bucket a live session belongs to. `hookStatus` is the session's
+ * status as `statusFromSources` gives it: its CodeV hook status file (the
+ * file the window's dots and the notch pill read for a Claude Code session;
+ * the window also merges a Term-tab program's own OSC 7501 report, which the
+ * mod does not read), with a registration `waiting` newer than the file
+ * folded in as `needs-attention`. `needs-attention` (a permission prompt, an
+ * AskUserQuestion dialog, any other wait) is waiting, then `working` /
+ * `idle`. Only a session with no file (CodeV's hooks not installed) falls
+ * back to the registration: `waiting` is waiting, `busy` working, anything
+ * else idle.
  *
  * `selfState`, for this session only, is the engine's own word
  * (`session.state`), fresher than any file: it decides alone.
@@ -186,11 +205,12 @@ const clip = (text: string, max: number): string =>
 export const formatBand = (s: Summary, maxNames = 3, nameWidth = 28): string => {
   const counts = `${s.working} working · ${s.idle} idle`;
   const total = s.waiting.length + (s.selfWaiting ? 1 : 0);
-  if (s.waiting.length === 0) return `CodeV · ${total} waiting · ${counts}`;
+  const incl = s.selfWaiting ? ' (incl. this)' : '';
+  if (s.waiting.length === 0) return `CodeV · ${total} waiting${incl} · ${counts}`;
   const shown = s.waiting.slice(0, maxNames).map((n) => clip(n, nameWidth));
   const more = s.waiting.length - shown.length;
   const names = shown.join(', ') + (more > 0 ? `, +${more}` : '');
-  return `CodeV · ${total} waiting: ${names} → /codev waiting · ${counts}`;
+  return `CodeV · ${total} waiting${incl}: ${names} → /codev waiting · ${counts}`;
 };
 
 /** The status-line entry: this session's title and short id. */
