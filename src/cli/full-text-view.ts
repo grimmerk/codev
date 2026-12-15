@@ -15,6 +15,11 @@ export interface FullTextSnippet {
    */
   field?: 'text' | 'link';
   role: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'peer' | 'other';
+  /**
+   * A link hit only: the `link:` value it answers, as it was given — with
+   * several, each line jumps with its own. Absent from an older index binary.
+   */
+  link?: string;
   /** Byte offset of the line in its transcript, for a jump to it. */
   offset?: number;
   /** ISO time of the message, '' when the record had none. */
@@ -42,9 +47,13 @@ export interface FullTextSession {
   project: string;
   /** Best message score (BM25). Sessions are ordered by it. */
   score: number;
-  /** Messages in the session that match. */
+  /**
+   * What matched in the session: messages for the words, transcript lines
+   * for a `link:` value (a tool call or its result is a line, not a
+   * message), both added up when the search has both.
+   */
   hits: number;
-  /** `hits` split by what matched (`text` messages, `link` lines). */
+  /** `hits` split by what matched (`text` messages, `link` lines). Absent from an older index binary. */
   hitsByField?: { text?: number; link?: number };
   firstHitAt: string | null;
   lastHitAt: string | null;
@@ -56,6 +65,7 @@ export interface FullTextResult {
   /** The `--link` values, when any were given. */
   links?: string[];
   totalSessions: number;
+  /** Every session's `hits` added up: messages, link lines, or both. */
   totalHits: number;
   sessions: FullTextSession[];
   tookMs: number;
@@ -65,6 +75,24 @@ export interface FullTextResult {
   /** False while an interrupted first build still has files left. */
   indexComplete: boolean;
 }
+
+const counted = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * "2 matching messages · 1 link line": what a session's `hits` are, when the
+ * search had words, `link:` values or both. Pure.
+ */
+export const describeHits = (
+  s: Pick<FullTextSession, 'hits' | 'hitsByField'>,
+  asked: { text: boolean; link: boolean },
+): string => {
+  if (!asked.link) return counted(s.hits, 'matching message');
+  if (!asked.text) return counted(s.hits, 'matching line');
+  const { text, link } = s.hitsByField ?? {};
+  // Both, from a binary that does not split them: do not name a kind.
+  if (text === undefined || link === undefined) return counted(s.hits, 'match', 'matches');
+  return `${counted(text, 'matching message')} · ${counted(link, 'link line')}`;
+};
 
 /** Milliseconds since the index was last checked; Infinity when never. Pure. */
 export const indexAgeMs = (checkedAt: string | null | undefined, now: number): number => {

@@ -948,6 +948,29 @@ describe('codev session search', () => {
     expect(r.stdout).toContain('2 matching lines');
   });
 
+  it('counts messages and link lines apart when the search has both, and names the links in JSON', () => {
+    const both = {
+      ...hit(ID_A, 'main', app),
+      hits: 4,
+      hitsByField: { text: 1, link: 3 },
+      snippets: [
+        { field: 'link', role: 'other', timestamp: '', offset: 9, score: 1, text: 'example.com/a', highlights: [[0, 13]] },
+      ],
+    };
+    const { deps } = fakeIndex({ checkedAt: '2026-12-10T11:59:00.000Z', hits: [both] });
+    const pretty = runWith(deps, 'search', 'retry', '--link', 'example.com', '--pretty').stdout;
+    expect(pretty).toContain('1 session · 1 match ·');
+    expect(pretty).toContain('  1 matching message · 3 link lines · last');
+    // A queued task notification says where it was.
+    expect(pretty).toContain('link·task «example.com/a»');
+    const json = JSON.parse(runWith(deps, 'search', 'retry', '--link', 'example.com').stdout);
+    expect(json).toMatchObject({ query: 'retry', links: ['example.com'] });
+    expect(json.sessions[0].hitsByField).toEqual({ text: 1, link: 3 });
+    // One kind keeps one count.
+    expect(runWith(deps, 'search', 'retry', '--pretty').stdout).toContain('  4 matching messages · last');
+    expect(JSON.parse(runWith(deps, 'search', 'retry').stdout).links).toEqual([]);
+  });
+
   it('refuses an empty query and a bad --limit', () => {
     const { deps } = fakeIndex({});
     expect(runWith(deps, 'search').code).toBe(2);
