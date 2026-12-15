@@ -21,6 +21,24 @@ describe('sessionsEmptyMessage', () => {
     expect(sessionsEmptyMessage({ ...base, query: 'is:live' })).toMatch(/^No session matches/);
   });
 
+  it('names no state for two that cannot both hold, but does for two names of one', () => {
+    expect(sessionsEmptyMessage({ ...base, query: 'is:working is:idle' })).toMatch(/^No session matches/);
+    expect(sessionsEmptyMessage({ ...base, query: 'is:waiting is:attention' })).toBe('Nothing is waiting for you');
+  });
+
+  it('keeps looking, whatever the status asked for, until the live scope has measured', () => {
+    const measuring = { ...base, query: 'is:waiting', liveOnly: true, liveMeasured: false };
+    expect(sessionsEmptyMessage(measuring)).toBe('● Looking for running sessions…');
+    // Without the live scope nothing is being measured.
+    expect(sessionsEmptyMessage({ ...measuring, liveOnly: false })).toBe('Nothing is waiting for you');
+  });
+
+  it('treats an inherited object key as an unknown status', () => {
+    for (const key of ['__proto__', 'constructor', 'toString']) {
+      expect(sessionsEmptyMessage({ ...base, query: `is:${key}` }), key).toMatch(/^No session matches/);
+    }
+  });
+
   it('does not claim "no sessions" before the first read has finished', () => {
     expect(sessionsEmptyMessage({ ...base, loaded: false })).toBe('Reading sessions…');
     expect(sessionsEmptyMessage({ ...base, loaded: false, query: 'x' })).toBe('Reading sessions…');

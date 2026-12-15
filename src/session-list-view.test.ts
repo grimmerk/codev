@@ -197,14 +197,17 @@ describe('buildSessionListView — live scope', () => {
   });
 
   it('puts sessions waiting for you first, keeping each half in order', () => {
+    // Two of each, interleaved, so a reordered half cannot pass.
+    const running2 = { ...active, sessionId: 'running2', lastTimestamp: 250 };
+    const waiting2 = { ...active, sessionId: 'waiting2', lastTimestamp: 100 };
     const v = build({
-      sessions: [recent, active, junk],
+      sessions: [recent, active, running2, junk, waiting2],
       activePids: { junk: 77 },
       liveOnly: true,
       liveOrphans: [orphan],
-      isWaiting: (id) => id === 'junk',
+      isWaiting: (id) => id === 'junk' || id === 'waiting2',
     });
-    expect(ids(v.displayedSessions)).toEqual(['junk', 'active', 'pid:4242']);
+    expect(ids(v.displayedSessions)).toEqual(['junk', 'waiting2', 'active', 'running2', 'pid:4242']);
   });
 
   it('never shows a synthetic row for a session a real row already covers', () => {

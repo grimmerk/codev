@@ -246,14 +246,14 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
               width: '180px',
               padding: '2px 6px',
               backgroundColor: SURFACE.hover,
-              border: '1px solid #3c3c3c',
+              border: `1px solid ${LINE.strong}`,
               borderRadius: '2px',
               color: TEXT.body,
               fontSize: '12px',
               outline: 'none',
             }}
             onFocus={(e) => { e.currentTarget.style.borderColor = ACCENT.base; }}
-            onBlur={(e) => { e.currentTarget.style.borderColor = SURFACE.hover; }}
+            onBlur={(e) => { e.currentTarget.style.borderColor = LINE.strong; }}
           />
           <span
             aria-live="polite"
@@ -313,7 +313,9 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
           position: 'absolute',
           bottom: '6px',
           right: '8px',
-          backgroundColor: 'rgba(30, 30, 30, 0.85)',
+          // Opaque: over a bright full-screen program, 85% let the label drop
+          // to 3.1:1.
+          backgroundColor: SURFACE.base,
           border: `1px solid ${LINE.default}`,
           borderRadius: '3px',
           padding: '2px 8px',
@@ -322,7 +324,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
           cursor: 'pointer',
           lineHeight: '18px',
           zIndex: 10,
-          // Quiet by its hint grey (5.2:1), not by opacity: at 0.6 the label
+          // Quiet by its hint grey (5.0:1), not by opacity: at 0.6 the label
           // was about 2.5:1 over the terminal.
           transition: 'border-color 0.2s, color 0.2s',
         }}

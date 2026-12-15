@@ -155,6 +155,12 @@ const styles = {
     fontSize: FONT.lg,
     whiteSpace: 'nowrap' as 'nowrap',
   },
+  // Spread over sendButton while there is nothing to send or a reply runs.
+  sendButtonDisabled: {
+    backgroundColor: SURFACE.control,
+    color: TEXT.disabled,
+    cursor: 'default',
+  },
   chatMessages: {
     padding: '15px 15px 20px 15px', // Added more padding at bottom
     flex: 1,
@@ -1811,6 +1817,7 @@ const AIAssistantApp: React.FC = () => {
     }
   };
 
+  const sendDisabled = isLoading || !inputValue.trim();
   const handleSendMessage = () => {
     if (!inputValue.trim()) return;
     if (notice?.kind === 'error') setNotice(null);
@@ -2374,9 +2381,9 @@ const AIAssistantApp: React.FC = () => {
                 autoFocus={true}
               />
               <button
-                style={styles.sendButton}
+                style={sendDisabled ? { ...styles.sendButton, ...styles.sendButtonDisabled } : styles.sendButton}
                 onClick={handleSendMessage}
-                disabled={isLoading || !inputValue.trim()}
+                disabled={sendDisabled}
               >
                 Send
               </button>

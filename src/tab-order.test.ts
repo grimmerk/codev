@@ -25,11 +25,10 @@ describe('tab order with Projects hidden', () => {
     expect(visibleTabs(false)).toEqual(['sessions', 'terminal']);
   });
 
-  it('never cycles into Projects', () => {
-    for (const from of ['sessions', 'terminal'] as const) {
-      for (const dir of [1, -1] as const) {
-        expect(cycleTab(from, dir, false)).not.toBe('projects');
-      }
+  it('cycles between Sessions and Term, never into Projects', () => {
+    for (const dir of [1, -1] as const) {
+      expect(cycleTab('sessions', dir, false)).toBe('terminal');
+      expect(cycleTab('terminal', dir, false)).toBe('sessions');
     }
   });
 
@@ -43,7 +42,7 @@ describe('tab order with Projects hidden', () => {
     expect(toggleTab('projects', false)).toBe('sessions');
   });
 
-  it('opens on Sessions when the default tab is Projects', () => {
+  it('opens on Sessions when the default tab is Projects, or when it is hidden while open', () => {
     expect(startTab('projects', false)).toBe('sessions');
     expect(startTab('terminal', false)).toBe('terminal');
   });

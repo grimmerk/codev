@@ -4,7 +4,8 @@
 //
 // Direction, in one line: graphite surfaces, grey text in four steps, and
 // turquoise reserved as a signal for "where you are" (the active tab, the
-// selected row, keyboard focus). Every other colour names a state — live,
+// selected row, keyboard focus) and for a panel's primary action, never for a
+// status. Every other colour names a state — live,
 // pinned, a saved list, a warning, a destructive action — and each state has
 // exactly one hue.
 //
@@ -92,8 +93,8 @@ export const TEXT = {
 } as const;
 
 /**
- * The brand turquoise. Filled, it marks the active tab and the open Settings
- * button; as a line, the selected row's edge and keyboard focus; as text, a
+ * The brand turquoise. Filled, it marks the active tab, the open Settings
+ * button and a primary button; as a line, the selected row's edge and keyboard focus; as text, a
  * link or the one action a panel invites. White text on it is 2.3:1, so
  * filled accent always carries TEXT.onAccent.
  */

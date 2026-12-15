@@ -902,7 +902,17 @@ function SwitcherApp() {
     showProjectsTabRef.current = showProjectsTab;
   }, [showProjectsTab]);
   useEffect(() => {
-    const onChange = (e: Event) => setShowProjectsTab((e as CustomEvent<boolean>).detail !== false);
+    const onChange = (e: Event) => {
+      const show = (e as CustomEvent<boolean>).detail !== false;
+      setShowProjectsTab(show);
+      // Hidden while Projects is on screen: leave it, or its button would stay
+      // in the header until the next tab switch. ⌘1 can still open it later.
+      const tab = startTab(modeRef.current, show);
+      if (tab === modeRef.current) return;
+      modeRef.current = tab;
+      setMode(tab);
+      fetchClaudeSessions();
+    };
     window.addEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
     return () => window.removeEventListener(SHOW_PROJECTS_TAB_EVENT, onChange);
   }, []);

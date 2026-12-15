@@ -1,6 +1,6 @@
 # CodeV UI overhaul, December 2026
 
-The large UI/UX pass that the December review (`docs/ui-ux-review-2026-12.md`) left open: one token layer for every visual value, a calmer header, status colours that can be told apart, denser rows, thin scrollbars and no sideways scrolling, every text pair at 4.5:1, and a switch for the Projects tab. Built in grimmerk/codev#230 and released in 1.0.103.
+The large UI/UX pass that the December review (`docs/ui-ux-review-2026-12.md`) left open: one token layer for every visual value, a calmer header, status colours that can be told apart, denser rows, thin scrollbars and no sideways scrolling, text at 4.5:1 or more, and a switch for the Projects tab. Built in grimmerk/codev#230 and released in 1.0.103.
 
 ## Contents
 
@@ -20,12 +20,12 @@ There are no diagrams: every change is to how one surface looks, and the screens
 
 | | Before | After |
 |---|---|---|
-| Hex colour literals in the five main renderer files (Sessions, conversation, details, Settings, palette) | 270 | 19 (one-off hues listed in § 9) |
+| Hex colour literals in the five main renderer files (Sessions, conversation, details, Settings, palette) | 270 | 18 (one-off hues listed in § 9) |
 | Font sizes in those files | 10 (9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18px) | 6 named sizes |
 | Text pairs under 4.5:1 found by the live contrast scan | 4 named in the review (active tab 2.3, Quit 4.1, Accounts Remove 3.3, Projects placeholder 3.5) | 0 on Sessions, conversation, Settings and Projects |
 | Sessions rows fully visible at 800×600 | 6–7 (rows were 73px) | 13–14 (compact rows, the default) |
 | "Working" and "waiting for you" dots | orange `#e8956a` and coral `#e57373`, 1.1:1 apart | blue `#6cb6ff` and the notch pill's orange `#ff9f0a`, 8px |
-| Horizontal scrollbars | possible on every scroller (`overflow-y: auto` implies `overflow-x: auto`) | clipped on every list; code blocks wrap |
+| Horizontal scrollbars | possible on every scroller (`overflow-y: auto` implies `overflow-x: auto`) | clipped on every list; code blocks in the conversation view wrap (the AI Assistant's do not, § 9) |
 
 What to look at first, in this order:
 
@@ -55,10 +55,10 @@ What to look at first, in this order:
 
 Four rules follow from that:
 
-1. **Turquoise means position, nothing else.** The active tab, the selected row's edge, keyboard focus, the open Settings button. It is never a status. A filled turquoise always carries dark ink (`TEXT.onAccent`, 7.4:1); white on it was 2.3:1.
+1. **Turquoise marks position and the primary action.** It marks the active tab, the selected row's edge, keyboard focus and the open Settings button, and it fills a panel's one primary button (Send, Save). It is never a status. A filled turquoise always carries dark ink (`TEXT.onAccent`, 7.4:1); white on it was 2.3:1.
 2. **One hue per state, and each state is named once.** Live green, pin gold, saved-list blue, branch purple, warning amber, destructive coral, waiting orange, working blue. The review counted four greens, four reds and two focus blues; each family is now one token.
 3. **Hierarchy by weight and order before colour.** A row reads title (bright, 14px), then project (secondary grey, 12px), then branch (hint, italic). The title used to be green, which also meant "live".
-4. **Every text pair is checked, not eyeballed.** `src/ui-tokens.ts` lists the text-on-surface pairs the app draws, and a test fails if one drops under 4.5:1 (§ 8).
+4. **Every tokenized text pair is checked, not eyeballed.** `src/ui-tokens.ts` lists the text-on-surface pairs made of tokens, and a test fails if one drops under 4.5:1. The one-off hues in § 9 are outside that list; measured by hand, their text is 5.7:1 or more on its own surface.
 
 What was deliberately *not* done: no new typeface (the system font reads well at 10–14px on macOS and matches the menu bar), no gradients, no shadows beyond the existing panel shadow, no motion added. The one loud element is the waiting chip, because it is the one thing on screen that asks for action.
 
@@ -89,11 +89,11 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 | `TEXT.bright` | `#ffffff` | 17.4 | emphasis | `#fff` |
 | `TEXT.primary` | `#e9e9e9` | 14.3 | titles | `#e9e9e9`, `#e0e0e0`, `#e6e6e6`, `#ddd` |
 | `TEXT.body` | `#cccccc` | 10.8 | message text | `#ccc` |
-| `TEXT.muted` | `#bbbbbb` | 9.5 | key labels | `#bbb` |
+| `TEXT.muted` | `#bbbbbb` | 9.1 | key labels | `#bbb` |
 | `TEXT.secondary` | `#a0a0a0` | 6.7 | paths, project name | `#a0a0a0`, `#9a9a9a`, `#aaa` |
 | `TEXT.raisedHint` | `#999999` | 6.1 | hints in a field, placeholders | `#999` |
 | `TEXT.hint` | `#8c8c8c` | 5.2 | hints, counts, notes | `#8c8c8c`, `#888`, `#777`, `#666`, `#555` as text |
-| `TEXT.disabled` | `#666666` | 3.0 | disabled menu items only (WCAG exempts them) | `#666`, `#555` |
+| `TEXT.disabled` | `#666666` | 3.0 | disabled menu items and the AI Assistant's disabled Send (WCAG exempts inactive controls) | `#666`, `#555` |
 | `TEXT.onAccent` | `#0b1f22` | 7.4 on turquoise | active tab, open Settings, primary button | white (2.3) |
 | `TEXT.onHighlight` | `#1a1a1a` | — | text on gold / blue / orange fills | `#1a1a1a`, `#1e1e1e` |
 
@@ -101,7 +101,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 
 | Token | Value | Meaning | Was |
 |---|---|---|---|
-| `ACCENT.base` | `#00bcd4` | where you are: active tab, selected edge, focus ring | `#00bcd4`, `#007fd4` |
+| `ACCENT.base` | `#00bcd4` | where you are: active tab, selected edge, focus ring; also the fill of a primary button | `#00bcd4`, `#007fd4` |
 | `ACCENT.soft` | `#8ecfda` | informational notes | `#8ecfda` |
 | `STATE.attention.text` | `#ff9f0a` | waiting for you (new) | `#e57373` in the list, `#ff9800` on the remote page |
 | `STATE.working.text` | `#6cb6ff` | Claude is mid-turn (new) | `#e8956a`, `#ff9800` on the remote page |
@@ -144,7 +144,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 - **`is:waiting`, `is:working`, `is:idle`** join the search syntax (`src/session-search.ts`, same single compiled matcher; aliases `is:attention`, `is:busy`). Only a running session matches them; the list re-filters when a status changes. The `?` cheat sheet lists them.
 - **Compact rows (default).** A row is its title line only. The prompt and reply lines open on the keyboard-selected row and on a waiting session. While searching, a closed row shows its first "why it matched" line and a `+N` (a prompt or reply that matched is named on that line, since the row does not show it); the open row shows everything. Clearing the search closes the open row. Moving the mouse selects rows but does not open them, so the list does not reflow under the pointer — the problem that stopped P7 in the review. The mouse selects a row only when the pointer itself travels at least 3px from where the selection last changed (`src/hover-selection.ts`, tested): when `↑`/`↓` opens one row and closes another, the row that slides under a resting pointer is not selected, neither is a row that a scroll brings under it, and a pixel of jitter does not take the selection back from the keyboard. 13–14 rows fit at 800×600, against 6–7. Settings → Sessions → Rows → *Comfortable* brings back the old rows. Logic: `src/row-density.ts` (tested).
 - **Quieter second line.** A first prompt that is a slash command (`/effort`, `/rename …`) or repeats the title is not shown; while searching it stays only when it holds a query word.
-- **One match line per row** (review P7). In compact mode a closed search hit shows its first explanation line (`match #N`, `match path`, `claude said`, …) and a `+N` chip; the keyboard-selected row shows them all. The review left P7 because a row that grew on hover would reflow the list under the pointer; opening only on a keyboard selection removes that problem.
+- **One match line per row** (review P7). In compact mode a closed search hit shows its first explanation line (`you said #N`, `path`, `claude said`, …) and a `+N` chip; the keyboard-selected row shows the rest (up to three lines for a `text:` or `link:` search). The review left P7 because a row that grew on hover would reflow the list under the pointer; opening only on a keyboard selection removes that problem.
 - **The search box keeps one width, and a wide one** (review P6, second option). `by match` and `save list…` now sit inside the right end of the box while they apply, instead of reserving width beside it. What is fixed is that typing does not change it: measured at 800px, 397px empty and 397px after the first letter (258px both ways after #227, and 394 → 258 before that). Its width does still follow the chips beside it — a second reviewer measured 405px and 344px in other states (the `N waiting` chip, the count's text) — so it is not a fixed size; a fixed flex-basis would be the next step if that drift bothers.
 - **`N msgs` left the row**; it is in the time's tooltip. The time uses tabular digits.
 - **The selected row** has a graphite fill (`#222628`) as well as the turquoise edge. Every text colour on it clears 4.5:1 (hint text is 4.54).
@@ -158,13 +158,13 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 - Code blocks wrap instead of scrolling sideways. Every scroller clips horizontally.
 - Removed diff lines, the `D` file status and a failed-send message were drawn in a border colour (3.9–4.1:1); they use the state's text colour now.
 - The right-click menu's *Copy reference* shows its key, `⇧⌘C`, after the preview (review P12); it was the only action with a key that did not.
-- The right-click menu, the palette, the group picker and the account picker mark the item under the keyboard cursor with the same turquoise-tinted graphite (`SURFACE.cursor`) instead of the editor blue; hints on it use the secondary grey (5.3:1; the palette's disabled commands were 2.9:1).
+- The right-click menu, the palette, the group picker and the account picker mark the item under the keyboard cursor with the same turquoise-tinted graphite (`SURFACE.cursor`) instead of the editor blue; hints on it use the secondary grey (5.3:1; the palette's disabled commands were 2.9:1). The reason a palette command is unavailable is that grey too, not the pin gold.
 - Disabled items in the right-click menu read as disabled again (`TEXT.disabled`); the token pass had made them hint grey.
 
 ### 5.4 Settings (the switcher's popup)
 
-- `Quit` was red underlined text, 4.1:1, with no keyboard access. It is a real button, `Quit CodeV`, in the readable coral (6.2:1 on the panel). `Check for update` is a button too.
-- Accounts → Remove was 3.3:1 on its button; it is 5.2:1.
+- `Quit` was red underlined text, 4.1:1, with no keyboard access. It is a real button, `Quit CodeV`, in the readable coral (6.2:1 on the panel). `Check for update` is a button too, and so are the states it turns into: `Install & Restart`, `Latest ↻` and `Retry`.
+- Accounts → Remove was 3.3:1 on its button; it is 5.1:1.
 - Shortcuts → *Edit* / *Cancel* and *Reset* were clickable text with no keyboard access (review P12); they are buttons now. Checked live: *Edit* puts focus in the key-capture field, Esc cancels it.
 - New: General → **Projects Tab** (Shown / Hidden), Sessions → **Rows** (Compact / Comfortable).
 - **Keyboard:** opening Settings puts focus on the current tab's button (it was on the panel itself), and **Esc closes Settings first**, handing focus back to the search box; only the next Esc hides the window. While a shortcut is being edited, Esc cancels the edit and Settings stays open. Checked live over CDP: open → focus on `general`; Esc → panel closed, window visible, focus in the search box; Edit, Esc, Esc → edit cancelled, then panel closed.
@@ -180,7 +180,7 @@ All in `src/ui-tokens.ts`. "Was" lists the values the token replaced.
 
 ### 5.6 Term tab
 
-- Its find bar and buttons read from the tokens. *Claude in Terminal*, the overlay button at the bottom right, was quiet by `opacity: 0.6`, which put its label near 2.5:1 over the terminal; it is quiet by its hint grey now (5.2:1) and lights up with the turquoise border on hover.
+- Its find bar and buttons read their colours from the tokens, and the find box keeps a visible outline when it loses focus. *Claude in Terminal*, the overlay button at the bottom right, was quiet by `opacity: 0.6`, which put its label near 2.5:1 over the terminal; it is quiet by its hint grey on an opaque fill now (5.0:1, whatever the terminal shows behind it) and lights up with the turquoise border on hover.
 
 ### 5.7 Every window: scrollbars
 
@@ -200,13 +200,14 @@ There is no telemetry, so this reasons from the feature set and the keyboard flo
 
 What Sessions now covers of Projects' job: `by project` groups sessions by folder; the palette's *New session in a project…* starts Claude in any project with a terminal choice; a session row resumes in its own folder. What only Projects does: opening a folder in the **IDE** (VS Code or Cursor), and listing folders that have no Claude session yet.
 
-**Recommendation: keep the tab, shown by default, and make hiding it one setting.** Removing or folding it would take away the only way to open an IDE window from CodeV, and it costs one tab. For a user who lives in Sessions, the setting removes it from the header and from `Tab` / `⌃Tab` / `⌘[` / `⌘]`, while `⌘1` and the palette's *Go to Projects* still open it, and a default tab of Projects opens Sessions instead. Rules and tests: `src/tab-order.ts`. If grimmer has not used Projects in a week, set it to Hidden.
+**Recommendation: keep the tab, shown by default, and make hiding it one setting.** Removing or folding it would take away the only way to open an IDE window from CodeV, and it costs one tab. For a user who lives in Sessions, the setting removes it from the header and from `Tab` / `⌃Tab` / `⌘[` / `⌘]`, while `⌘1` and the palette's *Go to Projects* still open it, and a default tab of Projects opens Sessions instead. Hiding it while Projects is on screen switches to Sessions. Rules and tests: `src/tab-order.ts`. If grimmer has not used Projects in a week, set it to Hidden.
 
 **Proposals left for grimmer** (each changes muscle memory, so it is his call):
 
 - Order the tabs Sessions · Term · Projects. This would make the visual order disagree with `⌘1/⌘2/⌘3` unless those change too; the keys were kept.
-- Make Sessions the default tab. Done in grimmerk/codev#236: with no stored choice the window opens on Sessions.
 - Search and tabs on one line, which would give the list ~50px more.
+
+A third proposal, Sessions as the default tab, is done (grimmerk/codev#236): with no stored choice the window opens on Sessions, and a stored choice is unchanged.
 
 ## 7. Tray menu, tray windows, notch pill and remote page
 
@@ -214,7 +215,7 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 
 **Tray settings windows (AI Assistant, API Key, IDE Preference, Left-Click Behavior).** These forms used a third palette, Bootstrap's blue, green, red and grey. They now use the shared tokens. The main button is the turquoise fill with dark text (7.4:1; white on the old blue was 4.5:1). Reset and Clear are neutral buttons with coral text, because white on the old orange-red was 4.3:1. Cancel is a neutral button. Success and error messages use the live green and the danger coral. Fonts, sizes and corners come from the same scale as the rest of the app.
 
-**AI Assistant window.** Its own greys are replaced by tokens. The window and header match the switcher's surfaces. Your message sits in a lighter bubble, and the assistant's in a quieter bubble with a thin outline, so the two voices are easy to tell apart. Send is the one filled button. Every text colour in the window measured at least 5.9:1 against its background.
+**AI Assistant window.** Its own greys are replaced by tokens. The window and header match the switcher's surfaces. Your message sits in a lighter bubble, and the assistant's in a quieter bubble with a thin outline, so the two voices are easy to tell apart. Send is the one filled button; while there is nothing to send, or a reply is running, it loses the fill. Every other text colour in the window measured at least 5.9:1 against its background. The window is painted in the page's colour before the page loads.
 
 **Notch pill.** The waiting dot was already the system orange (`#ff9f0a`), which is now also `STATE.attention` and the colour of the waiting dot in the Sessions list. Two grey lines in the hover list were raised so they stay readable on a hovered row.
 
@@ -224,7 +225,7 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 
 ## 8. How it was checked
 
-- **Tests.** `src/ui-tokens.test.ts` computes every pair in `CONTRAST_PAIRS` from the tokens and fails under 4.5:1; it also checks the four failures the review measured, each chip variant and each button variant. `src/ui-token-usage.test.ts` reads the renderer files and fails on two mistakes a type check cannot see: a quoted interpolation (`'${LINE.strong}'` inside a template literal is the literal text, which silently removed five borders during this work) and a line token used as a text colour. The second rule earned its keep once more after it was written: moving the Term tab onto the tokens mapped its find-count grey to a border token, and the guard failed until it was fixed. Behaviour tests: `src/tab-order.test.ts`, `src/row-density.test.ts`, `isQuietPrompt` in `src/session-preview.test.ts`, `is:waiting` / `working` / `idle` in `src/session-search.test.ts`, the tray template in `src/tray-menu.test.ts`.
+- **Tests.** `src/ui-tokens.test.ts` computes every pair in `CONTRAST_PAIRS` from the tokens and fails under 4.5:1; it also checks the four failures the review measured, each chip variant and each button variant. `src/ui-token-usage.test.ts` reads the renderer files and fails on two mistakes a type check cannot see: a quoted interpolation (`'${LINE.strong}'` or `"${LINE.strong}"` as a string inside a template's `${…}` is the literal text, which silently removed five borders during this work) and a line token used as a text colour, also when the value is on the next line. The second rule earned its keep once more after it was written: moving the Term tab onto the tokens mapped its find-count grey to a border token, and the guard failed until it was fixed. Behaviour tests: `src/tab-order.test.ts`, `src/row-density.test.ts`, `isQuietPrompt` in `src/session-preview.test.ts`, `is:waiting` / `working` / `idle` in `src/session-search.test.ts`, the tray template in `src/tray-menu.test.ts`.
 - **Mutation checks.** Setting the danger coral back to `#e05252` and the active-tab ink back to white turned three token tests red; a quoted token and a `.line` text colour put into `popup.tsx` turned both usage tests red; forcing an empty tray accelerator turned its test red. Each was restored.
 - **Live, on a test instance over the DevTools protocol:** screenshots of Sessions, the conversation view, Settings and Projects at 800 and 640px; the contrast scan (`contrast-audit.js`) found no text under 4.5:1 on those surfaces (only react-select's visually hidden live region, which is not drawn); the focus probe — `⌘O`, `⌘I`, `⌘G`, `⌘→` each open with focus in the layer and return it to the search box on Esc; `Tab` toggles Projects and Sessions; with Projects hidden, `Tab` does nothing on Sessions, `⌃Tab` cycles Sessions and Term, `⌘1` opens Projects and `Tab` leaves it; 13 rows fully visible at 800×600 in compact mode, and the keyboard-selected row opens to 51px.
 - **An independent review of the diff** (a separate agent reading only the code) found four real bugs, all fixed: a session starting to wait reordered the live scope while the selection stayed at the same position, so Enter / ⌘O / ⌘D would have acted on another session (the selection now follows the session, and the row that slides under a still pointer is ignored); a hidden `save list…` still took space inside the box and pushed `by match` over the typed text in a saved-list view; the `N waiting` chip vanished while its own filter was on, after the last waiting session was answered; a session whose terminal is gone counted as waiting. A hover flag was made an index so it cannot swallow a later selection change. Checked live afterwards: with row 3 open from the keyboard, hovering row 1 moved the selection there and left row 3 open; `↓` then opened row 2.
@@ -235,8 +236,9 @@ What Sessions now covers of Projects' job: `by project` groups sessions by folde
 
 ## 9. What was left, and why
 
-- **One-off hues** stay literal where they have one use and no family: the PR chip's blues (`#7ec8e3`, `#4a8a9e`, `#b0e0f0`), the archived and group-header greys (`#9aa8b8`, `#c8d2dc`), the starburst's gold and two dark border tints. Turning each into a token would add names nobody reuses.
+- **One-off hues** stay literal where they have one use and no family: the PR chip's blues (`#7ec8e3`, `#4a8a9e`, `#b0e0f0`), the project-header and `BG` chip blue-greys (`#9aa8b8`, `#c8d2dc`, `#9ab`, `#567`), the pin-group header and `only` chip golds (`#b0913a`, `#6b5a1e`, `#c9a227`), the Desktop badge (`#e8a283`), the conversation view's tool and diff greys (`#9a9a9a`, `#bbb`), and two border tints (`#a07020`, `#3a6d7a`). Turning each into a token would add names nobody reuses.
 - **The search row at 640px.** The box is 237px there, so its placeholder is still cut after "text: full text"; the chips beside it (`by project`, `live`, swap, lists) take the rest. Folding them into one `⋯` chip would be the next step.
 - **Spacing.** `SPACE` exists for new code; existing paddings were not moved onto it, since most are already on the 2px grid and a mass change would shift every row a pixel for no visible gain.
+- **Code in the AI Assistant window** still scrolls sideways when a line is long. Its highlighter lays lines out with line numbers, so wrapping needs a look on screen, and that window was not seen on screen (§ 7).
 - **The component split** (grimmerk/codev#208) is untouched; this work changed styles, small markup and three small modules, not component boundaries.
 - **Not seen on screen:** the tray-only settings windows, the native tray menu, the notch pill, the remote page as § 7 says. Projects was seen with `~/git` as its Working Dir, but not with an IDE's recent list.
