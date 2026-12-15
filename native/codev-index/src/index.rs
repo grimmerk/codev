@@ -744,14 +744,18 @@ fn index_file(
 /// `nested_memory`), skill and tool listings, MCP instructions, the API
 /// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
 /// and compact-summary user records. Most of them are in nearly every
-/// transcript, so a link written in CLAUDE.md matched every session. One
-/// kind of `isMeta` record is kept: a message another session sent in
-/// (`origin.kind` `peer`), which is how a session is often handed a link;
-/// skill bodies and other injected text stay out. Pure.
+/// transcript, so a link written in CLAUDE.md matched every session. A
+/// subagent's records (`isSidechain`) are left out as they are from messages
+/// (extract.rs). One kind of `isMeta` record is kept: a message another
+/// session sent in (`origin.kind` `peer`), which is how a session is often
+/// handed a link; skill bodies and other injected text stay out. Pure.
 fn links_allowed(e: &Extracted) -> bool {
+    if e.is_sidechain || e.is_compact {
+        return false;
+    }
     match e.record_type.as_deref() {
-        Some("user") => !e.is_compact && (!e.is_meta || e.origin_kind.as_deref() == Some("peer")),
-        Some("assistant") => !e.is_compact,
+        Some("user") => !e.is_meta || e.origin_kind.as_deref() == Some("peer"),
+        Some("assistant") => !e.is_meta,
         Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
         _ => false,
     }
@@ -1471,7 +1475,8 @@ fn read_line_at(path: &str, offset: u64) -> Option<Vec<u8>> {
 
 enum Part {
     Text(Box<dyn Query>),
-    Link(Box<dyn Query>, LinkQuery),
+    /// The query, what it was parsed from, and the value as it was given.
+    Link(Box<dyn Query>, LinkQuery, String),
 }
 
 pub fn search(opts: &SearchOpts) -> Res<Value> {
@@ -1508,14 +1513,14 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
             merge_into(&mut v, freshness);
             return Ok(v);
         };
-        parts.push(Part::Link(q, lq));
+        parts.push(Part::Link(q, lq, l.clone()));
     }
     let keep = opts.snippets.max(1);
     // Each part grouped by session, then only the sessions every part found.
     let mut per_part: Vec<HashMap<String, Agg>> = Vec::new();
     for p in &parts {
         let q = match p {
-            Part::Text(q) | Part::Link(q, _) => q.as_ref(),
+            Part::Text(q) | Part::Link(q, ..) => q.as_ref(),
         };
         let links = matches!(p, Part::Link(..));
         per_part.push(searcher.search(q, &BySession { keep, links }).map_err(err("search"))?);
@@ -1609,7 +1614,7 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                             let (snip, hl) = make_snippet(&text, &ranges, 60, 240);
                             ("text", snip, hl)
                         }
-                        Part::Link(_, lq) => {
+                        Part::Link(_, lq, _) => {
                             let terms: Vec<String> =
                                 doc.get_all(f.links).filter_map(|v| v.as_str().map(str::to_string)).collect();
                             let (snip, hl) = link_snippet(&terms, lq);
@@ -1631,6 +1636,10 @@ pub fn search(opts: &SearchOpts) -> Res<Value> {
                         "text": snip,
                         "highlights": hl,
                     });
+                    if let Part::Link(_, _, value) = part {
+                        // Which of several `link:` values this line answers.
+                        sn["link"] = json!(value);
+                    }
                     if let Some((text, highlights)) = context {
                         sn["context"] = json!({ "text": text, "highlights": highlights });
                     }
@@ -2773,6 +2782,47 @@ mod tests {
         e.touch("s1", 5);
         assert_eq!(e.update()["files"]["reindexed"], 1);
         assert!(e.link_sessions("", &[THREAD_URL]).is_empty());
+    }
+
+    #[test]
+    fn links_in_a_subagents_or_meta_assistant_records_match_no_session() {
+        let doc = "https://github.com/acme/app/pull/51";
+        let rec = |ty: &str, extra: Value| {
+            let mut r = json!({"type":ty,"timestamp":"2026-11-05T10:00:00.000Z","message":{"role":ty,"content":[{"type":"text","text":format!("see {doc}")}]}});
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r.to_string()
+        };
+        let e = Env::new("link-sidechain");
+        e.write("side-asst", &lines(&[rec("assistant", json!({"isSidechain":true}))]));
+        e.write("side-user", &lines(&[rec("user", json!({"isSidechain":true}))]));
+        e.write("meta-asst", &lines(&[rec("assistant", json!({"isMeta":true}))]));
+        e.write("main-asst", &lines(&[rec("assistant", json!({"isSidechain":false}))]));
+        e.write("peer", &lines(&[rec("user", json!({"isMeta":true,"isSidechain":false,"origin":{"kind":"peer"}}))]));
+        e.update();
+        assert_eq!(e.link_sessions("", &[doc]), ["main-asst", "peer"]);
+    }
+
+    #[test]
+    fn a_link_snippet_names_the_value_it_answers() {
+        let e = Env::new("link-two-values");
+        e.write("s1", &lines(&[user("a https://example.com/one here"), user("b https://github.com/acme/app/pull/12 there")]));
+        e.update();
+        let r = e.link_search("", &["acme/app#12", "example.com/one"]);
+        let got: Vec<(String, String)> = r["sessions"][0]["snippets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["text"].as_str().unwrap().to_string(), s["link"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("github.com/acme/app/pull/12".to_string(), "acme/app#12".to_string()),
+                ("example.com/one".to_string(), "example.com/one".to_string())
+            ]
+        );
     }
 
     #[test]
