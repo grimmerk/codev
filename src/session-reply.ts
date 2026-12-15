@@ -114,6 +114,35 @@ export interface TurnEvidence {
   lastConversationMs: number;
 }
 
+/** CodeV's Term tab as it was when looked up. */
+export interface CodevPty {
+  /** `ttys012`, no `/dev/`. */
+  tty: string;
+  /** Which spawn it is; a tty name alone can be reused by the next one. */
+  handle: unknown;
+}
+
+/**
+ * The Term tab half of `ReplyDeps` over a getter for the current node-pty
+ * process. The tab can be closed or respawned while a reply is on its way,
+ * so a write names the pty that was checked and never reaches another.
+ */
+export const codevPtyAccess = (
+  current: () => { ptsName?: unknown; write: (data: string) => void } | null,
+): Pick<ReplyDeps, 'codevPty' | 'writeCodevPty'> => ({
+  codevPty: () => {
+    const handle = current();
+    const name = handle?.ptsName;
+    return typeof name === 'string' && name ? { tty: name.replace(/^\/dev\//, ''), handle } : null;
+  },
+  writeCodevPty: (data, pty) => {
+    const now = current();
+    if (!now || now !== pty.handle) return false;
+    now.write(data);
+    return true;
+  },
+});
+
 /** Everything `deliverReply` touches outside itself — injected, so tests drive it. */
 export interface ReplyDeps {
   /** Running processes that carry this session id. Throws when it cannot look. */
@@ -126,9 +155,10 @@ export interface ReplyDeps {
   ttyProcs: (tty: string) => Promise<TtyProc[]>;
   /** 'iterm2' | 'ghostty' | 'terminal' | 'cmux' | 'codev' | 'unknown' … */
   terminalOf: (pid: number) => Promise<string>;
-  /** CodeV's own Term tab: its tty (`ttys012`, no `/dev/`), or null when none is open. */
-  codevPtyTty: () => string | null;
-  writeCodevPty: (data: string) => boolean;
+  /** CodeV's own Term tab, or null when none is open. */
+  codevPty: () => CodevPty | null;
+  /** Write to exactly that pty; false when the Term tab is closed or another one by now. */
+  writeCodevPty: (data: string, pty: CodevPty) => boolean;
   /** Run a script; resolves with its trimmed output, rejects on failure. */
   osascript: (script: string) => Promise<string>;
   /** Run the cmux CLI with these arguments (no shell); resolves with stdout. */
@@ -597,12 +627,13 @@ const deliverNow = async (
       }
       return { status: entry?.status, idleBacked };
     };
+    const codevPty = deps.codevPty();
     const facts = {
       procs,
       ...(await readState()),
       command,
       confirmed: target.confirmBusy,
-      codevTty: deps.codevPtyTty(),
+      codevTty: codevPty?.tty ?? null,
     };
     let plan = planLiveReply(facts);
     if (plan.kind === 'needs-terminal') {
@@ -677,13 +708,13 @@ const deliverNow = async (
       case 'codev-pty': {
         const before = await refuseBeforePaste();
         if (before) return before;
-        if (!deps.writeCodevPty(bracketedPaste(body))) {
-          return { ok: false, via: app, message: "CodeV's Term tab is not running." };
+        if (!codevPty || !deps.writeCodevPty(bracketedPaste(body), codevPty)) {
+          return { ok: false, via: app, message: "CodeV's Term tab was closed or restarted; nothing was sent." };
         }
         await deps.sleep(150);
         const stopped = await stopBeforeEnter();
         if (stopped) return stopped;
-        deps.writeCodevPty('\r');
+        if (!deps.writeCodevPty('\r', codevPty)) return pastedNotSent("CodeV's Term tab was closed or restarted");
         return sent;
       }
       case 'cmux': {

@@ -52,8 +52,8 @@ const runCmux = (args: string[]): Promise<string> =>
 
 export const createReplyDeps = (opts: {
   /** CodeV's own Term tab, owned by main.ts. */
-  codevPtyTty: () => string | null;
-  writeCodevPty: (data: string) => boolean;
+  codevPty: ReplyDeps['codevPty'];
+  writeCodevPty: ReplyDeps['writeCodevPty'];
   /** Run a command line in the Term tab; false when a claude is already running there. */
   runInCodevPty: (command: string) => Promise<boolean>;
   /** The Sessions settings: terminal app and tab/window mode. */
@@ -73,7 +73,7 @@ export const createReplyDeps = (opts: {
   },
   ttyProcs: (tty) => readTtyProcs(tty),
   terminalOf: async (pid) => (await resolveSwitchTerminal(pid)).terminal,
-  codevPtyTty: opts.codevPtyTty,
+  codevPty: opts.codevPty,
   writeCodevPty: opts.writeCodevPty,
   osascript: (script) => runOsascript(script),
   cmux: runCmux,

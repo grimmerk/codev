@@ -139,7 +139,7 @@ import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
-import { deliverReply, setReplyDeps } from './session-reply';
+import { codevPtyAccess, deliverReply, setReplyDeps } from './session-reply';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
@@ -4025,19 +4025,12 @@ ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) 
 // The pty half of reply delivery: CodeV's own Term tab lives in this file.
 setReplyDeps(
   createReplyDeps({
-    codevPtyTty: () => {
-      const name = ptyProcess?.ptsName;
-      return typeof name === 'string' && name ? name.replace(/^\/dev\//, '') : null;
-    },
-    writeCodevPty: (data: string) => {
-      if (!ptyProcess) return false;
-      ptyProcess.write(data);
-      return true;
-    },
+    ...codevPtyAccess(() => ptyProcess),
     runInCodevPty: async (command: string) => {
       // Never interrupt a claude already running in the Term tab (the
       // new-session launcher Ctrl-C's it; a reply must not).
-      const name = ptyProcess?.ptsName;
+      const looked = ptyProcess;
+      const name = looked?.ptsName;
       if (typeof name === 'string' && name) {
         try {
           const { execFileSync } = require('child_process');
@@ -4052,11 +4045,13 @@ setReplyDeps(
         // the tab's foreground process, which may be an editor, a REPL, ssh
         // or a claude pgrep does not know by name (tty-foreground.ts).
         try {
-          const shellPid = ptyProcess?.pid;
+          const shellPid = looked.pid;
           if (!shellPid || !foregroundVerdict(await readTtyProcs(name), shellPid).ok) return false;
         } catch {
           return false;
         }
+        // Respawned during the check: what was checked is not what is there.
+        if (ptyProcess && ptyProcess !== looked) return false;
       }
       showSwitcherWindow();
       switcherWindow?.webContents.send('switch-to-terminal');

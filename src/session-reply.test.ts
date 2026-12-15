@@ -14,6 +14,7 @@ import {
   buildITerm2PasteScript,
   buildTerminalAppReplyScript,
   checkReplyText,
+  codevPtyAccess,
   deliverReply,
   isIdleBacked,
   planLiveReply,
@@ -290,6 +291,9 @@ describe('planLiveReply', () => {
   });
 });
 
+/** CodeV's Term tab. */
+const term = (tty = 'ttys012') => ({ tty, handle: 'pty-1' });
+
 const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] } => {
   const calls: string[] = [];
   return {
@@ -304,7 +308,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       { pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' },
     ],
     terminalOf: async () => 'iterm2',
-    codevPtyTty: () => null,
+    codevPty: () => null,
     writeCodevPty: (d) => {
       calls.push(`pty:${JSON.stringify(d)}`);
       return true;
@@ -333,7 +337,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
 
 describe('deliverReply', () => {
   it('pastes into the Term tab, then presses Enter as a separate write', async () => {
-    const deps = fakeDeps({ codevPtyTty: () => 'ttys012' });
+    const deps = fakeDeps({ codevPty: () => term() });
     const r = await deliverReply({ sessionId: SID }, 'one\r\ntwo', deps);
     expect(r).toMatchObject({ ok: true, via: 'codev-pty' });
     expect(deps.calls).toEqual([
@@ -447,7 +451,7 @@ describe('deliverReply', () => {
   // Each way of typing: the deps that select it, whether a call is a write,
   // and the call that is its paste (Terminal.app has no separate Enter).
   const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
-    { name: 'codev-pty', over: { codevPtyTty: () => 'ttys012' }, paste: /^pty:.*200~/, split: true },
+    { name: 'codev-pty', over: { codevPty: () => term() }, paste: /^pty:.*200~/, split: true },
     { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
     { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
     { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
@@ -525,7 +529,7 @@ describe('deliverReply', () => {
     let status = 'idle';
     const log: string[] = [];
     const deps = fakeDeps({
-      codevPtyTty: () => 'ttys012',
+      codevPty: () => term(),
       liveProcesses: async () => {
         log.push('look');
         return [proc()];
@@ -564,6 +568,45 @@ describe('deliverReply', () => {
     ]);
     expect(a).toMatchObject({ ok: false, via: 'error' });
     expect(b).toMatchObject({ ok: true });
+  });
+
+  it('never writes to a Term tab that was respawned or closed after it was looked up', async () => {
+    // Even with the same tty name: the system hands a freed one out again.
+    const spawn1 = () => {
+      const got: string[] = [];
+      return { got, ptsName: '/dev/ttys012', write: (d: string) => void got.push(d) };
+    };
+    for (const next of [spawn1(), null]) {
+      for (const at of ['before the paste', 'before the Enter']) {
+        const old = spawn1();
+        let current: ReturnType<typeof spawn1> | null = old;
+        let looks = 0;
+        const deps = fakeDeps({
+          ...codevPtyAccess(() => current),
+          ttyProcs: async () => {
+            // The swap happens while this check is out; the check still passes.
+            if (++looks === (at === 'before the paste' ? 1 : 2)) current = next;
+            return [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }];
+          },
+        });
+        const r = await deliverReply({ sessionId: SID }, 'make clean', deps);
+        if (at === 'before the paste') {
+          expect(r).toMatchObject({ ok: false, via: 'codev-pty', message: expect.stringMatching(/nothing was sent/) });
+          expect(old.got).toEqual([]);
+        } else {
+          expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/closed or restarted/) });
+          expect(old.got).toEqual([bracketedPaste('make clean')]);
+        }
+        expect(next?.got ?? []).toEqual([]);
+      }
+    }
+    // Unchanged: both writes reach it.
+    const same = spawn1();
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(codevPtyAccess(() => same)))).toMatchObject({
+      ok: true,
+      via: 'codev-pty',
+    });
+    expect(same.got).toEqual([bracketedPaste('hi'), '\r']);
   });
 
   it('asks before resuming a stopped session, then resumes with the text', async () => {
@@ -694,7 +737,7 @@ describe('deliverReply', () => {
       ] as const) {
         const deps = fakeDeps({
           terminalOf: async () => (terminal === 'pty' ? 'iterm2' : terminal),
-          codevPtyTty: () => (terminal === 'pty' ? 'ttys012' : null),
+          codevPty: () => (terminal === 'pty' ? term() : null),
           ttyProcs: async () => [...procs],
         });
         expect(await deliverReply({ sessionId: SID }, 'make clean\nmake', deps)).toMatchObject({
@@ -723,7 +766,7 @@ describe('deliverReply', () => {
     for (const viaCmux of [false, true]) {
       let looks = 0;
       const deps = fakeDeps({
-        codevPtyTty: () => (viaCmux ? null : 'ttys012'),
+        codevPty: () => (viaCmux ? null : term()),
         terminalOf: async () => 'cmux',
         ttyProcs: async () =>
           ++looks === 1
@@ -816,7 +859,7 @@ describe.skipIf(!hasPython)('pty delivery through a real pseudo-terminal', () =>
         });
       });
       const deps = fakeDeps({
-        codevPtyTty: () => 'ttys999',
+        codevPty: () => term('ttys999'),
         liveProcesses: async () => [proc({ tty: 'ttys999' })],
         writeCodevPty: (d) => child.stdin.write(d),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

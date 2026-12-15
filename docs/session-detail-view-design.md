@@ -159,6 +159,10 @@ new `confirm-busy`, after it as `pasted-not-sent` — the text stays in the prom
 is not pressed, and the message says why. Terminal.app has only the check before its one
 write. A prompt that opens in the last moment, after the check, is still not caught.
 
+**The Term tab can be respawned.** A reply to CodeV's own Term tab is bound to the pty that
+was looked up in ④, not to its tty name (the system reuses those). If the tab was closed or
+restarted since, the write is refused; a refused Enter is reported as `pasted-not-sent`.
+
 **Command text.** A caller can set `confirmCommands`: then text starting with `!` or `/`
 (after leading blanks) — a shell command or a slash command to Claude Code, not a
 message — also needs a confirmation (`command`). The remote page sets it; the Sessions
