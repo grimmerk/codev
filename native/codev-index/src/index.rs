@@ -37,7 +37,7 @@ use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -152,6 +152,11 @@ pub struct FileState {
     /// disk: once it is not, this file is indexed again with its copies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fork_parents: Vec<String>,
+    /// Slack calls read before `offset` whose result was not there yet
+    /// (`LineLinker`): `(tool_use_id, channel)`. The result is in the bytes
+    /// the next update reads, its call is not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_calls: Vec<(String, String)>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -622,7 +627,7 @@ fn index_file(
     let mut pos = start;
     let mut seen = start;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut linker = LineLinker::default();
+    let mut linker = LineLinker::resume(prev.as_ref().map(|p| p.pending_calls.clone()).unwrap_or_default());
     let (mut added, mut links_added, mut fork_skipped) = (0u64, 0u64, 0u64);
     loop {
         buf.clear();
@@ -721,6 +726,7 @@ fn index_file(
             messages,
             archived: c.archive.is_some(),
             fork_parents,
+            pending_calls: linker.into_pending(),
         },
         kind,
         added,
@@ -2730,6 +2736,43 @@ mod tests {
         assert_eq!(e.link_search("", &["example.com/late"])["totalHits"], 1);
         let r = e.update();
         assert_eq!(r["linkDocsAdded"], 0);
+    }
+
+    fn channel_read(id: &str, channel: &str) -> String {
+        json!({"type":"assistant","timestamp":"2026-11-03T10:00:00.000Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"mcp__plugin_slack_slack__slack_read_channel","input":{"channel_id":channel}}]}}).to_string()
+    }
+    fn channel_result(id: &str, text: &str) -> String {
+        json!({"type":"user","timestamp":"2026-11-03T10:00:05.000Z","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":text}]}}).to_string()
+    }
+
+    #[test]
+    fn a_slack_call_and_its_result_pair_across_updates() {
+        let e = Env::new("link-split-call");
+        e.write("s1", &lines(&[user("read the channel"), channel_read("r1", "C01ABCDEF")]));
+        e.update();
+        assert!(e.link_sessions("", &[THREAD_URL]).is_empty(), "the result is not there yet");
+        // Two updates with other lines between: the call is still waited for.
+        e.append("s1", &lines(&[assistant("waiting")]));
+        assert_eq!(e.update()["files"]["appended"], 1);
+        e.append("s1", &lines(&[channel_result("r1", "Message TS: 1733812345.123456")]));
+        assert_eq!(e.update()["files"]["appended"], 1, "only the new lines are read");
+        assert_eq!(e.link_sessions("", &[THREAD_URL]), ["s1"]);
+        // Answered: nothing is carried on, so a repeat of the id pairs with nothing.
+        let (_, state) = open_for_read(&e.index_dir()).unwrap();
+        assert!(state.files.values().all(|f| f.pending_calls.is_empty()));
+    }
+
+    #[test]
+    fn a_rewritten_file_forgets_the_calls_it_was_waiting_for() {
+        let e = Env::new("link-split-rewrite");
+        e.write("s1", &lines(&[user("read the channel please"), channel_read("r1", "C01ABCDEF")]));
+        e.update();
+        e.write("s1", &lines(&[channel_result("r1", "Message TS: 1733812345.123456")]));
+        e.touch("s1", 5);
+        assert_eq!(e.update()["files"]["reindexed"], 1);
+        assert!(e.link_sessions("", &[THREAD_URL]).is_empty());
     }
 
     #[test]

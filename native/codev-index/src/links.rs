@@ -344,15 +344,25 @@ const MAX_PENDING_CALLS: usize = 256;
 /// Link terms line by line through one transcript, remembering the Slack
 /// calls that named a channel so their RESULT's message timestamps become
 /// `slack:<channel>/<ts>` keys (a channel read returns many messages, each a
-/// thread someone may later paste a link to). The memory starts empty at
-/// each read: a call before the update's start offset and its result after
-/// it are not paired — rare, since a result follows its call within seconds.
+/// thread someone may later paste a link to). An update that ends between a
+/// call and its result hands `into_pending` to the next one (`FileState`),
+/// which continues from it: a live session is updated while its calls run.
 #[derive(Default)]
 pub struct LineLinker {
     pending: Vec<(String, String)>,
 }
 
 impl LineLinker {
+    /// Continue a transcript where an earlier read stopped.
+    pub fn resume(pending: Vec<(String, String)>) -> LineLinker {
+        LineLinker { pending }
+    }
+
+    /// The calls still waiting for their result: `(tool_use_id, channel)`.
+    pub fn into_pending(self) -> Vec<(String, String)> {
+        self.pending
+    }
+
     pub fn terms(&mut self, line: &[u8]) -> Vec<String> {
         let mut result_keys: BTreeSet<String> = BTreeSet::new();
         let mut keys: BTreeSet<String> = BTreeSet::new();
