@@ -711,6 +711,23 @@ describe('races', () => {
     expect(fs.readdirSync(path.dirname(src))).toEqual([]);
   });
 
+  it('a copy that cannot even be statted stays in place, and the file fails', async () => {
+    const before = lines(ID_A, 200);
+    writeSource(ID_A, before, 30);
+    await runArchive({ accounts: [main], root, now: NOW });
+    writeSource(ID_A, lines(ID_A, 40), 20);
+    const target = archivePathOf(ID_A);
+    const stat = realFs.statSync;
+    patch('statSync', (p: string, ...rest: unknown[]) => {
+      if (p === target) throw Object.assign(new Error('EIO: i/o error, stat'), { code: 'EIO' });
+      return stat(p, ...rest);
+    });
+    const r = await runArchive({ accounts: [main], root, now: NOW });
+    expect(r.failed.map((f) => f.error)).toEqual(['EIO: i/o error, stat']);
+    expect(fs.readdirSync(path.dirname(target))).toEqual([`${ID_A}${ARCHIVE_SUFFIX}`]);
+    expect((zlib as any).zstdDecompressSync(fs.readFileSync(target)).toString()).toBe(before);
+  });
+
   it('plans the oldest transcripts first, whatever the directory order', () => {
     for (const [older, newer] of [
       [ID_A, ID_B],
