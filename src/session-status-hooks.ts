@@ -86,7 +86,10 @@ field session_id; SESSION_ID=$VALUE
 field hook_event_name; EVENT=$VALUE
 field cwd; CWD=$VALUE  # still JSON-escaped (see field)
 
-if [ -z "$SESSION_ID" ]; then exit 0; fi
+# The id becomes a file name below: one holding a "/" could write or delete
+# outside the status directory. An empty one ends here too.
+re='^[A-Za-z0-9_-]+$'
+[[ $SESSION_ID =~ $re ]] || exit 0
 
 # What each event means. An event this script does not know writes nothing,
 # and neither does an empty one (no hook_event_name in the first 16 KB): a
@@ -199,9 +202,15 @@ const backupSettings = (settingsPath: string): void => {
  * reading a script it is running) sees the old bytes or the new, never half.
  * A symlink is followed and its target replaced, so a settings.json kept
  * elsewhere and linked into the config dir stays linked; the file keeps its
- * mode unless `mode` is given.
+ * mode unless `mode` is given. `stillValid` is asked last, right before the
+ * rename: on false nothing is replaced. Returns whether it replaced the file.
  */
-export const writeFileAtomic = (target: string, text: string, mode?: number): void => {
+export const writeFileAtomic = (
+  target: string,
+  text: string,
+  mode?: number,
+  stillValid: () => boolean = () => true,
+): boolean => {
   let real = target;
   try {
     real = fs.realpathSync(target);
@@ -221,11 +230,59 @@ export const writeFileAtomic = (target: string, text: string, mode?: number): vo
   try {
     fs.writeFileSync(tmp, text, { mode: fileMode });
     fs.chmodSync(tmp, fileMode); // writeFileSync's mode is masked by the umask
+    if (!stillValid()) {
+      fs.unlinkSync(tmp);
+      return false;
+    }
     fs.renameSync(tmp, real);
+    return true;
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
     throw e;
   }
+};
+
+/** A settings.json's bytes, or null when there is no such file. */
+const readSettingsBytes = (settingsPath: string): Buffer | null => {
+  try {
+    return fs.readFileSync(settingsPath);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+};
+
+/** How often an edit is redone when the file changes under it. */
+const SETTINGS_ATTEMPTS = 5;
+
+/**
+ * Read a settings.json, edit it, write it back — without undoing a change
+ * someone else (Claude Code, the user's editor) saved in between. The file is
+ * read again right before the rename; if its bytes are not the ones the edit
+ * started from, the whole edit is redone on the new content. After a few
+ * attempts it throws and leaves the file as the others wrote it. What is left
+ * is the rename itself: a save between that last read and the rename is still
+ * lost, since neither rename nor Claude Code offers a compare-and-swap or a
+ * lock.
+ *
+ * `edit` gets the current bytes (null: no file) and returns the new text, or
+ * null when there is nothing to write. `redo` is true after a collision.
+ */
+const editSettings = (
+  settingsPath: string,
+  edit: (bytes: Buffer | null, redo: boolean) => string | null,
+): void => {
+  for (let attempt = 0; attempt < SETTINGS_ATTEMPTS; attempt++) {
+    const before = readSettingsBytes(settingsPath);
+    const text = edit(before, attempt > 0);
+    if (text === null) return;
+    backupSettings(settingsPath);
+    // latin1 maps each byte to one character, so this compares bytes.
+    const unchanged = () =>
+      readSettingsBytes(settingsPath)?.toString('latin1') === before?.toString('latin1');
+    if (writeFileAtomic(settingsPath, text, undefined, unchanged)) return;
+  }
+  throw new Error(`${settingsPath} kept changing while CodeV edited it; left as it is`);
 };
 
 /**
@@ -308,15 +365,26 @@ const settingsShapeProblem = (settings: unknown): string => {
 export const installHookIntoSettings = (
   settingsPath: string,
   scriptPath: string = HOOK_SCRIPT_PATH,
-): void => {
-  // Read existing settings — abort if file exists but can't be parsed (don't overwrite)
+): void =>
+  editSettings(settingsPath, (bytes, redo) =>
+    withHooksInstalled(settingsPath, scriptPath, bytes, redo),
+  );
+
+/** One pass of `installHookIntoSettings`: the new text, or null to write nothing. */
+const withHooksInstalled = (
+  settingsPath: string,
+  scriptPath: string,
+  bytes: Buffer | null,
+  redo: boolean,
+): string | null => {
+  // Abort if the file exists but can't be parsed (don't overwrite). After a
+  // collision that may be another program's half-written file: report it.
   let settings: any = {};
   try {
-    if (fs.existsSync(settingsPath)) {
-      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-    }
-  } catch {
-    return;
+    if (bytes) settings = JSON.parse(bytes.toString('utf-8'));
+  } catch (err) {
+    if (redo) throw err;
+    return null;
   }
 
   // A file of another shape is left as it is, like one that does not parse:
@@ -327,7 +395,7 @@ export const installHookIntoSettings = (
   const shapeProblem = settingsShapeProblem(settings);
   if (shapeProblem) {
     console.warn(`[session-status] not changing ${settingsPath}: ${shapeProblem}`);
-    return;
+    return null;
   }
 
   if (!settings.hooks) settings.hooks = {};
@@ -363,10 +431,7 @@ export const installHookIntoSettings = (
     }
   }
 
-  if (modified) {
-    backupSettings(settingsPath);
-    writeFileAtomic(settingsPath, JSON.stringify(settings, null, 2));
-  }
+  return modified ? JSON.stringify(settings, null, 2) : null;
 };
 
 /**
@@ -411,44 +476,39 @@ export const removeHookFromSettings = (
   scriptPath: string = HOOK_SCRIPT_PATH,
 ): boolean => {
   try {
-    // Only a file that is not there is clean: existsSync also says false for
-    // one it may not read (a directory without search permission).
-    let settings: any;
-    try {
-      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-    } catch (err: any) {
-      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return true;
-      throw err;
-    }
-    // Not an object, or no hooks object: Claude Code finds no hook of ours.
-    if (!isPlainObject(settings)) return true;
-    if (!settings.hooks || typeof settings.hooks !== 'object') return true;
-
-    const ours = new Set([scriptPath, batchScriptPathFor(scriptPath)]);
-    let modified = false;
-    for (const event of Object.keys(settings.hooks)) {
-      const { list, removed } = withoutCommands(settings.hooks[event], (command) =>
-        ours.has(command as string),
-      );
-      if (removed === 0) continue;
-      modified = true;
-      if (list.length === 0) delete settings.hooks[event];
-      else settings.hooks[event] = list;
-    }
-
-    if (Object.keys(settings.hooks).length === 0) {
-      delete settings.hooks;
-    }
-
-    if (modified) {
-      backupSettings(settingsPath);
-      writeFileAtomic(settingsPath, JSON.stringify(settings, null, 2));
-    }
+    editSettings(settingsPath, (bytes) => withHooksRemoved(scriptPath, bytes));
     return true;
   } catch (err) {
     console.error(`[session-status] could not unregister the hook from ${settingsPath}:`, err);
     return false;
   }
+};
+
+/** One pass of `removeHookFromSettings`: the new text, or null when clean. */
+const withHooksRemoved = (scriptPath: string, bytes: Buffer | null): string | null => {
+  // Only a file that is not there is clean; one that cannot be read threw.
+  if (!bytes) return null;
+  const settings: any = JSON.parse(bytes.toString('utf-8'));
+  // Not an object, or no hooks object: Claude Code finds no hook of ours.
+  if (!isPlainObject(settings)) return null;
+  if (!settings.hooks || typeof settings.hooks !== 'object') return null;
+
+  const ours = new Set([scriptPath, batchScriptPathFor(scriptPath)]);
+  let modified = false;
+  for (const event of Object.keys(settings.hooks)) {
+    const { list, removed } = withoutCommands(settings.hooks[event], (command) =>
+      ours.has(command as string),
+    );
+    if (removed === 0) continue;
+    modified = true;
+    if (list.length === 0) delete settings.hooks[event];
+    else settings.hooks[event] = list;
+  }
+
+  if (Object.keys(settings.hooks).length === 0) {
+    delete settings.hooks;
+  }
+  return modified ? JSON.stringify(settings, null, 2) : null;
 };
 
 /**
@@ -473,20 +533,39 @@ export const removeHooksAt = (scriptPath: string, settingsPaths: string[]): void
 };
 
 /**
+ * Every name the hook script or the app has ever written in the status dir:
+ * `<session>.json`, the temp files `.<session>.<pid>.tmp` (hook),
+ * `.<session>.tmp` (1.0.102 and older) and `.codev-<session>.tmp` (app),
+ * the `.vs-<session>` markers and the VS Code index.
+ */
+const STATUS_DIR_FILE =
+  /^(?:[A-Za-z0-9_-]+\.json|\.[A-Za-z0-9_-]+(?:\.[0-9]+)?\.tmp|\.vs-[A-Za-z0-9_-]+|vscode-sessions\.jsonl)$/;
+
+/**
+ * Delete the status dir: only the files CodeV writes there, then the dir if
+ * nothing else is in it. A symlink is left alone, with all it points to: the
+ * files there may be another program's.
+ */
+const removeStatusDir = (): void => {
+  try {
+    if (!fs.lstatSync(STATUS_DIR).isDirectory()) return;
+    for (const f of fs.readdirSync(STATUS_DIR)) {
+      if (!STATUS_DIR_FILE.test(f)) continue;
+      try { fs.unlinkSync(path.join(STATUS_DIR, f)); } catch {}
+    }
+    fs.rmdirSync(STATUS_DIR);
+  } catch {
+    // not there, or not empty
+  }
+};
+
+/**
  * Remove our hooks from every account's settings.json + delete the shared
  * hook scripts and status dir.
  */
 export const removeHooks = (): void => {
   removeHooksAt(HOOK_SCRIPT_PATH, getSettingsPaths());
-
-  try {
-    if (fs.existsSync(STATUS_DIR)) {
-      for (const f of fs.readdirSync(STATUS_DIR)) {
-        fs.unlinkSync(path.join(STATUS_DIR, f));
-      }
-      fs.rmdirSync(STATUS_DIR);
-    }
-  } catch {}
+  removeStatusDir();
 };
 
 /**
@@ -896,19 +975,52 @@ export const cleanupStaleStatuses = (
   }
 };
 
+/** A session id that is safe as a file name: the same rule as the hook script's. */
+const SESSION_ID = /^[A-Za-z0-9_-]+$/;
+
 /**
- * Write a status file for a session (used to persist JSONL-scanned statuses).
+ * Write a status file for a session that has none (used to persist
+ * JSONL-scanned statuses). The scan takes a while, and a hook may have
+ * written meanwhile: that status is live, the scanned one a guess, so a file
+ * that is there is kept. The complete temp file is linked into place: link,
+ * unlike rename, fails when the name is taken, in one step, and a reader
+ * never sees half a file.
  */
 export const writeStatusFile = (sessionId: string, status: string): void => {
+  if (!SESSION_ID.test(sessionId)) return;
   try {
     fs.mkdirSync(STATUS_DIR, { recursive: true });
     const tmpFile = path.join(STATUS_DIR, `.codev-${sessionId}.tmp`);
     const targetFile = path.join(STATUS_DIR, `${sessionId}.json`);
-    fs.writeFileSync(tmpFile, JSON.stringify({ status, timestamp: Math.floor(Date.now() / 1000), cwd: '' }));
-    fs.renameSync(tmpFile, targetFile);
-  } catch (err) {
+    // One left by a crash between link and unlink is the status file itself.
+    fs.rmSync(tmpFile, { force: true });
+    try {
+      fs.writeFileSync(tmpFile, JSON.stringify({ status, timestamp: Math.floor(Date.now() / 1000), cwd: '' }));
+      fs.linkSync(tmpFile, targetFile);
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') return; // a hook wrote first: its status stays
     console.error(`[session-status] writeStatusFile failed for ${sessionId}:`, err);
   }
+};
+
+/**
+ * The statuses to show for scanned sessions: each session's status file when
+ * a hook wrote one while the scan ran, else what the scan found. `persist`
+ * writes the scanned ones first (a test instance does not write).
+ */
+export const settleScannedStatuses = (
+  scanned: Map<string, SessionStatus>,
+  persist: boolean,
+): Map<string, StatusEntry> => {
+  if (persist) scanned.forEach((status, id) => writeStatusFile(id, status as string));
+  const onDisk = readAllStatuses();
+  const timestamp = Math.floor(Date.now() / 1000);
+  return new Map(
+    Array.from(scanned, ([id, status]) => [id, onDisk.get(id) ?? { status, timestamp }]),
+  );
 };
 
 export { STATUS_DIR, HOOK_SCRIPT_PATH, BATCH_SCRIPT_PATH };

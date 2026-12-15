@@ -128,7 +128,7 @@ import {
   readAllStatuses,
   watchStatusDir,
   scanInitialStatuses,
-  writeStatusFile,
+  settleScannedStatuses,
   cleanupStaleStatuses,
   readVSCodeIndex,
   SessionStatus,
@@ -3175,11 +3175,9 @@ ipcMain.handle('get-session-statuses', async () => {
       if (isDebug) {
         console.log('[session-status] scan results:', Array.from(scanned.entries()));
       }
-      scanned.forEach((v, k) => {
-        obj[k] = { status: v, timestamp: Math.floor(Date.now() / 1000) };
-        // Persist scanned status to file so fs.watch treats all statuses uniformly
-        if (!INSTANCE_NAME) writeStatusFile(k, v as string);
-      });
+      // Persist scanned statuses to files so fs.watch treats all statuses
+      // uniformly; one a hook wrote during the scan wins, on disk and here.
+      settleScannedStatuses(scanned, !INSTANCE_NAME).forEach((v, k) => { obj[k] = v; });
     }
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
