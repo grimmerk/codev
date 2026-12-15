@@ -232,8 +232,8 @@ Not built yet:
 | CodeV panel | the app reads the ledger file (§11) |
 
 **Watch-only prototype, built:** `/codev orchestrate <goal>`.
-- It creates a ledger at `<project>/.codev-orchestrator/<run-id>.json`, a reduced form of §7 with no plan or subtasks yet, only `sessions`, `escalations` and `events`.
-- On every mod poll (15 s to 2 min) it records each running session's state, logs every change, and adds an escalation, with a toast, the first time a session starts waiting for you.
+- It creates a ledger at `~/.config/codev/orchestrator/<run-id>.json`, a reduced form of §7 with no plan or subtasks yet, only `sessions`, `escalations` and `events`.
+- On every band tick (2 s) it records each running session's state, logs every change, and adds an escalation, with a toast, the first time a session starts waiting for you. The file is rewritten only when something changed; events and escalations keep the last 200 each.
 - `/codev orchestrate` shows the run and who needs you; `/codev orchestrate stop` ends it.
 - It **spawns nothing and sends nothing**. Those steps wait for your decisions in §12.
 - A tick costs no model tokens: the mod does it, not the model.

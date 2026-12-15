@@ -78,15 +78,22 @@ let run: { ledger: Ledger; path: string } | null = null
 
 // One watch-only tick: record the fleet in the ledger file, toast who newly
 // needs the person. No spawning, no sending.
+// It runs on every band render (every tick), so a wait answered within one
+// CLI interval is still escalated; the file is rewritten only when a
+// session, an event or an escalation changed, not for the tick count.
 async function tickRun($: EngineInterface, sessions: LiveSession[]): Promise<void> {
   if (!run) return
   const now = new Date(await $.clock.now()).toISOString()
-  const { ledger, newlyWaiting } = tickLedger(run.ledger, sessions, statusOf, selfId, now)
+  const before = run.ledger
+  const { ledger, newlyWaiting } = tickLedger(before, sessions, statusOf, selfId, now)
   run = { ...run, ledger }
-  try {
-    await $.fs.write(run.path, `${JSON.stringify(ledger, null, 2)}\n`)
-  } catch (err) {
-    $.ui.toast(`codev orchestrate: could not write the ledger: ${String(err).slice(0, 120)}`)
+  const moved = (l: Ledger) => JSON.stringify([l.sessions, l.events, l.escalations])
+  if (before.ticks === 0 || moved(before) !== moved(ledger)) {
+    try {
+      await $.fs.write(run.path, `${JSON.stringify(ledger, null, 2)}\n`)
+    } catch (err) {
+      $.ui.toast(`codev orchestrate: could not write the ledger: ${String(err).slice(0, 120)}`)
+    }
   }
   if (newlyWaiting.length) $.ui.toast(`Needs you: ${newlyWaiting.join(', ')} — /codev waiting`, { timeoutMs: 15000 })
 }
@@ -178,6 +185,12 @@ async function refreshHookStatus($: EngineInterface, ids: Set<string>) {
 
 const statusOf = (id: string) => effectiveHookStatus(hookStatus.get(id), nowSec)
 
+const idFromTranscript = (path: string): string | null => path.match(/([0-9a-f-]{36})\.jsonl$/)?.[1] ?? null
+
+async function sessionIdOf($: EngineInterface): Promise<string | null> {
+  return idFromTranscript((await $.session.info()).transcriptPath)
+}
+
 const self = (): SelfIdentity | null =>
   selfId ? { sessionId: selfId, title: selfTitle ?? '' } : null
 
@@ -201,6 +214,7 @@ async function renderNow($: EngineInterface): Promise<boolean> {
     next = { text: 'CodeV: `codev session list --live` failed — needs CodeV 1.0.99+', waiting: 0, isHint: true, self: '' }
   else {
     await refreshHookStatus($, new Set(lastSessions.map(s => s.sessionId)))
+    if (run) await tickRun($, lastSessions)
     const summary = summarize(lastSessions, statusOf, selfId, selfState)
     if (summary.self?.title) selfTitle = summary.self.title
     next = { text: formatBand(summary), waiting: summary.waiting.length, isHint: false, self: '' }
@@ -223,19 +237,16 @@ async function poll($: EngineInterface): Promise<boolean> {
   try {
     const r = await runCli($, ['list', '--live'])
     const sessions = r && r.exitCode === 0 ? parseSessionList(r.stdout) : null
-    const before = `${cliOutcome}${listKey(lastSessions)}`
+    const hasFile = (id: string) => hookStatus.has(id)
+    const before = `${cliOutcome}${listKey(lastSessions, hasFile)}`
     if (!r) cliOutcome = 'missing'
     else if (!sessions) cliOutcome = 'failed'
     else {
       cliOutcome = 'ok'
       lastSessions = sessions
-      if (run) {
-        await refreshHookStatus($, new Set(sessions.map(s => s.sessionId)))
-        await tickRun($, sessions)
-      }
     }
     await render($)
-    return before !== `${cliOutcome}${listKey(lastSessions)}`
+    return before !== `${cliOutcome}${listKey(lastSessions, hasFile)}`
   } finally {
     running = false
   }
@@ -288,13 +299,33 @@ export const register: Register = on => {
   on('session.state', async ($, e, next) => {
     const result = await next(e)
     // This session's own state, straight into the band: no CLI, no wait for
-    // the next tick.
-    if (e.status !== selfState) {
-      selfState = e.status
+    // the next tick. Only the three words the engine documents.
+    const st = e.status
+    if ((st === 'busy' || st === 'waiting' || st === 'idle') && st !== selfState) {
+      selfState = st
       void render($).catch(() => undefined)
     }
     if (e.status === 'idle') void submitPending($)
     return result
+  })
+
+  // /clear, /branch and /resume swap the conversation without a new
+  // session.start: the id changes, and with it what "this session" is. A
+  // stale selfId would count this session twice, show the old id, and let
+  // `/codev ask <new id>` aim at its own socket.
+  // The session's own record decides, re-read after the swap (a refused swap
+  // leaves it as it was).
+  on('session.load', async ($, e, next) => {
+    try {
+      return await next(e)
+    } finally {
+      const id = await sessionIdOf($).catch(() => selfId)
+      if (id !== selfId) {
+        selfId = id
+        selfTitle = null
+        void render($).catch(() => undefined)
+      }
+    }
   })
 
   on('session.start', async ($, e, next) => {
@@ -304,10 +335,12 @@ export const register: Register = on => {
       description: 'CodeV sessions: /codev · /codev find <text> · /codev copy',
     })
     const info = await $.session.info()
-    const m = info.transcriptPath.match(/([0-9a-f-]{36})\.jsonl$/)
-    selfId = m?.[1] ?? null
+    selfId = idFromTranscript(info.transcriptPath)
     const st = (info as { state?: { status?: unknown } }).state?.status
     if (st === 'busy' || st === 'waiting' || st === 'idle') selfState = st
+    // No person at the prompt (`claude -p`, the SDK): nobody sees the band,
+    // so no CLI and no ticks. `/codev` still answers when called.
+    if (!e.isInteractive) return result
     // The first poll runs from the timer, a second after start, so the
     // session's start never waits on the CLI.
     delay = BASE_MS
@@ -329,6 +362,7 @@ export const register: Register = on => {
           const j = JSON.parse(r.stdout) as { sessionId?: string; title?: string; reference?: string }
           if (j.sessionId) {
             id = { sessionId: j.sessionId, title: j.title ?? '' }
+            selfId = j.sessionId
             if (j.title) selfTitle = j.title
           }
         } catch {
@@ -343,7 +377,11 @@ export const register: Register = on => {
     if (parsed.cmd === 'orchestrate') {
       const now = new Date(await $.clock.now()).toISOString()
       const ledger = newLedger(parsed.goal, selfId, now)
-      run = { ledger, path: `.codev-orchestrator/${ledger.runId}.json` }
+      // ORCHESTRATOR.md: ~/.config/codev/orchestrator/<run-id>.json, not the
+      // session's working tree (nothing there ignores it). fs.write creates
+      // the folders.
+      if (home === null) home = (await $.env.get('HOME')) ?? ''
+      run = { ledger, path: `${home}/.config/codev/orchestrator/${ledger.runId}.json` }
       await poll($)
       return {
         text: `Watch-only orchestrator on: ${parsed.goal}\nLedger: ${run.path} (updated every poll). It spawns nothing and sends nothing; it reports sessions that need you. /codev orchestrate — status · /codev orchestrate stop`,

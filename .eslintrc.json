@@ -17,6 +17,9 @@
   "plugins": [
     "prettier"
   ],
+  "ignorePatterns": [
+    "integrations/**"
+  ],
   "rules": {
     "prettier/prettier": "error",
     "@typescript-eslint/no-explicit-any": "warn",

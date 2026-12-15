@@ -15,7 +15,13 @@ describe('the Claude Code mod and the window read a status file alike', () => {
     expect(MOD_STALE_SEC).toBe(STALE_WORKING_SEC);
     const now = 2_000_000;
     for (const status of ['working', 'idle', 'needs-attention'])
-      for (const age of [0, 60, STALE_WORKING_SEC, STALE_WORKING_SEC + 1, 86_400]) {
+      for (const age of [
+        0,
+        60,
+        STALE_WORKING_SEC,
+        STALE_WORKING_SEC + 1,
+        86_400,
+      ]) {
         const entry = { status, timestamp: now - age };
         expect(effectiveHookStatus(entry, now)).toBe(dotStatus(entry, now));
       }

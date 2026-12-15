@@ -152,15 +152,30 @@ describe('band counts in the reported cases', () => {
   it('counts this session from its engine state even when the list lacks it', () => {
     const s = summarize(others(2), files({}), SELF, 'busy');
     expect(formatBand(s)).toBe('CodeV · 0 waiting · 1 working · 2 idle');
-    expect(summarize(others(2), files({}), SELF, 'waiting').waiting).toEqual(['this session']);
+    const selfWaits = summarize(others(2), files({}), SELF, 'waiting');
+    // Counted, but not named: the person is looking at this session.
+    expect(selfWaits.waiting).toEqual([]);
+    expect(formatBand(selfWaits)).toBe('CodeV · 1 waiting · 0 working · 2 idle');
     expect(formatBand(summarize(others(2), files({}), SELF, null))).toBe('CodeV · 0 waiting · 0 working · 2 idle');
   });
 
-  it('the CLI poll backs off on lastActivity alone, not on a title or status change', () => {
+  it('the CLI poll backs off over lastActivity and over the status of a session with a hook file', () => {
+    const noFile = () => false;
+    const withFile = () => true;
     const a = [row(id(1), 'a', 'busy', '2026-01-01T00:00:00.000Z')];
-    expect(listKey(a)).toBe(listKey([row(id(1), 'a', 'busy', '2026-01-01T00:05:00.000Z')]));
-    expect(listKey(a)).not.toBe(listKey([row(id(1), 'a', 'idle')]));
-    expect(listKey(a)).not.toBe(listKey([row(id(1), 'b', 'busy')]));
+    expect(listKey(a, noFile)).toBe(listKey([row(id(1), 'a', 'busy', '2026-01-01T00:05:00.000Z')], noFile));
+    // busy <-> idle every turn: a change only where the registration decides the bucket.
+    expect(listKey(a, withFile)).toBe(listKey([row(id(1), 'a', 'idle')], withFile));
+    expect(listKey(a, noFile)).not.toBe(listKey([row(id(1), 'a', 'idle')], noFile));
+    expect(listKey(a, withFile)).not.toBe(listKey([row(id(1), 'b', 'busy')], withFile));
+    expect(listKey(a, withFile)).not.toBe(listKey([...a, row(id(2), 'new', 'idle')], withFile));
+  });
+
+  it("a registration's waiting, from a poll up to a minute old, never outvotes a newer hook file", () => {
+    // A poll saw the prompt; then the person approved and PostToolBatch wrote working.
+    expect(bucketOf(row(id(1), 'a', 'waiting'), 'working')).toBe('working');
+    expect(bucketOf(row(id(1), 'a', 'waiting'), 'idle')).toBe('idle');
+    expect(bucketOf(row(id(1), 'a', 'waiting'), null)).toBe('waiting');
   });
 });
 
@@ -182,7 +197,9 @@ describe('summarize + formatBand', () => {
     expect(s.idle).toBe(1);
     expect(formatBand(s)).toBe('CodeV · 2 waiting: Alpha build, Zeta review → /codev waiting · 2 working · 1 idle');
     // Without an engine state, this session goes by its file like the rest.
-    expect(summarize(sessions, (sid) => hooks[sid] ?? null, SELF).waiting).toEqual(['Alpha build', 'this session', 'Zeta review']);
+    const byFile = summarize(sessions, (sid) => hooks[sid] ?? null, SELF);
+    expect(byFile.waiting).toEqual(['Alpha build', 'Zeta review']);
+    expect(formatBand(byFile)).toBe('CodeV · 3 waiting: Alpha build, Zeta review → /codev waiting · 1 working · 1 idle');
   });
 
   it('caps the names and counts the rest; clips a long title', () => {
@@ -327,6 +344,15 @@ describe('/codev ask', () => {
     expect(p).toContain(`codev session view ${id(1)} --last 2`);
   });
 
+  it('re-checks the status file right before sending, after reading the messages', () => {
+    const p = buildAskPrompt(shown(), 'q', 'codev', '/h/.claude/codev-status/x.json', 'me (id)');
+    const read = p.indexOf(`session view ${id(1)} --last 6`);
+    const check = p.indexOf('cat /h/.claude/codev-status/x.json');
+    const send = p.indexOf('Send the question with the SendMessage tool');
+    expect(read).toBeGreaterThan(-1);
+    expect(read < check && check < send).toBe(true);
+  });
+
   it('quotes the CLI for a shell', () => {
     expect(cliShell({ argv: ['/A B/CodeV', '/x.js'], env: { ELECTRON_RUN_AS_NODE: '1' } })).toBe("ELECTRON_RUN_AS_NODE=1 '/A B/CodeV' /x.js");
   });
@@ -351,6 +377,17 @@ describe('watch-only orchestrator ledger', () => {
   const t0 = '2026-01-01T00:00:00.000Z';
   const t1 = '2026-01-01T00:01:00.000Z';
   const t2 = '2026-01-01T00:02:00.000Z';
+
+  it('keeps the last 200 escalations, as it does events', () => {
+    let l = newLedger('g', SELF, t0);
+    const fleet = [row(id(1), 'w', 'idle')];
+    for (let i = 0; i < 450; i += 1) {
+      const at = new Date(Date.parse(t0) + i * 1000).toISOString();
+      l = tickLedger(l, fleet, () => (i % 2 === 0 ? 'needs-attention' : null), SELF, at).ledger;
+    }
+    expect(l.escalations).toHaveLength(200);
+    expect(l.escalations[199]?.at).toBe(new Date(Date.parse(t0) + 448 * 1000).toISOString());
+  });
 
   it('parses orchestrate, status and stop', () => {
     expect(parseArgs('orchestrate "ship the fix"')).toEqual({ cmd: 'orchestrate', goal: 'ship the fix' });

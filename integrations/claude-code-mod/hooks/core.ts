@@ -16,7 +16,10 @@ export type LiveSession = {
 };
 
 export type Summary = {
+  /** The other sessions waiting for the person, by name. */
   waiting: string[];
+  /** Whether this session waits too: counted, not named (the person is here). */
+  selfWaiting?: boolean;
   working: number;
   idle: number;
   /** This session's own row, when the list had it. */
@@ -102,22 +105,26 @@ export const effectiveHookStatus = (entry: HookEntry | null | undefined, nowSec:
 };
 
 /**
- * Which bucket a live session belongs to, by the rule CodeV's window and
- * notch pill use: CodeV's hook status file first, so the band, the dots and
- * the pill agree. Waiting = the hook wrote `needs-attention` (a permission
- * prompt, or an AskUserQuestion dialog: both fire PermissionRequest), or
- * Claude Code's own registration says `waiting`. Then the hook's `working` /
- * `idle`. Only a session with no hook file (CodeV's hooks not installed)
- * falls back to the registration: `busy` is working, anything else idle.
+ * Which bucket a live session belongs to. A session with a CodeV hook status
+ * file goes by that file alone, the file the window's dots and the notch
+ * pill read for a Claude Code session (the window also merges a Term-tab
+ * program's own OSC 7501 report, which the mod does not read):
+ * `needs-attention` (a permission prompt, or an AskUserQuestion dialog: both
+ * fire PermissionRequest) is waiting, then `working` / `idle`. The file is
+ * re-read every tick; the registration comes from a CLI poll up to a minute
+ * old, so it must not outvote the file. Only a session with no file (CodeV's
+ * hooks not installed) falls back to the registration: `waiting` is
+ * waiting, `busy` working, anything else idle.
  *
  * `selfState`, for this session only, is the engine's own word
  * (`session.state`), fresher than any file: it decides alone.
  */
 export const bucketOf = (session: LiveSession, hookStatus: string | null, selfState?: SelfState | null): Bucket => {
   if (selfState) return selfState === 'busy' ? 'working' : selfState;
-  if (hookStatus === 'needs-attention' || session.status === 'waiting') return 'waiting';
+  if (hookStatus === 'needs-attention') return 'waiting';
   if (hookStatus === 'working') return 'working';
-  if (hookStatus === 'idle') return 'idle';
+  if (hookStatus !== null) return 'idle';
+  if (session.status === 'waiting') return 'waiting';
   if (session.status === 'busy') return 'working';
   return 'idle';
 };
@@ -138,28 +145,33 @@ export const summarize = (
   selfState: SelfState | null = null,
 ): Summary => {
   const summary: Summary = { waiting: [], working: 0, idle: 0, self: null };
-  const add = (bucket: Bucket, name: string) => {
-    if (bucket === 'waiting') summary.waiting.push(name);
-    else if (bucket === 'working') summary.working += 1;
+  // A null name is this session: counted, never named among the waiting.
+  const add = (bucket: Bucket, name: string | null) => {
+    if (bucket === 'waiting') {
+      if (name === null) summary.selfWaiting = true;
+      else summary.waiting.push(name);
+    } else if (bucket === 'working') summary.working += 1;
     else summary.idle += 1;
   };
   for (const s of sessions) {
     const isSelf = !!selfId && s.sessionId === selfId;
     if (isSelf) summary.self = s;
-    add(bucketOf(s, hookStatus(s.sessionId), isSelf ? selfState : null), isSelf ? 'this session' : displayName(s));
+    add(bucketOf(s, hookStatus(s.sessionId), isSelf ? selfState : null), isSelf ? null : displayName(s));
   }
-  if (selfId && !summary.self && selfState) add(selfState === 'busy' ? 'working' : selfState, 'this session');
+  if (selfId && !summary.self && selfState) add(selfState === 'busy' ? 'working' : selfState, null);
   summary.waiting.sort((a, b) => a.localeCompare(b));
   return summary;
 };
 
 /**
- * What a CLI poll can change for the band: which sessions run, their titles
- * and their registration status. `lastActivity` is left out: it moves on
- * every turn and would keep the CLI poll from ever backing off.
+ * What a CLI poll can change for the band: which sessions run and their
+ * titles, plus the registration status of a session with no hook file (the
+ * only one whose bucket it decides). A session with a file flips busy/idle
+ * every turn, and `lastActivity` moves on every turn: either would keep the
+ * CLI poll from ever backing off.
  */
-export const listKey = (sessions: LiveSession[]): string =>
-  JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.status]));
+export const listKey = (sessions: LiveSession[], hasHookFile: (sessionId: string) => boolean): string =>
+  JSON.stringify(sessions.map((s) => [s.sessionId, s.title, hasHookFile(s.sessionId) ? null : s.status]));
 
 /** Whether two JSON-shaped values are equal (the band, a summary). */
 export const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -173,11 +185,12 @@ const clip = (text: string, max: number): string =>
  */
 export const formatBand = (s: Summary, maxNames = 3, nameWidth = 28): string => {
   const counts = `${s.working} working · ${s.idle} idle`;
-  if (s.waiting.length === 0) return `CodeV · 0 waiting · ${counts}`;
+  const total = s.waiting.length + (s.selfWaiting ? 1 : 0);
+  if (s.waiting.length === 0) return `CodeV · ${total} waiting · ${counts}`;
   const shown = s.waiting.slice(0, maxNames).map((n) => clip(n, nameWidth));
   const more = s.waiting.length - shown.length;
   const names = shown.join(', ') + (more > 0 ? `, +${more}` : '');
-  return `CodeV · ${s.waiting.length} waiting: ${names} → /codev waiting · ${counts}`;
+  return `CodeV · ${total} waiting: ${names} → /codev waiting · ${counts}`;
 };
 
 /** The status-line entry: this session's title and short id. */
@@ -424,8 +437,8 @@ export const buildAskPrompt = (t: ShownSession, question: string, cli: string, s
     `Question (send it as written): ${question}`,
     ``,
     `Steps, in order:`,
-    `1. Check it is still not waiting for me: \`cat ${shq(statusFile)}\`. If it says "needs-attention", STOP and tell me — never answer another session's permission prompt or question.`,
-    `2. Read where it is: \`${cli} session view ${t.sessionId} --last 6\` (JSON; read the messages' text).`,
+    `1. Read where it is: \`${cli} session view ${t.sessionId} --last 6\` (JSON; read the messages' text).`,
+    `2. Right before sending, check it is still not waiting for me: \`cat ${shq(statusFile)}\`. If it says "needs-attention", STOP and tell me — never answer another session's permission prompt or question.`,
     `3. Send the question with the SendMessage tool: to "${t.sendTo}", notify_when_idle: true, message: the question, then a new line and "— asked by ${from} via /codev ask; just answer in your reply."`,
     `4. Wait for the idle notice. Then run \`${cli} session view ${t.sessionId} --last 2\` and summarise its reply to me in one to three sentences.`,
     ``,
@@ -535,6 +548,7 @@ export const tickLedger = (
     if (!next.sessions[id]) next.events.push({ at: nowIso, text: `${old.title || id.slice(0, 8)}: stopped running` });
   }
   next.events = next.events.slice(-200);
+  next.escalations = next.escalations.slice(-200);
   next.ticks = ledger.ticks + 1;
   next.updatedAt = nowIso;
   return { ledger: next, newlyWaiting };
