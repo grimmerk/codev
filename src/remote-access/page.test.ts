@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { PAGE_HTML, PAGE_JS } from './page';
 
 const SID = '0123abcd-0000-4000-8000-000000000001';
+const SID2 = '0123abcd-0000-4000-8000-000000000002';
 
 class FakeEl {
   hidden = false;
@@ -43,6 +44,8 @@ type Post = { path: string; body: Record<string, unknown> };
 const loadPage = (
   answer: (body: Record<string, unknown>) => { status: number; data: unknown },
   session: Record<string, unknown> = {},
+  /** Promises that hold back the answer to GET /api/session (the detail) or to the POST. */
+  hold: { detail?: (path: string) => Promise<void> | undefined; post?: Promise<void> } = {},
 ) => {
   const els = new Map<string, FakeEl>();
   const $ = (id: string): FakeEl => {
@@ -66,13 +69,16 @@ const loadPage = (
       const body = JSON.parse(opts.body || '{}');
       posts.push({ path, body });
       ({ status, data } = answer(body));
+      await hold.post;
     } else if (path.startsWith('/api/session?')) {
+      await hold.detail?.(path);
       data = { title: 't', project: 'p', live: true, status: 'working', messages: [], hasMore: false, replyAvailable: true, ...session };
     } else {
       data = { rows: [], replyAvailable: true };
     }
     return { status, json: async () => data };
   };
+  const winListeners: Record<string, (() => void)[]> = {};
   const ctx = {
     document: {
       getElementById: $,
@@ -80,7 +86,7 @@ const loadPage = (
       addEventListener: (t: string, fn: () => void) => (docListeners[t] ??= []).push(fn),
       hidden: false,
     },
-    window: { addEventListener: () => undefined, innerHeight: 800 },
+    window: { addEventListener: (t: string, fn: () => void) => (winListeners[t] ??= []).push(fn), innerHeight: 800 },
     location: { hash: `#s=${SID}`, reload: () => undefined },
     history: { length: 1, back: () => undefined },
     fetch,
@@ -101,6 +107,11 @@ const loadPage = (
     $,
     posts,
     settle,
+    /** Open another session, or the list (no id), as the browser does: by the hash. */
+    go: (id?: string) => {
+      ctx.location.hash = id ? `#s=${id}` : '';
+      for (const fn of winListeners.hashchange ?? []) fn();
+    },
     type: (text: string) => {
       $('replyText').value = text;
       $('replyText').fire('input');
@@ -243,5 +254,66 @@ describe('remote page: an expired session has no reply box (#135)', () => {
     p.type('go on');
     await p.submit();
     expect(p.posts).toHaveLength(1);
+  });
+});
+
+describe('remote page: a draft belongs to the session it was typed in', () => {
+  it('is not in the box of another session, and is back when its own is opened again', async () => {
+    const p = loadPage(() => SENT);
+    await p.settle();
+    p.type('for the first session');
+    for (const via of [[SID2], [undefined, SID2]]) {
+      for (const step of via) p.go(step);
+      await p.settle();
+      expect(p.$('replyText').value).toBe('');
+      await p.submit();
+      expect(p.posts).toEqual([]);
+      p.go(SID);
+      await p.settle();
+      expect(p.$('replyText').value).toBe('for the first session');
+    }
+    p.go(SID2);
+    await p.settle();
+    p.type('for the second');
+    await p.submit();
+    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'for the second' }]);
+    // Sent: nothing to bring back there, and the first draft is untouched.
+    p.go(SID);
+    expect(p.$('replyText').value).toBe('for the first session');
+    p.go(SID2);
+    expect(p.$('replyText').value).toBe('');
+  });
+
+  it('a reply that arrives after leaving its session does not come back as a draft', async () => {
+    let release: () => void = () => undefined;
+    const p = loadPage(() => SENT, {}, { post: new Promise<void>((r) => (release = r)) });
+    await p.settle();
+    p.type('once only');
+    await p.submit();
+    p.go(SID2);
+    release();
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    expect(p.$('replyText').value).toBe('');
+  });
+
+  it('nothing can be sent before the opened session has loaded', async () => {
+    let release: () => void = () => undefined;
+    const second = new Promise<void>((r) => (release = r));
+    const p = loadPage(() => SENT, {}, { detail: (path) => (path.includes(SID2) ? second : undefined) });
+    await p.settle();
+    expect(p.$('replySend').disabled).toBe(false);
+    p.go(SID2);
+    await p.settle();
+    expect(p.$('replySend').disabled).toBe(true);
+    p.type('too early');
+    await p.submit(); // Enter, which a disabled button does not stop in every browser
+    expect(p.posts).toEqual([]);
+    release();
+    await p.settle();
+    expect(p.$('replySend').disabled).toBe(false);
+    await p.submit();
+    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'too early' }]);
   });
 });
