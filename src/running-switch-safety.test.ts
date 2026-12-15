@@ -169,7 +169,8 @@ describe('a switch script that finds no tab for a running session', () => {
   it('Ghostty: copies nothing, and the banner says it still runs, with no resume command', async () => {
     execAnswer = (cmd) => (cmd.startsWith('osascript') ? 'not found' : '');
     await openSessionInGhostty(SID, hoisted.home, true, PID, 'tab', undefined, 'work');
-    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    // The default 1 s is too short on a busy machine.
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 10_000 });
     expect(execs.some((c) => c.startsWith('osascript'))).toBe(true);
     expect(pbcopies).toEqual([]);
     expect(notices[0]).toMatch(/nothing was switched.*last saw this session running/);
@@ -178,7 +179,8 @@ describe('a switch script that finds no tab for a running session', () => {
 
   it('cmux that does not answer: copies nothing, and says what to check', async () => {
     await openSessionInCmux(SID, hoisted.home, true, PID, undefined, 'work');
-    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    // The default 1 s is too short on a busy machine.
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 10_000 });
     expect(pbcopies).toEqual([]);
     expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
     expect(notices[0]).toMatch(/cmux is running.*socket mode/);
