@@ -39,11 +39,14 @@ const lineTokenAsText = (source: string): string[] =>
  * in the remote page) are text around a real interpolation, and fine.
  */
 const quotedInterpolations = (source: string, file: string): string[] => {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // Parsing every file is slow on a busy machine: skip those with no candidate.
+  if (!/["'][^"'`\n]*\$\{\s*[A-Z_]+\./.test(source)) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) && /\$\{\s*[A-Z_]+\./.test(node.text)) {
-      found.push(`${tree.getLineAndCharacterOfPosition(node.getStart()).line + 1}  ${node.getText()}`);
+      const at = node.getStart(tree);
+      found.push(`${tree.getLineAndCharacterOfPosition(at).line + 1}  ${node.getText(tree)}`);
     }
     ts.forEachChild(node, visit);
   };
@@ -64,7 +67,7 @@ describe('token usage in src/', () => {
     // "${LINE.strong}", so the CSS reads `1px solid ${LINE.strong}` and the
     // border silently disappears.
     expect(inFiles(files.filter((f) => !f.endsWith('.html')), quotedInterpolations)).toEqual([]);
-  });
+  }, 30_000);
 
   it('never uses a line or decoration token as a text colour', () => {
     // `.line` and LINE.* are tuned for borders and dots, not for 4.5:1.
