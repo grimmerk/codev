@@ -9,6 +9,8 @@ import {
   messageFromRecord,
   readLastActivity,
   readLastMessages,
+  readTurnEvidence,
+  scanLinesBackward,
   timestampOfLine,
 } from './session-transcript';
 
@@ -138,6 +140,35 @@ describe('messageFromRecord', () => {
   });
 });
 
+// The Rust indexer (native/codev-index/src/extract.rs) ports messageFromLine
+// for full-text search, and runs this same file in `cargo test`. One list of
+// cases for both implementations is what keeps them from drifting: add a case
+// to the fixture, not to one side.
+describe('shared extraction fixture (also run by native/codev-index)', () => {
+  const cases: { name: string; line: string; expect: unknown }[] = JSON.parse(
+    fs.readFileSync(
+      path.join(__dirname, '../../native/codev-index/fixtures/extraction-cases.json'),
+      'utf-8',
+    ),
+  );
+  // Rust strings cannot hold a lone surrogate; it reads one as U+FFFD — the
+  // same character Node writes when it encodes such a string.
+  const wellFormed = (s: string): string =>
+    Array.from(s, (ch) => {
+      const c = ch.codePointAt(0) ?? 0;
+      return c >= 0xd800 && c <= 0xdfff ? String.fromCodePoint(0xfffd) : ch;
+    }).join('');
+
+  it('has enough cases to mean something', () => {
+    expect(cases.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const got = messageFromLine(c.line);
+    expect(got && { ...got, text: wellFormed(got.text) }).toEqual(c.expect);
+  });
+});
+
 describe('last N', () => {
   const lines = [
     JSON.stringify(user('one')),
@@ -249,5 +280,96 @@ describe('last activity', () => {
     fs.writeFileSync(file, '');
     expect(readLastActivity(file)).toBe(0);
     expect(readLastActivity(path.join(tmp, 'missing.jsonl'))).toBe(0);
+  });
+});
+
+describe('scanLinesBackward with a byte limit', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-cap-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('stops once the limit is read, and says so', () => {
+    const file = path.join(tmp, 't.jsonl');
+    // 100 lines of 100 bytes, none of them a message: a tool-heavy tail.
+    fs.writeFileSync(file, Array.from({ length: 100 }, () => 'x'.repeat(99)).join('\n') + '\n');
+    let seen = 0;
+    expect(scanLinesBackward(file, () => (seen++, false), 1000, 2000)).toBe('limit');
+    expect(seen).toBeLessThan(40);
+    seen = 0;
+    expect(scanLinesBackward(file, () => (seen++, false), 1000)).toBe('start');
+    expect(seen).toBe(101);
+    expect(scanLinesBackward(file, () => true, 1000, 2000)).toBe('stopped');
+    // One line longer than the limit is not read to its start either.
+    fs.writeFileSync(file, 'y'.repeat(50_000));
+    expect(scanLinesBackward(file, () => false, 1000, 2000)).toBe('limit');
+  });
+
+  it('readLastMessages returns what the limit allowed', () => {
+    const file = path.join(tmp, 't.jsonl');
+    const lines = [
+      JSON.stringify(user('early')),
+      ...Array.from({ length: 50 }, () => JSON.stringify({ type: 'progress', data: 'z'.repeat(200) })),
+      JSON.stringify(user('late')),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    expect(readLastMessages(file, 5).map((m) => m.text)).toEqual(['early', 'late']);
+    expect(readLastMessages(file, 5, 512, 2048).map((m) => m.text)).toEqual(['late']);
+    // A limit smaller than one chunk is still the limit.
+    expect(readLastMessages(file, 5, undefined, 2048).map((m) => m.text)).toEqual(['late']);
+  });
+});
+
+describe('readTurnEvidence', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-turn-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const write = (recs: unknown[]) => {
+    const file = path.join(tmp, 't.jsonl');
+    fs.writeFileSync(file, recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    return file;
+  };
+  const ended = (at: string) => {
+    const a = assistant([{ type: 'text', text: 'done' }], { timestamp: at });
+    (a.message as Record<string, unknown>).stop_reason = 'end_turn';
+    return a;
+  };
+
+  it('reads the last stop reason and the last spoken time, skipping bookkeeping records', () => {
+    const file = write([
+      user('go', { timestamp: '2026-11-01T10:00:00.000Z' }),
+      ended('2026-11-01T10:00:05.000Z'),
+      { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-01T11:00:00.000Z' },
+      { type: 'summary', summary: 'x' },
+    ]);
+    expect(readTurnEvidence(file)).toEqual({
+      lastAssistantStop: 'end_turn',
+      lastConversationMs: Date.parse('2026-11-01T10:00:05.000Z'),
+    });
+  });
+
+  it('sees a turn still open: a tool call, or something said after the last answer', () => {
+    const open = assistant([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }], {
+      timestamp: '2026-11-01T10:00:05.000Z',
+    });
+    (open.message as Record<string, unknown>).stop_reason = 'tool_use';
+    expect(readTurnEvidence(write([open]))).toMatchObject({ lastAssistantStop: 'tool_use' });
+    const file = write([ended('2026-11-01T10:00:05.000Z'), user('<task-notification>', { timestamp: '2026-11-01T10:09:00.000Z' })]);
+    expect(readTurnEvidence(file)).toEqual({
+      lastAssistantStop: 'end_turn',
+      lastConversationMs: Date.parse('2026-11-01T10:09:00.000Z'),
+    });
+  });
+
+  it('is null without an assistant record, or without a file', () => {
+    expect(readTurnEvidence(write([user('hi')]))).toBeNull();
+    expect(readTurnEvidence(path.join(tmp, 'missing.jsonl'))).toBeNull();
   });
 });

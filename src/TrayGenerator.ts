@@ -1,5 +1,8 @@
 import { BrowserWindow, Menu, Tray, app, nativeImage } from 'electron';
 import { DBPathMigrationManager, isUnPackaged } from './DBPathMigrationManager';
+import { currentInstanceName, instanceTitle } from './instance';
+import { BASE_SHORTCUTS, ShortcutSettings } from './shortcut-defaults';
+import { buildTrayMenuTemplate } from './tray-menu';
 const path = require('path');
 
 export function isMAS() {
@@ -10,12 +13,7 @@ export const isMasStr = isMAS() ? 'mas' : 'nonMas';
 
 // ref:
 // https://blog.logrocket.com/building-a-menu-bar-application-with-electron-and-react/
-export interface ShortcutSettings {
-  quickSwitcher: string;
-  aiInsight: string;
-  aiChat: string;
-  terminal: string;
-}
+export type { ShortcutSettings } from './shortcut-defaults';
 
 export class TrayGenerator {
   tray: Tray;
@@ -24,12 +22,7 @@ export class TrayGenerator {
   onToggleAppMode: (() => void) | null = null;
   getAppMode: (() => string) | null = null;
   title: string;
-  shortcuts: ShortcutSettings = {
-    quickSwitcher: 'Command+Control+R',
-    aiInsight: 'Command+Control+E',
-    aiChat: 'Command+Control+C',
-    terminal: 'Command+Control+T',
-  };
+  shortcuts: ShortcutSettings = { ...BASE_SHORTCUTS };
 
   constructor(
     attachedWindow: BrowserWindow,
@@ -47,10 +40,6 @@ export class TrayGenerator {
     this.shortcuts = shortcuts;
   };
 
-  private acceleratorToMenuLabel = (acc: string): string => {
-    return acc.replace(/Command/g, 'Cmd').replace(/Control/g, 'Ctrl');
-  };
-
   onTrayClick = () => {
     if (this.onTrayClickCallback) {
       this.onTrayClickCallback();
@@ -58,67 +47,20 @@ export class TrayGenerator {
   };
 
   rightClickMenu = () => {
-    const settingsItems = [
+    const menu = buildTrayMenuTemplate(
+      this.getAppMode ? this.getAppMode() : 'normal',
+      this.shortcuts,
       {
-        label: 'AI Assistant Settings',
-        click: () => {
-          this.openAIAssistantSettings();
-        },
-      },
-      {
-        label: 'API Key Settings',
-        click: () => {
-          this.openApiKeySettings();
-        },
-      },
-      {
-        label: 'Left-Click Behavior',
-        click: () => {
-          this.openLeftClickSettings();
-        },
-      },
-      {
-        label: 'IDE Preference',
-        click: () => {
-          this.openIDESettings();
-        },
-      },
-    ];
-
-    const currentMode = this.getAppMode ? this.getAppMode() : 'normal';
-    const modeLabel = currentMode === 'normal' ? 'Switch to Menu Bar Mode' : 'Switch to Normal App Mode';
-
-    const menu: any = [
-      {
-        label: modeLabel,
-        click: () => {
+        toggleAppMode: () => {
           if (this.onToggleAppMode) this.onToggleAppMode();
         },
+        openAIAssistantSettings: this.openAIAssistantSettings,
+        openApiKeySettings: this.openApiKeySettings,
+        openLeftClickSettings: this.openLeftClickSettings,
+        openIDESettings: this.openIDESettings,
       },
-      { type: 'separator' },
-      {
-        label: 'Settings',
-        submenu: settingsItems,
-      },
-      { type: 'separator' },
-      {
-        label: 'Keyboard Shortcuts',
-        submenu: [
-          { label: `${this.acceleratorToMenuLabel(this.shortcuts.quickSwitcher)}: Open CodeV Quick Switcher`, enabled: false },
-          { label: `${this.acceleratorToMenuLabel(this.shortcuts.terminal)}: Terminal`, enabled: false },
-          { label: 'Tab: Switch Projects / Sessions', enabled: false },
-          { label: `${this.acceleratorToMenuLabel(this.shortcuts.aiInsight)}: AI Assistant Insight`, enabled: false },
-          { label: `${this.acceleratorToMenuLabel(this.shortcuts.aiChat)}: AI Assistant Smart Chat`, enabled: false },
-        ],
-      },
-      { type: 'separator' },
-      {
-        role: 'quit',
-        accelerator: 'Command+Q',
-      },
-    ];
-
-    this.tray.popUpContextMenu(Menu.buildFromTemplate(menu));
+    );
+    this.tray.popUpContextMenu(Menu.buildFromTemplate(menu as Electron.MenuItemConstructorOptions[]));
   };
 
   openAIAssistantSettings = () => {
@@ -159,11 +101,13 @@ export class TrayGenerator {
 
     const error = DBPathMigrationManager.migrateError;
     let info = '';
+    // "CodeV [test]" in a test instance, so the two tray icons can be told apart.
+    const label = instanceTitle('CodeV', currentInstanceName());
     if (!isMasStr) {
       info = `${isMasStr};db:${DBPathMigrationManager.databaseFilePath};schema:${DBPathMigrationManager.schemaPath};server:${DBPathMigrationManager.serverFolderPath};prismaPath:${DBPathMigrationManager.prismaPath};appPath:${appPath};info.${error}`;
-      info = `CodeV app.i:${info}`;
+      info = `${label} app.i:${info}`;
     } else {
-      info = 'CodeV';
+      info = label;
     }
 
     this.tray = new Tray(icon);

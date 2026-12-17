@@ -35,6 +35,7 @@ const state = (): EnrichmentState => ({
     ['a', 10],
     ['b', 0],
   ]),
+  forkedFrom: new Map(),
 });
 
 describe('serializeEnrichment / deserializeEnrichment', () => {
@@ -63,6 +64,34 @@ describe('serializeEnrichment / deserializeEnrichment', () => {
     expect(back.recaps).toEqual(state().recaps);
     expect(back.prRefs).toEqual(new Map([['a', ['o/r#7', '#8']]]));
     expect(back.prRefBytes).toEqual(new Map([['a', 10]]));
+  });
+
+  it('keeps a /branch parent, and "not a copy" as an answer of its own (#142 C1)', () => {
+    const s = state();
+    s.forkedFrom.set('a', '11111111-2222-4333-8444-555555555555');
+    s.forkedFrom.set('b', '');
+    const file = serializeEnrichment(s);
+    expect(file.sessions.a.forkedFrom).toBe('11111111-2222-4333-8444-555555555555');
+    // '' is written: it spares the next launch a read of b's head.
+    expect(file.sessions.b.forkedFrom).toBe('');
+    // gone has no answer yet: absent, so it is read.
+    expect('forkedFrom' in file.sessions.gone).toBe(false);
+    const back = deserializeEnrichment(JSON.parse(JSON.stringify(file)));
+    expect(back.forkedFrom).toEqual(new Map([['a', '11111111-2222-4333-8444-555555555555'], ['b', '']]));
+  });
+
+  it('drops a forkedFrom that is not a session id, or is the session itself', () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    const back = deserializeEnrichment({
+      version: ENRICHMENT_CACHE_VERSION,
+      sessions: {
+        x: { mtimeMs: 1, size: 1, forkedFrom: 'not-an-id' },
+        y: { mtimeMs: 1, size: 1, forkedFrom: 42 },
+        [id]: { mtimeMs: 1, size: 1, forkedFrom: id },
+        z: { mtimeMs: 1, size: 1 },
+      },
+    });
+    expect(back.forkedFrom.size).toBe(0);
   });
 
   it('prunes sessions outside `keep`, so deleted sessions leave the cache', () => {
@@ -208,6 +237,30 @@ describe('minePrRefs', () => {
     ).toEqual(['#151', 'o/r#152', 'o/r#153']);
   });
 
+  // #155: a tool input with a newline before `owner/repo#N`. The record
+  // line is built with JSON.stringify, as Claude Code writes it, so the
+  // newline is the two characters `\` `n` on disk. Re-stringifying the
+  // parsed input put that `n` in front of the owner (`nacme/…`).
+  it('mines a clean owner after a newline in a tool input, and never glues a letter onto an owner', () => {
+    const line = assistant([
+      {
+        type: 'tool_use',
+        name: 'Bash',
+        input: {
+          command: 'gh issue comment 1 --body "see\nacme/service#4242"',
+          nested: { list: ['x\nacme/other#7'] },
+        },
+      },
+    ]);
+    expect(line).toContain('\\nacme/service#4242');
+    expect(minePrRefs(line)).toEqual(['acme/service#4242', 'acme/other#7']);
+    // The left boundary (the matcher's): an owner never starts inside a
+    // longer name or path, so no tail of one is read as a reference.
+    expect(
+      minePrRefs(assistant('p/acme/z#8, x.acme/y#6, _acme/q#9, (acme/ok#5)')),
+    ).toEqual(['acme/ok#5']);
+  });
+
   it('assistantTextOfLine joins text and tool inputs, and rejects everything else', () => {
     expect(
       assistantTextOfLine(
@@ -217,7 +270,7 @@ describe('minePrRefs', () => {
           { type: 'thinking', thinking: 'c' },
         ]),
       ),
-    ).toBe('a\n{"command":"b"}');
+    ).toBe('a\nb');
     expect(assistantTextOfLine(assistant('plain'))).toBe('plain');
     expect(assistantTextOfLine(user('"type":"assistant"'))).toBeNull();
     expect(assistantTextOfLine('{"type":"assistant"')).toBeNull();

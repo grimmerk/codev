@@ -25,7 +25,8 @@ export type ScopedField =
   | 'msg'
   | 'project'
   | 'account'
-  | 'recap';
+  | 'recap'
+  | 'group';
 
 const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'title',
@@ -34,6 +35,18 @@ const SCOPED_FIELDS: ReadonlySet<string> = new Set<ScopedField>([
   'project',
   'account',
   'recap',
+  'group',
+]);
+
+/**
+ * Scoped fields only the renderer can judge: `group:` reads the pin store,
+ * which lives there (item 18). Together with `is:` these are the terms the
+ * main-side search leaves out and the renderer applies to what comes back —
+ * both sides split a query through `mainSideQuery` / `rendererOnlyQuery`, so
+ * the two halves cannot disagree about which term belongs to whom.
+ */
+const RENDERER_ONLY_FIELDS: ReadonlySet<ScopedField> = new Set<ScopedField>([
+  'group',
 ]);
 const HAS_VALUES: ReadonlySet<string> = new Set([
   'pr',
@@ -41,8 +54,14 @@ const HAS_VALUES: ReadonlySet<string> = new Set([
   'branch',
   'recap',
 ]);
-const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned']);
-const IS_ALIASES: Record<string, string> = { running: 'live', active: 'live' };
+const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned', 'waiting', 'working', 'idle']);
+const IS_ALIASES: Record<string, string> = {
+  running: 'live',
+  active: 'live',
+  attention: 'waiting',
+  'needs-attention': 'waiting',
+  busy: 'working',
+};
 
 /**
  * A pull-request (or issue — GitHub numbers them together) reference. The
@@ -77,12 +96,31 @@ export interface ParsedQuery {
   prRefs: PrRef[];
   /** `has:` values: `pr` `title` `branch` `recap`. */
   has: string[];
-  /** `is:` values: `live` `pinned`. */
+  /** `is:` values: `live` `pinned` `waiting` `working` `idle`. */
   is: string[];
   /** `after:` — sessions last active at or after this epoch ms. */
   after?: number;
   /** `before:` — sessions last active before this epoch ms. */
   before?: number;
+  /**
+   * `text:` values (lowercased): words to find in what was SAID in the
+   * transcripts — user and assistant prose — through the full-text index
+   * (native/codev-index). Deliberately not a `ScopedField`: the index is a
+   * separate process the synchronous matcher cannot ask, so `compileQuery`
+   * never sees these and a `text:` query is a separate result mode (see
+   * `hasFullText` and docs/transcript-search-design.md).
+   */
+  text: string[];
+  /**
+   * `link:` values (lowercased): a link to find ANYWHERE in a transcript —
+   * prose, tool calls and tool results — through the same index's `links`
+   * field (native/codev-index/src/links.rs). A pasted Slack or GitHub link,
+   * or `owner/repo#N`, matches exactly (a Slack thread read through a tool
+   * call, with no URL in the transcript, included); anything else is a
+   * substring (`link:slack`, `link:C0123ABCD`). Like `text:`, a separate
+   * result mode.
+   */
+  link: string[];
   /**
    * Terms recognised as operators whose value could not be used
    * (`after:soon`, `has:tea`, `title:`). Dropped from matching and reported,
@@ -97,8 +135,29 @@ export const emptyQuery = (): ParsedQuery => ({
   prRefs: [],
   has: [],
   is: [],
+  text: [],
+  link: [],
   ignored: [],
 });
+
+/** Does the query ask the full-text index (`text:`)? Then results come from it. */
+export const hasFullText = (q: ParsedQuery): boolean =>
+  q.text.length > 0 || q.link.length > 0;
+
+/** The `link:` values the index binary gets, one `--link` each. Pure. */
+export const linkValuesOf = (q: ParsedQuery): string[] =>
+  q.link.map((v) => v.replace(/"/g, '').trim()).filter(Boolean);
+
+/**
+ * The query the index binary runs: every `text:` value, ANDed; a value with
+ * a space in it (`text:"billing retry"`) stays together as a phrase.
+ */
+export const fullTextQueryOf = (q: ParsedQuery): string =>
+  q.text
+    .map((v) => v.replace(/"/g, ' ').trim())
+    .filter(Boolean)
+    .map((v) => (/\s/.test(v) ? `"${v}"` : v))
+    .join(' ');
 
 /** True when nothing in the query constrains the result. */
 export const isEmptyQuery = (q: ParsedQuery): boolean =>
@@ -251,6 +310,8 @@ const OPERATOR_KEYS: ReadonlySet<string> = new Set([
   'is',
   'after',
   'before',
+  'text',
+  'link',
 ]);
 
 /** Is this token itself an operator (`is:live`), rather than a plain value? */
@@ -299,6 +360,14 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
   for (let i = 0; i < tokens.length; i++) {
     const raw = tokens[i].text;
     const token = raw.toLowerCase();
+    // `link:<url>` first: a pasted GitHub link is the VALUE here, not a PR
+    // reference of its own.
+    if (token.startsWith('link:') && token.length > 'link:'.length) {
+      const v = token.slice('link:'.length).replace(/"/g, '').trim();
+      if (v) q.link.push(v);
+      else q.ignored.push(raw);
+      continue;
+    }
     const pr = parsePrRef(token);
     if (pr) {
       q.prRefs.push(pr);
@@ -337,6 +406,13 @@ export const parseQuery = (query: string, now = Date.now()): ParsedQuery => {
       const v = IS_ALIASES[value] ?? value;
       if (IS_VALUES.has(v)) q.is.push(v);
       else q.ignored.push(shown);
+    } else if (key === 'text') {
+      if (value.replace(/"/g, '').trim()) q.text.push(value);
+      else q.ignored.push(shown);
+    } else if (key === 'link') {
+      // Only `link: <value>` (with a space) reaches here.
+      if (value.replace(/"/g, '').trim()) q.link.push(value.replace(/"/g, '').trim());
+      else q.ignored.push(shown);
     } else if (key === 'after' || key === 'before') {
       const t = parseQueryDate(value, now);
       if (t === null) q.ignored.push(shown);
@@ -370,6 +446,14 @@ export interface QueryTarget {
   hasPr?: boolean;
   isLive?: boolean;
   isPinned?: boolean;
+  /**
+   * What a live session's status hook last said: `working`, `idle` or
+   * `needs-attention` (waiting for you). For `is:waiting` / `working` / `idle`;
+   * a target without it matches none of the three.
+   */
+  status?: string;
+  /** The pin's group name (`groupKeyOf`), for `group:`; absent when ungrouped or unpinned. */
+  group?: string;
   lastTimestamp?: number;
   /**
    * The repos this session is known to be about (`owner/repo`, any case):
@@ -484,6 +568,35 @@ export const findPrRef = (
     repos?.map((r) => r.toLowerCase()),
   );
 
+/**
+ * The status the search and the `N waiting` chip both judge by: what the
+ * status hook said, except that a session whose terminal is gone has none —
+ * its dot is grey and nobody can answer it. One rule, so the chip's count and
+ * the rows `is:waiting` lists cannot disagree.
+ */
+export const effectiveStatus = (
+  status: string | undefined,
+  terminalGone: boolean,
+): string | undefined => (terminalGone ? undefined : status);
+
+/** One `is:` value against a target. Status values need a live session. */
+const matchesIs = (value: string, t: QueryTarget): boolean => {
+  switch (value) {
+    case 'live':
+      return !!t.isLive;
+    case 'pinned':
+      return !!t.isPinned;
+    case 'waiting':
+      return !!t.isLive && t.status === 'needs-attention';
+    case 'working':
+      return !!t.isLive && t.status === 'working';
+    case 'idle':
+      return !!t.isLive && t.status === 'idle';
+    default:
+      return false;
+  }
+};
+
 export interface QueryMatcher {
   test: (target: QueryTarget) => boolean;
   query: ParsedQuery;
@@ -527,7 +640,7 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
       if (!present) return false;
     }
     for (const i of query.is) {
-      if (i === 'live' ? !t.isLive : !t.isPinned) return false;
+      if (!matchesIs(i, t)) return false;
     }
     if (
       query.after !== undefined &&
@@ -544,6 +657,36 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
   return { test, query };
 };
 
+/** The part of a query the main-side search can judge (everything but `is:` and `group:`). */
+export const mainSideQuery = (q: ParsedQuery): ParsedQuery => ({
+  ...q,
+  is: [],
+  fields: q.fields.filter((f) => !RENDERER_ONLY_FIELDS.has(f.field)),
+});
+
+/**
+ * The part of a `text:` query the main side judges after the index answered:
+ * the main-side part without the `text:` and `link:` terms (the index already
+ * applied them). `group:` is left out with `is:`: the main side has no pin
+ * store, so a `group:` term there failed every session and
+ * `text:retry group:work` found nothing.
+ */
+export const fullTextSideQuery = (q: ParsedQuery): ParsedQuery => ({
+  ...mainSideQuery(q),
+  text: [],
+  link: [],
+});
+
+/**
+ * The rest: what the renderer must still apply to a main-side match — `is:`
+ * and `group:`. Null when the query has none, so the caller can skip it.
+ */
+export const rendererOnlyQuery = (q: ParsedQuery): ParsedQuery | null => {
+  const fields = q.fields.filter((f) => RENDERER_ONLY_FIELDS.has(f.field));
+  if (q.is.length === 0 && fields.length === 0) return null;
+  return { ...emptyQuery(), is: [...q.is], fields };
+};
+
 /**
  * Strings worth highlighting in a matched row: bare words, scoped values, and
  * the `#N` / `/pull/N` spellings of each PR reference. Highlighting is
@@ -551,7 +694,11 @@ export const compileQuery = (query: ParsedQuery): QueryMatcher => {
  * for another reason — so it deliberately does not re-run the matcher.
  */
 export const highlightNeedles = (q: ParsedQuery): string[] => {
-  const out = [...q.words, ...q.fields.map((f) => f.value)];
+  // A `group:` value names the pin's group, which is not text on the row.
+  const out = [
+    ...q.words,
+    ...q.fields.filter((f) => f.field !== 'group').map((f) => f.value),
+  ];
   for (const r of q.prRefs) {
     out.push(`#${r.number}`, `/pull/${r.number}`, `/issues/${r.number}`);
   }
@@ -669,6 +816,9 @@ const capContext = (s: string | undefined): string | undefined => {
     : `${points.slice(0, CONTEXT_CAP).join('')}…`;
 };
 
+/** How many prompt hits a row carries (`findPromptHits`). */
+export const PROMPT_HITS_LIMIT = 20;
+
 /**
  * EVERY prompt a query hits, in order, up to `limit` — `findPromptMatch`
  * returns only the first, which is why a session with twelve hits used to
@@ -682,23 +832,55 @@ export const findPromptHits = (
   wordsLower: string[],
   prRefs: PrRef[] = [],
   repos?: string[],
-  limit = 20,
+  limit = PROMPT_HITS_LIMIT,
 ): PromptHit[] => {
   const hits: PromptHit[] = [];
   for (let i = 0; i < prompts.length && hits.length < limit; i++) {
-    // A wide snippet: the row caps it to its width (#148), so a wider
-    // window shows more of the sentence rather than the same 80 characters.
-    const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
-    if (!one) continue;
-    hits.push({
-      promptIndex: i,
-      snippet: one.snippet,
-      at: times[i] ?? 0,
-      before: capContext(i > 0 ? prompts[i - 1] : undefined),
-      after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
-    });
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) hits.push(hit);
   }
   return hits;
+};
+
+/** Prompt `i` as a hit, or null when the query does not hit it. */
+const promptHitAt = (
+  prompts: string[],
+  times: number[],
+  i: number,
+  wordsLower: string[],
+  prRefs: PrRef[],
+  repos?: string[],
+): PromptHit | null => {
+  // A wide snippet: the row caps it to its width (#148), so a wider
+  // window shows more of the sentence rather than the same 80 characters.
+  const one = findPromptMatch([prompts[i]], wordsLower, prRefs, repos, 160);
+  if (!one) return null;
+  return {
+    promptIndex: i,
+    snippet: one.snippet,
+    at: times[i] ?? 0,
+    before: capContext(i > 0 ? prompts[i - 1] : undefined),
+    after: capContext(i + 1 < prompts.length ? prompts[i + 1] : undefined),
+  };
+};
+
+/**
+ * The LAST prompt a query hits (`findPromptHits` stops at its limit, so its
+ * last hit is not the most recent one in a long session), read from the
+ * end. Null when none. Pure.
+ */
+export const findLastPromptHit = (
+  prompts: string[],
+  times: number[],
+  wordsLower: string[],
+  prRefs: PrRef[] = [],
+  repos?: string[],
+): PromptHit | null => {
+  for (let i = prompts.length - 1; i >= 0; i--) {
+    const hit = promptHitAt(prompts, times, i, wordsLower, prRefs, repos);
+    if (hit) return hit;
+  }
+  return null;
 };
 
 /** Which fields of a target a query touched — the answer to "why is this row here" (issue #141). */
@@ -763,6 +945,39 @@ export const explainMatch = (
   }
   if (q.words.some((w) => matchesSessionId(t.sessionId, w))) out.add('id');
   return [...out];
+};
+
+/**
+ * Did the query's own terms hit this session's TITLE? Search results list
+ * those first (a plain query matches titles, prompts, branch, project … and a
+ * title hit is the strongest signal of "this is the session I mean").
+ *
+ * Read off `explainMatch` — the same per-field answer the row's "why is this
+ * here" marker shows — rather than a second matcher: two implementations of
+ * "does this match" are what drifted in PR #137 and #147. A bare word or PR
+ * reference found in the title counts, and so does a `title:` term (every
+ * row of a `title:` query is a title hit, so the order is then unchanged).
+ */
+export const matchedInTitle = (
+  title: string | undefined,
+  q: ParsedQuery,
+  repos?: string[],
+): boolean =>
+  !!title &&
+  explainMatch({ sessionId: '', text: '', title, repos }, q).includes('title');
+
+/**
+ * Stable partition for search results: rows whose title matched first, then
+ * the rest, each group in the order it came in (recency, or match time).
+ */
+export const titleMatchesFirst = <T>(
+  rows: readonly T[],
+  inTitle: (row: T) => boolean,
+): T[] => {
+  const hits: T[] = [];
+  const rest: T[] = [];
+  for (const row of rows) (inTitle(row) ? hits : rest).push(row);
+  return [...hits, ...rest];
 };
 
 /**

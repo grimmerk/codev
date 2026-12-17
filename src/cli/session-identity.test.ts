@@ -18,6 +18,7 @@ import {
   NO_TITLE,
   pickOne,
   readTranscriptTitle,
+  readTranscriptTitleAsync,
   readTranscriptTitles,
   resolveSessionIdentity,
   scanHistories,
@@ -313,7 +314,7 @@ describe('title', () => {
     );
   });
 
-  it('takes the LAST record of each kind, wherever the chunk boundaries fall', () => {
+  it('takes the LAST record of each kind, wherever the chunk boundaries fall', async () => {
     const account = path.join(tmp, 'acct');
     const project = path.join(tmp, 'acme-app');
     const filler = (n: number) =>
@@ -333,8 +334,13 @@ describe('title', () => {
     ]);
     // Every chunk size from "smaller than one record" up: a marker cut by a
     // boundary, a record spanning several chunks, and the one-chunk case.
+    // The sync (CLI) and async (app) readers drive one scan; both must agree.
     for (const chunk of [7, 64, 333, 4096, 1 << 20]) {
       expect(readTranscriptTitle(file, chunk)).toEqual({
+        title: 'new name',
+        kind: 'custom',
+      });
+      expect(await readTranscriptTitleAsync(file, chunk)).toEqual({
         title: 'new name',
         kind: 'custom',
       });
@@ -342,10 +348,14 @@ describe('title', () => {
         title: 'last generated',
         kind: 'ai',
       });
+      expect(await readTranscriptTitleAsync(aiOnly, chunk)).toEqual({
+        title: 'last generated',
+        kind: 'ai',
+      });
     }
   });
 
-  it('an empty last custom title falls through to the generated one', () => {
+  it('an empty last custom title falls through to the generated one', async () => {
     const account = path.join(tmp, 'acct');
     const project = path.join(tmp, 'acme-app');
     const file = writeTranscript(account, project, ID_A, [
@@ -358,10 +368,14 @@ describe('title', () => {
         title: 'generated',
         kind: 'ai',
       });
+      expect(await readTranscriptTitleAsync(file, chunk)).toEqual({
+        title: 'generated',
+        kind: 'ai',
+      });
     }
   });
 
-  it('is not fooled by a longer record that embeds a title record unescaped', () => {
+  it('is not fooled by a longer record that embeds a title record unescaped', async () => {
     const account = path.join(tmp, 'acct');
     const project = path.join(tmp, 'acme-app');
     // A wrapper record whose payload is a title record as an OBJECT, so the
@@ -377,10 +391,63 @@ describe('title', () => {
       userRecord(ID_A, project, 'later'),
     ]);
     expect(readTranscriptTitle(file).title).toBe('the real one');
+    expect((await readTranscriptTitleAsync(file, 64))?.title).toBe('the real one');
     expect(readTranscriptTitle(path.join(tmp, 'no-such.jsonl'))).toEqual({
       title: '',
       kind: 'none',
     });
+    // The async reader tells "unreadable" (null: retry later) apart from
+    // "read, and has no title" — the app caches the latter as done.
+    expect(await readTranscriptTitleAsync(path.join(tmp, 'no-such.jsonl'))).toBeNull();
+    const untitled = writeTranscript(account, project, ID_C, [
+      userRecord(ID_C, project, 'nothing here'),
+    ]);
+    expect(await readTranscriptTitleAsync(untitled)).toEqual(NO_TITLE);
+  });
+
+  it('stops at the last custom title near the end of a large transcript', async () => {
+    const account = path.join(tmp, 'acct');
+    const project = path.join(tmp, 'acme-app');
+    // ~2 MB of prompts, an older name, more prompts, then the current name
+    // nine records from the end — the shape a long, renamed session has.
+    const filler = (n: number, tag: string) =>
+      Array.from({ length: n }, (_, i) =>
+        userRecord(ID_A, project, `${tag} ${i} ${'x'.repeat(200)}`),
+      );
+    const file = writeTranscript(account, project, ID_A, [
+      aiTitle(ID_A, 'generated early'),
+      customTitle(ID_A, 'old name'),
+      ...filler(6000, 'before'),
+      customTitle(ID_A, 'current name'),
+      ...filler(9, 'after'),
+    ]);
+    const opened: number[] = [];
+    const realRead = fs.promises.open;
+    // Count the bytes the async reader asks for, without changing its result.
+    const spy = async (...args: Parameters<typeof fs.promises.open>) => {
+      const fh = await realRead(...args);
+      const read = fh.read.bind(fh) as (...a: any[]) => Promise<{ bytesRead: number }>;
+      (fh as any).read = async (...a: any[]) => {
+        const r = await read(...a);
+        opened.push(r.bytesRead);
+        return r;
+      };
+      return fh;
+    };
+    (fs.promises as any).open = spy;
+    try {
+      expect(await readTranscriptTitleAsync(file, 64 * 1024)).toEqual({
+        title: 'current name',
+        kind: 'custom',
+      });
+    } finally {
+      (fs.promises as any).open = realRead;
+    }
+    expect(opened.length).toBeGreaterThan(0); // the spy saw the reads
+    const total = opened.reduce((a, b) => a + b, 0);
+    expect(fs.statSync(file).size).toBeGreaterThan(1024 * 1024);
+    // One chunk plus the line around the record — never the whole file.
+    expect(total).toBeLessThan(100 * 1024);
   });
 
   it('reads titles from real files, ignoring a prompt that merely quotes a title record', () => {

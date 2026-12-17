@@ -2,7 +2,19 @@ import Anthropic from '@anthropic-ai/sdk';
 import axios from 'axios';
 import * as dotenv from 'dotenv';
 import { BrowserWindow } from 'electron';
+import settings from 'electron-settings';
 import * as path from 'path';
+import {
+  buildStreamParams,
+  ChatTurn,
+  consumeReplyStream,
+  describeAIError,
+  MISSING_API_KEY_MESSAGE,
+  RefusalError,
+  resolveModelId,
+} from './ai-assistant-models';
+import { AI_OPTION_KEYS } from './ai-assistant-options';
+import { currentServerUrl } from './instance';
 import {
   DEFAULT_AI_ASSISTANT_PROMPT,
   processPromptTemplate,
@@ -20,7 +32,7 @@ export class AnthropicService {
   private apiKey: string;
   private customPrompt: string | null = null;
   private codeInsightCache: Map<string, InsightCacheItem> = new Map(); // Cache for insight with prompt used
-  private SERVER_URL = 'http://localhost:55688';
+  private SERVER_URL = currentServerUrl();
 
   constructor() {
     // Get API key from environment variable
@@ -86,16 +98,49 @@ export class AnthropicService {
   }
 
   private setupClient(): void {
-    if (this.apiKey === undefined) {
-      console.error(
-        'Anthropic API key not found. Please set ANTHROPIC_API_KEY environment variable.',
-      );
+    if (!this.apiKey) {
+      // Without a key every request fails with an authentication error; keep
+      // no client so the caller can say "no API key" instead.
+      this.anthropic = undefined;
       return;
     }
 
     this.anthropic = new Anthropic({
       apiKey: this.apiKey,
     });
+  }
+
+  /** The model chosen in Settings → AI Assistant (default when unset). */
+  private async getModelId(): Promise<string> {
+    try {
+      return resolveModelId(await settings.get(AI_OPTION_KEYS.model));
+    } catch {
+      return resolveModelId(undefined);
+    }
+  }
+
+  /**
+   * Stream one reply and pass each text delta to `onText`. Resolves with the
+   * full text; rejects with an Error whose message is ready to show the user
+   * (API errors, refusals).
+   */
+  private async streamReply(
+    modelId: string,
+    messages: ChatTurn[],
+    onText: (text: string) => void,
+  ): Promise<string> {
+    try {
+      const stream = await this.anthropic.beta.messages.create(
+        buildStreamParams(modelId, messages),
+      );
+      return await consumeReplyStream(stream, onText);
+    } catch (error) {
+      if (error instanceof RefusalError) throw error;
+      if (isDebug) {
+        console.error('Anthropic request failed:', error);
+      }
+      throw new Error(describeAIError(error, modelId));
+    }
   }
 
   /**
@@ -112,10 +157,7 @@ export class AnthropicService {
     await this.loadSettings();
 
     if (!this.anthropic) {
-      window.webContents.send(
-        'ai-assistant-insight-error',
-        'Anthropic client not initialized - API key missing',
-      );
+      window.webContents.send('ai-assistant-insight-error', MISSING_API_KEY_MESSAGE);
       return;
     }
 
@@ -182,38 +224,21 @@ export class AnthropicService {
         return;
       }
 
-      // Accumulate the full insight to save in cache
-      let fullInsight = '';
-
-      // Create a streaming message
-      const stream = await this.anthropic.messages.create({
-        model: 'claude-3-7-sonnet-20250219',
-        max_tokens: 4000,
-        messages: [
-          {
-            role: 'user',
-            content: prompt,
-          },
-        ],
-        stream: true,
-      });
-
       // Variables to track code block languages
       let detectedLanguage = '';
       let foundFirstCodeBlock = false;
       let accumulatedText = '';
 
-      // Process the stream
-      for await (const chunk of stream) {
-        if (chunk.type === 'content_block_delta' && chunk.delta.text) {
-          // console.debug('debugging delta:', chunk.delta.text);
+      const modelId = await this.getModelId();
 
-          // Accumulate for cache
-          fullInsight += chunk.delta.text;
-
+      // Stream the insight; fullInsight is the whole text, saved in cache
+      const fullInsight = await this.streamReply(
+        modelId,
+        [{ role: 'user', content: prompt }],
+        (deltaText) => {
           // Accumulate text to detect language from first code block
           if (!foundFirstCodeBlock) {
-            accumulatedText += chunk.delta.text;
+            accumulatedText += deltaText;
 
             // Check if this chunk contains a code block start with language
             const codeBlockMatch = accumulatedText.match(/```(\w+)/);
@@ -233,14 +258,11 @@ export class AnthropicService {
           }
 
           // Send each chunk to the renderer process - but only if it's not empty
-          if (chunk.delta.text.trim().length > 0) {
-            window.webContents.send(
-              'ai-assistant-insight-chunk',
-              chunk.delta.text,
-            );
+          if (deltaText.trim().length > 0 && !window.isDestroyed()) {
+            window.webContents.send('ai-assistant-insight-chunk', deltaText);
           }
-        }
-      }
+        },
+      );
 
       // console.debug('debugging final fullInsight:', fullInsight);
 
@@ -315,11 +337,13 @@ export class AnthropicService {
         });
       }
     } catch (error) {
-      console.error('Error analyzing code:', error);
-      window.webContents.send(
-        'ai-assistant-insight-error',
-        this.apiKey ? 'Error generating insight' : 'API key is missing',
-      );
+      console.error('Error analyzing code:', (error as Error)?.message);
+      if (!window.isDestroyed()) {
+        window.webContents.send(
+          'ai-assistant-insight-error',
+          (error as Error)?.message || 'Error generating insight',
+        );
+      }
     }
   }
 
@@ -340,10 +364,7 @@ export class AnthropicService {
     await this.loadSettings();
 
     if (!this.anthropic) {
-      window.webContents.send(
-        'chat-response-error',
-        'Anthropic client not initialized - API key missing',
-      );
+      window.webContents.send('chat-response-error', MISSING_API_KEY_MESSAGE);
       return;
     }
 
@@ -359,7 +380,7 @@ export class AnthropicService {
 
       // Format the message history for Claude API
       // Filter out system messages and transform to Claude's format
-      const formattedMessages = messageHistory
+      const formattedMessages: ChatTurn[] = messageHistory
         .filter((msg) => msg.role !== 'system')
         .map((msg) => ({
           role: msg.role,
@@ -372,29 +393,19 @@ export class AnthropicService {
         content: message,
       });
 
-      // Accumulate the full response to return
-      let fullResponse = '';
+      const modelId = await this.getModelId();
 
-      // Create a streaming chat message
-      const stream = await this.anthropic.messages.create({
-        model: 'claude-3-7-sonnet-20250219',
-        max_tokens: 4000,
-        messages: formattedMessages,
-        stream: true,
-      });
-
-      // Process the stream
-      for await (const chunk of stream) {
-        if (chunk.type === 'content_block_delta' && chunk.delta.text) {
-          // Accumulate full response
-          fullResponse += chunk.delta.text;
-
+      // Stream the reply; fullResponse is the whole text
+      const fullResponse = await this.streamReply(
+        modelId,
+        formattedMessages,
+        (deltaText) => {
           // Send each chunk to the renderer process - but only if it's not empty
-          if (chunk.delta.text.trim().length > 0) {
-            window.webContents.send('chat-response-chunk', chunk.delta.text);
+          if (deltaText.trim().length > 0 && !window.isDestroyed()) {
+            window.webContents.send('chat-response-chunk', deltaText);
           }
-        }
-      }
+        },
+      );
 
       // Signal completion
       window.webContents.send('chat-response-complete');
@@ -537,11 +548,13 @@ export class AnthropicService {
         console.log('Chat response sent. Length:', fullResponse.length);
       }
     } catch (error) {
-      console.error('Error in chat response:', error);
-      window.webContents.send(
-        'chat-response-error',
-        this.apiKey ? 'Error generating response' : 'API key is missing',
-      );
+      console.error('Error in chat response:', (error as Error)?.message);
+      if (!window.isDestroyed()) {
+        window.webContents.send(
+          'chat-response-error',
+          (error as Error)?.message || 'Error generating response',
+        );
+      }
     }
   }
 

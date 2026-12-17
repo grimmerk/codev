@@ -1,12 +1,14 @@
 /**
- * Detection's cross-reference, last step: a process's terminal tab has been
- * found by tty; which session does that tab belong to? The tab title carries
- * the session's `/rename` title, so pick the session whose title the tab
- * title contains.
+ * Which session a terminal tab belongs to, by its title: the tab title
+ * carries the session's `/rename` title, so pick the session whose title the
+ * tab title contains. Used by `⌃⌘I` (`foreground-session.ts`) when the tab
+ * has no tty to match on.
  *
- * One rule for every terminal (iTerm2, cmux, Terminal.app, Ghostty), which
- * used to be four copies of a loop that took the FIRST title the tab
- * contained, from every transcript in the directory. Two defects followed:
+ * Written for detection's same-directory cross-reference (removed once every
+ * live session got its own row from its registration, #149), as one rule for
+ * every terminal in place of four copies of a loop that took the FIRST title
+ * the tab contained, from every transcript in the directory. Two defects
+ * followed:
  * a title that is a substring of another (`Fix` inside `Fix backend`) could
  * claim the tab, and a session with no row in the list (absent from history)
  * could claim it. So: only the queued candidates, and the LONGEST matching

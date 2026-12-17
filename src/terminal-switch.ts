@@ -67,6 +67,17 @@ export const splitSwitchOutput = (
 /** Every exit of a switch script says which path it took. */
 const ret = (value: string): string => `return "${value}" & cvLoop`;
 
+/**
+ * The exit after a match: bring the app forward, then say how it was found.
+ * `activate` happens HERE and nowhere else. It used to open the script,
+ * before any lookup, so a script that found nothing had already raised the
+ * app's front window — some other session's tab, which read as a switch to
+ * the wrong session. The case that showed it: several Ghostty processes
+ * running at once. AppleScript reaches only one of them, so a session in
+ * another one is never found, and the reachable one's front tab came up.
+ */
+const hit = (value: string): string => `activate\n${ret(value)}`;
+
 const indent = (text: string, by: number): string =>
   text
     .split('\n')
@@ -146,7 +157,7 @@ const bulkStep = (
 ${indent(shape.bind, 4)}
     if (${key} of ${shape.item}) ${test} then
 ${indent(shape.focus, 6)}
-      ${ret(found)}
+${indent(hit(found), 6)}
     end if
     error "moved"
   end if
@@ -191,7 +202,7 @@ const ITERM2_TTY_LOOP = `repeat with w in windows
         select s
         select t
         set index of w to 1
-        ${ret('found-by-tty')}
+        ${hit('found-by-tty')}
       end if
     end repeat
   end repeat
@@ -204,7 +215,7 @@ const ITERM2_TITLE_LOOP = (title: string): string => `repeat with w in windows
         select s
         select t
         set index of w to 1
-        ${ret('found-by-title')}
+        ${hit('found-by-title')}
       end if
     end repeat
   end repeat
@@ -215,7 +226,7 @@ const TERMINAL_TTY_LOOP = `repeat with w in windows
     if tty of t ends with targetTty then
       set selected tab of w to t
       set index of w to 1
-      ${ret('found-by-tty')}
+      ${hit('found-by-tty')}
     end if
   end repeat
 end repeat`;
@@ -225,7 +236,7 @@ const TERMINAL_TITLE_LOOP = (title: string): string => `repeat with w in windows
     if custom title of t contains "${escapeAppleScript(title)}" then
       set selected tab of w to t
       set index of w to 1
-      ${ret('found-by-title')}
+      ${hit('found-by-title')}
     end if
   end repeat
 end repeat`;
@@ -246,7 +257,7 @@ const GHOSTTY_TTY_LOOP = `try
       repeat with term in terminals of t
         if («class Gtty» of term) ends with targetTty then
           focus term
-          ${ret('found-by-tty')}
+          ${hit('found-by-tty')}
         end if
       end repeat
     end repeat
@@ -258,7 +269,7 @@ const GHOSTTY_TITLE_LOOP = (title: string): string => `repeat with w in windows
     repeat with term in terminals of t
       if name of term contains "${escapeAppleScript(title)}" then
         focus term
-        ${ret('found-by-title')}
+        ${hit('found-by-title')}
       end if
     end repeat
   end repeat
@@ -269,7 +280,7 @@ const GHOSTTY_CWD_LOOP = (projectPath: string): string => `repeat with w in wind
     repeat with term in terminals of t
       if working directory of term is "${escapeAppleScript(projectPath)}" then
         focus term
-        ${ret('found-by-cwd')}
+        ${hit('found-by-cwd')}
       end if
     end repeat
   end repeat
@@ -314,8 +325,8 @@ const assemble = (
   const keyed =
     order === 'tty-first' ? [tty, title] : [title, tty];
   const blocks = [...keyed, fallback].filter((b): b is string => !!b);
+  // No `activate` here: only a match brings the app forward (`hit`).
   return `tell application "${app}"
-  activate
   set cvLoop to ""
 ${blocks.join('\n')}
   ${ret('not found')}
@@ -340,12 +351,16 @@ export const buildITerm2SwitchScript = (
  * Ghostty: tty and title in the provenance order, then cwd as a last resort.
  * `pid` is optional — a session with no known process still gets title and
  * cwd, which is all Ghostty could do before its tip builds exposed `tty`.
+ * `cwdFallback` false leaves the cwd step out: for a tab found by an exact
+ * tty or nothing (a background session's `claude attach` viewer), where the
+ * first terminal in the directory would be some other session.
  */
 export const buildGhosttySwitchScript = (
   pid: number | undefined,
   customTitle: string | undefined,
   order: SwitchOrder,
   projectPath: string,
+  cwdFallback = true,
 ): string =>
   assemble(
     'Ghostty',
@@ -362,7 +377,7 @@ export const buildGhosttySwitchScript = (
       ? titleStep(GHOSTTY, 'name', customTitle, GHOSTTY_TITLE_LOOP(customTitle))
       : undefined,
     order,
-    ghosttyCwdStep(projectPath),
+    cwdFallback ? ghosttyCwdStep(projectPath) : undefined,
   );
 
 export const buildTerminalAppSwitchScript = (

@@ -14,13 +14,13 @@
  * user / assistant messages — every text field capped, so a 30-session list
  * stays a few tens of KB.
  *
- * Store: ~/.config/codev/session-lists.json, beside the marks store, using
+ * Store: session-lists.json in `currentConfigDir()` (~/.config/codev, or
+ * ~/.config/codev-<name> in a test instance), beside the marks store, using
  * the same authoritative-read / atomic-write / directory-watch machinery
  * (`atomic-json-store.ts`). Pure helpers first, fs wrappers below.
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 import {
@@ -30,6 +30,7 @@ import {
   watchStoreFile,
   writeStoreFile,
 } from './atomic-json-store';
+import { currentConfigDir } from './instance';
 
 /** Per-field caps. The recap is already capped at 400 by Claude Code. */
 export const LIST_TEXT_CAPS = {
@@ -304,7 +305,7 @@ export const inspectListsFile = (filePath: string): ListsInspection => {
 };
 
 const defaultListsPath = (): string =>
-  path.join(os.homedir(), '.config', 'codev', LISTS_FILENAME);
+  path.join(currentConfigDir(), LISTS_FILENAME);
 
 export const inspectSessionLists = (): ListsInspection =>
   inspectListsFile(defaultListsPath());

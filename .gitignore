@@ -2,6 +2,7 @@ desktop/electron/out
 
 embedded.provisionprofile
 dev.db
+dev.db-journal
 prisma/migrations
 
 # Logs
@@ -98,3 +99,8 @@ src/build.json
 # Claude Code worktrees
 .claude/worktrees/
 resources/cli
+# Standalone CLI package (yarn build:cli)
+/cli-dist/
+
+# Rust sidecar build output
+native/codev-index/target/

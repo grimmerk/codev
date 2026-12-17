@@ -2,25 +2,34 @@ import { describe, expect, it } from 'vitest';
 
 import {
   compileQuery,
+  effectiveStatus,
   emptyQuery,
   explainMatch,
   findPromptHits,
   extractSnippet,
   findPrRef,
   findPromptMatch,
+  fullTextQueryOf,
+  findLastPromptHit,
+  fullTextSideQuery,
+  hasFullText,
   highlightNeedles,
+  linkValuesOf,
   isEmptyQuery,
   isImageMarkerHash,
   isMinorSession,
   matchesAllWords,
   matchesAllWordsOrId,
+  matchedInTitle,
   matchesSessionId,
   parsePrRef,
   parseQuery,
   parseQueryDate,
   promptNeedles,
+  rendererOnlyQuery,
   QueryTarget,
   sessionRepos,
+  titleMatchesFirst,
   tokenizeQuery,
   truncateMiddle,
   windowAroundMatch,
@@ -720,6 +729,26 @@ describe('compileQuery', () => {
   const matches = (query: string, t = target) =>
     compileQuery(parseQuery(query, now)).test(t);
 
+  it('a terminal-gone session is not waiting — the same rule as the chip', () => {
+    expect(effectiveStatus('needs-attention', false)).toBe('needs-attention');
+    expect(effectiveStatus('needs-attention', true)).toBeUndefined();
+    const gone = { ...target, status: effectiveStatus('needs-attention', true) };
+    expect(matches('is:waiting', gone)).toBe(false);
+  });
+
+  it('is:waiting / working / idle read a live session\'s status', () => {
+    const waiting = { ...target, status: 'needs-attention' };
+    expect(matches('is:waiting', waiting)).toBe(true);
+    expect(matches('is:attention', waiting)).toBe(true);
+    expect(matches('is:working', waiting)).toBe(false);
+    expect(matches('is:working', { ...target, status: 'working' })).toBe(true);
+    expect(matches('is:idle', { ...target, status: 'idle' })).toBe(true);
+    // A stale status on a session that is no longer running matches nothing.
+    expect(matches('is:waiting', { ...waiting, isLive: false })).toBe(false);
+    // No status reported yet: none of the three.
+    for (const v of ['waiting', 'working', 'idle']) expect(matches(`is:${v}`)).toBe(false);
+  });
+
   it('bare words search the text, case-insensitively, and the session id by prefix', () => {
     expect(matches('HARDEN codev')).toBe(true);
     expect(matches('harden absent')).toBe(false);
@@ -931,5 +960,179 @@ describe('explainMatch', () => {
         parseQuery('abcd', 0),
       ),
     ).toEqual(['id']);
+  });
+});
+
+describe('text: (full-text index term)', () => {
+  it('collects text: values apart from everything the matcher judges', () => {
+    const q = parseQuery('text:tantivy account:work Retry');
+    expect(q.text).toEqual(['tantivy']);
+    expect(q.words).toEqual(['retry']);
+    expect(q.fields).toEqual([{ field: 'account', value: 'work' }]);
+    expect(hasFullText(q)).toBe(true);
+    expect(hasFullText(parseQuery('tantivy'))).toBe(false);
+  });
+
+  it('never reaches the synchronous matcher', () => {
+    // A text: term alone constrains nothing the matcher can see: the result
+    // set comes from the index, which is why it is a separate mode.
+    const q = parseQuery('text:nowhere');
+    expect(isEmptyQuery(q)).toBe(true);
+    expect(compileQuery(q).test({ sessionId: 'x', text: '' })).toBe(true);
+  });
+
+  it('takes a quoted phrase, a spaced value and CJK, and reports an empty one', () => {
+    expect(parseQuery('text:"billing retry"').text).toEqual(['billing retry']);
+    expect(parseQuery('text: 上限').text).toEqual(['上限']);
+    const empty = parseQuery('text:');
+    expect(empty.text).toEqual([]);
+    expect(empty.ignored).toEqual(['text:']);
+  });
+
+  it('builds the index query: values ANDed, a multi-word value kept as a phrase', () => {
+    expect(fullTextQueryOf(parseQuery('text:a text:"b c" text:上限'))).toBe('a "b c" 上限');
+    // A stray quote inside a value cannot break the phrase syntax.
+    expect(fullTextQueryOf({ ...parseQuery(''), text: ['say "hi" now'] })).toBe('"say  hi  now"');
+  });
+});
+
+describe('link: (links anywhere in a transcript)', () => {
+  it('collects link: values, lowercased, as a full-text mode the matcher never sees', () => {
+    const q = parseQuery('link:C0123ABCD account:work');
+    expect(q.link).toEqual(['c0123abcd']);
+    expect(q.fields).toEqual([{ field: 'account', value: 'work' }]);
+    expect(hasFullText(q)).toBe(true);
+    expect(isEmptyQuery(parseQuery('link:slack'))).toBe(true);
+    expect(linkValuesOf(q)).toEqual(['c0123abcd']);
+  });
+
+  it('keeps a pasted GitHub link as the value, not as a PR reference', () => {
+    const q = parseQuery('link:https://github.com/acme/app/pull/12');
+    expect(q.link).toEqual(['https://github.com/acme/app/pull/12']);
+    expect(q.prRefs).toEqual([]);
+    expect(parseQuery('link:acme/app#12').prRefs).toEqual([]);
+    expect(parseQuery('link:acme/app#12').link).toEqual(['acme/app#12']);
+  });
+
+  it('keeps a pasted Slack thread link whole, query string included', () => {
+    const url = 'https://acme.slack.com/archives/C01ABCDEF/p1733812399000200?thread_ts=1733812345.123456&cid=C01ABCDEF';
+    expect(parseQuery(`link:${url}`).link).toEqual([url.toLowerCase()]);
+  });
+
+  it('takes a spaced value and reports an empty one', () => {
+    expect(parseQuery('link: slack').link).toEqual(['slack']);
+    const empty = parseQuery('link:');
+    expect(empty.link).toEqual([]);
+    expect(empty.ignored).toEqual(['link:']);
+  });
+
+  it('leaves text: alone, and both can be combined', () => {
+    const q = parseQuery('text:retry link:example.com');
+    expect(q.text).toEqual(['retry']);
+    expect(q.link).toEqual(['example.com']);
+    expect(fullTextQueryOf(q)).toBe('retry');
+  });
+});
+
+// Search results list title hits first. The ranking reads
+// the same per-field answer as the "why is this row here" marker.
+describe('title hits first', () => {
+  it('a bare word counts when it is in the title, in any case', () => {
+    const q = parseQuery('Billing', 0);
+    expect(matchedInTitle('fix billing export', q)).toBe(true);
+    expect(matchedInTitle('refactor exports', q)).toBe(false);
+    expect(matchedInTitle(undefined, q)).toBe(false);
+    expect(matchedInTitle('', q)).toBe(false);
+    // One of several words is enough: the title is where it matched.
+    expect(matchedInTitle('billing', parseQuery('billing timeout', 0))).toBe(true);
+  });
+
+  it('a PR reference counts by the matcher rules, including the strict form', () => {
+    expect(matchedInTitle('follow-up to #147', parseQuery('#147', 0))).toBe(true);
+    // `#1475` is not PR 147.
+    expect(matchedInTitle('see #1475', parseQuery('#147', 0))).toBe(false);
+    // `pr:N` never counts a bare `#N` — in the title as anywhere else.
+    expect(matchedInTitle('follow-up to #147', parseQuery('pr:147', 0))).toBe(false);
+    expect(
+      matchedInTitle('grimmerk/codev#147 review', parseQuery('pr:147', 0)),
+    ).toBe(true);
+  });
+
+  it('a scoped term counts only when it names the title', () => {
+    expect(matchedInTitle('zeta', parseQuery('title:zet', 0))).toBe(true);
+    expect(matchedInTitle('zeta', parseQuery('branch:zeta', 0))).toBe(false);
+  });
+
+  it('agrees with the matcher: a title that alone satisfies the query is a title hit', () => {
+    const queries = ['billing', 'BILLING fix', '#147', 'grimmerk/codev#147', 'title:bill', 'ü'];
+    const titles = ['billing fix', 'Fix #147', 'grimmerk/codev#147 billing', 'naïve ü title', 'other'];
+    for (const query of queries) {
+      const q = parseQuery(query, 0);
+      const matcher = compileQuery(q);
+      for (const title of titles) {
+        const alone = matcher.test({ sessionId: 'x', text: title, title });
+        if (alone) expect(matchedInTitle(title, q), `${query} / ${title}`).toBe(true);
+      }
+    }
+  });
+
+  it('puts title hits first and keeps the order inside each group', () => {
+    // Newest first, as the list arrives.
+    const rows = [
+      { id: 'p1', title: '' },
+      { id: 't1', title: 'billing a' },
+      { id: 'p2', title: 'other' },
+      { id: 't2', title: 'billing b' },
+      { id: 'p3' },
+    ] as { id: string; title?: string }[];
+    const q = parseQuery('billing', 0);
+    const ranked = titleMatchesFirst(rows, (r) => matchedInTitle(r.title, q));
+    expect(ranked.map((r) => r.id)).toEqual(['t1', 't2', 'p1', 'p2', 'p3']);
+    // Under a cap, an older title hit is kept ahead of newer prompt-only
+    // hits — the cap applies after the ranking, not before.
+    const capped = titleMatchesFirst(
+      [{ id: 'p1' }, { id: 'p2' }, { id: 'old-title', title: 'billing' }],
+      (r: { id: string; title?: string }) => matchedInTitle(r.title, q),
+    ).slice(0, 2);
+    expect(capped.map((r) => r.id)).toEqual(['old-title', 'p1']);
+    // No title hit at all: the order is untouched.
+    expect(
+      titleMatchesFirst(rows, () => false).map((r) => r.id),
+    ).toEqual(rows.map((r) => r.id));
+  });
+});
+
+describe('a text: query with group: (fullTextSideQuery / rendererOnlyQuery)', () => {
+  const q = parseQuery('text:retry group:work is:pinned title:billing');
+  // What the main side sees after the index answered: no pin store, so no group.
+  const mainTarget = { sessionId: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', text: 'billing retry', title: 'billing retry' };
+
+  it('the main side does not judge group: (it has no pin store), and keeps the other terms', () => {
+    const main = compileQuery(fullTextSideQuery(q));
+    expect(main.test(mainTarget)).toBe(true);
+    expect(main.test({ ...mainTarget, title: 'other' })).toBe(false);
+  });
+
+  it('the renderer side judges group: (and is:)', () => {
+    const rest = rendererOnlyQuery(q);
+    expect(rest).not.toBeNull();
+    const m = compileQuery(rest!);
+    const id = mainTarget.sessionId;
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: true })).toBe(true);
+    expect(m.test({ sessionId: id, text: '', group: 'home', isPinned: true })).toBe(false);
+    expect(m.test({ sessionId: id, text: '', group: 'work', isPinned: false })).toBe(false);
+  });
+});
+
+describe('findLastPromptHit', () => {
+  it('finds the most recent hit, past the first-20 limit of findPromptHits', () => {
+    const prompts = Array.from({ length: 30 }, (_, i) => (i % 2 === 0 ? `retry ${i}` : `other ${i}`));
+    const times = prompts.map((_, i) => 1000 + i);
+    expect(findPromptHits(prompts, times, ['retry']).at(-1)?.promptIndex).toBe(28);
+    expect(findPromptHits(prompts.concat(prompts), times.concat(times), ['retry']).at(-1)?.promptIndex).toBe(38);
+    const last = findLastPromptHit(prompts.concat(prompts), times.concat(times), ['retry']);
+    expect(last?.promptIndex).toBe(58);
+    expect(last?.at).toBe(1028);
+    expect(findLastPromptHit(prompts, times, ['absent'])).toBeNull();
   });
 });

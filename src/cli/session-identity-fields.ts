@@ -52,6 +52,13 @@ export interface SessionIdentity {
   /** `cd <project> && … claude --resume <id>`; '' when the id is not usable. */
   resumeCommand: string;
   reference: string;
+  /**
+   * The session this one was made from by `/branch` (#142 C1), read from the
+   * `forkedFrom` mark at the head of its transcript; absent for a session
+   * that is not a copy. `title` is the parent's title, '' when it has none.
+   * Filled by the app (getSessionIdentity); `codev session` does not set it.
+   */
+  branchedFrom?: { sessionId: string; title: string };
 }
 
 /** The copyable fields, in display order — one list for the menu, the detail view and the CLI. */

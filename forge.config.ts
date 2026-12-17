@@ -5,12 +5,24 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { WebpackPlugin } from '@electron-forge/plugin-webpack';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 
+import { devServerPorts } from './src/instance';
 import { mainConfig } from './webpack.main.config';
 import { preloadConfig } from './webpack.preload.config';
 import { rendererConfig } from './webpack.renderer.config';
 
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+
+// The full-text search sidecar, built by prebuild.sh (`cargo build --release`
+// for the host architecture). Shipped as Contents/Resources/codev-index when
+// present; a build without it still works, with `text:` search unavailable.
+const CODEV_INDEX_BIN = 'native/codev-index/target/release/codev-index';
+const hasCodevIndex = fs.existsSync(CODEV_INDEX_BIN);
+if (!hasCodevIndex) {
+  console.warn(
+    `[forge] ${CODEV_INDEX_BIN} not built — packaging without full-text transcript search`,
+  );
+}
 
 // Ensure compatibility with Electron Forge v7
 const config: ForgeConfig = {
@@ -63,6 +75,7 @@ const config: ForgeConfig = {
       'images/MenuBar.png',
       'images/MenuBar@2x.png',
       'resources/cli',
+      ...(hasCodevIndex ? [CODEV_INDEX_BIN] : []),
     ],
     extendInfo: {
       LSUIElement: true,
@@ -83,6 +96,9 @@ const config: ForgeConfig = {
       devContentSecurityPolicy:
         "default-src * self blob: data: gap:; style-src * self 'unsafe-inline' blob: data: gap:; script-src * 'self' 'unsafe-eval' 'unsafe-inline' blob: data: gap:; object-src * 'self' blob: data: gap:; img-src * self 'unsafe-inline' blob: data: gap:; connect-src self * 'unsafe-inline' blob: data: gap:; frame-src * self blob: data: gap:;",
       mainConfig,
+      // 3000/9000 normally; per-name ports with CODEV_INSTANCE so a second
+      // `yarn start` can run beside another one (src/instance.ts).
+      ...devServerPorts(process.env),
       renderer: {
         config: rendererConfig,
         entryPoints: [
@@ -108,6 +124,15 @@ const config: ForgeConfig = {
             html: './src/settings.html',
             js: './src/SettingsWindow.tsx',
             name: 'settings_window',
+            preload: {
+              js: './src/preload.ts',
+              config: preloadConfig,
+            },
+          },
+          {
+            html: './src/notch-pill.html',
+            js: './src/notch-pill-renderer.ts',
+            name: 'notch_pill_window',
             preload: {
               js: './src/preload.ts',
               config: preloadConfig,

@@ -6,8 +6,10 @@ import * as path from 'path';
 import { afterAll, describe, it, expect } from 'vitest';
 
 import {
+  checkAccountsSh,
   generateAccountsSh,
   normalizeRegistry,
+  readAccountsShCheck,
   resolveDefaultLabel,
   type Registry,
 } from './account-manager';
@@ -214,7 +216,7 @@ describe('generateAccountsSh', () => {
     expect(sh).toContain('_codev() {');
     expect(sh).toContain('compdef _codev codev');
     expect(sh).toContain('compadd account session');
-    expect(sh).toContain('compadd list show view self resume help');
+    expect(sh).toContain('compadd list show view search self resume help');
     expect(sh).toContain(
       'compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall help',
     );
@@ -319,6 +321,79 @@ describe('generateAccountsSh', () => {
         );
       });
     }
+  });
+
+  // #161: cmux's shell integration loads after ~/.zshrc and replaces
+  // claude() with its own wrapper. An interactive zsh runs preexec hooks the
+  // way a terminal does; the replacement below is cmux's own form.
+  describe('the replaced-dispatcher warning, in an interactive zsh (#161)', () => {
+    const CMUX_FORM =
+      'eval "claude() { _cmux_claude_wrapper_command \\"\\$@\\"; }"; _cmux_claude_wrapper_command() { echo "RAN:$*"; }';
+    const interactive = (lines: string[]): { out: string; err: string } => {
+      const dir = fs.realpathSync(makeTempDir('codev-161-'));
+      const file = path.join(dir, 'accounts.sh');
+      writeFileSync(file, generateAccountsSh(reg()));
+      const errFile = path.join(dir, 'err');
+      // Each line is read and run as a typed command would be, so preexec
+      // fires for each; stderr goes to a file, apart from the prompts.
+      const out = execFileSync('zsh', ['-f', '-i'], {
+        encoding: 'utf-8',
+        env: { PATH: '/usr/bin:/bin', HOME: dir, TERM: 'dumb', PS1: '' },
+        stdio: ['pipe', 'pipe', 'ignore'],
+        input: [`exec 2>"${errFile}"`, `. "${file}"`, ...lines, 'exit', ''].join('\n'),
+      });
+      return { out, err: fs.readFileSync(errFile, 'utf-8') };
+    };
+
+    it('warns before `claude <account>` once claude() was replaced', () => {
+      const { out, err } = interactive([CMUX_FORM, 'claude work -r']);
+      // The replacement still runs (the warning does not fight it)...
+      expect(out).toContain('RAN:work -r');
+      // ...and the user is told, naming the form that works.
+      expect(err).toContain("'claude work' starts the default account");
+      expect(err).toContain('Use claude-work instead.');
+    });
+
+    it('stays quiet for a prompt that is not an account name', () => {
+      const { out, err } = interactive([CMUX_FORM, 'claude hello there']);
+      expect(out).toContain('RAN:hello there');
+      expect(err).not.toContain('codev:');
+    });
+
+    it('stays quiet for another command whose argument is an account name', () => {
+      const { out, err } = interactive([CMUX_FORM, 'echo work']);
+      expect(out).toContain('work');
+      expect(err).not.toContain('codev:');
+    });
+
+    it('stays quiet while claude() is still the dispatcher', () => {
+      // `claude work` reaches the dispatcher, which runs `env … claude` —
+      // not on this PATH, so it fails; only the absence of the line matters.
+      const { err } = interactive(['claude work -r; true']);
+      expect(err).not.toContain('codev:');
+    });
+
+    it('treats an alias over claude as replaced too', () => {
+      const { err } = interactive(["alias claude='echo ALIASED'", 'claude work']);
+      expect(err).toContain('Use claude-work instead.');
+    });
+
+    it('claude-whoami says the dispatcher answer no longer holds', () => {
+      const { out } = interactive([CMUX_FORM, 'claude-whoami; true']);
+      expect(out).toContain('warning: claude() was replaced');
+    });
+
+    it('bash sources the file without the hook or an error', () => {
+      const dir = makeTempDir('codev-161b-');
+      const file = path.join(dir, 'accounts.sh');
+      writeFileSync(file, generateAccountsSh(reg()));
+      expect(
+        execFileSync('bash', ['-c', `. "${file}"; echo "ok:$?"; type _codev_claude_check >/dev/null 2>&1 || echo no-hook`], {
+          encoding: 'utf-8',
+          env: { PATH: '/usr/bin:/bin', HOME: dir },
+        }),
+      ).toBe('ok:0\nno-hook\n');
+    });
   });
 
   it('rejects a shell-unsafe label (hand-edited registry)', () => {
@@ -427,5 +502,104 @@ describe('resolveDefaultLabel', () => {
     expect(resolveDefaultLabel(reg({ defaultAccount: 'ghost' }))).toBe(
       'personal',
     );
+  });
+});
+
+describe('checkAccountsSh — the file on disk vs the registry (#163)', () => {
+  const sharing = () => {
+    const r = reg();
+    r.accounts[1].shareMemoryWithAnchor = true;
+    return r;
+  };
+
+  it('is ok when the file is what this build generates', () => {
+    expect(checkAccountsSh(sharing(), generateAccountsSh(sharing()))).toEqual({
+      state: 'ok',
+    });
+  });
+
+  it('is missing when there is no file', () => {
+    expect(checkAccountsSh(sharing(), null)).toEqual({ state: 'missing' });
+  });
+
+  it('names the account whose sharing an older template dropped', () => {
+    // A build from before memory sharing ignores the flag: its output is the
+    // registry rendered without it — no helper, no --settings (the measured
+    // incident: the dispatcher line back to its pre-sharing form).
+    const older = generateAccountsSh(reg());
+    expect(older).toContain(
+      'work) shift; env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude "$@" ;;',
+    );
+    expect(checkAccountsSh(sharing(), older)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('names an account whose own launcher lost the redirect', () => {
+    // The helper is there (another account could still use it), but this
+    // launcher line does not call it.
+    const edited = generateAccountsSh(sharing()).replace(
+      'claude-work() { env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude --settings "$(_codev_memory_settings)" "$@"; }',
+      'claude-work() { env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude "$@"; }',
+    );
+    expect(edited).toContain('_codev_memory_settings() {');
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('reports a difference that does not touch memory with no names', () => {
+    const edited = generateAccountsSh(sharing()) + '# a hand edit\n';
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('does not ask for memory where the registry does not share it', () => {
+    // A newer file that shares memory, read against a registry that does
+    // not: different, but nothing the registry promises is missing.
+    expect(checkAccountsSh(reg(), generateAccountsSh(sharing()))).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('names an account whose launcher calls a helper the file no longer defines', () => {
+    // The call alone would fail in the shell (`command not found` inside
+    // the $(...)), so the redirect is not applied either.
+    const sh = generateAccountsSh(sharing());
+    const start = sh.indexOf('_codev_memory_settings() {');
+    const end = sh.indexOf('\n}\n', start) + 3;
+    const edited = sh.slice(0, start) + sh.slice(end);
+    expect(edited).not.toContain('_codev_memory_settings() {');
+    expect(edited).toContain('claude --settings "$(_codev_memory_settings)"');
+    expect(checkAccountsSh(sharing(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
+  });
+
+  it('names nobody for memory when no account shares it', () => {
+    const edited = generateAccountsSh(reg()) + '# a hand edit\n';
+    expect(checkAccountsSh(reg(), edited)).toEqual({
+      state: 'differs',
+      memoryNotApplied: [],
+    });
+  });
+
+  it('reads the real file, and treats an absent one as missing', () => {
+    const dir = makeTempDir('codev-accounts-sh-');
+    const file = path.join(dir, 'accounts.sh');
+    expect(readAccountsShCheck(sharing(), file)).toEqual({ state: 'missing' });
+    writeFileSync(file, generateAccountsSh(sharing()));
+    expect(readAccountsShCheck(sharing(), file)).toEqual({ state: 'ok' });
+    writeFileSync(file, generateAccountsSh(reg()));
+    expect(readAccountsShCheck(sharing(), file)).toEqual({
+      state: 'differs',
+      memoryNotApplied: ['work'],
+    });
   });
 });

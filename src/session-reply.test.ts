@@ -1,0 +1,917 @@
+import { execFileSync, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { describe, expect, it } from 'vitest';
+
+import type { LiveSession } from './live-sessions';
+import {
+  appleScriptText,
+  bracketedPaste,
+  buildGhosttyEnterScript,
+  buildGhosttyPasteScript,
+  buildITerm2EnterScript,
+  buildITerm2PasteScript,
+  buildTerminalAppReplyScript,
+  checkReplyText,
+  clearLeftovers,
+  codevPtyAccess,
+  deliverReply,
+  isIdleBacked,
+  planLiveReply,
+  ReplyDeps,
+} from './session-reply';
+
+const SID = '0f4c1c55-2a8e-4d55-9a3c-1b2c3d4e5f60';
+const hasOsascript = fs.existsSync('/usr/bin/osascript');
+const hasPython = (() => {
+  try {
+    execFileSync('python3', ['-c', 'import pty, tty'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const proc = (over: Partial<LiveSession> = {}): LiveSession => ({
+  pid: 4242,
+  sessionId: SID,
+  cwd: '/p',
+  rssKb: 1,
+  tty: 'ttys012',
+  uptimeSec: 1,
+  registered: true,
+  entrypoint: 'cli',
+  ...over,
+});
+
+/** Evaluate an AppleScript expression and return the string it produces. */
+const evalAppleScript = (expr: string): string =>
+  execFileSync('osascript', ['-'], { input: `return ${expr}`, encoding: 'utf-8' }).replace(/\n$/, '');
+
+describe('checkReplyText', () => {
+  it('normalises line endings and keeps tabs', () => {
+    expect(checkReplyText('a\r\nb\rc\td')).toEqual({ ok: true, text: 'a\nb\nc\td' });
+  });
+  it('refuses empty text and keys disguised as text', () => {
+    expect(checkReplyText('   \n')).toMatchObject({ ok: false });
+    expect(checkReplyText(42)).toMatchObject({ ok: false });
+    // ESC would end the bracketed paste early; ^C would interrupt the session.
+    expect(checkReplyText('hi\x1b[201~\rrm -rf')).toMatchObject({ ok: false });
+    expect(checkReplyText('stop\x03')).toMatchObject({ ok: false });
+    expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
+    expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
+    expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('bracketedPaste', () => {
+  it('wraps the text in the paste markers', () => {
+    expect(bracketedPaste('a\nb')).toBe('\x1b[200~a\nb\x1b[201~');
+  });
+});
+
+describe('appleScriptText', () => {
+  it('builds the expression piece by piece', () => {
+    expect(appleScriptText('')).toBe('""');
+    expect(appleScriptText('a"b\\c')).toBe('"a\\"b\\\\c"');
+    expect(appleScriptText('x\ny\tz')).toBe('"x" & (character id 10) & "y" & (character id 9) & "z"');
+  });
+
+  const nasty = [
+    'he said "hi" \\ back',
+    'line one\nline two\n\nfour\ttabbed',
+    '" & (do shell script "touch PWNED") & "',
+    '\\" & do shell script "touch PWNED" & "\\',
+    'trailing backslash \\',
+    '中文 與 emoji 🎉 and ¬ «class Gtty»',
+    '\x1b[200~already bracketed\x1b[201~',
+  ];
+  it.skipIf(!hasOsascript)('evaluates in AppleScript to exactly the input, and runs nothing', () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-as-'));
+    try {
+      for (const s of nasty) {
+        const expr = appleScriptText(s).replace(/PWNED/g, path.join(cwd, 'PWNED'));
+        const want = s.replace(/PWNED/g, path.join(cwd, 'PWNED'));
+        expect(evalAppleScript(expr)).toBe(want);
+      }
+      expect(fs.existsSync(path.join(cwd, 'PWNED'))).toBe(false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!hasOsascript)('the reply scripts compile, with hostile text inside', () => {
+    const text = '" & (do shell script "touch /nonexistent/PWNED") & "\nline2';
+    for (const script of [
+      buildITerm2PasteScript('ttys012', text),
+      buildITerm2EnterScript('ttys012'),
+      buildGhosttyPasteScript('ttys012', text),
+      buildGhosttyEnterScript('ttys012'),
+      buildTerminalAppReplyScript('ttys012', text),
+    ]) {
+      // osacompile parses without running (and without launching the app).
+      const out = path.join(os.tmpdir(), `codev-reply-${process.pid}.scpt`);
+      try {
+        execFileSync('osacompile', ['-o', out, '-'], { input: script, stdio: ['pipe', 'ignore', 'pipe'] });
+      } finally {
+        fs.rmSync(out, { force: true });
+      }
+    }
+  });
+});
+
+describe('reply scripts', () => {
+  it('match the tab by the exact tty and nothing else', () => {
+    // iTerm2 and Ghostty: the paste and the Enter are two scripts, each on the exact tty.
+    const s = buildITerm2PasteScript('ttys012', 'hi');
+    const se = buildITerm2EnterScript('ttys012');
+    for (const x of [s, se]) {
+      expect(x).toContain('if (tty of s) is "/dev/ttys012" then');
+      expect(x).not.toMatch(/name of|working directory|contains/);
+    }
+    expect(s).toContain('newline no');
+    expect(s).not.toContain('newline yes');
+    expect(se).toContain('write text "" newline yes');
+    expect(se).not.toContain('newline no');
+    const g = buildGhosttyPasteScript('/dev/ttys012', 'hi');
+    const ge = buildGhosttyEnterScript('/dev/ttys012');
+    for (const x of [g, ge]) {
+      expect(x).toContain('if cvTty is "/dev/ttys012" then');
+      expect(x).not.toMatch(/name of|working directory|contains/);
+    }
+    expect(g).toContain('input text ("hi") to term');
+    expect(g).not.toContain('send key');
+    expect(ge).toContain('send key "enter" to term');
+    expect(ge).not.toContain('input text');
+    const t = buildTerminalAppReplyScript('ttys012', 'hi');
+    expect(t).toContain('if (tty of t) is "/dev/ttys012" then');
+  });
+});
+
+describe('isIdleBacked', () => {
+  const at = 1_000_000; // status timestamp, seconds
+  it('needs a finished turn and nothing said after the status', () => {
+    expect(isIdleBacked(at, { lastAssistantStop: 'end_turn', lastConversationMs: at * 1000 + 900 })).toBe(true);
+    // An open tool call (a dialog may be up), even if nothing came after.
+    expect(isIdleBacked(at, { lastAssistantStop: 'tool_use', lastConversationMs: at * 1000 - 5000 })).toBe(false);
+    expect(isIdleBacked(at, { lastAssistantStop: null, lastConversationMs: at * 1000 - 5000 })).toBe(false);
+    // A turn that began after the status was written.
+    expect(isIdleBacked(at, { lastAssistantStop: 'end_turn', lastConversationMs: at * 1000 + 60_000 })).toBe(false);
+    expect(isIdleBacked(at, null)).toBe(false);
+    expect(isIdleBacked(0, { lastAssistantStop: 'end_turn', lastConversationMs: 1 })).toBe(false);
+  });
+});
+
+describe('planLiveReply', () => {
+  const base = { status: 'idle' as const, idleBacked: true, codevTty: null };
+  it('a background session with no viewer: refused as what it is, never "not recognised"', () => {
+    // Its own tty is the daemon's pty; detection would answer `unknown`.
+    const bg = proc({ pid: 39839, tty: 'ttys014', background: true, attachId: '5a1e0c3d' });
+    for (const terminal of [undefined, 'unknown', 'ghostty']) {
+      const plan = planLiveReply({ ...base, procs: [bg], terminal });
+      expect(plan).toMatchObject({ kind: 'refuse', result: { via: 'background', pid: 39839 } });
+      expect((plan as { result: { message: string } }).result.message).toMatch(/background session/);
+    }
+  });
+
+  it('a background session with a viewer open: typed into the viewer tab, by its tty', () => {
+    const bg = proc({ pid: 39839, tty: 'ttys014', background: true, viewer: { pid: 45433, tty: 'ttys019' } });
+    expect(planLiveReply({ ...base, procs: [bg] })).toEqual({ kind: 'needs-terminal', pid: 45433, tty: 'ttys019' });
+    expect(planLiveReply({ ...base, procs: [bg], terminal: 'ghostty' })).toEqual({
+      kind: 'send',
+      app: 'ghostty',
+      tty: 'ttys019',
+      pid: 45433,
+    });
+  });
+
+  it('refuses without a terminal, or with more than one', () => {
+    expect(planLiveReply({ ...base, procs: [proc({ tty: null, entrypoint: 'claude-vscode' })] })).toMatchObject({
+      kind: 'refuse',
+      result: { via: 'unsupported', message: expect.stringMatching(/VS Code/) },
+    });
+    expect(planLiveReply({ ...base, procs: [proc(), proc({ pid: 2, tty: 'ttys013' })] })).toMatchObject({
+      kind: 'refuse',
+      result: { via: 'ambiguous' },
+    });
+  });
+
+  it('asks before typing into a busy, prompting or unknown session, naming the state', () => {
+    const cases = [
+      ['working', 'working'],
+      ['needs-attention', 'needs-attention'],
+      ['unknown', 'unknown'],
+      [undefined, 'unknown'],
+      ['something-new', 'unknown'],
+    ] as const;
+    for (const [status, key] of cases) {
+      expect(planLiveReply({ ...base, status, procs: [proc()], terminal: 'iterm2' })).toMatchObject({
+        kind: 'refuse',
+        result: { via: 'confirm-busy', confirmKey: key },
+      });
+    }
+    expect(
+      planLiveReply({ ...base, status: 'needs-attention', procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ result: { message: expect.stringMatching(/permission prompt/) } });
+    expect(
+      planLiveReply({ ...base, status: 'working', confirmed: 'working', procs: [proc()], terminal: 'iterm2' }),
+    ).toEqual({ kind: 'send', app: 'iterm2', tty: 'ttys012', pid: 4242 });
+  });
+
+  it('a confirmation covers only the state it was given for', () => {
+    // Confirmed while working; a permission prompt opened meanwhile.
+    const r = planLiveReply({
+      ...base,
+      status: 'needs-attention',
+      confirmed: 'working',
+      procs: [proc()],
+      terminal: 'iterm2',
+    });
+    expect(r).toMatchObject({
+      kind: 'refuse',
+      result: { via: 'confirm-busy', confirmKey: 'needs-attention', message: expect.stringMatching(/changed since you confirmed/) },
+    });
+    for (const confirmed of ['unknown', 'idle-unverified', 'working+command', 'needs-attention+command', '']) {
+      expect(
+        planLiveReply({ ...base, status: 'needs-attention', confirmed, procs: [proc()], terminal: 'iterm2' }).kind,
+      ).toBe('refuse');
+    }
+    expect(
+      planLiveReply({ ...base, status: 'needs-attention', confirmed: 'needs-attention', procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ kind: 'send' });
+    // A session that finished meanwhile needs no confirmation at all.
+    expect(planLiveReply({ ...base, confirmed: 'working', procs: [proc()], terminal: 'iterm2' })).toMatchObject({
+      kind: 'send',
+    });
+  });
+
+  it('asks for an idle the transcript does not back', () => {
+    expect(
+      planLiveReply({ ...base, idleBacked: false, procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ kind: 'refuse', result: { via: 'confirm-busy', confirmKey: 'idle-unverified' } });
+  });
+
+  it('asks for command text when the caller wants that, combined with the state', () => {
+    expect(planLiveReply({ ...base, command: true, procs: [proc()], terminal: 'iterm2' })).toMatchObject({
+      result: { via: 'confirm-busy', confirmKey: 'command', message: expect.stringMatching(/shell command/) },
+    });
+    expect(
+      planLiveReply({ ...base, status: 'working', command: true, procs: [proc()], terminal: 'iterm2' }),
+    ).toMatchObject({ result: { confirmKey: 'working+command' } });
+    expect(
+      planLiveReply({ ...base, status: 'working', command: true, confirmed: 'working', procs: [proc()], terminal: 'iterm2' }).kind,
+    ).toBe('refuse');
+  });
+
+  it("routes to CodeV's own Term tab only on an exact tty match", () => {
+    expect(planLiveReply({ ...base, procs: [proc()], codevTty: 'ttys012' })).toEqual({
+      kind: 'send',
+      app: 'codev-pty',
+      tty: 'ttys012',
+      pid: 4242,
+    });
+    expect(planLiveReply({ ...base, procs: [proc()], codevTty: 'ttys0120' })).toEqual({
+      kind: 'needs-terminal',
+      pid: 4242,
+      tty: 'ttys012',
+    });
+    expect(planLiveReply({ ...base, procs: [proc()], codevTty: 'ttys0120', terminal: 'codev' })).toMatchObject({
+      kind: 'refuse',
+      result: { via: 'unsupported' },
+    });
+  });
+
+  it('refuses terminals it cannot type into', () => {
+    expect(planLiveReply({ ...base, procs: [proc()], terminal: 'unknown' })).toMatchObject({
+      result: { via: 'unsupported' },
+    });
+    expect(planLiveReply({ ...base, procs: [proc({ tty: 'ttys012"; x' })], terminal: 'iterm2' })).toMatchObject({
+      result: { via: 'unsupported' },
+    });
+  });
+});
+
+/** CodeV's Term tab. */
+const term = (tty = 'ttys012') => ({ tty, handle: 'pty-1' });
+
+const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] } => {
+  clearLeftovers(); // a new fake terminal has an empty input box
+  const calls: string[] = [];
+  return {
+    calls,
+    liveProcesses: async () => [proc()],
+    statusOf: async () => ({ status: 'idle', timestamp: 1_000_000 }),
+    // The last turn ended just before the status was written.
+    turnEvidence: async () => ({ lastAssistantStop: 'end_turn', lastConversationMs: 1_000_000_000 - 300 }),
+    // claude (pid 4242) holds the keyboard of its tty.
+    ttyProcs: async () => [
+      { pid: 100, stat: 'Ss', tpgid: 4242, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' },
+    ],
+    terminalOf: async () => 'iterm2',
+    codevPty: () => null,
+    writeCodevPty: (d) => {
+      calls.push(`pty:${JSON.stringify(d)}`);
+      return true;
+    },
+    // Answers like the real scripts: a paste script says `pasted`, the others `sent`.
+    osascript: async (s) => {
+      const kind = /newline no|input text/.test(s) ? 'paste' : /newline yes|send key/.test(s) ? 'enter' : 'script';
+      calls.push(`osa:${kind}`);
+      return kind === 'paste' ? 'pasted' : 'sent';
+    },
+    cmux: async (args) => {
+      calls.push(`cmux:${args.join(' ')}`);
+      return args[0] === 'tree' ? '├── workspace workspace:7\n│   └── surface surface:9 [terminal] "t" tty=ttys012' : '';
+    },
+    hasTranscript: async () => true,
+    resume: async (req) => {
+      calls.push(`resume:${JSON.stringify(req)}`);
+      return { ok: true, via: 'resume:iterm2', message: 'ok' };
+    },
+    sleep: async (ms) => {
+      calls.push(`sleep:${ms}`);
+    },
+    ...over,
+  };
+};
+
+describe('deliverReply', () => {
+  it('pastes into the Term tab, then presses Enter as a separate write', async () => {
+    const deps = fakeDeps({ codevPty: () => term() });
+    const r = await deliverReply({ sessionId: SID }, 'one\r\ntwo', deps);
+    expect(r).toMatchObject({ ok: true, via: 'codev-pty' });
+    expect(deps.calls).toEqual([
+      `pty:${JSON.stringify('\x1b[200~one\ntwo\x1b[201~')}`,
+      'sleep:150',
+      `pty:${JSON.stringify('\r')}`,
+    ]);
+  });
+
+  it('runs the app script and reports a tab it could not find', async () => {
+    const ok = await deliverReply({ sessionId: SID }, 'hi', fakeDeps());
+    expect(ok).toMatchObject({ ok: true, via: 'iterm2', message: expect.stringContaining('ttys012') });
+    const missing = await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ osascript: async () => 'not found' }));
+    expect(missing).toMatchObject({ ok: false, via: 'not-found' });
+    const noTty = await deliverReply(
+      { sessionId: SID },
+      'hi',
+      fakeDeps({ terminalOf: async () => 'ghostty', osascript: async () => 'no tty' }),
+    );
+    expect(noTty).toMatchObject({ ok: false, via: 'unsupported', message: expect.stringMatching(/tip build/) });
+  });
+
+  it('iTerm2 and Ghostty: paste, wait, look again, then Enter as a separate script', async () => {
+    for (const terminal of ['iterm2', 'ghostty']) {
+      const order: string[] = [];
+      const base = fakeDeps();
+      const deps = fakeDeps({
+        terminalOf: async () => terminal,
+        ttyProcs: async (t) => {
+          order.push('look');
+          return base.ttyProcs(t);
+        },
+        osascript: async (s) => {
+          const r = await base.osascript(s);
+          order.push(base.calls[base.calls.length - 1]);
+          return r;
+        },
+        sleep: async (ms) => {
+          order.push(`sleep:${ms}`);
+        },
+      });
+      expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: terminal });
+      expect(order).toEqual(['look', 'osa:paste', 'sleep:200', 'look', 'osa:enter']);
+    }
+    // Terminal.app cannot split them: one script, one look before it.
+    const order: string[] = [];
+    const base = fakeDeps();
+    const t = fakeDeps({
+      terminalOf: async () => 'terminal',
+      ttyProcs: async (x) => {
+        order.push('look');
+        return base.ttyProcs(x);
+      },
+      osascript: async (s) => {
+        const r = await base.osascript(s);
+        order.push(base.calls[base.calls.length - 1]);
+        return r;
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', t)).toMatchObject({ ok: true, via: 'terminal' });
+    expect(order).toEqual(['look', 'osa:script']);
+  });
+
+  it('iTerm2 and Ghostty: no Enter when the terminal changes hands after the paste', async () => {
+    const shell = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
+    for (const terminal of ['iterm2', 'ghostty']) {
+      for (const second of [async () => shell, async () => Promise.reject(new Error('ps timed out'))]) {
+        let looks = 0;
+        const deps = fakeDeps({
+          terminalOf: async () => terminal,
+          ttyProcs: async () =>
+            ++looks === 1 ? [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }] : second(),
+        });
+        const r = await deliverReply({ sessionId: SID }, 'make clean', deps);
+        expect(r).toMatchObject({ ok: false, via: 'not-foreground', message: expect.stringMatching(/Enter was NOT pressed/) });
+        expect(deps.calls).toEqual(['osa:paste', 'sleep:200']);
+      }
+    }
+  });
+
+  it('iTerm2 and Ghostty: an Enter that fails after the paste says the text is already in', async () => {
+    for (const terminal of ['iterm2', 'ghostty']) {
+      const isPaste = (s: string) => s.includes('input text') || s.includes('newline no');
+      for (const enter of [
+        async () => 'not found',
+        async () => {
+          throw new Error('AppleEvent timed out');
+        },
+      ]) {
+        const deps = fakeDeps({
+          terminalOf: async () => terminal,
+          osascript: async (s) => (isPaste(s) ? 'pasted' : enter()),
+        });
+        expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+          ok: false,
+          via: 'pasted-not-sent',
+          message: expect.stringMatching(/pasted but Enter was not pressed.*check the tab before sending again/),
+        });
+      }
+    }
+  });
+
+  it('sends nothing to a busy session until confirmed', async () => {
+    const deps = fakeDeps({ statusOf: async () => ({ status: 'needs-attention', timestamp: 1_000_000 }) });
+    const first = await deliverReply({ sessionId: SID }, 'yes', deps);
+    expect(first).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(deps.calls).toEqual([]);
+    expect(await deliverReply({ sessionId: SID, confirmBusy: first.confirmKey }, 'yes', deps)).toMatchObject({ ok: true });
+  });
+
+  // Each way of typing: the deps that select it, whether a call is a write,
+  // and the call that is its paste (Terminal.app has no separate Enter).
+  const ways: { name: string; over: Partial<ReplyDeps>; paste: RegExp; split: boolean }[] = [
+    { name: 'codev-pty', over: { codevPty: () => term() }, paste: /^pty:.*200~/, split: true },
+    { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
+    { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
+    { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
+    { name: 'terminal', over: { terminalOf: async () => 'terminal' }, paste: /^osa:script$/, split: false },
+  ];
+  const writes = (calls: string[]) => calls.filter((c) => !/^(sleep|cmux:tree)/.test(c));
+  /** The session's status, one entry per read (the last one repeats). */
+  const statuses = (...seq: (string | Error)[]): Partial<ReplyDeps> => {
+    let i = 0;
+    return {
+      statusOf: async () => {
+        const s = seq[Math.min(i++, seq.length - 1)];
+        if (s instanceof Error) throw s;
+        return { status: s as 'idle', timestamp: 1_000_000 };
+      },
+    };
+  };
+
+  it('types nothing when a permission prompt opens between the checks and the paste', async () => {
+    for (const { over } of ways) {
+      const idle = fakeDeps({ ...over, ...statuses('idle', 'needs-attention') });
+      const r = await deliverReply({ sessionId: SID }, 'hi', idle);
+      expect(r).toMatchObject({
+        ok: false,
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+        message: expect.stringMatching(/changed just before sending.*permission prompt/),
+      });
+      expect(writes(idle.calls)).toEqual([]);
+      // A confirmation given for `working` does not cover it either.
+      const busy = fakeDeps({ ...over, ...statuses('working', 'needs-attention') });
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({
+        via: 'confirm-busy',
+        confirmKey: 'needs-attention',
+      });
+      expect(writes(busy.calls)).toEqual([]);
+    }
+  });
+
+  it('does not press Enter when the state changes after the paste, and says the text is in', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      for (const [first, then, why] of [
+        ['idle', 'needs-attention', /waits for an answer/],
+        ['working', 'needs-attention', /waits for an answer/],
+        ['idle', 'working', /started working/],
+        ['idle', new Error('EIO'), /could not be read/],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(first, first, then) });
+        const r = await deliverReply({ sessionId: SID, confirmBusy: first === 'idle' ? undefined : first }, 'hi', deps);
+        expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(why) });
+        expect(r.message).toMatch(/pasted but Enter was not pressed/);
+        expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      }
+    }
+  });
+
+  it('text left in the input box is named before the next reply is added to it', async () => {
+    for (const { over, paste } of ways.filter((w) => w.split)) {
+      const seq = ['idle', 'idle', 'working', 'idle', 'idle', 'idle', 'idle', 'idle', 'idle'];
+      const deps = fakeDeps({ ...over, ...statuses(...seq) });
+      expect(await deliverReply({ sessionId: SID }, 'yes do it', deps)).toMatchObject({ via: 'pasted-not-sent' });
+      const asked = await deliverReply({ sessionId: SID.toUpperCase() }, 'stop', deps);
+      expect(asked).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'leftover' });
+      expect(asked.message).toMatch(/may still be in its input box/);
+      expect(writes(deps.calls)).toEqual([expect.stringMatching(paste)]);
+      // Confirmed: sent, and the box is known to be empty again.
+      expect(await deliverReply({ sessionId: SID, confirmBusy: 'leftover' }, 'stop', deps)).toMatchObject({ ok: true });
+      expect(await deliverReply({ sessionId: SID }, 'next', deps)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('cmux: an Enter that fails after the paste says the text is already in', async () => {
+    const way = ways.find((w) => w.over.terminalOf && w.split && /cmux/.test(String(w.paste)));
+    expect(way).toBeDefined();
+    const base = fakeDeps({ ...way!.over });
+    const deps: ReplyDeps = {
+      ...base,
+      cmux: async (args) => {
+        if (args[0] === 'send-key') throw new Error('socket closed');
+        return base.cmux(args);
+      },
+    };
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: false,
+      via: 'pasted-not-sent',
+      message: expect.stringMatching(/pasted but Enter was not pressed \(socket closed\)/),
+    });
+  });
+
+  it('a state that was confirmed, or became idle, does not stop the send', async () => {
+    for (const { over, split } of ways) {
+      for (const [seq, target] of [
+        [['needs-attention'], { confirmBusy: 'needs-attention' }],
+        [['working', 'working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working' }],
+        [['working', 'idle'], { confirmBusy: 'working+command', confirmCommands: true }],
+      ] as const) {
+        const deps = fakeDeps({ ...over, ...statuses(...seq) });
+        expect(await deliverReply({ sessionId: SID, ...target }, '/compact', deps)).toMatchObject({ ok: true });
+        expect(writes(deps.calls)).toHaveLength(split ? 2 : 1);
+      }
+    }
+  });
+
+  it('two replies to one session run one after the other, the second from a fresh look', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    let status = 'idle';
+    const log: string[] = [];
+    const deps = fakeDeps({
+      codevPty: () => term(),
+      liveProcesses: async () => {
+        log.push('look');
+        return [proc()];
+      },
+      statusOf: async () => ({ status: status as 'idle', timestamp: 1_000_000 }),
+      writeCodevPty: (d) => {
+        log.push(d === '\r' ? 'enter' : 'paste');
+        // Submitting the first one starts a turn that asks for permission.
+        if (d === '\r') status = 'needs-attention';
+        return true;
+      },
+      sleep: () => gate,
+    });
+    const first = deliverReply({ sessionId: SID }, 'one', deps);
+    const second = deliverReply({ sessionId: SID.toUpperCase() }, 'two', deps);
+    await new Promise((r) => setImmediate(r));
+    expect(log).toEqual(['look', 'paste']);
+    // Another session is not held up by it.
+    const other = fakeDeps();
+    expect(await deliverReply({ sessionId: SID.replace('0f4c', 'aaaa') }, 'hi', other)).toMatchObject({ ok: true });
+    open();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(log).toEqual(['look', 'paste', 'enter', 'look']);
+  });
+
+  it('a delivery that failed does not hold up the next one', async () => {
+    const bad = fakeDeps({
+      osascript: async () => {
+        throw new Error('osascript timed out');
+      },
+    });
+    const [a, b] = await Promise.all([
+      deliverReply({ sessionId: SID }, 'one', bad),
+      deliverReply({ sessionId: SID }, 'two', fakeDeps()),
+    ]);
+    expect(a).toMatchObject({ ok: false, via: 'error' });
+    expect(b).toMatchObject({ ok: true });
+  });
+
+  it('never writes to a Term tab that was respawned or closed after it was looked up', async () => {
+    // Even with the same tty name: the system hands a freed one out again.
+    const spawn1 = () => {
+      const got: string[] = [];
+      return { got, ptsName: '/dev/ttys012', write: (d: string) => void got.push(d) };
+    };
+    for (const next of [spawn1(), null]) {
+      for (const at of ['before the paste', 'before the Enter']) {
+        const old = spawn1();
+        let current: ReturnType<typeof spawn1> | null = old;
+        let looks = 0;
+        const deps = fakeDeps({
+          ...codevPtyAccess(() => current),
+          ttyProcs: async () => {
+            // The swap happens while this check is out; the check still passes.
+            if (++looks === (at === 'before the paste' ? 1 : 2)) current = next;
+            return [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }];
+          },
+        });
+        const r = await deliverReply({ sessionId: SID }, 'make clean', deps);
+        if (at === 'before the paste') {
+          expect(r).toMatchObject({ ok: false, via: 'codev-pty', message: expect.stringMatching(/nothing was sent/) });
+          expect(old.got).toEqual([]);
+        } else {
+          expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/closed or restarted/) });
+          expect(old.got).toEqual([bracketedPaste('make clean')]);
+        }
+        expect(next?.got ?? []).toEqual([]);
+      }
+    }
+    // Unchanged: both writes reach it.
+    const same = spawn1();
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(codevPtyAccess(() => same)))).toMatchObject({
+      ok: true,
+      via: 'codev-pty',
+    });
+    expect(same.got).toEqual([bracketedPaste('hi'), '\r']);
+  });
+
+  it('asks before resuming a stopped session, then resumes with the text', async () => {
+    const deps = fakeDeps({ liveProcesses: async () => [] });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps)).toMatchObject({
+      ok: false,
+      via: 'confirm-resume',
+    });
+    expect(deps.calls).toEqual([]);
+    const r = await deliverReply(
+      { sessionId: SID, project: '/p', accountLabel: 'work', resumeIfNotRunning: true },
+      'go\r\non',
+      deps,
+    );
+    expect(r).toMatchObject({ ok: true, via: 'resume:iterm2' });
+    expect(deps.calls).toEqual([
+      `resume:${JSON.stringify({ sessionId: SID, project: '/p', accountLabel: 'work', text: 'go\non' })}`,
+    ]);
+    expect(
+      await deliverReply({ sessionId: SID, resumeIfNotRunning: true }, 'x', fakeDeps({ liveProcesses: async () => [] })),
+    ).toMatchObject({ ok: false, via: 'error' });
+  });
+
+  it('never offers or runs a resume for a session whose transcript is gone (#135)', async () => {
+    const asked: unknown[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [],
+      hasTranscript: async (req) => {
+        asked.push(req);
+        return false;
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'go on', deps)).toMatchObject({
+      ok: false,
+      via: 'expired',
+    });
+    // Even with the resume confirmed (a stale page, a second tap).
+    expect(
+      await deliverReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'go on', deps),
+    ).toMatchObject({ ok: false, via: 'expired' });
+    expect(deps.calls).toEqual([]);
+    expect(asked[0]).toEqual({ sessionId: SID, project: '/p', accountLabel: undefined });
+    // A running session is not asked: it is typed into, not resumed.
+    const running = fakeDeps({ hasTranscript: async () => false });
+    expect(await deliverReply({ sessionId: SID }, 'hi', running)).toMatchObject({ ok: true });
+    // A failed look is not a "gone": the usual confirmation is asked.
+    const unsure = fakeDeps({
+      liveProcesses: async () => [],
+      hasTranscript: async () => {
+        throw new Error('index unreadable');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'x', unsure)).toMatchObject({ via: 'confirm-resume' });
+  });
+
+  it('sends nothing when it cannot look, or when the text is bad', async () => {
+    const deps = fakeDeps({
+      liveProcesses: async () => {
+        throw new Error('ps failed');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'error' });
+    const deps2 = fakeDeps();
+    expect(await deliverReply({ sessionId: SID }, 'a\x03', deps2)).toMatchObject({ ok: false, via: 'invalid-text' });
+    expect(await deliverReply({ sessionId: 'not-an-id' }, 'hi', deps2)).toMatchObject({ ok: false });
+    expect(deps2.calls).toEqual([]);
+    expect(await deliverReply({ sessionId: SID }, 'hi', null)).toMatchObject({ ok: false });
+  });
+
+  it('cmux: one line without backslashes, sent to the exact surface, then Enter', async () => {
+    const deps = fakeDeps({ terminalOf: async () => 'cmux' });
+    expect(await deliverReply({ sessionId: SID }, 'a\nb', deps)).toMatchObject({ ok: false, via: 'unsupported' });
+    expect(await deliverReply({ sessionId: SID }, 'a\\nb', deps)).toMatchObject({ ok: false, via: 'unsupported' });
+    expect(deps.calls).toEqual([]);
+    expect(await deliverReply({ sessionId: SID }, '-n looks like a flag', deps)).toMatchObject({ ok: true, via: 'cmux' });
+    expect(deps.calls).toEqual([
+      'cmux:tree --all',
+      'cmux:send --workspace workspace:7 --surface surface:9 -- -n looks like a flag',
+      'sleep:150',
+      'cmux:send-key --workspace workspace:7 --surface surface:9 enter',
+    ]);
+  });
+
+  it('asks when the transcript does not back an idle status', async () => {
+    const stale = fakeDeps({
+      // A turn the session started by itself: spoken records after the status.
+      turnEvidence: async () => ({ lastAssistantStop: 'tool_use', lastConversationMs: 1_000_060_000 }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', stale)).toMatchObject({
+      ok: false,
+      via: 'confirm-busy',
+      confirmKey: 'idle-unverified',
+    });
+    const later = fakeDeps({
+      turnEvidence: async () => ({ lastAssistantStop: 'end_turn', lastConversationMs: 1_000_000_000 + 5000 }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', later)).toMatchObject({ via: 'confirm-busy' });
+    const unreadable = fakeDeps({ turnEvidence: async () => null });
+    expect(await deliverReply({ sessionId: SID }, 'hi', unreadable)).toMatchObject({ via: 'confirm-busy' });
+    const throws = fakeDeps({
+      turnEvidence: async () => {
+        throw new Error('EACCES');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', throws)).toMatchObject({ via: 'confirm-busy' });
+    expect([...stale.calls, ...later.calls, ...unreadable.calls, ...throws.calls]).toEqual([]);
+    expect(await deliverReply({ sessionId: SID, confirmBusy: 'idle-unverified' }, 'hi', stale)).toMatchObject({ ok: true });
+  });
+
+  it('never types when the session does not hold its terminal (Ctrl-Z, exited, another program)', async () => {
+    // Shapes of `ps -t <tty> -o pid=,stat=,tpgid=,pgid=,comm=` (measured with a
+    // job suspended by Ctrl-Z in a real pty: `T`, tpgid = the shell's pgid).
+    const suspended = [
+      { pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'T', tpgid: 100, pgid: 4242, comm: 'claude' },
+    ];
+    const exited = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
+    const editor = [
+      { pid: 100, stat: 'Ss', tpgid: 4300, pgid: 100, comm: '-zsh' },
+      { pid: 4242, stat: 'S', tpgid: 4300, pgid: 4242, comm: 'claude' },
+      { pid: 4300, stat: 'S+', tpgid: 4300, pgid: 4300, comm: 'vim' },
+    ];
+    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'pty']) {
+      for (const [procs, msg] of [
+        [suspended, /suspended/],
+        [exited, /exited/],
+        [editor, /vim/],
+      ] as const) {
+        const deps = fakeDeps({
+          terminalOf: async () => (terminal === 'pty' ? 'iterm2' : terminal),
+          codevPty: () => (terminal === 'pty' ? term() : null),
+          ttyProcs: async () => [...procs],
+        });
+        expect(await deliverReply({ sessionId: SID }, 'make clean\nmake', deps)).toMatchObject({
+          ok: false,
+          via: terminal === 'cmux' ? 'unsupported' : 'not-foreground',
+        });
+        expect(await deliverReply({ sessionId: SID }, 'make clean', deps)).toMatchObject({
+          ok: false,
+          via: 'not-foreground',
+          message: expect.stringMatching(msg),
+        });
+        // Only the read-only tree lookup, never a write.
+        expect(deps.calls.filter((c) => !c.startsWith('cmux:tree'))).toEqual([]);
+      }
+    }
+    const blind = fakeDeps({
+      ttyProcs: async () => {
+        throw new Error('ps timed out');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', blind)).toMatchObject({ ok: false, via: 'not-foreground' });
+    expect(blind.calls).toEqual([]);
+  });
+
+  it('does not press Enter when the terminal changes hands after the paste', async () => {
+    for (const viaCmux of [false, true]) {
+      let looks = 0;
+      const deps = fakeDeps({
+        codevPty: () => (viaCmux ? null : term()),
+        terminalOf: async () => 'cmux',
+        ttyProcs: async () =>
+          ++looks === 1
+            ? [{ pid: 4242, stat: 'S+', tpgid: 4242, pgid: 4242, comm: 'claude' }]
+            : [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }],
+      });
+      const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+      expect(r).toMatchObject({ ok: false, via: 'not-foreground', message: expect.stringMatching(/Enter was NOT pressed/) });
+      expect(deps.calls.some((c) => c === `pty:${JSON.stringify('\r')}` || c.startsWith('cmux:send-key'))).toBe(false);
+      expect(deps.calls).toContain('sleep:150');
+    }
+  });
+
+  it('asks before typing command text when the caller wants that', async () => {
+    for (const text of ['!ls ~', '/logout', '  !ls']) {
+      const deps = fakeDeps();
+      expect(await deliverReply({ sessionId: SID, confirmCommands: true }, text, deps)).toMatchObject({
+        ok: false,
+        via: 'confirm-busy',
+        confirmKey: 'command',
+      });
+      expect(deps.calls).toEqual([]);
+      expect(
+        await deliverReply({ sessionId: SID, confirmCommands: true, confirmBusy: 'command' }, text, deps),
+      ).toMatchObject({ ok: true });
+    }
+    // The Sessions tab does not ask: the person is at the Mac.
+    expect(await deliverReply({ sessionId: SID }, '/compact', fakeDeps())).toMatchObject({ ok: true });
+    // Resuming with command text says so in the resume question.
+    expect(
+      await deliverReply({ sessionId: SID, confirmCommands: true }, '!ls', fakeDeps({ liveProcesses: async () => [] })),
+    ).toMatchObject({ via: 'confirm-resume', message: expect.stringMatching(/shell command/) });
+  });
+
+  it('never throws', async () => {
+    const deps = fakeDeps({
+      osascript: async () => {
+        throw new Error('Not authorized to send Apple events');
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({
+      ok: false,
+      via: 'error',
+      message: expect.stringMatching(/Not authorized/),
+    });
+  });
+});
+
+// The pty path for real: deliverReply's writes go to the master side of a
+// pseudo-terminal whose slave is in raw mode with bracketed paste on (as
+// Claude Code sets it), and a reader on the slave records what arrives.
+const PTY_HELPER = `
+import os, pty, sys, tty, select, time
+pid, fd = pty.fork()
+if pid == 0:
+    tty.setraw(0)
+    out = open(sys.argv[1], 'wb')
+    sys.stdout.write('READY\\n'); sys.stdout.flush()
+    end = time.time() + 5
+    while time.time() < end:
+        r, _, _ = select.select([0], [], [], 0.1)
+        if r:
+            data = os.read(0, 65536)
+            out.write(repr(data).encode() + b'\\n'); out.flush()
+    sys.exit(0)
+buf = b''
+while b'READY' not in buf:
+    buf += os.read(fd, 1024)
+sys.stdout.write('GO\\n'); sys.stdout.flush()
+while True:
+    chunk = sys.stdin.buffer.read1(65536)
+    if not chunk:
+        break
+    os.write(fd, chunk)
+time.sleep(0.3)
+os.kill(pid, 9)
+`;
+
+describe.skipIf(!hasPython)('pty delivery through a real pseudo-terminal', () => {
+  it('arrives as one bracketed paste, then a separate Enter', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-pty-'));
+    const helper = path.join(dir, 'helper.py');
+    const capture = path.join(dir, 'capture.txt');
+    fs.writeFileSync(helper, PTY_HELPER);
+    const child = spawn('python3', ['-I', helper, capture], { stdio: ['pipe', 'pipe', 'inherit'] });
+    try {
+      await new Promise<void>((resolve) => {
+        child.stdout.on('data', (d) => {
+          if (String(d).includes('GO')) resolve();
+        });
+      });
+      const deps = fakeDeps({
+        codevPty: () => term('ttys999'),
+        liveProcesses: async () => [proc({ tty: 'ttys999' })],
+        writeCodevPty: (d) => child.stdin.write(d),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      });
+      const r = await deliverReply({ sessionId: SID }, 'first "line"\nsecond\tline', deps);
+      expect(r).toMatchObject({ ok: true, via: 'codev-pty' });
+      child.stdin.end();
+      await new Promise((r) => child.on('close', r));
+      const reads = fs.readFileSync(capture, 'utf-8').trim().split('\n');
+      expect(reads).toEqual([
+        String.raw`b'\x1b[200~first "line"\nsecond\tline\x1b[201~'`,
+        String.raw`b'\r'`,
+      ]);
+    } finally {
+      child.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
+});
+

@@ -130,8 +130,9 @@ function printList(): void {
   console.log("  ('*' = bare 'claude' resolves here)");
 }
 
-function main(): number {
-  const argv = process.argv.slice(2);
+/** Run one `codev account …` invocation; returns the exit status. */
+export function runAccountCli(args: string[]): number {
+  const argv = [...args];
   // Installed form is `codev account <cmd>`; the dev form `yarn account <cmd>`
   // passes <cmd> directly. Accept both.
   if (argv[0] === 'account') argv.shift();
@@ -372,9 +373,13 @@ function main(): number {
   }
 }
 
-try {
-  process.exit(main());
-} catch (e) {
-  console.error(`✗ ${(e as Error).message}`);
-  process.exit(1);
+// Run only as the process entry: the standalone `codev` bundle imports this
+// module (src/cli/codev.ts) and must not have it act on its own argv.
+if (require.main === module) {
+  try {
+    process.exit(runAccountCli(process.argv.slice(2)));
+  } catch (e) {
+    console.error(`✗ ${(e as Error).message}`);
+    process.exit(1);
+  }
 }

@@ -4,6 +4,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
 
+import { handleProgramStatusOsc, PROGRAM_STATUS_OSC } from './program-status';
+import { ACCENT, LINE, STATE, SURFACE, TEXT } from './ui-tokens';
+
 const SEARCH_DECORATIONS = {
   matchBackground: '#515C6A',
   matchBorder: '#515C6A',
@@ -22,7 +25,7 @@ const searchButtonStyle: React.CSSProperties = {
   background: 'transparent',
   border: 'none',
   borderRadius: '2px',
-  color: '#cccccc',
+  color: TEXT.body,
   fontSize: '12px',
   cursor: 'pointer',
   padding: 0,
@@ -78,7 +81,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
       fontSize: 13,
       fontFamily: '"Meslo LG S for Powerline", "MesloLGS NF", "Hack Nerd Font", Menlo, Monaco, "Courier New", monospace',
       theme: {
-        background: '#1e1e1e',
+        background: SURFACE.base,
         foreground: '#e9e9e9',
         cursor: '#C0C0C0',
         selectionBackground: 'rgba(0, 188, 212, 0.3)',
@@ -92,6 +95,18 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.open(termRef.current);
+
+    // OSC 7501 (Program Status): answer the probe, so Claude Code reports
+    // its state here, and hand every report to main, which lays it over the
+    // session's hook status. Registered before the pty is attached, so the
+    // probe Claude Code sends at startup is never missed. Design:
+    // src/program-status.ts.
+    term.parser.registerOscHandler(PROGRAM_STATUS_OSC, (data) =>
+      handleProgramStatusOsc(data, {
+        reply: (s) => term.input(s, false),
+        forward: (s) => window.electronAPI.terminalProgramStatus(s),
+      }),
+    );
 
     searchResultDisposableRef.current = searchAddon.onDidChangeResults((result) => {
       setSearchResult(result);
@@ -179,7 +194,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
   }, []);
 
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative', backgroundColor: '#1e1e1e' }}>
+    <div style={{ width: '100%', height: '100%', position: 'relative', backgroundColor: SURFACE.base }}>
       <div
         ref={termRef}
         style={{
@@ -197,13 +212,13 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
             display: 'flex',
             alignItems: 'center',
             gap: '4px',
-            backgroundColor: '#252526',
-            border: '1px solid #454545',
+            backgroundColor: SURFACE.panel,
+            border: `1px solid ${LINE.default}`,
             borderRadius: '3px',
             padding: '4px 6px',
             zIndex: 20,
             fontSize: '12px',
-            color: '#cccccc',
+            color: TEXT.body,
             boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
           }}
         >
@@ -230,15 +245,15 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
             style={{
               width: '180px',
               padding: '2px 6px',
-              backgroundColor: '#3c3c3c',
-              border: '1px solid #3c3c3c',
+              backgroundColor: SURFACE.hover,
+              border: `1px solid ${LINE.strong}`,
               borderRadius: '2px',
-              color: '#cccccc',
+              color: TEXT.body,
               fontSize: '12px',
               outline: 'none',
             }}
-            onFocus={(e) => { e.currentTarget.style.borderColor = '#007fd4'; }}
-            onBlur={(e) => { e.currentTarget.style.borderColor = '#3c3c3c'; }}
+            onFocus={(e) => { e.currentTarget.style.borderColor = ACCENT.base; }}
+            onBlur={(e) => { e.currentTarget.style.borderColor = LINE.strong; }}
           />
           <span
             aria-live="polite"
@@ -246,7 +261,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
               minWidth: '52px',
               textAlign: 'center',
               fontSize: '11px',
-              color: searchQuery && searchResult && searchResult.resultCount === 0 ? '#f48771' : '#888',
+              color: searchQuery && searchResult && searchResult.resultCount === 0 ? STATE.danger.text : TEXT.hint,
             }}
           >
             {searchQuery
@@ -264,7 +279,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
             title="Previous match (Shift+Enter)"
             aria-label="Previous match"
             style={searchButtonStyle}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#3c3c3c'; }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = SURFACE.hover; }}
             onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
             ↑
@@ -274,7 +289,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
             title="Next match (Enter)"
             aria-label="Next match"
             style={searchButtonStyle}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#3c3c3c'; }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = SURFACE.hover; }}
             onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
             ↓
@@ -284,7 +299,7 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
             title="Close (Escape)"
             aria-label="Close search"
             style={searchButtonStyle}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#3c3c3c'; }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = SURFACE.hover; }}
             onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
             ✕
@@ -298,20 +313,23 @@ const TerminalTab = ({ visible, onLaunchExternal }: { visible: boolean; onLaunch
           position: 'absolute',
           bottom: '6px',
           right: '8px',
-          backgroundColor: 'rgba(30, 30, 30, 0.85)',
-          border: '1px solid #444',
+          // Opaque: over a bright full-screen program, 85% let the label drop
+          // to 3.1:1.
+          backgroundColor: SURFACE.base,
+          border: `1px solid ${LINE.default}`,
           borderRadius: '3px',
           padding: '2px 8px',
           fontSize: '11px',
-          color: '#888',
+          color: TEXT.hint,
           cursor: 'pointer',
           lineHeight: '18px',
           zIndex: 10,
-          opacity: 0.6,
-          transition: 'opacity 0.2s, border-color 0.2s, color 0.2s',
+          // Quiet by its hint grey (5.0:1), not by opacity: at 0.6 the label
+          // was about 2.5:1 over the terminal.
+          transition: 'border-color 0.2s, color 0.2s',
         }}
-        onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.borderColor = '#00BCD4'; e.currentTarget.style.color = '#ddd'; }}
-        onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.6'; e.currentTarget.style.borderColor = '#444'; e.currentTarget.style.color = '#888'; }}
+        onMouseEnter={(e) => { e.currentTarget.style.borderColor = ACCENT.base; e.currentTarget.style.color = TEXT.primary; }}
+        onMouseLeave={(e) => { e.currentTarget.style.borderColor = LINE.default; e.currentTarget.style.color = TEXT.hint; }}
       >
         Claude in Terminal
       </button>

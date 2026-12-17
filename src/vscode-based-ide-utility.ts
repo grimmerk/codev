@@ -359,8 +359,6 @@ const convertVSCodeBasedSqliteToVSWindowModelArray = (
   return resp;
 };
 
-export const SERVER_URL = 'http://localhost:55688';
-
 // export const fetchVSCodeBasedOpenedWindows = async (): Promise<VSWindowModel[]> => {
 //     // const url = `${SERVER_URL}/xwins`;
 //     // const resp = await fetch(url);

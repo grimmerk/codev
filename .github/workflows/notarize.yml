@@ -32,6 +32,21 @@ jobs:
       - name: Install dependencies
         run: yarn install --frozen-lockfile
 
+      # The full-text transcript search sidecar (native/codev-index). Built
+      # here so a Rust failure is its own red step; prebuild.sh then finds it
+      # already built. Host arch only (macos-latest is arm64) — a universal
+      # app would also need the x86_64-apple-darwin target and `lipo`.
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/codev-index
+
+      - name: Build codev-index
+        run: cargo build --release --locked --manifest-path native/codev-index/Cargo.toml
+
       - name: Import certificate to keychain
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
@@ -61,6 +76,9 @@ jobs:
 
       - name: Install create-dmg
         run: brew install create-dmg
+
+      - name: Check codev-index is in the bundle
+        run: test -x ./out/CodeV-darwin-arm64/CodeV.app/Contents/Resources/codev-index
 
       - name: Sign, notarize, and create DMG
         env:

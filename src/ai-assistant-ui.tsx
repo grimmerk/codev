@@ -20,6 +20,9 @@ import {
   systemMsgForFollowUpInInsightChatInAIAssistantUI,
 } from './ai-assistant-prompt';
 import { detectLanguage } from './language-detector';
+import { ACCENT, FONT, LINE, RADIUS, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from './ui-tokens';
+
+const SYSTEM_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 import { AIAssistantUIMode } from './utility';
 
 const aiAssistantName = 'Liho';
@@ -28,14 +31,16 @@ const firstAssistantMsg = `Hi, I'm ${aiAssistantName}! 👋 How can I help you t
 
 // Styles for the AI Assistant UI
 const styles = {
+  // Tokens from ui-tokens.ts (was its own palette: #2d2d2d / #f8f8f2 /
+  // #a8a8a8 and two near-identical bubble greys).
   container: {
     display: 'flex',
     flexDirection: 'column' as 'column',
     height: '100vh',
     width: '100vw',
-    backgroundColor: '#2d2d2d',
-    color: '#f8f8f2',
-    fontFamily: 'Arial, sans-serif',
+    backgroundColor: SURFACE.base,
+    color: TEXT.primary,
+    fontFamily: SYSTEM_FONT,
     overflow: 'hidden',
   },
   header: {
@@ -43,31 +48,31 @@ const styles = {
     justifyContent: 'space-between',
     alignItems: 'center',
     padding: '10px 15px',
-    backgroundColor: '#1a1a1a',
-    borderBottom: '1px solid #3a3a3a',
+    backgroundColor: SURFACE.panel,
+    borderBottom: `1px solid ${LINE.subtle}`,
   },
   title: {
     margin: 0,
-    fontSize: '16px',
+    fontSize: FONT.display,
     fontWeight: 'bold' as 'bold',
   },
   closeButton: {
     background: 'none',
     border: 'none',
-    color: '#f8f8f2',
-    fontSize: '16px',
+    color: TEXT.primary,
+    fontSize: FONT.display,
     cursor: 'pointer',
     padding: '0 5px',
   },
   codeSection: {
     padding: '15px',
-    borderBottom: '1px solid #3a3a3a',
+    borderBottom: `1px solid ${LINE.subtle}`,
     maxHeight: '55%', // Dramatically increased from 35% to 55% for better code visibility
     overflow: 'auto',
   },
   divider: {
     height: '1px',
-    backgroundColor: '#3a3a3a',
+    backgroundColor: LINE.subtle,
     margin: '0 15px',
   },
   insightSection: {
@@ -80,21 +85,21 @@ const styles = {
   insight: {
     margin: 0,
     lineHeight: '1.5',
-    color: '#f8f8f2',
+    color: TEXT.primary,
     fontFamily:
       '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    fontSize: '14px',
+    fontSize: FONT.lg,
   },
   loading: {
     display: 'flex',
     alignItems: 'center',
-    color: '#a8a8a8',
+    color: TEXT.secondary,
   },
   loadingIndicator: {
     display: 'inline-block',
     width: '8px',
     height: '16px',
-    backgroundColor: '#a8a8a8',
+    backgroundColor: TEXT.secondary,
     marginLeft: '5px',
     animation: 'blink 1s step-end infinite',
   },
@@ -103,15 +108,15 @@ const styles = {
     display: 'flex',
     flexDirection: 'column' as 'column',
     height: 'calc(100% - 60px)', // Adjust for header
-    backgroundColor: '#252525',
+    backgroundColor: SURFACE.panel,
     flex: 1,
   },
   chatInputContainer: {
-    borderTop: '1px solid #3a3a3a',
+    borderTop: `1px solid ${LINE.subtle}`,
     padding: '15px',
     position: 'sticky' as 'sticky',
     bottom: 0,
-    backgroundColor: '#252525',
+    backgroundColor: SURFACE.panel,
     zIndex: 10,
     width: '100%',
     boxSizing: 'border-box' as 'border-box',
@@ -124,12 +129,12 @@ const styles = {
   },
   textInput: {
     flex: 1,
-    backgroundColor: '#2d2d2d',
-    border: '1px solid #3a3a3a',
-    borderRadius: '4px',
-    color: '#f8f8f2',
+    backgroundColor: SURFACE.field,
+    border: `1px solid ${LINE.default}`,
+    borderRadius: RADIUS.control,
+    color: TEXT.primary,
     padding: '10px',
-    fontSize: '14px',
+    fontSize: FONT.lg,
     outline: 'none',
     fontFamily:
       '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
@@ -139,15 +144,22 @@ const styles = {
     overflow: 'auto',
   },
   sendButton: {
-    backgroundColor: '#4a4a4a',
+    backgroundColor: ACCENT.base,
     border: 'none',
-    borderRadius: '4px',
-    color: '#f8f8f2',
+    borderRadius: RADIUS.control,
+    color: TEXT.onAccent,
+    fontWeight: 600,
     marginLeft: '10px',
     padding: '10px 15px',
     cursor: 'pointer',
-    fontSize: '14px',
+    fontSize: FONT.lg,
     whiteSpace: 'nowrap' as 'nowrap',
+  },
+  // Spread over sendButton while there is nothing to send or a reply runs.
+  sendButtonDisabled: {
+    backgroundColor: SURFACE.control,
+    color: TEXT.disabled,
+    cursor: 'default',
   },
   chatMessages: {
     padding: '15px 15px 20px 15px', // Added more padding at bottom
@@ -165,8 +177,8 @@ const styles = {
   },
   userMessage: {
     alignSelf: 'flex-end' as 'flex-end',
-    backgroundColor: '#3a3a3a',
-    color: '#f8f8f2',
+    backgroundColor: SURFACE.hover,
+    color: TEXT.primary,
     padding: '8px 12px',
     borderRadius: '12px 12px 0 12px',
     maxWidth: '90%',
@@ -176,8 +188,9 @@ const styles = {
   },
   assistantMessage: {
     alignSelf: 'flex-start' as 'flex-start',
-    backgroundColor: '#424242',
-    color: '#f8f8f2',
+    backgroundColor: SURFACE.raised,
+    border: `1px solid ${LINE.subtle}`,
+    color: TEXT.primary,
     padding: '8px 12px',
     borderRadius: '12px 12px 12px 0',
     maxWidth: '98%', // Slightly smaller to ensure no content is cut off at the edge
@@ -187,8 +200,8 @@ const styles = {
     overflow: 'hidden' as 'hidden',
   },
   messageSender: {
-    fontSize: '12px',
-    color: '#a8a8a8',
+    fontSize: FONT.md,
+    color: TEXT.secondary,
     marginBottom: '5px',
   },
   // Conversation selection dropdown and menu styles
@@ -199,13 +212,13 @@ const styles = {
     position: 'relative' as 'relative',
   },
   conversationButton: {
-    backgroundColor: '#3a3a3a',
-    border: 'none',
-    borderRadius: '4px',
-    color: '#f8f8f2',
+    backgroundColor: SURFACE.control,
+    border: `1px solid ${LINE.default}`,
+    borderRadius: RADIUS.control,
+    color: TEXT.body,
     padding: '5px 10px',
     cursor: 'pointer',
-    fontSize: '13px',
+    fontSize: FONT.heading,
     display: 'flex',
     alignItems: 'center',
   },
@@ -213,9 +226,9 @@ const styles = {
     position: 'absolute' as 'absolute',
     top: '30px',
     right: '0',
-    backgroundColor: '#2d2d2d',
-    border: '1px solid #3a3a3a',
-    borderRadius: '4px',
+    backgroundColor: SURFACE.panel,
+    border: `1px solid ${LINE.default}`,
+    borderRadius: RADIUS.control,
     zIndex: 100,
     width: '280px',
     maxHeight: '400px',
@@ -224,18 +237,18 @@ const styles = {
   },
   conversationMenuItem: {
     padding: '8px 12px',
-    borderBottom: '1px solid #3a3a3a',
+    borderBottom: `1px solid ${LINE.subtle}`,
     cursor: 'pointer',
-    fontSize: '13px',
+    fontSize: FONT.heading,
     transition: 'background-color 0.2s',
     display: 'flex',
     flexDirection: 'column' as 'column',
   },
   conversationMenuItemHover: {
-    backgroundColor: '#3a3a3a',
+    backgroundColor: SURFACE.hover,
   },
   conversationMenuTitle: {
-    fontSize: '13px',
+    fontSize: FONT.heading,
     fontWeight: 'bold' as 'bold',
     marginBottom: '3px',
     overflow: 'hidden' as 'hidden',
@@ -243,20 +256,20 @@ const styles = {
     whiteSpace: 'nowrap' as 'nowrap',
   },
   conversationMenuDate: {
-    fontSize: '11px',
-    color: '#a8a8a8',
+    fontSize: FONT.sm,
+    color: TEXT.muted, // TEXT.secondary is 4.35:1 on the hovered item,
   },
   conversationMenuCreate: {
     padding: '10px 12px',
     fontWeight: 'bold' as 'bold',
-    backgroundColor: '#424242',
+    backgroundColor: SURFACE.control,
     textAlign: 'center' as 'center',
   },
   conversationLoading: {
     padding: '10px 12px',
     textAlign: 'center' as 'center',
-    color: '#a8a8a8',
-    fontSize: '13px',
+    color: TEXT.secondary,
+    fontSize: FONT.heading,
   },
 };
 
@@ -344,6 +357,11 @@ const AIAssistantApp: React.FC = () => {
   }, [insight]);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  // A chat error, or the one-time Accessibility hint, shown under the header
+  const [notice, setNotice] = useState<{
+    kind: 'error' | 'accessibility-hint';
+    text: string;
+  } | null>(null);
   const [isComplete, setIsComplete] = useState<boolean>(false);
   const insightRef = useRef<HTMLDivElement>(null);
   const chatMessagesRef = useRef<HTMLDivElement>(null);
@@ -881,6 +899,22 @@ const AIAssistantApp: React.FC = () => {
     console.error('Insight error:', error);
     setInsight((prev) => prev + '\n\nError: ' + error);
     setIsLoading(false);
+  };
+
+  // Handler for chat errors: before this, an API error left the input
+  // disabled with no message.
+  const handleChatError = (_event: any, error: string) => {
+    console.error('Chat error:', error);
+    setIsLoading(false);
+    setNotice({ kind: 'error', text: error || 'Error generating response' });
+  };
+
+  // Handler for notices from the main process (the Accessibility hint)
+  const handleNotice = (
+    _event: any,
+    data: { kind: 'accessibility-hint'; text: string },
+  ) => {
+    if (data?.text) setNotice({ kind: data.kind, text: data.text });
   };
 
   // Handler for skipping insight (when prompt template is empty)
@@ -1667,6 +1701,8 @@ const AIAssistantApp: React.FC = () => {
       'ai-assistant-insight-complete': handleInsightComplete,
       'ai-assistant-insight-error': handleInsightError,
       'skip-ai-assistant-insight': handleSkipInsight,
+      'chat-response-error': handleChatError,
+      'ai-assistant-notice': handleNotice,
     };
 
     // Register all listeners if API is available
@@ -1709,6 +1745,12 @@ const AIAssistantApp: React.FC = () => {
       // Chat-related event listeners
       if (window.electronAPI.onChatResponse) {
         window.electronAPI.onChatResponse(handleChatResponse);
+      }
+      if (window.electronAPI.onChatResponseError) {
+        window.electronAPI.onChatResponseError(handleChatError);
+      }
+      if (window.electronAPI.onAIAssistantNotice) {
+        window.electronAPI.onAIAssistantNotice(handleNotice);
       }
 
       // Handle conversation saved notifications
@@ -1775,8 +1817,10 @@ const AIAssistantApp: React.FC = () => {
     }
   };
 
+  const sendDisabled = isLoading || !inputValue.trim();
   const handleSendMessage = () => {
     if (!inputValue.trim()) return;
+    if (notice?.kind === 'error') setNotice(null);
 
     // Add user message to chat, including conversation ID if we have one
     const userMessage: Message = {
@@ -1963,7 +2007,7 @@ const AIAssistantApp: React.FC = () => {
             blockquote: ({ children }) => (
               <blockquote
                 style={{
-                  borderLeft: '4px solid #444',
+                  borderLeft: `4px solid ${LINE.default}`,
                   paddingLeft: '10px',
                   margin: '0.5em 0',
                 }}
@@ -2138,6 +2182,50 @@ const AIAssistantApp: React.FC = () => {
         </div>
       </div>
 
+      {notice && (
+        <div
+          style={{
+            margin: '8px 12px 0',
+            padding: '8px 10px',
+            borderRadius: '4px',
+            fontSize: '13px',
+            lineHeight: '1.4',
+            display: 'flex',
+            gap: '8px',
+            alignItems: 'flex-start',
+            ...(notice.kind === 'error'
+              ? {
+                  backgroundColor: 'rgba(239, 138, 115, 0.1)', // STATE.danger
+                  border: `1px solid ${STATE.danger.line}`,
+                  color: STATE.danger.text,
+                }
+              : {
+                  backgroundColor: ACCENT.wash,
+                  border: `1px solid ${ACCENT.washLine}`,
+                  color: ACCENT.soft,
+                }),
+          }}
+        >
+          <span style={{ flex: 1 }}>{notice.text}</span>
+          {notice.kind === 'accessibility-hint' &&
+            window.electronAPI?.requestAccessibilityAccess && (
+              <button
+                style={{ ...styles.sendButton, padding: '2px 8px', fontSize: '12px' }}
+                onClick={() => window.electronAPI.requestAccessibilityAccess()}
+              >
+                Open settings
+              </button>
+            )}
+          <button
+            style={{ ...styles.closeButton, fontSize: '12px' }}
+            onClick={() => setNotice(null)}
+            title="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {uiMode === AIAssistantUIMode.INSIGHT_SPLIT && (
         <div
           style={{
@@ -2162,7 +2250,7 @@ const AIAssistantApp: React.FC = () => {
               language={inputLanguage}
               style={vscDarkPlus as any}
               customStyle={{
-                background: '#1e1e1e',
+                background: SURFACE.list,
                 marginTop: 0,
                 borderRadius: '4px',
                 fontSize: '14px',
@@ -2293,9 +2381,9 @@ const AIAssistantApp: React.FC = () => {
                 autoFocus={true}
               />
               <button
-                style={styles.sendButton}
+                style={sendDisabled ? { ...styles.sendButton, ...styles.sendButtonDisabled } : styles.sendButton}
                 onClick={handleSendMessage}
-                disabled={isLoading || !inputValue.trim()}
+                disabled={sendDisabled}
               >
                 Send
               </button>
@@ -2309,6 +2397,9 @@ const AIAssistantApp: React.FC = () => {
 
 // Initialize the app
 document.addEventListener('DOMContentLoaded', () => {
+  const scrollbarStyle = document.createElement('style');
+  scrollbarStyle.textContent = SCROLLBAR_CSS;
+  document.head.appendChild(scrollbarStyle);
   const root = ReactDOM.createRoot(
     document.getElementById('ai-assistant-root'),
   );
