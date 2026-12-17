@@ -203,18 +203,23 @@ export const pillBounds = (d: DisplayLike, size: { width: number; height: number
   };
 };
 
+/** The part of Electron's `screen` the placement reads. */
+export interface ScreenLike {
+  getPrimaryDisplay: () => DisplayLike;
+}
+
 /**
- * Where the pill goes, given the main display (the one with the menu bar,
- * `screen.getPrimaryDisplay()`). It always goes on the main display, where
- * the user is looking: with an external monitor as main, a notched laptop
- * screen beside it is not where the eye is (grimmerk/codev#245). When the
+ * Where the pill goes: always on the main display (the one with the menu
+ * bar), where the user is looking. With an external monitor as main, a
+ * notched laptop screen beside it is not where the eye is
+ * (grimmerk/codev#245), so the other displays are not consulted. When the
  * main display is itself a notched built-in one, the pill sits under the
  * notch and is drawn as the notch grown down (`notched`).
  */
 export const pillPlacement = (
-  primary: DisplayLike,
+  screen: ScreenLike,
   size: { width: number; height: number },
-): { bounds: Rect; notched: boolean } => ({
-  bounds: pillBounds(primary, size),
-  notched: looksNotched(primary),
-});
+): { bounds: Rect; notched: boolean } => {
+  const primary = screen.getPrimaryDisplay();
+  return { bounds: pillBounds(primary, size), notched: looksNotched(primary) };
+};

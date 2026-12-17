@@ -192,7 +192,7 @@ export class NotchPill {
   private place(): void {
     const win = this.win;
     if (!win || win.isDestroyed()) return;
-    const { bounds, notched } = pillPlacement(screen.getPrimaryDisplay(), PILL_WINDOW_SIZE);
+    const { bounds, notched } = pillPlacement(screen, PILL_WINDOW_SIZE);
     win.setBounds(bounds);
     win.webContents.send('notch-pill-placement', { notched });
   }
