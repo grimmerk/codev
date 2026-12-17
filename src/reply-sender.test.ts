@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  confirmExtra,
+  pendingActionLabel,
+  quickReplyKey,
+  quickReplyKeyOpens,
+  replyStep,
+  type KeyLike,
+} from './reply-sender';
+
+const key = (k: string, mods: Partial<KeyLike> = {}): KeyLike => ({
+  key: k,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...mods,
+});
+
+const facts = (over: Partial<Parameters<typeof quickReplyKeyOpens>[0]> = {}) => ({
+  e: key('r'),
+  searchText: '',
+  selectedIndex: 3,
+  selectedByPointer: false,
+  replyable: true,
+  ...over,
+});
+
+describe('quickReplyKeyOpens: `r` never steals typing', () => {
+  it('opens on a keyboard-selected, replyable row with an empty search box', () => {
+    expect(quickReplyKeyOpens(facts())).toBe(true);
+  });
+
+  it('is the next letter of a search once the box has text', () => {
+    expect(quickReplyKeyOpens(facts({ searchText: 'p' }))).toBe(false);
+    // Even whitespace: the person is typing.
+    expect(quickReplyKeyOpens(facts({ searchText: ' ' }))).toBe(false);
+  });
+
+  it('types when the row is only under the mouse, or nothing is selected', () => {
+    expect(quickReplyKeyOpens(facts({ selectedByPointer: true }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ selectedIndex: -1 }))).toBe(false);
+  });
+
+  it('types with a modifier or while an IME composes', () => {
+    expect(quickReplyKeyOpens(facts({ e: key('r', { shiftKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('R', { shiftKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('r', { metaKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('r', { ctrlKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('r', { altKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('r', { isComposing: true }) }))).toBe(false);
+  });
+
+  it('does nothing on a row that cannot be replied to, or for another letter', () => {
+    expect(quickReplyKeyOpens(facts({ replyable: false }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('t') }))).toBe(false);
+  });
+});
+
+describe('quickReplyKey: the keys of the quick reply box', () => {
+  it('Enter sends, ⇧Enter and ⌥Enter make a new line, Esc closes', () => {
+    expect(quickReplyKey(key('Enter'))).toBe('send');
+    expect(quickReplyKey(key('Enter', { metaKey: true }))).toBe('send');
+    expect(quickReplyKey(key('Enter', { shiftKey: true }))).toBe('newline');
+    expect(quickReplyKey(key('Enter', { altKey: true }))).toBe('newline');
+    expect(quickReplyKey(key('Escape'))).toBe('close');
+  });
+
+  it('an IME Enter picks a candidate, it does not send', () => {
+    expect(quickReplyKey(key('Enter', { isComposing: true }))).toBe('type');
+  });
+
+  it('letters, including r, are typed', () => {
+    expect(quickReplyKey(key('r'))).toBe('type');
+    expect(quickReplyKey(key('Tab'))).toBe('type');
+  });
+});
+
+describe('replyStep: which answers become a second button', () => {
+  it('busy, stopped and background-without-viewer ask; the rest are outcomes', () => {
+    for (const via of ['confirm-busy', 'confirm-resume', 'background']) {
+      expect(replyStep({ ok: false, via, message: 'm' }).kind).toBe('pending');
+    }
+    for (const via of ['not-foreground', 'ambiguous', 'unsupported', 'expired', 'pasted-not-sent', 'error']) {
+      expect(replyStep({ ok: false, via, message: 'm' }).kind).toBe('outcome');
+    }
+    expect(replyStep({ ok: true, via: 'ghostty', message: 'Sent.' }).kind).toBe('outcome');
+  });
+
+  it('a successful attach answer is never mistaken for a background refusal', () => {
+    expect(replyStep({ ok: true, via: 'background', message: 'm' }).kind).toBe('outcome');
+  });
+});
+
+describe('confirming a pending answer', () => {
+  it('sends back exactly the state it was asked for, or resumes', () => {
+    expect(confirmExtra({ ok: false, via: 'confirm-busy', message: 'm', confirmKey: 'working' })).toEqual({
+      confirmBusy: 'working',
+    });
+    expect(confirmExtra({ ok: false, via: 'confirm-resume', message: 'm' })).toEqual({ resumeIfNotRunning: true });
+  });
+
+  it('labels the button by what it does', () => {
+    expect(pendingActionLabel('confirm-busy')).toBe('Send anyway');
+    expect(pendingActionLabel('confirm-resume')).toBe('Resume with this message');
+    expect(pendingActionLabel('background')).toBe('Attach in a new tab');
+  });
+});

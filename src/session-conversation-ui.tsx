@@ -20,9 +20,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
-import type { ReplyResult } from './session-reply';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
+import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -353,9 +353,10 @@ export const SessionConversation: FC<{
   const [findAt, setFindAt] = useState(0);
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
-  const [sending, setSending] = useState(false);
-  const [pending, setPending] = useState<ReplyResult | null>(null);
-  const [outcome, setOutcome] = useState<ReplyResult | null>(null);
+  // Sending, its confirmations and its answer: shared with the quick reply
+  // under a Sessions row (reply-sender-ui.tsx).
+  const sender = useReplySender(target);
+  const { sending, pending, outcome } = sender;
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
   const [memory, setMemory] = useState<MemoryChangesResult | null>(null);
@@ -613,75 +614,19 @@ export const SessionConversation: FC<{
     setJumpPending(false);
   };
 
-  const send = async (extra: { confirmBusy?: string; resumeIfNotRunning?: boolean } = {}) => {
-    const text = reply;
-    if (!text.trim() || sending || target.expired) return;
-    setSending(true);
-    setOutcome(null);
-    try {
-      const result = await window.electronAPI.deliverReply(
-        {
-          sessionId: target.sessionId,
-          project: target.project,
-          accountLabel: target.accountLabel,
-          ...extra,
-        },
-        text,
-      );
-      // Before the alive check: a reply sent after the view closed is still sent.
-      if (result.ok) replyDrafts.clear(target.sessionId);
-      if (!alive.current) return;
-      if (
-        !result.ok &&
-        (result.via === 'confirm-busy' || result.via === 'confirm-resume' || result.via === 'background')
-      ) {
-        setPending(result);
-        return;
-      }
-      setPending(null);
-      setOutcome(result);
-      if (result.ok) {
-        setReply('');
-        stickToBottom.current = true;
-      }
-    } catch (err) {
-      if (alive.current) setOutcome({ ok: false, via: 'error', message: String(err) });
-    } finally {
-      if (alive.current) {
-        setSending(false);
-        replyRef.current?.focus();
-      }
+  const afterSend = (result: { ok: boolean } | null) => {
+    if (!alive.current) return;
+    if (result?.ok) {
+      setReply('');
+      stickToBottom.current = true;
     }
+    replyRef.current?.focus();
   };
-
-  const confirmPending = () => {
-    if (!pending) return;
-    // A background session (`claude --bg`): nothing to type into, so the
-    // action is to attach it in a new tab; the reply stays in the box.
-    if (pending.via === 'background') {
-      const pid = pending.pid;
-      setPending(null);
-      if (!pid) return;
-      window.electronAPI
-        .attachBackgroundSession(target.sessionId, pid)
-        .then((r) => {
-          if (alive.current) {
-            setOutcome(
-              r.ok === true
-                ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
-                : { ok: false, via: 'background', message: r.message },
-            );
-          }
-        })
-        .catch(() => {
-          if (alive.current) setOutcome({ ok: false, via: 'error', message: 'Not attached: the request failed.' });
-        });
-      return;
-    }
-    // The confirmation names the state it was shown for; main refuses it
-    // for any other state (session-reply.ts).
-    send(pending.via === 'confirm-busy' ? { confirmBusy: pending.confirmKey ?? '' } : { resumeIfNotRunning: true });
+  const send = () => {
+    if (target.expired) return;
+    void sender.send(reply).then(afterSend);
   };
+  const confirmPending = () => void sender.confirmPending(reply).then(afterSend);
 
   // Hidden without memsaga, and for a session it recorded nothing for.
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
@@ -721,7 +666,7 @@ export const SessionConversation: FC<{
         e.stopPropagation();
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (pending) setPending(null);
+          if (pending) sender.cancelPending();
           else if (document.activeElement === findRef.current && find) setFind('');
           else onClose();
         } else if (e.metaKey && (e.key === 'f' || e.key === 'F')) {
@@ -862,24 +807,9 @@ export const SessionConversation: FC<{
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
         {pending && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: STATE.warn.bg, border: '1px solid #a07020', borderRadius: RADIUS.control, padding: '6px 8px', marginBottom: '6px', fontSize: FONT.sm }}>
-            <span style={{ flex: 1 }}>{pending.message}</span>
-            <button onClick={confirmPending} disabled={sending} style={{ ...navButton, borderColor: STATE.warn.text, color: STATE.pin.text }}>
-              {pending.via === 'confirm-busy'
-                ? 'Send anyway'
-                : pending.via === 'background'
-                  ? 'Attach in a new tab'
-                  : 'Resume with this message'}
-            </button>
-            <button onClick={() => setPending(null)} style={navButton}>Cancel</button>
-          </div>
+          <ReplyPendingBar pending={pending} sending={sending} onConfirm={confirmPending} onCancel={sender.cancelPending} />
         )}
-        {outcome && (
-          <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
-            {outcome.ok ? '✓ ' : '✗ '}
-            {outcome.message}
-          </div>
-        )}
+        {outcome && <ReplyOutcomeLine outcome={outcome} />}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
@@ -896,7 +826,7 @@ export const SessionConversation: FC<{
               setReply(e.target.value);
               replyDrafts.set(target.sessionId, e.target.value);
               // A confirmation was for the text as it was.
-              if (pending) setPending(null);
+              if (pending) sender.cancelPending();
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {

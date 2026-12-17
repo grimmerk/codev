@@ -1,0 +1,282 @@
+/**
+ * Sending a reply from the renderer, shared by the conversation view (⌘O,
+ * session-conversation-ui.tsx) and the quick reply under a Sessions row
+ * (`r`): one hook, so both ask, confirm and report the same way, and one
+ * call into main's `deliverReply` — there is no second send path.
+ *
+ * `QuickReply` is a self-contained box: it takes a target and nothing from
+ * the list around it, so it can move into a side panel later as it is.
+ */
+import { FC, useCallback, useEffect, useRef, useState } from 'react';
+
+import { confirmExtra, pendingActionLabel, quickReplyKey, replyStep } from './reply-sender';
+import { replyDrafts } from './reply-drafts';
+import type { ReplyResult, ReplyTarget } from './session-reply';
+import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+
+export interface ReplySenderTarget {
+  sessionId: string;
+  project: string;
+  accountLabel?: string;
+}
+
+export interface ReplySender {
+  sending: boolean;
+  /** A refusal the person can answer with one more click (see `replyStep`). */
+  pending: ReplyResult | null;
+  /** The last answer, shown under the box. */
+  outcome: ReplyResult | null;
+  /** Send `text`; resolves with the answer, or null when nothing was sent. */
+  send: (
+    text: string,
+    extra?: Pick<ReplyTarget, 'confirmBusy' | 'resumeIfNotRunning'>,
+  ) => Promise<ReplyResult | null>;
+  /** The pending refusal's button: send again confirmed, or attach the background session. */
+  confirmPending: (text: string) => Promise<ReplyResult | null>;
+  cancelPending: () => void;
+}
+
+/**
+ * The send state of one reply box. The caller owns the text: it clears its
+ * box when `send` resolves with `ok`. The draft (reply-drafts.ts) is cleared
+ * here, even when the box has gone away meanwhile — the reply was sent.
+ */
+export const useReplySender = (target: ReplySenderTarget): ReplySender => {
+  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<ReplyResult | null>(null);
+  const [outcome, setOutcome] = useState<ReplyResult | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  // The same box for another session (the quick reply moved rows) starts clean.
+  useEffect(() => {
+    setPending(null);
+    setOutcome(null);
+  }, [target.sessionId]);
+  const sendingRef = useRef(false);
+
+  const send: ReplySender['send'] = useCallback(
+    async (text, extra = {}) => {
+      if (!text.trim() || sendingRef.current) return null;
+      sendingRef.current = true;
+      setSending(true);
+      setOutcome(null);
+      try {
+        const result = await window.electronAPI.deliverReply(
+          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
+          text,
+        );
+        // Before the alive check: a reply sent after the box closed is still sent.
+        if (result.ok) replyDrafts.clear(target.sessionId);
+        if (!alive.current) return result;
+        const step = replyStep(result);
+        if (step.kind === 'pending') {
+          setPending(result);
+        } else {
+          setPending(null);
+          setOutcome(result);
+        }
+        return result;
+      } catch (err) {
+        if (alive.current) setOutcome({ ok: false, via: 'error', message: String(err) });
+        return null;
+      } finally {
+        sendingRef.current = false;
+        if (alive.current) setSending(false);
+      }
+    },
+    [target.sessionId, target.project, target.accountLabel],
+  );
+
+  const confirmPending: ReplySender['confirmPending'] = useCallback(
+    async (text) => {
+      if (!pending) return null;
+      // A background session (`claude --bg`) with no attach viewer: nothing
+      // to type into, so the action is to attach it in a new tab; the reply
+      // stays in the box.
+      if (pending.via === 'background') {
+        const pid = pending.pid;
+        setPending(null);
+        if (!pid) return null;
+        try {
+          const r = await window.electronAPI.attachBackgroundSession(target.sessionId, pid);
+          if (alive.current) {
+            setOutcome(
+              r.ok === true
+                ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
+                : { ok: false, via: 'background', message: r.message },
+            );
+          }
+        } catch {
+          if (alive.current) setOutcome({ ok: false, via: 'error', message: 'Not attached: the request failed.' });
+        }
+        return null;
+      }
+      // The confirmation names the state it was shown for; main refuses it
+      // for any other state (session-reply.ts).
+      return send(text, confirmExtra(pending));
+    },
+    [pending, send, target.sessionId],
+  );
+
+  const cancelPending = useCallback(() => setPending(null), []);
+  return { sending, pending, outcome, send, confirmPending, cancelPending };
+};
+
+export const replyButton = {
+  background: SURFACE.field,
+  border: `1px solid ${LINE.default}`,
+  borderRadius: RADIUS.control,
+  color: TEXT.body,
+  fontSize: FONT.sm,
+  padding: '2px 6px',
+  cursor: 'pointer',
+} as const;
+
+/** The refusal and its second button ("Send anyway", "Resume…", "Attach…"), and Cancel. */
+export const ReplyPendingBar: FC<{
+  pending: ReplyResult;
+  sending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}> = ({ pending, sending, onConfirm, onCancel }) => (
+  <div
+    style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      background: STATE.warn.bg,
+      border: '1px solid #a07020',
+      borderRadius: RADIUS.control,
+      padding: '6px 8px',
+      marginBottom: '6px',
+      fontSize: FONT.sm,
+    }}
+  >
+    <span style={{ flex: 1 }}>{pending.message}</span>
+    <button onClick={onConfirm} disabled={sending} style={{ ...replyButton, borderColor: STATE.warn.text, color: STATE.pin.text }}>
+      {pendingActionLabel(pending.via)}
+    </button>
+    <button onClick={onCancel} style={replyButton}>
+      Cancel
+    </button>
+  </div>
+);
+
+/** ✓ or ✗ and the answer's sentence. */
+export const ReplyOutcomeLine: FC<{ outcome: ReplyResult }> = ({ outcome }) => (
+  <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
+    {outcome.ok ? '✓ ' : '✗ '}
+    {outcome.message}
+  </div>
+);
+
+/**
+ * The quick reply: a one-line box (it grows with ⇧Enter) that sends to
+ * `target` without opening the conversation. Enter sends, Esc closes and
+ * keeps the text as a draft — the same draft the conversation view (⌘O)
+ * shows for that session.
+ */
+export const QuickReply: FC<{
+  target: ReplySenderTarget & { title?: string };
+  /** Esc, or the ✕: the host closes the box and puts focus back. */
+  onClose: () => void;
+}> = ({ target, onClose }) => {
+  const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
+  const sender = useReplySender(target);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    setText(replyDrafts.get(target.sessionId));
+    setTimeout(() => boxRef.current?.focus(), 0);
+  }, [target.sessionId]);
+
+  const afterSend = (result: ReplyResult | null) => {
+    if (result?.ok) setText('');
+    boxRef.current?.focus();
+  };
+
+  return (
+    <div
+      data-quick-reply
+      // The list's own click handlers (open the row) must not see clicks here.
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      style={{ margin: '2px 15px 6px 28px', padding: '6px 8px', border: `1px solid ${LINE.default}`, borderRadius: RADIUS.control, background: SURFACE.list }}
+    >
+      {sender.pending && (
+        <ReplyPendingBar
+          pending={sender.pending}
+          sending={sender.sending}
+          onConfirm={() => void sender.confirmPending(text).then(afterSend)}
+          onCancel={sender.cancelPending}
+        />
+      )}
+      {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} />}
+      <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
+        <textarea
+          ref={boxRef}
+          value={text}
+          rows={Math.min(4, Math.max(1, text.split('\n').length))}
+          placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes)`}
+          onChange={(e) => {
+            setText(e.target.value);
+            replyDrafts.set(target.sessionId, e.target.value);
+            // A confirmation was for the text as it was.
+            if (sender.pending) sender.cancelPending();
+          }}
+          onKeyDown={(e) => {
+            // Every key here is the box's: none may reach the list or the
+            // window's own keys (Tab switches tabs, ⌘D pins, …).
+            e.stopPropagation();
+            const action = quickReplyKey({
+              key: e.key,
+              metaKey: e.metaKey,
+              ctrlKey: e.ctrlKey,
+              altKey: e.altKey,
+              shiftKey: e.shiftKey,
+              isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+            });
+            if (action === 'close') {
+              e.preventDefault();
+              // Like the conversation view: Esc first dismisses a question.
+              if (sender.pending) sender.cancelPending();
+              else onClose();
+            } else if (action === 'send') {
+              e.preventDefault();
+              void sender.send(text).then(afterSend);
+            }
+          }}
+          style={{
+            flex: 1,
+            resize: 'none',
+            background: SURFACE.field,
+            border: `1px solid ${LINE.default}`,
+            borderRadius: RADIUS.control,
+            color: TEXT.primary,
+            padding: '4px 6px',
+            fontSize: FONT.md,
+            fontFamily: 'inherit',
+            outline: 'none',
+          }}
+        />
+        <button
+          onClick={() => void sender.send(text).then(afterSend)}
+          disabled={sender.sending || !text.trim()}
+          style={{ ...replyButton, padding: '4px 10px' }}
+        >
+          {sender.sending ? 'Sending…' : 'Send'}
+        </button>
+        <button onClick={onClose} style={replyButton} aria-label="Close the quick reply">
+          ✕
+        </button>
+      </div>
+      <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '3px' }}>
+        Typed into the session&apos;s terminal and submitted, as from ⌘O — anything already typed there is sent with it.
+      </div>
+    </div>
+  );
+};

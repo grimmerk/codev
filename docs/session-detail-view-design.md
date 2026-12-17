@@ -10,6 +10,7 @@ closes the view.
 - [What the view shows](#what-the-view-shows)
 - [Reading a transcript of any size](#reading-a-transcript-of-any-size) — diagram 1
 - [Replying](#replying) — diagram 2
+  - [Quick reply from the list (`r`)](#quick-reply-from-the-list-r)
 - [Memory changes (memsaga)](#memory-changes-memsaga)
 - [Safety rules](#safety-rules)
 - [What was verified, and how](#what-was-verified-and-how)
@@ -205,6 +206,32 @@ the session terminal this is refused. With CodeV's Term tab, it is refused while
 shell holds the foreground (④b's check, on the shell's pid) — an editor, a REPL or ssh
 in the foreground would otherwise receive the `sh '…'` line.
 
+### Quick reply from the list (`r`)
+
+The same reply, without opening the view: `r` on a Sessions row (or **Reply here** in
+its right-click menu) opens a one-line box under that row (`QuickReply`,
+`src/reply-sender-ui.tsx`). It is not a second send path. Both boxes use one hook,
+`useReplySender`, which calls `deliverReply` and turns the three refusals a person can
+answer — `confirm-busy`, `confirm-resume`, `background` — into the same second button
+(`replyStep` in `src/reply-sender.ts`). So the rules above hold unchanged: the state
+checks before the paste and the Enter, one reply at a time per session, the foreground
+check, the confirmation that covers one state only. Where the text goes is decided only
+in main (`planLiveReply`): a background session goes to its attach viewer's tty when one
+is open, and is refused with "attach it" when none is. A future route for a background
+session with no viewer belongs there, and both boxes get it without a change. The box
+takes only a target (session id, project, account, title), so it can move into a side
+panel as it is. Drafts are shared with the view (`reply-drafts.ts`).
+
+When `r` opens the box rather than typing an `r` (`quickReplyKeyOpens`): the search box
+is empty, a row is selected **by the keyboard** — a row under a resting mouse pointer
+does not count, or the first letter of a search would open a box — the row is a session
+that can be replied to (not a process without a session id, not an expired session), and
+no modifier or input-method composition is active. In the box, every key stays in the
+box (Tab does not switch tabs, ⌘D does not pin); `Enter` sends, `⇧Enter` / `⌥Enter` is a
+new line, `Esc` first dismisses a pending question, then closes the box and returns focus
+to the search box. The box closes when its row leaves the list (a search, a fold, a
+refresh).
+
 ## Memory changes (memsaga)
 
 [memsaga](https://github.com/grimmerk/memsaga) is a separate tool. On every turn it
@@ -326,6 +353,8 @@ non-UUID id, for `HEAD` and for a commit of another session.
   terminal detection, osascript, cmux), installed by `main.ts`.
 - `src/claude-session-utility.ts` — `resumeSessionWithPrompt`.
 - `src/session-conversation-ui.tsx` — the view.
+- `src/reply-sender-ui.tsx` — `useReplySender` (shared by the view and the quick reply), `QuickReply`.
+- `src/reply-sender.ts` — `replyStep`, the quick reply's keys (`quickReplyKeyOpens`, `quickReplyKey`).
 - `src/session-identity-ui.tsx` — opens it (`⌘O`, the right-click menu).
 - `src/cli/memsaga-changes.ts` — the data repository, the session's commits, a
   commit's diff, the counts. In `src/cli/` because the CLI uses it too, and the app
