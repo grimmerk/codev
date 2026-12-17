@@ -1326,7 +1326,8 @@ const switchToAttachViewer = async (sessionId: string, projectPath: string): Pro
     execFile(
       'osascript',
       ['-e', script],
-      { encoding: 'utf-8', timeout: 5000 },
+      // The same allowance as the session's own switch in that terminal.
+      { encoding: 'utf-8', timeout: scriptTimeoutS(terminal, 'switch') * 1000 },
       (error: any, stdout: string) => {
         noteSwitchKilled(error, terminal);
         resolve(error ? '' : stdout || '');
