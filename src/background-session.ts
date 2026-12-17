@@ -47,6 +47,29 @@ export const attachIdOf = (reg: { jobId?: string; sessionId: string }): string |
 };
 
 /**
+ * The job's own short id, when the background job now runs a DIFFERENT
+ * session than the one that id was made from; null otherwise.
+ *
+ * Claude Code bug (anthropics/claude-code#116534): after `/branch` inside a
+ * background session, the job keeps the original session's short id (its
+ * `jobId`, what `claude attach` takes) but runs the branch, so the
+ * registration's `sessionId` is the branch's and no longer starts with the
+ * `jobId`. Titles leak between the two as well. The row then looks like the
+ * original session while it is the branch. Measured 2026-12-18: 1 of 17
+ * background registrations on this machine had a `jobId` that is not its
+ * `sessionId`'s prefix.
+ */
+export const branchedJobOriginalId = (reg: { jobId?: string; sessionId: string }): string | null => {
+  if (!reg.jobId || !SAFE_ATTACH_ID.test(reg.jobId)) return null;
+  return reg.sessionId.toLowerCase().startsWith(reg.jobId.toLowerCase()) ? null : reg.jobId;
+};
+
+/** The tooltip line for such a job's row (see `branchedJobOriginalId`). */
+export const branchedJobHint = (originalShortId: string): string =>
+  `This background job now runs a /branch copy, not the session it was started as; the original is ${originalShortId}. ` +
+  'Claude Code keeps the original\'s id and may show its title here (anthropics/claude-code#116534).';
+
+/**
  * `claude attach <id>` under the session's own account, spelled like the
  * resume command (`formatResumeCommand`): the anchor with
  * `CLAUDE_CONFIG_DIR` unset, any other account with it set explicitly. Both

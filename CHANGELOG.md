@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Sessions: **a background job that now runs a `/branch` copy is marked.** After `/branch` inside a `claude --bg` session, Claude Code keeps the job's original short id but runs the branch, and the two sessions' titles leak into each other (anthropics/claude-code#116534), so the row looked like the original. Its badge now reads `BG ⑂`, and the tooltip says it runs a /branch copy and names the original's short id. Detected when the registration's job id is not the start of its session id: 1 of 17 background registrations on one machine when measured. Tested with unit tests of the rule and of the live join, viewer included.
+
 ## 1.0.103
 
 - Fix: **findings of a second-model review of 1.0.103** (Codex on remote access, replies, the archive, the status hooks and the search index; cubic on the UI overhaul and link search), fixed before the release:
