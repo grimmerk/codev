@@ -268,7 +268,7 @@ created on demand, and symlinking `memory/` is refused outright.
 
 **Verified 2026-07-09:** Claude Code follows symlinks for both `skills/<name>` entries
 and the global `CLAUDE.md` — a work-account `-p` probe listed the symlinked
-`fireflies-repos` skill and had the symlinked CLAUDE.md's rules in context. So the
+skill (a private one, name omitted) and had the symlinked CLAUDE.md's rules in context. So the
 symlink mechanism above is confirmed viable; the remaining Batch 3 work is UX
 (share checkboxes / `codev account share`), not feasibility.
 
