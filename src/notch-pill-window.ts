@@ -25,9 +25,7 @@ import { BrowserWindow, screen } from 'electron';
 
 import {
   attentionEntries,
-  looksNotched,
-  pickPillDisplay,
-  pillBounds,
+  pillPlacement,
   pillTitle,
   pillView,
   type PillView,
@@ -194,10 +192,9 @@ export class NotchPill {
   private place(): void {
     const win = this.win;
     if (!win || win.isDestroyed()) return;
-    const display = pickPillDisplay(screen.getAllDisplays(), screen.getPrimaryDisplay());
-    const b = pillBounds(display, PILL_WINDOW_SIZE);
-    win.setBounds(b);
-    win.webContents.send('notch-pill-placement', { notched: looksNotched(display) });
+    const { bounds, notched } = pillPlacement(screen.getPrimaryDisplay(), PILL_WINDOW_SIZE);
+    win.setBounds(bounds);
+    win.webContents.send('notch-pill-placement', { notched });
   }
 
   private create(): void {

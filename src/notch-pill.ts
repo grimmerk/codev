@@ -187,14 +187,6 @@ export const looksNotched = (d: DisplayLike): boolean =>
   !!d.internal && menuBarHeight(d) >= NOTCH_MENU_BAR_MIN;
 
 /**
- * The display the pill goes on: the built-in display when it has a notch
- * (the pill sits right under it), otherwise the main display (the one with
- * the menu bar, `screen.getPrimaryDisplay()`).
- */
-export const pickPillDisplay = <D extends DisplayLike>(displays: D[], primary: D): D =>
-  displays.find(looksNotched) ?? primary;
-
-/**
  * The pill window's bounds on `d`: horizontally centred (the notch is at the
  * centre of the display), its top edge right under the menu bar. On a
  * built-in display it is never higher than BUILT_IN_SAFE_TOP, so a hidden
@@ -210,3 +202,19 @@ export const pillBounds = (d: DisplayLike, size: { width: number; height: number
     height: size.height,
   };
 };
+
+/**
+ * Where the pill goes, given the main display (the one with the menu bar,
+ * `screen.getPrimaryDisplay()`). It always goes on the main display, where
+ * the user is looking: with an external monitor as main, a notched laptop
+ * screen beside it is not where the eye is (grimmerk/codev#245). When the
+ * main display is itself a notched built-in one, the pill sits under the
+ * notch and is drawn as the notch grown down (`notched`).
+ */
+export const pillPlacement = (
+  primary: DisplayLike,
+  size: { width: number; height: number },
+): { bounds: Rect; notched: boolean } => ({
+  bounds: pillBounds(primary, size),
+  notched: looksNotched(primary),
+});

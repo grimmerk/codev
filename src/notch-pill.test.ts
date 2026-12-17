@@ -7,8 +7,8 @@ import {
   type DisplayLike,
   looksNotched,
   MAX_PILL_ITEMS,
-  pickPillDisplay,
   pillBounds,
+  pillPlacement,
   pillLabel,
   pillTitle,
   pillView,
@@ -174,13 +174,24 @@ describe('display choice and position', () => {
     expect(looksNotched({ ...external, workArea: { ...external.workArea, y: -160 } })).toBe(false);
   });
 
-  it('prefers the notched built-in display even when an external one is main', () => {
-    expect(pickPillDisplay([external, notchedBuiltIn], external)).toBe(notchedBuiltIn);
+  it('goes on the main display even when a notched built-in one is beside it', () => {
+    // grimmerk/codev#245: an external monitor is main, the MacBook lid is open.
+    const p = pillPlacement(external, { width: 380, height: 200 });
+    expect(p.bounds.x).toBeGreaterThanOrEqual(external.bounds.x);
+    expect(p.bounds.x + p.bounds.width).toBeLessThanOrEqual(
+      external.bounds.x + external.bounds.width,
+    );
+    expect(p.bounds.y).toBe(-176);
+    expect(p.notched).toBe(false);
   });
 
-  it('uses the main display when no display has a notch (lid closed, older Mac)', () => {
-    expect(pickPillDisplay([external], external)).toBe(external);
-    expect(pickPillDisplay([oldBuiltIn, external], external)).toBe(external);
+  it('sits under the notch, notch-styled, when the notched MacBook is main', () => {
+    expect(pillPlacement(notchedBuiltIn, { width: 380, height: 200 })).toEqual({
+      bounds: { x: 566, y: 38, width: 380, height: 200 },
+      notched: true,
+    });
+    // An older built-in display as main: under its menu bar, floating style.
+    expect(pillPlacement(oldBuiltIn, { width: 380, height: 200 }).notched).toBe(false);
   });
 
   it('centres under the menu bar, in the display’s own coordinates', () => {
