@@ -549,15 +549,20 @@ const onBlur = (event: any) => {
   hideSwitcherWindow();
 };
 
-// A switch or launch script killed by its 5 s timeout (switch-notice.ts).
+// A switch or launch script killed by its timeout (switch-notice.ts).
 // Shown in the window's banner at once when the window is on screen; in
 // Menu Bar mode it hid when the row was chosen, so the notice waits for the
 // next time it opens (and is dropped if that is minutes away).
 const pendingSwitchNotice = createPendingNotice();
-setSwitchKilledListener((message) => {
+setSwitchKilledListener((message, opts) => {
   const window = getSwitcherWindow();
   if (window && window.isVisible() && !window.isMinimized()) {
     window.webContents.send('switch-notice', message);
+  } else if (opts?.late && Notification.isSupported()) {
+    // A script killed by its timeout reports 5–10 s after the row was
+    // chosen; a held banner would wait for the next time the window opens,
+    // and the failed switch would look like nothing happened.
+    new Notification({ title: 'Switch did not finish', body: message, silent: true }).show();
   } else {
     pendingSwitchNotice.hold(message);
   }

@@ -132,7 +132,7 @@ export interface SwitchSnapshot {
    *
    * Only the `osascript` callbacks report this (`error.killed`): the
    * resume launches of iTerm2, Ghostty and Terminal.app, and the Ghostty
-   * and Terminal.app switches, which run with a 5 s timeout. The iTerm2
+   * and Terminal.app switches, which run with a timeout (10 s and 5 s). The iTerm2
    * switch has no timeout to be killed by. The cmux paths never set it:
    * the cmux resume is timed around a promise that does not hand over its
    * error, and the cmux switch discards its CLI errors. So `false` on a

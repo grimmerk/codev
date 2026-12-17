@@ -1,7 +1,8 @@
 /**
  * Telling the user that a terminal script was cut short. The Ghostty and
  * Terminal.app switch scripts, and the scripts that launch a session in
- * iTerm2, Ghostty or Terminal.app, run with a 5 s timeout; when it fires,
+ * iTerm2, Ghostty or Terminal.app, run with a timeout (`scriptTimeoutS`:
+ * 10 s for the Ghostty switch, 5 s for the rest); when it fires,
  * the command is killed and, until now, CodeV gave no feedback. (The iTerm2
  * switch runs without a timeout, so it never reports here.) This module
  * carries that one fact from the `osascript` callback to whoever shows it
@@ -17,9 +18,49 @@
  *
  * No Electron imports, and nothing here throws into the switch path.
  */
+import * as os from 'os';
 
 /** The `timeout` of the terminal scripts' `exec` calls, in seconds. */
 export const SWITCH_SCRIPT_TIMEOUT_S = 5;
+
+/**
+ * The Ghostty switch script's timeout, in seconds. Measured over 85 Ghostty
+ * switches (switch-timing.jsonl, 2026-12-10 to 12-18): the `osascript` run
+ * took 3.0 s at the median and 5.0 s at p90; 16 were killed at 5 s, all
+ * while the load average was 36–104 on 10 cores, and switches that finished
+ * under that load took up to 4.4 s. Ghostty answers AppleScript slowly when
+ * the machine is saturated, so 5 s cut off switches that were about to
+ * land. The script runs in a child process: a longer wait blocks nothing.
+ */
+export const GHOSTTY_SWITCH_TIMEOUT_S = 10;
+
+/** The timeout, in seconds, of the script that `kind` runs in `terminal`. */
+export const scriptTimeoutS = (terminal: string | undefined, kind: SwitchNoticeKind = 'switch'): number =>
+  kind === 'switch' && terminal?.toLowerCase() === 'ghostty' ? GHOSTTY_SWITCH_TIMEOUT_S : SWITCH_SCRIPT_TIMEOUT_S;
+
+/** The 1-minute load average and the core count, when they are known. */
+export interface LoadFacts {
+  load1: number;
+  ncpu: number;
+}
+
+/** Above this many runnable processes per core, the machine is called busy. */
+export const BUSY_LOAD_PER_CPU = 1.5;
+
+/** ` — the system is busy (load 44 on 10 cores)`, or '' when it is not busy or unknown. */
+export const busyNote = (load?: LoadFacts | null): string => {
+  if (!load || !(load.ncpu > 0) || !Number.isFinite(load.load1)) return '';
+  if (load.load1 / load.ncpu < BUSY_LOAD_PER_CPU) return '';
+  return ` — the system is busy (load ${Math.round(load.load1)} on ${load.ncpu} cores)`;
+};
+
+const currentLoad = (): LoadFacts | null => {
+  try {
+    return { load1: os.loadavg()[0], ncpu: os.cpus().length };
+  } catch {
+    return null;
+  }
+};
 
 const DISPLAY_NAMES: Record<string, string> = {
   ghostty: 'Ghostty',
@@ -45,17 +86,29 @@ export type SwitchNoticeKind = 'switch' | 'launch';
 export const switchKilledMessage = (
   terminal?: string,
   kind: SwitchNoticeKind = 'switch',
+  load?: LoadFacts | null,
 ): string => {
   const name = terminal ? DISPLAY_NAMES[terminal.toLowerCase()] ?? terminal : 'The terminal';
+  const s = scriptTimeoutS(terminal, kind);
+  const busy = busyNote(load);
   return kind === 'launch'
-    ? `${name} took more than ${SWITCH_SCRIPT_TIMEOUT_S} s to answer. The session may still be opening — check before trying again.`
-    : `${name} did not answer within ${SWITCH_SCRIPT_TIMEOUT_S} s; the switch may not have completed. The machine may be busy.`;
+    ? `${name} took more than ${s} s to answer${busy}. The session may still be opening — check before trying again.`
+    : busy
+      ? `${name} did not answer within ${s} s${busy}; the switch may not have completed.`
+      : `${name} did not answer within ${s} s; the switch may not have completed. The machine may be busy.`;
 };
 
-let listener: ((message: string) => void) | null = null;
+/**
+ * `late`: the notice arrives seconds after the row was chosen (a script
+ * killed by its timeout), when a Menu Bar mode window has long been hidden
+ * — main shows it as a system notification then, so it is not missed.
+ */
+export type SwitchNoticeListener = (message: string, opts?: { late?: boolean }) => void;
+
+let listener: SwitchNoticeListener | null = null;
 
 /** main.ts registers the one place a notice goes to. */
-export const setSwitchKilledListener = (fn: ((message: string) => void) | null): void => {
+export const setSwitchKilledListener = (fn: SwitchNoticeListener | null): void => {
   listener = fn;
 };
 
@@ -68,10 +121,12 @@ export const noteSwitchKilled = (
   error: unknown,
   terminal?: string,
   kind: SwitchNoticeKind = 'switch',
+  /** The load to report; read from the OS when not given (tests pass it). */
+  load?: LoadFacts | null,
 ): void => {
   try {
     if (!error || (error as { killed?: unknown }).killed !== true) return;
-    listener?.(switchKilledMessage(terminal, kind));
+    listener?.(switchKilledMessage(terminal, kind, load === undefined ? currentLoad() : load), { late: true });
   } catch {
     // A notice that cannot be shown must not disturb the switch path.
   }

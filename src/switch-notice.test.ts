@@ -6,6 +6,9 @@ import {
   createPendingNotice,
   noteSwitchKilled,
   noteSwitchMissed,
+  busyNote,
+  GHOSTTY_SWITCH_TIMEOUT_S,
+  scriptTimeoutS,
   setSwitchKilledListener,
   SWITCH_NOTICE_TTL_MS,
   switchKilledMessage,
@@ -16,7 +19,10 @@ import {
 describe('switchKilledMessage', () => {
   it('names the terminal and the timeout', () => {
     expect(switchKilledMessage('Ghostty')).toBe(
-      'Ghostty did not answer within 5 s; the switch may not have completed. The machine may be busy.',
+      'Ghostty did not answer within 10 s; the switch may not have completed. The machine may be busy.',
+    );
+    expect(switchKilledMessage('Terminal.app')).toBe(
+      'Terminal.app did not answer within 5 s; the switch may not have completed. The machine may be busy.',
     );
     expect(switchKilledMessage('Ghostty', 'switch')).toBe(switchKilledMessage('Ghostty'));
     expect(switchKilledMessage('ghostty')).toMatch(/^Ghostty did not answer/);
@@ -27,6 +33,17 @@ describe('switchKilledMessage', () => {
   it('does not claim a killed switch did nothing, or invite a retry', () => {
     // The script may have activated the terminal before it was killed.
     expect(switchKilledMessage('Ghostty')).not.toMatch(/cancel|try again/i);
+  });
+
+  it('says how busy the machine was, when it was busy', () => {
+    expect(switchKilledMessage('ghostty', 'switch', { load1: 44.2, ncpu: 10 })).toBe(
+      'Ghostty did not answer within 10 s — the system is busy (load 44 on 10 cores); the switch may not have completed.',
+    );
+    expect(switchKilledMessage('ghostty', 'launch', { load1: 44.2, ncpu: 10 })).toMatch(
+      /^Ghostty took more than 5 s to answer — the system is busy \(load 44 on 10 cores\)\. The session may still be opening/,
+    );
+    // Not busy: the plain wording.
+    expect(switchKilledMessage('ghostty', 'switch', { load1: 4, ncpu: 10 })).toBe(switchKilledMessage('ghostty'));
   });
 
   it('says a killed launch may still be opening, under the labels the launch path passes', () => {
@@ -41,6 +58,32 @@ describe('switchKilledMessage', () => {
   });
 });
 
+describe('script timeouts', () => {
+  it('gives the Ghostty switch longer than every other script', () => {
+    expect(scriptTimeoutS('ghostty', 'switch')).toBe(GHOSTTY_SWITCH_TIMEOUT_S);
+    expect(scriptTimeoutS('Ghostty')).toBe(GHOSTTY_SWITCH_TIMEOUT_S);
+    expect(GHOSTTY_SWITCH_TIMEOUT_S).toBeGreaterThan(5);
+    expect(scriptTimeoutS('ghostty', 'launch')).toBe(5);
+    expect(scriptTimeoutS('Terminal.app', 'switch')).toBe(5);
+    expect(scriptTimeoutS(undefined)).toBe(5);
+  });
+});
+
+describe('busyNote', () => {
+  it('speaks only above 1.5 runnable processes per core', () => {
+    expect(busyNote({ load1: 15, ncpu: 10 })).toBe(' — the system is busy (load 15 on 10 cores)');
+    expect(busyNote({ load1: 14.9, ncpu: 10 })).toBe('');
+    expect(busyNote({ load1: 103.79, ncpu: 10 })).toBe(' — the system is busy (load 104 on 10 cores)');
+  });
+
+  it('says nothing when the load is unknown', () => {
+    expect(busyNote(null)).toBe('');
+    expect(busyNote(undefined)).toBe('');
+    expect(busyNote({ load1: 50, ncpu: 0 })).toBe('');
+    expect(busyNote({ load1: Number.NaN, ncpu: 10 })).toBe('');
+  });
+});
+
 describe('noteSwitchKilled', () => {
   afterEach(() => setSwitchKilledListener(null));
 
@@ -52,15 +95,23 @@ describe('noteSwitchKilled', () => {
 
   it('reports a command that its timeout killed', () => {
     const got = collect();
-    noteSwitchKilled(Object.assign(new Error('killed'), { killed: true }), 'Ghostty');
+    noteSwitchKilled(Object.assign(new Error('killed'), { killed: true }), 'Ghostty', 'switch', null);
     expect(got).toEqual([switchKilledMessage('Ghostty')]);
+  });
+
+  it('marks a killed script as late, with the load it read', () => {
+    const got: { m: string; late?: boolean }[] = [];
+    setSwitchKilledListener((m, opts) => got.push({ m, late: opts?.late }));
+    noteSwitchKilled(Object.assign(new Error('killed'), { killed: true }), 'Ghostty', 'switch', { load1: 60, ncpu: 10 });
+    expect(got).toEqual([{ m: switchKilledMessage('Ghostty', 'switch', { load1: 60, ncpu: 10 }), late: true }]);
+    expect(got[0].m).toMatch(/load 60 on 10 cores/);
   });
 
   it('reports a killed launch with the launch wording', () => {
     const got = collect();
     const killed = Object.assign(new Error('killed'), { killed: true });
-    noteSwitchKilled(killed, 'ghostty', 'launch');
-    noteSwitchKilled(killed, 'ghostty', 'switch');
+    noteSwitchKilled(killed, 'ghostty', 'launch', null);
+    noteSwitchKilled(killed, 'ghostty', 'switch', null);
     expect(got).toEqual([
       switchKilledMessage('ghostty', 'launch'),
       switchKilledMessage('ghostty', 'switch'),
