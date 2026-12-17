@@ -50,9 +50,10 @@ export interface KeyLike {
  * Does `r` in the Sessions search box open the quick reply under the
  * selected row? Only when it cannot be typing:
  * - the box is empty — with text in it, `r` is the next letter of a search;
- * - a row is selected by the keyboard (↑↓), not just under the mouse — a
- *   pointer resting on the list would otherwise turn the first letter of a
- *   search ("review…") into a reply box;
+ * - the selected row was picked by the keyboard (↑↓, PageUp/PageDown) and
+ *   nothing has moved the selection since — a row under a resting pointer,
+ *   or one a click selected, does not count, or the first letter of a
+ *   search ("review…") would open a reply box;
  * - the row is a session that can be replied to (not a process with no
  *   session id, not an expired session whose transcript is gone);
  * - no modifier (⇧R is a capital R someone is typing).
@@ -61,15 +62,22 @@ export const quickReplyKeyOpens = (facts: {
   e: KeyLike;
   searchText: string;
   selectedIndex: number;
-  selectedByPointer: boolean;
+  pickedByKeyboard: boolean;
   replyable: boolean;
 }): boolean => {
   const { e } = facts;
   if (e.key !== 'r' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing) return false;
   if (facts.searchText !== '') return false;
-  if (facts.selectedIndex < 0 || facts.selectedByPointer) return false;
+  if (facts.selectedIndex < 0 || !facts.pickedByKeyboard) return false;
   return facts.replyable;
 };
+
+/**
+ * The text the box should hold after `sent` was delivered: empty when it
+ * still holds exactly what was sent, otherwise what the person typed while
+ * the reply was on its way (it is not the reply, so it is not cleared).
+ */
+export const textAfterSent = (current: string, sent: string): string => (current === sent ? '' : current);
 
 /**
  * A key in the quick reply's box: Enter sends, ⇧Enter (or ⌥Enter) is a new
@@ -77,8 +85,11 @@ export const quickReplyKeyOpens = (facts: {
  * closes it (the text stays as a draft), anything else types.
  */
 export const quickReplyKey = (e: KeyLike): 'send' | 'newline' | 'close' | 'type' => {
+  // An input method's own keys first: its Esc cancels the composition and
+  // its Enter picks a candidate; neither is ours.
+  if (e.isComposing) return 'type';
   if (e.key === 'Escape') return 'close';
-  if (e.key !== 'Enter' || e.isComposing) return 'type';
+  if (e.key !== 'Enter') return 'type';
   // The same rule as the conversation view's reply box.
   return e.shiftKey || e.altKey ? 'newline' : 'send';
 };

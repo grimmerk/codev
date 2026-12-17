@@ -9,7 +9,7 @@
  */
 import { FC, useCallback, useEffect, useRef, useState } from 'react';
 
-import { confirmExtra, pendingActionLabel, quickReplyKey, replyStep } from './reply-sender';
+import { confirmExtra, pendingActionLabel, quickReplyKey, replyStep, textAfterSent } from './reply-sender';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -26,7 +26,10 @@ export interface ReplySender {
   pending: ReplyResult | null;
   /** The last answer, shown under the box. */
   outcome: ReplyResult | null;
-  /** Send `text`; resolves with the answer, or null when nothing was sent. */
+  /**
+   * Send `text`; resolves with the answer, or null when nothing was sent.
+   * On `ok` the caller sets its box to `textAfterSent(box, text)`.
+   */
   send: (
     text: string,
     extra?: Pick<ReplyTarget, 'confirmBusy' | 'resumeIfNotRunning'>,
@@ -70,8 +73,9 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
           { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
           text,
         );
-        // Before the alive check: a reply sent after the box closed is still sent.
-        if (result.ok) replyDrafts.clear(target.sessionId);
+        // Before the alive check: a reply sent after the box closed is still
+        // sent. A draft typed while it was on its way is not this reply: kept.
+        if (result.ok) replyDrafts.set(target.sessionId, textAfterSent(replyDrafts.get(target.sessionId), text));
         if (!alive.current) return result;
         const step = replyStep(result);
         if (step.kind === 'pending') {
@@ -150,7 +154,7 @@ export const ReplyPendingBar: FC<{
       alignItems: 'center',
       gap: '8px',
       background: STATE.warn.bg,
-      border: '1px solid #a07020',
+      border: `1px solid ${STATE.warn.line}`,
       borderRadius: RADIUS.control,
       padding: '6px 8px',
       marginBottom: '6px',
@@ -194,8 +198,8 @@ export const QuickReply: FC<{
     setTimeout(() => boxRef.current?.focus(), 0);
   }, [target.sessionId]);
 
-  const afterSend = (result: ReplyResult | null) => {
-    if (result?.ok) setText('');
+  const afterSend = (sent: string) => (result: ReplyResult | null) => {
+    if (result?.ok) setText((cur) => textAfterSent(cur, sent));
     boxRef.current?.focus();
   };
 
@@ -211,7 +215,7 @@ export const QuickReply: FC<{
         <ReplyPendingBar
           pending={sender.pending}
           sending={sender.sending}
-          onConfirm={() => void sender.confirmPending(text).then(afterSend)}
+          onConfirm={() => void sender.confirmPending(text).then(afterSend(text))}
           onCancel={sender.cancelPending}
         />
       )}
@@ -220,8 +224,9 @@ export const QuickReply: FC<{
         <textarea
           ref={boxRef}
           value={text}
+          aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
-          placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes)`}
+          placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
             replyDrafts.set(target.sessionId, e.target.value);
@@ -247,7 +252,7 @@ export const QuickReply: FC<{
               else onClose();
             } else if (action === 'send') {
               e.preventDefault();
-              void sender.send(text).then(afterSend);
+              void sender.send(text).then(afterSend(text));
             }
           }}
           style={{
@@ -264,7 +269,7 @@ export const QuickReply: FC<{
           }}
         />
         <button
-          onClick={() => void sender.send(text).then(afterSend)}
+          onClick={() => void sender.send(text).then(afterSend(text))}
           disabled={sender.sending || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >

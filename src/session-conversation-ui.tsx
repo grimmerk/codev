@@ -22,6 +22,7 @@ import remarkGfm from 'remark-gfm';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
+import { textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -614,19 +615,20 @@ export const SessionConversation: FC<{
     setJumpPending(false);
   };
 
-  const afterSend = (result: { ok: boolean } | null) => {
+  // What was typed while the reply was on its way stays (textAfterSent).
+  const afterSend = (sent: string) => (result: { ok: boolean } | null) => {
     if (!alive.current) return;
     if (result?.ok) {
-      setReply('');
+      setReply((cur) => textAfterSent(cur, sent));
       stickToBottom.current = true;
     }
     replyRef.current?.focus();
   };
   const send = () => {
     if (target.expired) return;
-    void sender.send(reply).then(afterSend);
+    void sender.send(reply).then(afterSend(reply));
   };
-  const confirmPending = () => void sender.confirmPending(reply).then(afterSend);
+  const confirmPending = () => void sender.confirmPending(reply).then(afterSend(reply));
 
   // Hidden without memsaga, and for a session it recorded nothing for.
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);

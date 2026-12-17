@@ -952,10 +952,16 @@ function SwitcherApp() {
   // left set by a hover could swallow the next selection change that was not
   // a hover (one from a timeout, say), and the open row would not follow it.
   const hoverSelectRef = useRef(-1);
-  // Was the current selection made by the mouse? Unlike hoverSelectRef it
-  // stays set until the keyboard selects: `r` opens the quick reply only on
-  // a row the keyboard chose (reply-sender.ts, quickReplyKeyOpens).
-  const selectedByPointerRef = useRef(false);
+  // The index ↑↓ / PageUp / PageDown last selected, or -1 once anything
+  // else changed the selection (a hover, a click on a header, a search, a
+  // fold): `r` opens the quick reply only on a row the keyboard chose
+  // (reply-sender.ts, quickReplyKeyOpens). Set where the keys compute the
+  // index, cleared by the effect below — not by each pointer handler, which
+  // a new one would forget.
+  const keyboardIndexRef = useRef(-1);
+  useEffect(() => {
+    if (keyboardIndexRef.current !== selectedSessionIndex) keyboardIndexRef.current = -1;
+  }, [selectedSessionIndex]);
   // The quick reply (`r`): a box under one rendered row (by `sessionRowKey`).
   const [quickReply, setQuickReply] = useState<IdentityTarget | null>(null);
   // Is its row on screen in THIS render? Set while the rows are built; a box
@@ -2047,7 +2053,7 @@ function SwitcherApp() {
     }
     pointerAnchorRef.current = { x: e.clientX, y: e.clientY };
     hoverSelectRef.current = index;
-    selectedByPointerRef.current = true;
+    keyboardIndexRef.current = -1;
     setSelectedSessionIndex(index);
   };
 
@@ -4306,7 +4312,6 @@ function SwitcherApp() {
                   focusOpenLayer();
                   return;
                 }
-                if (/^(Arrow(Up|Down)|Page(Up|Down))$/.test(e.key)) selectedByPointerRef.current = false;
                 // `r`: reply to the selected row without opening it — only
                 // when the key cannot be typing (reply-sender.ts).
                 if (
@@ -4321,7 +4326,7 @@ function SwitcherApp() {
                     },
                     searchText: sessionSearchValue,
                     selectedIndex: selectedSessionIndex,
-                    selectedByPointer: selectedByPointerRef.current,
+                    pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
                     replyable: (() => {
                       const s = displayedSessions[selectedSessionIndex];
                       return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
@@ -4375,6 +4380,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.min(i + 1, displayedSessions.length - 1);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });
@@ -4382,6 +4388,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = i <= 0 ? -1 : i - 1;
+                    keyboardIndexRef.current = next;
                     if (next >= 0) {
                       setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     }
@@ -4391,6 +4398,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.min(i + 5, displayedSessions.length - 1);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });
@@ -4398,6 +4406,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.max(i - 5, 0);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });

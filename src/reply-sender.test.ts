@@ -6,6 +6,7 @@ import {
   quickReplyKey,
   quickReplyKeyOpens,
   replyStep,
+  textAfterSent,
   type KeyLike,
 } from './reply-sender';
 
@@ -22,7 +23,7 @@ const facts = (over: Partial<Parameters<typeof quickReplyKeyOpens>[0]> = {}) => 
   e: key('r'),
   searchText: '',
   selectedIndex: 3,
-  selectedByPointer: false,
+  pickedByKeyboard: true,
   replyable: true,
   ...over,
 });
@@ -38,8 +39,8 @@ describe('quickReplyKeyOpens: `r` never steals typing', () => {
     expect(quickReplyKeyOpens(facts({ searchText: ' ' }))).toBe(false);
   });
 
-  it('types when the row is only under the mouse, or nothing is selected', () => {
-    expect(quickReplyKeyOpens(facts({ selectedByPointer: true }))).toBe(false);
+  it('types when the row was not picked by the keyboard (mouse, click), or nothing is selected', () => {
+    expect(quickReplyKeyOpens(facts({ pickedByKeyboard: false }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ selectedIndex: -1 }))).toBe(false);
   });
 
@@ -67,8 +68,15 @@ describe('quickReplyKey: the keys of the quick reply box', () => {
     expect(quickReplyKey(key('Escape'))).toBe('close');
   });
 
-  it('an IME Enter picks a candidate, it does not send', () => {
+  it('an IME Enter picks a candidate and an IME Esc cancels it: neither sends nor closes', () => {
     expect(quickReplyKey(key('Enter', { isComposing: true }))).toBe('type');
+    expect(quickReplyKey(key('Escape', { isComposing: true }))).toBe('type');
+  });
+
+  it('after a send, keeps what was typed meanwhile and clears only the sent text', () => {
+    expect(textAfterSent('fix the test', 'fix the test')).toBe('');
+    expect(textAfterSent('fix the test\nand the docs', 'fix the test')).toBe('fix the test\nand the docs');
+    expect(textAfterSent('', 'fix the test')).toBe('');
   });
 
   it('letters, including r, are typed', () => {

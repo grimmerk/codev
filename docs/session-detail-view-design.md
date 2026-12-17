@@ -223,13 +223,18 @@ takes only a target (session id, project, account, title), so it can move into a
 panel as it is. Drafts are shared with the view (`reply-drafts.ts`).
 
 When `r` opens the box rather than typing an `r` (`quickReplyKeyOpens`): the search box
-is empty, a row is selected **by the keyboard** — a row under a resting mouse pointer
-does not count, or the first letter of a search would open a box — the row is a session
+is empty, a row is selected **by the keyboard** — a row under a resting mouse pointer or
+one a click selected does not count, or the first letter of a search would open a box —
+the row is a session
 that can be replied to (not a process without a session id, not an expired session), and
 no modifier or input-method composition is active. In the box, every key stays in the
 box (Tab does not switch tabs, ⌘D does not pin); `Enter` sends, `⇧Enter` / `⌥Enter` is a
 new line, `Esc` first dismisses a pending question, then closes the box and returns focus
-to the search box. The box closes when its row leaves the list (a search, a fold, a
+to the search box; an input method's Esc and Enter stay with the input method. After a
+send, both boxes clear only the text that was sent (`textAfterSent`): what was typed
+while it was on its way stays, in the box and in the draft. A row counts as picked by
+the keyboard while the index ↑↓ / PageUp / PageDown chose is still the selection; any
+other change of selection (a hover, a click on a header, a search, a fold) clears that. The box closes when its row leaves the list (a search, a fold, a
 refresh).
 
 ## Memory changes (memsaga)
