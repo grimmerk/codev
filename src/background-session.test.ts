@@ -51,6 +51,9 @@ describe('branchedJobOriginalId', () => {
     expect(branchedJobOriginalId({ sessionId: BRANCH })).toBeNull();
     expect(branchedJobOriginalId({ jobId: '', sessionId: BRANCH })).toBeNull();
     expect(branchedJobOriginalId({ jobId: 'a"; rm', sessionId: BRANCH })).toBeNull();
+    // Not a session id's short form: a name, or too short to say anything.
+    expect(branchedJobOriginalId({ jobId: 'nightly-job', sessionId: BRANCH })).toBeNull();
+    expect(branchedJobOriginalId({ jobId: 'e97', sessionId: BRANCH })).toBeNull();
   });
 });
 

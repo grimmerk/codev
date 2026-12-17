@@ -21,6 +21,7 @@
  * Pure: no fs, no Electron, so every caller shares one answer.
  */
 import { shellQuote } from './cli/session-identity';
+import { matchesSessionId } from './cli/session-identity-fields';
 
 /** The registration `kind` of a `claude --bg` session. */
 export const BACKGROUND_KIND = 'bg';
@@ -58,10 +59,19 @@ export const attachIdOf = (reg: { jobId?: string; sessionId: string }): string |
  * original session while it is the branch. Measured 2026-12-18: 1 of 17
  * background registrations on this machine had a `jobId` that is not its
  * `sessionId`'s prefix.
+ *
+ * Only a `jobId` that looks like a session id's short form counts as
+ * evidence: four or more hex characters (hyphens allowed), compared as a
+ * prefix in any letter case — the same rule a typed id follows in search
+ * and in `codev session <id>` (`matchesSessionId`). Anything else (none,
+ * empty, a name, not shell-safe) says nothing about which session the job
+ * runs, so it gives no warning.
  */
 export const branchedJobOriginalId = (reg: { jobId?: string; sessionId: string }): string | null => {
   if (!reg.jobId || !SAFE_ATTACH_ID.test(reg.jobId)) return null;
-  return reg.sessionId.toLowerCase().startsWith(reg.jobId.toLowerCase()) ? null : reg.jobId;
+  const id = reg.jobId.toLowerCase();
+  if (!/^[0-9a-f-]{4,}$/.test(id)) return null;
+  return matchesSessionId(reg.sessionId, id) ? null : reg.jobId;
 };
 
 /** The tooltip line for such a job's row (see `branchedJobOriginalId`). */
