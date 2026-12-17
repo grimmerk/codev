@@ -44,7 +44,16 @@ export interface KeyLike {
   shiftKey: boolean;
   /** An IME is composing: its Enter picks a candidate, it is not ours. */
   isComposing?: boolean;
+  /** 229: the key went to an IME (Chromium may leave `isComposing` unset on it). */
+  keyCode?: number;
 }
+
+/**
+ * Does the key belong to an input method? The repo's one IME rule, the same
+ * as the command palette's (`composing` in command-palette-ui.tsx):
+ * `isComposing`, or `keyCode` 229.
+ */
+export const isImeKey = (e: KeyLike): boolean => !!e.isComposing || e.keyCode === 229;
 
 /**
  * Does `r` in the Sessions search box open the quick reply under the
@@ -66,7 +75,7 @@ export const quickReplyKeyOpens = (facts: {
   replyable: boolean;
 }): boolean => {
   const { e } = facts;
-  if (e.key !== 'r' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing) return false;
+  if (e.key !== 'r' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isImeKey(e)) return false;
   if (facts.searchText !== '') return false;
   if (facts.selectedIndex < 0 || !facts.pickedByKeyboard) return false;
   return facts.replyable;
@@ -87,7 +96,7 @@ export const textAfterSent = (current: string, sent: string): string => (current
 export const quickReplyKey = (e: KeyLike): 'send' | 'newline' | 'close' | 'type' => {
   // An input method's own keys first: its Esc cancels the composition and
   // its Enter picks a candidate; neither is ours.
-  if (e.isComposing) return 'type';
+  if (isImeKey(e)) return 'type';
   if (e.key === 'Escape') return 'close';
   if (e.key !== 'Enter') return 'type';
   // The same rule as the conversation view's reply box.

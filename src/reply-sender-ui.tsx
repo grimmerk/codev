@@ -40,9 +40,10 @@ export interface ReplySender {
 }
 
 /**
- * The send state of one reply box. The caller owns the text: it clears its
- * box when `send` resolves with `ok`. The draft (reply-drafts.ts) is cleared
- * here, even when the box has gone away meanwhile — the reply was sent.
+ * The send state of one reply box. The caller owns the text: when `send`
+ * resolves with `ok`, it sets its box to `textAfterSent(box, sentText)`. The
+ * draft (reply-drafts.ts) gets the same rule here, even when the box has gone
+ * away meanwhile — the reply was sent, and what was typed since is kept.
  */
 export const useReplySender = (target: ReplySenderTarget): ReplySender => {
   const [sending, setSending] = useState(false);
@@ -244,6 +245,7 @@ export const QuickReply: FC<{
               altKey: e.altKey,
               shiftKey: e.shiftKey,
               isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+              keyCode: e.keyCode,
             });
             if (action === 'close') {
               e.preventDefault();

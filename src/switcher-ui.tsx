@@ -4323,6 +4323,7 @@ function SwitcherApp() {
                       altKey: e.altKey,
                       shiftKey: e.shiftKey,
                       isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+                      keyCode: e.keyCode,
                     },
                     searchText: sessionSearchValue,
                     selectedIndex: selectedSessionIndex,

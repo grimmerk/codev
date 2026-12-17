@@ -51,6 +51,8 @@ describe('quickReplyKeyOpens: `r` never steals typing', () => {
     expect(quickReplyKeyOpens(facts({ e: key('r', { ctrlKey: true }) }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('r', { altKey: true }) }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('r', { isComposing: true }) }))).toBe(false);
+    // An IME key Chromium reports by keyCode only.
+    expect(quickReplyKeyOpens(facts({ e: key('r', { keyCode: 229 }) }))).toBe(false);
   });
 
   it('does nothing on a row that cannot be replied to, or for another letter', () => {
@@ -71,6 +73,8 @@ describe('quickReplyKey: the keys of the quick reply box', () => {
   it('an IME Enter picks a candidate and an IME Esc cancels it: neither sends nor closes', () => {
     expect(quickReplyKey(key('Enter', { isComposing: true }))).toBe('type');
     expect(quickReplyKey(key('Escape', { isComposing: true }))).toBe('type');
+    expect(quickReplyKey(key('Enter', { keyCode: 229 }))).toBe('type');
+    expect(quickReplyKey(key('Enter', { keyCode: 13 }))).toBe('send');
   });
 
   it('after a send, keeps what was typed meanwhile and clears only the sent text', () => {

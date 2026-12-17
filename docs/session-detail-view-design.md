@@ -230,7 +230,8 @@ that can be replied to (not a process without a session id, not an expired sessi
 no modifier or input-method composition is active. In the box, every key stays in the
 box (Tab does not switch tabs, ⌘D does not pin); `Enter` sends, `⇧Enter` / `⌥Enter` is a
 new line, `Esc` first dismisses a pending question, then closes the box and returns focus
-to the search box; an input method's Esc and Enter stay with the input method. After a
+to the search box; an input method's Esc and Enter stay with the input method (`isImeKey`: `isComposing`,
+or `keyCode` 229 — the command palette's rule). After a
 send, both boxes clear only the text that was sent (`textAfterSent`): what was typed
 while it was on its way stays, in the box and in the draft. A row counts as picked by
 the keyboard while the index ↑↓ / PageUp / PageDown chose is still the selection; any
