@@ -4826,7 +4826,7 @@ function SwitcherApp() {
                   ['⌘↩', 'Desktop session: resume in a terminal'],
                   ['⌘O', 'conversation'],
                   ['r', 'reply here (empty search, row picked with ↑↓)'],
-                  ['⌘I', 'details'],
+                  ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
                   ['⌘G', 'pin to group / move'],
