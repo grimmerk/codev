@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix: **the notch pill shows on the main display** (the one with the menu bar). With an external monitor as main display and the MacBook lid open, it used to go under the laptop's notch, on the screen you were not looking at. It now always goes on the main display: under the notch, drawn as the notch grown down, when the main display is a notched MacBook screen; under the menu bar, as a floating pill, otherwise. Changing the main display moves it. Tested with unit tests of the placement for both cases (Refs grimmerk/codev#245).
+
 ## 1.0.103
 
 - Fix: **findings of a second-model review of 1.0.103** (Codex on remote access, replies, the archive, the status hooks and the search index; cubic on the UI overhaul and link search), fixed before the release:
