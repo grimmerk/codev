@@ -126,6 +126,8 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
   /** Attach the background session the pending refusal names; the reply stays in the box. */
   const attachPending: ReplySender['attachPending'] = useCallback(async () => {
     const pid = pending?.pid;
+    // After a send that was not confirmed the text may already be there.
+    const maybeDelivered = pending?.via === 'background-unconfirmed';
     setPending(null);
     if (!pid) return;
     try {
@@ -133,7 +135,13 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
       if (alive.current) {
         setOutcome(
           r.ok === true
-            ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
+            ? {
+                ok: true,
+                via: 'attach',
+                message: maybeDelivered
+                  ? 'Attaching it in a new tab — check there whether your message arrived before sending it again.'
+                  : 'Attaching it in a new tab — type there, or send again once the tab is open.',
+              }
             : { ok: false, via: 'error', message: r.message },
         );
       }

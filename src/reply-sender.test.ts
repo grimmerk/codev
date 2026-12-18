@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   confirmExtra,
+  offersAttach,
   pendingActionLabel,
   quickReplyKey,
   quickReplyKeyOpens,
-  offersAttach,
   replyStep,
   sendingLabel,
   textAfterSent,

@@ -625,7 +625,7 @@ const sendBackground = async (
     ok: false,
     via: 'background-unconfirmed',
     message:
-      `Handed to the background session, but delivery was not confirmed: its transcript did not show the message (CodeV waits up to ${HIDDEN_SEND_TIMEOUT_MS / 1000} s, less if Claude Code exits first). Check the session before sending again — a second send could arrive twice.`,
+      `Sent through a hidden claude --resume, but delivery was not confirmed: its transcript did not show the message (CodeV waits up to ${HIDDEN_SEND_TIMEOUT_MS / 1000} s, less if Claude Code exits first). Check the session before sending again — a second send could arrive twice.`,
     pid,
   };
 };
