@@ -60,6 +60,11 @@ export interface SessionListMember {
   recap?: SessionListRecap;
   lastUserMessage?: string;
   lastAssistantMessage?: string;
+  /**
+   * A background session (`claude --bg`) at capture: a restore continues it
+   * with `claude --bg --resume <id>` instead of opening a terminal tab.
+   */
+  background?: boolean;
 }
 
 export interface SessionList {
@@ -67,6 +72,12 @@ export interface SessionList {
   name: string;
   createdAt: string; // ISO
   members: SessionListMember[];
+  /**
+   * `auto`: written by CodeV itself (session-auto-backup.ts) and rotated;
+   * absent for a list a person saved. Only this field drives rotation —
+   * never the name, which can be renamed.
+   */
+  kind?: 'auto';
 }
 
 export interface SessionLists {
@@ -135,6 +146,7 @@ export const normalizeMember = (raw: unknown): SessionListMember | null => {
   if (lastUser) member.lastUserMessage = lastUser;
   const lastAssistant = capText(m.lastAssistantMessage, LIST_TEXT_CAPS.message);
   if (lastAssistant) member.lastAssistantMessage = lastAssistant;
+  if (m.background === true) member.background = true;
   return member;
 };
 
@@ -153,13 +165,15 @@ export const normalizeList = (raw: unknown): SessionList | null => {
       members.push(m);
     }
   }
-  return {
+  const list: SessionList = {
     id: l.id,
     name: capText(l.name, LIST_TEXT_CAPS.name) || 'untitled',
     createdAt:
       typeof l.createdAt === 'string' ? l.createdAt : new Date(0).toISOString(),
     members,
   };
+  if (l.kind === 'auto') list.kind = 'auto';
+  return list;
 };
 
 /** Coerce unknown JSON into valid SessionLists (drops malformed entries). */

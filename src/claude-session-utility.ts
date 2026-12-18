@@ -21,6 +21,7 @@ import {
 import {
   cdAndResume,
   createTranscriptIndex,
+  formatBackgroundResumeCommand,
   formatResumeCommand,
   isLiveTranscript,
   isSessionId,
@@ -2891,7 +2892,68 @@ export interface OpenListMember {
   project: string;
   accountLabel?: string;
   title?: string;
+  /** Captured as a background session (`claude --bg`): reopened as one. */
+  background?: boolean;
 }
+
+/**
+ * `cd <project> && claude --bg --resume <id>` under the session's own
+ * account (the same account and memory rules as every other resume).
+ */
+export const buildBackgroundResumeLine = (
+  sessionId: string,
+  projectPath: string,
+  accountLabel?: string,
+): string => {
+  const { configDirEnv, account } = resumeAccountFor(sessionId, accountLabel);
+  return cdAndResume(
+    projectPath,
+    formatBackgroundResumeCommand(sessionId, configDirEnv, memoryArgFor(account, projectPath)),
+  );
+};
+
+/**
+ * Run a background resume with no terminal: `--bg` prints the job id and
+ * returns. A non-zero exit (a bad id, a refused account) is a launch failure.
+ */
+const runBackgroundResume = (line: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const { execFile } = require('child_process');
+    execFile(
+      '/bin/sh',
+      ['-c', line],
+      { timeout: 30000, env: process.env },
+      (err: Error | null, _stdout: string, stderr: string) => {
+        if (err) {
+          reject(new Error(`${err.message}${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
+          return;
+        }
+        resolve();
+      },
+    );
+  });
+
+export interface LaunchListMemberDeps {
+  openInTerminal: (m: OpenListMember) => Promise<void>;
+  runBackground: (line: string) => Promise<void>;
+  backgroundLine: (m: OpenListMember) => string;
+}
+
+/**
+ * One member: a background member is continued in the background
+ * (`claude --bg --resume`), anything else opens in the terminal as before.
+ */
+export const launchListMember = async (
+  m: OpenListMember,
+  deps: LaunchListMemberDeps,
+): Promise<'background' | 'terminal'> => {
+  if (m.background === true) {
+    await deps.runBackground(deps.backgroundLine(m));
+    return 'background';
+  }
+  await deps.openInTerminal(m);
+  return 'terminal';
+};
 
 export interface OpenListMembersResult {
   opened: string[];
@@ -2982,16 +3044,21 @@ export const openSessionListMembers = async (
     membersInFlight.add(id);
     try {
       if (result.opened.length > 0) await sleep(staggerMs);
-      await openSession(
-        id,
-        m.project,
-        false,
-        undefined,
-        terminalApp,
-        terminalMode,
-        m.title,
-        m.accountLabel,
-      );
+      await launchListMember(m, {
+        openInTerminal: (x) =>
+          openSession(
+            x.sessionId,
+            x.project,
+            false,
+            undefined,
+            terminalApp,
+            terminalMode,
+            x.title,
+            x.accountLabel,
+          ),
+        runBackground: runBackgroundResume,
+        backgroundLine: (x) => buildBackgroundResumeLine(x.sessionId, x.project, x.accountLabel),
+      });
       result.opened.push(id);
       // Long enough for the new process to write its registration.
       setTimeout(() => membersInFlight.delete(id), 10000);
