@@ -27,6 +27,14 @@ import {
   identityFieldValue,
   SessionIdentity,
 } from './cli/session-identity-fields';
+import {
+  detailRowKey,
+  formatDetailLines,
+  isCopyAllKey,
+  linesLabel,
+  markedRows,
+  toggleMark,
+} from './detail-copy';
 import { ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
@@ -157,8 +165,18 @@ const SessionDetail: FC<{
    * the host can do that (#142 C1).
    */
   onShowSession?: (sessionId: string) => void;
-}> = ({ identity, onCopy, activeIndex, onActiveIndex, onShowSession }) => {
+  /**
+   * Multi-line copy (overlay only): the marked rows' keys. Set → Space marks
+   * the focused row and Enter copies the marked ones (detail-copy.ts).
+   */
+  marked?: ReadonlySet<string>;
+  onToggleMark?: (row: DetailRow) => void;
+  onCopyMarked?: () => void;
+  /** Rows to flash "copied" on after a multi-line copy. */
+  flashKeys?: ReadonlySet<string>;
+}> = ({ identity, onCopy, activeIndex, onActiveIndex, onShowSession, marked, onToggleMark, onCopyMarked, flashKeys }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const marking = !!marked && !!onToggleMark && !!onCopyMarked;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   // Where the pointer last was, to tell a real move from a scroll under it.
@@ -199,11 +217,13 @@ const SessionDetail: FC<{
             }}
             onBlur={(e) => { e.currentTarget.style.boxShadow = 'none'; }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                e.stopPropagation();
-                activate();
-              }
+              const action = detailRowKey(e, marking, marked?.size ?? 0);
+              if (action.kind === 'none') return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (action.kind === 'toggleMark') onToggleMark!(row);
+              else if (action.kind === 'copyMarked') onCopyMarked!();
+              else activate();
             }}
             data-tip={
               empty
@@ -247,6 +267,14 @@ const SessionDetail: FC<{
               outline: 'none',
             }}
           >
+            {marking && (
+              <span
+                aria-label={marked!.has(row.key) ? 'marked' : undefined}
+                style={{ width: '12px', flexShrink: 0, color: STATE.live.text, fontSize: FONT.sm, paddingTop: '1px' }}
+              >
+                {marked!.has(row.key) ? '✓' : ''}
+              </span>
+            )}
             <span style={{ width: '104px', flexShrink: 0, color: i === activeIndex ? TEXT.secondary : DIM, fontSize: FONT.sm, paddingTop: '1px' }}>
               {row.label}
             </span>
@@ -268,7 +296,7 @@ const SessionDetail: FC<{
               {row.note && <span style={{ color: STATE.warn.text, fontFamily: 'inherit' }}>{`  — ${row.note}`}</span>}
             </span>
             <span style={{ width: '46px', flexShrink: 0, textAlign: 'right', color: STATE.live.text, fontSize: FONT.xs }}>
-              {copiedKey === row.key ? 'copied' : ''}
+              {copiedKey === row.key || flashKeys?.has(row.key) ? 'copied' : ''}
             </span>
           </div>
         );
@@ -321,6 +349,23 @@ const SessionDetailOverlay: FC<{
   const rows = detailRows(identity);
   const [active, setActive] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Multi-line copy: Space marks, Enter copies the marked rows, ⌘A copies all.
+  const [marked, setMarked] = useState<ReadonlySet<string>>(() => new Set());
+  const [flash, setFlash] = useState<ReadonlySet<string>>(() => new Set());
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (flashTimer.current) clearTimeout(flashTimer.current); }, []);
+  // Marks belong to the session they were made on.
+  useEffect(() => { setMarked(new Set()); }, [identity.sessionId]);
+  const copyLines = (picked: DetailRow[]) => {
+    if (picked.length === 0) return;
+    onCopy(linesLabel(picked.length), formatDetailLines(picked));
+    // Copied: the marks have done their job, so the next Enter copies the
+    // focused line again rather than repeating this block.
+    setMarked(new Set());
+    setFlash(new Set(picked.map((r) => r.key)));
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlash(new Set()), 1200);
+  };
   // Keyboard focus sits on a ROW (the rows are the buttons); the highlight
   // follows it through the rows' onFocus.
   const focusRow = (i: number) =>
@@ -378,6 +423,10 @@ const SessionDetailOverlay: FC<{
           } else if (e.metaKey && !e.shiftKey && (e.key === 'o' || e.key === 'O')) {
             e.preventDefault();
             onOpenConversation();
+          } else if (isCopyAllKey(e)) {
+            // ⌘A would select the page's text; here it copies every line.
+            e.preventDefault();
+            copyLines(rows.filter((r) => r.value));
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             step(1);
@@ -385,7 +434,8 @@ const SessionDetailOverlay: FC<{
             e.preventDefault();
             step(-1);
           }
-          // Enter / Space are handled by the focused row itself.
+          // Enter / Space are handled by the focused row itself (Space
+          // marks it, Enter copies the marked rows or the focused one).
         }}
         style={{
           ...PANEL_STYLE,
@@ -402,7 +452,7 @@ const SessionDetailOverlay: FC<{
         }}
       >
         <div style={{ fontSize: FONT.sm, color: DIM, padding: '2px 8px 6px' }}>
-          Session details — click a line to copy (↑↓ or Tab · Enter copies · ⌘O conversation · Esc)
+          Session details — click a line to copy (↑↓ or Tab · Space marks · Enter copies marked or this line · ⌘A copies all · ⌘O conversation · Esc)
         </div>
         <SessionDetail
           identity={identity}
@@ -410,6 +460,10 @@ const SessionDetailOverlay: FC<{
           activeIndex={active}
           onActiveIndex={setActive}
           onShowSession={onShowSession}
+          marked={marked}
+          onToggleMark={(row) => setMarked((m) => toggleMark(m, row))}
+          onCopyMarked={() => copyLines(markedRows(rows, marked))}
+          flashKeys={flash}
         />
       </div>
     </div>
@@ -617,7 +671,8 @@ export const useSessionIdentityUi = (opts: {
       window.electronAPI
         .copyText(value)
         .then((ok) =>
-          notify(ok ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value, 90)}` : `Could not copy the ${label.toLowerCase()}`),
+          // A multi-line copy (⌘I marks / ⌘A) shows its lines joined on one line.
+          notify(ok ? `Copied ${label.toLowerCase()}: ${truncateMiddle(value.replace(/\n/g, ' · '), 90)}` : `Could not copy the ${label.toLowerCase()}`),
         )
         .catch(() => notify(`Could not copy the ${label.toLowerCase()}`));
     },
