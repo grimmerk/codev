@@ -1,0 +1,104 @@
+/**
+ * The renderer's side of sending a reply to a session: what to do with the
+ * answer `deliverReply` gave, and the keys of the quick reply under a
+ * Sessions row (`r`). Pure; the React parts are in reply-sender-ui.tsx.
+ *
+ * Where a reply goes is decided in ONE place, main's `deliverReply`
+ * (session-reply.ts → `planLiveReply`): the conversation view (⌘O), the
+ * quick reply and the remote page all send through it, and a new route (a
+ * background session with no attach viewer, say) is added there, not here.
+ * The renderer only sends, and turns a refusal it can act on into a second,
+ * explicit button.
+ */
+import type { ReplyResult } from './session-reply';
+
+/**
+ * Refusals the person can answer with one more click: send anyway (busy),
+ * resume with the text (stopped), attach in a new tab (background session
+ * with no viewer). Everything else is the outcome as it is.
+ */
+export const PENDING_VIAS = ['confirm-busy', 'confirm-resume', 'background'] as const;
+
+export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
+
+export const replyStep = (result: ReplyResult): ReplyStep =>
+  !result.ok && (PENDING_VIAS as readonly string[]).includes(result.via)
+    ? { kind: 'pending', result }
+    : { kind: 'outcome', result };
+
+/** The second button's label for a pending refusal. */
+export const pendingActionLabel = (via: string): string =>
+  via === 'confirm-busy' ? 'Send anyway' : via === 'background' ? 'Attach in a new tab' : 'Resume with this message';
+
+/** What confirming a pending refusal sends again (not used for `background`). */
+export const confirmExtra = (
+  pending: ReplyResult,
+): { confirmBusy: string } | { resumeIfNotRunning: true } =>
+  pending.via === 'confirm-busy' ? { confirmBusy: pending.confirmKey ?? '' } : { resumeIfNotRunning: true };
+
+export interface KeyLike {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  /** An IME is composing: its Enter picks a candidate, it is not ours. */
+  isComposing?: boolean;
+  /** 229: the key went to an IME (Chromium may leave `isComposing` unset on it). */
+  keyCode?: number;
+}
+
+/**
+ * Does the key belong to an input method? The repo's one IME rule, the same
+ * as the command palette's (`composing` in command-palette-ui.tsx):
+ * `isComposing`, or `keyCode` 229.
+ */
+export const isImeKey = (e: KeyLike): boolean => !!e.isComposing || e.keyCode === 229;
+
+/**
+ * Does `r` in the Sessions search box open the quick reply under the
+ * selected row? Only when it cannot be typing:
+ * - the box is empty — with text in it, `r` is the next letter of a search;
+ * - the selected row was picked by the keyboard (↑↓, PageUp/PageDown) and
+ *   nothing has moved the selection since — a row under a resting pointer,
+ *   or one a click selected, does not count, or the first letter of a
+ *   search ("review…") would open a reply box;
+ * - the row is a session that can be replied to (not a process with no
+ *   session id, not an expired session whose transcript is gone);
+ * - no modifier (⇧R is a capital R someone is typing).
+ */
+export const quickReplyKeyOpens = (facts: {
+  e: KeyLike;
+  searchText: string;
+  selectedIndex: number;
+  pickedByKeyboard: boolean;
+  replyable: boolean;
+}): boolean => {
+  const { e } = facts;
+  if (e.key !== 'r' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isImeKey(e)) return false;
+  if (facts.searchText !== '') return false;
+  if (facts.selectedIndex < 0 || !facts.pickedByKeyboard) return false;
+  return facts.replyable;
+};
+
+/**
+ * The text the box should hold after `sent` was delivered: empty when it
+ * still holds exactly what was sent, otherwise what the person typed while
+ * the reply was on its way (it is not the reply, so it is not cleared).
+ */
+export const textAfterSent = (current: string, sent: string): string => (current === sent ? '' : current);
+
+/**
+ * A key in the quick reply's box: Enter sends, ⇧Enter (or ⌥Enter) is a new
+ * line — the textarea's own default, so the caller lets it through — Esc
+ * closes it (the text stays as a draft), anything else types.
+ */
+export const quickReplyKey = (e: KeyLike): 'send' | 'newline' | 'close' | 'type' => {
+  // An input method's own keys first: its Esc cancels the composition and
+  // its Enter picks a candidate; neither is ours.
+  if (isImeKey(e)) return 'type';
+  if (e.key === 'Escape') return 'close';
+  if (e.key !== 'Enter') return 'type';
+  // The same rule as the conversation view's reply box.
+  return e.shiftKey || e.altKey ? 'newline' : 'send';
+};
