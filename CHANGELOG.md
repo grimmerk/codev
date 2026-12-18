@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Sessions: **reply to a session from the list, without opening it.** Select a row with `↑`/`↓` and press `r` (or right-click → Reply here): a one-line box opens under the row; `Enter` sends, `⇧Enter` adds a line, `Esc` closes and keeps the draft. It is the conversation view's reply, not a copy of it: both boxes now share one sender, so a busy session still asks **Send anyway**, a stopped one **Resume with this message**, and a background session without an attach viewer **Attach in a new tab**, and every check before the paste and the Enter is the same. `r` opens the box only with an empty search box and a row picked by the keyboard, so typing a search that starts with r is never interrupted. The key is in the `?` sheet and Settings → Shortcuts. Tested with unit tests of when `r` opens the box, the box's keys, and which answers become a second button.
+- Fix: **the notch pill shows on the main display** (the one with the menu bar). With an external monitor as main display and the MacBook lid open, it used to go under the laptop's notch, on the screen you were not looking at. It now always goes on the main display: under the notch, drawn as the notch grown down, when the main display is a notched MacBook screen; under the menu bar, as a floating pill, otherwise. Changing the main display moves it. Tested with unit tests of the placement for both cases (Refs grimmerk/codev#245).
 
 ## 1.0.103
 
