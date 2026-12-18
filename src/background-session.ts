@@ -20,7 +20,8 @@
  *
  * Pure: no fs, no Electron, so every caller shares one answer.
  */
-import { shellQuote } from './cli/session-identity';
+import { shellQuote } from './cli/shell-quote';
+import { matchesSessionId } from './cli/session-identity-fields';
 
 /** The registration `kind` of a `claude --bg` session. */
 export const BACKGROUND_KIND = 'bg';
@@ -45,6 +46,38 @@ export const attachIdOf = (reg: { jobId?: string; sessionId: string }): string |
   const prefix = reg.sessionId.slice(0, 8);
   return SAFE_ATTACH_ID.test(prefix) ? prefix : null;
 };
+
+/**
+ * The job's own short id, when the background job now runs a DIFFERENT
+ * session than the one that id was made from; null otherwise.
+ *
+ * Claude Code bug (anthropics/claude-code#116534): after `/branch` inside a
+ * background session, the job keeps the original session's short id (its
+ * `jobId`, what `claude attach` takes) but runs the branch, so the
+ * registration's `sessionId` is the branch's and no longer starts with the
+ * `jobId`. Titles leak between the two as well. The row then looks like the
+ * original session while it is the branch. Measured 2026-12-18: 1 of 17
+ * background registrations on this machine had a `jobId` that is not its
+ * `sessionId`'s prefix.
+ *
+ * Only a `jobId` that looks like a session id's short form counts as
+ * evidence: four or more hex characters (hyphens allowed), compared as a
+ * prefix in any letter case — the same rule a typed id follows in search
+ * and in `codev session <id>` (`matchesSessionId`). Anything else (none,
+ * empty, a name, not shell-safe) says nothing about which session the job
+ * runs, so it gives no warning.
+ */
+export const branchedJobOriginalId = (reg: { jobId?: string; sessionId: string }): string | null => {
+  if (!reg.jobId || !SAFE_ATTACH_ID.test(reg.jobId)) return null;
+  const id = reg.jobId.toLowerCase();
+  if (!/^[0-9a-f-]{4,}$/.test(id)) return null;
+  return matchesSessionId(reg.sessionId, id) ? null : reg.jobId;
+};
+
+/** The tooltip line for such a job's row (see `branchedJobOriginalId`). */
+export const branchedJobHint = (originalShortId: string): string =>
+  `This background job now runs a /branch copy, not the session it was started as; the original is ${originalShortId}. ` +
+  'Claude Code keeps the original\'s id and may show its title here (anthropics/claude-code#116534).';
 
 /**
  * `claude attach <id>` under the session's own account, spelled like the

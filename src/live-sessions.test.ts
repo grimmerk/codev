@@ -538,6 +538,23 @@ describe('joinLiveSessions — background sessions and their viewers', () => {
     expect(joinLiveSessions(ps([spare]), []).live).toEqual([]);
   });
 
+  it('a job that now runs a /branch copy says so, and its viewer is still tied by the job id', () => {
+    // anthropics/claude-code#116534: the job keeps the original's short id
+    // (5a1e0c3d) while its registration names the branch (4ee123a7-…).
+    const BRANCH = '4ee123a7-4444-4444-8444-ddddddddddd4';
+    const { live } = joinLiveSessions(
+      ps([bgProcs[0].replace(BG, BRANCH), bgProcs[1], ' 45433 1000 ttys019 00:05 @ claude attach 5a1e0c3d']),
+      [reg(39839, BRANCH, { kind: 'bg', jobId: '5a1e0c3d' }), regs[1]],
+    );
+    expect(mustFind(live, (s) => s.pid === 39839, 'branched')).toMatchObject({
+      sessionId: BRANCH,
+      attachId: '5a1e0c3d',
+      branchedFrom: '5a1e0c3d',
+      viewer: { pid: 45433, tty: 'ttys019' },
+    });
+    expect(mustFind(live, (s) => s.pid === 40254, 'bg2').branchedFrom).toBeUndefined();
+  });
+
   it('a background session without a tty is not "terminal gone"', () => {
     const { live } = joinLiveSessions(
       ps([bgProcs[0].replace('ttys014', '??')]),

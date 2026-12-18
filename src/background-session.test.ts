@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { attachIdOf, backgroundSwitchMessage, formatAttachCommand, isBackgroundKind } from './background-session';
+import {
+  attachIdOf,
+  backgroundSwitchMessage,
+  branchedJobHint,
+  branchedJobOriginalId,
+  formatAttachCommand,
+  isBackgroundKind,
+} from './background-session';
 
 describe('isBackgroundKind', () => {
   it('only the `bg` kind is a background session', () => {
@@ -24,6 +31,29 @@ describe('attachIdOf', () => {
   it('never returns an id that could end a shell or AppleScript string', () => {
     expect(attachIdOf({ jobId: 'a"; rm -rf ~', sessionId: '5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1' })).toBe('5a1e0c3d');
     expect(attachIdOf({ jobId: '$(x)', sessionId: '"\'`$\\x;y|z' })).toBeNull();
+  });
+});
+
+describe('branchedJobOriginalId', () => {
+  const BRANCH = '4ee123a7-4444-4444-8444-ddddddddddd4';
+
+  it('names the original when the job id is not the session id\'s prefix (/branch in a bg job)', () => {
+    expect(branchedJobOriginalId({ jobId: 'e97debb5', sessionId: BRANCH })).toBe('e97debb5');
+    expect(branchedJobHint('e97debb5')).toContain('e97debb5');
+  });
+
+  it('is null for an ordinary job, in any letter case', () => {
+    expect(branchedJobOriginalId({ jobId: '4ee123a7', sessionId: BRANCH })).toBeNull();
+    expect(branchedJobOriginalId({ jobId: '4EE123A7', sessionId: BRANCH })).toBeNull();
+  });
+
+  it('is null without a usable job id: no evidence, no warning', () => {
+    expect(branchedJobOriginalId({ sessionId: BRANCH })).toBeNull();
+    expect(branchedJobOriginalId({ jobId: '', sessionId: BRANCH })).toBeNull();
+    expect(branchedJobOriginalId({ jobId: 'a"; rm', sessionId: BRANCH })).toBeNull();
+    // Not a session id's short form: a name, or too short to say anything.
+    expect(branchedJobOriginalId({ jobId: 'nightly-job', sessionId: BRANCH })).toBeNull();
+    expect(branchedJobOriginalId({ jobId: 'e97', sessionId: BRANCH })).toBeNull();
   });
 });
 

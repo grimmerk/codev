@@ -86,6 +86,7 @@ import {
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { branchedJobHint } from './background-session';
 import { quickReplyKeyOpens } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
@@ -1824,6 +1825,7 @@ function SwitcherApp() {
       ...(p.terminalGone ? { terminalGone: true } : {}),
       ...(p.background ? { background: true } : {}),
       ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
+      ...(p.background && p.branchedFrom ? { branchedFrom: p.branchedFrom } : {}),
     };
     const id = p.sessionId;
     const known = id ? knownById.get(id) : undefined;
@@ -5444,14 +5446,20 @@ function SwitcherApp() {
                             terminal closed
                           </span>
                         )}
-                        {backgroundPidOf(session) !== undefined && (
-                          <span
-                            data-tip="Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab"
-                            style={{ color: '#9ab', fontSize: FONT.xs, border: '1px solid #567', borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase' }}
-                          >
-                            bg
-                          </span>
-                        )}
+                        {backgroundPidOf(session) !== undefined && (() => {
+                          const branchedFrom = (session.__live || liveBySession[session.sessionId])?.branchedFrom;
+                          return (
+                            <span
+                              data-tip={
+                                (branchedFrom ? `${branchedJobHint(branchedFrom)}\n` : '') +
+                                'Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab'
+                              }
+                              style={{ color: branchedFrom ? STATE.pin.text : '#9ab', fontSize: FONT.xs, border: `1px solid ${branchedFrom ? STATE.warn.text : '#567'}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase' }}
+                            >
+                              {branchedFrom ? 'bg ⑂' : 'bg'}
+                            </span>
+                          );
+                        })()}
                         {isExpiredRow(session, expiredSessions) && (
                           <span
                             data-tip={EXPIRED_HINT}

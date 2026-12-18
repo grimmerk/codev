@@ -33,6 +33,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { memorySettingsArg } from './memory-dir';
+import { shellQuote } from './shell-quote';
 import type { ArchiveIndex, ArchivedTranscript } from './transcript-archive';
 import {
   formatReference,
@@ -844,9 +845,9 @@ export const pickOne = <T>(matches: T[]): Picked<T> => {
 // Resume command
 // ---------------------------------------------------------------------------
 
-/** POSIX single-quoting: safe for any byte, in every shell and terminal. */
-export const shellQuote = (s: string): string =>
-  `'${s.replace(/'/g, "'\\''")}'`;
+// shellQuote lives in ./shell-quote so renderer code can use it without
+// importing this file; re-exported here so existing callers are unchanged.
+export { shellQuote };
 
 /**
  * ` --settings <file>` when this account shares the anchor's auto-memory, else
