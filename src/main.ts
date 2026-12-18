@@ -549,17 +549,25 @@ const onBlur = (event: any) => {
   hideSwitcherWindow();
 };
 
-// A switch or launch script killed by its 5 s timeout (switch-notice.ts).
+// A switch or launch script killed by its timeout (switch-notice.ts).
 // Shown in the window's banner at once when the window is on screen; in
 // Menu Bar mode it hid when the row was chosen, so the notice waits for the
 // next time it opens (and is dropped if that is minutes away).
 const pendingSwitchNotice = createPendingNotice();
-setSwitchKilledListener((message) => {
+setSwitchKilledListener((message, opts) => {
   const window = getSwitcherWindow();
   if (window && window.isVisible() && !window.isMinimized()) {
     window.webContents.send('switch-notice', message);
   } else {
+    // Held for the next time the window opens (dropped after two minutes).
     pendingSwitchNotice.hold(message);
+    // A script killed by its timeout reports 5–10 s after the row was
+    // chosen, with the window long hidden: say so now, too. The held banner
+    // stays as the fallback — `isSupported()` does not mean macOS lets the
+    // notification through (an unsigned build, Focus, notifications off).
+    if (opts?.late && Notification.isSupported()) {
+      new Notification({ title: 'Terminal script timed out', body: message, silent: true }).show();
+    }
   }
 });
 

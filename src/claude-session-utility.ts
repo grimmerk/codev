@@ -103,6 +103,7 @@ import {
 import {
   countAppProcesses,
   noteSwitchKilled,
+  scriptTimeoutS,
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
   noteSwitchNotice,
@@ -1325,7 +1326,8 @@ const switchToAttachViewer = async (sessionId: string, projectPath: string): Pro
     execFile(
       'osascript',
       ['-e', script],
-      { encoding: 'utf-8', timeout: 5000 },
+      // The same allowance as the session's own switch in that terminal.
+      { encoding: 'utf-8', timeout: scriptTimeoutS(terminal, 'switch') * 1000 },
       (error: any, stdout: string) => {
         noteSwitchKilled(error, terminal);
         resolve(error ? '' : stdout || '');
@@ -3061,7 +3063,10 @@ export const openSessionInGhostty = async (
     );
     fs.writeFileSync(tmpScript, switchScript);
     timing?.spawned();
-    exec(`osascript ${tmpScript}`, { encoding: 'utf-8', timeout: 5000 }, (error: any, stdout: string) => {
+    // Longer than the other scripts' 5 s: Ghostty answers slowly on a busy
+    // machine (GHOSTTY_SWITCH_TIMEOUT_S).
+    const timeout = scriptTimeoutS('ghostty', 'switch') * 1000;
+    exec(`osascript ${tmpScript}`, { encoding: 'utf-8', timeout }, (error: any, stdout: string) => {
       timing?.exited(stdout, !!error?.killed);
       noteSwitchKilled(error, 'Ghostty');
       const result = (stdout || '').trim();
