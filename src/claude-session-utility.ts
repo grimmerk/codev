@@ -3292,6 +3292,25 @@ export const openSessionInCmux = async (
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
+/**
+ * The command line that hands `prompt` to a running background session as
+ * its next turn: `cd <project> && <account's claude --resume <id>> '<prompt>'`
+ * (background-reply.ts runs it in a hidden pty). Null when the directory
+ * cannot be put on a command line safely.
+ */
+export const hiddenResumeLine = (
+  sessionId: string,
+  projectPath: string,
+  accountLabel: string | undefined,
+  prompt: string,
+): string | null => {
+  if (!projectPath || !isSafeLaunchPath(projectPath) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
+  const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;
+  // A prompt starting with `-` would be read as an option (as below).
+  const arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
+  return `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
+};
+
 export const resumeSessionWithPrompt = async (
   sessionId: string,
   projectPath: string,

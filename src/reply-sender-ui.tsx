@@ -9,7 +9,16 @@
  */
 import { FC, useCallback, useEffect, useRef, useState } from 'react';
 
-import { confirmExtra, pendingActionLabel, quickReplyKey, replyStep, textAfterSent } from './reply-sender';
+import {
+  confirmExtra,
+  isAttachVia,
+  pendingActionLabel,
+  quickReplyKey,
+  replyStep,
+  sendingLabel,
+  SLOW_SEND_MS,
+  textAfterSent,
+} from './reply-sender';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -22,6 +31,8 @@ export interface ReplySenderTarget {
 
 export interface ReplySender {
   sending: boolean;
+  /** Sending has taken long enough to say why (`SLOW_SEND_MS`). */
+  slow: boolean;
   /** A refusal the person can answer with one more click (see `replyStep`). */
   pending: ReplyResult | null;
   /** The last answer, shown under the box. */
@@ -47,6 +58,15 @@ export interface ReplySender {
  */
 export const useReplySender = (target: ReplySenderTarget): ReplySender => {
   const [sending, setSending] = useState(false);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!sending) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), SLOW_SEND_MS);
+    return () => clearTimeout(timer);
+  }, [sending]);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
   const alive = useRef(true);
@@ -103,7 +123,7 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
       // A background session (`claude --bg`) with no attach viewer: nothing
       // to type into, so the action is to attach it in a new tab; the reply
       // stays in the box.
-      if (pending.via === 'background') {
+      if (isAttachVia(pending.via)) {
         const pid = pending.pid;
         setPending(null);
         if (!pid) return null;
@@ -113,7 +133,7 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
             setOutcome(
               r.ok === true
                 ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
-                : { ok: false, via: 'background', message: r.message },
+                : { ok: false, via: 'error', message: r.message },
             );
           }
         } catch {
@@ -129,7 +149,7 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
-  return { sending, pending, outcome, send, confirmPending, cancelPending };
+  return { sending, slow, pending, outcome, send, confirmPending, cancelPending };
 };
 
 export const replyButton = {
@@ -275,7 +295,7 @@ export const QuickReply: FC<{
           disabled={sender.sending || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >
-          {sender.sending ? 'Sending…' : 'Send'}
+          {sender.sending ? sendingLabel(sender.slow) : 'Send'}
         </button>
         <button onClick={onClose} style={replyButton} aria-label="Close the quick reply">
           ✕

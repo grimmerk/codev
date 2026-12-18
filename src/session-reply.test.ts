@@ -186,6 +186,35 @@ describe('planLiveReply', () => {
     });
   });
 
+  describe('a background session with no viewer, when the hidden resume route is available', () => {
+    const bg = proc({ pid: 39839, tty: 'ttys014', background: true, attachId: '5a1e0c3d' });
+    const on = { ...base, procs: [bg], backgroundSend: true };
+    it('idle → sent through the hidden viewer, whatever the terminal says', () => {
+      for (const terminal of [undefined, 'unknown']) {
+        expect(planLiveReply({ ...on, terminal })).toEqual({ kind: 'send-background', pid: 39839 });
+      }
+    });
+    it('busy → the same Send-anyway question, which then covers that state only', () => {
+      const busy = planLiveReply({ ...on, status: 'working' });
+      expect(busy).toMatchObject({ kind: 'refuse', result: { via: 'confirm-busy', confirmKey: 'working', pid: 39839 } });
+      expect(planLiveReply({ ...on, status: 'working', confirmed: 'working' })).toEqual({ kind: 'send-background', pid: 39839 });
+      expect(planLiveReply({ ...on, status: 'idle', idleBacked: false, confirmed: 'working' })).toMatchObject({
+        result: { via: 'confirm-busy', confirmKey: 'idle-unverified' },
+      });
+    });
+    it('waiting on a prompt → never sent, even with a confirmation', () => {
+      for (const confirmed of [undefined, 'needs-attention']) {
+        const plan = planLiveReply({ ...on, status: 'needs-attention', confirmed });
+        expect(plan).toMatchObject({ kind: 'refuse', result: { via: 'background-waiting', pid: 39839 } });
+        expect((plan as { result: { message: string } }).result.message).toMatch(/answer the prompt first/);
+      }
+    });
+    it('with a viewer open, the viewer tab is still typed into', () => {
+      const viewed = { ...bg, viewer: { pid: 45433, tty: 'ttys019' } };
+      expect(planLiveReply({ ...on, procs: [viewed], terminal: 'ghostty' })).toMatchObject({ kind: 'send', pid: 45433 });
+    });
+  });
+
   it('refuses without a terminal, or with more than one', () => {
     expect(planLiveReply({ ...base, procs: [proc({ tty: null, entrypoint: 'claude-vscode' })] })).toMatchObject({
       kind: 'refuse',
@@ -336,6 +365,72 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
     ...over,
   };
 };
+
+describe('deliverReply to a background session with no viewer', () => {
+  const bg = proc({ pid: 39839, tty: 'ttys014', background: true, attachId: '5a1e0c3d' });
+  it('sends once through the hidden viewer and reports what the transcript showed', async () => {
+    const sent: string[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [bg],
+      sendToBackground: async ({ proc: p, text }) => {
+        sent.push(`${p.pid}:${text}`);
+        return { kind: 'sent', afterMs: 7600 };
+      },
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi\r\nthere', deps);
+    expect(r).toMatchObject({ ok: true, via: 'background-resume', message: expect.stringMatching(/8 s/) });
+    expect(sent).toEqual(['39839:hi\nthere']);
+    expect(deps.calls.filter((c) => c.startsWith('osa') || c.startsWith('pty'))).toEqual([]);
+  });
+
+  it('not confirmed → says so, offers to attach, and does not send again', async () => {
+    let n = 0;
+    const deps = fakeDeps({
+      liveProcesses: async () => [bg],
+      sendToBackground: async () => {
+        n++;
+        return { kind: 'not-confirmed' };
+      },
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'background-unconfirmed', pid: 39839 });
+    expect(r.message).toMatch(/twice/);
+    expect(n).toBe(1);
+  });
+
+  it('looks again right before sending: a prompt that opened meanwhile stops it', async () => {
+    let looks = 0;
+    let n = 0;
+    const deps = fakeDeps({
+      liveProcesses: async () => [bg],
+      statusOf: async () => (looks++ === 0 ? { status: 'idle', timestamp: 1_000_000 } : { status: 'needs-attention', timestamp: 1_000_001 }),
+      sendToBackground: async () => {
+        n++;
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'background-waiting' });
+    expect(n).toBe(0);
+  });
+
+  it('without the route (no sendToBackground) the old refusal stands', async () => {
+    const deps = fakeDeps({ liveProcesses: async () => [bg] });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'background', pid: 39839 });
+  });
+
+  it('a stopped session is still offered a resume, not the hidden viewer', async () => {
+    let n = 0;
+    const deps = fakeDeps({
+      liveProcesses: async () => [],
+      sendToBackground: async () => {
+        n++;
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, project: '/p' }, 'hi', deps)).toMatchObject({ via: 'confirm-resume' });
+    expect(n).toBe(0);
+  });
+});
 
 describe('deliverReply', () => {
   it('pastes into the Term tab, then presses Enter as a separate write', async () => {

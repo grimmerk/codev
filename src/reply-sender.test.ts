@@ -6,6 +6,7 @@ import {
   quickReplyKey,
   quickReplyKeyOpens,
   replyStep,
+  sendingLabel,
   textAfterSent,
   type KeyLike,
 } from './reply-sender';
@@ -91,13 +92,23 @@ describe('quickReplyKey: the keys of the quick reply box', () => {
 
 describe('replyStep: which answers become a second button', () => {
   it('busy, stopped and background-without-viewer ask; the rest are outcomes', () => {
-    for (const via of ['confirm-busy', 'confirm-resume', 'background']) {
+    for (const via of ['confirm-busy', 'confirm-resume', 'background', 'background-waiting', 'background-unconfirmed']) {
       expect(replyStep({ ok: false, via, message: 'm' }).kind).toBe('pending');
     }
     for (const via of ['not-foreground', 'ambiguous', 'unsupported', 'expired', 'pasted-not-sent', 'error']) {
       expect(replyStep({ ok: false, via, message: 'm' }).kind).toBe('outcome');
     }
     expect(replyStep({ ok: true, via: 'ghostty', message: 'Sent.' }).kind).toBe('outcome');
+  });
+
+  it('the background answers offer to attach; a sent background reply is an outcome', () => {
+    for (const via of ['background', 'background-waiting', 'background-unconfirmed']) {
+      expect(pendingActionLabel(via)).toBe('Attach in a new tab');
+    }
+    expect(pendingActionLabel('confirm-busy')).toBe('Send anyway');
+    expect(replyStep({ ok: true, via: 'background-resume', message: 'Sent.' }).kind).toBe('outcome');
+    expect(sendingLabel(false)).toBe('Sending…');
+    expect(sendingLabel(true)).toMatch(/background session takes ~8 s/);
   });
 
   it('a successful attach answer is never mistaken for a background refusal', () => {

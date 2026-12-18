@@ -22,7 +22,7 @@ import remarkGfm from 'remark-gfm';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
-import { textAfterSent } from './reply-sender';
+import { sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -850,7 +850,7 @@ export const SessionConversation: FC<{
             }}
           />
           <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
-            {sending ? 'Sending…' : 'Send'}
+            {sending ? sendingLabel(sender.slow) : 'Send'}
           </button>
         </div>
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>

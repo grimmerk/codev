@@ -101,6 +101,10 @@ export const backgroundSwitchMessage = (copied: boolean): string =>
     ? 'Its attach command is on the clipboard — paste it into a terminal, or press ⌘↩ on the row to attach in a new tab.'
     : 'Press ⌘↩ on the row to attach it in a new tab.');
 
+/** The reply's answer for a background session waiting for an answer (maybe a permission prompt). */
+export const BACKGROUND_WAITING_MESSAGE =
+  'This background session is waiting for an answer, maybe at a permission prompt — answer the prompt first (attach it in a new tab), then send. Nothing was sent.';
+
 /** The reply view's answer for a background session. */
 export const BACKGROUND_REPLY_MESSAGE =
   'This is a background session (claude --bg): it has no terminal tab to type into, so nothing was sent. Attach it in a new tab and type there.';

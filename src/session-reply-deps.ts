@@ -7,13 +7,18 @@
  */
 import { execFile, spawn } from 'child_process';
 
-import { locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
+import * as fs from 'fs';
+import * as os from 'os';
+
+import { HiddenViewer, sendViaHiddenResume } from './background-reply';
+import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
 import { readTurnEvidence } from './cli/session-transcript';
 import { collectLiveSessions } from './live-sessions';
 import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
 import { resolveSwitchTerminal } from './terminal-detect';
+import { buildTerminalSpawn } from './terminal-spawn';
 import { readTtyProcs } from './tty-foreground';
 
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
@@ -41,6 +46,46 @@ const runOsascript = (script: string, timeoutMs = 15000): Promise<string> =>
     });
     child.stdin.end(script);
   });
+
+/**
+ * Start `line` in a hidden pty CodeV owns (node-pty, as the Term tab), in a
+ * login + interactive shell so PATH finds `claude` as a terminal tab would.
+ * Its output is read and dropped: nobody sees this terminal.
+ */
+const spawnHiddenViewer = (line: string, cwd: string): HiddenViewer => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const pty = require('node-pty');
+  let accountShell: string | null = null;
+  try {
+    accountShell = os.userInfo().shell;
+  } catch {
+    // no shell in the user record: buildTerminalSpawn picks one
+  }
+  const plan = buildTerminalSpawn({ processEnv: process.env, accountShell });
+  const child = pty.spawn(plan.file, [...plan.args, '-i', '-c', line], {
+    name: 'xterm-256color',
+    cols: 120,
+    rows: 40,
+    cwd,
+    env: plan.env,
+  });
+  child.onData(() => undefined);
+  const exited = new Promise<void>((resolve) => child.onExit(() => resolve()));
+  return {
+    // Closing the master hangs the terminal up: SIGHUP to everything on it.
+    hangUp: () => (typeof child.destroy === 'function' ? child.destroy() : child.kill('SIGHUP')),
+    // The pty's child leads its own process group: take the whole group,
+    // so a `claude attach` under the shell does not outlive it.
+    kill: () => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+    },
+    exited,
+  };
+};
 
 const runCmux = (args: string[]): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -79,6 +124,50 @@ export const createReplyDeps = (opts: {
   cmux: runCmux,
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
+  sendToBackground: async ({ sessionId, proc, text }) => {
+    const cwd = proc.cwd ?? '';
+    const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);
+    if (!line || !fs.existsSync(cwd)) {
+      return { kind: 'spawn-failed', message: "the session's directory cannot be used" };
+    }
+    const loc = locateSessionTranscript(sessionId, cwd, proc.accountLabel);
+    if (!isLiveTranscript(loc)) return { kind: 'spawn-failed', message: 'its transcript was not found' };
+    const file = loc.path;
+    return sendViaHiddenResume(
+      {
+        spawn: spawnHiddenViewer,
+        transcriptSize: () => {
+          try {
+            return fs.statSync(file).size;
+          } catch {
+            return null;
+          }
+        },
+        readFrom: (offset) => {
+          try {
+            const fd = fs.openSync(file, 'r');
+            try {
+              const size = fs.fstatSync(fd).size;
+              const buf = new Uint8Array(Math.max(0, size - offset));
+              fs.readSync(fd, buf, 0, buf.length, offset);
+              // Whole lines only: a record still being written, or a UTF-8
+              // character cut in two, waits for the next read.
+              const last = buf.lastIndexOf(10);
+              if (last < 0) return { text: '', end: offset };
+              return { text: Buffer.from(buf.subarray(0, last + 1)).toString('utf-8'), end: offset + last + 1 };
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return { text: '', end: offset };
+          }
+        },
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+      },
+      { line, cwd, text },
+    );
+  },
   resume: async ({ sessionId, project, accountLabel, text }) => {
     const { app, mode } = await opts.terminalSettings();
     return resumeSessionWithPrompt(sessionId, project, accountLabel, text, app, mode, opts.runInCodevPty);
