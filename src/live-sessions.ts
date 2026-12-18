@@ -23,7 +23,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
-import { attachIdOf, isBackgroundKind } from './background-session';
+import { attachIdOf, branchedJobOriginalId, isBackgroundKind } from './background-session';
 import {
   isInteractiveRegistration,
   isLive,
@@ -99,6 +99,11 @@ export interface LiveSession {
   background?: boolean;
   /** With `background`: the id `claude attach` takes. */
   attachId?: string;
+  /**
+   * With `background`: the job now runs a /branch copy, and this is the
+   * short id of the session it was started as (`branchedJobOriginalId`).
+   */
+  branchedFrom?: string;
   /**
    * With `background`: a `claude attach` viewer of this session running in
    * a terminal tab — its process and tty. That tab is where the session can
@@ -413,6 +418,8 @@ export const joinLiveSessions = (
       session.background = true;
       const id = attachIdOf({ jobId: reg.jobId, sessionId: reg.sessionId });
       if (id) session.attachId = id;
+      const original = branchedJobOriginalId({ jobId: reg.jobId, sessionId: reg.sessionId });
+      if (original) session.branchedFrom = original;
     }
     if (isTerminalGone(session)) session.terminalGone = true;
     live.push(session);
