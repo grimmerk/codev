@@ -20,7 +20,7 @@
  *
  * Pure: no fs, no Electron, so every caller shares one answer.
  */
-import { shellQuote } from './cli/session-identity';
+import { shellQuote } from './cli/shell-quote';
 import { matchesSessionId } from './cli/session-identity-fields';
 
 /** The registration `kind` of a `claude --bg` session. */
