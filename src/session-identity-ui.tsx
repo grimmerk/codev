@@ -202,6 +202,7 @@ const SessionDetail: FC<{
             key={row.key}
             role="button"
             aria-disabled={empty}
+            aria-pressed={marking ? marked!.has(row.key) : undefined}
             // A real focus target, so the button role is honest: Enter and
             // Space copy. A row with nothing to copy is skipped.
             tabIndex={empty ? -1 : 0}
@@ -456,7 +457,12 @@ const SessionDetailOverlay: FC<{
         </div>
         <SessionDetail
           identity={identity}
-          onCopy={onCopy}
+          // A single line copied by click or Enter: the marks are not what
+          // was copied, so they go too — the next Enter must not copy them.
+          onCopy={(label, value) => {
+            setMarked(new Set());
+            onCopy(label, value);
+          }}
           activeIndex={active}
           onActiveIndex={setActive}
           onShowSession={onShowSession}

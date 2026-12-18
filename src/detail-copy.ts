@@ -57,21 +57,28 @@ export type DetailKeyAction =
  * old meaning — activate the row.
  */
 export const detailRowKey = (
-  e: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean },
+  e: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean },
   marking: boolean,
   markedCount: number,
 ): DetailKeyAction => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return { kind: 'none' };
-  if (e.key === ' ') return marking ? { kind: 'toggleMark' } : { kind: 'activate' };
-  if (e.key === 'Enter') {
-    return marking && markedCount > 0 ? { kind: 'copyMarked' } : { kind: 'activate' };
-  }
-  return { kind: 'none' };
+  if (e.key !== ' ' && e.key !== 'Enter') return { kind: 'none' };
+  // The host without marks keeps its old keys exactly: Enter or Space, with
+  // or without a modifier, activates the row.
+  if (!marking) return { kind: 'activate' };
+  // In the overlay a modified Space / Enter is left to the dialog.
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return { kind: 'none' };
+  if (e.key === ' ') return { kind: 'toggleMark' };
+  return markedCount > 0 ? { kind: 'copyMarked' } : { kind: 'activate' };
 };
 
 /** ⌘A in the overlay: copy every line. */
-export const isCopyAllKey = (e: { key: string; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean }): boolean =>
-  !!e.metaKey && !e.shiftKey && !e.altKey && (e.key === 'a' || e.key === 'A');
+export const isCopyAllKey = (e: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}): boolean => !!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'a' || e.key === 'A');
 
 /** The notice after a multi-line copy, e.g. "3 lines". */
 export const linesLabel = (n: number): string => (n === 1 ? '1 line' : `${n} lines`);

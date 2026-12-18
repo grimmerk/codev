@@ -59,10 +59,18 @@ describe('detailRowKey', () => {
     expect(detailRowKey({ key: 'Enter' }, false, 2).kind).toBe('activate');
   });
 
-  it('leaves modified keys and other keys to the dialog', () => {
+  it('in the overlay, leaves modified keys and other keys to the dialog', () => {
     expect(detailRowKey({ key: 'Enter', metaKey: true }, true, 2).kind).toBe('none');
     expect(detailRowKey({ key: ' ', altKey: true }, true, 0).kind).toBe('none');
+    expect(detailRowKey({ key: 'Enter', shiftKey: true }, true, 0).kind).toBe('none');
+    expect(detailRowKey({ key: ' ', ctrlKey: true }, true, 0).kind).toBe('none');
     expect(detailRowKey({ key: 'a' }, true, 0).kind).toBe('none');
+  });
+
+  it('in the host without marks, a modified Enter or Space still activates, as before', () => {
+    expect(detailRowKey({ key: 'Enter', metaKey: true }, false, 0).kind).toBe('activate');
+    expect(detailRowKey({ key: ' ', shiftKey: true }, false, 0).kind).toBe('activate');
+    expect(detailRowKey({ key: 'a' }, false, 0).kind).toBe('none');
   });
 });
 
@@ -72,6 +80,7 @@ describe('isCopyAllKey', () => {
     expect(isCopyAllKey({ key: 'A', metaKey: true })).toBe(true);
     expect(isCopyAllKey({ key: 'a' })).toBe(false);
     expect(isCopyAllKey({ key: 'a', metaKey: true, shiftKey: true })).toBe(false);
+    expect(isCopyAllKey({ key: 'a', metaKey: true, ctrlKey: true })).toBe(false);
   });
 });
 
