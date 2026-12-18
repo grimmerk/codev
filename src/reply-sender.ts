@@ -58,8 +58,15 @@ export interface KeyLike {
 export const isImeKey = (e: KeyLike): boolean => !!e.isComposing || e.keyCode === 229;
 
 /**
- * Does `r` in the Sessions search box open the quick reply under the
- * selected row? Only when it cannot be typing:
+ * Does this key in the Sessions search box open the quick reply under the
+ * selected row?
+ *
+ * `⌥R` (read from the physical key, since macOS reports `®`): yes whenever a
+ * replyable row is highlighted — with text in the box too, however the row
+ * got selected — because no letter is typed while ⌥ is held. Still no with
+ * ⌘ / ⌃ / ⇧ or while an IME composes.
+ *
+ * Plain `r`: only when it cannot be typing:
  * - the box is empty — with text in it, `r` is the next letter of a search;
  * - the selected row was picked by the keyboard (↑↓, PageUp/PageDown) and
  *   nothing has moved the selection since — a row under a resting pointer,
