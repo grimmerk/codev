@@ -1825,6 +1825,7 @@ function SwitcherApp() {
       ...(p.terminalGone ? { terminalGone: true } : {}),
       ...(p.background ? { background: true } : {}),
       ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
+      ...(p.background && p.viewer ? { hasViewer: true } : {}),
       ...(p.background && p.branchedFrom ? { branchedFrom: p.branchedFrom } : {}),
     };
     const id = p.sessionId;

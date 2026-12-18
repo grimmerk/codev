@@ -65,6 +65,7 @@ const harness = (opts: {
   let t = 0;
   const calls: string[] = [];
   const at = { hangUp: -1 };
+  const file = { id: 'dev:1' };
   let resolveExit: () => void = () => undefined;
   const exited = new Promise<void>((r) => (resolveExit = r));
   const append = (rec: unknown) => (transcript += JSON.stringify(rec) + '\n');
@@ -87,6 +88,11 @@ const harness = (opts: {
       return viewer;
     },
     transcriptSize: () => (opts.unreadable ? null : Buffer.byteLength(transcript)),
+    readRange: (start, len) => {
+      const buf = Buffer.from(transcript);
+      return start + len <= buf.length ? buf.subarray(start, start + len).toString('latin1') : null;
+    },
+    identity: () => file.id,
     readFrom: (offset) => {
       const buf = Buffer.from(transcript);
       return { text: buf.subarray(offset).toString('utf-8'), end: buf.length };
@@ -98,7 +104,8 @@ const harness = (opts: {
     now: () => t,
   };
   const rewrite = (recs: unknown[]) => (transcript = recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return { deps, calls, append, at, rewrite };
+  const prepend = (rec: unknown) => (transcript = JSON.stringify(rec) + '\n' + transcript);
+  return { deps, calls, append, at, rewrite, prepend, file };
 };
 
 describe('sendViaHiddenResume', () => {
@@ -172,6 +179,25 @@ describe('sendViaHiddenResume', () => {
     h.append(userRec('padding so a rewrite is shorter'));
     expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'not-confirmed' });
     expect(h.at.hangUp).toBe(300);
+  });
+
+  it('fails closed on a rewrite that makes the file longer: an older matching record moved past the boundary', async () => {
+    const h = harness({ onPoll: ({ elapsed }) => elapsed === 300 && h.prepend({ type: 'summary', summary: 'x'.repeat(50) }) });
+    h.append(userRec(TEXT)); // the same text, sent earlier, now just before the boundary
+    expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'not-confirmed' });
+    expect(h.at.hangUp).toBe(300);
+  });
+
+  it('fails closed when the path now names another file (an atomic replace)', async () => {
+    const h = harness({
+      onPoll: ({ elapsed, append }) => {
+        if (elapsed === 300) {
+          h.file.id = 'dev:2';
+          append(userRec(TEXT));
+        }
+      },
+    });
+    expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'not-confirmed' });
   });
 
   it('reports a spawn failure without hanging up anything', async () => {

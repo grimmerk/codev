@@ -136,9 +136,38 @@ export const createReplyDeps = (opts: {
     return sendViaHiddenResume(
       {
         spawn: spawnHiddenViewer,
+        // Opened, not just stat'ed: a file that can be stat'ed but not read
+        // (mode 000) must fail before anything is spawned.
         transcriptSize: () => {
           try {
-            return fs.statSync(file).size;
+            const fd = fs.openSync(file, 'r');
+            try {
+              return fs.fstatSync(fd).size;
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return null;
+          }
+        },
+        readRange: (start, len) => {
+          try {
+            const fd = fs.openSync(file, 'r');
+            try {
+              const buf = new Uint8Array(len);
+              const n = fs.readSync(fd, buf, 0, len, start);
+              return n === len ? Buffer.from(buf).toString('latin1') : null;
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return null;
+          }
+        },
+        identity: () => {
+          try {
+            const st = fs.statSync(file);
+            return `${st.dev}:${st.ino}`;
           } catch {
             return null;
           }

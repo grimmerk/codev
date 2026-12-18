@@ -32,6 +32,12 @@ export const isAttachVia = (via: string): boolean =>
   via === 'background' || via === 'background-waiting' || via === 'background-unconfirmed';
 
 /**
+ * A Send-anyway question about a background session with no viewer (it
+ * carries the pid) also offers to attach it instead, beside Send anyway.
+ */
+export const offersAttach = (pending: ReplyResult): boolean => pending.via === 'confirm-busy' && !!pending.pid;
+
+/**
  * How long a send runs before the button says a background session takes a
  * while: a reply typed into a tab returns in well under a second, a hidden
  * `claude --resume` (background-reply.ts) in ~8 s or more.
@@ -40,7 +46,7 @@ export const SLOW_SEND_MS = 1500;
 
 /** The hint under a reply box for a background session with no attach viewer. */
 export const BACKGROUND_REPLY_HINT =
-  'A background session: handed over as its next turn by a hidden claude --resume, not typed anywhere (~8 s).';
+  'A background session: handed over as its next turn by a hidden claude --resume, not typed anywhere — several seconds, longer on a busy machine.';
 
 /**
  * The Send button's label while a reply is on its way: the background note

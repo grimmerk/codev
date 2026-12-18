@@ -811,7 +811,13 @@ export const SessionConversation: FC<{
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
         {pending && (
-          <ReplyPendingBar pending={pending} sending={sending} onConfirm={confirmPending} onCancel={sender.cancelPending} />
+          <ReplyPendingBar
+            pending={pending}
+            sending={sending}
+            onConfirm={confirmPending}
+            onCancel={sender.cancelPending}
+            onAttach={() => void sender.attachPending()}
+          />
         )}
         {outcome && <ReplyOutcomeLine outcome={outcome} />}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>

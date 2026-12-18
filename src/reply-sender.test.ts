@@ -5,6 +5,7 @@ import {
   pendingActionLabel,
   quickReplyKey,
   quickReplyKeyOpens,
+  offersAttach,
   replyStep,
   sendingLabel,
   textAfterSent,
@@ -106,6 +107,11 @@ describe('replyStep: which answers become a second button', () => {
       expect(pendingActionLabel(via)).toBe('Attach in a new tab');
     }
     expect(pendingActionLabel('confirm-busy')).toBe('Send anyway');
+    // A Send-anyway question about a background session also offers Attach;
+    // one about a session in a tab (no pid) does not.
+    expect(offersAttach({ ok: false, via: 'confirm-busy', message: 'm', confirmKey: 'working', pid: 39839 })).toBe(true);
+    expect(offersAttach({ ok: false, via: 'confirm-busy', message: 'm', confirmKey: 'working' })).toBe(false);
+    expect(offersAttach({ ok: false, via: 'background', message: 'm', pid: 1 })).toBe(false);
     expect(replyStep({ ok: true, via: 'background-resume', message: 'Sent.' }).kind).toBe('outcome');
     expect(sendingLabel(false)).toBe('Sending…');
     expect(sendingLabel(true)).toMatch(/background session takes ~8 s/);

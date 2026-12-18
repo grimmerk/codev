@@ -394,6 +394,7 @@ describe('deliverReply to a background session with no viewer', () => {
     });
     const r = await deliverReply({ sessionId: SID }, 'hi', deps);
     expect(r).toMatchObject({ ok: false, via: 'background-unconfirmed', pid: 39839 });
+    expect(r.message).toMatch(/not confirmed/);
     expect(r.message).toMatch(/twice/);
     expect(n).toBe(1);
   });

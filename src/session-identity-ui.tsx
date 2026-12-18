@@ -80,7 +80,7 @@ export const identityTargetOf = (
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
     expired: isExpiredRow(session, expired),
-    background: !!(session.__live?.background && !session.__live?.viewer),
+    background: !!(session.__live?.background && !session.__live?.hasViewer),
   };
 };
 

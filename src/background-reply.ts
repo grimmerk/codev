@@ -40,6 +40,12 @@
 export const HIDDEN_SEND_TIMEOUT_MS = 60000;
 /** How often the transcript is read while waiting. */
 export const HIDDEN_SEND_POLL_MS = 300;
+/**
+ * How many bytes just before the pre-spawn boundary must stay unchanged. A
+ * rewrite that keeps the file as long (or longer) — metadata inserted before
+ * older records, say — moves bytes across the boundary; an append never does.
+ */
+export const ANCHOR_BYTES = 4096;
 /** After the hang-up, how long before the viewer is killed outright. */
 export const HANGUP_GRACE_MS = 3000;
 
@@ -129,8 +135,16 @@ export interface HiddenViewer {
 export interface HiddenSendDeps {
   /** Spawn `line` (a shell command line) in a new hidden pty in `cwd`. Throws on failure. */
   spawn: (line: string, cwd: string) => HiddenViewer;
-  /** The transcript's size in bytes now; null when it cannot be read. */
+  /** The transcript's size in bytes now; null when it cannot be opened for reading. */
   transcriptSize: () => number | null;
+  /**
+   * `len` bytes of the transcript from byte `start`, as text; null when they
+   * cannot be read. Used to check that what was there before the spawn is
+   * still there (`ANCHOR_BYTES`).
+   */
+  readRange: (start: number, len: number) => string | null;
+  /** Which file the path names now (device + inode); null when unknown. */
+  identity: () => string | null;
   /**
    * The transcript from byte `offset` on, as text, and the byte offset it
    * read up to (whole lines only); `{ text: '', end: offset }` when unreadable.
@@ -170,7 +184,10 @@ export const sendViaHiddenResume = async (
   // Where the transcript ends now: only what is written after counts. No
   // boundary, no send — an older identical message could confirm it falsely.
   const boundary = deps.transcriptSize();
-  if (boundary === null) return { kind: 'spawn-failed', message: 'its transcript could not be read' };
+  const anchorStart = Math.max(0, (boundary ?? 0) - ANCHOR_BYTES);
+  const anchor = boundary === null ? null : deps.readRange(anchorStart, boundary - anchorStart);
+  const fileId = deps.identity();
+  if (boundary === null || anchor === null) return { kind: 'spawn-failed', message: 'its transcript could not be read' };
   let offset = boundary;
   const scan = deliveryScanner(req.text);
   let viewer: HiddenViewer;
@@ -186,15 +203,18 @@ export const sendViaHiddenResume = async (
   );
   /**
    * Read what was appended since the last look; true once the text is seen.
-   * A transcript that shrank was rewritten: the boundary means nothing any
-   * more, so nothing after that point is trusted (fail closed).
+   * A transcript that shrank, was replaced by another file, or no longer has
+   * the bytes it had just before the boundary was rewritten: the boundary
+   * means nothing any more, so nothing after that point is trusted (fail
+   * closed).
    */
   let rewritten = false;
   const sawIt = (): boolean => {
     if (rewritten) return false;
     const size = deps.transcriptSize();
     if (size === null || size === offset) return false;
-    if (size < offset) {
+    const replaced = fileId !== null && deps.identity() !== fileId;
+    if (size < offset || replaced || deps.readRange(anchorStart, boundary - anchorStart) !== anchor) {
       rewritten = true;
       return false;
     }

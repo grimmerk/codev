@@ -13,6 +13,7 @@ import {
   confirmExtra,
   BACKGROUND_REPLY_HINT,
   isAttachVia,
+  offersAttach,
   pendingActionLabel,
   quickReplyKey,
   replyStep,
@@ -50,6 +51,8 @@ export interface ReplySender {
   ) => Promise<ReplyResult | null>;
   /** The pending refusal's button: send again confirmed, or attach the background session. */
   confirmPending: (text: string) => Promise<ReplyResult | null>;
+  /** Attach the pending refusal's background session in a new tab (the reply stays in the box). */
+  attachPending: () => Promise<void>;
   cancelPending: () => void;
 }
 
@@ -120,39 +123,43 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
     [target.sessionId, target.project, target.accountLabel],
   );
 
+  /** Attach the background session the pending refusal names; the reply stays in the box. */
+  const attachPending: ReplySender['attachPending'] = useCallback(async () => {
+    const pid = pending?.pid;
+    setPending(null);
+    if (!pid) return;
+    try {
+      const r = await window.electronAPI.attachBackgroundSession(target.sessionId, pid);
+      if (alive.current) {
+        setOutcome(
+          r.ok === true
+            ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
+            : { ok: false, via: 'error', message: r.message },
+        );
+      }
+    } catch {
+      if (alive.current) setOutcome({ ok: false, via: 'error', message: 'Not attached: the request failed.' });
+    }
+  }, [pending, target.sessionId]);
+
   const confirmPending: ReplySender['confirmPending'] = useCallback(
     async (text) => {
       if (!pending) return null;
-      // A background session (`claude --bg`) with no attach viewer: nothing
-      // to type into, so the action is to attach it in a new tab; the reply
-      // stays in the box.
+      // A background session (`claude --bg`) the reply cannot go to now:
+      // the action is to attach it in a new tab.
       if (isAttachVia(pending.via)) {
-        const pid = pending.pid;
-        setPending(null);
-        if (!pid) return null;
-        try {
-          const r = await window.electronAPI.attachBackgroundSession(target.sessionId, pid);
-          if (alive.current) {
-            setOutcome(
-              r.ok === true
-                ? { ok: true, via: 'attach', message: 'Attaching it in a new tab — type there, or send again once the tab is open.' }
-                : { ok: false, via: 'error', message: r.message },
-            );
-          }
-        } catch {
-          if (alive.current) setOutcome({ ok: false, via: 'error', message: 'Not attached: the request failed.' });
-        }
+        await attachPending();
         return null;
       }
       // The confirmation names the state it was shown for; main refuses it
       // for any other state (session-reply.ts).
       return send(text, confirmExtra(pending));
     },
-    [pending, send, target.sessionId],
+    [pending, send, attachPending],
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
-  return { sending, slow, pending, outcome, send, confirmPending, cancelPending };
+  return { sending, slow, pending, outcome, send, confirmPending, attachPending, cancelPending };
 };
 
 export const replyButton = {
@@ -171,7 +178,9 @@ export const ReplyPendingBar: FC<{
   sending: boolean;
   onConfirm: () => void;
   onCancel: () => void;
-}> = ({ pending, sending, onConfirm, onCancel }) => (
+  /** Shown as a second action when the refusal also names a background session (`offersAttach`). */
+  onAttach?: () => void;
+}> = ({ pending, sending, onConfirm, onCancel, onAttach }) => (
   <div
     style={{
       display: 'flex',
@@ -189,6 +198,11 @@ export const ReplyPendingBar: FC<{
     <button onClick={onConfirm} disabled={sending} style={{ ...replyButton, borderColor: STATE.warn.text, color: STATE.pin.text }}>
       {pendingActionLabel(pending.via)}
     </button>
+    {onAttach && offersAttach(pending) && (
+      <button onClick={onAttach} disabled={sending} style={replyButton}>
+        Attach in a new tab
+      </button>
+    )}
     <button onClick={onCancel} style={replyButton}>
       Cancel
     </button>
@@ -241,6 +255,7 @@ export const QuickReply: FC<{
           sending={sender.sending}
           onConfirm={() => void sender.confirmPending(text).then(afterSend(text))}
           onCancel={sender.cancelPending}
+          onAttach={() => void sender.attachPending()}
         />
       )}
       {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} />}
