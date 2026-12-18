@@ -164,6 +164,22 @@ export const createReplyDeps = (opts: {
             return null;
           }
         },
+        snapshot: (anchorBytes) => {
+          try {
+            const fd = fs.openSync(file, 'r');
+            try {
+              const st = fs.fstatSync(fd);
+              const start = Math.max(0, st.size - anchorBytes);
+              const buf = new Uint8Array(st.size - start);
+              if (fs.readSync(fd, buf, 0, buf.length, start) !== buf.length) return null;
+              return { size: st.size, anchor: Buffer.from(buf).toString('latin1'), id: `${st.dev}:${st.ino}` };
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return null;
+          }
+        },
         identity: () => {
           try {
             const st = fs.statSync(file);

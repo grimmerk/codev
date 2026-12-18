@@ -93,6 +93,12 @@ const harness = (opts: {
       return start + len <= buf.length ? buf.subarray(start, start + len).toString('latin1') : null;
     },
     identity: () => file.id,
+    snapshot: (n) => {
+      if (opts.unreadable) return null;
+      const buf = Buffer.from(transcript);
+      const start = Math.max(0, buf.length - n);
+      return { size: buf.length, anchor: buf.subarray(start).toString('latin1'), id: file.id };
+    },
     readFrom: (offset) => {
       const buf = Buffer.from(transcript);
       return { text: buf.subarray(offset).toString('utf-8'), end: buf.length };

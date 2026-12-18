@@ -146,6 +146,13 @@ export interface HiddenSendDeps {
   /** Which file the path names now (device + inode); null when unknown. */
   identity: () => string | null;
   /**
+   * Before the spawn, from ONE open of the file: its size, the `anchorBytes`
+   * bytes before that size (as `readRange` would return them) and its
+   * identity — so a replace between separate reads cannot mix two files.
+   * Null when the file cannot be opened and read.
+   */
+  snapshot: (anchorBytes: number) => { size: number; anchor: string; id: string } | null;
+  /**
    * The transcript from byte `offset` on, as text, and the byte offset it
    * read up to (whole lines only); `{ text: '', end: offset }` when unreadable.
    */
@@ -183,11 +190,10 @@ export const sendViaHiddenResume = async (
   const pollMs = req.pollMs ?? HIDDEN_SEND_POLL_MS;
   // Where the transcript ends now: only what is written after counts. No
   // boundary, no send — an older identical message could confirm it falsely.
-  const boundary = deps.transcriptSize();
-  const anchorStart = Math.max(0, (boundary ?? 0) - ANCHOR_BYTES);
-  const anchor = boundary === null ? null : deps.readRange(anchorStart, boundary - anchorStart);
-  const fileId = deps.identity();
-  if (boundary === null || anchor === null) return { kind: 'spawn-failed', message: 'its transcript could not be read' };
+  const snap = deps.snapshot(ANCHOR_BYTES);
+  if (snap === null) return { kind: 'spawn-failed', message: 'its transcript could not be read' };
+  const { size: boundary, anchor, id: fileId } = snap;
+  const anchorStart = Math.max(0, boundary - ANCHOR_BYTES);
   let offset = boundary;
   const scan = deliveryScanner(req.text);
   let viewer: HiddenViewer;
@@ -213,7 +219,7 @@ export const sendViaHiddenResume = async (
     if (rewritten) return false;
     const size = deps.transcriptSize();
     if (size === null || size === offset) return false;
-    const replaced = fileId !== null && deps.identity() !== fileId;
+    const replaced = deps.identity() !== fileId;
     if (size < offset || replaced || deps.readRange(anchorStart, boundary - anchorStart) !== anchor) {
       rewritten = true;
       return false;

@@ -71,8 +71,15 @@ export const identityTargetOf = (
   session: any,
   titles: Record<string, string>,
   expired: Record<string, true> = {},
+  /**
+   * The live join's facts by session id. A history row does not carry
+   * `__live` (only synthetic live rows do), so a background session's
+   * ordinary row is found here.
+   */
+  liveBySession: Record<string, { background?: boolean; hasViewer?: boolean }> = {},
 ): IdentityTarget | null => {
   if (!session || session.__liveOrphan || !session.sessionId) return null;
+  const live = session.__live ?? liveBySession[session.sessionId];
   return {
     sessionId: session.sessionId,
     project: session.project || '',
@@ -80,7 +87,7 @@ export const identityTargetOf = (
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
     expired: isExpiredRow(session, expired),
-    background: !!(session.__live?.background && !session.__live?.hasViewer),
+    background: !!(live?.background && !live?.hasViewer),
   };
 };
 
