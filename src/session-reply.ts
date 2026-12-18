@@ -59,7 +59,7 @@
  * that starts with `!` or `/`, which Claude Code runs as a shell command or
  * a slash command rather than reading as a message.
  */
-import type { HiddenSendOutcome } from './background-reply';
+import { HIDDEN_SEND_TIMEOUT_MS, HiddenSendOutcome } from './background-reply';
 import { BACKGROUND_REPLY_MESSAGE, BACKGROUND_WAITING_MESSAGE } from './background-session';
 import { findCmuxSurfaceByTty } from './cmux-tree';
 import type { LiveSession } from './live-sessions';
@@ -619,7 +619,7 @@ const sendBackground = async (
     ok: false,
     via: 'background-unconfirmed',
     message:
-      'Handed to the background session, but its transcript did not show the message within 30 s. Check the session before sending again — a second send could arrive twice.',
+      `Handed to the background session, but its transcript did not show the message within ${HIDDEN_SEND_TIMEOUT_MS / 1000} s. Check the session before sending again — a second send could arrive twice.`,
     pid,
   };
 };

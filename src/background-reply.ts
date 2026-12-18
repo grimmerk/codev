@@ -12,7 +12,7 @@
  * dialog. Then:
  *   ① watch the transcript, from where it ended before the spawn, for the
  *     record that carries this text: a `user` record, or — when the session
- *     was busy — an `attachment` of type `queued_command`;
+ *     was busy — an `attachment` of type `queued_command` (≤ 60 s);
  *   ② hang up the pty (close its master), which ends the viewer: `claude
  *     attach` ignores SIGTERM (measured), and a hang-up does not stop the
  *     session itself;
@@ -25,12 +25,19 @@
  * `sessions/<pid>.json` (`kind: interactive`, same session id) — then removes
  * it and turns into `claude attach`. The session process itself writes every
  * transcript record (the queue records, the user record, the reply), in one
- * chain; no second writer appeared. Delivery took 12–21 s with the machine at
+ * chain; no second writer appeared. Delivery took 12–28 s with the machine at
  * load 40+, 7.6 s when it was quiet (study 1218).
  */
 
-/** How long the hidden viewer waits for the transcript to show the text. */
-export const HIDDEN_SEND_TIMEOUT_MS = 30000;
+/**
+ * How long the hidden viewer waits for the transcript to show the text. The
+ * study proposed 30 s; measured 2026-12-19 at load average 40–60, the
+ * `claude --resume` start-up alone took about 30 s: one message arrived just
+ * after a 30 s window, and one sent while the session was busy was hung up
+ * before Claude Code handed it over (lost, never delivered). A hang-up before
+ * the handover delivers nothing, so a longer wait costs only time.
+ */
+export const HIDDEN_SEND_TIMEOUT_MS = 60000;
 /** How often the transcript is read while waiting. */
 export const HIDDEN_SEND_POLL_MS = 300;
 /** After the hang-up, how long before the viewer is killed outright. */
