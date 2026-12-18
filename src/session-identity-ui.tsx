@@ -45,6 +45,12 @@ export interface IdentityTarget {
   expired?: boolean;
   /** A full-text search hit: the conversation opens at that message. */
   jumpTo?: ConversationTarget['jumpTo'];
+  /**
+   * A running background session with no attach viewer: a reply is handed
+   * over by a hidden `claude --resume`, not typed (background-reply.ts).
+   * Only for the reply box's wording; main decides the route.
+   */
+  background?: boolean;
 }
 
 /**
@@ -74,6 +80,7 @@ export const identityTargetOf = (
     fallbackTitle: titles[session.sessionId] || session.__listMember?.title,
     rowKey: sessionRowKey(session),
     expired: isExpiredRow(session, expired),
+    background: !!(session.__live?.background && !session.__live?.viewer),
   };
 };
 
@@ -657,6 +664,7 @@ export const useSessionIdentityUi = (opts: {
       title: target.fallbackTitle,
       expired: target.expired,
       jumpTo: target.jumpTo,
+      background: target.background,
     });
   }, []);
 

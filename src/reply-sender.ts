@@ -38,7 +38,14 @@ export const isAttachVia = (via: string): boolean =>
  */
 export const SLOW_SEND_MS = 1500;
 
-/** The Send button's label while a reply is on its way. */
+/** The hint under a reply box for a background session with no attach viewer. */
+export const BACKGROUND_REPLY_HINT =
+  'A background session: handed over as its next turn by a hidden claude --resume, not typed anywhere (~8 s).';
+
+/**
+ * The Send button's label while a reply is on its way: the background note
+ * only for a background session (`slow` is already false for any other).
+ */
 export const sendingLabel = (slow: boolean): string =>
   slow ? 'Sending… (a background session takes ~8 s)' : 'Sending…';
 

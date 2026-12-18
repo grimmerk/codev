@@ -3279,20 +3279,6 @@ export const openSessionInCmux = async (
 };
 
 /**
- * Resume a stopped session with `prompt` as its first message (the
- * conversation view's "Resume with this message", via session-reply.ts).
- *
- * The prompt is free text, and every launcher below embeds its command in a
- * shell string and most in an AppleScript literal too — Ghostty's without
- * any escaping. So the prompt never enters those strings: the whole line
- * (`cd <project> && <resume command> '<prompt>'`, the resume command from
- * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
- * a fresh private temp directory, and the terminal is given only
- * `sh '<that file>'`. The script deletes its directory before it resumes.
- * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
- * 'vscode' has no command line to run it in.
- */
-/**
  * The command line that hands `prompt` to a running background session as
  * its next turn: `cd <project> && <account's claude --resume <id>> '<prompt>'`
  * (background-reply.ts runs it in a hidden pty). Null when the directory
@@ -3311,6 +3297,20 @@ export const hiddenResumeLine = (
   return `${cdAndResume(projectPath, buildResumeCommand(sessionId, label, projectPath))} ${shellQuote(arg)}`;
 };
 
+/**
+ * Resume a stopped session with `prompt` as its first message (the
+ * conversation view's "Resume with this message", via session-reply.ts).
+ *
+ * The prompt is free text, and every launcher below embeds its command in a
+ * shell string and most in an AppleScript literal too — Ghostty's without
+ * any escaping. So the prompt never enters those strings: the whole line
+ * (`cd <project> && <resume command> '<prompt>'`, the resume command from
+ * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
+ * a fresh private temp directory, and the terminal is given only
+ * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
+ * 'vscode' has no command line to run it in.
+ */
 export const resumeSessionWithPrompt = async (
   sessionId: string,
   projectPath: string,

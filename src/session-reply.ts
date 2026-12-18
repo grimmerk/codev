@@ -613,7 +613,13 @@ const sendBackground = async (
     };
   }
   if (out.kind === 'spawn-failed') {
-    return { ok: false, via: 'error', message: `Could not start Claude Code to send it (${out.message}); nothing was sent.` };
+    // Nothing was sent; attaching it in a visible tab is still possible.
+    return {
+      ok: false,
+      via: 'background',
+      message: `Could not hand the text to the background session (${out.message}); nothing was sent. Attach it in a new tab and type there.`,
+      pid,
+    };
   }
   return {
     ok: false,

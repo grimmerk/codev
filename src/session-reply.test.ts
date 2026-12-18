@@ -413,6 +413,16 @@ describe('deliverReply to a background session with no viewer', () => {
     expect(n).toBe(0);
   });
 
+  it('a hidden viewer that cannot start: nothing sent, and Attach in a new tab is offered', async () => {
+    const deps = fakeDeps({
+      liveProcesses: async () => [bg],
+      sendToBackground: async () => ({ kind: 'spawn-failed', message: 'no pty' }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'background', pid: 39839 });
+    expect(r.message).toMatch(/no pty.*nothing was sent/);
+  });
+
   it('without the route (no sendToBackground) the old refusal stands', async () => {
     const deps = fakeDeps({ liveProcesses: async () => [bg] });
     expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: false, via: 'background', pid: 39839 });

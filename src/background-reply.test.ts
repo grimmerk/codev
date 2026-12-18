@@ -59,10 +59,12 @@ const harness = (opts: {
   onPoll?: (h: { append: (rec: unknown) => void; elapsed: number; exit: () => void }) => void;
   exitsOnHangUp?: boolean;
   spawnThrows?: boolean;
+  unreadable?: boolean;
 }) => {
   let transcript = JSON.stringify(userRec('earlier turn')) + '\n';
   let t = 0;
   const calls: string[] = [];
+  const at = { hangUp: -1 };
   let resolveExit: () => void = () => undefined;
   const exited = new Promise<void>((r) => (resolveExit = r));
   const append = (rec: unknown) => (transcript += JSON.stringify(rec) + '\n');
@@ -73,6 +75,7 @@ const harness = (opts: {
       const viewer: HiddenViewer = {
         hangUp: () => {
           calls.push('hangUp');
+          at.hangUp = t;
           if (opts.exitsOnHangUp !== false) resolveExit();
         },
         kill: () => {
@@ -83,7 +86,7 @@ const harness = (opts: {
       };
       return viewer;
     },
-    transcriptSize: () => Buffer.byteLength(transcript),
+    transcriptSize: () => (opts.unreadable ? null : Buffer.byteLength(transcript)),
     readFrom: (offset) => {
       const buf = Buffer.from(transcript);
       return { text: buf.subarray(offset).toString('utf-8'), end: buf.length };
@@ -94,7 +97,8 @@ const harness = (opts: {
     },
     now: () => t,
   };
-  return { deps, calls, append };
+  const rewrite = (recs: unknown[]) => (transcript = recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return { deps, calls, append, at, rewrite };
 };
 
 describe('sendViaHiddenResume', () => {
@@ -130,7 +134,9 @@ describe('sendViaHiddenResume', () => {
     expect(h.calls.slice(-2)).toEqual(['hangUp', 'kill']);
   });
 
-  it('stops waiting when the viewer exits on its own, still reading what it wrote', async () => {
+  it('stops waiting as soon as the viewer exits on its own, after one last look', async () => {
+    // It wrote the text and exited during the same wait: the look after the
+    // wait still finds it.
     const h = harness({
       onPoll: ({ append, elapsed, exit }) => {
         if (elapsed === 900) {
@@ -139,9 +145,33 @@ describe('sendViaHiddenResume', () => {
         }
       },
     });
-    expect((await sendViaHiddenResume(h.deps, req)).kind).toBe('sent');
+    expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'sent', afterMs: 900 });
+    // It exited without handing anything over: not confirmed at once, not after 60 s.
     const gone = harness({ onPoll: ({ elapsed, exit }) => elapsed === 900 && exit() });
     expect(await sendViaHiddenResume(gone.deps, req)).toEqual({ kind: 'not-confirmed' });
+    expect(gone.at.hangUp).toBe(900);
+  });
+
+  it('looks once more at the deadline: a record written during the last wait counts', async () => {
+    const h = harness({ onPoll: ({ append, elapsed }) => elapsed === 2000 && append(queuedRec(TEXT)) });
+    // 2000 is not a multiple of the 300 ms poll: the last wait is cut to the deadline.
+    expect(await sendViaHiddenResume(h.deps, { ...req, timeoutMs: 2000 })).toEqual({ kind: 'sent', afterMs: 2000 });
+  });
+
+  it('fails closed: no readable transcript → nothing is spawned; a rewritten one → not confirmed', async () => {
+    const none = harness({ unreadable: true });
+    expect((await sendViaHiddenResume(none.deps, req)).kind).toBe('spawn-failed');
+    expect(none.calls).toEqual([]);
+    // Rewritten shorter, then the text appears: the boundary is gone, so it is not trusted.
+    const h = harness({
+      onPoll: ({ elapsed, append }) => {
+        if (elapsed === 300) h.rewrite([]);
+        if (elapsed === 600) append(userRec(TEXT));
+      },
+    });
+    h.append(userRec('padding so a rewrite is shorter'));
+    expect(await sendViaHiddenResume(h.deps, req)).toEqual({ kind: 'not-confirmed' });
+    expect(h.at.hangUp).toBe(300);
   });
 
   it('reports a spawn failure without hanging up anything', async () => {

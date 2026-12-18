@@ -167,8 +167,11 @@ export const sendViaHiddenResume = async (
 ): Promise<HiddenSendOutcome> => {
   const timeoutMs = req.timeoutMs ?? HIDDEN_SEND_TIMEOUT_MS;
   const pollMs = req.pollMs ?? HIDDEN_SEND_POLL_MS;
-  // Where the transcript ends now: only what is written after counts.
-  let offset = deps.transcriptSize() ?? 0;
+  // Where the transcript ends now: only what is written after counts. No
+  // boundary, no send — an older identical message could confirm it falsely.
+  const boundary = deps.transcriptSize();
+  if (boundary === null) return { kind: 'spawn-failed', message: 'its transcript could not be read' };
+  let offset = boundary;
   const scan = deliveryScanner(req.text);
   let viewer: HiddenViewer;
   try {
@@ -181,28 +184,39 @@ export const sendViaHiddenResume = async (
     () => (exited = true),
     () => (exited = true),
   );
+  /**
+   * Read what was appended since the last look; true once the text is seen.
+   * A transcript that shrank was rewritten: the boundary means nothing any
+   * more, so nothing after that point is trusted (fail closed).
+   */
+  let rewritten = false;
+  const sawIt = (): boolean => {
+    if (rewritten) return false;
+    const size = deps.transcriptSize();
+    if (size === null || size === offset) return false;
+    if (size < offset) {
+      rewritten = true;
+      return false;
+    }
+    const read = deps.readFrom(offset);
+    offset = read.end;
+    return scan.feed(read.text);
+  };
   const start = deps.now();
   let sentAt: number | null = null;
   try {
-    while (deps.now() - start < timeoutMs) {
-      const size = deps.transcriptSize();
-      if (size !== null && size < offset) offset = 0; // rewritten: read it all again
-      if (size !== null && size > offset) {
-        const read = deps.readFrom(offset);
-        offset = read.end;
-        if (scan.feed(read.text)) {
-          sentAt = deps.now();
-          break;
-        }
-      }
-      // The viewer ended on its own (wrong account, no such session): stop
-      // waiting, but look once more — it may have handed the text over.
-      if (exited) {
-        const last = deps.transcriptSize();
-        if (last !== null && last > offset && scan.feed(deps.readFrom(offset).text)) sentAt = deps.now();
+    // Look, then stop if the viewer is gone or time is up, else wait. The
+    // look comes first, so there is always one after the last wait (at the
+    // deadline) and one after the viewer exited on its own (wrong account,
+    // no such session — it may still have handed the text over).
+    for (;;) {
+      if (sawIt()) {
+        sentAt = deps.now();
         break;
       }
-      await deps.sleep(pollMs);
+      const left = timeoutMs - (deps.now() - start);
+      if (exited || rewritten || left <= 0) break;
+      await deps.sleep(Math.min(pollMs, left));
     }
   } finally {
     // Hang up — never SIGTERM, which `claude attach` ignores.

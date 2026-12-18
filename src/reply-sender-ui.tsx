@@ -11,6 +11,7 @@ import { FC, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   confirmExtra,
+  BACKGROUND_REPLY_HINT,
   isAttachVia,
   pendingActionLabel,
   quickReplyKey,
@@ -27,6 +28,8 @@ export interface ReplySenderTarget {
   sessionId: string;
   project: string;
   accountLabel?: string;
+  /** A background session with no viewer (IdentityTarget.background): wording only. */
+  background?: boolean;
 }
 
 export interface ReplySender {
@@ -295,14 +298,16 @@ export const QuickReply: FC<{
           disabled={sender.sending || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >
-          {sender.sending ? sendingLabel(sender.slow) : 'Send'}
+          {sender.sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
         </button>
         <button onClick={onClose} style={replyButton} aria-label="Close the quick reply">
           ✕
         </button>
       </div>
       <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '3px' }}>
-        Typed into the session&apos;s terminal and submitted, as from ⌘O — anything already typed there is sent with it.
+        {target.background
+          ? BACKGROUND_REPLY_HINT
+          : 'Typed into the session’s terminal and submitted, as from ⌘O — anything already typed there is sent with it.'}
       </div>
     </div>
   );

@@ -22,7 +22,7 @@ import remarkGfm from 'remark-gfm';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
-import { sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -45,6 +45,8 @@ export interface ConversationTarget {
    * loaded; the item is outlined and its words go in the Find box.
    */
   jumpTo?: JumpTo;
+  /** A background session with no viewer (IdentityTarget.background): wording only. */
+  background?: boolean;
 }
 
 /** A jump stops reading earlier pages after this many (a runaway guard). */
@@ -850,13 +852,15 @@ export const SessionConversation: FC<{
             }}
           />
           <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
-            {sending ? sendingLabel(sender.slow) : 'Send'}
+            {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
-            : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}
+            : target.background
+              ? `${BACKGROUND_REPLY_HINT} Esc closes and keeps an unsent reply.`
+              : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}
         </div>
       </div>
     </div>
