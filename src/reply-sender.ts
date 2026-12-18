@@ -46,6 +46,8 @@ export interface KeyLike {
   isComposing?: boolean;
   /** 229: the key went to an IME (Chromium may leave `isComposing` unset on it). */
   keyCode?: number;
+  /** The physical key (`KeyR`): on macOS ⌥R reports `key` as `®`, so ⌥R is read from here. */
+  code?: string;
 }
 
 /**
@@ -75,7 +77,12 @@ export const quickReplyKeyOpens = (facts: {
   replyable: boolean;
 }): boolean => {
   const { e } = facts;
-  if (e.key !== 'r' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isImeKey(e)) return false;
+  if (e.metaKey || e.ctrlKey || e.shiftKey || isImeKey(e)) return false;
+  // ⌥R works anywhere, a search or filter included: no letter is typed with
+  // ⌥ held, so it cannot be the next letter of a query. It opens on the row
+  // the list highlights, however it got there.
+  if (e.altKey) return e.code === 'KeyR' && facts.selectedIndex >= 0 && facts.replyable;
+  if (e.key !== 'r') return false;
   if (facts.searchText !== '') return false;
   if (facts.selectedIndex < 0 || !facts.pickedByKeyboard) return false;
   return facts.replyable;
