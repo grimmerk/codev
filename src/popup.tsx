@@ -44,7 +44,7 @@ const THEME = {
 
 // Settings → Shortcuts: the in-app keys (not editable), one section per
 // place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
-// Enter, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
+// Enter, r, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
 // session-conversation-ui.tsx (the conversation view) and
 // command-palette-ui.tsx (the palette).
 const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
@@ -64,6 +64,7 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '↩', label: 'Switch to it (or resume)' },
       { keys: '⌘↩ / ⌘Click', label: 'Claude Desktop Session: Resume in a Terminal' },
       { keys: '⌘O', label: 'Conversation + Reply' },
+      { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌘I', label: 'Details Overlay' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌘D', label: 'Pin / Unpin' },

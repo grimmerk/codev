@@ -87,6 +87,8 @@ import {
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import { branchedJobHint } from './background-session';
+import { quickReplyKeyOpens } from './reply-sender';
+import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
@@ -951,6 +953,25 @@ function SwitcherApp() {
   // left set by a hover could swallow the next selection change that was not
   // a hover (one from a timeout, say), and the open row would not follow it.
   const hoverSelectRef = useRef(-1);
+  // The index ↑↓ / PageUp / PageDown last selected, or -1 once anything
+  // else changed the selection (a hover, a click on a header, a search, a
+  // fold): `r` opens the quick reply only on a row the keyboard chose
+  // (reply-sender.ts, quickReplyKeyOpens). Set where the keys compute the
+  // index, cleared by the effect below — not by each pointer handler, which
+  // a new one would forget.
+  const keyboardIndexRef = useRef(-1);
+  useEffect(() => {
+    if (keyboardIndexRef.current !== selectedSessionIndex) keyboardIndexRef.current = -1;
+  }, [selectedSessionIndex]);
+  // The quick reply (`r`): a box under one rendered row (by `sessionRowKey`).
+  const [quickReply, setQuickReply] = useState<IdentityTarget | null>(null);
+  // Is its row on screen in THIS render? Set while the rows are built; a box
+  // whose row was filtered out, folded or dropped is closed (effect below).
+  const quickReplyShownRef = useRef(false);
+  quickReplyShownRef.current = false;
+  useEffect(() => {
+    if (quickReply && !quickReplyShownRef.current) setQuickReply(null);
+  });
   // The pointer (src/hover-selection.ts): where it is now, and where it was
   // when the selection last changed. The mouse selects a row only after the
   // pointer travelled from the anchor, not when a row slid under it.
@@ -1291,6 +1312,8 @@ function SwitcherApp() {
   const pinGroupMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // The same for "Stop process…" on a session whose terminal is gone (#94).
   const terminalGoneMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // "Reply here" (the quick reply, `r`).
+  const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // "Branched from" in the details (#142 C1) selects the parent's row.
@@ -1299,6 +1322,7 @@ function SwitcherApp() {
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
     extraItems: (target) => [
+      ...quickReplyMenuItemsRef.current(target),
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
       ...backgroundMenuItemsRef.current(target),
@@ -2031,6 +2055,7 @@ function SwitcherApp() {
     }
     pointerAnchorRef.current = { x: e.clientX, y: e.clientY };
     hoverSelectRef.current = index;
+    keyboardIndexRef.current = -1;
     setSelectedSessionIndex(index);
   };
 
@@ -2384,6 +2409,11 @@ function SwitcherApp() {
       )
       .catch(() => flashBanner('Not attached: the request failed'));
   };
+  // No reply box for an expired session (its transcript is gone), as in ⌘O.
+  quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
+    target.expired
+      ? []
+      : [{ kind: 'action', label: 'Reply here', hint: 'r', run: () => setQuickReply(target) }];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,
@@ -4284,6 +4314,40 @@ function SwitcherApp() {
                   focusOpenLayer();
                   return;
                 }
+                // `r`: reply to the selected row without opening it — only
+                // when the key cannot be typing (reply-sender.ts).
+                if (
+                  quickReplyKeyOpens({
+                    e: {
+                      key: e.key,
+                      metaKey: e.metaKey,
+                      ctrlKey: e.ctrlKey,
+                      altKey: e.altKey,
+                      shiftKey: e.shiftKey,
+                      isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+                      keyCode: e.keyCode,
+                    },
+                    searchText: sessionSearchValue,
+                    selectedIndex: selectedSessionIndex,
+                    pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
+                    replyable: (() => {
+                      const s = displayedSessions[selectedSessionIndex];
+                      return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
+                    })(),
+                  })
+                ) {
+                  e.preventDefault();
+                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions);
+                  if (t) setQuickReply(t);
+                  return;
+                }
+                // The quick reply lost focus (the window was hidden, a click):
+                // Esc here closes it before it clears the search or hides.
+                if (e.key === 'Escape' && quickReply) {
+                  e.preventDefault();
+                  setQuickReply(null);
+                  return;
+                }
                 if (e.key === 'Escape') {
                   if (sessionSearchValue) {
                     setSessionSearchValue('');
@@ -4319,6 +4383,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.min(i + 1, displayedSessions.length - 1);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });
@@ -4326,6 +4391,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = i <= 0 ? -1 : i - 1;
+                    keyboardIndexRef.current = next;
                     if (next >= 0) {
                       setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     }
@@ -4335,6 +4401,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.min(i + 5, displayedSessions.length - 1);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });
@@ -4342,6 +4409,7 @@ function SwitcherApp() {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
                     const next = Math.max(i - 5, 0);
+                    keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
                   });
@@ -4757,6 +4825,7 @@ function SwitcherApp() {
                   ['↩', 'open'],
                   ['⌘↩', 'Desktop session: resume in a terminal'],
                   ['⌘O', 'conversation'],
+                  ['r', 'reply here (empty search, row picked with ↑↓)'],
                   ['⌘I', 'details'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
@@ -5988,6 +6057,15 @@ function SwitcherApp() {
                   </div>
                 </div>
                 {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
+                {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
+                  <QuickReply
+                    target={{ ...quickReply, title: quickReply.fallbackTitle }}
+                    onClose={() => {
+                      setQuickReply(null);
+                      forceFocusOnInput();
+                    }}
+                  />
+                )}
                 </Fragment>
               ))}
               {/* A folded group last in the zone, with no row after it. */}
