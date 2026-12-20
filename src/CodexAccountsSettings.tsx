@@ -102,9 +102,9 @@ const CodexAccountsSettings = ({
   const afterOrg =
     'Applies to Claude sessions launched from now on, and, in a patched Codex plugin (design doc §5.5), to its commands in that repository, also in sessions already running.';
   const afterOrgRemoved =
-    'Sessions launched from now on, and the patched plugin\'s per-command check, no longer use this rule.';
+    "Sessions launched from now on, and the patched plugin's per-command check, no longer use this rule.";
   const afterDefaultCleared =
-    'Sessions of this Claude account launched from now on keep CODEX_HOME as their shell has it, unless a work organisation applies.';
+    'Sessions of this Claude account launched from now on keep CODEX_HOME as their shell has it, unless a work organisation applies or --codex <account> is given at launch.';
 
   return (
     <div style={{ borderTop: `1px solid ${LINE.default}`, marginTop: '8px', paddingTop: '6px' }}>
