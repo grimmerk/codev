@@ -1,0 +1,474 @@
+import * as fs from 'fs';
+import * as net from 'net';
+import * as os from 'os';
+import * as path from 'path';
+
+import { describe, expect, it } from 'vitest';
+
+import { connectCodexRpc, decodeFrames, encodeFrame } from './codex-rpc';
+import type { CodexRpc } from './codex-rpc';
+import type { Registration } from './session-self';
+import {
+  claudePeerLine,
+  codexAddress,
+  codexChildEnv,
+  CodexHome,
+  CodexThread,
+  decideCodexAction,
+  matchThreads,
+  parseSendArgs,
+  parseTarget,
+  pickThread,
+  renderEnvelope,
+  runSendCli,
+  runThreadsCli,
+  SendDeps,
+  senderFrom,
+} from './session-send';
+
+const MAIN: CodexHome = { label: 'main', home: '/h/main' };
+const WORK: CodexHome = { label: 'work', home: '/h/work' };
+const ID_A = '019b0000-aaaa-7000-8000-000000000001';
+const ID_B = '019b0000-bbbb-7000-8000-000000000002';
+const ID_C = '019b0000-cccc-7000-8000-000000000003';
+
+const thread = (home: CodexHome, id: string, over: Partial<CodexThread> = {}): CodexThread => ({
+  home,
+  id,
+  name: null,
+  cwd: '/p/game',
+  status: 'idle',
+  activeFlags: [],
+  preview: '',
+  updatedAt: 0,
+  ...over,
+});
+
+describe('parseTarget', () => {
+  it('reads every documented form', () => {
+    expect(parseTarget('uds:/tmp/cc-socks/1.sock')).toEqual({ kind: 'claude-uds', socketPath: '/tmp/cc-socks/1.sock' });
+    expect(parseTarget('billing fix')).toEqual({ kind: 'claude', query: 'billing fix' });
+    expect(parseTarget('claude:codex:odd')).toEqual({ kind: 'claude', query: 'codex:odd' });
+    expect(parseTarget('codex:main/' + ID_A)).toEqual({ kind: 'codex', label: 'main', thread: ID_A });
+    expect(parseTarget('codex:main/a/b')).toEqual({ kind: 'codex', label: 'main', thread: 'a/b' });
+    expect(parseTarget('codex:art bot')).toEqual({ kind: 'codex', thread: 'art bot' });
+    expect(parseTarget('codex:~/git/game')).toEqual({ kind: 'codex', dir: '~/git/game' });
+    expect(parseTarget('codex:.')).toEqual({ kind: 'codex', dir: '.' });
+    expect(parseTarget('codex:home=/tmp/h:' + ID_A)).toEqual({ kind: 'codex', home: '/tmp/h', thread: ID_A });
+  });
+
+  it('refuses malformed targets instead of guessing', () => {
+    expect(parseTarget('uds:relative.sock')).toHaveProperty('error');
+    expect(parseTarget('codex:')).toHaveProperty('error');
+    expect(parseTarget('codex:main/')).toHaveProperty('error');
+    expect(parseTarget('codex:9bad/x')).toHaveProperty('error');
+    expect(parseTarget('codex:home=rel:x')).toHaveProperty('error');
+    expect(parseTarget('  ')).toHaveProperty('error');
+  });
+});
+
+describe('codexAddress', () => {
+  it('round-trips through parseTarget for registered and unregistered homes', () => {
+    const a = parseTarget(codexAddress(MAIN, ID_A));
+    expect(a).toEqual({ kind: 'codex', label: 'main', thread: ID_A });
+    const b = parseTarget(codexAddress({ label: 'home', home: '/x/y', unregistered: true }, ID_A));
+    expect(b).toEqual({ kind: 'codex', home: '/x/y', thread: ID_A });
+  });
+});
+
+describe('matchThreads / pickThread', () => {
+  const threads = [
+    thread(MAIN, ID_A, { name: 'Art Bot', cwd: '/p/game' }),
+    thread(WORK, ID_B, { name: 'art bot', cwd: '/p/work' }),
+    thread(MAIN, ID_C, { cwd: '/p/other' }),
+  ];
+
+  it('matches an exact id, a prefix and names (case ignored)', () => {
+    expect(matchThreads(ID_A, threads).map((t) => t.id)).toEqual([ID_A]);
+    expect(matchThreads('019b0000-cccc', threads).map((t) => t.id)).toEqual([ID_C]);
+    expect(matchThreads('ART BOT', threads)).toHaveLength(2);
+  });
+
+  it('prefers the home the account rule picks for a bare name', () => {
+    const p = pickThread({ kind: 'codex', thread: 'art bot' }, threads, WORK, '/');
+    expect(p.ok && p.thread.id).toBe(ID_B);
+    const q = pickThread({ kind: 'codex', thread: 'art bot' }, threads, null, '/');
+    expect(q.ok).toBe(false);
+    expect(!q.ok && q.reason).toBe('ambiguous');
+  });
+
+  it('looks only in the named home for codex:<label>/<thread>', () => {
+    const p = pickThread({ kind: 'codex', label: 'work', thread: ID_A }, threads, MAIN, '/');
+    expect(p.ok).toBe(false);
+    const q = pickThread({ kind: 'codex', label: 'main', thread: 'art bot' }, threads, WORK, '/');
+    expect(q.ok && q.thread.id).toBe(ID_A);
+  });
+
+  it('a folder target uses the account rule home only, and needs one', () => {
+    const p = pickThread({ kind: 'codex', dir: '/p/game' }, threads, MAIN, '/');
+    expect(p.ok && p.thread.id).toBe(ID_A);
+    // The same folder in the other home is not looked at.
+    const q = pickThread({ kind: 'codex', dir: '/p/work' }, threads, MAIN, '/');
+    expect(!q.ok && q.reason).toBe('none');
+    const r = pickThread({ kind: 'codex', dir: '/p/game' }, threads, null, '/');
+    expect(!r.ok && r.reason).toBe('no-home');
+  });
+});
+
+describe('decideCodexAction', () => {
+  it('idle starts a turn; busy queues; --steer joins the running turn', () => {
+    expect(decideCodexAction('idle', [], false, null)).toEqual({ action: 'start' });
+    expect(decideCodexAction('idle', [], true, null)).toEqual({ action: 'start' });
+    expect(decideCodexAction('active', [], false, 't1')).toEqual({ action: 'queue' });
+    expect(decideCodexAction('active', [], true, 't1')).toEqual({ action: 'steer', turnId: 't1' });
+  });
+
+  it('never steers into a turn waiting on an approval or a question', () => {
+    expect(decideCodexAction('active', ['waitingOnApproval'], true, 't1').action).toBe('refuse');
+    expect(decideCodexAction('active', ['waitingOnUserInput'], true, 't1').action).toBe('refuse');
+    // Queuing stays allowed: it waits for the turn to end.
+    expect(decideCodexAction('active', ['waitingOnApproval'], false, 't1')).toEqual({ action: 'queue' });
+  });
+
+  it('refuses threads that are not running', () => {
+    expect(decideCodexAction('notLoaded', [], false, null).action).toBe('refuse');
+    expect(decideCodexAction('systemError', [], false, null).action).toBe('refuse');
+  });
+
+  it('steer with no turn in progress any more falls back to queue', () => {
+    expect(decideCodexAction('active', [], true, null)).toEqual({ action: 'queue' });
+  });
+});
+
+describe('senderFrom and the envelope', () => {
+  const opts = {
+    isSocket: (p: string) => p === '/tmp/cc-socks/9.sock',
+    claudeName: (sid?: string) => (sid === 's1' ? 'game art' : null),
+    codexHomeOf: (h: string): CodexHome => (h === '/h/main' ? MAIN : { label: 'home', home: h, unregistered: true }),
+    defaultCodexHome: '/h/main',
+  };
+
+  it('a Claude session replies to its own peer socket', () => {
+    const s = senderFrom({ CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/9.sock', CLAUDE_CODE_SESSION_ID: 's1' }, opts);
+    expect(s).toEqual({ kind: 'claude', name: 'game art', replyTo: 'uds:/tmp/cc-socks/9.sock' });
+  });
+
+  it('a socket path that is not a socket now is not an address', () => {
+    const s = senderFrom({ CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/gone.sock' }, opts);
+    expect(s.kind).toBe('terminal');
+    expect(s.replyTo).toBeNull();
+  });
+
+  it('a Codex thread replies to codex:<label>/<thread> in its own home', () => {
+    expect(senderFrom({ CODEX_THREAD_ID: ID_A }, opts).replyTo).toBe(`codex:main/${ID_A}`);
+    expect(senderFrom({ CODEX_THREAD_ID: ID_A, CODEX_HOME: '/h/other' }, opts).replyTo).toBe(
+      `codex:home=/h/other:${ID_A}`,
+    );
+  });
+
+  it('--from-name changes the name, never the address', () => {
+    const s = senderFrom({ CODEX_THREAD_ID: ID_A }, { ...opts, nameOverride: 'artist' });
+    expect(s.name).toBe('artist');
+    expect(s.replyTo).toBe(`codex:main/${ID_A}`);
+  });
+
+  it('the header names the sender, says it is not the user, and gives the reply command', () => {
+    const s = { kind: 'codex' as const, name: 'artist', replyTo: `codex:main/${ID_A}` };
+    const e = renderEnvelope('draw a cat', s, 'abcdef12-0000', true);
+    const [head, body, tail] = e.split('\n');
+    expect(head).toContain('from artist');
+    expect(head).toContain('not your user');
+    expect(head).toContain('id abcdef12');
+    expect(body).toBe('draw a cat');
+    expect(tail).toBe(`[to answer: codev session send 'codex:main/${ID_A}' "<your answer>"]`);
+    expect(renderEnvelope('x', s, 'id', false)).not.toContain('to answer');
+    expect(renderEnvelope('x', { kind: 'terminal', name: 't', replyTo: null }, 'id', true)).toContain(
+      'no reply address',
+    );
+  });
+
+  it('a peer line carries `from` only for a Claude sender, and never a token', () => {
+    const c = JSON.parse(claudePeerLine('hi', { kind: 'claude', name: 'n', replyTo: 'uds:/a.sock' }, 'm1'));
+    expect(c).toMatchObject({ msgV: 1, msg_id: 'm1', type: 'user', from: 'uds:/a.sock', message: { role: 'user', content: 'hi' } });
+    const x = JSON.parse(claudePeerLine('hi', { kind: 'codex', name: 'n', replyTo: 'codex:main/x' }, 'm1'));
+    expect(x.from).toBeUndefined();
+    expect(JSON.stringify(x)).not.toMatch(/token|auth/);
+  });
+});
+
+describe('codexChildEnv', () => {
+  it('sets the target home and drops credentials that would override it', () => {
+    const env = codexChildEnv(
+      { PATH: '/bin', CODEX_HOME: '/h/caller', CODEX_API_KEY: 'k', OPENAI_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't' },
+      '/h/target',
+    );
+    expect(env).toEqual({ PATH: '/bin', CODEX_HOME: '/h/target' });
+  });
+});
+
+describe('parseSendArgs', () => {
+  it('splits target, text and flags', () => {
+    expect(parseSendArgs(['codex:main/x', 'hello', 'there', '--steer'])).toMatchObject({
+      target: 'codex:main/x',
+      text: ['hello', 'there'],
+      steer: true,
+    });
+    expect(parseSendArgs(['t', '-'])).toMatchObject({ stdin: true });
+    expect(parseSendArgs(['t'])).toHaveProperty('error');
+    expect(parseSendArgs(['t', 'x', '--bogus'])).toHaveProperty('error');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Routing through runSendCli with fakes
+// ---------------------------------------------------------------------------
+
+interface FakeWorld {
+  threads: Record<string, { home: CodexHome; status: string; flags?: string[]; turn?: string; cwd?: string; name?: string }>;
+  calls: { home: string; method: string; params: Record<string, unknown> }[];
+  queued: { home: string; id: string; text: string }[];
+  peer: { socket: string; line: string }[];
+}
+
+const fakeDeps = (w: FakeWorld, over: Partial<SendDeps> = {}): SendDeps & { outLines: string[]; errLines: string[] } => {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const homes = [MAIN, WORK];
+  const rpcFor = (home: string): CodexRpc => ({
+    info: { codexHome: home },
+    close: () => undefined,
+    request: async (method, params) => {
+      w.calls.push({ home, method, params });
+      const mine = Object.entries(w.threads).filter(([, t]) => t.home.home === home);
+      if (method === 'thread/loaded/list') return { data: mine.map(([id]) => id), nextCursor: null };
+      const t = w.threads[String(params.threadId)];
+      if (method === 'thread/read') {
+        return {
+          thread: {
+            id: params.threadId,
+            name: t.name ?? null,
+            cwd: t.cwd ?? '/p/game',
+            status: t.status === 'active' ? { type: 'active', activeFlags: t.flags ?? [] } : { type: t.status },
+          },
+        };
+      }
+      if (method === 'thread/turns/list') {
+        return { data: t.turn ? [{ id: t.turn, status: 'inProgress' }] : [{ id: 'old', status: 'completed' }] };
+      }
+      if (method === 'turn/start') return { turn: { id: 'new-turn' } };
+      if (method === 'turn/steer') return { turnId: params.expectedTurnId };
+      throw new Error(`unexpected ${method}`);
+    },
+  });
+  return {
+    outLines,
+    errLines,
+    out: (l) => outLines.push(l),
+    err: (l) => errLines.push(l),
+    env: {},
+    cwd: () => '/p/game',
+    resolveClaude: () => [],
+    liveRegistrations: () => [],
+    codexHomes: () => homes,
+    preferredHome: () => MAIN,
+    socketOf: (h) => `/sock${h}`,
+    connect: async (s) => rpcFor(s.replace('/sock', '')),
+    writePeer: async (socket, line) => {
+      w.peer.push({ socket, line });
+    },
+    queue: async (home, id, text) => {
+      w.queued.push({ home, id, text });
+      return 'Queued';
+    },
+    isSocket: () => false,
+    newId: () => 'msg-0001-uuid',
+    readStdin: async () => 'from stdin\n',
+    defaultCodexHome: MAIN.home,
+    ...over,
+  };
+};
+
+const world = (threads: FakeWorld['threads']): FakeWorld => ({ threads, calls: [], queued: [], peer: [] });
+const methodsTo = (w: FakeWorld, home: string) => w.calls.filter((c) => c.home === home).map((c) => c.method);
+
+describe('runSendCli routing', () => {
+  it('idle thread → turn/start in the thread’s own home, with the envelope', async () => {
+    const w = world({ [ID_B]: { home: WORK, status: 'idle' } });
+    const d = fakeDeps(w);
+    expect(await runSendCli([`codex:work/${ID_B}`, 'make', 'an', 'image'], d)).toBe(0);
+    const start = w.calls.find((c) => c.method === 'turn/start');
+    expect(start?.home).toBe(WORK.home);
+    expect(start?.params.clientUserMessageId).toBe('msg-0001-uuid');
+    const text = (start?.params.input as { text: string }[])[0].text;
+    expect(text.split('\n')[1]).toBe('make an image');
+    expect(methodsTo(w, MAIN.home)).toEqual([]); // the caller's preferred home is not used
+    expect(JSON.parse(d.outLines[0]).route).toBe('codex-turn-start');
+  });
+
+  it('busy thread → codex queue on the thread’s home; nothing started or steered', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'active', turn: 't9' } });
+    const d = fakeDeps(w);
+    expect(await runSendCli([`codex:${ID_A}`, 'hi'], d)).toBe(0);
+    expect(w.queued).toEqual([{ home: MAIN.home, id: ID_A, text: expect.stringContaining('\nhi') }]);
+    expect(w.calls.some((c) => c.method === 'turn/start' || c.method === 'turn/steer')).toBe(false);
+  });
+
+  it('--steer on a busy thread → turn/steer with the running turn id', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'active', turn: 't9' } });
+    expect(await runSendCli([`codex:main/${ID_A}`, 'also this', '--steer'], fakeDeps(w))).toBe(0);
+    const steer = w.calls.find((c) => c.method === 'turn/steer');
+    expect(steer?.params.expectedTurnId).toBe('t9');
+    expect(w.queued).toEqual([]);
+  });
+
+  it('--steer is refused while the turn waits on an approval, and nothing is sent', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'active', flags: ['waitingOnApproval'], turn: 't9' } });
+    const d = fakeDeps(w);
+    expect(await runSendCli([`codex:main/${ID_A}`, 'yes', '--steer'], d)).toBe(1);
+    expect(w.calls.some((c) => c.method.startsWith('turn/'))).toBe(false);
+    expect(w.queued).toEqual([]);
+  });
+
+  it('a folder target resolves the home by the account rule', async () => {
+    const w = world({
+      [ID_A]: { home: MAIN, status: 'idle', cwd: '/p/x' },
+      [ID_B]: { home: WORK, status: 'idle', cwd: '/p/x' },
+    });
+    const d = fakeDeps(w, { preferredHome: () => WORK });
+    expect(await runSendCli(['codex:/p/x', 'go'], d)).toBe(0);
+    expect(w.calls.find((c) => c.method === 'turn/start')?.home).toBe(WORK.home);
+  });
+
+  it('refuses to message its own thread', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const d = fakeDeps(w, { env: { CODEX_THREAD_ID: ID_A } });
+    expect(await runSendCli([`codex:main/${ID_A}`, 'loop'], d)).toBe(2);
+    expect(w.calls.some((c) => c.method === 'turn/start')).toBe(false);
+  });
+
+  it('Claude by title → one peer line to its socket, reply-to from the Codex sender', async () => {
+    const w = world({});
+    const d = fakeDeps(w, {
+      env: { CODEX_THREAD_ID: ID_A },
+      resolveClaude: () => [{ sessionId: 's1', title: 'game', account: 'main', sendTo: 'uds:/tmp/cc-socks/5.sock' }],
+    });
+    expect(await runSendCli(['game', 'done:', '/p/game/cat.png'], d)).toBe(0);
+    expect(w.peer).toHaveLength(1);
+    expect(w.peer[0].socket).toBe('/tmp/cc-socks/5.sock');
+    const line = JSON.parse(w.peer[0].line);
+    expect(line.message.content).toContain(`reply-to codex:main/${ID_A}`);
+    expect(line.message.content).toContain('done: /p/game/cat.png');
+  });
+
+  it('Claude: a stopped match is not sent to; two running matches are ambiguous', async () => {
+    const w = world({});
+    const stopped = fakeDeps(w, {
+      resolveClaude: () => [{ sessionId: 's1', title: 'game', account: 'main', sendTo: null }],
+    });
+    expect(await runSendCli(['game', 'hi'], stopped)).toBe(1);
+    const two = fakeDeps(w, {
+      resolveClaude: () => [
+        { sessionId: 's1', title: 'game', account: 'main', sendTo: 'uds:/a.sock' },
+        { sessionId: 's2', title: 'game', account: 'ff', sendTo: 'uds:/b.sock' },
+      ],
+    });
+    expect(await runSendCli(['game', 'hi'], two)).toBe(2);
+    expect(w.peer).toEqual([]);
+  });
+
+  it('uds: targets must be a running session’s socket, and never this session’s', async () => {
+    const w = world({});
+    const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'peer', sessionId: 's7' } as Registration;
+    const d = fakeDeps(w, { liveRegistrations: () => [reg] });
+    expect(await runSendCli(['uds:/tmp/cc-socks/8.sock', 'hi'], d)).toBe(1);
+    const self = fakeDeps(w, {
+      liveRegistrations: () => [reg],
+      env: { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/7.sock' },
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], self)).toBe(2);
+    expect(w.peer).toEqual([]);
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(w.peer).toHaveLength(1);
+  });
+
+  it('reads the text from stdin with -', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    expect(await runSendCli([`codex:main/${ID_A}`, '-'], fakeDeps(w))).toBe(0);
+    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    expect(text.split('\n')[1]).toBe('from stdin');
+  });
+});
+
+describe('runThreadsCli', () => {
+  it('lists running threads per home with the address send takes', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' }, [ID_B]: { home: WORK, status: 'active' } });
+    const d = fakeDeps(w);
+    expect(await runThreadsCli(['--codex', 'work'], d)).toBe(0);
+    const r = JSON.parse(d.outLines[0]);
+    expect(r.threads.map((t: { address: string }) => t.address)).toEqual([`codex:work/${ID_B}`]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The WebSocket client against a fake daemon on a real Unix socket
+// ---------------------------------------------------------------------------
+
+describe('codex-rpc', () => {
+  it('frames round-trip, including the 16-bit length form', () => {
+    for (const n of [0, 5, 125, 126, 70000]) {
+      const payload = Buffer.alloc(n, 0x61);
+      const { frames, rest } = decodeFrames(encodeFrame(payload));
+      expect(rest.length).toBe(0);
+      expect(frames[0].payload.equals(payload)).toBe(true);
+    }
+  });
+
+  it('upgrades, initializes and matches responses by id over a Unix socket', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxrpc-'));
+    const sockPath = path.join(dir, 's.sock');
+    const server = net.createServer((c) => {
+      let head = Buffer.alloc(0);
+      let up = false;
+      let buf = Buffer.alloc(0);
+      const reply = (obj: unknown) => {
+        const p = Buffer.from(JSON.stringify(obj));
+        // Unmasked server frame, as a real daemon sends.
+        const h = p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]);
+        c.write(Buffer.concat([h, p] as unknown as Uint8Array[]) as unknown as Uint8Array);
+      };
+      c.on('data', (d: Buffer) => {
+        if (!up) {
+          head = Buffer.concat([head, d] as unknown as Uint8Array[]);
+          if (head.indexOf('\r\n\r\n') < 0) return;
+          up = true;
+          c.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+          return;
+        }
+        buf = Buffer.concat([buf, d] as unknown as Uint8Array[]);
+        const { frames, rest } = decodeFrames(buf);
+        buf = Buffer.from(rest as unknown as Uint8Array);
+        for (const f of frames) {
+          if (f.opcode !== 0x1) continue; // the client's close frame
+          const msg = JSON.parse(f.payload.toString());
+          if (msg.method === 'initialize') reply({ id: msg.id, result: { codexHome: '/h/fake' } });
+          if (msg.method === 'thread/loaded/list') {
+            reply({ method: 'thread/status/changed', params: {} }); // a notification first
+            reply({ id: msg.id, result: { data: ['t1'], nextCursor: null } });
+          }
+          if (msg.method === 'boom') reply({ id: msg.id, error: { code: -1, message: 'nope' } });
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(sockPath, r));
+    try {
+      const rpc = await connectCodexRpc(sockPath, { timeoutMs: 2000 });
+      expect(rpc.info.codexHome).toBe('/h/fake');
+      expect(await rpc.request('thread/loaded/list', {})).toEqual({ data: ['t1'], nextCursor: null });
+      await expect(rpc.request('boom', {})).rejects.toThrow('nope');
+      rpc.close();
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

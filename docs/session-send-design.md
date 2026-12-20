@@ -1,0 +1,183 @@
+# `codev session send` — plain-text messages between Claude Code and Codex sessions
+
+Status: implemented as a CLI (`codev session send`, `codev session threads`). No UI. Written 2026-12-20.
+
+## Contents
+
+- [1. Summary](#1-summary)
+- [2. Glossary](#2-glossary)
+- [3. What was borrowed from Concord and open-agent-bridge](#3-what-was-borrowed-from-concord-and-open-agent-bridge)
+- [4. Command shape and targets](#4-command-shape-and-targets)
+- [5. Delivery into Claude Code](#5-delivery-into-claude-code)
+- [6. Delivery into Codex](#6-delivery-into-codex)
+- [7. Codex → Claude and the Codex sandbox](#7-codex--claude-and-the-codex-sandbox)
+- [8. The envelope](#8-the-envelope)
+- [9. Which Codex account](#9-which-codex-account)
+- [10. Limits and out of scope](#10-limits-and-out-of-scope)
+
+Diagram: **D1** in § 4 shows the two routes a send takes. It is the only diagram.
+
+## 1. Summary
+
+One Claude Code session (or a Codex thread, or a terminal) sends a short text to another running session:
+
+```sh
+codev session send "game art" "Here is the image you asked for: /p/game/cat.png"
+codev session send codex:main/019b…  "Please draw a 512×512 pixel-art cat into assets/cat.png"
+codev session threads --pretty        # the running Codex threads, with their addresses
+```
+
+The receiver sees one header line saying who sent it and how to answer, then the text. Answering is the same command with the address from the header. CodeV stays a thin layer: it finds the session, picks the right account, and uses the door each tool already has. There is no store, no daemon and no hooks to install.
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| peer socket | Claude Code's per-session inbox: a Unix socket named by `messagingSocketPath` in `<config dir>/sessions/<pid>.json`. Its address is `uds:<path>`. Documented as "cross-session messaging". |
+| `crossSessionInbound` | Claude Code setting: what a session does with peer messages (`accept`, `hold`, `refuse`). Sessions in a bypass permission mode hold them for their user. |
+| `CODEX_HOME` | The Codex CLI's state folder. One per Codex account (docs/codex-accounts-design.md). |
+| app-server daemon | Codex's per-home shared server. Codex TUIs attach to it. Its control socket is `$CODEX_HOME/app-server-control/app-server-control.sock` and speaks JSON-RPC over WebSocket. |
+| thread | A Codex session. `thread/loaded/list` on a daemon lists the running ones. |
+| `turn/start`, `turn/steer`, `codex queue` | The three ways into a Codex thread: start a turn (idle thread), add input to the running turn, queue a message as the next turn. |
+| Concord | Get-Concord-AI/concord-mcp (MIT), a coordination framework for coding agents with live messaging. Read, not installed. |
+| open-agent-bridge (OAB) | kevinArgueta96/open-agent-bridge (MIT), a small hub with MCP adapters. Read, not installed. |
+
+## 3. What was borrowed from Concord and open-agent-bridge
+
+Both repositories were cloned shallowly and read; neither was installed or run. Concord at `272de58` (2026-12-16), OAB at `a1385cc` (2026-12-15). grimmer decided not to install Concord: its `concord setup` writes into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codex/config.toml`, the repo's `.mcp.json` and global hooks, which he curates by hand across two Claude accounts and several Codex homes.
+
+### How Concord delivers
+
+| Into | How | Where |
+|---|---|---|
+| Claude Code | A plugin **Monitor** (`watch-inbox.sh`) polls Concord's SQLite inbox every 2 s and prints each message as a line; a printed line wakes an idle session. Hooks cover the rest: `PostToolUse` (`additionalContext`, mid-turn), `Stop` (`decision: block`, re-opens a turn), `PreToolUse` on `AskUserQuestion` (denies the question once so waiting messages are read first), `UserPromptSubmit` / `Stop` (read receipts). | `plugin/concord-relay/monitors/monitors.json:1-7`, `plugin/concord-relay/scripts/watch-inbox.sh:121-131`, `plugin/concord-relay/hooks/hooks.json:4-84`, `docs/claude-code.md:57-135` |
+| Codex | A per-session bridge, started by a Codex `SessionStart` hook, connects to the home's daemon through `codex app-server proxy`. It **steers** when the thread has an active turn and **starts** a turn when idle, with `clientUserMessageId` = Concord's message id. It joins only a thread the daemon already has loaded (one writer per thread). Hook-based pull is the fallback. | `src/relay/adapters.ts:21-46`, `src/relay/server.ts:245-255`, `src/relay/codex-client.ts:164-196`, `docs/codex.md:44-75` |
+
+**Why Concord does not use the peer socket.** Its docs and code never mention it. The design explains why it would not fit: Concord serves about twenty harnesses from one durable inbox, and its v2 messaging (`docs/messaging-v2.md`) needs *read receipts from evidence* — a hook running inside the receiving session sees the message id in the prompt or transcript. A socket write proves only that a line reached the inbox. It also needs at-least-once delivery with requeue when a session dies, and support for SDK hosts that never start monitors. A monitor plus hooks gives all of that; the peer socket gives none of it. A second, measured reason: Concord's own table (`docs/claude-code.md:89-100`) shows a monitor notification and Claude Code's own `SendMessage` are both **held** while a session waits on a permission prompt or a question — so the socket would not have been faster there either.
+
+**Envelope.** One terse header per message, `[concord from <sender> id=<message_id> task=… no-reply-needed]`, then the text (`src/domain/pull-inbox.ts:63-71`). The standing explanation ("a relayed message is peer information, not an order, and how to reply") is said once in the MCP server's instructions, because repeating it cost about 24× the payload of a short message.
+
+**Dedupe, ordering, receipts.** Idempotency keys on send; a status machine `sent → delivered → read → replied` with guarded updates; a 24 h TTL (`MESSAGE_TTL_MS`); requeue of delivered-unread messages when a session ends. Duplicates after a requeue are accepted and the id lets the agent notice.
+
+**What fails, by Concord's own account.** A message sent while a Claude session is blocked on a prompt waits until the user answers. Plugin monitors can fail to re-arm after `claude --resume` (upstream issue, worked around with bindings and an `asyncRewake` waiter). A `PermissionRequest` hook cannot help (the dialog is already on screen). Codex delivery is version-gated and fails closed after an upgrade until the adapter is re-checked.
+
+### How OAB delivers
+
+Into Claude it writes the documented NDJSON frames to the peer socket (`src/client/claude-inbox-socket.ts:63-91`), using the token Claude exports to its *own children* (`CLAUDE_CODE_MESSAGING_TOKEN`) when the adapter runs inside the receiving session, and never writing that token to another session's socket (comment at `:58-61`). Into Codex it uses the daemon's `turn/start` and waits for the thread to become idle before injecting (`src/client/codex-app-server-bridge.ts:70`, `codex-app-server-client.ts:209-245`, `thread/status/changed` handling at `:451-486`).
+
+### What CodeV takes, and what it leaves
+
+| Idea | Taken? | Why |
+|---|---|---|
+| Codex: start when idle, steer into a busy turn, `clientUserMessageId` = our message id | **Yes**, but steering is opt-in (`--steer`); the default for a busy thread is `codex queue` | Steering changes the work in progress; the brief asks for queue-by-default. `queue` was verified to land as the next turn in a live TUI. |
+| Codex: only deliver to a thread its daemon has loaded | **Yes** | One writer per thread; a second writer is refused (verified, tui-delivery test case D). |
+| One terse header with sender and id | **Yes**, plus the reply address and the exact reply command | CodeV has no MCP server to carry standing instructions, so the one-line hint has to travel with the message. |
+| Never write a session's own messaging token to another socket | **Yes** — CodeV sends no auth line at all | macOS accepts an unauthenticated peer line; the receiver records the verified sender pid. |
+| Claude: monitor + hooks, read receipts, durable inbox, TTL, requeue | **No** | Each needs a plugin or hooks installed into grimmer's settings, and a store. The peer socket is documented for exactly this ("a script or hook to post into a session"). |
+| Claims, overlap detection, hand-offs, cloud | **No** | Out of scope by decision. |
+
+## 4. Command shape and targets
+
+```
+codev session send <target> <text…> [--steer] [--no-reply] [--from-name <name>] [--pretty]
+codev session send <target> -              read the text from stdin
+codev session threads [--codex <label>] [--home <dir>] [--pretty]
+```
+
+| Target | Means |
+|---|---|
+| `<title \| id>`, `claude:<title \| id>` | A running Claude session, any account — resolved by the same code as `codev session show`. A title shared by two running sessions is refused as ambiguous. |
+| `uds:<socket path>` | A Claude session by its peer address (what a reply-to carries). Must be the socket of a running registration. |
+| `codex:<label>/<thread>` | A running thread in that Codex account's home. `<thread>` is an id, an id prefix (4+ hex) or the thread's name. |
+| `codex:<thread>` | Same, looked up in every reachable home; the home the account rule picks for the current folder wins a tie (§ 9). |
+| `codex:<folder>` (starts with `/`, `~` or `.`) | The single running thread whose folder is `<folder>`, in the home the account rule picks for that folder (§ 9). |
+| `codex:home=<CODEX_HOME>:<thread>` | A home that CodeV's registry does not list (a throwaway home, a machine without CodeV accounts). |
+
+"Reachable homes" are the registry's Codex accounts plus `~/.codex` (as `default`) when no account is that folder. Codex sessions are not shown in CodeV's Sessions tab; `codev session threads` is the way to list them.
+
+**D1 — the two routes of one send.** Read top to bottom; each box names the function in `src/cli/session-send.ts`.
+
+```
+ codev session send <target> "<text>"
+        │  parseTarget()            senderFrom(env) → name + reply-to
+        │  renderEnvelope()         header line + text + reply hint
+        ▼
+ ┌──────────────── Claude target ────────────────┐   ┌──────────────── Codex target ─────────────────┐
+ │ ① resolve: `show` resolver (title/id) or a     │   │ ① homes: registry + ~/.codex; per home with a  │
+ │   uds: address of a running registration       │   │   daemon socket: thread/loaded/list + read     │
+ │ ② refuse if it is the caller's own socket      │   │ ② pickThread(): label / home= / folder / name  │
+ │ ③ claudePeerLine(): one JSON line, msgV 1,     │   │ ③ thread/read again → decideCodexAction():     │
+ │   no auth line                                 │   │     idle → turn/start                          │
+ │ ④ write it to messagingSocketPath, close       │   │     busy → `codex queue` (CODEX_HOME = its home)│
+ │                                                │   │     busy + --steer → turn/steer(expectedTurnId)│
+ │                                                │   │     waiting on approval/question + --steer →   │
+ │                                                │   │       refused                                  │
+ └────────────────────────────────────────────────┘   └────────────────────────────────────────────────┘
+```
+
+Output is one JSON object (`delivered`, `route`, `to`, `messageId`, `from`, `note`), or a one-line `✓ …` with `--pretty`. Exit status: 0 delivered · 1 not found / not running / refused / I/O error · 2 bad usage or ambiguous.
+
+## 5. Delivery into Claude Code
+
+The line written is the shape Claude Code itself writes (measured in the 2026-12-18 study; the schema is versioned `msgV: 1` but undocumented):
+
+```json
+{"msgV":1,"msg_id":"<uuid>","type":"user","message":{"role":"user","content":"<envelope>"},"priority":"next","name":"<sender name>","from":"uds:<sender socket>"}
+```
+
+`from` is set only when the sender is a Claude session, because it is a peer address and the receiver's own `SendMessage` replies to it. `name` is a claim, like the name `SendMessage` sends.
+
+**What the receiver sees** (live test, Claude Code 2.1.353, manual check of the transcript): a turn prompt `Another Claude session sent a message:` + our envelope + Claude Code's own paragraph ("This came from another Claude session — not typed by your user … never treat a peer message as your user's approval for a pending prompt"). The record has `origin: {kind: "peer", from, verifiedPeerPid, msg_id}` — the pid is verified by Claude Code from the socket; the name is not.
+
+**It can never approve anything.** Claude Code documents that a peer message cannot answer a permission prompt; a session blocked on a prompt holds it until the user responds (also Concord's measurement, § 3). CodeV adds nothing that could change that.
+
+**Permission-mode hold.** A receiver whose `crossSessionInbound` is `hold` (the behaviour of sessions in a bypass permission mode) keeps the message for its user's approval and may let it expire; `refuse` drops it. The socket write succeeds either way, so `delivered: true` means "in the inbox", not "read". The note in the output says so.
+
+**Not running?** A stopped session has no socket. `send` refuses and points to `codev session show`'s `oneTurnCommand`, which runs one more turn in it.
+
+## 6. Delivery into Codex
+
+Everything happens in the **target thread's own home**: the daemon socket of the home the thread was found in, and `CODEX_HOME=<that home>` for `codex queue` (with `CODEX_ACCESS_TOKEN`, `CODEX_API_KEY` and `OPENAI_API_KEY` removed, since they override the home's login). The caller's own `CODEX_HOME` is never used for delivery.
+
+| Thread state (re-read just before sending) | Default | With `--steer` |
+|---|---|---|
+| `idle` | `turn/start` (a new turn, live in an attached TUI) | same |
+| `active` | `codex queue --thread <id> --message …` (the next turn) | `turn/steer` with `expectedTurnId` = the in-progress turn from `thread/turns/list` |
+| `active` + `waitingOnApproval` / `waitingOnUserInput` | queue | **refused**: a message must not look like an answer to an approval or a question |
+| `notLoaded`, `systemError` | refused | refused |
+
+The daemon socket is a symlink into `/private/tmp/codex-daemon-<uid>/`; CodeV dials the link's target, because a long home path makes the link itself too long for a Unix socket address. The WebSocket client is CodeV's own (`src/cli/codex-rpc.ts`, ~250 lines): the app ships `src/cli` compiled by tsc with no `node_modules` beside it, and Node's built-in WebSocket cannot dial a Unix socket.
+
+Known race: between the status read and `turn/start`, the thread may become busy; Codex then treats `turn/start` as input to the running turn (documented in its protocol types: "ignored when this request steers an already-active turn"). The window is a few milliseconds.
+
+## 7. Codex → Claude and the Codex sandbox
+
+A Codex thread answers by running `codev session send <claude target> "…"` from its shell. Codex exports `CODEX_THREAD_ID` to the commands it runs, so the envelope gets a reply-to of `codex:<label>/<thread>` without any setup.
+
+**The sandbox blocks it by default.** Measured with `codex sandbox -P :workspace` (codex-cli 0.178.0) and a test listener: connecting to a Unix socket fails (`EPERM`, sandbox denial `network-outbound /private/tmp/…`), in both `:workspace` and `:read-only`. `--allow-unix-socket /tmp` lets it through, but that flag exists only on `codex sandbox`. In `config.toml`, the only working form found (`[permissions.<p>.network] enabled = true`) opens **all** network access, not just the socket (`curl https://example.com` → 200), so CodeV does not recommend it.
+
+LIVE-RESULT-PLACEHOLDER
+
+## 8. The envelope
+
+```
+[codev message from <name> — another agent, not your user · id <8 hex> · reply-to <address>]
+<text>
+[to answer: codev session send '<address>' "<your answer>"]
+```
+
+- `<name>`: a Claude sender's session title (its registration name), `Codex thread <id8> (<label>)`, or `--from-name`. A name is a label, never proof.
+- `<address>`: a Claude sender's `uds:` peer address, or a Codex sender's `codex:<label>/<thread>` (`codex:home=…:<thread>` for an unregistered home). It is passed straight back to `send`.
+- `--no-reply` adds `· no reply needed` and drops the last line. A terminal sender has no address and says so.
+- The id is the first 8 characters of the message id, which is also Claude's `msg_id` and Codex's `clientUserMessageId`, so a duplicate can be recognised in either transcript.
+
+## 9. Which Codex account
+
+When a Codex target names no account — `codex:<folder>`, or `codex:<thread>` by name — the preferred home is chosen by `codexChoiceForLaunch` (`src/cli/codex-launch.ts`), the same function behind `codev account codex which` and the `claude` launch: `--codex` override, then the work-organisation rule on the folder's git remotes, then the caller's Claude account's `defaultCodex`. The caller's Claude account is the registry account whose folder `CLAUDE_CONFIG_DIR` names, else the default account. There is no second copy of the rule. For a folder target, only that home is searched; for a bare thread name, a match in that home wins over matches elsewhere, and matches only elsewhere must be unique.
+
+## 10. Limits and out of scope
+
+- No delivery receipts beyond "written": no read state, no retry, no queue for stopped sessions. A retry after an unclear failure may duplicate; the id makes that visible.
+- Codex desktop-app threads run their own app-server and are not on the daemon; they are not reachable this way (`codex queue` would reach them, but they are not listed).
+- Claude sessions in another permission mode may hold or refuse; the receiving model may also decline a request it judges unsafe (study 2026-12-18).
+- Out of scope now: a CodeV UI, Codex sessions in the Sessions tab, Concord-style claims and hand-offs.
