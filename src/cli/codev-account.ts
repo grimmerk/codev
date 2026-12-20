@@ -65,9 +65,10 @@ Usage:
   codev account codex org <org> <codex-account>|--remove
                                      Sessions in a repository with a remote owned
                                      by <org> use that Codex account
-  codev account codex which [--account A] [--codex C] [dir]
+  codev account codex which [--account A] [--codex C] [--json] [dir]
                                      Which Codex account a Claude launch in dir
                                      (default: here) would use, and why
+                                     (--json: one object for programs)
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -271,7 +272,11 @@ function runCodexCli(args: string[]): number {
           ? `✓ Claude account "${claudeLabel}" has no default Codex account`
           : `✓ Claude account "${claudeLabel}" sessions use Codex account "${codexLabel}" by default`,
       );
-      console.log('  applies to sessions launched from now on');
+      console.log(
+        clear
+          ? '  sessions of that account launched from now on keep CODEX_HOME as their shell has it, unless a work organisation applies or `--codex <account>` is given'
+          : '  applies to sessions launched from now on (their default Codex account)',
+      );
       reloadHint();
       return 0;
     }
@@ -295,13 +300,17 @@ function runCodexCli(args: string[]): number {
           ? `✓ Removed the rule for "${org.toLowerCase()}"`
           : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
       );
-      console.log('  applies to sessions launched from now on');
+      console.log(
+        remove
+          ? "  no longer used by sessions launched from now on, nor by a patched plugin's per-command check"
+          : '  applies to sessions launched from now on, and, in a patched Codex plugin (design doc §5.5), to its commands in that repository, running sessions included',
+      );
       reloadHint();
       return 0;
     }
 
     case 'which': {
-      const o = parseCodexOpts(rest, ['--account', '--codex']);
+      const o = parseCodexOpts(rest, ['--account', '--codex'], ['--json']);
       if ('error' in o) {
         console.error(`codex which: ${o.error}`);
         return 1;
@@ -320,6 +329,21 @@ function runCodexCli(args: string[]): number {
       }
       const claudeLabel = account || manager.resolveDefaultLabel(reg);
       const c = codexChoiceForLaunch(claudeLabel, dir, override, reg);
+      if (o.flags.has('--json')) {
+        // For programs (the local Codex plugin patch asks this per command):
+        // one JSON object on stdout, the same choice as the line below.
+        console.log(
+          JSON.stringify({
+            dir,
+            claudeAccount: claudeLabel ?? null,
+            account: c.account?.label ?? null,
+            home: c.account?.home ?? null,
+            why: c.why,
+            org: c.why === 'org' ? c.org : null,
+          }),
+        );
+        return 0;
+      }
       const why =
         c.why === 'override'
           ? '--codex'
