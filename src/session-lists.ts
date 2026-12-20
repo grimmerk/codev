@@ -63,6 +63,9 @@ export interface SessionListMember {
   /**
    * A background session (`claude --bg`) at capture: a restore continues it
    * with `claude --bg --resume <id>` instead of opening a terminal tab.
+   * Auto backups only (session-auto-backup.ts, their own file): this store's
+   * normalizer drops it, so session-lists.json keeps the shape older CodeV
+   * builds read as authoritative.
    */
   background?: boolean;
 }
@@ -73,9 +76,11 @@ export interface SessionList {
   createdAt: string; // ISO
   members: SessionListMember[];
   /**
-   * `auto`: written by CodeV itself (session-auto-backup.ts) and rotated;
-   * absent for a list a person saved. Only this field drives rotation —
-   * never the name, which can be renamed.
+   * `auto`: an auto backup, written by CodeV itself and rotated. Auto backups
+   * live in their own file (session-auto-lists.json, session-auto-backup.ts)
+   * and are merged in for the UI; this store's normalizer drops the field, so
+   * session-lists.json never holds one. Only this field marks a list as an
+   * auto backup — never the name, which can be renamed.
    */
   kind?: 'auto';
 }
@@ -146,7 +151,6 @@ export const normalizeMember = (raw: unknown): SessionListMember | null => {
   if (lastUser) member.lastUserMessage = lastUser;
   const lastAssistant = capText(m.lastAssistantMessage, LIST_TEXT_CAPS.message);
   if (lastAssistant) member.lastAssistantMessage = lastAssistant;
-  if (m.background === true) member.background = true;
   return member;
 };
 
@@ -165,15 +169,13 @@ export const normalizeList = (raw: unknown): SessionList | null => {
       members.push(m);
     }
   }
-  const list: SessionList = {
+  return {
     id: l.id,
     name: capText(l.name, LIST_TEXT_CAPS.name) || 'untitled',
     createdAt:
       typeof l.createdAt === 'string' ? l.createdAt : new Date(0).toISOString(),
     members,
   };
-  if (l.kind === 'auto') list.kind = 'auto';
-  return list;
 };
 
 /** Coerce unknown JSON into valid SessionLists (drops malformed entries). */

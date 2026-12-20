@@ -116,3 +116,37 @@ export const buildTerminalSpawn = ({
     env: buildTerminalEnv(processEnv),
   };
 };
+
+/**
+ * Directories where `claude` is usually installed, appended to PATH for a
+ * command run with no terminal: a Finder or login-item launch gets launchd's
+ * short PATH, and a non-interactive login shell reads `.zprofile` but not
+ * `.zshrc`, where an installer may have put its PATH line. Appended, so the
+ * person's own order still wins.
+ */
+export const claudeFallbackPathDirs = (home: string): string[] => [
+  path.join(home, '.local', 'bin'),
+  path.join(home, '.claude', 'local'),
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+];
+
+/**
+ * How to run one shell line with no terminal (a background resume): the same
+ * shell as a terminal tab, started as a login shell, so `claude` resolves as
+ * it does in a tab — not `/bin/sh` with the app's own environment.
+ */
+export const buildHeadlessCommandSpawn = (
+  line: string,
+  processEnv: NodeJS.ProcessEnv,
+  accountShell?: string | null,
+): TerminalSpawnPlan => {
+  const file = pickShell(processEnv, accountShell);
+  const env = buildTerminalEnv(processEnv);
+  const have = (env.PATH || '').split(':').filter(Boolean);
+  const extra = claudeFallbackPathDirs(env.HOME || '').filter(
+    (d) => path.isAbsolute(d) && !have.includes(d),
+  );
+  env.PATH = [...have, ...extra].join(':');
+  return { file, args: [...loginShellArgs(file), '-c', line], env };
+};

@@ -1456,14 +1456,16 @@ const PopupDefaultExample = ({
               >
                 <input
                   type="checkbox"
+                  aria-label="Auto-backup the running sessions"
                   checked={autoBackup}
                   onChange={(e) => {
                     const enabled = e.target.checked;
                     setAutoBackup(enabled);
+                    // A failed save leaves CodeV on the old value: show it.
                     window.electronAPI
                       .setSessionAutoBackupEnabled(enabled)
                       .then(setAutoBackup)
-                      .catch(() => undefined);
+                      .catch(() => setAutoBackup(!enabled));
                   }}
                   style={{ opacity: 0, width: 0, height: 0 }}
                 />
@@ -1497,7 +1499,8 @@ const PopupDefaultExample = ({
               Saves the running sessions (both accounts, background ones too) as a list under Sessions → 🗂 →
               Auto backups, a minute after the set changes, every 15 minutes and when CodeV quits. An unchanged set
               is not saved again; the newest 10 are kept. Open one to reopen what was running after a crash or a
-              reboot; "keep" turns it into a saved list.
+              reboot; "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
+              still edits your saved lists.
             </div>
           </div>
           )}

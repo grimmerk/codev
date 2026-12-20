@@ -19,18 +19,18 @@ Claude Code itself reconnects background sessions after a daemon restart, and af
 
 ## What is built
 
-- **Where:** an auto backup is an ordinary saved list with `kind: "auto"` in the same store, `session-lists.json` in CodeV's config directory. The store keeps `version: 1`. A member captured from a background session carries `background: true`.
+- **Where:** auto backups have their **own store**, `session-auto-lists.json`, in CodeV's config directory beside `session-lists.json`, with the same atomic write, owner-only permissions and authoritative-read rule (`atomic-json-store.ts`). Each entry is a saved list with `kind: "auto"`; a member captured from a background session carries `background: true`. The store also remembers `lastKept` (see Dedupe). The main process merges both stores into one array for the window (`combineLists`), manual lists first; delete and rename go to the store that holds the id. Why a separate file: § Compatibility.
 - **What is captured:** the *running set*, which means every session registration (`~/.claude*/sessions/<pid>.json`, both accounts) whose process is alive by the shared running rule. That rule is one `ps` for the registered pids, the same rule the live view and `openSessionListMembers` use. One-shot runs (`claude -p`, Agent SDK) are left out. Capture runs in the **main process**, so it works with the window closed. Each member has the session id, the project folder, the account label (none for the anchor account, as on the rows), the session name as the title, and the background flag. No transcript is read. This keeps a capture cheap.
 - **When:** three triggers.
   1. **Change:** the running set is polled every 20 seconds. When it differs from the last poll, a 60-second timer is (re)started, and the backup is written when it fires. A burst of launches gives one backup.
   2. **Interval:** every 15 minutes, a fresh poll and then a write. This catches anything the change detection missed.
   3. **Quit:** `before-quit` writes the set the last poll saw. It is at most 20 seconds old, because `before-quit` cannot wait for a `ps`.
-- **Dedupe:** a set whose sorted `account + sessionId` list equals the newest auto backup's is not written. The file is not touched at all, so the store watcher does not wake every window every 15 minutes. Titles and timestamps are not part of the comparison.
-- **Guards:** an empty set is never written. A failed `ps` (null) changes nothing. In particular it does not erase the set the quit write will use. An unreadable store is never written over (the `atomic-json-store` rule).
+- **Dedupe:** a set whose sorted `account + sessionId` list equals the newest auto backup's is not written. When the backup kept most recently is newer than every backup left, its set is the one compared (`lastKept`): otherwise keeping the newest backup would let the next interval write the same set again into a rotation slot. The file is not touched at all, so the store watcher does not wake every window every 15 minutes. Titles and timestamps are not part of the comparison.
+- **Guards:** an empty set is never written. A failed `ps` (null) changes nothing: it does not erase the set the quit write will use, and the interval write that follows a failed look is skipped, so a stale set is never written as a new backup. `stop()` (quit, or the setting turned off) disowns a look still in flight, so it cannot arm a write afterwards. Members are told apart by account and session id, at capture and in the store. An unreadable store is never written over (the `atomic-json-store` rule); an unreadable auto store shows no backups and never blocks the saved lists.
 - **Rotation:** the newest **10** auto backups are kept. Writing an 11th deletes the oldest auto backup. Manual lists are never rotated.
-- **Keep:** the `keep` button in an auto backup's header removes `kind`. The list stays where it is and becomes an ordinary saved list that rotation no longer sees.
+- **Keep:** the `keep` button in an auto backup's header moves the backup into `session-lists.json` as an ordinary saved list, placed among the saved lists by its time, through that store's own normalizer, so it carries only the fields older builds know (no `kind`, no `background`). `session-lists.json` is written first, then the backup is removed from the auto store; if that second write fails the list shows once, as the saved list. Trade-off: a background member of a kept list reopens in the terminal, like any saved-list member, because `background` is one of the fields older builds do not know.
 - **UI:** under `🗂 N` the manual lists come first, then a folded **Auto backups (N)** row. Each backup is named `auto · YYYY-MM-DD HH:MM · N sessions` in local time. It can be renamed like any list, because rotation uses `kind`, never the name.
-- **Restore:** opening an auto backup shows a checklist of the members that are not running, all ticked. `▶ open N` sends the ticked ones to `openSessionListMembers`, which keeps its stagger, its "already running" re-check and its skip reasons. A background member is continued with `cd <project> && claude --bg --resume <id>`, under the session's own account, run with no terminal (`--bg` returns at once and keeps the session id). Other members open in the configured terminal as before. With the embedded terminal selected, a restore of background members only is allowed, because they need no terminal.
+- **Restore:** opening an auto backup shows a checklist of the members that are not running, all ticked. `▶ open N` sends the ticked ones to `openSessionListMembers`, which keeps its stagger, its "already running" re-check and its skip reasons; with every one unticked the button reads `none ticked`. A background member is continued with `cd <project> && claude --bg --resume <id>`, under the session's own account, run with no terminal (`--bg` returns at once and keeps the session id). The line runs in the person's login shell (`$SHELL -l -c`), with `claude`'s usual install directories appended to PATH, because a Finder or login-item launch has only launchd's PATH (`buildHeadlessCommandSpawn`). Other members open in the configured terminal as before. With the embedded terminal selected, a restore of background members only is allowed, because they need no terminal.
 - **Setting:** `session-auto-backup` in the settings store, on unless set to `false`. The switch is in Settings → Sessions. Turning it off stops the timers; existing backups stay.
 
 <a id="diagram"></a>
@@ -53,7 +53,7 @@ This diagram shows the three triggers and the checks every write passes. The nam
                                              ▼
                       saveAutoBackup(): same set as newest auto? → skip
                                              ▼
-                      mutateSessionLists: prepend, drop auto lists past 10
+                      mutateAutoLists: prepend, drop auto lists past 10
 ```
 
 | Box | What it is | Code |
@@ -80,7 +80,15 @@ Prior art (from the study): tmux-continuum saves every 15 minutes; tmux-resurrec
 <a id="compatibility"></a>
 ## Compatibility with older CodeV builds
 
-The store treats a file as authoritative only when normalizing it changes nothing (`isAuthoritativeRead`). An **older** build does not know `kind` or `background`, so its normalizer would drop them. It would then read a store that holds an auto backup as "not authoritative" and refuse to save, rename or delete lists, with the red "cannot be read as-is" notice, until the auto backups are deleted or the newer build is back. Nothing is lost or rewritten, but running an older build after this one has written backups disables list editing in that older build. Test instances (`CODEV_INSTANCE`) have their own store, so they never cause this for the real one.
+The saved-lists store treats a file as authoritative only when normalizing it changes nothing (`isAuthoritativeRead`). An **older** build does not know `kind` or `background`, so its normalizer would drop them, read a `session-lists.json` holding them as "not authoritative", and refuse to save, rename or delete the person's own lists (the red "cannot be read as-is" notice) until they were gone. The owner switches between builds often, so this was not acceptable (decided 2026-12-20; the first version of this PR stored backups as `kind: "auto"` entries in `session-lists.json`).
+
+So:
+
+- Backups live only in `session-auto-lists.json`, which older builds never open. A backup write never touches `session-lists.json`.
+- This build's `session-lists.json` normalizer is unchanged from older builds: it drops `kind` and `background`, so nothing written there can carry them.
+- `keep` writes the kept list through that same normalizer.
+
+Tested: after a backup and a `keep`, `session-lists.json` has no `kind` or `background` key anywhere, reads as authoritative under the saved-list normalizer, and lists both the person's list and the kept one (`src/session-auto-backup.test.ts`, "compatibility with older builds"). An older build simply does not show auto backups. Test instances (`CODEV_INSTANCE`) have their own config directory, so their backups never mix with the real ones.
 
 <a id="not-done"></a>
 ## Not done

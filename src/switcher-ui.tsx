@@ -2746,6 +2746,9 @@ function SwitcherApp() {
   const keepList = async (id: string) => {
     try {
       applyListsResult(await window.electronAPI.keepSessionList(id));
+      // The checklist goes away with the auto kind; what it had unticked
+      // must not keep shaping the open button where nothing shows it.
+      setUncheckedRestoreIds(new Set());
     } catch {
       showListsNotice('keep failed');
     }
@@ -4973,6 +4976,12 @@ function SwitcherApp() {
                       !(viewingList.kind === 'auto' && uncheckedRestoreIds.has(m.sessionId)),
                   );
                   const n = notRunning.length;
+                  // Unticked members are not running: "all running" would
+                  // be false for them.
+                  const noneTicked =
+                    n === 0 &&
+                    viewingList.kind === 'auto' &&
+                    viewingList.members.some((m) => !isRunning(m, liveIds));
                   const meanKb =
                     liveReport && liveReport.live.length > 0
                       ? liveReport.totalRssKb / liveReport.live.length
@@ -4982,11 +4991,13 @@ function SwitcherApp() {
                   const idle = n === 0 || openingList;
                   const label = openingList
                     ? 'opening…'
-                    : n === 0
-                      ? 'all running'
-                      : armed
-                        ? `open ${n} · ~${projected}?`
-                        : `▶ open ${n}`;
+                    : noneTicked
+                      ? 'none ticked'
+                      : n === 0
+                        ? 'all running'
+                        : armed
+                          ? `open ${n} · ~${projected}?`
+                          : `▶ open ${n}`;
                   const fire = () => {
                     if (idle) return;
                     if (armed) openListMembers(notRunning);
@@ -4998,11 +5009,13 @@ function SwitcherApp() {
                       tabIndex={idle ? -1 : 0}
                       aria-disabled={idle}
                       data-tip={
-                        n === 0
-                          ? 'Every member of this list has a running process'
-                          : armed
-                            ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)`
-                            : `Resume the ${n} member${n === 1 ? '' : 's'} not running · ~${projected} of processes`
+                        noneTicked
+                          ? 'Every member not running is unticked in the checklist below — tick the ones to reopen'
+                          : n === 0
+                            ? 'Every member of this list has a running process'
+                            : armed
+                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)`
+                              : `Resume the ${n} member${n === 1 ? '' : 's'} not running · ~${projected} of processes`
                       }
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {

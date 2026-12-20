@@ -10,11 +10,20 @@ import {
   AUTO_BACKUP_INTERVAL_MS,
   AUTO_BACKUP_POLL_MS,
   AutoBackupScheduler,
+  AutoLists,
   autoBackupName,
+  combineLists,
+  keptManualList,
   membersFromRegistrations,
+  mutateAutoListsFile,
+  normalizeAutoLists,
+  readAutoListsFileResult,
   runningSetKey,
   withAutoBackup,
-  withKeptList,
+  withKeptAutoList,
+  withKeptManualList,
+  withoutAutoList,
+  withRenamedAutoList,
 } from './session-auto-backup';
 import {
   mutateListsFile,
@@ -23,6 +32,7 @@ import {
   SessionList,
   SessionListMember,
   SessionLists,
+  withList,
 } from './session-lists';
 
 const member = (id: string, extra: Partial<SessionListMember> = {}): SessionListMember => ({
@@ -47,6 +57,18 @@ const list = (
 });
 
 const lists = (...ls: SessionList[]): SessionLists => ({ version: 1, lists: ls });
+const autos = (...ls: SessionList[]): AutoLists => ({
+  version: 1,
+  lists: ls.map((l) => ({ ...l, kind: 'auto' as const })),
+});
+/** Every key anywhere in a JSON value. */
+const allKeys = (v: unknown): string[] =>
+  v && typeof v === 'object'
+    ? Object.entries(v as Record<string, unknown>).flatMap(([k, x]) => [
+        ...(Array.isArray(v) ? [] : [k]),
+        ...allKeys(x),
+      ])
+    : [];
 
 describe('runningSetKey', () => {
   it('ignores order, titles and timestamps, but not the account', () => {
@@ -61,20 +83,14 @@ describe('runningSetKey', () => {
 
 describe('withAutoBackup', () => {
   it('skips a set identical to the newest auto list', () => {
-    const before = lists(list('a1', ['s1', 's2'], { kind: 'auto' }));
+    const before = autos(list('a1', ['s1', 's2']));
     const r = withAutoBackup(before, list('new', ['s2', 's1']));
     expect(r.saved).toBe(false);
     expect(r.lists).toBe(before);
   });
 
-  it('compares with the newest AUTO list, not a newer manual one', () => {
-    const before = lists(list('m', ['s9']), list('a1', ['s1'], { kind: 'auto' }));
-    expect(withAutoBackup(before, list('new', ['s1'])).saved).toBe(false);
-    expect(withAutoBackup(before, list('new', ['s9'])).saved).toBe(true);
-  });
-
   it('writes a changed set first, marked auto', () => {
-    const r = withAutoBackup(lists(list('a1', ['s1'], { kind: 'auto' })), list('new', ['s1', 's2']));
+    const r = withAutoBackup(autos(list('a1', ['s1'])), list('new', ['s1', 's2']));
     expect(r.saved).toBe(true);
     expect(r.lists.lists.map((l) => [l.id, l.kind])).toEqual([
       ['new', 'auto'],
@@ -82,59 +98,159 @@ describe('withAutoBackup', () => {
     ]);
   });
 
-  it('keeps the newest 10 auto lists and never rotates a manual list', () => {
-    let state = lists(list('manual-old', ['m1']));
+  it('keeps the newest 10', () => {
+    let state: AutoLists = autos();
     for (let i = 0; i < 12; i++) {
       state = withAutoBackup(state, list(`a${i}`, [`s${i}`])).lists;
     }
-    const auto = state.lists.filter((l) => l.kind === 'auto').map((l) => l.id);
-    expect(auto).toEqual(['a11', 'a10', 'a9', 'a8', 'a7', 'a6', 'a5', 'a4', 'a3', 'a2']);
-    expect(state.lists.some((l) => l.id === 'manual-old')).toBe(true);
+    expect(state.lists.map((l) => l.id)).toEqual(['a11', 'a10', 'a9', 'a8', 'a7', 'a6', 'a5', 'a4', 'a3', 'a2']);
   });
 });
 
-describe('withKeptList', () => {
-  it('turns an auto list into a manual one that rotation no longer deletes', () => {
-    let state = lists(list('a0', ['s0'], { kind: 'auto' }));
-    state = withKeptList(state, 'a0');
-    expect(state.lists[0].kind).toBeUndefined();
-    for (let i = 1; i <= 11; i++) {
-      state = withAutoBackup(state, list(`a${i}`, [`s${i}`])).lists;
-    }
-    expect(state.lists.some((l) => l.id === 'a0')).toBe(true);
-    expect(state.lists.filter((l) => l.kind === 'auto')).toHaveLength(10);
+describe('Keep', () => {
+  const newest = list('a2', ['s1', 's2'], { createdAt: '2026-12-18T02:00:00.000Z' });
+  const older = list('a1', ['s1'], { createdAt: '2026-12-18T01:00:00.000Z' });
+
+  it('keeping the newest backup does not let the same set be written again', () => {
+    const state = withKeptAutoList(autos(newest, older), 'a2');
+    expect(state.lists.map((l) => l.id)).toEqual(['a1']);
+    expect(withAutoBackup(state, list('n', ['s2', 's1'])).saved).toBe(false);
+    // A different set is written as usual, and from then on the newest
+    // auto list is the reference again.
+    const next = withAutoBackup(state, list('n', ['s3'], { createdAt: '2026-12-18T03:00:00.000Z' }));
+    expect(next.saved).toBe(true);
+    expect(withAutoBackup(next.lists, list('m', ['s1', 's2'])).saved).toBe(true);
   });
 
-  it('leaves a manual list as it is', () => {
-    const state = lists(list('m', ['s1']));
-    expect(withKeptList(state, 'm').lists[0]).toEqual(state.lists[0]);
+  it('keeping an older backup leaves the newest as the reference', () => {
+    const state = withKeptAutoList(autos(newest, older), 'a1');
+    expect(withAutoBackup(state, list('n', ['s1'])).saved).toBe(true);
+    expect(withAutoBackup(state, list('n', ['s1', 's2'])).saved).toBe(false);
+  });
+
+  it('places the kept list among the manual lists by time, without auto fields', () => {
+    const auto = autos(list('a', [], {
+      createdAt: '2026-12-18T02:00:00.000Z',
+      members: [member('s1', { background: true })],
+    })).lists[0];
+    const kept = keptManualList(auto)!;
+    const manual = lists(
+      list('m3', ['x'], { createdAt: '2026-12-18T03:00:00.000Z' }),
+      list('m1', ['y'], { createdAt: '2026-12-18T01:00:00.000Z' }),
+    );
+    const next = withKeptManualList(manual, kept);
+    expect(next.lists.map((l) => l.id)).toEqual(['m3', 'a', 'm1']);
+    expect(next.lists[1].kind).toBeUndefined();
+    expect(next.lists[1].members[0].background).toBeUndefined();
   });
 });
 
-describe('store round trip', () => {
+describe('combineLists', () => {
+  it('shows manual lists first, then auto ones marked auto, each id once', () => {
+    const c = combineLists(lists(list('m', ['x']), list('a1', ['s1'])), autos(list('a1', ['s1']), list('a2', ['s2'])));
+    expect(c.lists.map((l) => [l.id, l.kind])).toEqual([
+      ['m', undefined],
+      ['a1', undefined],
+      ['a2', 'auto'],
+    ]);
+  });
+});
+
+describe('auto store', () => {
   let dir: string;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-auto-backup-'));
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('keeps kind and background through normalize, and stays authoritative', () => {
-    const raw = lists(list('a1', [], { kind: 'auto', members: [member('s1', { background: true })] }));
-    const once = normalizeLists(JSON.parse(JSON.stringify(raw)));
-    expect(once.lists[0].kind).toBe('auto');
-    expect(once.lists[0].members[0].background).toBe(true);
-    // The store must accept what it wrote, or every later write is refused.
-    expect(isAuthoritativeRead(JSON.parse(JSON.stringify(once)), normalizeLists(once))).toBe(true);
-    const file = path.join(dir, 'session-lists.json');
-    const res = mutateListsFile(file, (prev) => withAutoBackup(prev, once.lists[0]).lists);
+  it('keeps kind, background and lastKept through normalize, and stays authoritative', () => {
+    const file = path.join(dir, 'session-auto-lists.json');
+    const entry = list('a1', [], { members: [member('s1', { background: true })] });
+    let res = mutateAutoListsFile(file, (prev) => withAutoBackup(prev, entry).lists);
     expect(res.known).toBe(true);
-    const back = readListsFileResult(file);
+    res = mutateAutoListsFile(file, (prev) => withKeptAutoList(withAutoBackup(prev, list('a2', ['s9'])).lists, 'a2'));
+    expect(res.known).toBe(true);
+    const back = readAutoListsFileResult(file);
+    // The store must accept what it wrote, or every later write is refused.
     expect(back.known).toBe(true);
-    expect(back.value.lists[0].kind).toBe('auto');
+    expect(back.value.lists[0]).toMatchObject({ id: 'a1', kind: 'auto' });
+    expect(back.value.lists[0].members[0].background).toBe(true);
+    expect(back.value.lastKept?.key).toBe(runningSetKey([member('s9')]));
+  });
+
+  it('keeps one session id under two accounts as two members', () => {
+    const raw = autos(list('a', [], { members: [member('s1'), member('s1', { accountLabel: 'work' })] }));
+    const once = normalizeAutoLists(JSON.parse(JSON.stringify(raw)));
+    expect(once.lists[0].members).toHaveLength(2);
+    expect(isAuthoritativeRead(JSON.parse(JSON.stringify(once)), normalizeAutoLists(once))).toBe(true);
+  });
+
+  it('renames and deletes in the auto store only', () => {
+    const state = autos(list('a1', ['s1']), list('a2', ['s2']));
+    expect(withRenamedAutoList(state, 'a1', 'before the update').lists[0]).toMatchObject({
+      name: 'before the update',
+      kind: 'auto',
+    });
+    expect(withoutAutoList(state, 'a1').lists.map((l) => l.id)).toEqual(['a2']);
+  });
+});
+
+describe('compatibility with older builds (session-lists.json)', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-auto-backup-compat-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('after backups and a Keep, an older-shape reader sees only normal lists and may edit them', () => {
+    const manualFile = path.join(dir, 'session-lists.json');
+    const autoFile = path.join(dir, 'session-auto-lists.json');
+    mutateListsFile(manualFile, (prev) => withList(prev, list('mine', ['m1'])));
+    const backup = list('auto1', [], {
+      createdAt: '2026-12-19T00:00:00.000Z',
+      members: [member('b1', { background: true, accountLabel: 'work' }), member('t1')],
+    });
+    mutateAutoListsFile(autoFile, (prev) => withAutoBackup(prev, backup).lists);
+    // Keep: the manual store first, then out of the auto store.
+    const auto = readAutoListsFileResult(autoFile).value.lists[0];
+    const kept = keptManualList(auto)!;
+    expect(mutateListsFile(manualFile, (prev) => withKeptManualList(prev, kept)).known).toBe(true);
+    expect(mutateAutoListsFile(autoFile, (prev) => withKeptAutoList(prev, 'auto1')).known).toBe(true);
+
+    // An older build reads session-lists.json with the saved-list normalizer
+    // alone, which knows neither `kind` nor `background`.
+    const raw = JSON.parse(fs.readFileSync(manualFile, 'utf-8'));
+    expect(allKeys(raw)).not.toContain('kind');
+    expect(allKeys(raw)).not.toContain('background');
+    expect(isAuthoritativeRead(raw, normalizeLists(raw))).toBe(true);
+    const read = readListsFileResult(manualFile);
+    expect(read.known).toBe(true);
+    expect(read.value.lists.map((l) => l.id).sort()).toEqual(['auto1', 'mine']);
+    expect(readAutoListsFileResult(autoFile).value.lists).toEqual([]);
+  });
+
+  it('a backup never touches session-lists.json', () => {
+    const manualFile = path.join(dir, 'session-lists.json');
+    const autoFile = path.join(dir, 'session-auto-lists.json');
+    mutateListsFile(manualFile, (prev) => withList(prev, list('mine', ['m1'])));
+    const before = fs.readFileSync(manualFile, 'utf-8');
+    mutateAutoListsFile(autoFile, (prev) => withAutoBackup(prev, list('a', ['s1'])).lists);
+    expect(fs.readFileSync(manualFile, 'utf-8')).toBe(before);
   });
 });
 
 describe('membersFromRegistrations', () => {
+  it('keeps one session id under two accounts as two members', () => {
+    const m = membersFromRegistrations(
+      [
+        { sessionId: 's', cwd: '/w', accountLabel: 'main', accountIsAnchor: true },
+        { sessionId: 's', cwd: '/w', accountLabel: 'work' },
+      ],
+      1,
+    );
+    expect(m.map((x) => x.accountLabel)).toEqual([undefined, 'work']);
+  });
+
   it('flags background sessions, drops the anchor label and duplicates', () => {
     const m = membersFromRegistrations(
       [
@@ -224,6 +340,30 @@ describe('AutoBackupScheduler', () => {
     // The pending debounce was cancelled: no second write after quit.
     await vi.advanceTimersByTimeAsync(AUTO_BACKUP_DEBOUNCE_MS);
     expect(saves).toHaveLength(1);
+  });
+
+  it('skips the interval write when the fresh look fails', async () => {
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(AUTO_BACKUP_DEBOUNCE_MS);
+    expect(saves).toHaveLength(1);
+    current = null;
+    await vi.advanceTimersByTimeAsync(AUTO_BACKUP_INTERVAL_MS - AUTO_BACKUP_DEBOUNCE_MS);
+    expect(saves.map((x) => x.reason)).toEqual(['change']);
+  });
+
+  it('discards a look still in flight when stopped', async () => {
+    let release: (v: SessionListMember[]) => void = () => undefined;
+    const slow = new AutoBackupScheduler({
+      capture: () => new Promise((r) => (release = r)),
+      save: (ms, reason) => saves.push({ ids: ms.map((m) => m.sessionId), reason }),
+      enabled: () => true,
+    });
+    slow.start();
+    slow.stop();
+    release([member('late')]);
+    await vi.advanceTimersByTimeAsync(AUTO_BACKUP_DEBOUNCE_MS + 1);
+    slow.beforeQuit();
+    expect(saves).toEqual([]);
   });
 
   it('never writes an empty set', async () => {

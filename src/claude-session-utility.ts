@@ -126,6 +126,7 @@ const reportSwitchMiss = (terminal: string): void => {
 };
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
+import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 
@@ -2915,14 +2916,18 @@ export const buildBackgroundResumeLine = (
 /**
  * Run a background resume with no terminal: `--bg` prints the job id and
  * returns. A non-zero exit (a bad id, a refused account) is a launch failure.
+ * It runs in the person's login shell with `claude`'s usual install
+ * directories on PATH, as a terminal tab would find it: a Finder or
+ * login-item launch has only launchd's PATH (buildHeadlessCommandSpawn).
  */
 const runBackgroundResume = (line: string): Promise<void> =>
   new Promise((resolve, reject) => {
     const { execFile } = require('child_process');
+    const plan = buildHeadlessCommandSpawn(line, process.env);
     execFile(
-      '/bin/sh',
-      ['-c', line],
-      { timeout: 30000, env: process.env },
+      plan.file,
+      plan.args,
+      { timeout: 30000, env: plan.env },
       (err: Error | null, _stdout: string, stderr: string) => {
         if (err) {
           reject(new Error(`${err.message}${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
