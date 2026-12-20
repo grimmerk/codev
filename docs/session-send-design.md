@@ -115,7 +115,7 @@ codev session threads [--codex <label>] [--home <dir>] [--pretty]
  └────────────────────────────────────────────────┘   └────────────────────────────────────────────────┘
 ```
 
-Output is one JSON object (`sent`, `route`, `to`, `messageId`, `from`, `note`) — `sent`, not "delivered": for Claude the line reached the socket (the session may still hold or refuse it), for Codex the daemon or `codex queue` accepted it. With `--pretty`, a one-line `✓ …` instead. Exit status: 0 sent · 1 not found / not running / refused / I/O error · 2 bad usage or ambiguous.
+Output is one JSON object (`sent`, `route`, `to`, `messageId`, `from`, `note`) — `sent`, not "delivered": for Claude the line reached the socket (the session may still hold or refuse it), for Codex the daemon or `codex queue` accepted it. With `--pretty`, a one-line `✓ …` instead. Exit status: 0 sent · 1 not found / not running / refused / I/O error · 2 bad usage, ambiguous, or the target is the sender itself.
 
 ## 5. Delivery into Claude Code
 
@@ -142,7 +142,7 @@ Everything happens in the **target thread's own home**: the daemon socket of the
 | Thread state (re-read just before sending) | Default | With `--steer` |
 |---|---|---|
 | `idle` | `codex queue` — the daemon starts the turn at once, live in an attached TUI | same |
-| `active` | `codex queue --thread <id> --message …` (the next turn) | `turn/steer` with `expectedTurnId` = the in-progress turn from `thread/turns/list` |
+| `active` | `codex queue --thread <id> --message …` (the next turn) | `turn/steer` with `expectedTurnId` = the in-progress turn from `thread/turns/list`; if no turn is in progress any more (it just ended), `codex queue` instead, and the answer's `route` says `codex-queue` |
 | `active` + `waitingOnApproval` / `waitingOnUserInput` | queue | **refused**: a message must not look like an answer to an approval or a question |
 | `notLoaded`, `systemError` | refused | refused |
 

@@ -196,6 +196,8 @@ export const connectCodexRpc = (
       } catch {
         return;
       }
+      // `null`, a number, an array: not a JSON-RPC message.
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
       // A notification has no id; a server-initiated request has an id AND a
       // method, and its id may equal one of ours — neither is a response.
       if (typeof msg.id !== 'number' || msg.method !== undefined) return;
@@ -288,6 +290,10 @@ export const connectCodexRpc = (
     sock.on('close', () => {
       closed = true;
       failAll(new CodexRpcError('connection closed'));
+      // Before the handshake finished: say so now rather than at the timeout.
+      // (A settled promise ignores this.)
+      clearTimeout(connectTimer);
+      rejectConnect(new CodexRpcError('the daemon closed the connection during the handshake'));
     });
   });
 };

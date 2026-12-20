@@ -176,6 +176,12 @@ describe('senderFrom and the envelope', () => {
     );
   });
 
+  it('with both a Codex thread and an inherited Claude socket, the sender is Codex', () => {
+    const s = senderFrom({ CODEX_THREAD_ID: ID_A, CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/9.sock' }, opts);
+    expect(s.kind).toBe('codex');
+    expect(s.replyTo).toBe(`codex:main/${ID_A}`);
+  });
+
   it('--from-name changes the name, never the address', () => {
     const s = senderFrom({ CODEX_THREAD_ID: ID_A }, { ...opts, nameOverride: 'artist' });
     expect(s.name).toBe('artist');
@@ -371,6 +377,13 @@ describe('runSendCli routing', () => {
     expect(w.queued.map((q) => q.home)).toEqual([WORK.home]);
   });
 
+  it('the same thread id in another home is not this thread', async () => {
+    const w = world({ [ID_A]: { home: WORK, status: 'idle' } });
+    const d = fakeDeps(w, { env: { CODEX_THREAD_ID: ID_A } }); // caller's home: MAIN
+    expect(await runSendCli([`codex:work/${ID_A}`, 'hi'], d)).toBe(0);
+    expect(w.queued).toHaveLength(1);
+  });
+
   it('refuses to message its own thread', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
     const d = fakeDeps(w, { env: { CODEX_THREAD_ID: ID_A } });
@@ -504,26 +517,27 @@ describe('writeSocketLine', () => {
   it('writes one line and lets go of the socket even when the peer keeps its side open', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peerw-'));
     const sockPath = path.join(dir, 'p.sock');
-    // Node 17+; the installed @types/node predates it.
-    const info = (process as unknown as { getActiveResourcesInfo: () => string[] }).getActiveResourcesInfo;
-    const pipes = () => info().filter((r) => r === 'PipeWrap').length;
-    const base = pipes();
     let got = '';
-    const conns: net.Socket[] = [];
-    // allowHalfOpen: the peer does not close its side when ours ends.
+    let gone: () => void = () => undefined;
+    const clientGone = new Promise<void>((r) => (gone = r));
+    // allowHalfOpen: the peer does not close its side when ours ends. When it
+    // later writes back, a client that let go makes that write fail (or the
+    // connection close); a client still holding the socket just reads it.
     const server = net.createServer({ allowHalfOpen: true }, (c) => {
-      conns.push(c);
       c.on('data', (d) => (got += d.toString()));
+      c.on('error', () => gone());
+      c.on('close', () => gone());
+      c.on('end', () => setTimeout(() => c.write('still there?\n'), 30));
     });
     await new Promise<void>((r) => server.listen(sockPath, r));
     try {
       await writeSocketLine(sockPath, '{"a":1}\n', 2000);
-      await new Promise((r) => setTimeout(r, 100));
+      await Promise.race([
+        clientGone,
+        new Promise((_, rej) => setTimeout(() => rej(new Error('the client kept the socket open')), 1000)),
+      ]);
       expect(got).toBe('{"a":1}\n');
-      // The listener and the peer's end of the connection; not our end.
-      expect(pipes() - base).toBe(2);
     } finally {
-      for (const c of conns) c.destroy();
       server.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -531,6 +545,22 @@ describe('writeSocketLine', () => {
 });
 
 describe('codex-rpc', () => {
+  it('a daemon that hangs up during the handshake is reported at once, not at the timeout', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxhup-'));
+    const sockPath = path.join(dir, 's.sock');
+    // Reads the upgrade request, then closes cleanly: no error, only a close.
+    const server = net.createServer((c) => c.once('data', () => c.end()));
+    await new Promise<void>((r) => server.listen(sockPath, r));
+    const t0 = Date.now();
+    try {
+      await expect(connectCodexRpc(sockPath, { timeoutMs: 5000 })).rejects.toThrow(/during the handshake/);
+      expect(Date.now() - t0).toBeLessThan(2000);
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('frames round-trip, including the 16-bit length form', () => {
     for (const n of [0, 5, 125, 126, 70000]) {
       const payload = Buffer.alloc(n, 0x61);
@@ -570,6 +600,7 @@ describe('codex-rpc', () => {
           if (msg.method === 'initialize') reply({ id: msg.id, result: { codexHome: '/h/fake' } });
           if (msg.method === 'thread/loaded/list') {
             reply({ method: 'thread/status/changed', params: {} }); // a notification first
+            reply(null); // not a JSON-RPC message: ignored, not a crash
             // A server-initiated request whose id equals the client's pending one.
             reply({ id: msg.id, method: 'item/commandExecution/requestApproval', params: {} });
             reply({ id: msg.id, result: { data: ['t1'], nextCursor: null } });

@@ -296,6 +296,19 @@ export const senderFrom = (
     nameOverride?: string;
   },
 ): Sender => {
+  // Codex first: CODEX_THREAD_ID is set only by Codex, for the commands it
+  // runs, while a Codex started from inside a Claude session (the Codex
+  // plugin, a Bash call) inherits that session's CLAUDE_CODE_* variables —
+  // with both present, the command was run by Codex.
+  const thread = env.CODEX_THREAD_ID;
+  if (thread) {
+    const home = opts.codexHomeOf(realOrSelf(expandTilde(env.CODEX_HOME || opts.defaultCodexHome)));
+    return {
+      kind: 'codex',
+      name: opts.nameOverride || `Codex thread ${thread.slice(0, 8)} (${home.label})`,
+      replyTo: codexAddress(home, thread),
+    };
+  }
   const sock = env.CLAUDE_CODE_MESSAGING_SOCKET;
   if (sock && path.isAbsolute(sock) && opts.isSocket(sock)) {
     const sid = env.CLAUDE_CODE_SESSION_ID;
@@ -306,15 +319,6 @@ export const senderFrom = (
         opts.claudeName(sid) ||
         (sid ? `Claude session ${sid.slice(0, 8)}` : 'a Claude session'),
       replyTo: `uds:${sock}`,
-    };
-  }
-  const thread = env.CODEX_THREAD_ID;
-  if (thread) {
-    const home = opts.codexHomeOf(realOrSelf(expandTilde(env.CODEX_HOME || opts.defaultCodexHome)));
-    return {
-      kind: 'codex',
-      name: opts.nameOverride || `Codex thread ${thread.slice(0, 8)} (${home.label})`,
-      replyTo: codexAddress(home, thread),
     };
   }
   return { kind: 'terminal', name: opts.nameOverride || 'a terminal', replyTo: null };
@@ -834,7 +838,10 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     });
   }
   const t = picked.thread;
-  if (t.id === deps.env.CODEX_THREAD_ID) return fail(2, 'send: that is this thread itself');
+  // Same id AND same home: ids are per home (codexAddress keeps the home).
+  if (sender.kind === 'codex' && sender.replyTo === codexAddress(t.home, t.id)) {
+    return fail(2, 'send: that is this thread itself');
+  }
   const sock = deps.socketOf(t.home.home);
   if (!sock) return fail(1, `send: the daemon of Codex account "${t.home.label}" stopped`);
   const to = { kind: 'codex', address: codexAddress(t.home, t.id), codexAccount: t.home.label, cwd: t.cwd };
@@ -861,7 +868,8 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
         rpc.close();
         rpc = null;
         await deps.queue(t.home.home, t.id, codexContent);
-        return done('codex-queue-idle', to, `sent to idle Codex thread ${t.id.slice(0, 8)} (${t.home.label}); it starts a turn now`);
+        return done('codex-queue-idle', to,
+          `queued for Codex thread ${t.id.slice(0, 8)} (${t.home.label}), which was idle: it starts the turn now, or after the current one if it has just become busy`);
       case 'steer':
         await rpc.request('turn/steer', {
           threadId: t.id,

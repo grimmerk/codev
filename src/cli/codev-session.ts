@@ -19,6 +19,8 @@
  * the transcript archive (never anything under a config dir); and `resume` of
  * a session whose transcript only the archive still has restores it to its
  * original path first (creating that one file, never replacing one).
+ * `send` is not read-only at all: it writes a message to a running Claude
+ * session's peer socket or a Codex thread (session-send.ts).
  *
  * `resume` is the one command with no JSON. It does not start anything: it prints the command on stdout and the
  * `codev()` shell function in accounts.sh evals it, so `claude` becomes a
@@ -35,8 +37,8 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
-import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -840,7 +842,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
       ? COMMANDS[cmd]
       : undefined;
   // `resume` never speaks JSON: its stdout is a shell command.
-  const pretty = rest.includes('--pretty') || cmd === 'resume';
+  // Options end at `--`: `show -- --pretty` looks up a session titled
+  // `--pretty` (send's resolver passes titles that way) and answers in JSON.
+  const optionEnd = rest.indexOf('--');
+  const pretty =
+    (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).includes('--pretty') || cmd === 'resume';
   // One index for the whole run: every lookup below shares it.
   const index = createTranscriptIndex();
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
@@ -1538,14 +1544,22 @@ export const defaultFullText = (): FullTextDeps => ({
  * (realpath), plus ~/.codex as `default` when no account already is it.
  */
 export const reachableCodexHomes = (): CodexHome[] => {
-  let list: CodexHome[] = [];
+  let accounts: { label: string; home: string }[] = [];
   try {
-    list = getCodexAccounts(manager.readRegistry()).map((a) => ({
-      label: a.label,
-      home: resolveCodexHome(a.home),
-    }));
+    accounts = getCodexAccounts(manager.readRegistry());
   } catch {
-    list = [];
+    accounts = []; // no registry, or one that cannot be read
+  }
+  const list: CodexHome[] = [];
+  // One entry at a time: a broken entry must not hide the good ones.
+  for (const a of accounts) {
+    try {
+      if (typeof a.label === 'string' && typeof a.home === 'string') {
+        list.push({ label: a.label, home: resolveCodexHome(a.home) });
+      }
+    } catch {
+      // skipped
+    }
   }
   const dflt = resolveCodexHome(path.join(os.homedir(), '.codex'));
   if (!list.some((h) => h.home === dflt) && fs.existsSync(dflt)) {
