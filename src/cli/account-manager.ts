@@ -22,6 +22,8 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   addCodexAccountTo,
+  assertCodexHome,
+  assertCodexLabel,
   type CodexAccount,
   codexLaunchPrefix,
   codexHomeHasLogin,
@@ -856,16 +858,29 @@ export function addCodexAccount(
   opts: { home?: string } = {},
 ): CodexAccount & { created: boolean; givenHome: string } {
   const reg = readRegistry();
-  const givenHome = path.resolve(
-    expandHome(opts.home || defaultCodexHome(label)),
-  );
-  // Validate before creating anything, so a bad label leaves no folder.
+  // Only `~` is expanded: a relative path stays relative, so the absolute-
+  // path check below refuses it instead of resolving it against whatever
+  // directory the command ran in.
+  const givenHome = expandHome(opts.home || defaultCodexHome(label));
+  assertCodexLabel(label);
+  assertCodexHome(givenHome);
+  // Validate before creating anything, so a bad label leaves no folder. The
+  // existing homes are compared as realpaths, so a symlink alias of a
+  // registered home is caught too.
   addCodexAccountTo(
-    { codexAccounts: getCodexAccounts(reg).map((a) => ({ ...a })) },
+    {
+      codexAccounts: getCodexAccounts(reg).map((a) => ({
+        ...a,
+        home: resolveCodexHome(String(a.home || '')),
+      })),
+    },
     label,
-    givenHome,
+    resolveCodexHome(givenHome),
   );
   const created = !fs.existsSync(givenHome);
+  if (!created && !fs.statSync(givenHome).isDirectory()) {
+    throw new Error(`CODEX_HOME must be a folder (${givenHome} is a file)`);
+  }
   if (created) fs.mkdirSync(givenHome, { recursive: true, mode: 0o700 });
   const entry = addCodexAccountTo(reg, label, resolveCodexHome(givenHome));
   writeRegistry(reg);

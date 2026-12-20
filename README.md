@@ -273,11 +273,11 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 ### Codex accounts
 
-The Codex CLI keeps its login, config, sessions and state under `CODEX_HOME` (default `~/.codex`), so one folder per account lets two Codex accounts run side by side, the same way CodeV runs one `CLAUDE_CONFIG_DIR` per Claude account. Codex accounts are a separate list from the Claude accounts, with their own labels, so a Codex `main` and a Claude `main` can both exist.
+The Codex CLI keeps its config, sessions and state under `CODEX_HOME` (default `~/.codex`), and its login too — as `auth.json` there by default, or in the macOS keychain under an entry keyed by that home when keychain storage is on — so one folder per account lets two Codex accounts run side by side, the same way CodeV runs one `CLAUDE_CONFIG_DIR` per Claude account. Codex accounts are a separate list from the Claude accounts, with their own labels, so a Codex `main` and a Claude `main` can both exist.
 
 | Command | What it does |
 |---|---|
-| `codev account codex list` (`ls`) | Codex accounts, their homes, and whether each home has a login file (checked by existence only; the file is never read) |
+| `codev account codex list` (`ls`) | Codex accounts, their homes, and whether each home has a login file (checked by existence only; the file is never read — a keychain login shows as not logged in) |
 | `codev account codex add <label> [--home H]` | Register an account. The home defaults to `~/.codex-<label>`, is created when missing (Codex refuses a `CODEX_HOME` that does not exist), and is stored as its **realpath**: a `CODEX_HOME` that runs through a symlink makes the Codex desktop app run out of memory ([openai/codex#39732](https://github.com/openai/codex/issues/39732)) |
 | `codev account codex remove <label>` (`rm`) | Unregister; the home and its login stay on disk |
 | `codev account codex rename <old> <new>` | Rename a label; the home is not moved |
