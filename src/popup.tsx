@@ -640,6 +640,7 @@ const PopupDefaultExample = ({
       setNotchPill(enabled);
     });
     window.electronAPI.getPillPermissionEnabled().then(setPillPermission).catch(() => undefined);
+    window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getSessionAutoBackupEnabled().then(setAutoBackup).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {

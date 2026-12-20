@@ -37,8 +37,8 @@ export const PERMISSION_SOCKET_DIR = path.join(CLAUDE_DIR, 'codev-permission');
 export const permissionSocketPath = (instance: string | null, dir = PERMISSION_SOCKET_DIR): string =>
   path.join(dir, instance ? `codev-${instance.replace(/[^A-Za-z0-9_-]/g, '_')}.sock` : 'codev.sock');
 
-/** The env var that points the hook at another socket (live tests only). */
-export const PERMISSION_SOCKET_ENV = 'CODEV_PERMISSION_SOCKET';
+/** A shell word for `s`: single-quoted, with any `'` closed, escaped and reopened. */
+const shellSingleQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** How long the hook itself waits for CodeV: a little over HOLD_MS. */
 const HOOK_READ_SEC = Math.ceil(HOLD_MS / 1000) + 5;
@@ -58,12 +58,16 @@ const HOOK_READ_SEC = Math.ceil(HOLD_MS / 1000) + 5;
  *
  * Only the two exact decision lines CodeV writes are passed on: anything else
  * on the socket — a partial line, another shape — is dropped.
+ *
+ * The socket path is written into the script, not read from the environment,
+ * so a session cannot be pointed at another listener by an inherited variable.
+ * Tests write a script for their own socket.
  */
-export const PERMISSION_HOOK_SCRIPT = `#!/bin/zsh -f
+export const permissionHookScript = (socketPath: string): string => `#!/bin/zsh -f
 # CodeV permission hook — asks CodeV's notch pill to answer a permission
 # prompt. Prints nothing (the terminal prompt decides) unless CodeV answers.
 # Auto-managed by CodeV. Do not edit manually.
-SOCK="\${${PERMISSION_SOCKET_ENV}:-$HOME/.claude/codev-permission/codev.sock}"
+SOCK=${shellSingleQuote(socketPath)}
 [[ -S $SOCK ]] || exit 0
 zmodload zsh/net/socket 2>/dev/null || exit 0
 INPUT=$(cat)
@@ -77,6 +81,9 @@ case $line in
 esac
 exit 0
 `;
+
+/** The installed app's hook: dials `codev.sock` and nothing else. */
+export const PERMISSION_HOOK_SCRIPT = permissionHookScript(permissionSocketPath(null));
 
 const isOurs = (command: unknown, scriptPath: string): boolean => command === scriptPath;
 

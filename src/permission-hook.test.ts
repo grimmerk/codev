@@ -26,7 +26,7 @@ import {
   installPermissionHookAt,
   isPermissionHookRegistered,
   PERMISSION_HOOK_SCRIPT,
-  PERMISSION_SOCKET_ENV,
+  permissionHookScript,
   permissionSocketPath,
   removePermissionHookAt,
 } from './permission-hook';
@@ -68,11 +68,19 @@ const hookInput = (over: Record<string, unknown> = {}) =>
     2, // pretty, with raw newlines: the hook must flatten it
   );
 
+/** The hook script for `sock` (the installed one has codev.sock written in). */
+let scriptSeq = 0;
+const scriptFor = (sock: string): string => {
+  const p = path.join(tmp, `hook-${++scriptSeq}.sh`);
+  fs.writeFileSync(p, permissionHookScript(sock), { mode: 0o755 });
+  return p;
+};
+
 /** Run the hook as Claude Code does. */
 const runHook = (sock: string, input = hookInput()) =>
   new Promise<{ code: number | null; out: string; ms: number }>((resolve) => {
     const t0 = Date.now();
-    const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: sock } });
+    const p = spawn(scriptFor(sock), []);
     children.push(p);
     let out = '';
     p.stdout.on('data', (d) => (out += d));
@@ -162,6 +170,24 @@ describe('the hook against a real socket', () => {
     await s.server.stop();
   });
 
+  it('learns the id from the very first record of a transcript read from its start', async () => {
+    const s = await startServer(3000);
+    const transcript = path.join(tmp, 't.jsonl');
+    const use = (id: string, input: object) =>
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] } }) + '\n';
+    const res = (id: string) =>
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } }) + '\n';
+    // This call's tool_use is the transcript's first line.
+    fs.writeFileSync(transcript, use('toolu_me', { command: 'echo "hi"\nls' }) + use('toolu_other', { command: 'ls' }));
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    fs.appendFileSync(transcript, res('toolu_other'));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(s.broker.list()).toHaveLength(1);
+    s.broker.decide(p.id, p.sessionId, p.nonce, 'deny');
+    expect((await run).out.trim()).toBe(decisionOutput('deny'));
+  });
+
   it("keeps the card when a parallel call's result lands, using the tool_use written before the hook", async () => {
     const s = await startServer(3000);
     const transcript = path.join(tmp, 't.jsonl');
@@ -222,7 +248,7 @@ describe('the hook against a real socket', () => {
 
   it('a hook killed while waiting ends its request', async () => {
     const s = await startServer();
-    const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: s.sock } });
+    const p = spawn(scriptFor(s.sock), []);
     children.push(p);
     p.stdin.end(hookInput());
     await s.nextPending();
@@ -290,6 +316,17 @@ describe('the server', () => {
     await s.server.start();
     expect(s.server.listening).toBe(true);
     expect(fs.lstatSync(s.sock).isSocket()).toBe(true);
+  });
+});
+
+describe('the installed hook', () => {
+  it('dials codev.sock under ~/.claude and reads no socket from the environment', () => {
+    expect(PERMISSION_HOOK_SCRIPT).toContain(`SOCK='${path.join(os.homedir(), '.claude', 'codev-permission', 'codev.sock')}'`);
+    expect(PERMISSION_HOOK_SCRIPT).not.toMatch(/\$\{[A-Z_]+:-/);
+  });
+
+  it('quotes a socket path holding a quote', () => {
+    expect(permissionHookScript("/tmp/it's/s.sock")).toContain(`SOCK='/tmp/it'\\''s/s.sock'`);
   });
 });
 

@@ -135,7 +135,7 @@ export const inputPreview = (toolName: string, input: Record<string, unknown>): 
   } else if (toolName === 'Write' && file) {
     summary = file;
     body = text(input.content).split('\n');
-  } else if (text(input.url)) {
+  } else if (toolName === 'WebFetch' && text(input.url)) {
     summary = text(input.url);
     body = text(input.prompt) ? text(input.prompt).split('\n') : [];
   } else {

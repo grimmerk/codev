@@ -254,6 +254,7 @@ interface IElectronAPI {
   };
   // Answer permission prompts from the pill (T2)
   getPillPermissionEnabled: () => Promise<boolean>;
+  getPillPermissionError: () => Promise<string>;
   setPillPermissionEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
 
   // Session pin/hide marks

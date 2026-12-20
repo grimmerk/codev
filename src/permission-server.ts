@@ -187,9 +187,13 @@ export class PermissionServer {
         }
         // The tail before the request teaches the watch this call's
         // tool_use id (when the record is already written).
-        const prior = readRange(req.transcriptPath, Math.max(0, offset - PRIOR_TAIL), offset);
+        const start = Math.max(0, offset - PRIOR_TAIL);
+        const prior = readRange(req.transcriptPath, start, offset);
+        // A read from inside the file starts mid-record: drop that part. A
+        // read from the start begins on a whole record and keeps it.
         const nl = prior.indexOf('\n');
-        this.deps.broker.onTranscript(opened.id, '', nl >= 0 ? prior.slice(nl + 1) : '');
+        const whole = start === 0 ? prior : nl >= 0 ? prior.slice(nl + 1) : '';
+        this.deps.broker.onTranscript(opened.id, '', whole);
         if (!finished) this.transcriptOffsets.set(opened.id, { path: req.transcriptPath, offset });
       }
     });

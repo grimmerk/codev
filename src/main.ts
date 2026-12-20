@@ -3106,7 +3106,16 @@ const applyPillPermission = (): Promise<{ ok: boolean; error?: string }> => {
   return run;
 };
 
+/** Why the last apply failed ('' when it worked): shown under the toggle. */
+let pillPermissionError = '';
+
 const applyPillPermissionNow = async (): Promise<{ ok: boolean; error?: string }> => {
+  const r = await applyPillPermissionOnce();
+  pillPermissionError = r.ok ? '' : r.error || 'failed';
+  return r;
+};
+
+const applyPillPermissionOnce = async (): Promise<{ ok: boolean; error?: string }> => {
   const want = await pillPermissionWanted();
   try {
     if (want) {
@@ -3134,6 +3143,9 @@ const applyPillPermissionNow = async (): Promise<{ ok: boolean; error?: string }
 };
 
 ipcMain.handle('get-pill-permission-enabled', async () => (await settings.get('pill-permission')) === true);
+// The last apply's error, so Settings opened later still says the feature is
+// not working (a settings.json that could not be written at start-up).
+ipcMain.handle('get-pill-permission-error', () => pillPermissionError);
 
 ipcMain.handle('set-pill-permission-enabled', async (_event, enabled: unknown) => {
   await settings.set('pill-permission', enabled === true);

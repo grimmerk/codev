@@ -175,11 +175,11 @@
       font-size: 11px;
     }
 
+    /* Wraps, never cut by CSS: the target (a path, a URL) must be readable. */
     .card .summary {
       margin-top: 4px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      white-space: normal;
+      word-break: break-all;
     }
 
     .card .input {

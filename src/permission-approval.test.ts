@@ -362,6 +362,11 @@ describe('inputPreview: what is approved is shown, and shortening is always said
     expect(p.clipped).toBe(true);
     expect(p.lines[0].endsWith('…')).toBe(true);
   });
+  it('shows every argument of a non-WebFetch tool that has a url field', () => {
+    const p = inputPreview('mcp__x__post', { url: 'https://example.com', body: 'secret', method: 'POST' });
+    expect(p.lines.join('\n')).toContain('"body": "secret"');
+    expect(p.lines.join('\n')).toContain('"method": "POST"');
+  });
   it('falls back to the JSON of an unknown tool', () => {
     const p = inputPreview('mcp__x__y', { a: 1 });
     expect(p.summary).toBe('mcp__x__y');

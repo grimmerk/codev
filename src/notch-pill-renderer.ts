@@ -32,7 +32,12 @@ const remaining = (expiresMs: number): string => {
  * input (shortening always said), Allow / Deny / Open. One card at a time;
  * the rest are counted. Text only — the input is the model's.
  */
+/** The card's input scroll, kept across redraws of the same request. */
+let scrolled: { id: string; top: number } | null = null;
+
 const drawCards = (): void => {
+  const oldInput = cards.querySelector('.input') as HTMLElement | null;
+  if (oldInput && scrolled) scrolled.top = oldInput.scrollTop;
   cards.replaceChildren();
   const r = requests[0];
   if (!r) return;
@@ -42,17 +47,22 @@ const drawCards = (): void => {
   const left = el('span', 'left', remaining(r.expiresMs));
   left.title = 'Then the terminal prompt decides';
   head.append(left);
-  card.append(head, el('div', 'summary', r.preview.summary));
+  const summary = el('div', 'summary', r.preview.summary);
+  summary.title = r.preview.summary;
+  card.append(head, summary);
   if (r.preview.lines.length > 0) card.append(el('pre', 'input', r.preview.lines.join('\n')));
   const notes: string[] = [];
   if (r.preview.hiddenLines > 0) {
     notes.push(`… ${r.preview.hiddenLines} more line${r.preview.hiddenLines === 1 ? '' : 's'} not shown`);
   }
   if (r.preview.clipped) notes.push('long lines shortened (…)');
-  if (notes.length) card.append(el('div', 'note', notes.join(' · ') + ' — open the session to see all'));
+  if (notes.length) {
+    card.append(el('div', 'note', notes.join(' · ') + " — the session's own prompt shows all of it"));
+  }
   const actions = el('div', 'actions');
   const open = el('button', 'open', 'Open') as HTMLButtonElement;
-  open.title = 'Switch to the session (the prompt stays open)';
+  open.title =
+    'Switch to the session; its prompt stays open. A background session with no viewer: copies its attach command';
   open.addEventListener('click', (e) => {
     e.stopPropagation();
     window.electronAPI.notchPill.openRequest(r.sessionId);
@@ -73,6 +83,11 @@ const drawCards = (): void => {
     card.append(el('div', 'note', `+${requests.length - 1} more waiting`));
   }
   cards.append(card);
+  // The window republishes on its recheck: keep the reader's place in the
+  // same request; a different request starts at the top.
+  const input = card.querySelector('.input') as HTMLElement | null;
+  if (scrolled?.id === r.id && input) input.scrollTop = scrolled.top;
+  else scrolled = { id: r.id, top: 0 };
 };
 
 const draw = (): void => {

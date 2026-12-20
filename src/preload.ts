@@ -120,6 +120,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Answer permission prompts from the pill (T2, Settings → Sessions, off by default)
   getPillPermissionEnabled: () => ipcRenderer.invoke('get-pill-permission-enabled'),
+  getPillPermissionError: () => ipcRenderer.invoke('get-pill-permission-error'),
   setPillPermissionEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-pill-permission-enabled', enabled),
 
