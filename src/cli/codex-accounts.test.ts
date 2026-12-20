@@ -69,6 +69,20 @@ describe('resolveCodexHome — always the realpath', () => {
     );
   });
 
+  it('follows a symlink before applying `..`', () => {
+    const dir = makeTempDir('codex-home-');
+    fs.mkdirSync(path.join(dir, 'physical', 'child'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'physical', 'home'));
+    fs.symlinkSync(path.join(dir, 'physical', 'child'), path.join(dir, 'alias'));
+    expect(resolveCodexHome(path.join(dir, 'alias') + '/../home')).toBe(
+      path.join(dir, 'physical', 'home'),
+    );
+    // Missing leaf: the same, through the existing part.
+    expect(resolveCodexHome(path.join(dir, 'alias') + '/../new')).toBe(
+      path.join(dir, 'physical', 'new'),
+    );
+  });
+
   it('expands ~ and keeps a missing folder as an absolute path', () => {
     expect(resolveCodexHome('~/.codex-not-there-xyz')).toBe(
       path.join(os.homedir(), '.codex-not-there-xyz'),
@@ -310,8 +324,12 @@ describe('remoteOwner', () => {
     // A port belongs to the host, not the owner.
     expect(remoteOwner('ssh://git@github.com:2222/acme/repo')).toBe('acme');
     expect(remoteOwner('https://git.example.com:8443/Acme/repo')).toBe('acme');
-    // A local path has no owner.
+    // A local path has no owner, even with a colon in it.
     expect(remoteOwner('/srv/git/acme/repo.git')).toBe('');
+    expect(remoteOwner('/tmp/mirror:acme/repo.git')).toBe('');
+    expect(remoteOwner('./mirror:acme/repo.git')).toBe('');
+    // An @ in the path is not a user name.
+    expect(remoteOwner('https://github.com/acme/repo@v.git')).toBe('acme');
   });
 });
 
@@ -327,6 +345,7 @@ describe('chooseCodexAccount', () => {
     expect(() => chooseCodexAccount(s2(), { override: 'nope' })).toThrow(
       /No Codex account "nope"/,
     );
+    expect(() => chooseCodexAccount(s2(), { override: '' })).toThrow(/No Codex account ""/);
   });
 
   it('a remote owned by a work organisation beats the account default', () => {
@@ -389,6 +408,8 @@ describe('references follow remove and rename', () => {
     expect(reg.codexOrgs).toEqual({ acme: 'work', 'other-org': 'main' });
     setCodexOrgIn(reg, 'acme', undefined);
     expect(reg.codexOrgs).toEqual({ 'other-org': 'main' });
+    // An inherited property name is not a rule.
+    expect(() => setCodexOrgIn(reg, 'toString', undefined)).toThrow(/No work-organisation rule/);
   });
 });
 
@@ -505,6 +526,7 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       'https://github.com/acme-tools/repo',
       'ssh://git@github.com:2222/acme/repo',
       'https://git.example.com:8443/acme/repo.git',
+      'https://github.com/acme/repo@v.git',
     ];
     for (const url of urls) {
       const owner = remoteOwner(url);
@@ -517,6 +539,23 @@ describe('the generated claude launchers choose the Codex account (real shells)'
           '/Users/someone/.codex-work\n',
         );
       }
+    }
+  });
+
+  it('the shell finds no owner in a local path with a colon, like remoteOwner', () => {
+    const { repo, run } = setup();
+    const d = repo('/tmp/mirror:acme/repo.git');
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, d, '_codev_codex_org_home')).toBe('');
+    }
+  });
+
+  it('the shell ignores an inherited GIT_DIR pointing at another repository', () => {
+    const { repo, run } = setup();
+    const other = repo('https://github.com/acme/other');
+    const mine = repo('https://github.com/someone/mine');
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, mine, '_codev_codex_org_home', { GIT_DIR: path.join(other, '.git') })).toBe('');
     }
   });
 
@@ -613,5 +652,34 @@ describe('codev account codex default / org — argument checks (throwaway HOME)
       process.env.HOME = saved;
       vi.resetModules();
     }
+  });
+});
+
+describe('parseCodexOpts', () => {
+  it('reads --name value and --name=value, and refuses unknown or empty options', async () => {
+    const { parseCodexOpts } = await import('./codev-account');
+    expect(parseCodexOpts(['w', '--home=/h'], ['--home'])).toMatchObject({
+      ok: true,
+      values: { '--home': '/h' },
+      positional: ['w'],
+    });
+    expect(parseCodexOpts(['--home', '/h', 'w'], ['--home'])).toMatchObject({
+      values: { '--home': '/h' },
+      positional: ['w'],
+    });
+    expect(parseCodexOpts(['w', '--hom', '/h'], ['--home'])).toEqual({
+      ok: false,
+      error: 'unknown option --hom',
+    });
+    expect(parseCodexOpts(['w', '--home'], ['--home'])).toMatchObject({ ok: false });
+    expect(parseCodexOpts(['w', '--home='], ['--home'])).toMatchObject({ ok: false });
+    expect(parseCodexOpts(['--codex', '--account', 'x'], ['--codex', '--account'])).toMatchObject({
+      ok: false,
+      error: '--codex needs a value',
+    });
+    expect(parseCodexOpts(['main', '--clear'], [], ['--clear'])).toMatchObject({
+      ok: true,
+      positional: ['main'],
+    });
   });
 });

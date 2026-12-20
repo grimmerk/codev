@@ -135,12 +135,16 @@ export function assertCodexHome(home: unknown): asserts home is string {
  * never writes.
  */
 export function resolveCodexHome(p: string): string {
-  const abs = path.resolve(expandHome(p));
+  // Not path.resolve for an absolute path: it collapses `..` lexically, and
+  // `alias/../home` must follow the symlink first (realpath does).
+  const e = expandHome(p);
+  const abs = path.isAbsolute(e) ? e : path.resolve(e);
   const rest: string[] = [];
   let dir = abs;
   for (;;) {
     try {
-      return path.join(fs.realpathSync(dir), ...rest);
+      // .native (libc realpath): the JS version collapses `..` first.
+      return path.join(fs.realpathSync.native(dir), ...rest);
     } catch {
       const parent = path.dirname(dir);
       if (parent === dir) return abs;
@@ -281,7 +285,7 @@ export function setCodexOrgIn(
 ): void {
   const o = normaliseOrg(org);
   if (codexLabel === undefined) {
-    if (!reg.codexOrgs || !(o in reg.codexOrgs)) {
+    if (!reg.codexOrgs || !Object.prototype.hasOwnProperty.call(reg.codexOrgs, o)) {
       throw new Error(`No work-organisation rule for "${o}"`);
     }
     delete reg.codexOrgs[o];
@@ -305,12 +309,22 @@ export function setCodexOrgIn(
 export function remoteOwner(url: string): string {
   let u = url.toLowerCase();
   const scheme = u.indexOf('://');
-  if (scheme >= 0) u = u.slice(scheme + 3);
-  const at = u.indexOf('@');
-  if (at >= 0) u = u.slice(at + 1);
-  const host = u.indexOf(scheme >= 0 ? '/' : ':');
-  if (host >= 0) u = u.slice(host + 1);
-  else if (scheme < 0) return '';
+  if (scheme >= 0) {
+    u = u.slice(scheme + 3);
+    // The authority ends at the first `/`; a `user@` is stripped only there.
+    const slash = u.indexOf('/');
+    const authority = slash >= 0 ? u.slice(0, slash) : u;
+    if (authority.includes('@')) u = u.slice(u.indexOf('@') + 1);
+    const host = u.indexOf('/');
+    u = host >= 0 ? u.slice(host + 1) : u;
+  } else {
+    // scp form `user@host:path` only when nothing before the first `:` is a
+    // `/` (git's own rule); otherwise it is a local path, with no owner.
+    const colon = u.indexOf(':');
+    const before = colon >= 0 ? u.slice(0, colon) : '';
+    if (colon < 0 || before.includes('/')) return '';
+    u = u.slice(colon + 1);
+  }
   const slash = u.indexOf('/');
   return slash >= 0 ? u.slice(0, slash) : u;
 }
@@ -334,7 +348,8 @@ export function chooseCodexAccount(
   reg: CodexRegistryFields,
   opts: { claudeLabel?: string; remotes?: string[]; override?: string },
 ): CodexChoice {
-  if (opts.override) {
+  // `!== undefined`: an explicit empty label is refused, as the shell does.
+  if (opts.override !== undefined) {
     return { account: findCodexAccount(reg, opts.override), why: 'override' };
   }
   const byLabel = (l: string | undefined) =>
@@ -458,13 +473,18 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('_codev_codex_org_home() {');
     L.push('  local _u');
     L.push(
-      "  { git remote get-url origin 2>/dev/null; git remote -v 2>/dev/null | awk '{print $2}'; } |",
+      // GIT_DIR and friends would point git at another repository.
+      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git remote -v 2>/dev/null | awk '{print $2}'; } |",
     );
     L.push('  while IFS= read -r _u; do');
     L.push(`    _u=$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')`);
     L.push('    case "$_u" in');
-    L.push('      *://*) _u=${_u#*://}; _u=${_u#*@}; _u=${_u#*/} ;;');
-    L.push('      *:*) _u=${_u#*@}; _u=${_u#*:} ;;');
+    L.push('      *://*)');
+    L.push('        _u=${_u#*://}');
+    L.push('        case "${_u%%/*}" in *@*) _u=${_u#*@} ;; esac');
+    L.push('        case "$_u" in */*) _u=${_u#*/} ;; esac ;;');
+    L.push('      *:*)');
+    L.push('        case "${_u%%:*}" in */*) _u= ;; *) _u=${_u#*:} ;; esac ;;');
     L.push('      *) _u= ;;');
     L.push('    esac');
     L.push('    _u=${_u%%/*}');

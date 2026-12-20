@@ -121,7 +121,7 @@ The home is exported for the default `~/.codex` too: it is the same folder Codex
 | Rule | Why |
 |---|---|
 | A home is stored as its realpath, and re-resolved whenever `accounts.sh` is generated | A `CODEX_HOME` through a symlink makes the Codex desktop app leak workers until it runs out of memory ([openai/codex#39732](https://github.com/openai/codex/issues/39732)). Re-resolving at generation covers a hand-edited registry; the registry file itself is not rewritten. |
-| Labels that are Codex subcommands are refused (`exec`, `e`, `resume`, `login`, `logout`, `queue`, `review`, `mcp`, `app`, `app-server`, `fork`, `help`, … and `default`) | `codex exec …` must still reach the real `exec`. The list is taken from `codex --help` on 0.178.0; a subcommand added later would be shadowed by an existing label of the same name. |
+| Labels that are Codex subcommands are refused (`exec`, `e`, `resume`, `login`, `logout`, `queue`, `review`, `mcp`, `app`, `app-server`, `fork`, `help`, …), and so are `default` and `accounts` | `codex exec …` must still reach the real `exec`; `accounts` would collide with the generated `codex-accounts` listing function. The list is taken from `codex --help` on 0.178.0; a subcommand added later would be shadowed by an existing label of the same name. |
 | One home, one label | Two labels on one home would be one login under two names. |
 | Homes must be absolute and free of shell metacharacters | They are embedded, double-quoted, in a file the shell sources. |
 | The login is not touched | `codex <label> login --device-auth` is the user's step. CodeV never runs `codex login` or `logout`. |

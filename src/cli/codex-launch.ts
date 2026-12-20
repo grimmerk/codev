@@ -25,9 +25,14 @@ import { shellQuote } from './shell-quote';
  */
 export function gitRemotes(dir: string): string[] {
   if (!dir) return [];
+  // An inherited GIT_DIR (or friends) would make git read another
+  // repository's remotes whatever `-C` says; deleted, never set to ''.
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE']) delete env[k];
   const run = (args: string[]): string => {
     try {
       return execFileSync('git', ['-C', dir, ...args], {
+        env,
         encoding: 'utf-8',
         timeout: 1000,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -63,7 +68,11 @@ export function codexChoiceForLaunch(
   } catch {
     return { account: undefined, why: 'none' };
   }
-  if (getCodexAccounts(r).length === 0) return { account: undefined, why: 'none' };
+  if (getCodexAccounts(r).length === 0) {
+    // An explicit label is still checked (and refused) with no accounts.
+    if (override !== undefined) chooseCodexAccount(r, { override });
+    return { account: undefined, why: 'none' };
+  }
   const hasOrgs = Object.keys(r.codexOrgs || {}).length > 0;
   const choice = chooseCodexAccount(r, {
     claudeLabel,

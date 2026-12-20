@@ -36,6 +36,16 @@ describe('gitRemotes', () => {
       'https://github.com/someone/fork',
     ]);
     expect(gitRemotes(tmp())).toEqual([]);
+    // An inherited GIT_DIR does not redirect the lookup.
+    const other = repo([['origin', 'https://github.com/elsewhere/x']]);
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = path.join(other, '.git');
+    try {
+      expect(gitRemotes(d)[0]).toBe('git@github.com:acme/service.git');
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
     expect(gitRemotes('')).toEqual([]);
   });
 });
@@ -73,6 +83,12 @@ describe('codexChoiceForLaunch', () => {
   it('uses the default in a folder that is not a repository', () => {
     const { reg } = setup();
     expect(codexChoiceForLaunch('me', tmp(), undefined, reg).account?.label).toBe('main');
+  });
+
+  it('refuses an unknown --codex even with no Codex accounts', () => {
+    expect(() => codexChoiceForLaunch('me', tmp(), 'missing', { accounts: [] })).toThrow(
+      /No Codex account "missing"/,
+    );
   });
 
   it('is none without Codex accounts', () => {

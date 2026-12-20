@@ -32,7 +32,8 @@ Usage:
   codev account <command> …   list · add · default · remove · rename · share ·
                               unshare · share-memory · sync-settings ·
                               regenerate · show · install · uninstall ·
-                              codex (list · add · remove · rename)
+                              codex (list · add · remove · rename · default ·
+                              org · which)
                               (codev account help for the details)
   codev --version             Print the version
 

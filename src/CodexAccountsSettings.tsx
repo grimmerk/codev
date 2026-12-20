@@ -65,9 +65,14 @@ const CodexAccountsSettings = ({
   };
 
   useEffect(() => {
-    refresh();
     window.electronAPI.getHomeDir().then(setHome).catch(() => undefined);
   }, []);
+  // Again whenever the Claude accounts change: a rename keeps its default
+  // in the registry under the new label, which this view must re-read.
+  const claudeKey = claudeLabels.join('\n');
+  useEffect(() => {
+    refresh();
+  }, [claudeKey]);
 
   const run = async (
     op: () => Promise<{ ok: boolean; error?: string }>,
@@ -118,6 +123,7 @@ const CodexAccountsSettings = ({
           <button
             style={buttonStyle('danger')}
             disabled={disabled}
+            aria-label={`Remove Codex account ${a.label}`}
             title={lockTip || 'Unregister; the folder and its login stay on disk'}
             onClick={() => {
               // Removing also clears every default and rule that named it.
