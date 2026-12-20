@@ -1543,12 +1543,16 @@ export const defaultFullText = (): FullTextDeps => ({
  * The Codex homes `send` and `threads` look in: every registry Codex account
  * (realpath), plus ~/.codex as `default` when no account already is it.
  */
-export const reachableCodexHomes = (): CodexHome[] => {
+export const reachableCodexHomes = (
+  warn: (message: string) => void = () => undefined,
+): CodexHome[] => {
   let accounts: { label: string; home: string }[] = [];
   try {
     accounts = getCodexAccounts(manager.readRegistry());
-  } catch {
-    accounts = []; // no registry, or one that cannot be read
+  } catch (e) {
+    // A missing registry reads as empty without throwing; this is a broken one.
+    warn(`could not read CodeV's account registry, so only ~/.codex is searched: ${(e as Error).message}`);
+    accounts = [];
   }
   const list: CodexHome[] = [];
   // One entry at a time: a broken entry must not hide the good ones.
@@ -1618,7 +1622,10 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
 export const runSendMain = (argv: string[]): Promise<number> => {
   const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
   const cmd = args.shift();
-  const homes = reachableCodexHomes();
+  const pretty = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--pretty');
+  const homes = reachableCodexHomes((m) =>
+    process.stderr.write((pretty ? m : JSON.stringify({ warning: m })) + '\n'),
+  );
   const deps = realSendDeps({
     resolveClaude: resolveClaudeForSend,
     liveRegistrations: () => liveRegistrations(registryAccounts()),
