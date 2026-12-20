@@ -35,6 +35,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
+import { codexHomeForLaunch } from './codex-launch';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -212,6 +213,11 @@ export interface CliDeps extends CliIo {
    * data repository is not there, and the field is left out. Null: git failed.
    */
   memoryChanges?: (sessionIds: string[]) => Record<string, number> | null | undefined;
+  /**
+   * The CODEX_HOME a resume of this account's session in this project runs
+   * with (codex-launch.ts). Absent, or undefined: CODEX_HOME is left alone.
+   */
+  codexHome?: (accountLabel: string | undefined, project: string) => string | undefined;
 }
 
 export interface FullTextDeps {
@@ -564,8 +570,10 @@ const identityOf = (
   accounts: IdentityAccount[],
   anchorDir: string,
   index: TranscriptIndex,
+  codexHome?: CliDeps['codexHome'],
 ): SessionIdentity =>
   resolveSessionIdentity({
+    codexHome: codexHome?.(s.accountLabel, s.project),
     transcriptIndex: index,
     sessionId: s.sessionId,
     project: s.project,
@@ -1000,7 +1008,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         }
 
         if (cmd === 'show') {
-          const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index));
+          const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index, deps.codexHome));
           const oneTurn = matches.map((s) =>
             oneTurnCommandOf(
               s,
@@ -1049,7 +1057,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           );
         }
         const s = picked.session;
-        let id = identityOf(s, accounts, deps.anchorDir(), index);
+        let id = identityOf(s, accounts, deps.anchorDir(), index, deps.codexHome);
         if (!id.transcriptPath && !s.archived) {
           return fail(
             1,
@@ -1106,7 +1114,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           if (restored.ok === true) {
             err(`Restored the transcript from CodeV's archive to ${tildify(restored.path)}`);
           }
-          id = identityOf(s, accounts, deps.anchorDir(), createTranscriptIndex());
+          id = identityOf(s, accounts, deps.anchorDir(), createTranscriptIndex(), deps.codexHome);
           if (!id.transcriptPath) {
             return fail(1, `Cannot resume ${s.sessionId}: its transcript is still missing after the restore.`);
           }
@@ -1324,7 +1332,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         session.accountDir = reg.accountDir;
         session.live = reg;
         attachTitles([session]);
-        const id = identityOf(session, accounts, deps.anchorDir(), index);
+        const id = identityOf(session, accounts, deps.anchorDir(), index, deps.codexHome);
         // The identity locates the transcript even for a session history
         // does not have.
         session.transcriptPath ??= id.transcriptPath;
@@ -1510,6 +1518,7 @@ export const runSessionMain = (argv: string[]): number => {
       cwd: () => process.cwd(),
       fullText: defaultFullText(),
       memoryChanges: (ids) => countSessionChangesSync(ids),
+      codexHome: codexHomeForLaunch,
     });
   } catch (e) {
     process.stderr.write(`✗ ${(e as Error).message}\n`);

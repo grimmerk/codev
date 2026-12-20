@@ -17,6 +17,7 @@
 import * as os from 'os';
 
 import * as manager from './account-manager';
+import { codexChoiceForLaunch } from './codex-launch';
 import * as share from './share-manager';
 import type { ShareItemKey, ShareState } from './share-manager';
 
@@ -58,6 +59,15 @@ Usage:
   codev account codex remove <label> Unregister a Codex account (home left on disk)
   codev account codex rename <old> <new>
                                      Rename a Codex account's label (home unchanged)
+  codev account codex default <claude-account> <codex-account>|--clear
+                                     The Codex account that Claude account's
+                                     sessions use when no work organisation applies
+  codev account codex org <org> <codex-account>|--remove
+                                     Sessions in a repository with a remote owned
+                                     by <org> use that Codex account
+  codev account codex which [--account A] [--codex C] [dir]
+                                     Which Codex account a Claude launch in dir
+                                     (default: here) would use, and why
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -116,6 +126,7 @@ function printShareStatus(name: string): void {
 
 function printCodexList(): void {
   const list = manager.listCodexAccounts();
+  const reg = manager.readRegistry();
   if (list.length === 0) {
     console.log(
       'No Codex accounts configured. Add one with: codev account codex add <label> [--home ~/.codex]',
@@ -134,6 +145,16 @@ function printCodexList(): void {
         `      warning: the stored home now resolves to ${a.realHome}; accounts.sh exports the resolved path`,
       );
     }
+  }
+  const defaults = reg.accounts.filter((a) => a.defaultCodex);
+  if (defaults.length) {
+    console.log('  default per Claude account:');
+    for (const a of defaults) console.log(`    claude ${a.label} → codex ${a.defaultCodex}`);
+  }
+  const orgs = Object.entries(reg.codexOrgs || {});
+  if (orgs.length) {
+    console.log('  work organisations (checked first):');
+    for (const [org, l] of orgs) console.log(`    ${org} → codex ${l}`);
   }
 }
 
@@ -179,6 +200,72 @@ function runCodexCli(args: string[]): number {
         `✓ Unregistered Codex account "${removed.label}" (${removed.home} is left on disk)`,
       );
       reloadHint();
+      return 0;
+    }
+
+    case 'default': {
+      const [claudeLabel, codexLabel] = rest.filter((a) => !a.startsWith('-'));
+      if (!claudeLabel || (!codexLabel && !rest.includes('--clear'))) {
+        console.error(
+          'codex default: <claude-account> and <codex-account> (or --clear) are required',
+        );
+        return 1;
+      }
+      const clear = rest.includes('--clear');
+      manager.setDefaultCodex(claudeLabel, clear ? undefined : codexLabel);
+      console.log(
+        clear
+          ? `✓ Claude account "${claudeLabel}" has no default Codex account`
+          : `✓ Claude account "${claudeLabel}" sessions use Codex account "${codexLabel}" by default`,
+      );
+      console.log('  applies to sessions launched from now on');
+      reloadHint();
+      return 0;
+    }
+
+    case 'org': {
+      const [org, codexLabel] = rest.filter((a) => !a.startsWith('-'));
+      if (!org || (!codexLabel && !rest.includes('--remove'))) {
+        console.error('codex org: <org> and <codex-account> (or --remove) are required');
+        return 1;
+      }
+      const remove = rest.includes('--remove');
+      manager.setCodexOrg(org, remove ? undefined : codexLabel);
+      console.log(
+        remove
+          ? `✓ Removed the rule for "${org.toLowerCase()}"`
+          : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
+      );
+      console.log('  applies to sessions launched from now on');
+      reloadHint();
+      return 0;
+    }
+
+    case 'which': {
+      const account = getFlag(rest, '--account');
+      const override = getFlag(rest, '--codex');
+      const skip = new Set<number>();
+      for (const f of ['--account', '--codex']) {
+        const i = rest.indexOf(f);
+        if (i >= 0) skip.add(i + 1);
+      }
+      const dir = rest.find((a, i) => !a.startsWith('-') && !skip.has(i)) || process.cwd();
+      const reg = manager.readRegistry();
+      const claudeLabel = account || manager.resolveDefaultLabel(reg);
+      const c = codexChoiceForLaunch(claudeLabel, dir, override, reg);
+      const why =
+        c.why === 'override'
+          ? '--codex'
+          : c.why === 'org'
+            ? `a remote is owned by work organisation "${c.org}"`
+            : c.why === 'default'
+              ? `default of Claude account "${claudeLabel}"`
+              : 'no rule applies';
+      console.log(
+        c.account
+          ? `Codex account: ${c.account.label}  (CODEX_HOME=${c.account.home})  — ${why}`
+          : `Codex account: none — CODEX_HOME is left as the shell has it (${why})`,
+      );
       return 0;
     }
 

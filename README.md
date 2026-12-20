@@ -292,6 +292,8 @@ codex …               # no label: the real codex, with CODEX_HOME as the shell
 codex-accounts        # list the accounts and this shell's CODEX_HOME
 ```
 
+**Which Codex account a Claude session uses.** CodeV (and the generated `claude` function) starts Claude Code with `CODEX_HOME` set, so the Codex plugin inside the session uses that account. The choice, first match wins: `claude <account> --codex <codex-account> …` (first argument only); a repository whose git remote is owned by one of your work organisations (`codev account codex org <org> <codex-account>`); the Claude account's default (`codev account codex default <claude-account> <codex-account>`); otherwise `CODEX_HOME` stays as it is. The account is fixed when the session starts: a session started in a folder that is not a repository keeps its default even if it later works in a work repository. Resumes from CodeV and `codev session resume` choose again by the same rule. `codev account codex which [dir]` prints what a launch there would get, and why. The same settings are in Settings → Accounts → Codex accounts.
+
 Labels that are Codex subcommands (`exec`, `resume`, `login`, `queue`, …) are refused, because `codex <label>` could not tell them apart. Log a new home in with `codex <label> login --device-auth`: the browser login of two homes shares one local callback port, so log in one home at a time. Design: [docs/codex-accounts-design.md](docs/codex-accounts-design.md).
 
 ### Install the CLI without the app

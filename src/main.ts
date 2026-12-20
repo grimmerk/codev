@@ -1126,6 +1126,53 @@ ipcMain.handle('accounts-regenerate', () => {
   }
 });
 
+// --- Codex accounts (docs/codex-accounts-design.md) ---
+ipcMain.handle('codex-accounts-get', () => {
+  try {
+    const reg = accountManager.readRegistry();
+    const defaults: Record<string, string> = {};
+    for (const a of reg.accounts) if (a.defaultCodex) defaults[a.label] = a.defaultCodex;
+    return {
+      ok: true,
+      codexAccounts: accountManager.listCodexAccounts(),
+      defaults,
+      orgs: reg.codexOrgs || {},
+    };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+});
+
+const codexAccountOp = (op: () => void) => {
+  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
+  try {
+    op();
+    syncAccountsAppPath();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+};
+
+ipcMain.handle('codex-accounts-add', (_event, label: string, home?: string) =>
+  codexAccountOp(() => accountManager.addCodexAccount(label, { home })),
+);
+ipcMain.handle('codex-accounts-remove', (_event, label: string) =>
+  codexAccountOp(() => accountManager.removeCodexAccount(label)),
+);
+ipcMain.handle(
+  'codex-accounts-set-default',
+  (_event, claudeLabel: string, codexLabel: string | null) =>
+    codexAccountOp(() =>
+      accountManager.setDefaultCodex(claudeLabel, codexLabel || undefined),
+    ),
+);
+ipcMain.handle(
+  'codex-accounts-set-org',
+  (_event, org: string, codexLabel: string | null) =>
+    codexAccountOp(() => accountManager.setCodexOrg(org, codexLabel || undefined)),
+);
+
 ipcMain.handle('accounts-remove', (_event, label: string) => {
   if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
   try {

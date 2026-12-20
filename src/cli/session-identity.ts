@@ -874,7 +874,11 @@ export const formatResumeCommand = (
   sessionId: string,
   configDirEnv: string | null | undefined,
   memoryArg = '',
+  // The Codex account's CODEX_HOME (docs/codex-accounts-design.md §5), set
+  // in front of either form; undefined leaves CODEX_HOME as inherited.
+  codexHome?: string,
 ): string => {
+  const codex = codexHome ? `CODEX_HOME=${shellQuote(codexHome)} ` : '';
   // Both forms bypass the accounts.sh `claude` dispatcher. The exact account
   // is already resolved, so the shell must NOT re-route a bare `claude` to a
   // configured non-default global-default (§2e) — that would resume an
@@ -887,7 +891,7 @@ export const formatResumeCommand = (
     // Code would then look there and report "No conversation found" (#172).
     // `env` runs the binary from PATH, so it skips the dispatcher function
     // as `command` does; it is how the dispatcher itself launches the anchor.
-    return `env -u CLAUDE_CONFIG_DIR claude${memoryArg} --resume ${sessionId}`;
+    return `${codex}env -u CLAUDE_CONFIG_DIR claude${memoryArg} --resume ${sessionId}`;
   }
   // Single-quote the value: some terminal injections (Ghostty `initial input`)
   // don't escape the command, so a double-quoted prefix would break their
@@ -895,7 +899,7 @@ export const formatResumeCommand = (
   // spaces; a quote inside the path (/Users/O'Brien/…) becomes '\''.
   // `command claude`: every consumer runs the string through a shell, so the
   // builtin is available.
-  return `CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude${memoryArg} --resume ${sessionId}`;
+  return `${codex}CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude${memoryArg} --resume ${sessionId}`;
 };
 
 /**
@@ -954,6 +958,8 @@ export interface IdentityInput {
   transcriptIndex?: TranscriptIndex;
   /** The inner resume command; defaults to `formatResumeCommand`. */
   resumeCommand?: string;
+  /** CODEX_HOME for the default resume command (codex-launch.ts). */
+  codexHome?: string;
   anchorDir: string;
 }
 
@@ -981,6 +987,7 @@ export const resolveSessionIdentity = (input: IdentityInput): SessionIdentity =>
         sessionId,
         account?.configDirEnv ?? null,
         memoryArgFor(account, input.anchorDir, project),
+        input.codexHome,
       ));
   return {
     title: title.title,

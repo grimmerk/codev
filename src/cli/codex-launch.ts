@@ -1,0 +1,98 @@
+/**
+ * Which Codex account (CODEX_HOME) a Claude Code session that CodeV starts
+ * or resumes runs with — the TypeScript side of the rule the generated
+ * `claude` function applies in the shell (docs/codex-accounts-design.md §5).
+ * The rule itself is `chooseCodexAccount`; this file adds the two reads it
+ * needs: the registry and the project's git remotes.
+ */
+
+import { execFileSync } from 'child_process';
+
+import { readRegistry } from './account-manager';
+import {
+  chooseCodexAccount,
+  type CodexChoice,
+  type CodexRegistryFields,
+  getCodexAccounts,
+  resolveCodexHome,
+} from './codex-accounts';
+import { shellQuote } from './shell-quote';
+
+/**
+ * The project's remote URLs, origin first, the way the shell helper lists
+ * them. Empty outside a git repository, without remotes, or when git fails
+ * or takes longer than a second.
+ */
+export function gitRemotes(dir: string): string[] {
+  if (!dir) return [];
+  const run = (args: string[]): string => {
+    try {
+      return execFileSync('git', ['-C', dir, ...args], {
+        encoding: 'utf-8',
+        timeout: 1000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      return '';
+    }
+  };
+  const urls = [
+    run(['remote', 'get-url', 'origin']).trim(),
+    ...run(['remote', '-v'])
+      .split('\n')
+      .map((l) => l.split(/\s+/)[1] || ''),
+  ].filter(Boolean);
+  return [...new Set(urls)];
+}
+
+/**
+ * The choice for a launch of `claudeLabel` in `projectPath`. Reads the
+ * registry (and runs git only when a work-organisation rule exists). Never
+ * throws for a missing or broken registry — that means no choice; an
+ * unknown `override` label does throw, as the shell function refuses it.
+ */
+export function codexChoiceForLaunch(
+  claudeLabel: string | undefined,
+  projectPath: string,
+  override?: string,
+  reg?: CodexRegistryFields,
+): CodexChoice {
+  let r: CodexRegistryFields;
+  try {
+    r = reg || readRegistry();
+  } catch {
+    return { account: undefined, why: 'none' };
+  }
+  if (getCodexAccounts(r).length === 0) return { account: undefined, why: 'none' };
+  const hasOrgs = Object.keys(r.codexOrgs || {}).length > 0;
+  const choice = chooseCodexAccount(r, {
+    claudeLabel,
+    override,
+    remotes: hasOrgs ? gitRemotes(projectPath) : [],
+  });
+  // Exported as the realpath, as accounts.sh does.
+  // (choice is a fresh object; its account is copied, not the registry's.)
+  if (choice.account) {
+    choice.account = {
+      ...choice.account,
+      home: resolveCodexHome(choice.account.home),
+    };
+  }
+  return choice;
+}
+
+/** Just the home, or undefined to leave CODEX_HOME alone. */
+export const codexHomeForLaunch = (
+  claudeLabel: string | undefined,
+  projectPath: string,
+): string | undefined => {
+  try {
+    return codexChoiceForLaunch(claudeLabel, projectPath).account?.home;
+  } catch {
+    return undefined;
+  }
+};
+
+/** `CODEX_HOME='<home>' ` to put before a launch command, or ''. */
+export const codexEnvPrefix = (home: string | undefined): string =>
+  home ? `CODEX_HOME=${shellQuote(home)} ` : '';
