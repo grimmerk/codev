@@ -466,7 +466,8 @@ const diagKey = (d: ts.Diagnostic) =>
 //     <ref>, or equals it with `export ` added in front of the declaration.
 //  2. SOURCE, with those statements cut out of the <ref> version the same way
 //     the codemod cuts them, equals today's SOURCE once import declarations are
-//     removed from both.
+//     removed from both. Each module keeps its items in source order and
+//     holds nothing else but its imports and the header comment.
 //  3. Every other file under src/ that existed at <ref> and differs from it
 //     differs only in its import declarations.
 
@@ -474,6 +475,8 @@ const git = (root: string, ...argv: string[]): string =>
   execFileSync('git', ['-C', root, ...argv], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    // A file new since <ref> makes `git show` fail on purpose; callers catch it.
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
 
 /** The text with every top-level import declaration (and its line) removed. */
@@ -482,13 +485,27 @@ const withoutImports = (text: string, fileName: string): string => {
   const ranges = sf.statements
     .filter(ts.isImportDeclaration)
     .map((s): [number, number] => {
-      const nl = text.indexOf('\n', s.getEnd());
-      return [s.getStart(), nl === -1 ? text.length : nl + 1];
+      const end = s.getEnd();
+      const nl = text.indexOf('\n', end);
+      const lineEnd = nl === -1 ? text.length : nl;
+      // Take the rest of the line only when it holds nothing but blanks or a
+      // line comment: a statement after the import's `;` must stay visible.
+      return /^[ \t]*(\/\/.*)?$/.test(text.slice(end, lineEnd))
+        ? [s.getStart(), nl === -1 ? text.length : nl + 1]
+        : [s.getStart(), end];
     });
   let out = text;
-  for (const [a, b] of ranges.sort((x, y) => y[0] - x[0]))
-    out = out.slice(0, a) + out.slice(b);
-  return out.replace(/\n{3,}/g, '\n\n');
+  for (const [a, b] of ranges.sort((x, y) => y[0] - x[0])) {
+    // Collapse blank lines only at the seam this removal makes, never inside
+    // the rest of the file (a literal's newlines are part of its value).
+    const left = out.slice(0, a);
+    const right = out.slice(b);
+    const l = left.length - left.replace(/\n+$/, '').length;
+    const r = right.length - right.replace(/^\n+/, '').length;
+    const head = left.slice(0, left.length - l);
+    out = head + '\n'.repeat(head ? Math.min(l + r, 2) : 0) + right.slice(r);
+  }
+  return out;
 };
 
 const verify = (root: string, ref: string): void => {
@@ -507,6 +524,7 @@ const verify = (root: string, ref: string): void => {
     }
     const tgtText = fs.readFileSync(abs, 'utf8');
     const tgt = mem.createSourceFile(`/${spec.file}`, tgtText);
+    const placed: { from: number; at: number; range: [number, number] }[] = [];
     for (const it of spec.items) {
       const o = findItem(orig, it);
       const t = findItem(tgt, it);
@@ -522,6 +540,7 @@ const verify = (root: string, ref: string): void => {
       ranges.push([oa, ob]);
       const oChunk = origText.slice(oa, ob).replace(/\n+$/, '');
       const [ta, tb] = cutRange(tgtText, tsn);
+      placed.push({ from: oa, at: ta, range: [ta, tb] });
       const tChunk = tgtText.slice(ta, tb).replace(/\n+$/, '');
       const at = os.getStart() - oa;
       const exported = `${oChunk.slice(0, at)}export ${oChunk.slice(at)}`;
@@ -530,6 +549,23 @@ const verify = (root: string, ref: string): void => {
       else
         problems.push(`${itemLabel(it)} in ${spec.file} differs from ${ref}`);
     }
+    // The whole module, not only its items: they keep their source order, and
+    // nothing is left once they and the imports are cut out but the header
+    // comment the codemod writes.
+    const byOrigin = [...placed].sort((x, y) => x.from - y.from);
+    if (byOrigin.some((p, i) => i > 0 && p.at < byOrigin[i - 1].at))
+      problems.push(`${spec.file} has its statements in a different order`);
+    const rest = withoutImports(
+      cutText(
+        tgtText,
+        placed.map((p) => p.range),
+      ),
+      spec.file,
+    );
+    if (!/^\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*$/.test(rest))
+      problems.push(
+        `${spec.file} holds more than its manifest items, imports and header`,
+      );
   }
 
   const expected = withoutImports(cutText(origText, ranges), SOURCE);
@@ -955,10 +991,13 @@ async function main() {
       if (moved.has(ni.getText())) ni.remove();
     const emptied =
       !e.decl.getDefaultImport() && e.decl.getNamedImports().length === 0;
+    // `import type { … }` stays type-only: a value import of the new module
+    // would run its load-time code (SERVER_URL, the home-dir fetch).
+    const typeOnly = e.decl.isTypeOnly() ? 'type ' : '';
     for (const [mod, names] of e.moves) {
       e.file.insertStatements(
         idx++,
-        `import { ${names.join(', ')} } from '${relSpec(fileAbs, mod.abs)}';`,
+        `import ${typeOnly}{ ${names.join(', ')} } from '${relSpec(fileAbs, mod.abs)}';`,
       );
     }
     if (emptied) e.decl.remove();

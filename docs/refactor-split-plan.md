@@ -59,7 +59,7 @@ But on 2026-12-10 several feature pull requests (PRs) were still landing on `nig
 1. **Dependency direction is one way.** New modules never import the file they were split from. `switcher-ui.tsx` imports `src/switcher/*`; nothing under `src/switcher/` imports `switcher-ui.tsx`. Within a folder, the order is `types` ← `constants` / `styles` ← `format` / helpers ← hooks ← components ← the root component. An arrow the other way is a cycle and is refused (the codemod checks this for phase 1).
 2. **Move first, change later.** A move commit changes no logic: code is copied byte for byte with its comments, and only `export` and imports are added. Cleanups (dead code, stale comments, renames) are separate commits.
 3. **Pure before stateful.** Pure helpers and self-contained components go first. Hooks that own a slice of state come next. The root component's state core goes last, when it is small enough to read.
-4. **A new pure module gets a unit test when it holds logic.** `vitest` runs `src/**/*.test.ts` in Node, so a `.ts` module with no JSX and no `window` access at import time can be tested directly. Style constants do not get tests (they hold no logic).
+4. **A new pure module gets a unit test when it holds logic.** `vitest` runs `src/**/*.test.ts` in Node, so a `.ts` module with no JSX and no `window` access at import time can be tested directly. A module that touches `window` when it loads (such as `src/switcher/home-dir.ts`) can still be tested: stub it with `vi.stubGlobal('window', …)` and import a fresh copy after `vi.resetModules()`, as `home-dir.test.ts` does. Style constants do not get tests (they hold no logic).
 5. **One phase per PR**, verified with `yarn test`, `npx tsc --noEmit -p .` (0 errors today), and `yarn lint` counts that do not grow (§10.3).
 
 ## 5. `src/switcher-ui.tsx`
@@ -295,7 +295,7 @@ Boxes ① to ④ touch code few feature branches touch at the same time, so they
 
 It formats only the import lines it generates (with the repository's Prettier config). Moved code is not reformatted.
 
-`--verify <ref>` is a separate mode that writes nothing. Given the commit the split was made from, it proves three things: every manifest item is found once in its module and its text (with the comments the cut took along) is byte-identical to the original, or identical with only `export ` added; `switcher-ui.tsx` equals the original with those statements cut out, once import lines are ignored; and every other changed file under `src/` that existed at `<ref>` differs only in its import lines.
+`--verify <ref>` is a separate mode that writes nothing. Given the commit the split was made from, it proves three things: every manifest item is found once in its module and its text (with the comments the cut took along) is byte-identical to the original, or identical with only `export ` added; each module keeps its items in source order and holds nothing else but its imports and the generated header comment; `switcher-ui.tsx` equals the original with those statements cut out, once import lines are ignored; and every other changed file under `src/` that existed at `<ref>` differs only in its import lines.
 
 ### 10.2 Running it
 
@@ -360,7 +360,7 @@ Run on `main` after PR #267 merged (base commit `1adca18`, the merge of `main` a
 
 Checks:
 
-- `yarn split:switcher --verify 1adca18`: 64 of 64 moved statements byte-identical (11 as they were, 53 with `export ` added); `switcher-ui.tsx` identical outside its import lines; `popup.tsx` changed only in its import lines. The verify mode itself was tested by tampering: one changed character in a moved function, and one in a line that stays, each made it refuse.
+- `yarn split:switcher --verify 1adca18`: 64 of 64 moved statements byte-identical (11 as they were, 53 with `export ` added); `switcher-ui.tsx` identical outside its import lines; `popup.tsx` changed only in its import lines. The verify mode itself was tested by tampering, and each of these made it refuse: one changed character in a moved function; one in a line that stays; an extra statement appended to `format.ts`; a statement after an import on the same line of `popup.tsx`; one extra newline beside a blank line in kept code; and `OPTION_KEY` moved to the top of `constants.ts`.
 - A second run is a no-op ("nothing to do").
 - `tsc` 0 errors before and after. `yarn test`: 102 files, 1,836 passed and 3 skipped, before and after the move; 104 files and 1,852 passed with the 16 new tests in `src/switcher/format.test.ts` and `src/switcher/home-dir.test.ts`.
 - Lint over the touched files: 4,081 errors and 135 warnings before, 4,084 and 135 after. All three new errors are `prettier/prettier` (no other rule changed): two lines the added `export ` pushed past 80 columns, and one from Prettier reporting whole-file diff hunks, whose count shifts when a file is cut. They are kept on purpose: reformatting would break byte identity, and the repository has no lint gate.
