@@ -111,7 +111,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('notch-pill-placement', (_e: unknown, p: unknown) => callback(p)),
     open: (sessionId: string) => ipcRenderer.send('notch-pill-open', sessionId),
     setInteractive: (on: boolean) => ipcRenderer.send('notch-pill-interactive', on),
+    // Permission requests (T2): the cards, a card's Allow / Deny, its Open
+    onRequests: (callback: (cards: unknown) => void) =>
+      ipcRenderer.on('notch-pill-requests', (_e: unknown, cards: unknown) => callback(cards)),
+    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') =>
+      ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior }),
+    openRequest: (sessionId: string) => ipcRenderer.send('notch-pill-open-request', sessionId),
   },
+  // Answer permission prompts from the pill (T2, Settings → Sessions, off by default)
+  getPillPermissionEnabled: () => ipcRenderer.invoke('get-pill-permission-enabled'),
+  getPillPermissionError: () => ipcRenderer.invoke('get-pill-permission-error'),
+  setPillPermissionEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('set-pill-permission-enabled', enabled),
 
   // Session pin/hide marks
   getSessionMarks: () => ipcRenderer.invoke('get-session-marks'),

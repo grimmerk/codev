@@ -217,12 +217,28 @@ const PopupDefaultExample = ({
     }
   };
   const [notchPill, setNotchPill] = useState(false);
+  // Answer permission prompts from the pill (T2): the setting, and why it
+  // could not be applied (a settings.json CodeV cannot write)
+  const [pillPermission, setPillPermission] = useState(false);
+  const [pillPermissionError, setPillPermissionError] = useState('');
   const [autoBackup, setAutoBackup] = useState(true);
   const [transcriptArchive, setTranscriptArchive] = useState<
     import('./transcript-archive-service').TranscriptArchiveStatus | null
   >(null);
   const [appModeState, setAppModeState] = useState('normal');
   const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
+  // The pill-permission error is read again each time the Sessions tab is
+  // shown or the window regains focus: the start-up apply may finish after
+  // Settings first asked.
+  useEffect(() => {
+    if (settingsTab !== 'sessions') return undefined;
+    const refresh = () => {
+      window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [settingsTab]);
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutSettings>({ ...BASE_SHORTCUTS });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
@@ -635,6 +651,8 @@ const PopupDefaultExample = ({
     window.electronAPI.getNotchPillEnabled().then((enabled: boolean) => {
       setNotchPill(enabled);
     });
+    window.electronAPI.getPillPermissionEnabled().then(setPillPermission).catch(() => undefined);
+    window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getSessionAutoBackupEnabled().then(setAutoBackup).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {
@@ -1373,6 +1391,70 @@ const PopupDefaultExample = ({
             </div>
             <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
               Needs Session Status on. Click switches to the newest waiting session; hover lists them.
+            </div>
+            <div style={{ ...rowStyle, opacity: notchPill ? 1 : 0.5 }}>
+              <span
+                style={labelStyle}
+                title="Installs a PermissionRequest hook in each account's settings.json. The pill then shows a permission prompt — the session, the tool and its input — with Allow and Deny. Nothing is approved without a click: after 110 s, or when you answer in the terminal, the terminal prompt decides as usual."
+              >
+                Answer permission prompts from the pill
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: notchPill ? 'pointer' : 'default',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={pillPermission}
+                  disabled={!notchPill}
+                  aria-label="Answer permission prompts from the pill"
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setPillPermission(enabled);
+                    setPillPermissionError('');
+                    window.electronAPI
+                      .setPillPermissionEnabled(enabled)
+                      .then((r) => setPillPermissionError(r?.ok ? '' : r?.error || 'failed'))
+                      .catch((err: Error) => setPillPermissionError(err?.message || 'failed'));
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: pillPermission && notchPill ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: pillPermission && notchPill ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: TEXT.bright,
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
+              {notchPill
+                ? 'Allow / Deny on the pill, for background sessions too. No click within 110 s: the terminal asks as usual.'
+                : 'Needs the notch pill on.'}
+              {pillPermissionError ? ` Could not apply: ${pillPermissionError}` : ''}
             </div>
             <div style={rowStyle}>
               <span
