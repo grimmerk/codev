@@ -60,6 +60,15 @@ describe('resolveCodexHome — always the realpath', () => {
     );
   });
 
+  it('resolves the existing part of a missing home through a symlinked parent', () => {
+    const dir = makeTempDir('codex-home-');
+    fs.mkdirSync(path.join(dir, 'real'));
+    fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'alias'));
+    expect(resolveCodexHome(path.join(dir, 'alias', 'new', 'home'))).toBe(
+      path.join(dir, 'real', 'new', 'home'),
+    );
+  });
+
   it('expands ~ and keeps a missing folder as an absolute path', () => {
     expect(resolveCodexHome('~/.codex-not-there-xyz')).toBe(
       path.join(os.homedir(), '.codex-not-there-xyz'),
@@ -555,6 +564,16 @@ describe('addCodexAccount (registry file, throwaway HOME)', () => {
         /must be a folder/,
       );
       expect(() => m.addCodexAccount('r', { home: 'rel/home' })).toThrow(/absolute/);
+      expect(() => m.addCodexAccount('empty', { home: '' })).toThrow(/Invalid CODEX_HOME/);
+      expect(fs.existsSync(path.join(home, '.codex-empty'))).toBe(false);
+      // A missing home under a symlink into a shell-unsafe folder is refused
+      // before anything is created.
+      fs.mkdirSync(path.join(home, 'bad$dir'));
+      fs.symlinkSync(path.join(home, 'bad$dir'), path.join(home, 'link'));
+      expect(() => m.addCodexAccount('u', { home: path.join(home, 'link', 'h') })).toThrow(
+        /Unsafe/,
+      );
+      expect(fs.existsSync(path.join(home, 'bad$dir', 'h'))).toBe(false);
       expect(fs.existsSync(path.join(process.cwd(), 'rel'))).toBe(false);
       expect(() => m.addCodexAccount('exec')).toThrow(/reserved/);
       expect(fs.existsSync(path.join(home, '.codex-exec'))).toBe(false);
