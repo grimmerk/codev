@@ -366,6 +366,7 @@ describe('inputPreview: what is approved is shown, and shortening is always said
     const p = inputPreview('mcp__x__post', { url: 'https://example.com', body: 'secret', method: 'POST' });
     expect(p.lines.join('\n')).toContain('"body": "secret"');
     expect(p.lines.join('\n')).toContain('"method": "POST"');
+    expect(p.lines.join('\n')).toContain('"url": "https://example.com"');
   });
   it('falls back to the JSON of an unknown tool', () => {
     const p = inputPreview('mcp__x__y', { a: 1 });

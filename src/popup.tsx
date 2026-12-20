@@ -227,6 +227,18 @@ const PopupDefaultExample = ({
   >(null);
   const [appModeState, setAppModeState] = useState('normal');
   const [settingsTab, setSettingsTab] = useState<'general' | 'sessions' | 'accounts' | 'shortcuts' | 'remote'>('general');
+  // The pill-permission error is read again each time the Sessions tab is
+  // shown or the window regains focus: the start-up apply may finish after
+  // Settings first asked.
+  useEffect(() => {
+    if (settingsTab !== 'sessions') return undefined;
+    const refresh = () => {
+      window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [settingsTab]);
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutSettings>({ ...BASE_SHORTCUTS });
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
