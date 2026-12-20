@@ -289,6 +289,13 @@ const said = (
   });
 
 describe('codev session show', () => {
+  it('a --pretty after -- is a title to look up, and the answer stays JSON', () => {
+    // codev session send resolves a title this way: `show -- <title>`.
+    const r = run('show', '--', '--pretty');
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.stderr).error).toContain('--pretty');
+  });
+
   it('prints JSON by default: every session sharing the title, each under its own account', () => {
     const r = run('show', 'billing fix');
     expect(r.code).toBe(0);

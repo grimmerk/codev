@@ -98,6 +98,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
 - `docs/codex-accounts-design.md` — Codex accounts (one `CODEX_HOME` each), `codex <label>`, which Codex account a Claude session uses
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
+- `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord
 - `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas
