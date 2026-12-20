@@ -67,6 +67,15 @@ describe('detailRowKey', () => {
     expect(detailRowKey({ key: 'a' }, true, 0).kind).toBe('none');
   });
 
+  it('in the overlay, a held Space or Enter acts once: repeats are swallowed', () => {
+    expect(detailRowKey({ key: ' ', repeat: true }, true, 0).kind).toBe('consume');
+    expect(detailRowKey({ key: 'Enter', repeat: true }, true, 2).kind).toBe('consume');
+    // Even with the marks already cleared by the first Enter's copy.
+    expect(detailRowKey({ key: 'Enter', repeat: true }, true, 0).kind).toBe('consume');
+    // The host without marks keeps its old behaviour.
+    expect(detailRowKey({ key: 'Enter', repeat: true }, false, 0).kind).toBe('activate');
+  });
+
   it('in the host without marks, a modified Enter or Space still activates, as before', () => {
     expect(detailRowKey({ key: 'Enter', metaKey: true }, false, 0).kind).toBe('activate');
     expect(detailRowKey({ key: ' ', shiftKey: true }, false, 0).kind).toBe('activate');

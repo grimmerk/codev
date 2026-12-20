@@ -224,7 +224,7 @@ const SessionDetail: FC<{
               e.stopPropagation();
               if (action.kind === 'toggleMark') onToggleMark!(row);
               else if (action.kind === 'copyMarked') onCopyMarked!();
-              else activate();
+              else if (action.kind === 'activate') activate();
             }}
             data-tip={
               empty

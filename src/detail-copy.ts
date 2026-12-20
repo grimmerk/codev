@@ -49,6 +49,8 @@ export type DetailKeyAction =
   | { kind: 'copyMarked' }
   /** Enter with nothing marked: the row's own action, as before. */
   | { kind: 'activate' }
+  /** A held Space / Enter repeating: swallowed (no scroll), nothing done. */
+  | { kind: 'consume' }
   | { kind: 'none' };
 
 /**
@@ -57,7 +59,14 @@ export type DetailKeyAction =
  * old meaning — activate the row.
  */
 export const detailRowKey = (
-  e: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean },
+  e: {
+    key: string;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+    shiftKey?: boolean;
+    repeat?: boolean;
+  },
   marking: boolean,
   markedCount: number,
 ): DetailKeyAction => {
@@ -67,6 +76,10 @@ export const detailRowKey = (
   if (!marking) return { kind: 'activate' };
   // In the overlay a modified Space / Enter is left to the dialog.
   if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return { kind: 'none' };
+  // A held key repeats: Space would flip the mark once per repeat, and Enter
+  // would copy the marked block, clear the marks, then copy the focused row
+  // over it. Only the first press counts.
+  if (e.repeat) return { kind: 'consume' };
   if (e.key === ' ') return { kind: 'toggleMark' };
   return markedCount > 0 ? { kind: 'copyMarked' } : { kind: 'activate' };
 };
