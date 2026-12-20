@@ -22,6 +22,7 @@ import {
   renderEnvelope,
   runSendCli,
   runThreadsCli,
+  selfSendCommand,
   SendDeps,
   senderFrom,
 } from './session-send';
@@ -76,6 +77,9 @@ describe('codexAddress', () => {
   });
 });
 
+const reasonOf = (p: ReturnType<typeof pickThread>): string | undefined =>
+  p.ok === false ? p.reason : undefined;
+
 describe('matchThreads / pickThread', () => {
   const threads = [
     thread(MAIN, ID_A, { name: 'Art Bot', cwd: '/p/game' }),
@@ -94,7 +98,7 @@ describe('matchThreads / pickThread', () => {
     expect(p.ok && p.thread.id).toBe(ID_B);
     const q = pickThread({ kind: 'codex', thread: 'art bot' }, threads, null, '/');
     expect(q.ok).toBe(false);
-    expect(!q.ok && q.reason).toBe('ambiguous');
+    expect(reasonOf(q)).toBe('ambiguous');
   });
 
   it('looks only in the named home for codex:<label>/<thread>', () => {
@@ -109,9 +113,9 @@ describe('matchThreads / pickThread', () => {
     expect(p.ok && p.thread.id).toBe(ID_A);
     // The same folder in the other home is not looked at.
     const q = pickThread({ kind: 'codex', dir: '/p/work' }, threads, MAIN, '/');
-    expect(!q.ok && q.reason).toBe('none');
+    expect(reasonOf(q)).toBe('none');
     const r = pickThread({ kind: 'codex', dir: '/p/game' }, threads, null, '/');
-    expect(!r.ok && r.reason).toBe('no-home');
+    expect(reasonOf(r)).toBe('no-home');
   });
 });
 
@@ -409,6 +413,36 @@ describe('runSendCli routing', () => {
   });
 });
 
+describe('the reply command a Codex receiver gets', () => {
+  it('is this CLI by absolute path: Codex shells do not have the codev function', () => {
+    expect(selfSendCommand(['/app/CodeV', '/app/Resources/cli/codev-session.js'], '/app/CodeV', true)).toBe(
+      "ELECTRON_RUN_AS_NODE=1 '/app/CodeV' '/app/Resources/cli/codev-session.js' send",
+    );
+    expect(selfSendCommand(['/usr/bin/node', '/x/cli-dist/codev.js'], '/usr/bin/node', false)).toBe(
+      "'/usr/bin/node' '/x/cli-dist/codev.js' session send",
+    );
+    expect(selfSendCommand(['ts-node', 'src/cli/codev-session.ts'], '/n', false)).toBeNull();
+  });
+
+  it('goes to Codex targets only; a Claude target keeps `codev session send`', async () => {
+    const cmd = "'/usr/bin/node' '/x/codev.js' session send";
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const env = { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/9.sock' };
+    const d = fakeDeps(w, { env, isSocket: () => true, codexReplyCommand: cmd });
+    expect(await runSendCli([`codex:main/${ID_A}`, 'hi'], d)).toBe(0);
+    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    expect(text).toContain(`[to answer: ${cmd} 'uds:/tmp/cc-socks/9.sock'`);
+    const c = fakeDeps(w, {
+      env,
+      isSocket: () => true,
+      codexReplyCommand: cmd,
+      resolveClaude: () => [{ sessionId: 's1', title: 'g', account: 'main', sendTo: 'uds:/tmp/cc-socks/5.sock' }],
+    });
+    expect(await runSendCli(['g', 'hi'], c)).toBe(0);
+    expect(JSON.parse(w.peer[0].line).message.content).toContain('[to answer: codev session send ');
+  });
+});
+
 describe('runThreadsCli', () => {
   it('lists running threads per home with the address send takes', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' }, [ID_B]: { home: WORK, status: 'active' } });
@@ -429,7 +463,7 @@ describe('codex-rpc', () => {
       const payload = Buffer.alloc(n, 0x61);
       const { frames, rest } = decodeFrames(encodeFrame(payload));
       expect(rest.length).toBe(0);
-      expect(frames[0].payload.equals(payload)).toBe(true);
+      expect(frames[0].payload.toString('hex')).toBe(payload.toString('hex'));
     }
   });
 

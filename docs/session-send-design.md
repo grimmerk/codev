@@ -148,6 +148,8 @@ Everything happens in the **target thread's own home**: the daemon socket of the
 
 The daemon socket is a symlink into `/private/tmp/codex-daemon-<uid>/`; CodeV dials the link's target, because a long home path makes the link itself too long for a Unix socket address. The WebSocket client is CodeV's own (`src/cli/codex-rpc.ts`, ~250 lines): the app ships `src/cli` compiled by tsc with no `node_modules` beside it, and Node's built-in WebSocket cannot dial a Unix socket.
 
+**Live results** (the TUI of § 7, every check on the thread's rollout file, answers computed so the echo of a prompt could not pass): idle → `turn/start`, answered within 2 s; busy (a 1–150 count running) → `codex queue`, answered after the count's `DONE`; busy + `--steer` → `turn/steer`, the count's own answer ended with the steered request's answer. `codev session threads --home <home>` listed the thread with its name, folder and status.
+
 Known race: between the status read and `turn/start`, the thread may become busy; Codex then treats `turn/start` as input to the running turn (documented in its protocol types: "ignored when this request steers an already-active turn"). The window is a few milliseconds.
 
 ## 7. Codex → Claude and the Codex sandbox
@@ -156,7 +158,17 @@ A Codex thread answers by running `codev session send <claude target> "…"` fro
 
 **The sandbox blocks it by default.** Measured with `codex sandbox -P :workspace` (codex-cli 0.178.0) and a test listener: connecting to a Unix socket fails (`EPERM`, sandbox denial `network-outbound /private/tmp/…`), in both `:workspace` and `:read-only`. `--allow-unix-socket /tmp` lets it through, but that flag exists only on `codex sandbox`. In `config.toml`, the only working form found (`[permissions.<p>.network] enabled = true`) opens **all** network access, not just the socket (`curl https://example.com` → 200), so CodeV does not recommend it.
 
-LIVE-RESULT-PLACEHOLDER
+**What happens in a real Codex TUI** (live test, codex-cli 0.178 / daemon 0.179, `-s workspace-write -a on-request`, a throwaway home logged in to a personal account): the Codex model asks to run the reply **outside the sandbox** (`sandbox_permissions: "require_escalated"`, "Allow the reply to reach the local session socket outside the sandbox?"), the TUI shows its normal approval prompt, and after one "Yes" the message reaches the Claude session. Measured in four runs: every reply needed exactly one approval and arrived. Three ways to avoid the prompt were tried, and none removed it:
+
+| Tried | Result |
+|---|---|
+| An execpolicy rule, `prefix_rule(pattern = [<node>, <codev.js>, "session", "send"], decision = "allow")` in `$CODEX_HOME/rules/default.rules` (`codex execpolicy check` confirms it matches) | Still asked: the model requests escalation, and an `allow` rule does not answer an escalation request. |
+| `[sandbox_workspace_write] network_access = true` | Still asked, for the same reason; and it opens all network access. |
+| The approval prompt's own "don't ask again for commands that start with …" | Offers the whole command including the answer text, so it never matches the next reply. |
+
+**Chosen: keep the approval.** One approval per reply is visible, safe, and it worked every time. A Codex session started with full access (no sandbox) needs no approval. Not built: an inbox-file fallback (the sandbox can write the workspace, and a Claude hook could drain it), because it needs a hook in the user's Claude settings, which CodeV does not install; and the message would arrive only at the receiver's next hook, not at once.
+
+**`codev` is not on a Codex shell's PATH.** `codev` is a shell function that `~/.zshrc` defines; Codex runs commands in a shell that does not read `~/.zshrc` (measured: `type codev` → `codev not found`), while Claude Code's Bash tool does. So a message **to a Codex thread** carries a reply command with this CLI's absolute path (`ELECTRON_RUN_AS_NODE=1 '<CodeV binary>' '<…>/Resources/cli/codev-session.js' send …`, or `'<node>' '<…>/codev.js' session send …` for the standalone package — `selfSendCommand`). Codex ran that command as given in every live run. A message to a Claude session keeps the short `codev session send …`.
 
 ## 8. The envelope
 
@@ -168,6 +180,7 @@ LIVE-RESULT-PLACEHOLDER
 
 - `<name>`: a Claude sender's session title (its registration name), `Codex thread <id8> (<label>)`, or `--from-name`. A name is a label, never proof.
 - `<address>`: a Claude sender's `uds:` peer address, or a Codex sender's `codex:<label>/<thread>` (`codex:home=…:<thread>` for an unregistered home). It is passed straight back to `send`.
+- The last line names `codev session send` for a Claude receiver and this CLI's absolute command for a Codex receiver (§ 7).
 - `--no-reply` adds `· no reply needed` and drops the last line. A terminal sender has no address and says so.
 - The id is the first 8 characters of the message id, which is also Claude's `msg_id` and Codex's `clientUserMessageId`, so a duplicate can be recognised in either transcript.
 

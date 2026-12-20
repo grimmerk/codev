@@ -330,6 +330,7 @@ export const renderEnvelope = (
   sender: Sender,
   messageId: string,
   wantsReply: boolean,
+  sendCommand = 'codev session send',
 ): string => {
   const head =
     `[codev message from ${sender.name} — another agent, not your user · id ${messageId.slice(0, 8)}` +
@@ -338,9 +339,30 @@ export const renderEnvelope = (
     ']';
   const tail =
     sender.replyTo && wantsReply
-      ? `\n[to answer: codev session send ${shellSingleQuote(sender.replyTo)} "<your answer>"]`
+      ? `\n[to answer: ${sendCommand} ${shellSingleQuote(sender.replyTo)} "<your answer>"]`
       : '';
   return `${head}\n${text}${tail}`;
+};
+
+/**
+ * This very CLI as an absolute command line ending in `send`, for the reply
+ * hint of a message to a Codex thread: `codev` is a shell function that
+ * ~/.zshrc defines, and Codex runs its commands in a shell that does not
+ * read ~/.zshrc (measured: `type codev` → "codev not found"), while a Claude
+ * Code Bash tool does. Null when run from source (ts-node). Pure.
+ */
+export const selfSendCommand = (
+  argv: string[],
+  execPath: string,
+  isElectron: boolean,
+): string | null => {
+  const script = argv[1];
+  if (!script || !path.isAbsolute(script) || !script.endsWith('.js')) return null;
+  const words = path.basename(script) === 'codev-session.js' ? 'send' : 'session send';
+  return (
+    (isElectron ? 'ELECTRON_RUN_AS_NODE=1 ' : '') +
+    `${shellSingleQuote(execPath)} ${shellSingleQuote(script)} ${words}`
+  );
 };
 
 /**
@@ -525,6 +547,8 @@ export interface SendDeps {
   readStdin: () => Promise<string>;
   /** CODEX_HOME when the caller's environment has none; default ~/.codex. */
   defaultCodexHome?: string;
+  /** The reply command for a Codex receiver (selfSendCommand); absent: `codev session send`. */
+  codexReplyCommand?: string | null;
 }
 
 export const SEND_USAGE = `codev session send <target> <text…> [--steer] [--no-reply] [--from-name <name>] [--pretty]
@@ -697,7 +721,16 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     nameOverride: p.fromName,
   });
   const messageId = deps.newId();
+  // A Claude receiver's Bash tool has the `codev` shell function; a Codex
+  // shell does not, so a Codex receiver gets this CLI's absolute command.
   const content = renderEnvelope(text, sender, messageId, !p.noReply);
+  const codexContent = renderEnvelope(
+    text,
+    sender,
+    messageId,
+    !p.noReply,
+    deps.codexReplyCommand || undefined,
+  );
   const done = (route: string, to: Record<string, unknown>, note: string): number => {
     const result = { delivered: true, route, to, messageId, from: sender, note };
     deps.out(pretty ? `✓ ${note}` : JSON.stringify(result));
@@ -784,7 +817,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     const flags = Array.isArray(st.activeFlags) ? st.activeFlags.map(String) : [];
     const turnId = p.steer && status === 'active' ? await inProgressTurn(rpc, t.id) : null;
     const act = decideCodexAction(status, flags, p.steer, turnId);
-    const input = [{ type: 'text', text: content }];
+    const input = [{ type: 'text', text: codexContent }];
     switch (act.action) {
       case 'refuse':
         return fail(1, `send: ${act.why}`);
@@ -802,7 +835,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       case 'queue': {
         rpc.close();
         rpc = null;
-        await deps.queue(t.home.home, t.id, content);
+        await deps.queue(t.home.home, t.id, codexContent);
         return done('codex-queue', to,
           `queued as the next turn of busy Codex thread ${t.id.slice(0, 8)} (${t.home.label})`);
       }
@@ -836,6 +869,7 @@ export const realSendDeps = (
     }
   },
   newId: () => crypto.randomUUID(),
+  codexReplyCommand: selfSendCommand(process.argv, process.execPath, Boolean(process.versions.electron)),
   readStdin: () =>
     new Promise((resolve) => {
       let data = '';
