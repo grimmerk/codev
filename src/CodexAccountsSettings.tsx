@@ -57,6 +57,7 @@ const CodexAccountsSettings = ({
   const [newHome, setNewHome] = useState('');
   const [newOrg, setNewOrg] = useState('');
   const [newOrgCodex, setNewOrgCodex] = useState('');
+  const [newOrgEnforce, setNewOrgEnforce] = useState(false);
 
   const refresh = async () => {
     const s = await window.electronAPI.getCodexAccounts();
@@ -97,6 +98,7 @@ const CodexAccountsSettings = ({
   const list = state?.ok ? state.codexAccounts || [] : [];
   const defaults = state?.ok ? state.defaults || {} : {};
   const orgs = state?.ok ? Object.entries(state.orgs || {}) : [];
+  const enforcedOrgs = new Set(state?.ok ? state.enforcedOrgs || [] : []);
   const afterDefault =
     'Applies to Claude sessions launched from now on: it is their default Codex account (open a new terminal tab).';
   const afterOrg =
@@ -222,13 +224,34 @@ const CodexAccountsSettings = ({
           ))}
 
           <div style={{ ...rowStyle, marginTop: '6px', color: TEXT.secondary }}>
-            Work organisations (checked first): a repository with a remote owned by one of
-            them uses its Codex account
+            Work organisations: a repository with a remote owned by one of them uses its
+            Codex account. An explicit per-command <code>--codex</code> in the patched plugin can
+            choose another one, unless the rule is enforced.
           </div>
           {orgs.map(([org, l]) => (
             <div key={org} style={rowStyle}>
               <span style={{ minWidth: '120px' }}>{org}</span>
               <span style={{ flex: 1 }}>→ codex {l}</span>
+              <label
+                style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
+                title="Enforced: nothing overrides this rule, not even an explicit per-command --codex"
+              >
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={enforcedOrgs.has(org)}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    run(
+                      () => window.electronAPI.setCodexOrg(org, l, on),
+                      on
+                        ? `The rule for "${org}" is enforced: nothing overrides it.`
+                        : `The rule for "${org}" is no longer enforced: an explicit per-command --codex can choose another account.`,
+                    );
+                  }}
+                />
+                enforce
+              </label>
               <button
                 style={buttonStyle('danger')}
                 disabled={disabled}
@@ -266,16 +289,29 @@ const CodexAccountsSettings = ({
                 </option>
               ))}
             </select>
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
+              title="Enforced: nothing overrides this rule, not even an explicit per-command --codex"
+            >
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={newOrgEnforce}
+                onChange={(e) => setNewOrgEnforce(e.target.checked)}
+              />
+              enforce
+            </label>
             <button
               style={buttonStyle()}
               disabled={disabled || !newOrg || !newOrgCodex}
               title={lockTip}
               onClick={() =>
                 run(async () => {
-                  const r = await window.electronAPI.setCodexOrg(newOrg, newOrgCodex);
+                  const r = await window.electronAPI.setCodexOrg(newOrg, newOrgCodex, newOrgEnforce);
                   if (r.ok) {
                     setNewOrg('');
                     setNewOrgCodex('');
+                    setNewOrgEnforce(false);
                   }
                   return r;
                 }, `Repositories owned by "${newOrg.toLowerCase()}" → codex ${newOrgCodex}. ${afterOrg}`)
@@ -285,8 +321,9 @@ const CodexAccountsSettings = ({
             </button>
           </div>
           <div style={noteStyle}>
-            Override for one launch: <code>claude &lt;account&gt; --codex &lt;codex-account&gt;</code>.
-            Check a folder: <code>codev account codex which [dir]</code>.
+            Session default for one launch: <code>claude &lt;account&gt; --codex &lt;codex-account&gt;</code>
+            (a work-organisation repository still uses its rule). Check a folder:{' '}
+            <code>codev account codex which [dir]</code>.
           </div>
         </>
       )}

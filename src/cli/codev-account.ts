@@ -62,13 +62,18 @@ Usage:
   codev account codex default <claude-account> <codex-account>|--clear
                                      The Codex account that Claude account's
                                      sessions use when no work organisation applies
-  codev account codex org <org> <codex-account>|--remove
+  codev account codex org <org> <codex-account> [--enforce] | <org> --remove
                                      Sessions in a repository with a remote owned
-                                     by <org> use that Codex account
-  codev account codex which [--account A] [--codex C] [--json] [dir]
-                                     Which Codex account a Claude launch in dir
-                                     (default: here) would use, and why
-                                     (--json: one object for programs)
+                                     by <org> use that Codex account; --enforce:
+                                     nothing overrides it, not even an explicit
+                                     per-command choice (re-run without it to
+                                     turn enforcement off)
+  codev account codex which [--account A] [--codex C] [--explicit E] [--json] [dir]
+                                     Which Codex account would be used in dir
+                                     (default: here), and why. --codex: the
+                                     session's launch choice; --explicit: a
+                                     per-command choice (the patched plugin's);
+                                     --json: one object for programs
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -157,7 +162,10 @@ function printCodexList(): void {
   const orgs = Object.entries(reg.codexOrgs || {});
   if (orgs.length) {
     console.log('  work organisations (checked first):');
-    for (const [org, l] of orgs) console.log(`    ${org} → codex ${l}`);
+    for (const [org, l] of orgs) {
+      const enforced = (reg.codexEnforcedOrgs || []).includes(org);
+      console.log(`    ${org} → codex ${l}${enforced ? '  (enforced: nothing overrides it)' : ''}`);
+    }
   }
 }
 
@@ -282,7 +290,7 @@ function runCodexCli(args: string[]): number {
     }
 
     case 'org': {
-      const o = parseCodexOpts(rest, [], ['--remove']);
+      const o = parseCodexOpts(rest, [], ['--remove', '--enforce']);
       if ('error' in o) {
         console.error(`codex org: ${o.error}`);
         return 1;
@@ -290,15 +298,21 @@ function runCodexCli(args: string[]): number {
       const operands = o.positional;
       const [org, codexLabel] = operands;
       const remove = o.flags.has('--remove');
-      if (!org || operands.length !== (remove ? 1 : 2)) {
-        console.error('codex org: give <org> and either <codex-account> or --remove');
+      const enforce = o.flags.has('--enforce');
+      if (!org || operands.length !== (remove ? 1 : 2) || (remove && enforce)) {
+        console.error(
+          'codex org: give <org> and either <codex-account> [--enforce] or --remove',
+        );
         return 1;
       }
-      manager.setCodexOrg(org, remove ? undefined : codexLabel);
+      manager.setCodexOrg(org, remove ? undefined : codexLabel, enforce);
       console.log(
         remove
           ? `✓ Removed the rule for "${org.toLowerCase()}"`
-          : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
+          : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"` +
+              (enforce
+                ? ' — enforced: nothing overrides it'
+                : ' — an explicit per-command --codex can still choose another account'),
       );
       console.log(
         remove
@@ -310,7 +324,7 @@ function runCodexCli(args: string[]): number {
     }
 
     case 'which': {
-      const o = parseCodexOpts(rest, ['--account', '--codex'], ['--json']);
+      const o = parseCodexOpts(rest, ['--account', '--codex', '--explicit'], ['--json']);
       if ('error' in o) {
         console.error(`codex which: ${o.error}`);
         return 1;
@@ -320,7 +334,10 @@ function runCodexCli(args: string[]): number {
         return 1;
       }
       const account = o.values['--account'];
-      const override = o.values['--codex'];
+      // --codex: the session's launch choice (#265 row 4); --explicit: a
+      // per-command choice, as the patched Codex plugin passes it (row 2).
+      const launch = o.values['--codex'];
+      const explicit = o.values['--explicit'];
       const dir = o.positional[0] || process.cwd();
       const reg = manager.readRegistry();
       if (account && !reg.accounts.some((a) => a.label === account)) {
@@ -328,7 +345,7 @@ function runCodexCli(args: string[]): number {
         return 1;
       }
       const claudeLabel = account || manager.resolveDefaultLabel(reg);
-      const c = codexChoiceForLaunch(claudeLabel, dir, override, reg);
+      const c = codexChoiceForLaunch(claudeLabel, dir, launch, reg, explicit);
       if (o.flags.has('--json')) {
         // For programs (the local Codex plugin patch asks this per command):
         // one JSON object on stdout, the same choice as the line below.
@@ -339,19 +356,26 @@ function runCodexCli(args: string[]): number {
             account: c.account?.label ?? null,
             home: c.account?.home ?? null,
             why: c.why,
-            org: c.why === 'org' ? c.org : null,
+            org: c.why === 'org' || c.why === 'enforced' ? c.org : null,
+            enforced: c.why === 'enforced',
           }),
         );
         return 0;
       }
+      // The `org` wording is unchanged from #260: a patched plugin reads this
+      // line from builds that predate --json.
       const why =
-        c.why === 'override'
-          ? '--codex'
-          : c.why === 'org'
-            ? `a remote is owned by work organisation "${c.org}"`
-            : c.why === 'default'
-              ? `default of Claude account "${claudeLabel}"`
-              : 'no rule applies';
+        c.why === 'enforced'
+          ? `a remote is owned by work organisation "${c.org}" (enforced rule)`
+          : c.why === 'explicit'
+            ? '--explicit'
+            : c.why === 'org'
+              ? `a remote is owned by work organisation "${c.org}"`
+              : c.why === 'launch'
+                ? '--codex (session launch)'
+                : c.why === 'default'
+                  ? `default of Claude account "${claudeLabel}"`
+                  : 'no rule applies';
       console.log(
         c.account
           ? `Codex account: ${c.account.label}  (CODEX_HOME=${c.account.home})  — ${why}`

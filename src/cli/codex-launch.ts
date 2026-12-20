@@ -62,13 +62,16 @@ export function gitRemotes(dir: string): string[] {
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the
  * registry (and runs git only when a work-organisation rule exists). Never
  * throws for a missing or broken registry — that means no choice; an
- * unknown `override` label does throw, as the shell function refuses it.
+ * unknown `launch` or `explicit` label does throw, as the shell function
+ * refuses it. `launch` is the session's `--codex` (row 4 of #265),
+ * `explicit` a per-command choice (row 2).
  */
 export function codexChoiceForLaunch(
   claudeLabel: string | undefined,
   projectPath: string,
-  override?: string,
+  launch?: string,
   reg?: CodexRegistryFields,
+  explicit?: string,
 ): CodexChoice {
   let r: CodexRegistryFields;
   try {
@@ -78,13 +81,16 @@ export function codexChoiceForLaunch(
   }
   if (getCodexAccounts(r).length === 0) {
     // An explicit label is still checked (and refused) with no accounts.
-    if (override !== undefined) chooseCodexAccount(r, { override });
+    if (launch !== undefined || explicit !== undefined) {
+      chooseCodexAccount(r, { launch, explicit });
+    }
     return { account: undefined, why: 'none' };
   }
   const hasOrgs = Object.keys(r.codexOrgs || {}).length > 0;
   const choice = chooseCodexAccount(r, {
     claudeLabel,
-    override,
+    launch,
+    explicit,
     remotes: hasOrgs ? gitRemotes(projectPath) : [],
   });
   // Exported as the realpath, as accounts.sh does.

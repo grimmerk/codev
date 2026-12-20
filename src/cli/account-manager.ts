@@ -74,6 +74,8 @@ export interface Registry {
   codexAccounts?: CodexAccount[];
   // Work-organisation rule: git remote owner (lower case) → Codex label.
   codexOrgs?: Record<string, string>;
+  // Organisations whose rule is enforced (#265): nothing overrides them.
+  codexEnforcedOrgs?: string[];
 }
 
 type Identity = Partial<Pick<RegistryAccount, 'email' | 'org' | 'loggedIn'>>;
@@ -922,9 +924,13 @@ export function setDefaultCodex(
 }
 
 /** Map (codexLabel) or unmap (undefined) a work organisation. */
-export function setCodexOrg(org: string, codexLabel: string | undefined): void {
+export function setCodexOrg(
+  org: string,
+  codexLabel: string | undefined,
+  enforce = false,
+): void {
   const reg = readRegistry();
-  setCodexOrgIn(reg, org, codexLabel);
+  setCodexOrgIn(reg, org, codexLabel, enforce);
   writeRegistry(reg);
   regenerate(reg);
 }

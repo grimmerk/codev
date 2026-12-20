@@ -97,6 +97,8 @@ interface IElectronAPI {
     defaults?: Record<string, string>;
     /** Work organisation → Codex label. */
     orgs?: Record<string, string>;
+    /** Organisations whose rule is enforced (#265). */
+    enforcedOrgs?: string[];
   }>;
   addCodexAccount: (label: string, home?: string) => Promise<{ ok: boolean; error?: string }>;
   removeCodexAccount: (label: string) => Promise<{ ok: boolean; error?: string }>;
@@ -104,7 +106,11 @@ interface IElectronAPI {
     claudeLabel: string,
     codexLabel: string | null,
   ) => Promise<{ ok: boolean; error?: string }>;
-  setCodexOrg: (org: string, codexLabel: string | null) => Promise<{ ok: boolean; error?: string }>;
+  setCodexOrg: (
+    org: string,
+    codexLabel: string | null,
+    enforce?: boolean,
+  ) => Promise<{ ok: boolean; error?: string }>;
   addAccount: (label: string, anchorName?: string) => Promise<{
     ok: boolean;
     error?: string;

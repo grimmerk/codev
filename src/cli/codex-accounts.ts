@@ -40,6 +40,12 @@ export interface CodexRegistryFields {
    * label a Claude session launched in that repository uses.
    */
   codexOrgs?: Record<string, string>;
+  /**
+   * Organisations whose rule is ENFORCED: nothing overrides it, not even an
+   * explicit per-command choice (issue #265). A separate list, so a registry
+   * written by a build without it keeps `codexOrgs` readable unchanged.
+   */
+  codexEnforcedOrgs?: string[];
   /** The Claude accounts; only `label` and `defaultCodex` are read here. */
   accounts?: { label: string; defaultCodex?: string }[];
 }
@@ -216,7 +222,10 @@ export function removeCodexAccountFrom(
     if (a.defaultCodex === label) delete a.defaultCodex;
   }
   for (const [org, l] of Object.entries(reg.codexOrgs || {})) {
-    if (l === label) delete reg.codexOrgs?.[org];
+    if (l === label) {
+      delete reg.codexOrgs?.[org];
+      reg.codexEnforcedOrgs = (reg.codexEnforcedOrgs || []).filter((x) => x !== org);
+    }
   }
   return removed;
 }
@@ -282,18 +291,28 @@ export function setCodexOrgIn(
   reg: CodexRegistryFields,
   org: string,
   codexLabel: string | undefined,
+  // Setting a rule states its enforcement every time: re-adding a rule
+  // without it turns enforcement off. New rules are not enforced.
+  enforce = false,
 ): void {
   const o = normaliseOrg(org);
+  const enforced = (reg.codexEnforcedOrgs || []).filter((x) => x !== o);
   if (codexLabel === undefined) {
     if (!reg.codexOrgs || !Object.prototype.hasOwnProperty.call(reg.codexOrgs, o)) {
       throw new Error(`No work-organisation rule for "${o}"`);
     }
     delete reg.codexOrgs[o];
+    reg.codexEnforcedOrgs = enforced;
     return;
   }
   findCodexAccount(reg, codexLabel);
   reg.codexOrgs = { ...(reg.codexOrgs || {}), [o]: codexLabel };
+  reg.codexEnforcedOrgs = enforce ? [...enforced, o] : enforced;
 }
+
+/** Is this organisation's rule enforced? */
+export const isEnforcedOrg = (reg: CodexRegistryFields, org: string): boolean =>
+  (reg.codexEnforcedOrgs || []).includes(org);
 
 /**
  * The owner of a git remote URL, lower-cased: `acme` for
@@ -330,38 +349,55 @@ export function remoteOwner(url: string): string {
 }
 
 export type CodexChoice =
-  | { account: CodexAccount; why: 'override' }
+  | { account: CodexAccount; why: 'enforced'; org: string }
+  | { account: CodexAccount; why: 'explicit' }
   | { account: CodexAccount; why: 'org'; org: string }
+  | { account: CodexAccount; why: 'launch' }
   | { account: CodexAccount; why: 'default' }
   | { account: undefined; why: 'none' };
 
 /**
- * Which Codex account a Claude session launched now uses:
- *  1. an explicit `--codex <label>` (unknown label → throws);
- *  2. the work-organisation rule — the first remote (origin first) whose
- *     owner is mapped in `codexOrgs`;
- *  3. the Claude account's `defaultCodex`;
- *  4. none — CODEX_HOME is left as inherited.
- * A mapping or default that names a removed label is skipped. Pure.
+ * Which Codex account to use (issue #265), first match wins:
+ *  1. an ENFORCED work-organisation rule for one of the remotes — nothing
+ *     overrides it;
+ *  2. an explicit per-command choice (`explicit`, the patched plugin's
+ *     `--codex <label>`);
+ *  3. an ordinary work-organisation rule;
+ *  4. the session's launch choice (`launch`, `claude <account> --codex X`) —
+ *     below ordinary rules because it lasts the whole session, so a session
+ *     that later moves into a work repository must not take its personal
+ *     account there;
+ *  5. the Claude account's `defaultCodex`; else none (CODEX_HOME inherited).
+ * A rule is found on the first remote (origin first) whose owner is mapped.
+ * An unknown `explicit` or `launch` label throws, whichever row wins, so a
+ * typo is never silent. A rule or default that names a removed label is
+ * skipped. Pure.
  */
 export function chooseCodexAccount(
   reg: CodexRegistryFields,
-  opts: { claudeLabel?: string; remotes?: string[]; override?: string },
+  opts: { claudeLabel?: string; remotes?: string[]; launch?: string; explicit?: string },
 ): CodexChoice {
   // `!== undefined`: an explicit empty label is refused, as the shell does.
-  if (opts.override !== undefined) {
-    return { account: findCodexAccount(reg, opts.override), why: 'override' };
-  }
+  const explicit = opts.explicit !== undefined ? findCodexAccount(reg, opts.explicit) : undefined;
+  const launch = opts.launch !== undefined ? findCodexAccount(reg, opts.launch) : undefined;
   const byLabel = (l: string | undefined) =>
     l ? getCodexAccounts(reg).find((a) => a.label === l) : undefined;
   const orgs = reg.codexOrgs || {};
+  let rule: { account: CodexAccount; org: string } | undefined;
   for (const url of opts.remotes || []) {
     const org = remoteOwner(url);
     const account = Object.prototype.hasOwnProperty.call(orgs, org)
       ? byLabel(orgs[org])
       : undefined;
-    if (account) return { account, why: 'org', org };
+    if (account) {
+      rule = { account, org };
+      break;
+    }
   }
+  if (rule && isEnforcedOrg(reg, rule.org)) return { ...rule, why: 'enforced' };
+  if (explicit) return { account: explicit, why: 'explicit' };
+  if (rule) return { ...rule, why: 'org' };
+  if (launch) return { account: launch, why: 'launch' };
   const claude = (reg.accounts || []).find((a) => a.label === opts.claudeLabel);
   const account = byLabel(claude?.defaultCodex);
   if (account) return { account, why: 'default' };
@@ -467,8 +503,8 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     .filter((e): e is readonly [string, string] => !!e[1]);
   const L: string[] = [];
   L.push('# --- Codex account of a Claude launch (docs/codex-accounts-design.md §5) ---');
-  L.push('#   claude <account> --codex <codex-account> …   explicit choice');
-  L.push('#   else a remote owned by a work organisation, else the account default');
+  L.push('#   a remote owned by a work organisation wins, else');
+  L.push('#   claude <account> --codex <codex-account> …, else the account default');
   if (orgs.length) {
     L.push('_codev_codex_org_home() {');
     L.push('  local _u');
@@ -505,19 +541,23 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
   L.push('    --codex) _x="${2-}"; _codev_cx_shift=2 ;;');
   L.push('    --codex=*) _x="${1#--codex=}"; _codev_cx_shift=1 ;;');
   L.push('  esac');
+  // #265: a launch --codex is the session default (row 4). It is checked
+  // first (an unknown label stops the launch), but a work-organisation rule
+  // for the launch folder (rows 1 and 3) still wins over it.
+  L.push('  local _lx=');
   L.push('  if [ "$_codev_cx_shift" != 0 ]; then');
   L.push('    case "$_x" in');
-  for (const a of list) L.push(`      ${a.label}) _codev_cx_home="${a.home}" ;;`);
+  for (const a of list) L.push(`      ${a.label}) _lx="${a.home}" ;;`);
   L.push(
     `      *) echo "codev: no Codex account '$_x' (known: ${known})" >&2; return 2 ;;`,
   );
   L.push('    esac');
-  L.push('    return 0');
   L.push('  fi');
   if (orgs.length) {
     L.push('  _codev_cx_home=$(_codev_codex_org_home)');
     L.push('  [ -n "$_codev_cx_home" ] && return 0');
   }
+  L.push('  if [ -n "$_lx" ]; then _codev_cx_home="$_lx"; return 0; fi');
   if (defaults.length) {
     L.push('  case "$_cl" in');
     for (const [label, home] of defaults) {

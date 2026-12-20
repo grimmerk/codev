@@ -334,18 +334,60 @@ describe('remoteOwner', () => {
 });
 
 describe('chooseCodexAccount', () => {
-  it('an explicit override wins, and an unknown one throws', () => {
+  // The five rows of issue #265, first match wins. `s2()` maps acme → work
+  // (ordinary); `enf()` the same rule, enforced.
+  const enf = (): CodexRegistryFields => ({ ...s2(), codexEnforcedOrgs: ['acme'] });
+  const acme = ['git@github.com:acme/x'];
+  const personal = ['https://github.com/someone/x'];
+
+  it('row 1: an enforced rule beats even an explicit per-command choice', () => {
     expect(
-      chooseCodexAccount(s2(), {
-        claudeLabel: 'ff',
-        override: 'main',
-        remotes: ['git@github.com:acme/x'],
-      }),
-    ).toMatchObject({ why: 'override', account: { label: 'main' } });
-    expect(() => chooseCodexAccount(s2(), { override: 'nope' })).toThrow(
+      chooseCodexAccount(enf(), { claudeLabel: 'main', remotes: acme, explicit: 'main', launch: 'main' }),
+    ).toMatchObject({ why: 'enforced', org: 'acme', account: { label: 'work' } });
+  });
+
+  it('row 2: an explicit per-command choice beats an ordinary rule', () => {
+    expect(
+      chooseCodexAccount(s2(), { claudeLabel: 'ff', remotes: acme, explicit: 'main' }),
+    ).toMatchObject({ why: 'explicit', account: { label: 'main' } });
+    // ... and the launch choice and the default elsewhere.
+    expect(
+      chooseCodexAccount(s2(), { claudeLabel: 'ff', remotes: personal, explicit: 'main', launch: 'work' }),
+    ).toMatchObject({ why: 'explicit', account: { label: 'main' } });
+  });
+
+  it('row 3: an ordinary rule beats the launch --codex', () => {
+    expect(
+      chooseCodexAccount(s2(), { claudeLabel: 'main', remotes: acme, launch: 'main' }),
+    ).toMatchObject({ why: 'org', org: 'acme', account: { label: 'work' } });
+  });
+
+  it('row 4: the launch --codex beats the Claude account default', () => {
+    expect(
+      chooseCodexAccount(s2(), { claudeLabel: 'ff', remotes: personal, launch: 'main' }),
+    ).toMatchObject({ why: 'launch', account: { label: 'main' } });
+  });
+
+  it('an unknown explicit or launch label throws, whichever row would win', () => {
+    expect(() => chooseCodexAccount(s2(), { launch: 'nope' })).toThrow(/No Codex account "nope"/);
+    expect(() => chooseCodexAccount(s2(), { launch: '' })).toThrow(/No Codex account ""/);
+    expect(() => chooseCodexAccount(enf(), { remotes: acme, explicit: 'nope' })).toThrow(
       /No Codex account "nope"/,
     );
-    expect(() => chooseCodexAccount(s2(), { override: '' })).toThrow(/No Codex account ""/);
+  });
+
+  it('setCodexOrgIn states enforcement each time and cleans it up', () => {
+    const reg = s2();
+    setCodexOrgIn(reg, 'Acme', 'work', true);
+    expect(reg.codexEnforcedOrgs).toEqual(['acme']);
+    setCodexOrgIn(reg, 'acme', 'work');
+    expect(reg.codexEnforcedOrgs).toEqual([]);
+    setCodexOrgIn(reg, 'acme', 'work', true);
+    setCodexOrgIn(reg, 'acme', undefined);
+    expect(reg.codexEnforcedOrgs).toEqual([]);
+    setCodexOrgIn(reg, 'acme', 'work', true);
+    removeCodexAccountFrom(reg, 'work');
+    expect(reg.codexEnforcedOrgs).toEqual([]);
   });
 
   it('a remote owned by a work organisation beats the account default', () => {
@@ -492,14 +534,20 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       );
     });
 
-    it(`${shell}: --codex overrides, is not passed on, and refuses an unknown label`, () => {
+    it(`${shell}: --codex sets the session default, is not passed on, and refuses an unknown label`, () => {
       const { dir, repo, run } = setup();
       const r = repo('https://github.com/acme/service');
-      expect(run(shell, r, 'claude ff --codex main -r')).toBe(
+      const p = repo('https://github.com/someone/personal');
+      // #265 row 4: outside a work repository it beats the account default.
+      expect(run(shell, p, 'claude ff --codex main -r')).toBe(
         `codex=/Users/someone/.codex config=${path.join(dir, '.claude-ff')} args=[-r]\n`,
       );
-      expect(run(shell, r, 'claude --codex=work "a b"')).toBe(
+      expect(run(shell, p, 'claude --codex=work "a b"')).toBe(
         'codex=/Users/someone/.codex-work config=unset args=[a b]\n',
+      );
+      // Row 3: in a work repository the ordinary rule beats it.
+      expect(run(shell, r, 'claude ff --codex main -r')).toBe(
+        `codex=/Users/someone/.codex-work config=${path.join(dir, '.claude-ff')} args=[-r]\n`,
       );
       // Only as the first argument: a later --codex is Claude's.
       expect(run(shell, r, 'claude main -p --codex main')).toBe(
@@ -516,7 +564,7 @@ describe('the generated claude launchers choose the Codex account (real shells)'
 
   // The shell computes the remote owner with parameter expansions; the
   // TypeScript side with remoteOwner. Same URL, same answer, in both shells.
-  it('the shell and remoteOwner agree on the owner of every remote form', () => {
+  it('the shell and remoteOwner agree on the owner of every remote form', { timeout: 60000 }, () => {
     const urls = [
       'git@github.com:Acme/repo.git',
       'https://github.com/acme/repo',
@@ -643,7 +691,7 @@ describe('codev account codex default / org — argument checks (throwaway HOME)
       expect(runAccountCli(['codex', 'org', 'acme', 'work', '--remove'])).toBe(1);
       expect(runAccountCli(['codex', 'org', 'acme'])).toBe(1);
       expect(errs.join('\n')).toMatch(/either <codex-account> or --clear/);
-      expect(errs.join('\n')).toMatch(/either <codex-account> or --remove/);
+      expect(errs.join('\n')).toMatch(/either <codex-account> \[--enforce\] or --remove/);
       // Nothing was written.
       expect(fs.existsSync(path.join(home, '.config', 'codev', 'accounts.json'))).toBe(false);
     } finally {
@@ -717,6 +765,7 @@ describe('codev account codex which --json (throwaway HOME)', () => {
         home: path.join(home, 'cx-work'),
         why: 'org',
         org: 'acme',
+        enforced: false,
       });
       // An error: status 1, the message on stderr, nothing on stdout (a
       // program parses stdout).
@@ -727,6 +776,27 @@ describe('codev account codex which --json (throwaway HOME)', () => {
       err.mockRestore();
       expect(out).toEqual([]);
       expect(errs.join('\n')).toMatch(/no Claude account "nope"/);
+      // Row 2: --explicit beats the ordinary rule; row 1: not an enforced one.
+      fs.mkdirSync(path.join(home, 'cx-main'));
+      const regFile = path.join(home, '.config', 'codev', 'accounts.json');
+      const reg = JSON.parse(fs.readFileSync(regFile, 'utf-8'));
+      reg.codexAccounts.push({ label: 'main', home: path.join(home, 'cx-main') });
+      fs.writeFileSync(regFile, JSON.stringify(reg));
+      out.length = 0;
+      expect(runAccountCli(['codex', 'which', '--json', '--explicit', 'main', repo])).toBe(0);
+      expect(JSON.parse(out[0])).toMatchObject({ account: 'main', why: 'explicit', enforced: false });
+      fs.writeFileSync(regFile, JSON.stringify({ ...reg, codexEnforcedOrgs: ['acme'] }));
+      out.length = 0;
+      expect(runAccountCli(['codex', 'which', '--json', '--explicit', 'main', repo])).toBe(0);
+      expect(JSON.parse(out[0])).toMatchObject({ account: 'work', why: 'enforced', org: 'acme', enforced: true });
+      // Row 3 over row 4: the launch --codex loses to the ordinary rule.
+      fs.writeFileSync(regFile, JSON.stringify(reg));
+      out.length = 0;
+      expect(runAccountCli(['codex', 'which', '--json', '--codex', 'main', repo])).toBe(0);
+      expect(JSON.parse(out[0])).toMatchObject({ account: 'work', why: 'org' });
+      out.length = 0;
+      expect(runAccountCli(['codex', 'which', '--json', '--codex', 'main', home])).toBe(0);
+      expect(JSON.parse(out[0])).toMatchObject({ account: 'main', why: 'launch' });
       out.length = 0;
       expect(runAccountCli(['codex', 'which', '--json', home])).toBe(0);
       expect(JSON.parse(out[0])).toMatchObject({ account: null, home: null, why: 'none', org: null });
