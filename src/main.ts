@@ -70,6 +70,13 @@ import {
   sessionTitleOf,
 } from './claude-session-utility';
 import { NotchPill, type PillSession } from './notch-pill-window';
+import { PermissionBroker } from './permission-approval';
+import {
+  installPermissionHook,
+  permissionSocketPath,
+  removePermissionHook,
+} from './permission-hook';
+import { PermissionServer } from './permission-server';
 import {
   mutateSessionMarks,
   readSessionMarksResult,
@@ -141,7 +148,7 @@ import {
   SETTINGS_KEY_USER_PROMPT,
 } from './session-preview';
 import { noteLiveReport, startSwitchTiming } from './switch-timing-log';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
   removeHooks,
@@ -1951,6 +1958,10 @@ const trayToggleEvtHandler = async () => {
   // The notch pill, when turned on in Settings → Sessions (issue #118)
   initNotchPill();
 
+  // Answering permission prompts from the pill (off by default). Off also
+  // removes a registration a crashed run left.
+  void applyPillPermission();
+
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
   initRemoteAccess();
 
@@ -2751,6 +2762,9 @@ app.once('before-quit', () => {
   // may go down with the machine (synchronous: no `ps` here).
   sessionAutoBackup.beforeQuit();
   sessionAutoBackup.stop();
+  // Pending permission requests go back to their terminals; the socket file
+  // goes, so the hook exits at once while CodeV is not running.
+  void permissionServer.stop();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -2995,12 +3009,91 @@ const notchPill = new NotchPill({
   // The Sessions tab's own switch path, for a running session.
   open: (s, title) =>
     void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
+  decide: (id, sessionId, nonce, behavior) => {
+    const result = permissionBroker.decide(id, sessionId, nonce, behavior);
+    console.log(`[permission] ${behavior} from the pill: ${result}`);
+  },
 });
+
+// Answer permission prompts from the pill (T2; Settings → Sessions, off by
+// default, needs the pill). A PermissionRequest hook hands each prompt to
+// this socket and waits; the pill shows it with Allow / Deny. No answer
+// within 110 s, an answer in the terminal, or the feature off: the hook
+// prints nothing and the terminal prompt decides. Nothing is ever approved
+// without a click. docs/pill-permission-approval-design.md.
+const permissionBroker = new PermissionBroker({
+  now: () => Date.now(),
+  randomHex: () => randomBytes(16).toString('hex'),
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+  onChange: (pending) => void notchPill.setRequests(pending),
+  onEnd: (r, reason) =>
+    console.log(
+      `[permission] ${r.request.sessionId.slice(0, 8)} ${r.request.toolName}: back to the terminal (${reason})`,
+    ),
+});
+
+const permissionServer = new PermissionServer({
+  socketPath: permissionSocketPath(INSTANCE_NAME),
+  broker: permissionBroker,
+  log: (m) => console.error(m),
+});
+
+const pillPermissionWanted = async (): Promise<boolean> =>
+  (await settings.get('pill-permission')) === true && (await settings.get('notch-pill')) === true;
+
+/**
+ * Bring the socket and the hook registration in line with the settings: both
+ * on only while "Answer permission prompts" and the pill are on. A test
+ * instance listens on its own socket and never writes settings.json.
+ */
+const applyPillPermission = async (): Promise<{ ok: boolean; error?: string }> => {
+  const want = await pillPermissionWanted();
+  try {
+    if (want) {
+      await permissionServer.start();
+      if (INSTANCE_NAME) {
+        console.log(
+          `[instance] test instance: not registering the permission hook; socket ${permissionSocketPath(INSTANCE_NAME)}`,
+        );
+      } else {
+        installPermissionHook();
+      }
+    } else {
+      await permissionServer.stop();
+      if (!INSTANCE_NAME) removePermissionHook();
+    }
+    return { ok: true };
+  } catch (err) {
+    console.error('[permission] could not apply the setting:', err);
+    if (want) {
+      // Half on is off: no socket means the hook exits at once.
+      await permissionServer.stop().catch(() => {});
+    }
+    return { ok: false, error: (err as Error)?.message || String(err) };
+  }
+};
+
+ipcMain.handle('get-pill-permission-enabled', async () => (await settings.get('pill-permission')) === true);
+
+ipcMain.handle('set-pill-permission-enabled', async (_event, enabled: unknown) => {
+  await settings.set('pill-permission', enabled === true);
+  return applyPillPermission();
+});
+
+ipcMain.on('notch-pill-decide', (_event, msg: any) =>
+  notchPill.decide(msg?.id, msg?.sessionId, msg?.nonce, msg?.behavior),
+);
+ipcMain.on('notch-pill-open-request', (_event, sessionId: unknown) =>
+  void notchPill.openRequest(sessionId),
+);
 
 /** The statuses the dots are drawn from: to the Sessions tab and the pill. */
 const publishStatuses = (statuses: Record<string, any>) => {
   switcherWindow?.webContents.send('session-statuses-updated', statuses);
   notchPill.update(statuses);
+  // A session that moved past its prompt was answered in the terminal.
+  permissionBroker.onStatuses(statuses);
 };
 
 const readStatusesObject = (): Record<string, any> => {
@@ -3030,6 +3123,8 @@ ipcMain.on('set-notch-pill-enabled', async (_event, enabled: unknown) => {
   if (on && (await settings.get('session-status-hooks')) !== false) {
     notchPill.update(withTermStatus(readStatusesObject()));
   }
+  // Answering from the pill needs the pill.
+  await applyPillPermission();
 });
 
 ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(sessionId));
@@ -3224,6 +3319,8 @@ ipcMain.handle('get-session-statuses', async () => {
   const merged = withTermStatus(obj);
   // The pill sees what the dots see, the JSONL scan's statuses included.
   notchPill.update(merged);
+  // Not fed to permissionBroker: a scanned status is stamped with the scan
+  // time, not with when the session moved, so it could end a live request.
   return merged;
 });
 

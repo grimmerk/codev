@@ -35,6 +35,7 @@
     }
 
     #pill {
+      display: none;
       box-sizing: border-box;
       max-width: 100%;
       height: 26px;
@@ -50,6 +51,10 @@
       overflow: hidden;
       text-overflow: ellipsis;
       cursor: pointer;
+    }
+
+    #pill.visible {
+      display: block;
     }
 
     /* Under a notch: flush with the menu bar, like the notch grown down. */
@@ -89,6 +94,12 @@
       display: block;
     }
 
+    /* With a permission card up, the hover list would push the card down
+       under the pointer; the card is what needs the click. */
+    #hit.has-cards:hover #list {
+      display: none;
+    }
+
     .row {
       padding: 3px 8px;
       border-radius: 6px;
@@ -126,6 +137,101 @@
       text-overflow: ellipsis;
     }
 
+    /* A permission request (T2): always shown, not only on hover. */
+    .card {
+      box-sizing: border-box;
+      width: 440px;
+      max-width: 100%;
+      margin-top: 4px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(20, 20, 20, 0.97);
+      border: 1px solid #ff9f0a; /* STATE.attention */
+      color: #e8e8e8;
+      font-size: 12px;
+    }
+
+    .card .head {
+      display: flex;
+      gap: 8px;
+      align-items: baseline;
+    }
+
+    .card .who {
+      flex: 1;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card .tool {
+      color: #ff9f0a;
+    }
+
+    .card .left,
+    .card .note {
+      color: #999999; /* TEXT.raisedHint */
+      font-size: 11px;
+    }
+
+    .card .summary {
+      margin-top: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card .input {
+      margin: 6px 0 0;
+      padding: 6px 8px;
+      max-height: 230px;
+      overflow: hidden;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      font: 11px/1.35 ui-monospace, Menlo, monospace;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .card .note {
+      margin-top: 4px;
+    }
+
+    .card .actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .card .spacer {
+      flex: 1;
+    }
+
+    .card button {
+      font: inherit;
+      padding: 3px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f2f2f2;
+      cursor: pointer;
+    }
+
+    .card button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .card button.allow {
+      background: #0a84ff;
+      border-color: #0a84ff;
+    }
+
+    .card button.deny {
+      border-color: rgba(255, 69, 58, 0.7);
+    }
+
     .more {
       padding: 2px 8px 3px;
       color: #999999; /* TEXT.raisedHint (#888 was 3.8:1 at the list's lightest) */
@@ -138,6 +244,7 @@
   <div id="hit">
     <div id="pill"></div>
     <div id="list"></div>
+    <div id="cards"></div>
   </div>
 </body>
 

@@ -21,7 +21,11 @@
  *
  * Which sessions, the text and the position are pure (`notch-pill.ts`).
  */
+import * as path from 'path';
+
 import { BrowserWindow, screen } from 'electron';
+
+import type { PendingView } from './permission-approval';
 
 import {
   attentionEntries,
@@ -31,8 +35,18 @@ import {
   type PillView,
 } from './notch-pill';
 
-/** Room for the pill and a five-row hover list. */
-export const PILL_WINDOW_SIZE = { width: 420, height: 210 };
+/**
+ * Room for the pill and a five-row hover list, or a permission card (T2).
+ * The window lets the mouse through except over the pill, so its size
+ * costs nothing where it is empty.
+ */
+export const PILL_WINDOW_SIZE = { width: 460, height: 440 };
+
+/** A permission request as the pill's card shows it (T2). */
+export interface RequestCard extends PendingView {
+  /** The session's name (title, first prompt, project folder). */
+  title: string;
+}
 
 /** While shown, look again this often for a session that exited while waiting. */
 const RECHECK_MS = 10_000;
@@ -59,6 +73,8 @@ export interface NotchPillDeps {
   open: (s: PillSession, title: string) => void;
   /** The window title, so a test instance's window is told apart. */
   title: string;
+  /** Allow / Deny on a request card (T2); the broker checks id, session and nonce. */
+  decide?: (id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown) => void;
 }
 
 export class NotchPill {
@@ -66,6 +82,10 @@ export class NotchPill {
   private statuses: Record<string, unknown> = {};
   private shown: Map<string, PillSession & { title: string }> = new Map();
   private view: PillView = { visible: false, label: '', items: [], more: 0 };
+  private requests: RequestCard[] = [];
+  private requestsSeq = 0;
+  /** How many cards the window last drew (with `view.visible`: is it up). */
+  private shownRequests = 0;
   private recheck: ReturnType<typeof setInterval> | null = null;
   private refreshing = false;
   private refreshAgain = false;
@@ -108,6 +128,51 @@ export class NotchPill {
     const s = this.shown.get(sessionId);
     if (!s) return;
     this.deps.open(s, s.title);
+  }
+
+  /**
+   * The pending permission requests changed (T2). Titles come from the same
+   * detection the pill uses for waiting sessions; a session it cannot find
+   * (not detected yet) goes by its project folder.
+   */
+  async setRequests(pending: PendingView[]): Promise<void> {
+    const seq = ++this.requestsSeq;
+    let live = new Map<string, PillSession>();
+    if (pending.length > 0) {
+      try {
+        live = await this.deps.liveSessions();
+      } catch {
+        // titles fall back to the folder
+      }
+    }
+    if (seq !== this.requestsSeq) return; // a newer list arrived meanwhile
+    this.requests = pending.map((p) => {
+      const s = live.get(p.sessionId);
+      const title = s
+        ? pillTitle(p.sessionId, s.titleCandidates())
+        : pillTitle(p.sessionId, [p.cwd ? path.basename(p.cwd) : '']);
+      return { ...p, title };
+    });
+    this.render(this.view);
+  }
+
+  /** A card's Allow or Deny. */
+  decide(id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown): void {
+    this.deps.decide?.(id, sessionId, nonce, behavior);
+  }
+
+  /** A card's "Open": switch to that session, if it is running. */
+  async openRequest(sessionId: unknown): Promise<void> {
+    if (typeof sessionId !== 'string') return;
+    if (!this.requests.some((r) => r.sessionId === sessionId)) return;
+    const s = (await this.deps.liveSessions()).get(sessionId);
+    if (!s) return;
+    this.deps.open(s, pillTitle(sessionId, s.titleCandidates()));
+  }
+
+  /** For tests and diagnostics: the request cards shown now. */
+  currentRequests(): RequestCard[] {
+    return this.requests;
   }
 
   /** The pointer entered (true) or left (false) the pill or its list. */
@@ -163,14 +228,17 @@ export class NotchPill {
   private render(view: PillView): void {
     const win = this.win;
     if (!win || win.isDestroyed()) return;
-    const was = this.view.visible;
+    const was = this.view.visible || this.shownRequests > 0;
     this.view = view;
+    this.shownRequests = this.requests.length;
     win.webContents.send('notch-pill-state', view);
-    if (view.visible && !was) {
+    win.webContents.send('notch-pill-requests', this.requests);
+    const now = view.visible || this.requests.length > 0;
+    if (now && !was) {
       this.place();
       win.showInactive();
       this.startRecheck();
-    } else if (!view.visible && was) {
+    } else if (!now && was) {
       win.hide();
       this.setInteractive(false);
       this.stopRecheck();
@@ -232,11 +300,13 @@ export class NotchPill {
     win.webContents.on('did-finish-load', () => {
       // A reload (dev) or a late first load: send what is current.
       win.webContents.send('notch-pill-state', this.view);
+      win.webContents.send('notch-pill-requests', this.requests);
       this.place();
     });
     void win.loadURL(this.deps.url);
     this.win = win;
     this.view = { visible: false, label: '', items: [], more: 0 };
+    this.shownRequests = 0;
     screen.on('display-added', this.onDisplays);
     screen.on('display-removed', this.onDisplays);
     screen.on('display-metrics-changed', this.onDisplays);
@@ -251,6 +321,8 @@ export class NotchPill {
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
     this.shown = new Map();
+    this.requests = [];
+    this.shownRequests = 0;
     this.view = { visible: false, label: '', items: [], more: 0 };
   }
 }

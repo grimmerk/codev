@@ -1,0 +1,266 @@
+/**
+ * The permission hook end to end, on temp files: the real zsh script run as
+ * Claude Code runs it (hook input on stdin, decision on stdout), against a
+ * real PermissionServer on a Unix socket. Plus the settings.json install and
+ * removal. Nothing here touches the real ~/.claude.
+ *
+ * What must hold: the hook prints a decision only when the pill decided that
+ * exact request; in every other case it prints nothing (Claude Code then
+ * shows its own prompt), and with no CodeV listening it returns at once.
+ */
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { decisionOutput, HOOK_TIMEOUT_SEC, PermissionBroker, type PendingView } from './permission-approval';
+import {
+  installPermissionHookAt,
+  isPermissionHookRegistered,
+  PERMISSION_HOOK_SCRIPT,
+  PERMISSION_SOCKET_ENV,
+  permissionSocketPath,
+  removePermissionHookAt,
+} from './permission-hook';
+import { PermissionServer, prepareSocketDir } from './permission-server';
+
+let tmp: string;
+let script: string;
+
+beforeEach(() => {
+  // Short path: a Unix socket path is limited to ~104 bytes on macOS.
+  tmp = fs.mkdtempSync(path.join('/tmp', 'cvp-'));
+  script = path.join(tmp, 'hook.sh');
+  fs.writeFileSync(script, PERMISSION_HOOK_SCRIPT, { mode: 0o755 });
+});
+
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const hookInput = (over: Record<string, unknown> = {}) =>
+  JSON.stringify(
+    {
+      session_id: 'sess-1',
+      transcript_path: path.join(tmp, 't.jsonl'),
+      cwd: tmp,
+      permission_mode: 'default',
+      hook_event_name: 'PermissionRequest',
+      tool_name: 'Bash',
+      tool_input: { command: 'echo "hi"\nls' },
+      ...over,
+    },
+    null,
+    2, // pretty, with raw newlines: the hook must flatten it
+  );
+
+/** Run the hook as Claude Code does. */
+const runHook = (sock: string, input = hookInput()) =>
+  new Promise<{ code: number | null; out: string; ms: number }>((resolve) => {
+    const t0 = Date.now();
+    const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: sock } });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.on('exit', (code) => resolve({ code, out, ms: Date.now() - t0 }));
+    p.stdin.end(input);
+  });
+
+const startServer = async (holdMs = 10_000) => {
+  const sock = path.join(tmp, 's', 'codev.sock');
+  const views: PendingView[][] = [];
+  const waiters: ((v: PendingView[]) => void)[] = [];
+  const broker = new PermissionBroker({
+    now: () => Date.now(),
+    randomHex: () => Math.random().toString(16).slice(2).padEnd(32, '0'),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    onChange: (v) => {
+      views.push(v);
+      if (v.length > 0) waiters.splice(0).forEach((w) => w(v));
+    },
+    holdMs,
+  });
+  const server = new PermissionServer({ socketPath: sock, broker });
+  await server.start();
+  const nextPending = () => new Promise<PendingView[]>((r) => waiters.push(r));
+  return { sock, broker, server, views, nextPending };
+};
+
+describe('the hook against a real socket', () => {
+  it('prints the allow decision the pill made for this request', async () => {
+    const s = await startServer();
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    expect(p.sessionId).toBe('sess-1');
+    expect(p.toolName).toBe('Bash');
+    expect(p.preview.lines).toEqual(['echo "hi"', 'ls']);
+    expect(s.broker.decide(p.id, p.sessionId, p.nonce, 'allow')).toBe('applied');
+    const r = await run;
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe(decisionOutput('allow'));
+    await s.server.stop();
+  });
+
+  it('prints the deny decision', async () => {
+    const s = await startServer();
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    s.broker.decide(p.id, p.sessionId, p.nonce, 'deny');
+    expect((await run).out.trim()).toBe(decisionOutput('deny'));
+    await s.server.stop();
+  });
+
+  it('prints nothing for a wrong nonce, and the request stays pending', async () => {
+    const s = await startServer(1500);
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    expect(s.broker.decide(p.id, p.sessionId, 'f'.repeat(32), 'allow')).toBe('wrong-nonce');
+    expect(s.broker.list()).toHaveLength(1);
+    const r = await run; // ends by the 1.5 s hold
+    expect(r.out).toBe('');
+    await s.server.stop();
+  });
+
+  it('prints nothing when the hold runs out', async () => {
+    const s = await startServer(800);
+    const r = await runHook(s.sock);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe('');
+    expect(r.ms).toBeGreaterThanOrEqual(700);
+    expect(s.broker.list()).toHaveLength(0);
+    await s.server.stop();
+  });
+
+  it('prints nothing once the terminal answered (a tool result in the transcript)', async () => {
+    const s = await startServer();
+    const transcript = path.join(tmp, 't.jsonl');
+    fs.writeFileSync(transcript, '{"type":"assistant"}\n');
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    fs.appendFileSync(transcript, '{"type":"user","message":{"content":[{"type":"tool_result"}]}}\n');
+    const r = await run; // the server polls the transcript every second
+    expect(r.out).toBe('');
+    expect(r.ms).toBeLessThan(5000);
+    // The pill's click comes too late: nothing is applied.
+    expect(s.broker.decide(p.id, p.sessionId, p.nonce, 'allow')).toBe('no-such-request');
+    await s.server.stop();
+  });
+
+  it('prints nothing when the feature is turned off while it waits', async () => {
+    const s = await startServer();
+    const run = runHook(s.sock);
+    await s.nextPending();
+    await s.server.stop();
+    expect((await run).out).toBe('');
+    expect(fs.existsSync(s.sock)).toBe(false);
+  });
+
+  it('returns at once with nothing when no CodeV listens', async () => {
+    const r = await runHook(path.join(tmp, 'nobody.sock'));
+    expect(r).toMatchObject({ code: 0, out: '' });
+    expect(r.ms).toBeLessThan(1500);
+  });
+
+  it('returns at once with nothing on a socket file nobody listens on (CodeV crashed)', async () => {
+    // A process that listens and is then killed leaves its socket file.
+    const sock = path.join(tmp, 'crashed.sock');
+    const child = spawn(process.execPath, [
+      '-e',
+      `require('net').createServer().listen(${JSON.stringify(sock)}, () => console.log('up'))`,
+    ]);
+    await new Promise<void>((r) => child.stdout.once('data', () => r()));
+    child.kill('SIGKILL');
+    await new Promise((r) => child.once('exit', r));
+    expect(fs.lstatSync(sock).isSocket()).toBe(true);
+    const r = await runHook(sock);
+    expect(r).toMatchObject({ code: 0, out: '' });
+    expect(r.ms).toBeLessThan(1500);
+  });
+
+  it('a request that is not a PermissionRequest gets nothing', async () => {
+    const s = await startServer();
+    const r = await runHook(s.sock, JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'a', tool_name: 'B' }));
+    expect(r.out).toBe('');
+    expect(s.views.every((v) => v.length === 0)).toBe(true);
+    await s.server.stop();
+  });
+
+  it('a hook killed while waiting ends its request', async () => {
+    const s = await startServer();
+    const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: s.sock } });
+    p.stdin.end(hookInput());
+    await s.nextPending();
+    p.kill('SIGKILL');
+    for (let i = 0; i < 50 && s.broker.list().length > 0; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(s.broker.list()).toHaveLength(0);
+    await s.server.stop();
+  });
+});
+
+describe('the socket directory', () => {
+  it('is made 0700 and refused when it is a symlink', () => {
+    const dir = path.join(tmp, 'd');
+    prepareSocketDir(dir);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    const link = path.join(tmp, 'l');
+    fs.symlinkSync(dir, link);
+    expect(() => prepareSocketDir(link)).toThrow(/not a directory/);
+  });
+
+  it('gives a test instance its own socket, never the installed app’s', () => {
+    expect(permissionSocketPath(null, '/d')).toBe('/d/codev.sock');
+    expect(permissionSocketPath('test', '/d')).toBe('/d/codev-test.sock');
+    expect(permissionSocketPath('../x', '/d')).toBe('/d/codev-___x.sock');
+  });
+});
+
+describe('settings.json registration', () => {
+  const settingsAt = (name: string, body?: object) => {
+    const p = path.join(tmp, name);
+    if (body) fs.writeFileSync(p, JSON.stringify(body));
+    return p;
+  };
+  const read = (p: string) => JSON.parse(fs.readFileSync(p, 'utf-8'));
+
+  it('adds one PermissionRequest entry beside other hooks, idempotently', () => {
+    const other = { type: 'command', command: '/other/tool.sh' };
+    const a = settingsAt('a.json', {
+      model: 'x',
+      hooks: { PermissionRequest: [{ matcher: '', hooks: [other] }] },
+    });
+    const b = settingsAt('b.json'); // no file yet
+    installPermissionHookAt(script, [a, b]);
+    installPermissionHookAt(script, [a, b]);
+    const sa = read(a);
+    expect(sa.model).toBe('x');
+    expect(sa.hooks.PermissionRequest).toEqual([
+      { matcher: '', hooks: [other] },
+      { matcher: '', hooks: [{ type: 'command', command: script, timeout: HOOK_TIMEOUT_SEC }] },
+    ]);
+    expect(isPermissionHookRegistered(b, script)).toBe(true);
+    expect(fs.statSync(script).mode & 0o111).not.toBe(0);
+  });
+
+  it('removes only its own entry and leaves other tools alone', () => {
+    const other = { type: 'command', command: '/other/tool.sh' };
+    const a = settingsAt('a.json', {
+      hooks: { PermissionRequest: [{ matcher: '', hooks: [other] }] },
+    });
+    installPermissionHookAt(script, [a]);
+    expect(removePermissionHookAt(script, [a])).toBe(true);
+    expect(read(a).hooks.PermissionRequest).toEqual([{ matcher: '', hooks: [other] }]);
+    expect(isPermissionHookRegistered(a, script)).toBe(false);
+  });
+
+  it('drops an emptied hooks object, and leaves a file it cannot parse untouched', () => {
+    const a = settingsAt('a.json', { theme: 'dark' });
+    installPermissionHookAt(script, [a]);
+    removePermissionHookAt(script, [a]);
+    expect(read(a)).toEqual({ theme: 'dark' });
+    const bad = path.join(tmp, 'bad.json');
+    fs.writeFileSync(bad, '{ not json');
+    expect(() => installPermissionHookAt(script, [bad])).toThrow();
+    expect(fs.readFileSync(bad, 'utf-8')).toBe('{ not json');
+  });
+});
