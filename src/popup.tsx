@@ -2,7 +2,7 @@
 import Button from '@atlaskit/button';
 import Popup from '@atlaskit/popup';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { closeAppClick, openFolderSelector } from './switcher-ui';
+import { closeAppClick, openFolderSelector } from './switcher/electron-actions';
 import {
   DEFAULT_SESSION_PREVIEW,
   SessionPreviewSettings,
