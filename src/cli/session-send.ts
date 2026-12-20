@@ -137,7 +137,9 @@ export interface CodexThread {
 export const codexAddress = (h: CodexHome, threadId: string): string =>
   h.unregistered ? `codex:home=${h.home}:${threadId}` : `codex:${h.label}/${threadId}`;
 
-const isUuidPrefix = (s: string): boolean => /^[0-9a-f-]{4,}$/i.test(s);
+// Four or more hex digits, hyphens allowed between them: `----` is not a prefix.
+const isUuidPrefix = (s: string): boolean =>
+  /^[0-9a-f-]+$/i.test(s) && s.replace(/-/g, '').length >= 4;
 
 /** Threads `spec` names: an exact id, else a unique id prefix or names (case ignored). Pure. */
 export const matchThreads = (spec: string, threads: CodexThread[]): CodexThread[] => {
@@ -561,7 +563,9 @@ codev session threads [--codex <label>] [--home <dir>] [--pretty]
   codex:<label>/<thread>               a running thread in that Codex account's home
   codex:<thread>                       id, id prefix or thread name, any home
   codex:<folder>                       the one running thread in that folder, in the
-                                       Codex account codev account codex which picks
+                                       Codex account the account rule picks for it
+                                       (as codev account codex which does, but for the
+                                       Claude account this command runs under)
   codex:home=<CODEX_HOME>:<thread>     a home CodeV's registry does not list
 
 Claude: written to the session's peer socket; it arrives as a message from
@@ -578,7 +582,8 @@ export const parseSendArgs = (
   args: string[],
 ):
   | { target: string; text: string[]; steer: boolean; noReply: boolean; pretty: boolean; fromName?: string; stdin: boolean }
-  | { error: string } => {
+  | { help: true }
+  | { error: string; pretty: boolean } => {
   let steer = false;
   let noReply = false;
   let pretty = false;
@@ -595,15 +600,24 @@ export const parseSendArgs = (
     else if (a === '--pretty') pretty = true;
     else if (a === '--from-name' || a.startsWith('--from-name=')) {
       const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i];
-      if (!v) return { error: '--from-name needs a value' };
+      if (!v) return { error: '--from-name needs a value', pretty };
       fromName = v;
-    } else if (isFlag(a)) return { error: `unknown option ${a}` };
-    else pos.push(a);
+    } else if (pos.length === 0 && (a === '--help' || a === '-h')) {
+      // Only before the target: `send bob fix it with -h` is text, not help.
+      return { help: true };
+    } else if (pos.length === 0 && (isFlag(a) || (a.startsWith('-') && a !== '-'))) {
+      return { error: `unknown option ${a}`, pretty };
+    } else {
+      // After the target, an unknown option-like word is part of the text.
+      pos.push(a);
+    }
   }
   const [target, ...text] = pos;
-  if (!target) return { error: 'give a target and the text' };
+  if (!target) return { error: 'give a target and the text', pretty };
   const stdin = text.length === 1 && text[0] === '-';
-  if (!stdin && text.join(' ').trim() === '') return { error: 'give the text to send (or - to read stdin)' };
+  if (!stdin && text.join(' ').trim() === '') {
+    return { error: 'give the text to send (or - to read stdin)', pretty };
+  }
   return { target, text: stdin ? [] : text, steer, noReply, pretty, fromName, stdin };
 };
 
@@ -648,19 +662,24 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   const pretty = args.includes('--pretty');
   let label: string | undefined;
   let home: string | undefined;
+  const usage = SEND_USAGE.split('\n')[2];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--pretty') continue;
+    if (a === '--help' || a === '-h') {
+      deps.out(SEND_USAGE);
+      return 0;
+    }
     if (a === '--codex' || a === '--home') {
       const v = args[++i];
       if (!v) {
-        deps.err(`threads: ${a} needs a value`);
+        deps.err(`threads: ${a} needs a value\n\nUsage: ${usage}`);
         return 2;
       }
       if (a === '--codex') label = v;
       else home = v;
     } else {
-      deps.err(`threads: unexpected argument "${a}"`);
+      deps.err(`threads: unexpected argument "${a}"\n\nUsage: ${usage}`);
       return 2;
     }
   }
@@ -693,7 +712,12 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
 /** `codev session send …` */
 export const runSendCli = async (args: string[], deps: SendDeps): Promise<number> => {
   const p = parseSendArgs(args);
-  const pretty = args.includes('--pretty');
+  if ('help' in p) {
+    deps.out(SEND_USAGE);
+    return 0;
+  }
+  // The parsed flag: a `--pretty` after `--` is message text.
+  const pretty = p.pretty;
   const fail = (code: number, message: string, extra: Record<string, unknown> = {}): number => {
     deps.err(pretty ? message : JSON.stringify({ error: message, ...extra }));
     return code;
@@ -732,7 +756,10 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     deps.codexReplyCommand || undefined,
   );
   const done = (route: string, to: Record<string, unknown>, note: string): number => {
-    const result = { delivered: true, route, to, messageId, from: sender, note };
+    // `sent`, not "delivered": for Claude it means the line reached the
+    // session's socket (a session may still hold or refuse it); for Codex,
+    // that the daemon or `codex queue` accepted it.
+    const result = { sent: true, route, to, messageId, from: sender, note };
     deps.out(pretty ? `✓ ${note}` : JSON.stringify(result));
     return 0;
   };
@@ -774,7 +801,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}`);
     }
     return done('claude-peer', { kind: 'claude', name: label, sendTo: `uds:${socketPath}` },
-      `delivered to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user)`);
+      `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
   }
 
   // --- Codex ----------------------------------------------------------------

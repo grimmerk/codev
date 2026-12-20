@@ -205,7 +205,7 @@ memoryChanges (show only, when memsaga is set up): how many commits memsaga
 Options: a value that starts with a dash is written --option=<value>.
 
 Sending (send, threads):
-${SEND_USAGE.split('\n').slice(3).join('\n')}
+${SEND_USAGE}
 
 Exit status: 0 found · 1 nothing matched or not available · 2 ambiguous or bad usage`;
 
@@ -920,7 +920,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
   }
-  if ((cmd === 'send' || cmd === 'threads') && !rest.includes('--help') && !rest.includes('-h')) {
+  if (cmd === 'send' || cmd === 'threads') {
+    // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
+    // message's text is text, which only send's own parser can tell).
     return fail(2, `${cmd} runs asynchronously: call runSendMain`);
   }
   let flags: Map<string, string | true>;
@@ -1554,8 +1556,11 @@ export const reachableCodexHomes = (): CodexHome[] => {
 
 /**
  * The Claude account the caller runs under: the registry account whose
- * config dir CLAUDE_CONFIG_DIR names, else the default account — the same
- * label `codev account codex which` starts from.
+ * config dir CLAUDE_CONFIG_DIR names, else the default account. This is
+ * where `send` differs from `codev account codex which`, which takes
+ * `--account` and otherwise the default: run from a session of another
+ * Claude account, `send` applies that account's `defaultCodex`, as a launch
+ * of that account would. The rule itself (codexChoiceForLaunch) is shared.
  */
 const callerClaudeLabel = (): string | undefined => {
   try {
@@ -1625,7 +1630,7 @@ export const runSessionMain = (argv: string[]): number => {
     if (e.code === 'EPIPE') process.exit(0);
   });
   const sub = argv[0] === 'session' ? argv[1] : argv[0];
-  if ((sub === 'send' || sub === 'threads') && !argv.includes('--help') && !argv.includes('-h')) {
+  if (sub === 'send' || sub === 'threads') {
     runSendMain(argv).then(
       (c) => {
         process.exitCode = c;

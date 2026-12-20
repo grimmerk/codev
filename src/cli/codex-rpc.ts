@@ -190,13 +190,15 @@ export const connectCodexRpc = (
       });
     };
     const onMessage = (text: string): void => {
-      let msg: { id?: unknown; result?: unknown; error?: { message?: string; code?: number } };
+      let msg: { id?: unknown; method?: unknown; result?: unknown; error?: { message?: string; code?: number } };
       try {
         msg = JSON.parse(text);
       } catch {
         return;
       }
-      if (typeof msg.id !== 'number') return; // a notification or a server request
+      // A notification has no id; a server-initiated request has an id AND a
+      // method, and its id may equal one of ours — neither is a response.
+      if (typeof msg.id !== 'number' || msg.method !== undefined) return;
       const p = pending.get(msg.id);
       if (!p) return;
       pending.delete(msg.id);

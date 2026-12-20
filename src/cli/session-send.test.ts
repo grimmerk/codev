@@ -93,6 +93,11 @@ describe('matchThreads / pickThread', () => {
     expect(matchThreads('ART BOT', threads)).toHaveLength(2);
   });
 
+  it('a prefix needs four hex digits: hyphens alone match nothing', () => {
+    expect(matchThreads('----', threads)).toEqual([]);
+    expect(matchThreads('0-1-9-b', threads).map((t) => t.id).sort()).toEqual([ID_A, ID_B, ID_C].sort());
+  });
+
   it('prefers the home the account rule picks for a bare name', () => {
     const p = pickThread({ kind: 'codex', thread: 'art bot' }, threads, WORK, '/');
     expect(p.ok && p.thread.id).toBe(ID_B);
@@ -219,7 +224,18 @@ describe('parseSendArgs', () => {
     });
     expect(parseSendArgs(['t', '-'])).toMatchObject({ stdin: true });
     expect(parseSendArgs(['t'])).toHaveProperty('error');
-    expect(parseSendArgs(['t', 'x', '--bogus'])).toHaveProperty('error');
+    expect(parseSendArgs(['--bogus', 't', 'x'])).toHaveProperty('error');
+  });
+
+  it('-h / --help is help only before the target; after it, option-like words are text', () => {
+    expect(parseSendArgs(['--help'])).toEqual({ help: true });
+    expect(parseSendArgs(['-h', 'bob'])).toEqual({ help: true });
+    expect(parseSendArgs(['bob', 'fix', 'it', 'with', '-h'])).toMatchObject({ target: 'bob', text: ['fix', 'it', 'with', '-h'] });
+    expect(parseSendArgs(['bob', 'use', '--force'])).toMatchObject({ text: ['use', '--force'] });
+  });
+
+  it('a --pretty after -- is text, not the output flag', () => {
+    expect(parseSendArgs(['bob', '--', 'say', '--pretty'])).toMatchObject({ pretty: false, text: ['say', '--pretty'] });
   });
 });
 
@@ -306,7 +322,7 @@ describe('runSendCli routing', () => {
     const text = (start?.params.input as { text: string }[])[0].text;
     expect(text.split('\n')[1]).toBe('make an image');
     expect(methodsTo(w, MAIN.home)).toEqual([]); // the caller's preferred home is not used
-    expect(JSON.parse(d.outLines[0]).route).toBe('codex-turn-start');
+    expect(JSON.parse(d.outLines[0])).toMatchObject({ sent: true, route: 'codex-turn-start' });
   });
 
   it('busy thread → codex queue on the thread’s home; nothing started or steered', async () => {
@@ -443,6 +459,30 @@ describe('the reply command a Codex receiver gets', () => {
   });
 });
 
+describe('runSendCli help', () => {
+  it('prints usage and sends nothing for --help before the target', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const d = fakeDeps(w);
+    expect(await runSendCli(['--help'], d)).toBe(0);
+    expect(d.outLines[0]).toContain('codev session send <target>');
+    expect(w.calls).toEqual([]);
+  });
+
+  it('a --pretty after -- is sent as text and the answer stays JSON', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const d = fakeDeps(w);
+    expect(await runSendCli([`codex:main/${ID_A}`, '--', 'say', '--pretty'], d)).toBe(0);
+    expect(JSON.parse(d.outLines[0]).sent).toBe(true);
+  });
+
+  it('sends a text that contains -h', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    expect(await runSendCli([`codex:main/${ID_A}`, 'fix', 'it', 'with', '-h'], fakeDeps(w))).toBe(0);
+    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    expect(text.split('\n')[1]).toBe('fix it with -h');
+  });
+});
+
 describe('runThreadsCli', () => {
   it('lists running threads per home with the address send takes', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' }, [ID_B]: { home: WORK, status: 'active' } });
@@ -497,6 +537,8 @@ describe('codex-rpc', () => {
           if (msg.method === 'initialize') reply({ id: msg.id, result: { codexHome: '/h/fake' } });
           if (msg.method === 'thread/loaded/list') {
             reply({ method: 'thread/status/changed', params: {} }); // a notification first
+            // A server-initiated request whose id equals the client's pending one.
+            reply({ id: msg.id, method: 'item/commandExecution/requestApproval', params: {} });
             reply({ id: msg.id, result: { data: ['t1'], nextCursor: null } });
           }
           if (msg.method === 'boom') reply({ id: msg.id, error: { code: -1, message: 'nope' } });
@@ -504,13 +546,14 @@ describe('codex-rpc', () => {
       });
     });
     await new Promise<void>((r) => server.listen(sockPath, r));
+    let rpc: CodexRpc | null = null;
     try {
-      const rpc = await connectCodexRpc(sockPath, { timeoutMs: 2000 });
+      rpc = await connectCodexRpc(sockPath, { timeoutMs: 2000 });
       expect(rpc.info.codexHome).toBe('/h/fake');
       expect(await rpc.request('thread/loaded/list', {})).toEqual({ data: ['t1'], nextCursor: null });
       await expect(rpc.request('boom', {})).rejects.toThrow('nope');
-      rpc.close();
     } finally {
+      rpc?.close();
       server.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }

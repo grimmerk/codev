@@ -115,7 +115,7 @@ codev session threads [--codex <label>] [--home <dir>] [--pretty]
  └────────────────────────────────────────────────┘   └────────────────────────────────────────────────┘
 ```
 
-Output is one JSON object (`delivered`, `route`, `to`, `messageId`, `from`, `note`), or a one-line `✓ …` with `--pretty`. Exit status: 0 delivered · 1 not found / not running / refused / I/O error · 2 bad usage or ambiguous.
+Output is one JSON object (`sent`, `route`, `to`, `messageId`, `from`, `note`) — `sent`, not "delivered": for Claude the line reached the socket (the session may still hold or refuse it), for Codex the daemon or `codex queue` accepted it. With `--pretty`, a one-line `✓ …` instead. Exit status: 0 sent · 1 not found / not running / refused / I/O error · 2 bad usage or ambiguous.
 
 ## 5. Delivery into Claude Code
 
@@ -131,7 +131,7 @@ The line written is the shape Claude Code itself writes (measured in the 2026-12
 
 **It can never approve anything.** Claude Code documents that a peer message cannot answer a permission prompt; a session blocked on a prompt holds it until the user responds (also Concord's measurement, § 3). CodeV adds nothing that could change that.
 
-**Permission-mode hold.** A receiver whose `crossSessionInbound` is `hold` (the behaviour of sessions in a bypass permission mode) keeps the message for its user's approval and may let it expire; `refuse` drops it. The socket write succeeds either way, so `delivered: true` means "in the inbox", not "read". The note in the output says so.
+**Permission-mode hold.** A receiver whose `crossSessionInbound` is `hold` (the behaviour of sessions in a bypass permission mode) keeps the message for its user's approval and may let it expire; `refuse` drops it. The socket write succeeds either way, so `sent: true` means "in the inbox", not "read". The note in the output says so.
 
 **Not running?** A stopped session has no socket. `send` refuses and points to `codev session show`'s `oneTurnCommand`, which runs one more turn in it.
 
@@ -186,7 +186,11 @@ A Codex thread answers by running `codev session send <claude target> "…"` fro
 
 ## 9. Which Codex account
 
-When a Codex target names no account — `codex:<folder>`, or `codex:<thread>` by name — the preferred home is chosen by `codexChoiceForLaunch` (`src/cli/codex-launch.ts`), the same function behind `codev account codex which` and the `claude` launch: `--codex` override, then the work-organisation rule on the folder's git remotes, then the caller's Claude account's `defaultCodex`. The caller's Claude account is the registry account whose folder `CLAUDE_CONFIG_DIR` names, else the default account. There is no second copy of the rule. For a folder target, only that home is searched; for a bare thread name, a match in that home wins over matches elsewhere, and matches only elsewhere must be unique.
+When a Codex target names no account — `codex:<folder>`, or `codex:<thread>` (an id, an id prefix or a name) — the preferred home is chosen by `codexChoiceForLaunch` (`src/cli/codex-launch.ts`), the same function behind `codev account codex which` and the `claude` launch: the work-organisation rule on the folder's git remotes, then the caller's Claude account's `defaultCodex` (`send` has no `--codex` override; name the account in the target instead). There is no second copy of the rule.
+
+One difference from `which`, on purpose: the caller's Claude account is the registry account whose folder `CLAUDE_CONFIG_DIR` names, else the default account, while `which` takes `--account` and otherwise the default. Run from a session of a non-default Claude account, `send` therefore applies that account's `defaultCodex`, as a launch of that account would; `codev account codex which --account <label> <folder>` shows the same answer.
+
+For a folder target, only the preferred home is searched; for a bare thread, a match in that home wins over matches elsewhere, and matches only elsewhere must be unique.
 
 ## 10. Limits and out of scope
 
