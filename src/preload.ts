@@ -28,8 +28,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('codex-accounts-remove', label),
   setDefaultCodex: (claudeLabel: string, codexLabel: string | null) =>
     ipcRenderer.invoke('codex-accounts-set-default', claudeLabel, codexLabel),
-  setCodexOrg: (org: string, codexLabel: string | null) =>
-    ipcRenderer.invoke('codex-accounts-set-org', org, codexLabel),
+  setCodexOrg: (org: string, codexLabel: string | null, enforce?: boolean) =>
+    ipcRenderer.invoke('codex-accounts-set-org', org, codexLabel, enforce),
   setAccountShareMemory: (label: string, on: boolean) =>
     ipcRenderer.invoke('accounts-share-memory', label, on),
   getAccountShareStatus: (label: string) =>

@@ -131,20 +131,32 @@ The home is exported for the default `~/.codex` too: it is the same folder Codex
 
 ### 5.1 The rule
 
-When a Claude Code session is launched, its Codex account is chosen in this order:
+The order of precedence (issue #265), first match wins:
 
-| Step | Source | Example |
+| # | Situation | Codex account used | Where it can apply |
+|---|---|---|---|
+| 1 | The repository matches an **enforced** work-organisation rule | the rule's account — nothing overrides it | launch, resume, patched plugin |
+| 2 | A plugin command has an explicit per-command `--codex X` | X | patched plugin only (§5.5) |
+| 3 | The repository matches an ordinary work-organisation rule | the rule's account | launch, resume, patched plugin |
+| 4 | The session was launched with `--codex X` (or `--codex=X`, first argument after the Claude account) | X — the session default | launch (and so every command in the session that rows 1–3 do not catch) |
+| 5 | none of the above | the Claude account's `defaultCodex`, else the inherited `CODEX_HOME` | launch, resume |
+
+- **Work-organisation rule (org rule):** "a repository whose git remote is owned by organisation X uses Codex account Y" — `codev account codex org <org> <label>`. A rule is found on the first remote of the repository (`origin` first, then the others) whose owner is mapped in `codexOrgs`. The owner is the first path segment after the host, compared in lower case; `acme-tools` does not match `acme`. A folder that is not a repository (for example `~/git`) matches no rule.
+- **Enforced rule:** an org rule with `--enforce` (a checkbox in Settings); stored as the owner in `codexEnforcedOrgs`. **New rules are not enforced.** Setting a rule again without `--enforce` turns enforcement off.
+- **Why a launch-time `--codex` sits below ordinary org rules:** it lasts the whole session, so a session started for a personal project that later moves (`cd`) into a work repository would otherwise silently use the personal account there. A per-command `--codex` is a deliberate choice for one command in one repository, and the patched plugin's first output line names the account and the reason.
+- An unknown label in `--codex` or a per-command `--codex` is refused (the launcher returns status 2, the CLI exits 1), whichever row would win, so a typo is never silent. A `defaultCodex` or rule that names a removed Codex account is skipped; removing or renaming an account also updates every reference to it.
+
+Resulting combinations — example: personal account `main`, work account `ff`, rule `acme → ff`:
+
+| Repository | Use `main` | Use `ff` |
 |---|---|---|
-| ① | An explicit `--codex <label>` (or `--codex=<label>`) as the **first** argument after the Claude account (a patched plugin's per-command check puts ② first, see below) | `claude main --codex work -r`, or `claude --codex work` for the default Claude account |
-| ② | The work-organisation rule: the first remote of the project's git repository (`origin` first, then the others) whose owner is mapped in `codexOrgs` | `git@github.com:acme/service.git` with `acme → work` |
-| ③ | The Claude account's `defaultCodex` | `main → main` |
-| ④ | Nothing: `CODEX_HOME` is left as the shell has it | |
-
-The owner is the first path segment after the host, compared in lower case; `acme-tools` does not match `acme`. A folder that is not a repository (for example `~/git`) skips ②. A `defaultCodex` or rule that names a removed Codex account is skipped; removing or renaming an account also updates every reference to it.
+| personal repository | yes (default in a `main` Claude session; `--codex main` elsewhere) | yes (default in an `ff` Claude session; `--codex ff` elsewhere) |
+| `acme` repository, ordinary rule | only with a per-command `--codex main` (patched plugin) | yes (default) |
+| `acme` repository, enforced rule | no | yes |
 
 The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so everything inside the session inherits it: the Bash tool, codex-plugin-cc, hooks (including the plugin's Stop and SessionEnd hooks) and MCP servers. It is **not** written through `CLAUDE_ENV_FILE`: hooks do not see that file, so the plugin's hooks would use a different account from its commands.
 
-**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. With the per-command check of a patched Codex plugin (§5.5; a local patch, not part of CodeV or of the published plugin), each plugin command that goes through the patch re-checks the repository it runs on, and a work-organisation repository uses its work account, even over an explicit `--codex` — for those commands step ② of the table above comes before step ①; the launch account then applies only where no work organisation matches. Anything else in the session (the Bash tool running `codex` itself, an unpatched plugin) keeps the launch account.
+**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (row 5) that later works in a work repository keeps the account it started with. A patched Codex plugin (§5.5; a local patch, not part of CodeV or of the published plugin) applies rows 1–3 again for each of its commands, on the repository the command runs on, and falls back to the session's `CODEX_HOME` (rows 4–5). Anything else in the session (the Bash tool running `codex` itself, an unpatched plugin) keeps the launch account.
 
 ### 5.2 Where the rule runs
 
@@ -153,9 +165,9 @@ The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so e
 | `claude <account> …`, `claude-<account> …`, bare `claude …` in a terminal | The generated shell functions (`_codev_codex_pick`, `_codev_codex_org_home`, `_codev_run` in `accounts.sh`) |
 | CodeV's ⌥⌘+Enter launch under a picked account | `launchNewClaudeSession` (`src/claude-session-utility.ts`), which bypasses the shell dispatcher and so applies the rule itself (`src/cli/codex-launch.ts`) |
 | CodeV's ⌘+Enter launch (no account picked) | Bare `claude` in the terminal → the shell functions |
-| Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `codexHomeForLaunch`, recomputed by steps ②–④ for the session's account and project |
+| Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `codexHomeForLaunch`, recomputed by rows 1, 3 and 5 for the session's account and project |
 
-The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the steps and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
+The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the rows and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
 
 D2 — the shell side of one launch:
 
@@ -163,7 +175,9 @@ D2 — the shell side of one launch:
 claude main --codex work -r
   ① dispatcher: "main" is a Claude account → shift
   ② _codev_codex_pick main --codex work -r
-       first argument is --codex → _codev_cx_home=<work home>, _codev_cx_shift=2
+       first argument is --codex → known label, remembered as the session default
+       (_codev_cx_shift=2); then a work-organisation rule for this folder, if any,
+       wins (rows 1, 3); otherwise _codev_cx_home=<work home> (row 4)
   ③ shift 2 → args are now: -r
   ④ _codev_run env -u CLAUDE_CONFIG_DIR claude -r
        → CODEX_HOME=<work home> env -u CLAUDE_CONFIG_DIR claude -r
@@ -173,7 +187,7 @@ An unknown `--codex` label prints `codev: no Codex account '<label>' (known: …
 
 ### 5.3 Limits
 
-- An explicit `--codex` is not remembered: a resume recomputes ②–④.
+- An explicit launch `--codex` is not remembered: a resume recomputes rows 1, 3 and 5.
 - CodeV's embedded Term tab and the VS Code extension do not go through either path.
 - When something replaces the `claude` shell function (cmux does), bare `claude` and `claude <account>` in that shell skip the rule; `claude-<account>` still applies it.
 - An inherited `CODEX_ACCESS_TOKEN`, `CODEX_API_KEY` or `OPENAI_API_KEY` beats the home (§3).
@@ -182,16 +196,16 @@ An unknown `--codex` label prints `codev: no Codex account '<label>' (known: …
 
 | Where | What |
 |---|---|
-| `codev account codex default <claude-account> <codex-account>` / `--clear` | Step ③ |
-| `codev account codex org <org> <codex-account>` / `--remove` | Step ② |
-| `codev account codex which [--account A] [--codex C] [--json] [dir]` | Prints the account a launch in `dir` would get, and why; `--json` prints one object `{dir, claudeAccount, account, home, why, org}` for programs |
+| `codev account codex default <claude-account> <codex-account>` / `--clear` | Row 5 |
+| `codev account codex org <org> <codex-account> [--enforce]` / `--remove` | Rows 1 and 3 (enforced with `--enforce`) |
+| `codev account codex which [--account A] [--codex C] [--explicit E] [--json] [dir]` | Prints the account used in `dir`, and why. `--codex`: the session's launch choice (row 4); `--explicit`: a per-command choice (row 2). `--json` prints one object `{dir, claudeAccount, account, home, why, org, enforced}` for programs; `why` is `enforced`, `explicit`, `org`, `launch`, `default` or `none` |
 | Settings → Accounts → Codex accounts | Add / remove Codex accounts, the default per Claude account, work-organisation rules |
 
-Registry fields: `accounts[].defaultCodex` (a Codex label) and `codexOrgs` (lower-case owner → Codex label).
+Registry fields: `accounts[].defaultCodex` (a Codex label), `codexOrgs` (lower-case owner → Codex label) and `codexEnforcedOrgs` (owners whose rule is enforced; a separate list, so a registry written by this build stays readable by builds without it).
 
 ### 5.5 Choosing per command instead of per session
 
-Without it the account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json <folder>`, and when the answer is `why: "org"` runs that command with the work account's `CODEX_HOME` — even over the session's launch account — and otherwise keeps the session's `CODEX_HOME`. It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
+Without it the account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json [--explicit <label>] <folder>` — `--explicit` carries the command's own `--codex <label>` (row 2) — and when the answer is `why` `enforced`, `explicit` or `org` runs that command with that account's `CODEX_HOME`, and otherwise keeps the session's `CODEX_HOME` (rows 4–5). It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
 
 ## 6. Not done, and known limits
 
