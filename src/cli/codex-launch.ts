@@ -28,7 +28,15 @@ export function gitRemotes(dir: string): string[] {
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
   const env = { ...process.env };
-  for (const k of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE']) delete env[k];
+  for (const k of [
+    'GIT_DIR',
+    'GIT_COMMON_DIR',
+    'GIT_WORK_TREE',
+    'GIT_CEILING_DIRECTORIES',
+    'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  ]) {
+    delete env[k];
+  }
   const run = (args: string[]): string => {
     try {
       return execFileSync('git', ['-C', dir, ...args], {

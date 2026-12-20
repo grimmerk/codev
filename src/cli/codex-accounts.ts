@@ -474,7 +474,7 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('  local _u');
     L.push(
       // GIT_DIR and friends would point git at another repository.
-      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git remote -v 2>/dev/null | awk '{print $2}'; } |",
+      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | awk '{print $2}'; } |",
     );
     L.push('  while IFS= read -r _u; do');
     L.push(`    _u=$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')`);

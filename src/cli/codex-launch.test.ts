@@ -46,6 +46,16 @@ describe('gitRemotes', () => {
       if (saved === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = saved;
     }
+    // Nor does a ceiling at the repository root stop a lookup from a subfolder.
+    fs.mkdirSync(path.join(d, 'sub'));
+    const savedC = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = d;
+    try {
+      expect(gitRemotes(path.join(d, 'sub'))[0]).toBe('git@github.com:acme/service.git');
+    } finally {
+      if (savedC === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedC;
+    }
     expect(gitRemotes('')).toEqual([]);
   });
 });

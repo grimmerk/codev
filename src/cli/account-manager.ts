@@ -527,7 +527,9 @@ export function generateAccountsSh(reg: Registry): string {
     }
     L.push('    esac');
     if (codexLabels) {
-      L.push('  elif (( CURRENT == 6 )) && [ "${words[3]}" = "codex" ] && [ "${words[4]}" = "default" ]; then');
+      L.push(
+        '  elif (( CURRENT == 6 )) && [ "${words[3]}" = "codex" ] && [ "${words[4]}" = "default" ]; then',
+      );
       L.push(`    compadd ${codexLabels}`);
     }
     L.push('  fi');
