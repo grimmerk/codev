@@ -212,11 +212,12 @@ let ACTIVE: ModuleSpec[] = MANIFEST;
 let STEP = 'phase 1';
 
 const useTarget = (name: string) => {
-  const t =
-    TARGETS[name] ??
-    fail(
-      `unknown --target ${name} (known: ${Object.keys(TARGETS).join(', ')})`,
-    );
+  // An own key only: `--target toString` must be refused, not inherited.
+  const t = Object.prototype.hasOwnProperty.call(TARGETS, name)
+    ? TARGETS[name]
+    : fail(
+        `unknown --target ${name} (known: ${Object.keys(TARGETS).join(', ')})`,
+      );
   SOURCE = t.source;
   ANCHORS = t.anchors;
   ACTIVE = t.manifest;
