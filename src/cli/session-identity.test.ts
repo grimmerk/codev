@@ -573,6 +573,38 @@ describe('resume command', () => {
     );
   });
 
+  it('puts the Codex account in front of either form when one is chosen', () => {
+    expect(formatResumeCommand(ID_A, null, '', '/Users/dev/.codex')).toBe(
+      `CODEX_HOME='/Users/dev/.codex' env -u CLAUDE_CONFIG_DIR claude --resume ${ID_A}`,
+    );
+    expect(
+      formatResumeCommand(ID_A, '/Users/dev/.claude-work', '', '/Users/dev/.codex-work'),
+    ).toBe(
+      `CODEX_HOME='/Users/dev/.codex-work' CLAUDE_CONFIG_DIR='/Users/dev/.claude-work' command claude --resume ${ID_A}`,
+    );
+  });
+
+  // The prefix must reach the process: run both forms in a real shell.
+  it('the CODEX_HOME prefix reaches claude in both forms', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cx-resume-')));
+    try {
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho "$CODEX_HOME"\n', { mode: 0o755 });
+      for (const cmd of [
+        formatResumeCommand(ID_A, null, '', '/h/a'),
+        formatResumeCommand(ID_A, '/x', '', '/h/a'),
+      ]) {
+        expect(
+          execFileSync('sh', ['-c', cmd], {
+            encoding: 'utf-8',
+            env: { PATH: `${dir}:/usr/bin:/bin` },
+          }),
+        ).toBe('/h/a\n');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('formats the reference on one line', () => {
     expect(formatReference('billing fix', ID_A)).toBe(`billing fix (${ID_A})`);
     expect(formatReference(' two\nlines ', ID_A)).toBe(`two lines (${ID_A})`);

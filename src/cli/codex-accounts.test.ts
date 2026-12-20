@@ -11,12 +11,16 @@ import {
 } from './account-manager';
 import {
   addCodexAccountTo,
+  chooseCodexAccount,
   type CodexRegistryFields,
   findCodexAccount,
   generateCodexSh,
+  remoteOwner,
   removeCodexAccountFrom,
   renameCodexAccountIn,
   resolveCodexHome,
+  setCodexOrgIn,
+  setDefaultCodexIn,
   withRealCodexHomes,
 } from './codex-accounts';
 
@@ -62,6 +66,20 @@ describe('resolveCodexHome — always the realpath', () => {
     fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'alias'));
     expect(resolveCodexHome(path.join(dir, 'alias', 'new', 'home'))).toBe(
       path.join(dir, 'real', 'new', 'home'),
+    );
+  });
+
+  it('follows a symlink before applying `..`', () => {
+    const dir = makeTempDir('codex-home-');
+    fs.mkdirSync(path.join(dir, 'physical', 'child'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'physical', 'home'));
+    fs.symlinkSync(path.join(dir, 'physical', 'child'), path.join(dir, 'alias'));
+    expect(resolveCodexHome(path.join(dir, 'alias') + '/../home')).toBe(
+      path.join(dir, 'physical', 'home'),
+    );
+    // Missing leaf: the same, through the existing part.
+    expect(resolveCodexHome(path.join(dir, 'alias') + '/../new')).toBe(
+      path.join(dir, 'physical', 'new'),
     );
   });
 
@@ -221,7 +239,7 @@ describe('accounts.sh — the Codex section', () => {
         { mode: 0o755 },
       );
       const file = path.join(dir, 'accounts.sh');
-      fs.writeFileSync(file, generateAccountsSh(claudeReg(twoHomes())));
+      fs.writeFileSync(file, generateAccountsSh(claudeReg({ codexAccounts: twoHomes().codexAccounts })));
       const run = (shell: string, script: string, env = {}): string =>
         execFileSync(shell, ['-c', `. "${file}"\n${script}`], {
           encoding: 'utf-8',
@@ -276,6 +294,277 @@ describe('accounts.sh — the Codex section', () => {
         );
       });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stage 2 — which Codex account a Claude launch uses
+// ---------------------------------------------------------------------------
+
+const s2 = (): CodexRegistryFields => ({
+  codexAccounts: [
+    { label: 'main', home: '/Users/someone/.codex' },
+    { label: 'work', home: '/Users/someone/.codex-work' },
+  ],
+  codexOrgs: { acme: 'work' },
+  accounts: [
+    { label: 'main', defaultCodex: 'main' },
+    { label: 'ff', defaultCodex: 'work' },
+    { label: 'bare' },
+  ],
+});
+
+describe('remoteOwner', () => {
+  it('reads the owner of the usual remote forms, lower-cased', () => {
+    expect(remoteOwner('git@github.com:Acme/repo.git')).toBe('acme');
+    expect(remoteOwner('https://github.com/acme/repo')).toBe('acme');
+    expect(remoteOwner('https://user@github.com/acme/repo.git')).toBe('acme');
+    expect(remoteOwner('ssh://git@github.com/acme/repo')).toBe('acme');
+    expect(remoteOwner('git@gitlab.example.com:team-x/sub/repo')).toBe('team-x');
+    // A port belongs to the host, not the owner.
+    expect(remoteOwner('ssh://git@github.com:2222/acme/repo')).toBe('acme');
+    expect(remoteOwner('https://git.example.com:8443/Acme/repo')).toBe('acme');
+    // A local path has no owner, even with a colon in it.
+    expect(remoteOwner('/srv/git/acme/repo.git')).toBe('');
+    expect(remoteOwner('/tmp/mirror:acme/repo.git')).toBe('');
+    expect(remoteOwner('./mirror:acme/repo.git')).toBe('');
+    // An @ in the path is not a user name.
+    expect(remoteOwner('https://github.com/acme/repo@v.git')).toBe('acme');
+  });
+});
+
+describe('chooseCodexAccount', () => {
+  it('an explicit override wins, and an unknown one throws', () => {
+    expect(
+      chooseCodexAccount(s2(), {
+        claudeLabel: 'ff',
+        override: 'main',
+        remotes: ['git@github.com:acme/x'],
+      }),
+    ).toMatchObject({ why: 'override', account: { label: 'main' } });
+    expect(() => chooseCodexAccount(s2(), { override: 'nope' })).toThrow(
+      /No Codex account "nope"/,
+    );
+    expect(() => chooseCodexAccount(s2(), { override: '' })).toThrow(/No Codex account ""/);
+  });
+
+  it('a remote owned by a work organisation beats the account default', () => {
+    expect(
+      chooseCodexAccount(s2(), {
+        claudeLabel: 'main',
+        remotes: ['https://github.com/someone/fork', 'git@github.com:ACME/x.git'],
+      }),
+    ).toMatchObject({ why: 'org', org: 'acme', account: { label: 'work' } });
+  });
+
+  it('falls back to the Claude account default, then to none', () => {
+    const other = ['https://github.com/someone/x'];
+    expect(
+      chooseCodexAccount(s2(), { claudeLabel: 'main', remotes: other }),
+    ).toMatchObject({ why: 'default', account: { label: 'main' } });
+    expect(chooseCodexAccount(s2(), { claudeLabel: 'bare' })).toEqual({
+      account: undefined,
+      why: 'none',
+    });
+    expect(chooseCodexAccount(s2(), { claudeLabel: undefined })).toEqual({
+      account: undefined,
+      why: 'none',
+    });
+  });
+
+  it('does not match an owner that only starts with an organisation name', () => {
+    expect(
+      chooseCodexAccount(s2(), {
+        claudeLabel: 'bare',
+        remotes: ['git@github.com:acme-tools/x'],
+      }).why,
+    ).toBe('none');
+  });
+});
+
+describe('references follow remove and rename', () => {
+  it('removing a Codex account clears defaults and rules that named it', () => {
+    const reg = s2();
+    removeCodexAccountFrom(reg, 'work');
+    expect(reg.accounts?.find((a) => a.label === 'ff')?.defaultCodex).toBeUndefined();
+    expect(reg.codexOrgs).toEqual({});
+    expect(reg.accounts?.find((a) => a.label === 'main')?.defaultCodex).toBe('main');
+  });
+
+  it('renaming carries defaults and rules to the new label', () => {
+    const reg = s2();
+    renameCodexAccountIn(reg, 'work', 'job');
+    expect(reg.accounts?.find((a) => a.label === 'ff')?.defaultCodex).toBe('job');
+    expect(reg.codexOrgs).toEqual({ acme: 'job' });
+  });
+
+  it('setDefaultCodexIn / setCodexOrgIn refuse unknown labels and bad org names', () => {
+    expect(() => setDefaultCodexIn(s2(), 'nope', 'main')).toThrow(/No Claude account/);
+    expect(() => setDefaultCodexIn(s2(), 'main', 'nope')).toThrow(/No Codex account/);
+    expect(() => setCodexOrgIn(s2(), 'a b', 'main')).toThrow(/Invalid organisation/);
+    expect(() => setCodexOrgIn(s2(), 'x;y', 'main')).toThrow(/Invalid organisation/);
+    const reg = s2();
+    setCodexOrgIn(reg, 'Other-Org', 'main');
+    expect(reg.codexOrgs).toEqual({ acme: 'work', 'other-org': 'main' });
+    setCodexOrgIn(reg, 'acme', undefined);
+    expect(reg.codexOrgs).toEqual({ 'other-org': 'main' });
+    // An inherited property name is not a rule.
+    expect(() => setCodexOrgIn(reg, 'toString', undefined)).toThrow(/No work-organisation rule/);
+  });
+});
+
+describe('the generated claude launchers choose the Codex account (real shells)', () => {
+  const HOME_ = os.homedir();
+  const reg = (): Registry => ({
+    version: 1,
+    defaultAccount: 'main',
+    accounts: [
+      {
+        label: 'main',
+        dir: path.join(HOME_, '.claude'),
+        identityFile: path.join(HOME_, '.claude.json'),
+        configDirEnv: null,
+        isAnchor: true,
+        defaultCodex: 'main',
+      },
+      {
+        label: 'ff',
+        dir: path.join(HOME_, '.claude-ff'),
+        identityFile: path.join(HOME_, '.claude-ff', '.claude.json'),
+        configDirEnv: path.join(HOME_, '.claude-ff'),
+        isAnchor: false,
+      },
+    ],
+    codexAccounts: s2().codexAccounts,
+    codexOrgs: { acme: 'work' },
+  });
+
+  const setup = (r: Registry = reg()) => {
+    const dir = makeTempDir('codex-launch-');
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, 'claude'),
+      // One [..] per argument, so a split or joined argument shows.
+      '#!/bin/sh\nprintf "codex=%s config=%s args=" "${CODEX_HOME:-unset}" "${CLAUDE_CONFIG_DIR:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
+      { mode: 0o755 },
+    );
+    const file = path.join(dir, 'accounts.sh');
+    fs.writeFileSync(file, generateAccountsSh(r));
+    const repo = (url?: string): string => {
+      const d = fs.mkdtempSync(path.join(dir, 'repo-'));
+      execFileSync('git', ['init', '-q', d]);
+      if (url) execFileSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
+      return d;
+    };
+    const run = (shell: string, cwd: string, script: string, env = {}) =>
+      execFileSync(shell, ['-c', `. "${file}"\n${script}`], {
+        cwd,
+        encoding: 'utf-8',
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    return { dir, repo, run };
+  };
+
+  for (const shell of ['zsh', 'bash']) {
+    it(`${shell}: the account default outside a work repository`, () => {
+      const { dir, run } = setup();
+      expect(run(shell, dir, 'claude -r')).toBe(
+        'codex=/Users/someone/.codex config=unset args=[-r]\n',
+      );
+      // No default on ff and no rule: CODEX_HOME is left as inherited.
+      expect(run(shell, dir, 'claude ff', { CODEX_HOME: '/inherited' })).toBe(
+        // accounts.sh spells the dir $HOME-relative; HOME is the temp dir.
+        `codex=/inherited config=${path.join(dir, '.claude-ff')} args=\n`,
+      );
+    });
+
+    it(`${shell}: a work-organisation remote picks the work account`, () => {
+      const { repo, run } = setup();
+      const r = repo('git@github.com:Acme/service.git');
+      expect(run(shell, r, 'claude-main hi')).toBe(
+        'codex=/Users/someone/.codex-work config=unset args=[hi]\n',
+      );
+      fs.mkdirSync(path.join(r, 'sub'));
+      expect(run(shell, path.join(r, 'sub'), 'claude ff')).toMatch(
+        /^codex=\/Users\/someone\/\.codex-work /,
+      );
+    });
+
+    it(`${shell}: --codex overrides, is not passed on, and refuses an unknown label`, () => {
+      const { dir, repo, run } = setup();
+      const r = repo('https://github.com/acme/service');
+      expect(run(shell, r, 'claude ff --codex main -r')).toBe(
+        `codex=/Users/someone/.codex config=${path.join(dir, '.claude-ff')} args=[-r]\n`,
+      );
+      expect(run(shell, r, 'claude --codex=work "a b"')).toBe(
+        'codex=/Users/someone/.codex-work config=unset args=[a b]\n',
+      );
+      // Only as the first argument: a later --codex is Claude's.
+      expect(run(shell, r, 'claude main -p --codex main')).toBe(
+        'codex=/Users/someone/.codex-work config=unset args=[-p][--codex][main]\n',
+      );
+      expect(run(shell, r, 'claude --codex nope; echo "status:$?"')).toBe(
+        'status:2\n',
+      );
+      expect(run(shell, r, 'claude main --codex; echo "status:$?"')).toBe(
+        'status:2\n',
+      );
+    });
+  }
+
+  // The shell computes the remote owner with parameter expansions; the
+  // TypeScript side with remoteOwner. Same URL, same answer, in both shells.
+  it('the shell and remoteOwner agree on the owner of every remote form', () => {
+    const urls = [
+      'git@github.com:Acme/repo.git',
+      'https://github.com/acme/repo',
+      'https://user@github.com/ACME/repo.git',
+      'ssh://git@github.com/acme/repo',
+      'git@gitlab.example.com:team-x/sub/repo',
+      'https://github.com/acme-tools/repo',
+      'ssh://git@github.com:2222/acme/repo',
+      'https://git.example.com:8443/acme/repo.git',
+      'https://github.com/acme/repo@v.git',
+    ];
+    for (const url of urls) {
+      const owner = remoteOwner(url);
+      const r = reg();
+      r.codexOrgs = { [owner]: 'work' };
+      const { repo, run } = setup(r);
+      const d = repo(url);
+      for (const shell of ['zsh', 'bash']) {
+        expect(run(shell, d, '_codev_codex_org_home'), `${shell} ${url}`).toBe(
+          '/Users/someone/.codex-work\n',
+        );
+      }
+    }
+  });
+
+  it('the shell finds no owner in a local path with a colon, like remoteOwner', () => {
+    const { repo, run } = setup();
+    const d = repo('/tmp/mirror:acme/repo.git');
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, d, '_codev_codex_org_home')).toBe('');
+    }
+  });
+
+  it('the shell ignores an inherited GIT_DIR pointing at another repository', () => {
+    const { repo, run } = setup();
+    const other = repo('https://github.com/acme/other');
+    const mine = repo('https://github.com/someone/mine');
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, mine, '_codev_codex_org_home', { GIT_DIR: path.join(other, '.git') })).toBe('');
+    }
+  });
+
+  it('adds no Codex step to the launchers when no Codex account exists', () => {
+    const r = reg();
+    delete r.codexAccounts;
+    const sh = generateAccountsSh(r);
+    expect(sh).not.toContain('_codev_codex_pick');
+    expect(sh).toContain('claude-main() { env -u CLAUDE_CONFIG_DIR claude "$@"; }');
   });
 });
 
@@ -334,6 +623,63 @@ describe('addCodexAccount (registry file, throwaway HOME)', () => {
       expect(fs.existsSync(path.join(process.cwd(), 'rel'))).toBe(false);
       expect(() => m.addCodexAccount('exec')).toThrow(/reserved/);
       expect(fs.existsSync(path.join(home, '.codex-exec'))).toBe(false);
+    });
+  });
+});
+
+describe('codev account codex default / org — argument checks (throwaway HOME)', () => {
+  it('refuses a label together with --clear / --remove, and extra operands', async () => {
+    const home = makeTempDir('codex-cli-');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    vi.resetModules();
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m) => void errs.push(String(m)));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const { runAccountCli } = await import('./codev-account');
+      expect(runAccountCli(['codex', 'default', 'main', 'work', '--clear'])).toBe(1);
+      expect(runAccountCli(['codex', 'default', 'main', 'work', 'extra'])).toBe(1);
+      expect(runAccountCli(['codex', 'org', 'acme', 'work', '--remove'])).toBe(1);
+      expect(runAccountCli(['codex', 'org', 'acme'])).toBe(1);
+      expect(errs.join('\n')).toMatch(/either <codex-account> or --clear/);
+      expect(errs.join('\n')).toMatch(/either <codex-account> or --remove/);
+      // Nothing was written.
+      expect(fs.existsSync(path.join(home, '.config', 'codev', 'accounts.json'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      log.mockRestore();
+      process.env.HOME = saved;
+      vi.resetModules();
+    }
+  });
+});
+
+describe('parseCodexOpts', () => {
+  it('reads --name value and --name=value, and refuses unknown or empty options', async () => {
+    const { parseCodexOpts } = await import('./codev-account');
+    expect(parseCodexOpts(['w', '--home=/h'], ['--home'])).toMatchObject({
+      ok: true,
+      values: { '--home': '/h' },
+      positional: ['w'],
+    });
+    expect(parseCodexOpts(['--home', '/h', 'w'], ['--home'])).toMatchObject({
+      values: { '--home': '/h' },
+      positional: ['w'],
+    });
+    expect(parseCodexOpts(['w', '--hom', '/h'], ['--home'])).toEqual({
+      ok: false,
+      error: 'unknown option --hom',
+    });
+    expect(parseCodexOpts(['w', '--home'], ['--home'])).toMatchObject({ ok: false });
+    expect(parseCodexOpts(['w', '--home='], ['--home'])).toMatchObject({ ok: false });
+    expect(parseCodexOpts(['--codex', '--account', 'x'], ['--codex', '--account'])).toMatchObject({
+      ok: false,
+      error: '--codex needs a value',
+    });
+    expect(parseCodexOpts(['main', '--clear'], [], ['--clear'])).toMatchObject({
+      ok: true,
+      positional: ['main'],
     });
   });
 });

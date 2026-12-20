@@ -1,0 +1,294 @@
+/**
+ * Settings → Accounts → Codex accounts (docs/codex-accounts-design.md):
+ * the Codex CLI accounts (one CODEX_HOME each), the Codex account each Claude
+ * account's sessions use by default, and the work-organisation rule.
+ * Self-contained: its own state and IPC, so popup.tsx only places it.
+ */
+import { useEffect, useState } from 'react';
+
+import { buttonStyle, FONT, LINE, STATE, SURFACE, TEXT } from './ui-tokens';
+
+type CodexState = Awaited<ReturnType<Window['electronAPI']['getCodexAccounts']>>;
+
+const rowStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '3px 16px',
+  fontSize: FONT.sm,
+  color: TEXT.body,
+};
+
+const inputStyle: React.CSSProperties = {
+  backgroundColor: SURFACE.control,
+  color: TEXT.body,
+  border: `1px solid ${LINE.default}`,
+  borderRadius: '4px',
+  padding: '3px 6px',
+  fontSize: FONT.sm,
+  outline: 'none',
+};
+
+const noteStyle: React.CSSProperties = {
+  padding: '2px 16px 6px',
+  fontSize: FONT.sm,
+  color: TEXT.secondary,
+};
+
+const tilde = (p: string, home: string): string =>
+  home && (p === home || p.startsWith(home + '/')) ? '~' + p.slice(home.length) : p;
+
+const CodexAccountsSettings = ({
+  claudeLabels,
+  locked,
+  lockTip,
+}: {
+  /** The Claude accounts, for the per-account default. */
+  claudeLabels: string[];
+  locked: boolean;
+  lockTip?: string;
+}) => {
+  const [state, setState] = useState<CodexState | null>(null);
+  const [home, setHome] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [newLabel, setNewLabel] = useState('');
+  const [newHome, setNewHome] = useState('');
+  const [newOrg, setNewOrg] = useState('');
+  const [newOrgCodex, setNewOrgCodex] = useState('');
+
+  const refresh = async () => {
+    const s = await window.electronAPI.getCodexAccounts();
+    setState(s);
+    if (!s.ok) setError(s.error || 'Failed to load Codex accounts');
+  };
+
+  useEffect(() => {
+    window.electronAPI.getHomeDir().then(setHome).catch(() => undefined);
+  }, []);
+  // Again whenever the Claude accounts change: a rename keeps its default
+  // in the registry under the new label, which this view must re-read.
+  const claudeKey = claudeLabels.join('\n');
+  useEffect(() => {
+    refresh();
+  }, [claudeKey]);
+
+  const run = async (
+    op: () => Promise<{ ok: boolean; error?: string }>,
+    done: string,
+  ) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await op();
+      if (r.ok) setNotice(done);
+      else setError(r.error || 'Failed');
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disabled = locked || busy;
+  const list = state?.ok ? state.codexAccounts || [] : [];
+  const defaults = state?.ok ? state.defaults || {} : {};
+  const orgs = state?.ok ? Object.entries(state.orgs || {}) : [];
+  const after = 'Applies to Claude sessions launched from now on (open a new terminal tab).';
+
+  return (
+    <div style={{ borderTop: `1px solid ${LINE.default}`, marginTop: '8px', paddingTop: '6px' }}>
+      <div style={{ ...rowStyle, fontWeight: 600 }}>Codex accounts</div>
+      <div style={noteStyle}>
+        One CODEX_HOME per Codex CLI account. A Claude session launched by CodeV or
+        by <code>claude &lt;account&gt;</code> runs with the Codex account chosen below, so the
+        Codex plugin inside it uses that account. The account is fixed when the session starts.
+      </div>
+
+      {list.map((a) => (
+        <div key={a.label} style={rowStyle} title={a.realHome || a.home}>
+          <span style={{ minWidth: '70px', fontWeight: 600 }}>{a.label}</span>
+          <span style={{ flex: 1, color: TEXT.secondary }}>
+            {tilde(a.home, home)}
+            {a.realHome && (
+              <span style={{ color: STATE.danger.text }}>
+                {` — now resolves to ${tilde(a.realHome, home)}; launches use that folder`}
+              </span>
+            )}
+            {a.hasLogin ? '' : ` — not logged in: codex ${a.label} login --device-auth`}
+          </span>
+          <button
+            style={buttonStyle('danger')}
+            disabled={disabled}
+            aria-label={`Remove Codex account ${a.label}`}
+            title={lockTip || 'Unregister; the folder and its login stay on disk'}
+            onClick={() => {
+              // Removing also clears every default and rule that named it.
+              const cleared = [
+                ...Object.entries(defaults)
+                  .filter(([, l]) => l === a.label)
+                  .map(([cl]) => `the default of claude ${cl}`),
+                ...orgs.filter(([, l]) => l === a.label).map(([org]) => `the rule for ${org}`),
+              ];
+              run(
+                () => window.electronAPI.removeCodexAccount(a.label),
+                `Removed Codex account "${a.label}" — ${a.home} kept on disk.` +
+                  (cleared.length ? ` Also cleared ${cleared.join(', ')}.` : ''),
+              );
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      ))}
+      <div style={rowStyle}>
+        <input
+          style={{ ...inputStyle, width: '90px' }}
+          placeholder="label"
+          value={newLabel}
+          disabled={disabled}
+          onChange={(e) => setNewLabel(e.target.value.trim())}
+        />
+        <input
+          style={{ ...inputStyle, flex: 1 }}
+          placeholder={`CODEX_HOME (default ~/.codex-${newLabel || '<label>'})`}
+          value={newHome}
+          disabled={disabled}
+          onChange={(e) => setNewHome(e.target.value)}
+        />
+        <button
+          style={buttonStyle()}
+          disabled={disabled || !newLabel}
+          title={lockTip}
+          onClick={() =>
+            run(async () => {
+              const r = await window.electronAPI.addCodexAccount(
+                newLabel,
+                newHome.trim() || undefined,
+              );
+              if (r.ok) {
+                setNewLabel('');
+                setNewHome('');
+              }
+              return r;
+            }, `Added Codex account "${newLabel}". Log in with: codex ${newLabel} login --device-auth (in a new terminal tab).`)
+          }
+        >
+          Add
+        </button>
+      </div>
+
+      {list.length > 0 && (
+        <>
+          <div style={{ ...rowStyle, marginTop: '6px', color: TEXT.secondary }}>
+            Default per Claude account (when no work organisation applies)
+          </div>
+          {claudeLabels.map((cl) => (
+            <div key={cl} style={rowStyle}>
+              <span style={{ minWidth: '120px' }}>claude {cl}</span>
+              <select
+                style={inputStyle}
+                aria-label={`Default Codex account for claude ${cl}`}
+                disabled={disabled}
+                value={defaults[cl] || ''}
+                onChange={(e) =>
+                  run(
+                    () =>
+                      window.electronAPI.setDefaultCodex(cl, e.target.value || null),
+                    `${e.target.value ? `claude ${cl} → codex ${e.target.value}` : `claude ${cl}: no default Codex account`}. ${after}`,
+                  )
+                }
+              >
+                <option value="">(none — keep CODEX_HOME as inherited)</option>
+                {list.map((a) => (
+                  <option key={a.label} value={a.label}>
+                    codex {a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+
+          <div style={{ ...rowStyle, marginTop: '6px', color: TEXT.secondary }}>
+            Work organisations (checked first): a repository with a remote owned by one of
+            them uses its Codex account
+          </div>
+          {orgs.map(([org, l]) => (
+            <div key={org} style={rowStyle}>
+              <span style={{ minWidth: '120px' }}>{org}</span>
+              <span style={{ flex: 1 }}>→ codex {l}</span>
+              <button
+                style={buttonStyle('danger')}
+                disabled={disabled}
+                title={lockTip}
+                onClick={() =>
+                  run(
+                    () => window.electronAPI.setCodexOrg(org, null),
+                    `Removed the rule for "${org}". ${after}`,
+                  )
+                }
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <div style={rowStyle}>
+            <input
+              style={{ ...inputStyle, width: '120px' }}
+              placeholder="organisation"
+              value={newOrg}
+              disabled={disabled}
+              onChange={(e) => setNewOrg(e.target.value.trim())}
+            />
+            <select
+              style={inputStyle}
+              aria-label="Codex account for the new work-organisation rule"
+              disabled={disabled}
+              value={newOrgCodex}
+              onChange={(e) => setNewOrgCodex(e.target.value)}
+            >
+              <option value="">codex account…</option>
+              {list.map((a) => (
+                <option key={a.label} value={a.label}>
+                  codex {a.label}
+                </option>
+              ))}
+            </select>
+            <button
+              style={buttonStyle()}
+              disabled={disabled || !newOrg || !newOrgCodex}
+              title={lockTip}
+              onClick={() =>
+                run(async () => {
+                  const r = await window.electronAPI.setCodexOrg(newOrg, newOrgCodex);
+                  if (r.ok) {
+                    setNewOrg('');
+                    setNewOrgCodex('');
+                  }
+                  return r;
+                }, `Repositories owned by "${newOrg.toLowerCase()}" → codex ${newOrgCodex}. ${after}`)
+              }
+            >
+              Add rule
+            </button>
+          </div>
+          <div style={noteStyle}>
+            Override for one launch: <code>claude &lt;account&gt; --codex &lt;codex-account&gt;</code>.
+            Check a folder: <code>codev account codex which [dir]</code>.
+          </div>
+        </>
+      )}
+
+      {(error || notice) && (
+        <div style={{ ...noteStyle, color: error ? STATE.danger.text : TEXT.secondary }}>
+          {error || notice}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default CodexAccountsSettings;

@@ -35,7 +35,18 @@ export interface CodexAccount {
 /** The registry fields this module reads and writes. */
 export interface CodexRegistryFields {
   codexAccounts?: CodexAccount[];
+  /**
+   * Work-organisation rule: a git remote owner (lower case) → the Codex
+   * label a Claude session launched in that repository uses.
+   */
+  codexOrgs?: Record<string, string>;
+  /** The Claude accounts; only `label` and `defaultCodex` are read here. */
+  accounts?: { label: string; defaultCodex?: string }[];
 }
+
+// Organisation names as GitHub allows them (letters, digits, single
+// hyphens), plus `.` and `_` for other hosts. Embedded in `case` patterns.
+const ORG_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 // Labels become shell function names (`codex-<label>`) and `case` patterns.
 const LABEL_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
@@ -124,12 +135,16 @@ export function assertCodexHome(home: unknown): asserts home is string {
  * never writes.
  */
 export function resolveCodexHome(p: string): string {
-  const abs = path.resolve(expandHome(p));
+  // Not path.resolve for an absolute path: it collapses `..` lexically, and
+  // `alias/../home` must follow the symlink first (realpath does).
+  const e = expandHome(p);
+  const abs = path.isAbsolute(e) ? e : path.resolve(e);
   const rest: string[] = [];
   let dir = abs;
   for (;;) {
     try {
-      return path.join(fs.realpathSync(dir), ...rest);
+      // .native (libc realpath): the JS version collapses `..` first.
+      return path.join(fs.realpathSync.native(dir), ...rest);
     } catch {
       const parent = path.dirname(dir);
       if (parent === dir) return abs;
@@ -195,6 +210,14 @@ export function removeCodexAccountFrom(
 ): CodexAccount {
   const removed = findCodexAccount(reg, label);
   reg.codexAccounts = getCodexAccounts(reg).filter((a) => a.label !== label);
+  // Nothing may keep pointing at a label that no longer exists: a launch
+  // would otherwise fall through to a different account without a word.
+  for (const a of reg.accounts || []) {
+    if (a.defaultCodex === label) delete a.defaultCodex;
+  }
+  for (const [org, l] of Object.entries(reg.codexOrgs || {})) {
+    if (l === label) delete reg.codexOrgs?.[org];
+  }
   return removed;
 }
 
@@ -210,7 +233,141 @@ export function renameCodexAccountIn(
     throw new Error(`Codex account "${newLabel}" already exists`);
   }
   acct.label = newLabel;
+  for (const a of reg.accounts || []) {
+    if (a.defaultCodex === oldLabel) a.defaultCodex = newLabel;
+  }
+  for (const [org, l] of Object.entries(reg.codexOrgs || {})) {
+    if (l === oldLabel && reg.codexOrgs) reg.codexOrgs[org] = newLabel;
+  }
 }
+
+/**
+ * Set (or, with `codexLabel` undefined, clear) the Codex account a Claude
+ * account's sessions use by default. Mutates `reg`.
+ */
+export function setDefaultCodexIn(
+  reg: CodexRegistryFields,
+  claudeLabel: string,
+  codexLabel: string | undefined,
+): void {
+  const acct = (reg.accounts || []).find((a) => a.label === claudeLabel);
+  if (!acct) {
+    const known = (reg.accounts || []).map((a) => a.label).join(', ') || 'none';
+    throw new Error(`No Claude account "${claudeLabel}" (known: ${known})`);
+  }
+  if (codexLabel === undefined) {
+    delete acct.defaultCodex;
+    return;
+  }
+  findCodexAccount(reg, codexLabel);
+  acct.defaultCodex = codexLabel;
+}
+
+/** Normalise an organisation name, or throw. */
+export function normaliseOrg(org: unknown): string {
+  const o = typeof org === 'string' ? org.trim().toLowerCase() : '';
+  if (!ORG_RE.test(o)) {
+    throw new Error(
+      `Invalid organisation ${JSON.stringify(org)} — the owner part of a remote, e.g. github.com/<org>/repo`,
+    );
+  }
+  return o;
+}
+
+/**
+ * Map a git remote owner to a Codex account (or, with `codexLabel`
+ * undefined, remove the mapping). Mutates `reg`.
+ */
+export function setCodexOrgIn(
+  reg: CodexRegistryFields,
+  org: string,
+  codexLabel: string | undefined,
+): void {
+  const o = normaliseOrg(org);
+  if (codexLabel === undefined) {
+    if (!reg.codexOrgs || !Object.prototype.hasOwnProperty.call(reg.codexOrgs, o)) {
+      throw new Error(`No work-organisation rule for "${o}"`);
+    }
+    delete reg.codexOrgs[o];
+    return;
+  }
+  findCodexAccount(reg, codexLabel);
+  reg.codexOrgs = { ...(reg.codexOrgs || {}), [o]: codexLabel };
+}
+
+/**
+ * The owner of a git remote URL, lower-cased: `acme` for
+ * `git@github.com:Acme/repo.git`, `https://github.com/acme/repo` and
+ * `ssh://git@host:2222/acme/repo`. The generated shell computes the same
+ * thing with parameter expansions (`_codev_codex_org_home`); a test runs
+ * both on the same URLs, so change them together. Steps: with a scheme
+ * (`…://`), drop it and any `user@`, and the host ends at the first `/` (a
+ * `:port` stays inside the host); without one (scp form `user@host:path`),
+ * drop any `user@`, and the host ends at the first `:`. The owner is what is
+ * left up to the next `/`. A plain local path has no owner.
+ */
+export function remoteOwner(url: string): string {
+  let u = url.toLowerCase();
+  const scheme = u.indexOf('://');
+  if (scheme >= 0) {
+    u = u.slice(scheme + 3);
+    // The authority ends at the first `/`; a `user@` is stripped only there.
+    const slash = u.indexOf('/');
+    const authority = slash >= 0 ? u.slice(0, slash) : u;
+    if (authority.includes('@')) u = u.slice(u.indexOf('@') + 1);
+    const host = u.indexOf('/');
+    u = host >= 0 ? u.slice(host + 1) : u;
+  } else {
+    // scp form `user@host:path` only when nothing before the first `:` is a
+    // `/` (git's own rule); otherwise it is a local path, with no owner.
+    const colon = u.indexOf(':');
+    const before = colon >= 0 ? u.slice(0, colon) : '';
+    if (colon < 0 || before.includes('/')) return '';
+    u = u.slice(colon + 1);
+  }
+  const slash = u.indexOf('/');
+  return slash >= 0 ? u.slice(0, slash) : u;
+}
+
+export type CodexChoice =
+  | { account: CodexAccount; why: 'override' }
+  | { account: CodexAccount; why: 'org'; org: string }
+  | { account: CodexAccount; why: 'default' }
+  | { account: undefined; why: 'none' };
+
+/**
+ * Which Codex account a Claude session launched now uses:
+ *  1. an explicit `--codex <label>` (unknown label → throws);
+ *  2. the work-organisation rule — the first remote (origin first) whose
+ *     owner is mapped in `codexOrgs`;
+ *  3. the Claude account's `defaultCodex`;
+ *  4. none — CODEX_HOME is left as inherited.
+ * A mapping or default that names a removed label is skipped. Pure.
+ */
+export function chooseCodexAccount(
+  reg: CodexRegistryFields,
+  opts: { claudeLabel?: string; remotes?: string[]; override?: string },
+): CodexChoice {
+  // `!== undefined`: an explicit empty label is refused, as the shell does.
+  if (opts.override !== undefined) {
+    return { account: findCodexAccount(reg, opts.override), why: 'override' };
+  }
+  const byLabel = (l: string | undefined) =>
+    l ? getCodexAccounts(reg).find((a) => a.label === l) : undefined;
+  const orgs = reg.codexOrgs || {};
+  for (const url of opts.remotes || []) {
+    const org = remoteOwner(url);
+    const account = Object.prototype.hasOwnProperty.call(orgs, org)
+      ? byLabel(orgs[org])
+      : undefined;
+    if (account) return { account, why: 'org', org };
+  }
+  const claude = (reg.accounts || []).find((a) => a.label === opts.claudeLabel);
+  const account = byLabel(claude?.defaultCodex);
+  if (account) return { account, why: 'default' };
+  return { account: undefined, why: 'none' };
+}
+
 
 /**
  * A copy of `reg` whose Codex homes are re-resolved to their realpath, so a
@@ -283,6 +440,111 @@ export function generateCodexSh(reg: CodexRegistryFields): string[] {
   L.push('}');
   return L;
 }
+
+/**
+ * Shell helpers that choose the Codex account of a Claude launch, emitted
+ * only when a Codex account exists (see chooseCodexAccount for the rule,
+ * which these mirror):
+ *  - `_codev_codex_org_home` prints the home mapped to the owner of the
+ *    first matching remote (origin first), computed like remoteOwner;
+ *  - `_codev_codex_pick <claude-label> "$@"` sets `_codev_cx_home` (empty =
+ *    leave CODEX_HOME alone) and `_codev_cx_shift` (how many arguments the
+ *    `--codex <label>` / `--codex=<label>` override took); status 2 for an
+ *    unknown label;
+ *  - `_codev_run <cmd…>` runs the command with CODEX_HOME set when chosen.
+ * Pure.
+ */
+export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
+  const list = getCodexAccounts(reg);
+  if (list.length === 0) return [];
+  const homeOf = (l: string | undefined) =>
+    l ? list.find((a) => a.label === l)?.home : undefined;
+  const orgs = Object.entries(reg.codexOrgs || {})
+    .map(([org, l]) => [normaliseOrg(org), homeOf(l)] as const)
+    .filter((e): e is readonly [string, string] => !!e[1]);
+  const defaults = (reg.accounts || [])
+    .map((a) => [a.label, homeOf(a.defaultCodex)] as const)
+    .filter((e): e is readonly [string, string] => !!e[1]);
+  const L: string[] = [];
+  L.push('# --- Codex account of a Claude launch (docs/codex-accounts-design.md §5) ---');
+  L.push('#   claude <account> --codex <codex-account> …   explicit choice');
+  L.push('#   else a remote owned by a work organisation, else the account default');
+  if (orgs.length) {
+    L.push('_codev_codex_org_home() {');
+    L.push('  local _u');
+    L.push(
+      // GIT_DIR and friends would point git at another repository.
+      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | awk '{print $2}'; } |",
+    );
+    L.push('  while IFS= read -r _u; do');
+    L.push(`    _u=$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')`);
+    L.push('    case "$_u" in');
+    L.push('      *://*)');
+    L.push('        _u=${_u#*://}');
+    L.push('        case "${_u%%/*}" in *@*) _u=${_u#*@} ;; esac');
+    L.push('        case "$_u" in */*) _u=${_u#*/} ;; esac ;;');
+    L.push('      *:*)');
+    L.push('        case "${_u%%:*}" in */*) _u= ;; *) _u=${_u#*:} ;; esac ;;');
+    L.push('      *) _u= ;;');
+    L.push('    esac');
+    L.push('    _u=${_u%%/*}');
+    L.push('    case "$_u" in');
+    for (const [org, home] of orgs) {
+      L.push(`      ${org}) echo "${home}"; break ;;`);
+    }
+    L.push('    esac');
+    L.push('  done');
+    L.push('}');
+  }
+  const known = list.map((a) => a.label).join(' ');
+  L.push('_codev_codex_pick() {');
+  L.push('  _codev_cx_home=; _codev_cx_shift=0');
+  L.push('  local _cl="$1" _x=');
+  L.push('  shift');
+  L.push('  case "${1-}" in');
+  L.push('    --codex) _x="${2-}"; _codev_cx_shift=2 ;;');
+  L.push('    --codex=*) _x="${1#--codex=}"; _codev_cx_shift=1 ;;');
+  L.push('  esac');
+  L.push('  if [ "$_codev_cx_shift" != 0 ]; then');
+  L.push('    case "$_x" in');
+  for (const a of list) L.push(`      ${a.label}) _codev_cx_home="${a.home}" ;;`);
+  L.push(
+    `      *) echo "codev: no Codex account '$_x' (known: ${known})" >&2; return 2 ;;`,
+  );
+  L.push('    esac');
+  L.push('    return 0');
+  L.push('  fi');
+  if (orgs.length) {
+    L.push('  _codev_cx_home=$(_codev_codex_org_home)');
+    L.push('  [ -n "$_codev_cx_home" ] && return 0');
+  }
+  if (defaults.length) {
+    L.push('  case "$_cl" in');
+    for (const [label, home] of defaults) {
+      L.push(`    ${label}) _codev_cx_home="${home}" ;;`);
+    }
+    L.push('  esac');
+  }
+  L.push('  return 0');
+  L.push('}');
+  L.push(
+    '_codev_run() { if [ -n "$_codev_cx_home" ]; then CODEX_HOME="$_codev_cx_home" "$@"; else "$@"; fi; }',
+  );
+  return L;
+}
+
+/**
+ * What a generated Claude launcher puts before its command: choose the
+ * Codex account, drop the override arguments, run with CODEX_HOME. Empty
+ * without Codex accounts, so the launchers stay as they were.
+ */
+export const codexLaunchPrefix = (
+  reg: CodexRegistryFields,
+  claudeLabel: string | undefined,
+): string =>
+  getCodexAccounts(reg).length === 0
+    ? ''
+    : `_codev_codex_pick ${claudeLabel || '""'} "$@" || return $?; shift $_codev_cx_shift; _codev_run `;
 
 /** Does this home hold a login file? Checks existence only, never reads it. */
 export const codexHomeHasLogin = (home: string): boolean => {

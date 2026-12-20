@@ -17,6 +17,7 @@
 import * as os from 'os';
 
 import * as manager from './account-manager';
+import { codexChoiceForLaunch } from './codex-launch';
 import * as share from './share-manager';
 import type { ShareItemKey, ShareState } from './share-manager';
 
@@ -58,6 +59,15 @@ Usage:
   codev account codex remove <label> Unregister a Codex account (home left on disk)
   codev account codex rename <old> <new>
                                      Rename a Codex account's label (home unchanged)
+  codev account codex default <claude-account> <codex-account>|--clear
+                                     The Codex account that Claude account's
+                                     sessions use when no work organisation applies
+  codev account codex org <org> <codex-account>|--remove
+                                     Sessions in a repository with a remote owned
+                                     by <org> use that Codex account
+  codev account codex which [--account A] [--codex C] [dir]
+                                     Which Codex account a Claude launch in dir
+                                     (default: here) would use, and why
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -118,6 +128,7 @@ function printShareStatus(name: string): void {
 
 function printCodexList(): void {
   const list = manager.listCodexAccounts();
+  const reg = manager.readRegistry();
   if (list.length === 0) {
     console.log(
       'No Codex accounts configured. Add one with: codev account codex add <label> [--home ~/.codex]',
@@ -137,6 +148,55 @@ function printCodexList(): void {
       );
     }
   }
+  const defaults = reg.accounts.filter((a) => a.defaultCodex);
+  if (defaults.length) {
+    console.log('  default per Claude account:');
+    for (const a of defaults) console.log(`    claude ${a.label} → codex ${a.defaultCodex}`);
+  }
+  const orgs = Object.entries(reg.codexOrgs || {});
+  if (orgs.length) {
+    console.log('  work organisations (checked first):');
+    for (const [org, l] of orgs) console.log(`    ${org} → codex ${l}`);
+  }
+}
+
+/**
+ * Options of one `codev account codex …` command: `--name value` and
+ * `--name=value` for `valued`, bare `--name` for `flags`. An unknown option,
+ * or a valued one with a missing or empty value, is an error (the command
+ * must not fall back to a default the user did not ask for).
+ */
+export function parseCodexOpts(
+  args: string[],
+  valued: string[],
+  flags: string[] = [],
+):
+  | { ok: true; values: Record<string, string>; flags: Set<string>; positional: string[] }
+  | { ok: false; error: string } {
+  const values: Record<string, string> = {};
+  const set = new Set<string>();
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith('-')) {
+      positional.push(a);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    const name = eq >= 0 ? a.slice(0, eq) : a;
+    if (flags.includes(name) && eq < 0) {
+      set.add(name);
+    } else if (valued.includes(name)) {
+      const v = eq >= 0 ? a.slice(eq + 1) : args[++i];
+      if (v === undefined || v === '' || (eq < 0 && v.startsWith('-'))) {
+        return { ok: false, error: `${name} needs a value` };
+      }
+      values[name] = v;
+    } else {
+      return { ok: false, error: `unknown option ${a}` };
+    }
+  }
+  return { ok: true, values, flags: set, positional };
 }
 
 /** `codev account codex <cmd> …`; returns the exit status. */
@@ -150,17 +210,15 @@ function runCodexCli(args: string[]): number {
       return 0;
 
     case 'add': {
-      const home = getFlag(rest, '--home');
-      const hi = rest.indexOf('--home');
-      if (hi >= 0 && (!home || home.startsWith('-'))) {
-        console.error('codex add: --home needs a folder');
+      const o = parseCodexOpts(rest, ['--home']);
+      if ('error' in o) {
+        console.error(`codex add: ${o.error}`);
         return 1;
       }
-      const label = rest.find(
-        (a, i) => !a.startsWith('-') && !(hi >= 0 && i === hi + 1),
-      );
-      if (!label) {
-        console.error('codex add: <label> is required');
+      const home = o.values['--home'];
+      const [label, ...extra] = o.positional;
+      if (!label || extra.length) {
+        console.error('codex add: give exactly one <label> (and optionally --home <folder>)');
         return 1;
       }
       const acct = manager.addCodexAccount(label, { home });
@@ -187,6 +245,93 @@ function runCodexCli(args: string[]): number {
       // Sourcing would keep the removed codex-<label> (and codex()) defined.
       console.log(
         `  → open a NEW shell (sourcing would keep codex-${removed.label} defined here)`,
+      );
+      return 0;
+    }
+
+    case 'default': {
+      const o = parseCodexOpts(rest, [], ['--clear']);
+      if ('error' in o) {
+        console.error(`codex default: ${o.error}`);
+        return 1;
+      }
+      const operands = o.positional;
+      const [claudeLabel, codexLabel] = operands;
+      const clear = o.flags.has('--clear');
+      // Exactly one of a Codex label or --clear, never both or extras.
+      if (!claudeLabel || operands.length !== (clear ? 1 : 2)) {
+        console.error(
+          'codex default: give <claude-account> and either <codex-account> or --clear',
+        );
+        return 1;
+      }
+      manager.setDefaultCodex(claudeLabel, clear ? undefined : codexLabel);
+      console.log(
+        clear
+          ? `✓ Claude account "${claudeLabel}" has no default Codex account`
+          : `✓ Claude account "${claudeLabel}" sessions use Codex account "${codexLabel}" by default`,
+      );
+      console.log('  applies to sessions launched from now on');
+      reloadHint();
+      return 0;
+    }
+
+    case 'org': {
+      const o = parseCodexOpts(rest, [], ['--remove']);
+      if ('error' in o) {
+        console.error(`codex org: ${o.error}`);
+        return 1;
+      }
+      const operands = o.positional;
+      const [org, codexLabel] = operands;
+      const remove = o.flags.has('--remove');
+      if (!org || operands.length !== (remove ? 1 : 2)) {
+        console.error('codex org: give <org> and either <codex-account> or --remove');
+        return 1;
+      }
+      manager.setCodexOrg(org, remove ? undefined : codexLabel);
+      console.log(
+        remove
+          ? `✓ Removed the rule for "${org.toLowerCase()}"`
+          : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
+      );
+      console.log('  applies to sessions launched from now on');
+      reloadHint();
+      return 0;
+    }
+
+    case 'which': {
+      const o = parseCodexOpts(rest, ['--account', '--codex']);
+      if ('error' in o) {
+        console.error(`codex which: ${o.error}`);
+        return 1;
+      }
+      if (o.positional.length > 1) {
+        console.error('codex which: give at most one folder');
+        return 1;
+      }
+      const account = o.values['--account'];
+      const override = o.values['--codex'];
+      const dir = o.positional[0] || process.cwd();
+      const reg = manager.readRegistry();
+      if (account && !reg.accounts.some((a) => a.label === account)) {
+        console.error(`codex which: no Claude account "${account}"`);
+        return 1;
+      }
+      const claudeLabel = account || manager.resolveDefaultLabel(reg);
+      const c = codexChoiceForLaunch(claudeLabel, dir, override, reg);
+      const why =
+        c.why === 'override'
+          ? '--codex'
+          : c.why === 'org'
+            ? `a remote is owned by work organisation "${c.org}"`
+            : c.why === 'default'
+              ? `default of Claude account "${claudeLabel}"`
+              : 'no rule applies';
+      console.log(
+        c.account
+          ? `Codex account: ${c.account.label}  (CODEX_HOME=${c.account.home})  — ${why}`
+          : `Codex account: none — CODEX_HOME is left as the shell has it (${why})`,
       );
       return 0;
     }

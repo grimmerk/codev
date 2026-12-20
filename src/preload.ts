@@ -20,6 +20,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setAccountsShellHook: (action: 'install' | 'uninstall') =>
     ipcRenderer.invoke('accounts-shell-hook', action),
   regenerateAccountsSh: () => ipcRenderer.invoke('accounts-regenerate'),
+  // Codex accounts (docs/codex-accounts-design.md)
+  getCodexAccounts: () => ipcRenderer.invoke('codex-accounts-get'),
+  addCodexAccount: (label: string, home?: string) =>
+    ipcRenderer.invoke('codex-accounts-add', label, home),
+  removeCodexAccount: (label: string) =>
+    ipcRenderer.invoke('codex-accounts-remove', label),
+  setDefaultCodex: (claudeLabel: string, codexLabel: string | null) =>
+    ipcRenderer.invoke('codex-accounts-set-default', claudeLabel, codexLabel),
+  setCodexOrg: (org: string, codexLabel: string | null) =>
+    ipcRenderer.invoke('codex-accounts-set-org', org, codexLabel),
   setAccountShareMemory: (label: string, on: boolean) =>
     ipcRenderer.invoke('accounts-share-memory', label, on),
   getAccountShareStatus: (label: string) =>
