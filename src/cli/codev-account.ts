@@ -272,7 +272,11 @@ function runCodexCli(args: string[]): number {
           ? `✓ Claude account "${claudeLabel}" has no default Codex account`
           : `✓ Claude account "${claudeLabel}" sessions use Codex account "${codexLabel}" by default`,
       );
-      console.log('  applies to sessions launched from now on (their default Codex account)');
+      console.log(
+        clear
+          ? '  sessions of that account launched from now on keep CODEX_HOME as their shell has it, unless a work organisation applies'
+          : '  applies to sessions launched from now on (their default Codex account)',
+      );
       reloadHint();
       return 0;
     }
@@ -297,7 +301,9 @@ function runCodexCli(args: string[]): number {
           : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
       );
       console.log(
-        '  applies to sessions launched from now on, and, with the per-command plugin check, to every Codex plugin command in that repository, running sessions included',
+        remove
+          ? '  no longer used by sessions launched from now on, nor by a patched plugin\'s per-command check'
+          : '  applies to sessions launched from now on, and, in a patched Codex plugin (design doc §5.5), to its commands in that repository, running sessions included',
       );
       reloadHint();
       return 0;

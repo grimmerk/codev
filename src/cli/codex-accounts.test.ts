@@ -718,6 +718,15 @@ describe('codev account codex which --json (throwaway HOME)', () => {
         why: 'org',
         org: 'acme',
       });
+      // An error: status 1, the message on stderr, nothing on stdout (a
+      // program parses stdout).
+      out.length = 0;
+      const errs: string[] = [];
+      const err = vi.spyOn(console, 'error').mockImplementation((m) => void errs.push(String(m)));
+      expect(runAccountCli(['codex', 'which', '--json', '--account', 'nope', repo])).toBe(1);
+      err.mockRestore();
+      expect(out).toEqual([]);
+      expect(errs.join('\n')).toMatch(/no Claude account "nope"/);
       out.length = 0;
       expect(runAccountCli(['codex', 'which', '--json', home])).toBe(0);
       expect(JSON.parse(out[0])).toMatchObject({ account: null, home: null, why: 'none', org: null });

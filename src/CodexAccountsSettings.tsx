@@ -100,7 +100,11 @@ const CodexAccountsSettings = ({
   const afterDefault =
     'Applies to Claude sessions launched from now on: it is their default Codex account (open a new terminal tab).';
   const afterOrg =
-    'Applies to Claude sessions launched from now on, and, with the per-command plugin check, to every Codex plugin command run in that repository, also in sessions already running.';
+    'Applies to Claude sessions launched from now on, and, in a patched Codex plugin (design doc §5.5), to its commands in that repository, also in sessions already running.';
+  const afterOrgRemoved =
+    'Sessions launched from now on, and the patched plugin\'s per-command check, no longer use this rule.';
+  const afterDefaultCleared =
+    'Sessions of this Claude account launched from now on keep CODEX_HOME as their shell has it, unless a work organisation applies.';
 
   return (
     <div style={{ borderTop: `1px solid ${LINE.default}`, marginTop: '8px', paddingTop: '6px' }}>
@@ -108,9 +112,9 @@ const CodexAccountsSettings = ({
       <div style={noteStyle}>
         One CODEX_HOME per Codex CLI account. A Claude session launched by CodeV or
         by <code>claude &lt;account&gt;</code> runs with the Codex account chosen below, so the
-        Codex plugin inside it uses that account by default. With the per-command plugin check
-        (design doc §5.5), each plugin command re-checks the repository it runs on, and a
-        work-organisation repository always uses its work account.
+        Codex plugin inside it uses that account by default. Only a locally patched Codex plugin
+        (design doc §5.5) re-checks the repository of each command, so that a work-organisation
+        repository uses its work account even in a session launched on another one.
       </div>
 
       {list.map((a) => (
@@ -203,7 +207,7 @@ const CodexAccountsSettings = ({
                   run(
                     () =>
                       window.electronAPI.setDefaultCodex(cl, e.target.value || null),
-                    `${e.target.value ? `claude ${cl} → codex ${e.target.value}` : `claude ${cl}: no default Codex account`}. ${afterDefault}`,
+                    `${e.target.value ? `claude ${cl} → codex ${e.target.value}` : `claude ${cl}: no default Codex account`}. ${e.target.value ? afterDefault : afterDefaultCleared}`,
                   )
                 }
               >
@@ -232,7 +236,7 @@ const CodexAccountsSettings = ({
                 onClick={() =>
                   run(
                     () => window.electronAPI.setCodexOrg(org, null),
-                    `Removed the rule for "${org}". ${afterOrg}`,
+                    `Removed the rule for "${org}". ${afterOrgRemoved}`,
                   )
                 }
               >

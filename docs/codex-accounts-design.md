@@ -135,7 +135,7 @@ When a Claude Code session is launched, its Codex account is chosen in this orde
 
 | Step | Source | Example |
 |---|---|---|
-| ① | An explicit `--codex <label>` (or `--codex=<label>`) as the **first** argument after the Claude account | `claude main --codex work -r`, or `claude --codex work` for the default Claude account |
+| ① | An explicit `--codex <label>` (or `--codex=<label>`) as the **first** argument after the Claude account (a patched plugin's per-command check puts ② first, see below) | `claude main --codex work -r`, or `claude --codex work` for the default Claude account |
 | ② | The work-organisation rule: the first remote of the project's git repository (`origin` first, then the others) whose owner is mapped in `codexOrgs` | `git@github.com:acme/service.git` with `acme → work` |
 | ③ | The Claude account's `defaultCodex` | `main → main` |
 | ④ | Nothing: `CODEX_HOME` is left as the shell has it | |
@@ -144,7 +144,7 @@ The owner is the first path segment after the host, compared in lower case; `acm
 
 The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so everything inside the session inherits it: the Bash tool, codex-plugin-cc, hooks (including the plugin's Stop and SessionEnd hooks) and MCP servers. It is **not** written through `CLAUDE_ENV_FILE`: hooks do not see that file, so the plugin's hooks would use a different account from its commands.
 
-**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. With the per-command plugin check (§5.5), each Codex plugin command re-checks the repository it runs on, and a work-organisation repository always uses its work account, even over an explicit `--codex`; the launch account then applies only where no work organisation matches.
+**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. With the per-command check of a patched Codex plugin (§5.5; a local patch, not part of CodeV or of the published plugin), each plugin command that goes through the patch re-checks the repository it runs on, and a work-organisation repository uses its work account, even over an explicit `--codex` — for those commands step ② of the table above comes before step ①; the launch account then applies only where no work organisation matches. Anything else in the session (the Bash tool running `codex` itself, an unpatched plugin) keeps the launch account.
 
 ### 5.2 Where the rule runs
 
@@ -197,4 +197,4 @@ Without it the account is fixed at launch (§5.1), which is wrong for a session 
 
 - Codex sessions are not listed in CodeV's Sessions tab.
 - `codev account codex list` does not show which ChatGPT account a home is logged in to; it reports only whether a login file exists.
-- codex-plugin-cc 1.0.6 shares one helper process per Claude account and folder, whatever the `CODEX_HOME` of the session that asks. Two sessions of the same Claude account, in the same folder, on two Codex accounts, therefore both use the account of whichever session started the helper first. Upstream: openai/codex-plugin-cc#382 and #369.
+- Unpatched, codex-plugin-cc 1.0.6 shares one helper process per Claude account and folder, whatever the `CODEX_HOME` of the session that asks. Two sessions of the same Claude account, in the same folder, on two Codex accounts, therefore both use the account of whichever session started the helper first. Upstream: openai/codex-plugin-cc#382 and #369.
