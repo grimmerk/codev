@@ -23,6 +23,8 @@ Press `⌃+⌘+R` or click the menu bar icon to launch the Quick Switcher. Searc
 
 CodeV can list, search, and resume Claude Code sessions. Press `⌃+⌘+R` to open the Quick Switcher, then `Tab` to toggle to Sessions mode. Live status dots show session state: working (orange pulse), idle (green), needs attention (orange blink).
 
+**What a row shows under its title** is set in Settings → Sessions → **Session Preview**: **User prompt** (None / First / Last / First + Last) and **Last assistant reply** (on / off); None + off shows no Session Preview lines (a search's match lines and a saved list's recap line are not part of the preview and still show). **Rows** decides where the preview lines appear: *Compact* (one line per row; the preview opens on the row you select with the keyboard, on a session waiting for you, and on every row while searching) or *Comfortable* (on every row). A working session's `◀` reply line follows the conversation: it is re-read every 4 s while the dot is working, for at most 25 working sessions at a time, so a long turn does not keep showing the previous turn's answer.
+
 Search covers **every session and every user prompt you ever typed** (not just the ~100 most recent sessions shown in the list) plus titles, branches, PR links, last AI replies, the recap line, and the **session id** (a prefix of four or more hex characters — type the id your terminal status line shows to find that exact session, then `⌘D` to pin it; the row shows an `id 4ed7505a` marker since the id is not otherwise on screen). When a match sits in the middle of a conversation, the row shows an amber `match #N` snippet with the surrounding context, and every capped line — title, first/last message, branch, last reply — **moves its window to the match** so you can see *why* the row is there. Long titles are shortened **from the middle** (`head … tail`), so a title written as an `A -> B > C` chain keeps its newest step; hover for the full title. Closed one-shot sessions (≤2 messages, untitled, no PR) fold into an expandable "minor sessions" row to keep the list scannable.
 
 Bare words search everything; **operators aim the query** (the `?` chip beside the search box shows this list):
@@ -34,6 +36,7 @@ Bare words search everything; **operators aim the query** (the `?` chip beside t
 | `is:live` `is:pinned` | sessions with a running process (by the `ps` join below) / pinned ones |
 | `after:7d` `after:2026-09-01` `after:today` `before:…` | by the session's last activity (`Nh` `Nd` `Nw`, a date, `today`, `yesterday`) |
 | `text:x` `text:"two words"` | **full text: what was SAID in the transcripts** — your prompts and Claude's replies, in every session and account, English and Chinese / Japanese alike. Results come from a local index (below), best match first, each with the matching sentence highlighted; the other terms still filter them (`text:retry account:work is:live`) |
+| `link:x` | **a link anywhere in the conversation** — tool calls and tool results included, not only what was said. A pasted Slack thread link finds the sessions that read that thread, even when Claude only called a Slack tool with the channel and timestamp; `link:owner/repo#12` or a pasted pull-request link finds the sessions that touched that PR; anything else is a substring (`link:slack`, `link:C0123ABCD`). A result line shows the sentence the link was in, and `⌘O` opens there with the link's common part in Find. Same as `codev session search --link` |
 | `#137` `pr:137` `owner/repo#137` `owner/repo/pull/137` `https://github.com/owner/repo/pull/137` `https://github.com/owner/repo/issues/137` | **a pull request or an issue, in any spelling** — the query form and the form in the text no longer have to agree (measured: 80.6% of PR mentions in prompts used only one form). Three levels of strictness; see *Finding a pull request or issue* below |
 
 Every term must hold. A space after the colon is fine — `title: ci` reads the same as `title:ci` — unless the next token is already a search term on its own, i.e. another operator or a PR reference: `title: is:live` and `title: #137` stay two terms rather than quietly becoming a title, and the `title:` is reported. Quote it to mean it literally (`title: "is:live"`), with or without the space. An operator with an unreadable value (`after:soon`) is reported under the box and ignored rather than silently matching nothing.
@@ -90,11 +93,19 @@ While you search the whole list, pins sit among the results and the header steps
 
 Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the one with the blue left border — hovering selects), and require an explicit selection. `⌘D` = pin/unpin toggle; `⌘G` = pin to group, or move a pin to another group; `⇧⌘D` = hide (on a pinned row this unpins *and* folds in one step — pin and hide are mutually exclusive). When the last pin is removed the header disappears entirely (that's normal, not a collapse). A pinned session is never folded away as a "minor session", whatever its message count.
 
+**Read a session's conversation** — press `⌘O` on the selected row (or right-click → **Show conversation**): the whole transcript, your prompts and Claude's replies in order with their times, Markdown rendered, each tool call as one line that opens to its input and result. It opens at the end and loads earlier pages as you scroll up; a running session's new messages appear while it is open. `⌘F` finds text in what is loaded. The box at the bottom replies to the session (`Enter` sends, `⇧Enter` adds a line) with the same delivery and questions as the reply under the row, below. Design: [`docs/session-detail-view-design.md`](docs/session-detail-view-design.md).
+
 **Reply without opening the session** — select a row with `↑`/`↓` and press `r` (or right-click → **Reply here**): a one-line box opens under the row. `Enter` sends, `⇧Enter` adds a line, `Esc` closes it and keeps the text as a draft — the same draft `⌘O` shows (while one of the questions below is shown, the first `Esc` dismisses the question, the second closes the box). It sends exactly as the conversation view's reply box does, with the same questions: **Send anyway** for a session that is working, may be at a permission prompt, has no known state, or says it is idle while its transcript does not show a finished turn, and **Resume with this message** for one that is not running. A background session (`claude --bg`) with no `claude attach` viewer open gets the text without a terminal: CodeV runs `claude --resume <id> "<text>"` out of sight, which Claude Code delivers as the session's next turn (queued if it is busy), waits until the session's transcript shows it, and says **sent**, or **not confirmed** when nothing shows within a minute (sooner if the hidden `claude` exits) — it takes about 8 s, longer on a very busy machine, and is never retried, so a "not confirmed" message may still arrive. A background session waiting at a permission prompt is not sent to: answer the prompt first. **Attach in a new tab** stays available on those answers. `r` only opens the box while the search box is empty and the row was picked with the keyboard, so it never eats the first letter of a search, even with the mouse resting on the list. **`⌥R`** opens the same box on the highlighted row at any time, a search or a filter included (no letter is typed while `⌥` is held).
 
 **Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the `⌘I` overlay you can also copy several lines at once, to paste them into another session: `Space` marks the focused line (a ✓ shows), `Enter` copies the marked lines — or, when none is marked, acts on the focused line as a click does (copies it; **Branched from** selects its parent) — and `⌘A` copies every line that has a value; each line is copied as `Label: value`. A session made by `/branch` also shows **Branched from** — the session it was copied from, by title and id; click it to select that session in the list. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
 
 **Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are reported as ambiguous, not guessed between), then, only when no title matches, to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
+
+**What a row's badges say:**
+
+- `BG` — a background session (`claude --bg`). `BG` plus a terminal badge (e.g. `GHOSTTY`) means a `claude attach` viewer tab is open and `↩` goes there; `BG` alone means none is open and `↩` copies the attach command.
+- `BG ⑂` — a background job that now runs a `/branch` copy; the tooltip names the original's short id.
+- A grey dot with a **`terminal closed`** chip — a Claude Code process that outlived the terminal it ran in: nothing can type into it and a switch finds no window. Right-click → **Stop process (terminal closed)…** stops it after you confirm (the default button is Cancel; it checks again that it is still the same process, then sends `SIGTERM`). The transcript stays, so the session can be resumed. Nothing is stopped automatically; VS Code, Claude Desktop, `tmux` and `ssh` sessions are never marked.
 
 #### Live view and saved session lists
 
@@ -139,6 +150,10 @@ Claude Code deletes a session's transcript once it is older than `cleanupPeriodD
 The dot colours come from a Claude Code hook that CodeV installs (Settings → Sessions → **Session Status**, on by default). Under that toggle, Settings says whether the hook is in place for every account and has a **Reinstall** button for when another tool removed it — before, that took a restart of CodeV.
 
 Turn on Settings → Sessions → **Notch pill when a session needs you** (off by default) to see waiting sessions without opening CodeV. While at least one running session needs you (a permission prompt, or a Term-tab session that Claude Code reports as blocked), a small pill appears at the top centre of the main display (the one with the menu bar): right under the notch when that is a MacBook screen with one, otherwise under the menu bar: `● 2 need you · <newest session title>`. Click it to switch to the newest waiting session, the same switch as clicking its row; hover to list up to five, each with how long it has waited, and click one. It never takes focus, does not appear in the Dock, ⌘-Tab or Mission Control, shows over full-screen apps too, lets clicks through everywhere except on itself, and disappears when nothing waits. It needs **Session Status** on. After you answer its prompt, a session leaves the pill when the approved tool has finished (the first hook Claude Code fires after an approval), not the moment you click. Design: [`docs/session-status-hooks-design.md`](docs/session-status-hooks-design.md) § "Notch pill".
+
+#### Your sessions inside Claude Code (opt-in mod)
+
+[`integrations/claude-code-mod/`](integrations/claude-code-mod/README.md) is a Claude Code mod (Claude Code 2.1.287 or newer) that shows CodeV's view of your sessions inside any Claude Code session: a band above the prompt says how many running sessions are waiting for you, working or idle, and names the waiting ones; `/codev` lists the running sessions by status, `/codev find <text>` runs `codev session search`, and `/codev copy` copies this session's reference (the same text as `⌃+⌘+I`). Nothing installs it; the steps for both accounts are in its README.
 
 #### Keeping the machine responsive
 
@@ -200,6 +215,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session; with [memsaga](https://github.com/grimmerk/memsaga) set up, also how many commits it made for each (`memoryChanges`) |
 | `codev session view <title \| id> [--last N]` | The last N things the user and the assistant said (default 10; text only — no tool calls, tool results or thinking) |
 | `codev session search <words> [--limit N]` | Sessions whose transcripts **said** these words (user and assistant text, every account), best match first, with snippets — the `text:` search of the Sessions tab. Every word must occur; `"quoted words"` must be adjacent. Refreshes the index first when its last update is over 5 minutes old (for at most 20 s) |
+| `codev session search --link <link \| fragment> [<words>]` | Sessions with that link **anywhere** in the transcript — tool calls and results too — the `link:` search of the Sessions tab. A pasted Slack or GitHub link, or `owner/repo#N`, matches exactly; anything else is a substring (`--link slack`) |
 | `codev session self` | The session this command is being run from — for use inside a Claude Code session |
 | `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is. A session whose transcript only CodeV's transcript archive still has is restored first (see *Keeping transcripts past Claude Code's cleanup*) |
 | `codev session archive [--dry-run]` | Copy every transcript idle for 7+ days into CodeV's transcript archive — the same run the Settings toggle does in the background, so it works without the app. `--dry-run` prints counts and a projected size and writes nothing |
@@ -352,6 +368,7 @@ CodeV includes a built-in terminal tab (powered by xterm.js + node-pty, same tec
 - Terminal state preserved when switching tabs
 - `⌘+K` clears screen, `Shift+Enter` for multi-line input (Claude Code compatible)
 - `Cmd+←/→` jumps to beginning/end of line
+- **The session running in the Term tab gets its state from Claude Code itself** (Program Status Protocol, OSC 7501; Claude Code 2.1.295+): its dot is right where no hook fires — an interrupted turn, an `AskUserQuestion` waiting for an answer, a tool call running for over ten minutes — and hovering the dot shows Claude Code's own line (`Done: <summary>`, `Waiting (question): …`)
 - **"Claude in Terminal" button**: launches a new Claude Code session in the configured external terminal using the current working directory
 
 ### App Mode
@@ -370,6 +387,21 @@ CodeV supports two window modes, configurable in Settings → General → App Mo
 
 **Real-time updates when unfocused (Normal mode):** Status dots, final assistant/user messages, and session order update via fs.watch — no need to re-focus. New sessions and full list refresh only occur on re-focus.
 
+### Global Shortcuts
+
+These work from any app. Each one can be changed in Settings → Shortcuts.
+
+| Shortcut | Action |
+|----------|--------|
+| `⌃+⌘+R` | Quick Switcher (show / hide) |
+| `⌃+⌘+T` | Terminal tab (show / hide) — see [Embedded Terminal](#embedded-terminal) |
+| `⌃+⌘+E` | AI Insight on the selected text — see [AI Assistant](#ai-assistant-feature) |
+| `⌃+⌘+C` | AI Chat |
+| `⌃+⌘+K` | Command palette — see [Command Palette](#command-palette) |
+| `⌃+⌘+I` | Copy the reference of the Claude Code session in the front terminal tab, without showing CodeV — see [Claude Code Session Switching](#claude-code-session-switching) |
+
+Settings → Shortcuts also lists every key inside the window (the Sessions tab's selected-row keys, the conversation view, the palette, the Projects tab). A test instance adds `⌥` to each global shortcut (see [Running a second CodeV](#running-a-second-codev-beside-the-installed-app-test-instance)).
+
 ### Tab Switching
 
 | Shortcut | Action |
@@ -378,6 +410,8 @@ CodeV supports two window modes, configurable in Settings → General → App Mo
 | `⌃+Tab` | Cycle all tabs forward |
 | `⌘+[` / `⌘+]` | Cycle all tabs backward / forward |
 | `⌘+1` / `⌘+2` / `⌘+3` | Jump to Projects / Sessions / Terminal |
+
+The switcher opens on the Sessions tab unless Settings → General → **Default Tab** says otherwise.
 
 ### Command Palette
 

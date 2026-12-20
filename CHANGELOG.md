@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: **the README lists what it was missing.** An audit of every global shortcut, every key in Settings → Shortcuts, every `codev` subcommand and the user-visible entries in this changelog since 1.0.95 against the README found eight gaps, now filled: a table of the six global shortcuts (`⌃⌘I` and `⌃⌘K` were described only inside other sections, with no overview), the `link:` search operator and `codev session search --link`, the `⌘O` conversation view, the row badges (`BG` with or without a viewer, `BG ⑂`, `terminal closed` and its Stop action), Session Preview's two settings and the live `◀` line, Default Tab, the Term tab's OSC 7501 status, and the opt-in Claude Code mod.
+
 ## 1.0.104
 
 - Accounts: **`codev account codex which --json [dir]`** prints the choice as one JSON object (`dir`, `claudeAccount`, `account`, `home`, `why`, `org`) for programs. Made for a local patch of the Codex plugin that picks the Codex account per command from the repository it runs on (design doc §5.5), so the plugin asks CodeV's rule instead of keeping a second copy of it. Tested with a CLI test against a throwaway registry: a work-organisation repository gives `why: "org"` with that account's home, a folder that is not a repository gives `why: "none"`. The Settings section, `codev account codex default` / `org`, the README and the design doc now say that the launch sets a session's default Codex account and that, with the per-command plugin check, a work-organisation repository always uses its work account; before, they said the account was fixed when the session started.
