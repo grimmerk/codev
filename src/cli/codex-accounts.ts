@@ -48,6 +48,8 @@ const LABEL_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
  */
 export const RESERVED_CODEX_LABELS = new Set([
   'default',
+  // `codex-accounts` is the generated listing function.
+  'accounts',
   'agents',
   'exec',
   'e',
@@ -212,10 +214,15 @@ export function withRealCodexHomes<T extends CodexRegistryFields>(
   if (!Array.isArray(reg.codexAccounts)) return reg;
   return {
     ...reg,
-    codexAccounts: reg.codexAccounts.map((a) => ({
-      ...a,
-      home: resolve(String(a.home || '')),
-    })),
+    // Only absolute homes are resolved. A missing or relative one is passed
+    // on unchanged, so the generator refuses it rather than exporting a path
+    // under the current directory.
+    codexAccounts: reg.codexAccounts.map((a) => {
+      const home = typeof a.home === 'string' ? expandHome(a.home) : a.home;
+      return typeof home === 'string' && path.isAbsolute(home)
+        ? { ...a, home: resolve(home) }
+        : a;
+    }),
   };
 }
 

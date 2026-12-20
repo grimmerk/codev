@@ -62,7 +62,7 @@ So one home per account is the only scheme in which two Codex accounts work side
 }
 ```
 
-`home` is always an absolute realpath. The field is optional; a registry without it behaves exactly as before.
+Every entry needs both `label` and `home`; `home` is always an absolute realpath (an entry without one is refused when `accounts.sh` is generated). The top-level `codexAccounts` field is optional; a registry without it behaves exactly as before.
 
 ### 4.2 Generated shell functions
 

@@ -80,7 +80,9 @@ function assertShareItem(item: string): asserts item is ShareItemKey {
 }
 
 const tildify = (p: string): string =>
-  p.startsWith(os.homedir()) ? `~${p.slice(os.homedir().length)}` : p;
+  p === os.homedir() || p.startsWith(os.homedir() + '/')
+    ? `~${p.slice(os.homedir().length)}`
+    : p;
 
 function describeShareState(s: ShareState): string {
   switch (s.kind) {
@@ -150,6 +152,10 @@ function runCodexCli(args: string[]): number {
     case 'add': {
       const home = getFlag(rest, '--home');
       const hi = rest.indexOf('--home');
+      if (hi >= 0 && (!home || home.startsWith('-'))) {
+        console.error('codex add: --home needs a folder');
+        return 1;
+      }
       const label = rest.find(
         (a, i) => !a.startsWith('-') && !(hi >= 0 && i === hi + 1),
       );
@@ -178,7 +184,10 @@ function runCodexCli(args: string[]): number {
       console.log(
         `✓ Unregistered Codex account "${removed.label}" (${removed.home} is left on disk)`,
       );
-      reloadHint();
+      // Sourcing would keep the removed codex-<label> (and codex()) defined.
+      console.log(
+        `  → open a NEW shell (sourcing would keep codex-${removed.label} defined here)`,
+      );
       return 0;
     }
 
@@ -203,7 +212,9 @@ function printList(): void {
   const accounts = manager.listAccounts();
   if (accounts.length === 0) {
     console.log(
-      'No accounts configured yet. Add one with: codev account add <label>',
+      manager.listCodexAccounts().length
+        ? 'No Claude accounts configured. Add one with: codev account add <label>'
+        : 'No accounts configured yet. Add one with: codev account add <label>',
     );
     if (manager.listCodexAccounts().length) {
       console.log('');
@@ -439,7 +450,9 @@ export function runAccountCli(args: string[]): number {
     case 'show':
     case 'preview':
       // Print what accounts.sh WOULD contain — a dry run, writes nothing.
-      process.stdout.write(manager.generateAccountsSh(manager.readRegistry()));
+      process.stdout.write(
+        manager.generateAccountsSh(manager.forShell(manager.readRegistry())),
+      );
       return 0;
 
     case 'install': {

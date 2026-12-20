@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
   generateAccountsSh,
@@ -73,6 +73,21 @@ describe('resolveCodexHome — always the realpath', () => {
     // The input is not mutated (the registry file is not rewritten).
     expect(reg.codexAccounts[0].home).toBe(path.join(dir, 'link'));
   });
+
+  it('leaves a relative or missing home for the generator to refuse', () => {
+    const reg = {
+      codexAccounts: [
+        { label: 'a', home: 'relative/home' },
+        { label: 'b' } as unknown as { label: string; home: string },
+      ],
+    };
+    const out = withRealCodexHomes(reg);
+    expect(out.codexAccounts?.[0].home).toBe('relative/home');
+    expect(() => generateCodexSh(out)).toThrow(/absolute/);
+    expect(() => generateCodexSh({ codexAccounts: [out.codexAccounts![1]] })).toThrow(
+      /Invalid CODEX_HOME/,
+    );
+  });
 });
 
 describe('normalizeRegistry keeps the Codex list', () => {
@@ -95,7 +110,7 @@ describe('addCodexAccountTo', () => {
   });
 
   it('refuses a label that would shadow a codex subcommand', () => {
-    for (const label of ['exec', 'resume', 'login', 'queue', 'default']) {
+    for (const label of ['exec', 'resume', 'login', 'queue', 'default', 'accounts']) {
       expect(() =>
         addCodexAccountTo({}, label, '/Users/someone/.codex-x'),
       ).toThrow(/reserved/);
@@ -192,7 +207,8 @@ describe('accounts.sh — the Codex section', () => {
       fs.mkdirSync(bin);
       fs.writeFileSync(
         path.join(bin, 'codex'),
-        '#!/bin/sh\necho "home=${CODEX_HOME:-unset} args=$*"\n',
+        // One [..] per argument, so a split or joined argument shows.
+        '#!/bin/sh\nprintf "home=%s args=" "${CODEX_HOME:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
         { mode: 0o755 },
       );
       const file = path.join(dir, 'accounts.sh');
@@ -210,10 +226,13 @@ describe('accounts.sh — the Codex section', () => {
       it(`${shell}: codex <label> runs on that account's home`, () => {
         const { run } = setup();
         expect(run(shell, 'codex work resume --last')).toBe(
-          'home=/Users/someone/.codex-work args=resume --last\n',
+          'home=/Users/someone/.codex-work args=[resume][--last]\n',
         );
-        expect(run(shell, 'codex-main "two words"')).toBe(
-          'home=/Users/someone/.codex args=two words\n',
+        expect(run(shell, 'codex-main "two words" x')).toBe(
+          'home=/Users/someone/.codex args=[two words][x]\n',
+        );
+        expect(run(shell, 'codex work "a  b"')).toBe(
+          'home=/Users/someone/.codex-work args=[a  b]\n',
         );
       });
 
@@ -226,11 +245,76 @@ describe('accounts.sh — the Codex section', () => {
 
       it(`${shell}: anything else is the real codex with CODEX_HOME as inherited`, () => {
         const { run } = setup();
-        expect(run(shell, 'codex exec hi')).toBe('home=unset args=exec hi\n');
+        expect(run(shell, 'codex exec hi')).toBe('home=unset args=[exec][hi]\n');
         expect(run(shell, 'codex unknownlabel', { CODEX_HOME: '/x' })).toBe(
-          'home=/x args=unknownlabel\n',
+          'home=/x args=[unknownlabel]\n',
+        );
+      });
+
+      it(`${shell}: codex-accounts lists every account and this shell's CODEX_HOME`, () => {
+        const { run } = setup();
+        expect(run(shell, 'codex-accounts', { CODEX_HOME: '/x' })).toBe(
+          [
+            'codex accounts (CODEX_HOME per account):',
+            '  main   /Users/someone/.codex',
+            '  work   /Users/someone/.codex-work',
+            '  this shell: CODEX_HOME=/x',
+            '',
+          ].join('\n'),
+        );
+        expect(run(shell, 'codex-accounts')).toContain(
+          'this shell: CODEX_HOME=(unset, codex uses ~/.codex)',
         );
       });
     }
+  });
+});
+
+// The file-system wrapper, run against a throwaway HOME: account-manager
+// computes the registry path from os.homedir() when it is loaded.
+describe('addCodexAccount (registry file, throwaway HOME)', () => {
+  const withHome = async (fn: (m: typeof import('./account-manager'), home: string) => void) => {
+    const home = makeTempDir('codex-reg-');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    vi.resetModules();
+    try {
+      fn(await import('./account-manager'), home);
+    } finally {
+      process.env.HOME = saved;
+      vi.resetModules();
+    }
+  };
+
+  it('stores the realpath and refuses a symlink alias of a registered home', async () => {
+    await withHome((m, home) => {
+      fs.mkdirSync(path.join(home, 'real'));
+      fs.symlinkSync(path.join(home, 'real'), path.join(home, 'alias'));
+      const a = m.addCodexAccount('one', { home: path.join(home, 'alias') });
+      expect(a.home).toBe(path.join(home, 'real'));
+      expect(() => m.addCodexAccount('two', { home: path.join(home, 'real') })).toThrow(
+        /already registered as "one"/,
+      );
+      const json = JSON.parse(
+        fs.readFileSync(path.join(home, '.config', 'codev', 'accounts.json'), 'utf-8'),
+      );
+      expect(json.codexAccounts).toEqual([{ label: 'one', home: path.join(home, 'real') }]);
+    });
+  });
+
+  it('creates a missing home, refuses a file and a relative path, and creates nothing then', async () => {
+    await withHome((m, home) => {
+      const a = m.addCodexAccount('fresh');
+      expect(a.created).toBe(true);
+      expect(fs.statSync(path.join(home, '.codex-fresh')).isDirectory()).toBe(true);
+      fs.writeFileSync(path.join(home, 'afile'), '');
+      expect(() => m.addCodexAccount('f', { home: path.join(home, 'afile') })).toThrow(
+        /must be a folder/,
+      );
+      expect(() => m.addCodexAccount('r', { home: 'rel/home' })).toThrow(/absolute/);
+      expect(fs.existsSync(path.join(process.cwd(), 'rel'))).toBe(false);
+      expect(() => m.addCodexAccount('exec')).toThrow(/reserved/);
+      expect(fs.existsSync(path.join(home, '.codex-exec'))).toBe(false);
+    });
   });
 });
