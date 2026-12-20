@@ -234,7 +234,7 @@ const CodexAccountsSettings = ({
               <span style={{ flex: 1 }}>→ codex {l}</span>
               <label
                 style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
-                title="Enforced: nothing overrides this rule, not even an explicit per-command --codex"
+                title="Enforced: nothing overrides this rule, not even an explicit per-command --codex in a locally patched Codex plugin (design doc §5.5)"
               >
                 <input
                   type="checkbox"
@@ -247,7 +247,7 @@ const CodexAccountsSettings = ({
                       () => window.electronAPI.setCodexOrg(org, l, on),
                       on
                         ? `The rule for "${org}" is enforced: nothing overrides it.`
-                        : `The rule for "${org}" is no longer enforced: an explicit per-command --codex can choose another account.`,
+                        : `The rule for "${org}" is no longer enforced: an explicit per-command --codex in a locally patched Codex plugin (design doc §5.5) can choose another account.`,
                     );
                   }}
                 />
@@ -292,7 +292,7 @@ const CodexAccountsSettings = ({
             </select>
             <label
               style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
-              title="Enforced: nothing overrides this rule, not even an explicit per-command --codex"
+              title="Enforced: nothing overrides this rule, not even an explicit per-command --codex in a locally patched Codex plugin (design doc §5.5)"
             >
               <input
                 type="checkbox"

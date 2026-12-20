@@ -318,7 +318,7 @@ function runCodexCli(args: string[]): number {
           : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"` +
               (enforce
                 ? ' — enforced: nothing overrides it'
-                : ' — an explicit per-command --codex can still choose another account'),
+                : ' — an explicit per-command --codex in a locally patched Codex plugin (design doc §5.5) can still choose another account'),
       );
       if (!remove && !enforce && wasEnforced) {
         console.log(
