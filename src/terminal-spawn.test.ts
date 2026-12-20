@@ -113,6 +113,16 @@ describe('buildHeadlessCommandSpawn (background resume with no terminal)', () =>
     );
   });
 
+  it('runs the POSIX line in zsh when the login shell is fish', () => {
+    const plan = buildHeadlessCommandSpawn("CLAUDE_CONFIG_DIR='/x' command claude", {
+      ...LAUNCHD_ENV,
+      SHELL: '/opt/homebrew/bin/fish',
+    });
+    expect(plan.file).toBe('/bin/zsh');
+    expect(plan.args).toEqual(['-l', '-c', "CLAUDE_CONFIG_DIR='/x' command claude"]);
+    expect(buildHeadlessCommandSpawn('true', { ...LAUNCHD_ENV, SHELL: '/bin/bash' }).file).toBe('/bin/bash');
+  });
+
   it('keeps a PATH that already has them, in its own order', () => {
     const plan = buildHeadlessCommandSpawn('true', {
       ...LAUNCHD_ENV,

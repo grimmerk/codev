@@ -22,10 +22,13 @@
  * passing it in as well would source the same files twice and duplicate PATH
  * entries; it costs a full shell start (rc files included) at every app
  * start; and a hung rc file would need a timeout in the main process, where a
- * login shell in the pty can only hang its own tab. No other child process
- * CodeV starts looks a command up on PATH (they are `open`, `osascript`, `ps`,
- * `lsof`, `pgrep`, `tail` and `pbcopy`, all in the launchd PATH, or an
- * absolute path), so the resolved environment would have no other user.
+ * login shell in the pty can only hang its own tab. When this was decided no
+ * other child process CodeV starts looked a command up on PATH (they were
+ * `open`, `osascript`, `ps`, `lsof`, `pgrep`, `tail` and `pbcopy`, all in the
+ * launchd PATH, or an absolute path). Since then the restore of a background
+ * session from a saved list runs `claude` with no terminal: it takes the
+ * same per-command approach (a login shell for that one line, plus fallback
+ * directories), see `buildHeadlessCommandSpawn`, not a resolved environment.
  */
 
 import * as path from 'path';
@@ -131,17 +134,27 @@ export const claudeFallbackPathDirs = (home: string): string[] => [
   '/usr/local/bin',
 ];
 
+/** Shells that parse a POSIX line (`VAR='x' command claude …`, `&&`). */
+const POSIX_LINE_SHELLS = new Set(['zsh', 'bash', 'sh', 'dash', 'ksh', 'mksh']);
+
 /**
- * How to run one shell line with no terminal (a background resume): the same
- * shell as a terminal tab, started as a login shell, so `claude` resolves as
- * it does in a tab — not `/bin/sh` with the app's own environment.
+ * How to run one POSIX shell line with no terminal (a background resume).
+ *
+ * The person's shell when it parses POSIX syntax, else zsh (the macOS
+ * default; fish and tcsh do not parse `VAR='x' command …`), always with `-l`.
+ * That is a NON-interactive login shell: it reads `/etc/zprofile`
+ * (`path_helper`) and `~/.zprofile` (`brew shellenv`), but not `~/.zshrc`, so
+ * a `claude` that only a `.zshrc` line puts on PATH (nvm, a custom PATH line)
+ * is not found that way — hence the fallback directories appended to PATH,
+ * where the usual installs put it. Not a promise of a terminal tab's PATH.
  */
 export const buildHeadlessCommandSpawn = (
   line: string,
   processEnv: NodeJS.ProcessEnv,
   accountShell?: string | null,
 ): TerminalSpawnPlan => {
-  const file = pickShell(processEnv, accountShell);
+  const shell = pickShell(processEnv, accountShell);
+  const file = POSIX_LINE_SHELLS.has(path.basename(shell)) ? shell : '/bin/zsh';
   const env = buildTerminalEnv(processEnv);
   const have = (env.PATH || '').split(':').filter(Boolean);
   const extra = claudeFallbackPathDirs(env.HOME || '').filter(

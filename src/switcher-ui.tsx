@@ -2745,10 +2745,12 @@ function SwitcherApp() {
   };
   const keepList = async (id: string) => {
     try {
-      applyListsResult(await window.electronAPI.keepSessionList(id));
+      const r = await window.electronAPI.keepSessionList(id);
+      applyListsResult(r);
       // The checklist goes away with the auto kind; what it had unticked
-      // must not keep shaping the open button where nothing shows it.
-      setUncheckedRestoreIds(new Set());
+      // must not keep shaping the open button where nothing shows it. A
+      // failed keep leaves the checklist, and its ticks, as they were.
+      if (r?.ok) setUncheckedRestoreIds(new Set());
     } catch {
       showListsNotice('keep failed');
     }

@@ -178,10 +178,10 @@ describe('auto store', () => {
     expect(back.value.lastKept?.key).toBe(runningSetKey([member('s9')]));
   });
 
-  it('keeps one session id under two accounts as two members', () => {
+  it('keeps one member per session id, and stays authoritative', () => {
     const raw = autos(list('a', [], { members: [member('s1'), member('s1', { accountLabel: 'work' })] }));
     const once = normalizeAutoLists(JSON.parse(JSON.stringify(raw)));
-    expect(once.lists[0].members).toHaveLength(2);
+    expect(once.lists[0].members).toHaveLength(1);
     expect(isAuthoritativeRead(JSON.parse(JSON.stringify(once)), normalizeAutoLists(once))).toBe(true);
   });
 
@@ -240,7 +240,7 @@ describe('compatibility with older builds (session-lists.json)', () => {
 });
 
 describe('membersFromRegistrations', () => {
-  it('keeps one session id under two accounts as two members', () => {
+  it('keeps one member per session id, as every list does', () => {
     const m = membersFromRegistrations(
       [
         { sessionId: 's', cwd: '/w', accountLabel: 'main', accountIsAnchor: true },
@@ -248,7 +248,7 @@ describe('membersFromRegistrations', () => {
       ],
       1,
     );
-    expect(m.map((x) => x.accountLabel)).toEqual([undefined, 'work']);
+    expect(m.map((x) => x.accountLabel)).toEqual([undefined]);
   });
 
   it('flags background sessions, drops the anchor label and duplicates', () => {
@@ -349,6 +349,28 @@ describe('AutoBackupScheduler', () => {
     current = null;
     await vi.advanceTimersByTimeAsync(AUTO_BACKUP_INTERVAL_MS - AUTO_BACKUP_DEBOUNCE_MS);
     expect(saves.map((x) => x.reason)).toEqual(['change']);
+  });
+
+  it('waits for a look already in flight instead of skipping the interval write', async () => {
+    let release: (v: SessionListMember[]) => void = () => undefined;
+    let looks = 0;
+    const slow = new AutoBackupScheduler({
+      capture: () => {
+        looks += 1;
+        return new Promise((r) => (release = r));
+      },
+      save: (ms, reason) => saves.push({ ids: ms.map((m) => m.sessionId), reason }),
+      enabled: () => true,
+      pollMs: AUTO_BACKUP_INTERVAL_MS * 10,
+      debounceMs: AUTO_BACKUP_INTERVAL_MS * 10,
+    });
+    slow.start(); // look 1 starts and hangs
+    await vi.advanceTimersByTimeAsync(AUTO_BACKUP_INTERVAL_MS); // interval fires during it
+    expect(looks).toBe(1);
+    release([member('s1')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual([{ ids: ['s1'], reason: 'interval' }]);
+    slow.stop();
   });
 
   it('discards a look still in flight when stopped', async () => {

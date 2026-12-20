@@ -77,9 +77,9 @@ export const runningSetKey = (
 export const isAutoList = (l: Pick<SessionList, 'kind'>): boolean => l.kind === 'auto';
 
 /**
- * One auto list as stored: the saved-list rules for every field, plus
- * `kind: 'auto'` and each member's `background` flag. Members are told apart
- * by account AND session id, as the running set is.
+ * One auto list as stored: the saved-list rules for every field (members
+ * one per session id, as in every other list, the running check and the
+ * restore), plus `kind: 'auto'` and each member's `background` flag.
  */
 export const normalizeAutoList = (raw: unknown): SessionList | null => {
   if (!raw || typeof raw !== 'object') return null;
@@ -91,8 +91,8 @@ export const normalizeAutoList = (raw: unknown): SessionList | null => {
   if (Array.isArray(r.members)) {
     for (const item of r.members) {
       const m = normalizeMember(item);
-      if (!m || seen.has(memberKey(m))) continue;
-      seen.add(memberKey(m));
+      if (!m || seen.has(m.sessionId)) continue;
+      seen.add(m.sessionId);
       if ((item as Record<string, unknown>).background === true) m.background = true;
       members.push(m);
     }
@@ -266,10 +266,11 @@ export const membersFromRegistrations = (
   const seen = new Set<string>();
   const out: SessionListMember[] = [];
   for (const r of regs) {
-    // Account AND id, as the running set and the store tell members apart.
-    const key = `${r.accountLabel ?? ''}\u0000${r.sessionId}`;
-    if (!r.sessionId || seen.has(key)) continue;
-    seen.add(key);
+    // One member per session id, as lists, the running check and the
+    // restore identify sessions (a UUID under two accounts is one copied
+    // conversation, not two).
+    if (!r.sessionId || seen.has(r.sessionId)) continue;
+    seen.add(r.sessionId);
     const member: SessionListMember = {
       sessionId: r.sessionId,
       project: r.cwd || '',
@@ -316,7 +317,8 @@ export class AutoBackupScheduler {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private polling = false;
+  /** The look in flight, so a timer write can wait for it instead of skipping. */
+  private inflight: Promise<boolean> | null = null;
   /** Bumped by `stop()`: a look that started before it is discarded. */
   private generation = 0;
 
@@ -344,9 +346,16 @@ export class AutoBackupScheduler {
    * Look at the running set; a change arms the debounced write. True when
    * this look saw the set (false: skipped, failed, or stopped meanwhile).
    */
-  async poll(): Promise<boolean> {
-    if (this.polling || !this.deps.enabled()) return false;
-    this.polling = true;
+  poll(): Promise<boolean> {
+    if (this.inflight) return this.inflight;
+    if (!this.deps.enabled()) return Promise.resolve(false);
+    this.inflight = this.look().finally(() => {
+      this.inflight = null;
+    });
+    return this.inflight;
+  }
+
+  private async look(): Promise<boolean> {
     const generation = this.generation;
     try {
       const members = await this.deps.capture();
@@ -365,14 +374,13 @@ export class AutoBackupScheduler {
     } catch (err) {
       console.error('[auto-backup] capture failed:', err);
       return false;
-    } finally {
-      this.polling = false;
     }
   }
 
   /**
-   * Timer write: a fresh look first, then write what it saw — nothing when
-   * the look failed, so a stale set is never written as a new backup.
+   * Timer write: a fresh look first (or the one already in flight), then
+   * write what it saw — nothing when the look failed, so a stale set is never
+   * written as a new backup.
    */
   private async flush(reason: AutoBackupReason): Promise<void> {
     if (!this.deps.enabled()) return;
