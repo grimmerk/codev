@@ -1825,6 +1825,7 @@ function SwitcherApp() {
       ...(p.terminalGone ? { terminalGone: true } : {}),
       ...(p.background ? { background: true } : {}),
       ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
+      ...(p.background && p.viewer ? { hasViewer: true } : {}),
       ...(p.background && p.branchedFrom ? { branchedFrom: p.branchedFrom } : {}),
     };
     const id = p.sessionId;
@@ -3937,7 +3938,7 @@ function SwitcherApp() {
     setMode(tab);
     if (tab === 'sessions') fetchClaudeSessions();
   };
-  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions);
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions, liveBySession);
   const commandActions: CommandActions = {
     switchTab,
     openSettings: (section) => setSettingsOpenToTab(section),
@@ -4301,7 +4302,7 @@ function SwitcherApp() {
                   identityUi.handleKey(
                     e,
                     withSearchJump(
-                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession),
                     ),
                   )
                 ) {
@@ -4338,7 +4339,7 @@ function SwitcherApp() {
                   })
                 ) {
                   e.preventDefault();
-                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions);
+                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
                   if (t) setQuickReply(t);
                   return;
                 }
@@ -5265,7 +5266,7 @@ function SwitcherApp() {
                 )}
                 <div
                   data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
+                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                   onClick={(e) => {
                     // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
                     if (e.metaKey) openSessionRowModified(session, 'click');
@@ -5746,7 +5747,7 @@ function SwitcherApp() {
                         onJump={
                           jumpableMatches &&
                           ((jumpTo) => {
-                            const t = identityTargetOf(session, customTitles, expiredSessions);
+                            const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
                             if (t) identityUi.runAction('conversation', { ...t, jumpTo });
                           })
                         }
@@ -5836,7 +5837,7 @@ function SwitcherApp() {
                                 hitJump
                                   ? (e) => {
                                       stop(e);
-                                      const t = identityTargetOf(session, customTitles, expiredSessions);
+                                      const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
                                       if (t) identityUi.runAction('conversation', { ...t, jumpTo: hitJump });
                                     }
                                   : undefined
@@ -6058,7 +6059,7 @@ function SwitcherApp() {
                     })()}
                   </div>
                 </div>
-                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
+                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                 {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
                   <QuickReply
                     target={{ ...quickReply, title: quickReply.fallbackTitle }}

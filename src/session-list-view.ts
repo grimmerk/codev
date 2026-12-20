@@ -111,6 +111,8 @@ export interface LiveRowInfo {
   background?: boolean;
   /** With `background`: the terminal an open `claude attach` viewer runs in. */
   viewerTerminal?: string;
+  /** With `background`: a `claude attach` viewer is open (its terminal may not be known yet). */
+  hasViewer?: boolean;
   /** With `background`: the job runs a /branch copy; the original's short id. */
   branchedFrom?: string;
 }

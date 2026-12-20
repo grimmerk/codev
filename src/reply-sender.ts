@@ -17,7 +17,43 @@ import type { ReplyResult } from './session-reply';
  * resume with the text (stopped), attach in a new tab (background session
  * with no viewer). Everything else is the outcome as it is.
  */
-export const PENDING_VIAS = ['confirm-busy', 'confirm-resume', 'background'] as const;
+export const PENDING_VIAS = [
+  'confirm-busy',
+  'confirm-resume',
+  'background',
+  // A background session waiting at a prompt, or one whose transcript did
+  // not show the text: attaching it is how to see what happened.
+  'background-waiting',
+  'background-unconfirmed',
+] as const;
+
+/** A pending refusal whose button attaches the background session in a new tab. */
+export const isAttachVia = (via: string): boolean =>
+  via === 'background' || via === 'background-waiting' || via === 'background-unconfirmed';
+
+/**
+ * A Send-anyway question about a background session with no viewer (it
+ * carries the pid) also offers to attach it instead, beside Send anyway.
+ */
+export const offersAttach = (pending: ReplyResult): boolean => pending.via === 'confirm-busy' && !!pending.pid;
+
+/**
+ * How long a send runs before the button says a background session takes a
+ * while: a reply typed into a tab returns in well under a second, a hidden
+ * `claude --resume` (background-reply.ts) in ~8 s or more.
+ */
+export const SLOW_SEND_MS = 1500;
+
+/** The hint under a reply box for a background session with no attach viewer. */
+export const BACKGROUND_REPLY_HINT =
+  'A background session: handed over as its next turn by a hidden claude --resume, not typed anywhere — several seconds, longer on a busy machine.';
+
+/**
+ * The Send button's label while a reply is on its way: the background note
+ * only for a background session (`slow` is already false for any other).
+ */
+export const sendingLabel = (slow: boolean): string =>
+  slow ? 'Sending… (a background session takes ~8 s)' : 'Sending…';
 
 export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
 
@@ -28,9 +64,9 @@ export const replyStep = (result: ReplyResult): ReplyStep =>
 
 /** The second button's label for a pending refusal. */
 export const pendingActionLabel = (via: string): string =>
-  via === 'confirm-busy' ? 'Send anyway' : via === 'background' ? 'Attach in a new tab' : 'Resume with this message';
+  via === 'confirm-busy' ? 'Send anyway' : isAttachVia(via) ? 'Attach in a new tab' : 'Resume with this message';
 
-/** What confirming a pending refusal sends again (not used for `background`). */
+/** What confirming a pending refusal sends again (not used for the attach vias). */
 export const confirmExtra = (
   pending: ReplyResult,
 ): { confirmBusy: string } | { resumeIfNotRunning: true } =>
