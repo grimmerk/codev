@@ -59,7 +59,8 @@
  * that starts with `!` or `/`, which Claude Code runs as a shell command or
  * a slash command rather than reading as a message.
  */
-import { BACKGROUND_REPLY_MESSAGE } from './background-session';
+import { HIDDEN_SEND_TIMEOUT_MS, HiddenSendOutcome } from './background-reply';
+import { BACKGROUND_REPLY_MESSAGE, BACKGROUND_WAITING_MESSAGE } from './background-session';
 import { findCmuxSurfaceByTty } from './cmux-tree';
 import type { LiveSession } from './live-sessions';
 import type { StatusEntry } from './session-status-hooks';
@@ -87,13 +88,17 @@ export interface ReplyResult {
   ok: boolean;
   /**
    * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`,
-   * `resume:<terminal>`. When `ok` is false, why: `invalid-text`,
+   * `resume:<terminal>`, `background-resume` (a background session with no
+   * viewer, through a hidden `claude --resume`; background-reply.ts). When `ok` is false, why: `invalid-text`,
    * `confirm-busy` (send again with `confirmBusy: confirmKey`),
    * `confirm-resume` (not running; send again with `resumeIfNotRunning`),
    * `expired` (not running, and its transcript is gone: no resume),
    * `not-foreground` (the session's process does not have the terminal's
    * keyboard), `background` (a `claude --bg` session: no tab to type
-   * into; attach it instead), `pasted-not-sent` (the text is in the prompt,
+   * into; attach it instead), `background-waiting` (a background session
+   * waiting for an answer: answer it first), `background-unconfirmed` (handed
+   * to a background session, but its transcript did not show it in time),
+   * `pasted-not-sent` (the text is in the prompt,
    * the Enter was not pressed), `ambiguous`, `unsupported`, `not-found`,
    * `error`.
    */
@@ -102,7 +107,7 @@ export interface ReplyResult {
   message: string;
   /** With `confirm-busy`: the state being confirmed, to send back as `confirmBusy`. */
   confirmKey?: string;
-  /** With `background`: the process to attach (`attachBackgroundSession`). */
+  /** With `background*`: the process to attach (`attachBackgroundSession`). */
   pid?: number;
 }
 
@@ -170,6 +175,12 @@ export interface ReplyDeps {
    * running.
    */
   hasTranscript: (req: { sessionId: string; project?: string; accountLabel?: string }) => Promise<boolean>;
+  /**
+   * Send `text` to a running background session that has no attach viewer,
+   * through a hidden `claude --resume` (background-reply.ts). Absent → such a
+   * session is refused with `background`, as before.
+   */
+  sendToBackground?: (req: { sessionId: string; proc: LiveSession; text: string }) => Promise<HiddenSendOutcome>;
   /** Resume a stopped session with `text` as its first prompt. */
   resume: (req: {
     sessionId: string;
@@ -459,8 +470,11 @@ export const planLiveReply = (facts: {
   confirmed?: string;
   codevTty: string | null;
   terminal?: string;
+  /** A background session with no viewer can be sent to (`ReplyDeps.sendToBackground`). */
+  backgroundSend?: boolean;
 }):
   | { kind: 'refuse'; result: ReplyResult }
+  | { kind: 'send-background'; pid: number }
   | { kind: 'needs-terminal'; pid: number; tty: string }
   | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string; pid: number } => {
   const refuse = (via: string, message: string) => ({
@@ -471,13 +485,33 @@ export const planLiveReply = (facts: {
   // has it, so detection said "not recognised" here before. What can be
   // typed into is a `claude attach` viewer's tab, if one is open: that
   // viewer's process and tty stand in for the session's. With none, refuse
-  // and say what it is (the view offers to attach it in a new tab).
+  // and say what it is (the view offers to attach it in a new tab) — unless
+  // the hidden `claude --resume` route is available (background-reply.ts).
   const background = facts.procs.find((p) => p.background && !p.viewer);
   if (background) {
-    return {
-      kind: 'refuse',
-      result: { ok: false, via: 'background', message: BACKGROUND_REPLY_MESSAGE, pid: background.pid },
-    };
+    const pid = background.pid;
+    // A session waiting for an answer may be at a permission prompt. The
+    // route types nothing, but the person should see the prompt before
+    // adding to the queue behind it: never sent, whatever was confirmed.
+    if (facts.status === 'needs-attention') {
+      return { kind: 'refuse', result: { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid } };
+    }
+    if (!facts.backgroundSend) {
+      return { kind: 'refuse', result: { ok: false, via: 'background', message: BACKGROUND_REPLY_MESSAGE, pid } };
+    }
+    // Busy, unknown or an idle the transcript does not back: the text would
+    // be queued behind what it is doing — the same Send-anyway question as a
+    // session in a tab. (No paste happens, so there is no leftover.)
+    const need = confirmationNeeded({
+      status: facts.status,
+      idleBacked: !!facts.idleBacked,
+      command: !!facts.command,
+    });
+    if (need && facts.confirmed !== need.key) {
+      const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
+      return { kind: 'refuse', result: { ...refuseUnconfirmed(need, changed), pid } };
+    }
+    return { kind: 'send-background', pid };
   }
   const procs = facts.procs.map((p) =>
     p.background && p.viewer ? { ...p, pid: p.viewer.pid, tty: p.viewer.tty } : p,
@@ -545,6 +579,56 @@ const APP_NAME: Record<string, string> = {
 /** Why a reply to a stopped session whose transcript is gone is refused. */
 export const EXPIRED_REPLY_MESSAGE =
   'The session is not running and Claude Code cleaned up its transcript, so it cannot be resumed; nothing was sent.';
+
+/**
+ * The background route (background-reply.ts): look at the state once more
+ * right before starting the hidden viewer, then report what the transcript
+ * showed. Never retried — a retry could deliver the text twice.
+ */
+const sendBackground = async (
+  deps: ReplyDeps,
+  target: ReplyTarget,
+  body: string,
+  procs: LiveSession[],
+  pid: number,
+  readState: () => Promise<{ status: string | undefined; idleBacked: boolean }>,
+  command: boolean,
+): Promise<ReplyResult> => {
+  const proc = procs.find((p) => p.pid === pid);
+  if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
+  const now = await readState();
+  if (now.status === 'needs-attention') {
+    return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
+  }
+  const need = confirmationNeeded({ ...now, command });
+  if (need && need.key !== target.confirmBusy) {
+    return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
+  }
+  const out = await deps.sendToBackground({ sessionId: target.sessionId, proc, text: body });
+  if (out.kind === 'sent') {
+    return {
+      ok: true,
+      via: 'background-resume',
+      message: `Sent to the background session — its transcript shows the message (${Math.max(1, Math.round(out.afterMs / 1000))} s).`,
+    };
+  }
+  if (out.kind === 'spawn-failed') {
+    // Nothing was sent; attaching it in a visible tab is still possible.
+    return {
+      ok: false,
+      via: 'background',
+      message: `Could not hand the text to the background session (${out.message}); nothing was sent. Attach it in a new tab and type there.`,
+      pid,
+    };
+  }
+  return {
+    ok: false,
+    via: 'background-unconfirmed',
+    message:
+      `Sent through a hidden claude --resume, but delivery was not confirmed: its transcript did not show the message (CodeV waits up to ${HIDDEN_SEND_TIMEOUT_MS / 1000} s, less if Claude Code exits first). Check the session before sending again — a second send could arrive twice.`,
+    pid,
+  };
+};
 
 let configured: ReplyDeps | null = null;
 
@@ -661,12 +745,16 @@ const deliverNow = async (
       leftover,
       confirmed: target.confirmBusy,
       codevTty: codevPty?.tty ?? null,
+      backgroundSend: !!deps.sendToBackground,
     };
     let plan = planLiveReply(facts);
     if (plan.kind === 'needs-terminal') {
       plan = planLiveReply({ ...facts, terminal: await deps.terminalOf(plan.pid) });
     }
     if (plan.kind === 'refuse') return plan.result;
+    if (plan.kind === 'send-background') {
+      return await sendBackground(deps, target, body, procs, plan.pid, readState, command);
+    }
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
 
     const { app, tty, pid } = plan;
