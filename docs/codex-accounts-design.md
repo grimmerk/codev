@@ -1,6 +1,6 @@
 # Codex accounts in CodeV — design
 
-Status: stage 1 (registry, `codex <label>`, `codev account codex …`) implemented. Stage 2 (launching Claude Code with a chosen Codex account) is described in §5 and lands separately.
+Status: stage 1 (registry, `codex <label>`, `codev account codex …`) and stage 2 (launching Claude Code with a chosen Codex account, §5) implemented.
 
 ## Contents
 
@@ -13,9 +13,14 @@ Status: stage 1 (registry, `codex <label>`, `codev account codex …`) implement
   - §4.3 `codev account codex …`
   - §4.4 Rules and why
 - §5 Stage 2 — which Codex account a Claude Code session uses
+  - §5.1 The rule
+  - §5.2 Where the rule runs
+  - §5.3 Limits
+  - §5.4 Configuration
+  - §5.5 Choosing per command instead of per session
 - §6 Not done, and known limits
 
-Diagrams: §4.2 has one small text diagram (D1) of how a `codex …` command line is routed.
+Diagrams: D1 (§4.2) shows how a `codex …` command line is routed; D2 (§5.2) shows the same for a `claude …` launch that picks a Codex account. D2 extends D1's dispatcher idea to the Claude launcher.
 
 ## 1. Summary
 
@@ -117,23 +122,79 @@ The home is exported for the default `~/.codex` too: it is the same folder Codex
 | Rule | Why |
 |---|---|
 | A home is stored as its realpath, and re-resolved whenever `accounts.sh` is generated | A `CODEX_HOME` through a symlink makes the Codex desktop app leak workers until it runs out of memory ([openai/codex#39732](https://github.com/openai/codex/issues/39732)). Re-resolving at generation covers a hand-edited registry; the registry file itself is not rewritten. |
-| Labels that are Codex subcommands are refused (`exec`, `e`, `resume`, `login`, `logout`, `queue`, `review`, `mcp`, `app`, `app-server`, `fork`, `help`, … and `default`) | `codex exec …` must still reach the real `exec`. The list is taken from `codex --help` on 0.178.0; a subcommand added later would be shadowed by an existing label of the same name. |
+| Labels that are Codex subcommands are refused (`exec`, `e`, `resume`, `login`, `logout`, `queue`, `review`, `mcp`, `app`, `app-server`, `fork`, `help`, …), and so are `default` and `accounts` | `codex exec …` must still reach the real `exec`; `accounts` would collide with the generated `codex-accounts` listing function. The list is taken from `codex --help` on 0.178.0; a subcommand added later would be shadowed by an existing label of the same name. |
 | One home, one label | Two labels on one home would be one login under two names. |
 | Homes must be absolute and free of shell metacharacters | They are embedded, double-quoted, in a file the shell sources. |
 | The login is not touched | `codex <label> login --device-auth` is the user's step. CodeV never runs `codex login` or `logout`. |
 
 ## 5. Stage 2 — which Codex account a Claude Code session uses
 
-Lands in a separate change; summary of the decided rules:
+### 5.1 The rule
 
-1. A session whose project folder is a git repository with a remote owned by one of the user's configured work organisations uses the Codex account mapped to that organisation.
-2. Otherwise it uses the Claude account's `defaultCodex`.
-3. An explicit `--codex <label>` at launch overrides both.
+When a Claude Code session is launched, its Codex account is chosen in this order:
 
-The choice is exported as `CODEX_HOME` when CodeV (or its generated `claude` function) launches Claude Code, so the Bash tool, codex-plugin-cc, hooks and MCP servers all inherit it. It is not written through `CLAUDE_ENV_FILE`, which hooks do not see.
+| Step | Source | Example |
+|---|---|---|
+| ① | An explicit `--codex <label>` (or `--codex=<label>`) as the **first** argument after the Claude account (a patched plugin's per-command check puts ② first, see below) | `claude main --codex work -r`, or `claude --codex work` for the default Claude account |
+| ② | The work-organisation rule: the first remote of the project's git repository (`origin` first, then the others) whose owner is mapped in `codexOrgs` | `git@github.com:acme/service.git` with `acme → work` |
+| ③ | The Claude account's `defaultCodex` | `main → main` |
+| ④ | Nothing: `CODEX_HOME` is left as the shell has it | |
+
+The owner is the first path segment after the host, compared in lower case; `acme-tools` does not match `acme`. A folder that is not a repository (for example `~/git`) skips ②. A `defaultCodex` or rule that names a removed Codex account is skipped; removing or renaming an account also updates every reference to it.
+
+The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so everything inside the session inherits it: the Bash tool, codex-plugin-cc, hooks (including the plugin's Stop and SessionEnd hooks) and MCP servers. It is **not** written through `CLAUDE_ENV_FILE`: hooks do not see that file, so the plugin's hooks would use a different account from its commands.
+
+**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. With the per-command check of a patched Codex plugin (§5.5; a local patch, not part of CodeV or of the published plugin), each plugin command that goes through the patch re-checks the repository it runs on, and a work-organisation repository uses its work account, even over an explicit `--codex` — for those commands step ② of the table above comes before step ①; the launch account then applies only where no work organisation matches. Anything else in the session (the Bash tool running `codex` itself, an unpatched plugin) keeps the launch account.
+
+### 5.2 Where the rule runs
+
+| Launch | Who applies the rule |
+|---|---|
+| `claude <account> …`, `claude-<account> …`, bare `claude …` in a terminal | The generated shell functions (`_codev_codex_pick`, `_codev_codex_org_home`, `_codev_run` in `accounts.sh`) |
+| CodeV's ⌥⌘+Enter launch under a picked account | `launchNewClaudeSession` (`src/claude-session-utility.ts`), which bypasses the shell dispatcher and so applies the rule itself (`src/cli/codex-launch.ts`) |
+| CodeV's ⌘+Enter launch (no account picked) | Bare `claude` in the terminal → the shell functions |
+| Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `codexHomeForLaunch`, recomputed by steps ②–④ for the session's account and project |
+
+The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the steps and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
+
+D2 — the shell side of one launch:
+
+```
+claude main --codex work -r
+  ① dispatcher: "main" is a Claude account → shift
+  ② _codev_codex_pick main --codex work -r
+       first argument is --codex → _codev_cx_home=<work home>, _codev_cx_shift=2
+  ③ shift 2 → args are now: -r
+  ④ _codev_run env -u CLAUDE_CONFIG_DIR claude -r
+       → CODEX_HOME=<work home> env -u CLAUDE_CONFIG_DIR claude -r
+```
+
+An unknown `--codex` label prints `codev: no Codex account '<label>' (known: …)` and returns status 2 without starting Claude. Without any Codex account in the registry, none of these helpers are generated and the launchers are unchanged.
+
+### 5.3 Limits
+
+- An explicit `--codex` is not remembered: a resume recomputes ②–④.
+- CodeV's embedded Term tab and the VS Code extension do not go through either path.
+- When something replaces the `claude` shell function (cmux does), bare `claude` and `claude <account>` in that shell skip the rule; `claude-<account>` still applies it.
+- An inherited `CODEX_ACCESS_TOKEN`, `CODEX_API_KEY` or `OPENAI_API_KEY` beats the home (§3).
+
+### 5.4 Configuration
+
+| Where | What |
+|---|---|
+| `codev account codex default <claude-account> <codex-account>` / `--clear` | Step ③ |
+| `codev account codex org <org> <codex-account>` / `--remove` | Step ② |
+| `codev account codex which [--account A] [--codex C] [--json] [dir]` | Prints the account a launch in `dir` would get, and why; `--json` prints one object `{dir, claudeAccount, account, home, why, org}` for programs |
+| Settings → Accounts → Codex accounts | Add / remove Codex accounts, the default per Claude account, work-organisation rules |
+
+Registry fields: `accounts[].defaultCodex` (a Codex label) and `codexOrgs` (lower-case owner → Codex label).
+
+### 5.5 Choosing per command instead of per session
+
+Without it the account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json <folder>`, and when the answer is `why: "org"` runs that command with the work account's `CODEX_HOME` — even over the session's launch account — and otherwise keeps the session's `CODEX_HOME`. It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
 
 ## 6. Not done, and known limits
 
 - Codex sessions are not listed in CodeV's Sessions tab.
 - `codev account codex list` does not show which ChatGPT account a home is logged in to; it reports only whether a login file exists.
-- codex-plugin-cc 1.0.6 shares one helper process per Claude account and folder, whatever the `CODEX_HOME` of the session that asks. Two sessions of the same Claude account, in the same folder, on two Codex accounts, therefore both use the account of whichever session started the helper first. Upstream: openai/codex-plugin-cc#382 and #369.
+- Unpatched, codex-plugin-cc 1.0.6 shares one helper process per Claude account and folder, whatever the `CODEX_HOME` of the session that asks. Two sessions of the same Claude account, in the same folder, on two Codex accounts, therefore both use the account of whichever session started the helper first. Upstream: openai/codex-plugin-cc#382 and #369.
