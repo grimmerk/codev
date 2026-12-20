@@ -59,7 +59,7 @@ const addSession = (
   fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
 };
 
-let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes' | 'memoryChanges'> = {};
+let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes' | 'memoryChanges' | 'codexHome'> = {};
 
 const run = (...argv: string[]) => {
   const out: string[] = [];
@@ -1106,6 +1106,25 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     // Transcript gone: nothing to add a turn to.
     expect(JSON.parse(run('show', ID_D).stdout).sessions[0].oneTurnCommand).toBeNull();
     expect(run('show', ID_A, '--pretty').stdout).toContain(`One turn:       ${a.oneTurnCommand} '<prompt>'`);
+  });
+
+  it('the Codex account rides on both commands, asked once per account and project', () => {
+    const asked: string[] = [];
+    selfDeps = {
+      codexHome: (label, project) => {
+        asked.push(`${label}@${project}`);
+        return label === 'work' ? '/cx/work home' : undefined;
+      },
+    };
+    const [a, b] = JSON.parse(run('show', 'billing fix').stdout).sessions;
+    expect(asked.sort()).toEqual([`main@${app}`, `work@${app}`]);
+    expect(a.resumeCommand).not.toContain('CODEX_HOME');
+    expect(b.resumeCommand).toBe(
+      `cd '${app}' && CODEX_HOME='/cx/work home' CLAUDE_CONFIG_DIR='${work.dir}' command claude --resume ${ID_B}`,
+    );
+    expect(b.oneTurnCommand).toBe(
+      `cd '${app}' && CODEX_HOME='/cx/work home' CLAUDE_CONFIG_DIR='${work.dir}' command claude -p --output-format json --resume ${ID_B}`,
+    );
   });
 
   it('no one-turn command while a `claude -p --resume` of the session is running', () => {

@@ -213,14 +213,16 @@ function runCodexCli(args: string[]): number {
     }
 
     case 'default': {
-      const [claudeLabel, codexLabel] = rest.filter((a) => !a.startsWith('-'));
-      if (!claudeLabel || (!codexLabel && !rest.includes('--clear'))) {
+      const operands = rest.filter((a) => !a.startsWith('-'));
+      const [claudeLabel, codexLabel] = operands;
+      const clear = rest.includes('--clear');
+      // Exactly one of a Codex label or --clear, never both or extras.
+      if (!claudeLabel || operands.length !== (clear ? 1 : 2)) {
         console.error(
-          'codex default: <claude-account> and <codex-account> (or --clear) are required',
+          'codex default: give <claude-account> and either <codex-account> or --clear',
         );
         return 1;
       }
-      const clear = rest.includes('--clear');
       manager.setDefaultCodex(claudeLabel, clear ? undefined : codexLabel);
       console.log(
         clear
@@ -233,12 +235,13 @@ function runCodexCli(args: string[]): number {
     }
 
     case 'org': {
-      const [org, codexLabel] = rest.filter((a) => !a.startsWith('-'));
-      if (!org || (!codexLabel && !rest.includes('--remove'))) {
-        console.error('codex org: <org> and <codex-account> (or --remove) are required');
+      const operands = rest.filter((a) => !a.startsWith('-'));
+      const [org, codexLabel] = operands;
+      const remove = rest.includes('--remove');
+      if (!org || operands.length !== (remove ? 1 : 2)) {
+        console.error('codex org: give <org> and either <codex-account> or --remove');
         return 1;
       }
-      const remove = rest.includes('--remove');
       manager.setCodexOrg(org, remove ? undefined : codexLabel);
       console.log(
         remove

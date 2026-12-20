@@ -522,7 +522,7 @@ export function generateAccountsSh(reg: Registry): string {
       .join(' ');
     if (codexLabels) {
       L.push(
-        `      codex) case "\${words[4]}" in remove|rm|rename) compadd ${codexLabels} ;; esac ;;`,
+        `      codex) case "\${words[4]}" in remove|rm|rename) compadd ${codexLabels} ;;${allLabels ? ` default) compadd ${allLabels} ;;` : ''} esac ;;`,
       );
     }
     L.push('    esac');

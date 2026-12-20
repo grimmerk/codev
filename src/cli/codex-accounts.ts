@@ -294,12 +294,13 @@ export function setCodexOrgIn(
 /**
  * The owner of a git remote URL, lower-cased: `acme` for
  * `git@github.com:Acme/repo.git`, `https://github.com/acme/repo` and
- * `ssh://git@host/acme/repo`. The generated shell computes the same thing
- * with parameter expansions (`_codev_codex_org_home`); the two are kept
- * equal by a test that runs both on the same URLs, so change them together.
- * Steps: drop everything up to the first `://`, then up to the first `@`,
- * then up to the first `/` or `:` (the host); the owner is what is left up
- * to the next `/`.
+ * `ssh://git@host:2222/acme/repo`. The generated shell computes the same
+ * thing with parameter expansions (`_codev_codex_org_home`); a test runs
+ * both on the same URLs, so change them together. Steps: with a scheme
+ * (`…://`), drop it and any `user@`, and the host ends at the first `/` (a
+ * `:port` stays inside the host); without one (scp form `user@host:path`),
+ * drop any `user@`, and the host ends at the first `:`. The owner is what is
+ * left up to the next `/`. A plain local path has no owner.
  */
 export function remoteOwner(url: string): string {
   let u = url.toLowerCase();
@@ -307,8 +308,9 @@ export function remoteOwner(url: string): string {
   if (scheme >= 0) u = u.slice(scheme + 3);
   const at = u.indexOf('@');
   if (at >= 0) u = u.slice(at + 1);
-  const host = u.search(/[/:]/);
+  const host = u.indexOf(scheme >= 0 ? '/' : ':');
   if (host >= 0) u = u.slice(host + 1);
+  else if (scheme < 0) return '';
   const slash = u.indexOf('/');
   return slash >= 0 ? u.slice(0, slash) : u;
 }
@@ -460,7 +462,12 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     );
     L.push('  while IFS= read -r _u; do');
     L.push(`    _u=$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')`);
-    L.push('    _u=${_u#*://}; _u=${_u#*@}; _u=${_u#*[/:]}; _u=${_u%%/*}');
+    L.push('    case "$_u" in');
+    L.push('      *://*) _u=${_u#*://}; _u=${_u#*@}; _u=${_u#*/} ;;');
+    L.push('      *:*) _u=${_u#*@}; _u=${_u#*:} ;;');
+    L.push('      *) _u= ;;');
+    L.push('    esac');
+    L.push('    _u=${_u%%/*}');
     L.push('    case "$_u" in');
     for (const [org, home] of orgs) {
       L.push(`      ${org}) echo "${home}"; break ;;`);

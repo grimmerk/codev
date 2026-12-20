@@ -104,22 +104,35 @@ const CodexAccountsSettings = ({
       </div>
 
       {list.map((a) => (
-        <div key={a.label} style={rowStyle} title={a.home}>
+        <div key={a.label} style={rowStyle} title={a.realHome || a.home}>
           <span style={{ minWidth: '70px', fontWeight: 600 }}>{a.label}</span>
           <span style={{ flex: 1, color: TEXT.secondary }}>
             {tilde(a.home, home)}
+            {a.realHome && (
+              <span style={{ color: STATE.danger.text }}>
+                {` — now resolves to ${tilde(a.realHome, home)}; launches use that folder`}
+              </span>
+            )}
             {a.hasLogin ? '' : ` — not logged in: codex ${a.label} login --device-auth`}
           </span>
           <button
             style={buttonStyle('danger')}
             disabled={disabled}
             title={lockTip || 'Unregister; the folder and its login stay on disk'}
-            onClick={() =>
+            onClick={() => {
+              // Removing also clears every default and rule that named it.
+              const cleared = [
+                ...Object.entries(defaults)
+                  .filter(([, l]) => l === a.label)
+                  .map(([cl]) => `the default of claude ${cl}`),
+                ...orgs.filter(([, l]) => l === a.label).map(([org]) => `the rule for ${org}`),
+              ];
               run(
                 () => window.electronAPI.removeCodexAccount(a.label),
-                `Removed Codex account "${a.label}" — ${a.home} kept on disk.`,
-              )
-            }
+                `Removed Codex account "${a.label}" — ${a.home} kept on disk.` +
+                  (cleared.length ? ` Also cleared ${cleared.join(', ')}.` : ''),
+              );
+            }}
           >
             Remove
           </button>
@@ -172,6 +185,7 @@ const CodexAccountsSettings = ({
               <span style={{ minWidth: '120px' }}>claude {cl}</span>
               <select
                 style={inputStyle}
+                aria-label={`Default Codex account for claude ${cl}`}
                 disabled={disabled}
                 value={defaults[cl] || ''}
                 onChange={(e) =>
@@ -225,6 +239,7 @@ const CodexAccountsSettings = ({
             />
             <select
               style={inputStyle}
+              aria-label="Codex account for the new work-organisation rule"
               disabled={disabled}
               value={newOrgCodex}
               onChange={(e) => setNewOrgCodex(e.target.value)}

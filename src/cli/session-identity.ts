@@ -914,11 +914,13 @@ export const formatOneTurnCommand = (
   sessionId: string,
   configDirEnv: string | null | undefined,
   memoryArg = '',
+  codexHome?: string,
 ): string =>
   formatResumeCommand(
     sessionId,
     configDirEnv,
     `${memoryArg} -p --output-format json`,
+    codexHome,
   );
 
 /**

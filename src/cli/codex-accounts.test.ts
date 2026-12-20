@@ -307,6 +307,11 @@ describe('remoteOwner', () => {
     expect(remoteOwner('https://user@github.com/acme/repo.git')).toBe('acme');
     expect(remoteOwner('ssh://git@github.com/acme/repo')).toBe('acme');
     expect(remoteOwner('git@gitlab.example.com:team-x/sub/repo')).toBe('team-x');
+    // A port belongs to the host, not the owner.
+    expect(remoteOwner('ssh://git@github.com:2222/acme/repo')).toBe('acme');
+    expect(remoteOwner('https://git.example.com:8443/Acme/repo')).toBe('acme');
+    // A local path has no owner.
+    expect(remoteOwner('/srv/git/acme/repo.git')).toBe('');
   });
 });
 
@@ -498,6 +503,8 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       'ssh://git@github.com/acme/repo',
       'git@gitlab.example.com:team-x/sub/repo',
       'https://github.com/acme-tools/repo',
+      'ssh://git@github.com:2222/acme/repo',
+      'https://git.example.com:8443/acme/repo.git',
     ];
     for (const url of urls) {
       const owner = remoteOwner(url);
@@ -578,5 +585,33 @@ describe('addCodexAccount (registry file, throwaway HOME)', () => {
       expect(() => m.addCodexAccount('exec')).toThrow(/reserved/);
       expect(fs.existsSync(path.join(home, '.codex-exec'))).toBe(false);
     });
+  });
+});
+
+describe('codev account codex default / org — argument checks (throwaway HOME)', () => {
+  it('refuses a label together with --clear / --remove, and extra operands', async () => {
+    const home = makeTempDir('codex-cli-');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    vi.resetModules();
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m) => void errs.push(String(m)));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const { runAccountCli } = await import('./codev-account');
+      expect(runAccountCli(['codex', 'default', 'main', 'work', '--clear'])).toBe(1);
+      expect(runAccountCli(['codex', 'default', 'main', 'work', 'extra'])).toBe(1);
+      expect(runAccountCli(['codex', 'org', 'acme', 'work', '--remove'])).toBe(1);
+      expect(runAccountCli(['codex', 'org', 'acme'])).toBe(1);
+      expect(errs.join('\n')).toMatch(/either <codex-account> or --clear/);
+      expect(errs.join('\n')).toMatch(/either <codex-account> or --remove/);
+      // Nothing was written.
+      expect(fs.existsSync(path.join(home, '.config', 'codev', 'accounts.json'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      log.mockRestore();
+      process.env.HOME = saved;
+      vi.resetModules();
+    }
   });
 });

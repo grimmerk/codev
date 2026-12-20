@@ -154,7 +154,7 @@ The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so e
 | CodeV's ⌘+Enter launch (no account picked) | Bare `claude` in the terminal → the shell functions |
 | Resume from the Sessions tab, copy-resume, `codev session resume` / `show` | `formatResumeCommand` with the home from `codexHomeForLaunch`, recomputed by steps ②–④ for the session's account and project |
 
-The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. A test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories, so the two cannot drift silently.
+The rule is written twice, once in TypeScript (`chooseCodexAccount`, `remoteOwner`) and once in generated shell. Only the owner parsing is cross-checked: a test runs the shell helper and `remoteOwner` on the same remote URLs, in zsh and bash, against real git repositories. The order of the steps and the default lookup are tested on each side separately (the rule's unit tests, and the generated launchers run in real shells), not against each other.
 
 D2 — the shell side of one launch:
 

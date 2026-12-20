@@ -752,6 +752,7 @@ const oneTurnCommandOf = (
   // Running as a one-shot (`claude -p --resume`): not `live` in a list, but
   // a second writer all the same.
   runningHeadless: boolean,
+  codexHome?: string,
 ): string | null => {
   if (s.live || runningHeadless || !s.transcriptPath || !s.project || !isSessionId(s.sessionId)) {
     return null;
@@ -763,8 +764,26 @@ const oneTurnCommandOf = (
       s.sessionId,
       account?.configDirEnv ?? null,
       memoryArgFor(account, anchorDir, s.project),
+      codexHome,
     ),
   );
+};
+
+/**
+ * `deps.codexHome`, asked at most once per account and project for one
+ * command: it reads the registry and runs git, and `show` may list many
+ * sessions of the same project.
+ */
+const memoCodexHome = (
+  f: CliDeps['codexHome'],
+): CliDeps['codexHome'] => {
+  if (!f) return undefined;
+  const seen = new Map<string, string | undefined>();
+  return (label, project) => {
+    const key = `${label ?? ''}\0${project}`;
+    if (!seen.has(key)) seen.set(key, f(label, project));
+    return seen.get(key);
+  };
 };
 
 /** The compact row used by `list` and by an "ambiguous" error. */
@@ -1008,13 +1027,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         }
 
         if (cmd === 'show') {
-          const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index, deps.codexHome));
+          const codexHome = memoCodexHome(deps.codexHome);
+          const ids = matches.map((s) => identityOf(s, accounts, deps.anchorDir(), index, codexHome));
           const oneTurn = matches.map((s) =>
             oneTurnCommandOf(
               s,
               accounts,
               deps.anchorDir(),
               runningAll(accounts).some((r) => r.sessionId === s.sessionId),
+              codexHome?.(s.accountLabel, s.project),
             ),
           );
           const memory = deps.memoryChanges?.(matches.map((s) => s.sessionId));
