@@ -15,7 +15,7 @@ import {
   parseHookRequest,
   PermissionBroker,
   statusMovedOn,
-  transcriptMovedOn,
+  TranscriptWatch,
   type HookRequest,
   type PendingView,
 } from './permission-approval';
@@ -203,7 +203,7 @@ describe('PermissionBroker: every other ending is "no decision"', () => {
     const { p, out } = t.open();
     t.broker.onTranscript(p.id, '{"type":"system","subtype":"x"}\n');
     expect(out).toEqual([]);
-    t.broker.onTranscript(p.id, '{"type":"user","message":{"content":[{"type":"tool_result"}]}}\n');
+    t.broker.onTranscript(p.id, '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x"}]}}\n');
     expect(out).toEqual([null]);
   });
 
@@ -245,15 +245,61 @@ describe('statusMovedOn', () => {
   });
 });
 
-describe('transcriptMovedOn', () => {
-  it('is true for a complete user or assistant record', () => {
-    expect(transcriptMovedOn('{"type":"user"}\n')).toBe(true);
-    expect(transcriptMovedOn('{"type":"system"}\n{"type":"assistant"}\n')).toBe(true);
+describe('TranscriptWatch: the terminal answered this prompt', () => {
+  const input = { command: 'touch /tmp/x', description: 'Touch' };
+  const assistant = (id: string, inp: object = input, name = 'Bash') =>
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: inp }] } }) + '\n';
+  const result = (id: string) =>
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } }) + '\n';
+
+  it("does not count the call's own tool_use record written AFTER the hook connected (measured order)", () => {
+    const w = new TranscriptWatch('Bash', input);
+    expect(w.feed(assistant('toolu_1'))).toBe(false);
+    expect(w.feed('{"type":"attachment"}\n')).toBe(false);
+    expect(w.feed(result('toolu_1'))).toBe(true);
   });
-  it('ignores other records, a half-written line, and garbage', () => {
-    expect(transcriptMovedOn('{"type":"system"}\n{"type":"attachment"}\n')).toBe(false);
-    expect(transcriptMovedOn('{"type":"user"')).toBe(false); // no newline yet
-    expect(transcriptMovedOn('not json\n\n')).toBe(false);
+
+  it('learns the id from the tail written before the request', () => {
+    const w = new TranscriptWatch('Bash', { description: 'Touch', command: 'touch /tmp/x' }); // key order differs
+    w.learn('{"type":"user","message":{"content":"older prompt"}}\n' + assistant('toolu_1'));
+    expect(w.feed(result('toolu_1'))).toBe(true);
+  });
+
+  it("ignores a parallel call's tool_result once this call's id is known", () => {
+    const w = new TranscriptWatch('Bash', input);
+    w.learn(assistant('toolu_other', { command: 'ls' }) + assistant('toolu_1'));
+    expect(w.feed(result('toolu_other'))).toBe(false);
+    expect(w.feed(result('toolu_1'))).toBe(true);
+  });
+
+  it('with no id learned, any tool_result ends it (the safe direction)', () => {
+    const w = new TranscriptWatch('Bash', input);
+    expect(w.feed(result('toolu_unknown'))).toBe(true);
+  });
+
+  it('a typed message or an interrupt note ends it', () => {
+    expect(new TranscriptWatch('Bash', input).feed('{"type":"user","message":{"content":"stop"}}\n')).toBe(true);
+    expect(
+      new TranscriptWatch('Bash', input).feed(
+        '{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}\n',
+      ),
+    ).toBe(true);
+  });
+
+  it('ignores other records, a half-written line and garbage', () => {
+    const w = new TranscriptWatch('Bash', input);
+    expect(w.feed('{"type":"system"}\n{"type":"attachment"}\n')).toBe(false);
+    expect(w.feed(result('toolu_1').trimEnd())).toBe(false); // no newline yet
+    expect(w.feed('not json\n\n')).toBe(false);
+  });
+
+  it('the broker keeps the card when the tool_use record arrives after the request', () => {
+    const t = setup();
+    const { p, out } = t.open(req({ toolInput: input }));
+    t.broker.onTranscript(p.id, '', '{"type":"user","message":{"content":"run it"}}\n');
+    t.broker.onTranscript(p.id, assistant('toolu_9'));
+    expect(out).toEqual([]);
+    expect(t.broker.decide(p.id, 's-1', p.nonce, 'allow')).toBe('applied');
   });
 });
 

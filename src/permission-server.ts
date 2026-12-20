@@ -27,6 +27,26 @@ const TRANSCRIPT_POLL_MS = 1000;
 /** The most transcript text read per check (a turn rarely appends more). */
 const MAX_TRANSCRIPT_READ = 1024 * 1024;
 
+/** How much of the transcript before a request is read to find its tool_use. */
+const PRIOR_TAIL = 256 * 1024;
+
+/** Bytes [start, end) of a file as text, or '' when it cannot be read. */
+const readRange = (file: string, start: number, end: number): string => {
+  if (end <= start) return '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const b = Buffer.alloc(end - start);
+      const n = fs.readSync(fd, b as unknown as Uint8Array, 0, end - start, start);
+      return b.subarray(0, n).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+};
+
 /**
  * Make `dir` (0700) and check it is a real directory owned by this user, so
  * no other user can have placed or opened it. Throws when it is not.
@@ -136,13 +156,18 @@ export class PermissionServer {
       }
       const opened = this.deps.broker.open(req, finish);
       requestId = opened.id;
-      if (req.transcriptPath) {
+      if (req.transcriptPath && !finished) {
         let offset = 0;
         try {
           offset = fs.statSync(req.transcriptPath).size;
         } catch {
           // no transcript yet: everything written from now counts
         }
+        // The tail before the request teaches the watch this call's
+        // tool_use id (when the record is already written).
+        const prior = readRange(req.transcriptPath, Math.max(0, offset - PRIOR_TAIL), offset);
+        const nl = prior.indexOf('\n');
+        this.deps.broker.onTranscript(opened.id, '', nl >= 0 ? prior.slice(nl + 1) : '');
         if (!finished) this.transcriptOffsets.set(opened.id, { path: req.transcriptPath, offset });
       }
     });
@@ -168,19 +193,8 @@ export class PermissionServer {
       }
       if (size <= t.offset) continue;
       const len = Math.min(size - t.offset, MAX_TRANSCRIPT_READ);
-      let appended = '';
-      try {
-        const fd = fs.openSync(t.path, 'r');
-        try {
-          const b = Buffer.alloc(len);
-          fs.readSync(fd, b as unknown as Uint8Array, 0, len, t.offset);
-          appended = b.toString('utf8');
-        } finally {
-          fs.closeSync(fd);
-        }
-      } catch {
-        continue;
-      }
+      const appended = readRange(t.path, t.offset, t.offset + len);
+      if (!appended) continue;
       // Advance past complete lines only; a half-written line is read again.
       const lastNl = appended.lastIndexOf('\n');
       // A single line longer than one read is skipped (it cannot be parsed

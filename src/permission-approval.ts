@@ -173,28 +173,105 @@ export const statusMovedOn = (entry: unknown, startedMs: number): boolean => {
   return e.timestamp > Math.floor(startedMs / 1000);
 };
 
+/** JSON with object keys sorted, so two equal inputs compare equal. */
+export const stableJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+};
+
 /**
- * Transcript text appended since the request arrived says the session moved
- * on: a complete `user` record (a tool result — the terminal allowed, or a
- * typed message) or `assistant` record (the turn went on). Other records
- * (system notes, attachments, progress) are written while a prompt waits and
- * do not count. A line still being written (no newline yet) is ignored; it
- * is read again on the next check.
+ * Watches a session's transcript for the sign that the prompt was answered
+ * in the terminal. The hook input has no tool_use id, so the watch learns it:
+ * the `assistant` record whose `tool_use` block has this request's tool name
+ * and exactly its input. That record can be written before the request
+ * arrives or after it — measured: Claude Code appended it to the transcript
+ * after the hook had connected — so it never counts as "moved on" itself.
+ *
+ * Moved on: a `user` record carrying a `tool_result` for a learned id (the
+ * terminal allowed or denied), or a `user` record that is text (a typed
+ * message, or Claude Code's "[Request interrupted…]" after Esc). A
+ * tool_result for another call (a parallel tool that needed no prompt) does
+ * not count — unless no id was learned, when any tool_result does: the safe
+ * direction, since ending early only hands the prompt back to the terminal.
  */
-export const transcriptMovedOn = (appended: string): boolean => {
-  const lines = appended.split('\n');
-  lines.pop(); // the part after the last newline: incomplete
+export class TranscriptWatch {
+  private readonly key: string;
+  private readonly ids = new Set<string>();
+
+  constructor(
+    private readonly toolName: string,
+    toolInput: Record<string, unknown>,
+  ) {
+    this.key = stableJson(toolInput);
+  }
+
+  /** Text written before the request: only learns the tool_use id. */
+  learn(text: string): void {
+    for (const rec of completeRecords(text)) this.learnFrom(rec);
+  }
+
+  /** Text appended since the request: true when the session moved on. */
+  feed(text: string): boolean {
+    let moved = false;
+    for (const rec of completeRecords(text)) {
+      this.learnFrom(rec);
+      if (rec?.type === 'user' && this.answers(rec)) moved = true;
+    }
+    return moved;
+  }
+
+  private learnFrom(rec: any): void {
+    if (rec?.type !== 'assistant') return;
+    const content = rec.message?.content;
+    if (!Array.isArray(content)) return;
+    for (const b of content) {
+      if (
+        b?.type === 'tool_use' &&
+        b.name === this.toolName &&
+        typeof b.id === 'string' &&
+        stableJson(b.input ?? {}) === this.key
+      ) {
+        this.ids.add(b.id);
+      }
+    }
+  }
+
+  private answers(rec: any): boolean {
+    const content = rec.message?.content;
+    if (typeof content === 'string') return content.trim() !== '';
+    if (!Array.isArray(content)) return false;
+    for (const b of content) {
+      if (b?.type === 'tool_result') {
+        if (this.ids.size === 0 || this.ids.has(b.tool_use_id)) return true;
+      } else if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/** The complete JSON records in `text`; the part after the last newline is not complete. */
+const completeRecords = (text: string): any[] => {
+  const lines = text.split('\n');
+  lines.pop();
+  const out: any[] = [];
   for (const line of lines) {
     if (!line.trim()) continue;
-    let rec: any;
     try {
-      rec = JSON.parse(line);
+      out.push(JSON.parse(line));
     } catch {
-      continue;
+      // a torn or foreign line
     }
-    if (rec && (rec.type === 'user' || rec.type === 'assistant')) return true;
   }
-  return false;
+  return out;
 };
 
 // --- the broker: pending requests and their decisions ---
@@ -248,7 +325,7 @@ const sameSecret = (a: string, b: string): boolean => {
 export class PermissionBroker {
   private pending = new Map<
     string,
-    PendingRequest & { respond: (line: string | null) => void; timer: unknown }
+    PendingRequest & { respond: (line: string | null) => void; timer: unknown; watch: TranscriptWatch }
   >();
 
   constructor(private readonly deps: BrokerDeps) {}
@@ -270,7 +347,8 @@ export class PermissionBroker {
       expiresMs: now + hold,
     };
     const timer = this.deps.setTimer(() => this.end(id, 'timeout'), hold);
-    this.pending.set(id, { ...req, respond, timer });
+    const watch = new TranscriptWatch(request.toolName, request.toolInput);
+    this.pending.set(id, { ...req, respond, timer, watch });
     this.changed();
     return req;
   }
@@ -306,9 +384,16 @@ export class PermissionBroker {
     }
   }
 
-  /** The transcript of `id`'s session grew by `appended` since the request. */
-  onTranscript(id: string, appended: string): void {
-    if (this.pending.has(id) && transcriptMovedOn(appended)) this.end(id, 'answered-elsewhere');
+  /**
+   * The transcript of `id`'s session: `prior` is its tail from before the
+   * request (it only teaches the watch the tool_use id), then each call's
+   * `appended` is what was written since.
+   */
+  onTranscript(id: string, appended: string, prior = ''): void {
+    const p = this.pending.get(id);
+    if (!p) return;
+    if (prior) p.watch.learn(prior);
+    if (p.watch.feed(appended)) this.end(id, 'answered-elsewhere');
   }
 
   /** The feature was turned off, or CodeV quits: every request back to the terminal. */
@@ -317,7 +402,7 @@ export class PermissionBroker {
   }
 
   list(): PendingRequest[] {
-    return [...this.pending.values()].map(({ respond: _r, timer: _t, ...p }) => p);
+    return [...this.pending.values()].map(({ respond: _r, timer: _t, watch: _w, ...p }) => p);
   }
 
   views(): PendingView[] {
