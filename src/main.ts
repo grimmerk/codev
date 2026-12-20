@@ -94,7 +94,28 @@ import {
   withoutList,
   withRenamedList,
 } from './session-lists';
-import { collectLiveSessions, readSessionRegistrations } from './live-sessions';
+import { collectLiveSessions, readSessionRegistrations, runningCheck } from './live-sessions';
+import {
+  AutoBackupScheduler,
+  autoBackupName,
+  combineLists,
+  emptyAutoLists,
+  keptManualList,
+  membersFromRegistrations,
+  mutateAutoLists,
+  normalizeAutoList,
+  readAutoListsResult,
+  watchAutoLists,
+  withAutoBackup,
+  withKeptAutoList,
+  withKeptManualList,
+  withoutAutoList,
+  withRenamedAutoList,
+  type AutoBackupReason,
+  type AutoLists,
+} from './session-auto-backup';
+import type { SessionListMember, SessionLists } from './session-lists';
+import { isInteractiveRegistration } from './cli/session-self';
 import { mergeTermStatus } from './program-status';
 import { pidAlive, TermProgramStatus } from './term-program-status';
 import {
@@ -1933,6 +1954,9 @@ const trayToggleEvtHandler = async () => {
   // Remote access over Tailscale Serve (off by default; Settings → Remote)
   initRemoteAccess();
 
+  // Auto backups of the running sessions (on by default; Settings → Sessions)
+  initSessionAutoBackup();
+
   // codev multi-account: keep accounts.sh in sync with this app install
   // (real .app location + latest generator template). Self-heals app
   // moves/renames; no-op for single-account users.
@@ -2723,6 +2747,10 @@ app.once('before-quit', () => {
   // Nothing on the tailnet may reach the loopback port once CodeV is not the
   // one listening on it (docs/remote-access-design.md § Threat model).
   shutdownRemoteAccess();
+  // The running set as the last poll saw it, before the sessions' terminals
+  // may go down with the machine (synchronous: no `ps` here).
+  sessionAutoBackup.beforeQuit();
+  sessionAutoBackup.stop();
 });
 
 ipcMain.handle('get-app-version', () => {
@@ -3393,11 +3421,32 @@ const ensureMarksWatcher = makeStoreWatcher(
   'session-marks-updated',
   watchSessionMarks,
 );
-// Saved session lists (issue #145)
+// Saved session lists (issue #145), with the auto backups merged in: the
+// renderer holds one array, so every push carries both stores. Auto backups
+// are best-effort — an unreadable auto store shows none of them, and never
+// blocks the person's own lists.
+const autoListsForUi = (): AutoLists => {
+  const read = readAutoListsResult();
+  return read.known ? read.value : emptyAutoLists();
+};
+const listsForUi = (manual: SessionLists): SessionLists => combineLists(manual, autoListsForUi());
 const ensureListsWatcher = makeStoreWatcher(
   'session-lists',
   'session-lists-updated',
-  watchSessionLists,
+  (onChange: (value: SessionLists) => void, onError: (err: Error) => void) =>
+    watchSessionLists((manual) => onChange(listsForUi(manual)), onError),
+);
+// The auto store's own watcher pushes on the same channel — only when the
+// manual store reads as authoritative, since a push replaces everything the
+// renderer shows.
+const ensureAutoListsWatcher = makeStoreWatcher(
+  'session-auto-lists',
+  'session-lists-updated',
+  (onChange: (value: SessionLists) => void, onError: (err: Error) => void) =>
+    watchAutoLists((auto) => {
+      const manual = readSessionListsResult();
+      if (manual.known) onChange(combineLists(manual.value, auto));
+    }, onError),
 );
 
 ipcMain.handle('get-session-marks', () => {
@@ -3569,12 +3618,13 @@ ipcMain.handle('unhide-session', (_event, sessionId: string) => {
 
 ipcMain.handle('get-session-lists', () => {
   ensureListsWatcher();
+  ensureAutoListsWatcher();
   const read = readSessionListsResult();
   // An unknown read travels with what the file holds, so the UI can say why
   // the list is empty — and that the data is still there — instead of
   // showing nothing.
   return {
-    ...read.value,
+    ...(read.known ? listsForUi(read.value) : read.value),
     known: read.known,
     inspection: read.known ? undefined : inspectSessionLists(),
   };
@@ -3601,29 +3651,148 @@ ipcMain.handle('save-session-list', (_event, name: unknown, members: unknown) =>
     return { ok: false, error: 'lists store unreadable' };
   }
   console.log('[session-lists] save', list.id, JSON.stringify(list.name), 'members:', list.members.length);
-  return { ok: true, lists: res.value, list };
+  return { ok: true, lists: listsForUi(res.value), list };
 });
+
+/** Is this id an auto backup (in the auto store, not a kept manual list)? */
+const isAutoListId = (id: string): boolean => {
+  const manual = readSessionListsResult();
+  if (manual.known && manual.value.lists.some((l) => l.id === id)) return false;
+  return autoListsForUi().lists.some((l) => l.id === id);
+};
+
+/** Delete or rename an auto backup in its own store; the reply carries both. */
+const mutateAutoListFor = (mutate: (auto: AutoLists) => AutoLists, what: string, id: string) => {
+  const manual = readSessionListsResult();
+  if (!manual.known) return { ok: false, error: 'lists store unreadable' };
+  const res = mutateAutoLists(mutate);
+  if (!res.known) {
+    console.warn(`[auto-backup] ${what} refused: auto store unreadable`, id);
+    return { ok: false, error: 'auto backups store unreadable' };
+  }
+  return { ok: true, lists: combineLists(manual.value, res.value) };
+};
 
 ipcMain.handle('delete-session-list', (_event, id: string) => {
   if (!id || typeof id !== 'string') return { ok: false, error: 'invalid id' };
+  if (isAutoListId(id)) return mutateAutoListFor((a) => withoutAutoList(a, id), 'delete', id);
   const res = mutateSessionLists((prev) => withoutList(prev, id));
   if (!res.known) {
     console.warn('[session-lists] delete refused: store unreadable', id);
     return { ok: false, error: 'lists store unreadable' };
   }
   console.log('[session-lists] delete', id, 'lists:', res.value.lists.length);
-  return { ok: true, lists: res.value };
+  return { ok: true, lists: listsForUi(res.value) };
 });
 
 ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
   if (!id || typeof id !== 'string') return { ok: false, error: 'invalid id' };
   if (typeof name !== 'string' || !name.trim()) return { ok: false, error: 'invalid name' };
+  if (isAutoListId(id)) {
+    return mutateAutoListFor((a) => withRenamedAutoList(a, id, name), 'rename', id);
+  }
   const res = mutateSessionLists((prev) => withRenamedList(prev, id, name));
   if (!res.known) {
     console.warn('[session-lists] rename refused: store unreadable', id);
     return { ok: false, error: 'lists store unreadable' };
   }
-  return { ok: true, lists: res.value };
+  return { ok: true, lists: listsForUi(res.value) };
+});
+
+// --- Auto backups of the running sessions (session-auto-backup.ts) ---
+
+// Read once at startup and on every toggle, so the scheduler's checks stay
+// synchronous (the quit write cannot await the settings store).
+let autoBackupEnabled = false;
+
+/**
+ * The running set: registrations whose process is alive by the shared rule
+ * (one `ps` for their pids), both accounts, background sessions included.
+ * Null when `ps` could not answer — never "nothing is running".
+ */
+const captureRunningMembers = async (): Promise<SessionListMember[] | null> => {
+  const regs = readSessionRegistrations().filter(isInteractiveRegistration);
+  if (regs.length === 0) return [];
+  const check = await runningCheck(regs.map((r) => r.pid));
+  if (!check) return null;
+  return membersFromRegistrations(regs.filter(check), Date.now());
+};
+
+const saveAutoBackup = (members: SessionListMember[], reason: AutoBackupReason): void => {
+  const now = new Date();
+  const list = normalizeAutoList({
+    id: randomUUID(),
+    name: autoBackupName(now, members.length),
+    createdAt: now.toISOString(),
+    members,
+  });
+  if (!list || list.members.length === 0) return;
+  // An unchanged set writes nothing at all — not even an identical file,
+  // which would wake every window's store watcher every 15 minutes.
+  const current = readAutoListsResult();
+  if (current.known && !withAutoBackup(current.value, list).saved) return;
+  let saved = false;
+  const res = mutateAutoLists((prev) => {
+    const r = withAutoBackup(prev, list);
+    saved = r.saved;
+    return r.lists;
+  });
+  if (!res.known) {
+    console.warn('[auto-backup] not saved: auto backups store unreadable');
+    return;
+  }
+  if (saved) console.log('[auto-backup] saved', reason, 'members:', list.members.length);
+};
+
+const sessionAutoBackup = new AutoBackupScheduler({
+  capture: captureRunningMembers,
+  save: saveAutoBackup,
+  enabled: () => autoBackupEnabled,
+});
+
+const initSessionAutoBackup = async () => {
+  try {
+    autoBackupEnabled = (await settings.get('session-auto-backup')) !== false; // default: on
+    if (autoBackupEnabled) sessionAutoBackup.start();
+  } catch (err) {
+    console.error('[auto-backup] init failed:', err);
+  }
+};
+
+ipcMain.handle(
+  'get-session-auto-backup-enabled',
+  async () => (await settings.get('session-auto-backup')) !== false,
+);
+
+ipcMain.handle('set-session-auto-backup-enabled', async (_event, enabled: unknown) => {
+  const on = enabled === true;
+  await settings.set('session-auto-backup', on);
+  autoBackupEnabled = on;
+  if (on) sessionAutoBackup.start();
+  else sessionAutoBackup.stop();
+  return on;
+});
+
+// "Keep": an auto list moves into session-lists.json as an ordinary list,
+// with only the fields older builds know, out of rotation's reach. The manual
+// store is written first: if the second write fails, the list shows once (as
+// the manual one, see combineLists) and nothing is lost.
+ipcMain.handle('keep-session-list', (_event, id: unknown) => {
+  if (!id || typeof id !== 'string') return { ok: false, error: 'invalid id' };
+  const autoRead = readAutoListsResult();
+  if (!autoRead.known) return { ok: false, error: 'auto backups store unreadable' };
+  const auto = autoRead.value.lists.find((l) => l.id === id);
+  const kept = auto ? keptManualList(auto) : null;
+  if (!kept) return { ok: false, error: 'not an auto backup' };
+  const manual = mutateSessionLists((prev) => withKeptManualList(prev, kept));
+  if (!manual.known) {
+    console.warn('[session-lists] keep refused: store unreadable', id);
+    return { ok: false, error: 'lists store unreadable' };
+  }
+  const after = mutateAutoLists((prev) => withKeptAutoList(prev, id));
+  if (!after.known) console.warn('[auto-backup] keep: auto store unreadable, left in place', id);
+  console.log('[session-lists] keep', id, 'members:', kept.members.length);
+  return { ok: true, lists: combineLists(manual.value, after.known ? after.value : autoRead.value) };
 });
 
 // --- Live claude processes (issue #94) ---
@@ -3861,11 +4030,20 @@ ipcMain.handle(
   'open-session-list-members',
   async (
     _event,
-    members: { sessionId: string; project: string; accountLabel?: string; title?: string }[],
+    members: {
+      sessionId: string;
+      project: string;
+      accountLabel?: string;
+      title?: string;
+      background?: boolean;
+    }[],
   ) => {
     const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
     const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
-    if (terminalApp === 'codev') {
+    // Background members need no terminal at all (`claude --bg --resume`).
+    const needsTerminal =
+      Array.isArray(members) && members.some((m) => m && m.background !== true);
+    if (terminalApp === 'codev' && needsTerminal) {
       // The embedded terminal holds one session; "open twelve" has no meaning there.
       return {
         opened: [],
