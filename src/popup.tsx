@@ -66,7 +66,7 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '⌘O', label: 'Conversation + Reply' },
       { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
-      { keys: '⌘I', label: 'Details Overlay' },
+      { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌘D', label: 'Pin / Unpin' },
       { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },

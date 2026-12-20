@@ -4828,7 +4828,7 @@ function SwitcherApp() {
                   ['⌘O', 'conversation'],
                   ['r', 'reply here (empty search, row picked with ↑↓)'],
                   ['⌥R', 'reply here, also while searching or filtering'],
-                  ['⌘I', 'details'],
+                  ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
                   ['⌘G', 'pin to group / move'],
