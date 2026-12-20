@@ -241,6 +241,10 @@ describe('parseSendArgs', () => {
     expect(parseSendArgs(['bob', 'use', '--force'])).toMatchObject({ text: ['use', '--force'] });
   });
 
+  it('a --pretty that is the value of --from-name is a name, not the output flag', () => {
+    expect(parseSendArgs(['--from-name', '--pretty', 'bob', 'hi'])).toMatchObject({ fromName: '--pretty', pretty: false });
+  });
+
   it('a --pretty after -- is text, not the output flag', () => {
     expect(parseSendArgs(['bob', '--', 'say', '--pretty'])).toMatchObject({ pretty: false, text: ['say', '--pretty'] });
   });

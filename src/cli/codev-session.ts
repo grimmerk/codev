@@ -53,6 +53,7 @@ import {
 import {
   ClaudeMatch,
   CodexHome,
+  parseSendArgs,
   realSendDeps,
   runSendCli,
   runThreadsCli,
@@ -1622,7 +1623,13 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
 export const runSendMain = (argv: string[]): Promise<number> => {
   const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
   const cmd = args.shift();
-  const pretty = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--pretty');
+  // The output format the command itself will use, for the one warning
+  // printed before it runs: send's own parser (a `--pretty` that is the
+  // value of --from-name, or text after `--`, is not the flag).
+  const parsed = cmd === 'send' ? parseSendArgs(args) : null;
+  const pretty = parsed
+    ? 'pretty' in parsed && parsed.pretty
+    : args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--pretty');
   const homes = reachableCodexHomes((m) =>
     process.stderr.write((pretty ? m : JSON.stringify({ warning: m })) + '\n'),
   );
