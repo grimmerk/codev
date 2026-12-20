@@ -623,6 +623,16 @@ const verify = (root: string, ref: string): void => {
     );
 
   const manifestFiles = new Set(ACTIVE.map((m) => m.file));
+  // Another target's source and modules are that target's to verify: one
+  // PR may split several files against one base (run --verify per target).
+  // Such a file is still checked like any other; only a change outside its
+  // imports is left to its own target instead of failing this one.
+  const otherTargets = new Set(
+    Object.values(TARGETS)
+      .filter((t) => t.source !== SOURCE)
+      .flatMap((t) => [t.source, ...t.manifest.map((m) => m.file)]),
+  );
+  const skipped: string[] = [];
   const changed = git(root, 'diff', '--name-only', ref, '--', 'src')
     .split('\n')
     .filter((f) => f && f !== SOURCE && !manifestFiles.has(f));
@@ -637,7 +647,8 @@ const verify = (root: string, ref: string): void => {
     try {
       before = git(root, 'show', `${ref}:${f}`);
     } catch {
-      console.log(`note  ${f} is new since ${ref} (not part of the split)`);
+      if (otherTargets.has(f)) skipped.push(f);
+      else console.log(`note  ${f} is new since ${ref} (not part of the split)`);
       continue;
     }
     if (!/\.(tsx?|jsx?)$/.test(f)) {
@@ -649,6 +660,7 @@ const verify = (root: string, ref: string): void => {
       withoutImports(fs.readFileSync(abs, 'utf8'), f)
     )
       importOnly.push(f);
+    else if (otherTargets.has(f)) skipped.push(f);
     else problems.push(`${f} changed outside its imports`);
   }
 
@@ -660,6 +672,8 @@ const verify = (root: string, ref: string): void => {
     `  ${SOURCE}: identical to ${ref} outside imports and the moved statements: ${expected === actual ? 'yes' : 'NO'}`,
   );
   for (const f of importOnly) console.log(`  ${f}: only import lines changed`);
+  for (const f of skipped)
+    console.log(`  ${f}: another target's file (verify that target)`);
   if (problems.length) fail(`verify failed:\n  - ${problems.join('\n  - ')}`);
 };
 
