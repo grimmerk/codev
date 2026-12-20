@@ -1,0 +1,139 @@
+# Codex accounts in CodeV — design
+
+Status: stage 1 (registry, `codex <label>`, `codev account codex …`) implemented. Stage 2 (launching Claude Code with a chosen Codex account) is described in §5 and lands separately.
+
+## Contents
+
+- §1 Summary
+- §2 Glossary
+- §3 How the Codex CLI decides the account
+- §4 Stage 1 — Codex accounts in the registry
+  - §4.1 Registry shape
+  - §4.2 Generated shell functions
+  - §4.3 `codev account codex …`
+  - §4.4 Rules and why
+- §5 Stage 2 — which Codex account a Claude Code session uses
+- §6 Not done, and known limits
+
+Diagrams: §4.2 has one small text diagram (D1) of how a `codex …` command line is routed.
+
+## 1. Summary
+
+The Codex CLI keeps everything that belongs to one account under one folder, `CODEX_HOME` (default `~/.codex`). CodeV already runs one Claude Code config folder per Claude account (`CLAUDE_CONFIG_DIR`, [multi-account-support-design.md](multi-account-support-design.md)). Codex accounts use the same model: one `CODEX_HOME` per Codex account, kept in the same registry file, with a generated `codex <label>` function that sets it.
+
+Codex accounts are a separate list from the Claude accounts. The two are not paired one to one (one Claude account may use different Codex accounts in different projects), and their labels live in different namespaces (`codex <label>` and `claude <label>`), so a Codex `main` and a Claude `main` can both exist.
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| `CODEX_HOME` | Environment variable that names the Codex CLI's state folder: login (`auth.json`), `config.toml`, sessions, history, SQLite state, the app-server daemon socket. Default `~/.codex`. |
+| `CLAUDE_CONFIG_DIR` | The Claude Code equivalent; one per Claude account in CodeV. |
+| Registry | `~/.config/codev/accounts.json`, the source of truth CodeV and the `codev` CLI both read and write. |
+| `accounts.sh` | `~/.config/codev/accounts.sh`, the shell file generated from the registry and sourced from `~/.zshrc`. |
+| codex-plugin-cc | OpenAI's Claude Code plugin (`/codex:review`, `/codex:rescue`, …). It runs Codex inside a Claude Code session, with the session's environment, so it uses the session's `CODEX_HOME`. |
+| realpath | A path with every symlink resolved and `~` expanded. |
+
+## 3. How the Codex CLI decides the account
+
+Checked against the Codex source at tag `rust-v0.178.0` and on the installed `codex-cli 0.178.0`:
+
+1. `CODEX_HOME` relocates everything account-specific. When it is set, the folder must exist.
+2. The login is stored as `$CODEX_HOME/auth.json` by default. In keychain mode the macOS keychain entry is keyed by a hash of the home, so two homes never share a login either way.
+3. `--profile <name>` only layers extra config over `config.toml`; it cannot choose a login.
+4. `CODEX_ACCESS_TOKEN`, `CODEX_API_KEY` and `OPENAI_API_KEY` take precedence over the login in the home (API-key mode). CodeV does not unset them; a shell that exports one of them uses it whatever the home.
+5. Two homes run at the same time without conflict: separate lock files, SQLite files, sessions and daemon sockets. The only shared resource is the browser-login callback port (1455): log in one home at a time, or use `codex login --device-auth`.
+
+So one home per account is the only scheme in which two Codex accounts work side by side. Tools that swap `auth.json` inside one home give one active account at a time.
+
+## 4. Stage 1 — Codex accounts in the registry
+
+### 4.1 Registry shape
+
+```json
+{
+  "version": 1,
+  "defaultAccount": "main",
+  "accounts": [ … Claude accounts, unchanged … ],
+  "codexAccounts": [
+    { "label": "main", "home": "/Users/me/.codex" },
+    { "label": "work", "home": "/Users/me/.codex-work" }
+  ]
+}
+```
+
+Every entry needs both `label` and `home`; `home` is always an absolute realpath (an entry without one is refused when `accounts.sh` is generated). The top-level `codexAccounts` field is optional; a registry without it behaves exactly as before.
+
+### 4.2 Generated shell functions
+
+For each Codex account, `accounts.sh` gets:
+
+```sh
+codex-work() { env CODEX_HOME="/Users/me/.codex-work" codex "$@"; }
+codex() {
+  case "$1" in
+    main) shift; env CODEX_HOME="/Users/me/.codex" codex "$@" ;;
+    work) shift; env CODEX_HOME="/Users/me/.codex-work" codex "$@" ;;
+    *) command codex "$@" ;;
+  esac
+}
+codex-accounts() { … lists the accounts and this shell's CODEX_HOME … }
+```
+
+D1 — how a command line is routed:
+
+```
+codex work resume --last
+  ① first word is a Codex account label → shift it off
+  ② env CODEX_HOME=<work home> codex resume --last      (env runs the real binary: no recursion)
+
+codex exec "…"            (first word is not a label)
+  ① command codex exec "…"   → the real binary, CODEX_HOME exactly as the shell has it
+```
+
+Differences from the Claude dispatcher, on purpose:
+
+| | `claude` | `codex` |
+|---|---|---|
+| No label | The global default Claude account | The real `codex`, with `CODEX_HOME` as inherited |
+| Why | Bare `claude` should not depend on a stray `CLAUDE_CONFIG_DIR` | Inside a Claude Code session that CodeV started with a Codex account (stage 2), the session's `CODEX_HOME` is the right one; a default here would override it |
+| The default home | Launched with `CLAUDE_CONFIG_DIR` unset | Exported explicitly, like every other home |
+
+The home is exported for the default `~/.codex` too: it is the same folder Codex would pick, and an explicit value cannot be overridden by a `CODEX_HOME` the shell happens to export.
+
+### 4.3 `codev account codex …`
+
+| Command | Effect |
+|---|---|
+| `codev account codex list` (`ls`, or no subcommand) | Labels, homes, and whether each home has an `auth.json` (existence only — the file holds tokens and is never read). Warns when a stored home no longer resolves to itself. |
+| `codev account codex add <label> [--home H]` | Registers the account. Default home `~/.codex-<label>`. The folder is created (mode 0700) when missing, then stored as its realpath. The label and home are checked before anything is created. |
+| `codev account codex remove <label>` (`rm`) | Unregisters; the folder stays on disk. |
+| `codev account codex rename <old> <new>` | Changes the label only. |
+
+`codev account list` also prints the Codex accounts below the Claude accounts. Every mutation regenerates `accounts.sh`.
+
+### 4.4 Rules and why
+
+| Rule | Why |
+|---|---|
+| A home is stored as its realpath, and re-resolved whenever `accounts.sh` is generated | A `CODEX_HOME` through a symlink makes the Codex desktop app leak workers until it runs out of memory ([openai/codex#39732](https://github.com/openai/codex/issues/39732)). Re-resolving at generation covers a hand-edited registry; the registry file itself is not rewritten. |
+| Labels that are Codex subcommands are refused (`exec`, `e`, `resume`, `login`, `logout`, `queue`, `review`, `mcp`, `app`, `app-server`, `fork`, `help`, … and `default`) | `codex exec …` must still reach the real `exec`. The list is taken from `codex --help` on 0.178.0; a subcommand added later would be shadowed by an existing label of the same name. |
+| One home, one label | Two labels on one home would be one login under two names. |
+| Homes must be absolute and free of shell metacharacters | They are embedded, double-quoted, in a file the shell sources. |
+| The login is not touched | `codex <label> login --device-auth` is the user's step. CodeV never runs `codex login` or `logout`. |
+
+## 5. Stage 2 — which Codex account a Claude Code session uses
+
+Lands in a separate change; summary of the decided rules:
+
+1. A session whose project folder is a git repository with a remote owned by one of the user's configured work organisations uses the Codex account mapped to that organisation.
+2. Otherwise it uses the Claude account's `defaultCodex`.
+3. An explicit `--codex <label>` at launch overrides both.
+
+The choice is exported as `CODEX_HOME` when CodeV (or its generated `claude` function) launches Claude Code, so the Bash tool, codex-plugin-cc, hooks and MCP servers all inherit it. It is not written through `CLAUDE_ENV_FILE`, which hooks do not see.
+
+## 6. Not done, and known limits
+
+- Codex sessions are not listed in CodeV's Sessions tab.
+- `codev account codex list` does not show which ChatGPT account a home is logged in to; it reports only whether a login file exists.
+- codex-plugin-cc 1.0.6 shares one helper process per Claude account and folder, whatever the `CODEX_HOME` of the session that asks. Two sessions of the same Claude account, in the same folder, on two Codex accounts, therefore both use the account of whichever session started the helper first. Upstream: openai/codex-plugin-cc#382 and #369.

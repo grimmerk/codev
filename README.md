@@ -273,6 +273,29 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
 
+### Codex accounts
+
+The Codex CLI keeps its config, sessions and state under `CODEX_HOME` (default `~/.codex`), and its login too — as `auth.json` there by default, or in the macOS keychain under an entry keyed by that home when keychain storage is on — so one folder per account lets two Codex accounts run side by side, the same way CodeV runs one `CLAUDE_CONFIG_DIR` per Claude account. Codex accounts are a separate list from the Claude accounts, with their own labels, so a Codex `main` and a Claude `main` can both exist.
+
+| Command | What it does |
+|---|---|
+| `codev account codex list` (`ls`) | Codex accounts, their homes, and whether each home has a login file (checked by existence only; the file is never read — a keychain login shows as not logged in) |
+| `codev account codex add <label> [--home H]` | Register an account. The home defaults to `~/.codex-<label>`, is created when missing (Codex refuses a `CODEX_HOME` that does not exist), and is stored as its **realpath**: a `CODEX_HOME` that runs through a symlink makes the Codex desktop app run out of memory ([openai/codex#39732](https://github.com/openai/codex/issues/39732)) |
+| `codev account codex remove <label>` (`rm`) | Unregister; the home and its login stay on disk |
+| `codev account codex rename <old> <new>` | Rename a label; the home is not moved |
+
+Then, in a new shell:
+
+```sh
+codex work            # the Codex TUI on the "work" account
+codex work resume     # any codex arguments pass through
+codex-work exec "…"   # the function form
+codex …               # no label: the real codex, with CODEX_HOME as the shell has it
+codex-accounts        # list the accounts and this shell's CODEX_HOME
+```
+
+Labels that are Codex subcommands (`exec`, `resume`, `login`, `queue`, …) are refused, because `codex <label>` could not tell them apart. Log a new home in with `codex <label> login --device-auth`: the browser login of two homes shares one local callback port, so log in one home at a time. Design: [docs/codex-accounts-design.md](docs/codex-accounts-design.md).
+
 ### Install the CLI without the app
 
 The `codev` command (`codev session …` and `codev account …`, above) can also be installed on its own, without CodeV.app, on macOS or Linux with Node 20 or newer (on Linux only the filesystem commands have been run, in CI; `self` and `--live` read `ps` and have not been tried with live sessions there). It is built from the same source files the app ships, so its commands behave as the app's do; how it differs from the app's `codev()` function is under **Resuming** below and in [`docs/standalone-cli.md`](docs/standalone-cli.md) §3. It is not on npm yet; build it from a checkout:
