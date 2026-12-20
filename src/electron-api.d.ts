@@ -88,6 +88,23 @@ interface IElectronAPI {
     shellFileManaged?: boolean;
   }>;
   regenerateAccountsSh: () => Promise<{ ok: boolean; error?: string }>;
+  // Codex accounts (docs/codex-accounts-design.md)
+  getCodexAccounts: () => Promise<{
+    ok: boolean;
+    error?: string;
+    codexAccounts?: { label: string; home: string; hasLogin: boolean; realHome?: string }[];
+    /** Claude label → its default Codex label. */
+    defaults?: Record<string, string>;
+    /** Work organisation → Codex label. */
+    orgs?: Record<string, string>;
+  }>;
+  addCodexAccount: (label: string, home?: string) => Promise<{ ok: boolean; error?: string }>;
+  removeCodexAccount: (label: string) => Promise<{ ok: boolean; error?: string }>;
+  setDefaultCodex: (
+    claudeLabel: string,
+    codexLabel: string | null,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  setCodexOrg: (org: string, codexLabel: string | null) => Promise<{ ok: boolean; error?: string }>;
   addAccount: (label: string, anchorName?: string) => Promise<{
     ok: boolean;
     error?: string;

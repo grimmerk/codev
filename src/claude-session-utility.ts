@@ -129,6 +129,7 @@ import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
+import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -1270,6 +1271,10 @@ const buildResumeCommand = (
     sessionId,
     configDir,
     memoryArgFor(account, projectPath),
+    // The Codex account is chosen again at resume, by the same rule as a
+    // launch: an explicit `--codex` given at the original launch is not
+    // remembered (docs/codex-accounts-design.md §5).
+    codexHomeForLaunch(account?.label, projectPath),
   );
 };
 
@@ -1946,9 +1951,13 @@ export const launchNewClaudeSession = (
     // this launch bypasses the accounts.sh dispatcher, so the dispatcher's
     // copy of the rule never runs.
     const memory = memoryArgFor(account, projectPath);
+    // This launch bypasses the dispatcher, so it also applies the dispatcher's
+    // Codex rule itself (docs/codex-accounts-design.md §5). Without an
+    // account, bare `claude` reaches the dispatcher, which applies it there.
+    const codex = codexEnvPrefix(codexHomeForLaunch(accountLabel, projectPath));
     claudeCmd = account.configDirEnv
-      ? `CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
-      : `env -u CLAUDE_CONFIG_DIR claude${memory}`;
+      ? `${codex}CLAUDE_CONFIG_DIR='${account.configDirEnv.replace(/'/g, "'\\''")}' command claude${memory}`
+      : `${codex}env -u CLAUDE_CONFIG_DIR claude${memory}`;
   }
   // Pass claudeCmd as the 2nd arg too — Ghostty/cmux build their launch
   // scripts from it (iTerm2/Terminal.app use fullCommand), so the account

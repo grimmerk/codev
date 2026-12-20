@@ -9,6 +9,7 @@ import {
   UserPromptPreview,
 } from './session-preview';
 import RemoteAccessSettings from './RemoteAccessSettings';
+import CodexAccountsSettings from './CodexAccountsSettings';
 import { formatAccelerator } from './key-labels';
 import {
   BASE_SHORTCUTS,
@@ -1983,6 +1984,13 @@ const PopupDefaultExample = ({
                 </div>
               );
             })()}
+            {accountsLoaded && (
+              <CodexAccountsSettings
+                claudeLabels={accounts.map((a) => a.label)}
+                locked={accountsLocked}
+                lockTip={accountsLockTip}
+              />
+            )}
             {(accountsError || accountsNotice) && (
               <div
                 style={{

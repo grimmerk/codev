@@ -1,0 +1,117 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterAll, describe, expect, it } from 'vitest';
+
+import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes } from './codex-launch';
+
+const tempDirs: string[] = [];
+const tmp = (): string => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cx-launch-')));
+  tempDirs.push(d);
+  return d;
+};
+afterAll(() => {
+  for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const repo = (remotes: [string, string][]): string => {
+  const d = tmp();
+  execFileSync('git', ['init', '-q', d]);
+  for (const [name, url] of remotes) {
+    execFileSync('git', ['-C', d, 'remote', 'add', name, url]);
+  }
+  return d;
+};
+
+describe('gitRemotes', () => {
+  it('lists origin first, each URL once, and nothing outside a repository', () => {
+    const d = repo([
+      ['aaa', 'https://github.com/someone/fork'],
+      ['origin', 'git@github.com:acme/service.git'],
+    ]);
+    expect(gitRemotes(d)).toEqual([
+      'git@github.com:acme/service.git',
+      'https://github.com/someone/fork',
+    ]);
+    expect(gitRemotes(tmp())).toEqual([]);
+    // An inherited GIT_DIR does not redirect the lookup.
+    const other = repo([['origin', 'https://github.com/elsewhere/x']]);
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = path.join(other, '.git');
+    try {
+      expect(gitRemotes(d)[0]).toBe('git@github.com:acme/service.git');
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+    // Nor does a ceiling at the repository root stop a lookup from a subfolder.
+    fs.mkdirSync(path.join(d, 'sub'));
+    const savedC = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = d;
+    try {
+      expect(gitRemotes(path.join(d, 'sub'))[0]).toBe('git@github.com:acme/service.git');
+    } finally {
+      if (savedC === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedC;
+    }
+    expect(gitRemotes('')).toEqual([]);
+  });
+});
+
+describe('codexChoiceForLaunch', () => {
+  // Homes that exist, one behind a symlink: the launch exports the realpath.
+  const setup = () => {
+    const base = tmp();
+    fs.mkdirSync(path.join(base, 'work-real'));
+    fs.symlinkSync(path.join(base, 'work-real'), path.join(base, 'work-link'));
+    fs.mkdirSync(path.join(base, 'main'));
+    return {
+      base,
+      reg: {
+        codexAccounts: [
+          { label: 'main', home: path.join(base, 'main') },
+          { label: 'work', home: path.join(base, 'work-link') },
+        ],
+        codexOrgs: { acme: 'work' },
+        accounts: [{ label: 'me', defaultCodex: 'main' }],
+      },
+    };
+  };
+
+  it('reads the project remotes for the work-organisation rule, and exports the realpath', () => {
+    const { base, reg } = setup();
+    const d = repo([['origin', 'https://github.com/Acme/service']]);
+    const c = codexChoiceForLaunch('me', d, undefined, reg);
+    expect(c.why).toBe('org');
+    expect(c.account?.home).toBe(path.join(base, 'work-real'));
+    // The registry object itself keeps what it stored.
+    expect(reg.codexAccounts[1].home).toBe(path.join(base, 'work-link'));
+  });
+
+  it('uses the default in a folder that is not a repository', () => {
+    const { reg } = setup();
+    expect(codexChoiceForLaunch('me', tmp(), undefined, reg).account?.label).toBe('main');
+  });
+
+  it('refuses an unknown --codex even with no Codex accounts', () => {
+    expect(() => codexChoiceForLaunch('me', tmp(), 'missing', { accounts: [] })).toThrow(
+      /No Codex account "missing"/,
+    );
+  });
+
+  it('is none without Codex accounts', () => {
+    expect(codexChoiceForLaunch('me', tmp(), undefined, { accounts: [] })).toEqual({
+      account: undefined,
+      why: 'none',
+    });
+  });
+
+  it('quotes the prefix for the shell', () => {
+    expect(codexEnvPrefix("/Users/O'Brien/.codex")).toBe(
+      "CODEX_HOME='/Users/O'\\''Brien/.codex' ",
+    );
+    expect(codexEnvPrefix(undefined)).toBe('');
+  });
+});

@@ -25,12 +25,16 @@ import {
   assertCodexHome,
   assertCodexLabel,
   type CodexAccount,
+  codexLaunchPrefix,
   codexHomeHasLogin,
   defaultCodexHome,
+  generateCodexLaunchSh,
   generateCodexSh,
   getCodexAccounts,
   removeCodexAccountFrom,
   renameCodexAccountIn,
+  setCodexOrgIn,
+  setDefaultCodexIn,
   resolveCodexHome,
   withRealCodexHomes,
 } from './codex-accounts';
@@ -50,6 +54,9 @@ export interface RegistryAccount {
   // launch (see memory-dir.ts). Anchor accounts ignore it — their memory is
   // already the shared copy.
   shareMemoryWithAnchor?: boolean;
+  // The Codex account (label in `codexAccounts`) this account's sessions use
+  // when no work-organisation rule applies (docs/codex-accounts-design.md §5).
+  defaultCodex?: string;
   email?: string;
   org?: string;
   subscription?: string;
@@ -65,6 +72,8 @@ export interface Registry {
   // Codex accounts, a separate list (docs/codex-accounts-design.md): one
   // CODEX_HOME per account, stored as its realpath.
   codexAccounts?: CodexAccount[];
+  // Work-organisation rule: git remote owner (lower case) → Codex label.
+  codexOrgs?: Record<string, string>;
 }
 
 type Identity = Partial<Pick<RegistryAccount, 'email' | 'org' | 'loggedIn'>>;
@@ -316,9 +325,16 @@ export function generateAccountsSh(reg: Registry): string {
     );
     L.push('');
   }
+  const codexLaunch = generateCodexLaunchSh(reg);
+  if (codexLaunch.length) {
+    L.push(...codexLaunch);
+    L.push('');
+  }
+  const cx = (label: string | undefined): string =>
+    codexLaunchPrefix(reg, label);
   L.push('# --- per-account launchers (full passthrough via "$@") ---');
   for (const a of accounts) {
-    L.push(`claude-${a.label}() { ${launchCmd(a, true)}"$@"; }`);
+    L.push(`claude-${a.label}() { ${cx(a.label)}${launchCmd(a, true)}"$@"; }`);
   }
   L.push('');
   L.push(
@@ -330,9 +346,9 @@ export function generateAccountsSh(reg: Registry): string {
   L.push('claude() {');
   L.push('  case "$1" in');
   for (const a of accounts) {
-    L.push(`    ${a.label}) shift; ${launchCmd(a, true)}"$@" ;;`);
+    L.push(`    ${a.label}) shift; ${cx(a.label)}${launchCmd(a, true)}"$@" ;;`);
   }
-  L.push(`    *) ${launchCmd(defaultAccount, true)}"$@" ;;`);
+  L.push(`    *) ${cx(defaultLabel)}${launchCmd(defaultAccount, true)}"$@" ;;`);
   L.push('  esac');
   L.push('}');
   L.push('');
@@ -486,7 +502,7 @@ export function generateAccountsSh(reg: Registry): string {
     );
     L.push('  elif (( CURRENT == 4 )) && [ "${words[2]}" = "account" ]; then');
     L.push('    case "${words[3]}" in');
-    L.push('      codex) compadd list add remove rm rename ;;');
+    L.push('      codex) compadd list add remove rm rename default org which ;;');
     if (allLabels) L.push(`      default|rename) compadd ${allLabels} ;;`);
     if (removable) {
       L.push(
@@ -506,10 +522,16 @@ export function generateAccountsSh(reg: Registry): string {
       .join(' ');
     if (codexLabels) {
       L.push(
-        `      codex) case "\${words[4]}" in remove|rm|rename) compadd ${codexLabels} ;; esac ;;`,
+        `      codex) case "\${words[4]}" in remove|rm|rename) compadd ${codexLabels} ;;${allLabels ? ` default) compadd ${allLabels} ;;` : ''} esac ;;`,
       );
     }
     L.push('    esac');
+    if (codexLabels) {
+      L.push(
+        '  elif (( CURRENT == 6 )) && [ "${words[3]}" = "codex" ] && [ "${words[4]}" = "default" ]; then',
+      );
+      L.push(`    compadd ${codexLabels}`);
+    }
     L.push('  fi');
     L.push('}');
     L.push(
@@ -884,6 +906,25 @@ export function removeCodexAccount(label: string): CodexAccount {
 export function renameCodexAccount(oldLabel: string, newLabel: string): void {
   const reg = readRegistry();
   renameCodexAccountIn(reg, oldLabel, newLabel);
+  writeRegistry(reg);
+  regenerate(reg);
+}
+
+/** Set (codexLabel) or clear (undefined) a Claude account's default Codex account. */
+export function setDefaultCodex(
+  claudeLabel: string,
+  codexLabel: string | undefined,
+): void {
+  const reg = readRegistry();
+  setDefaultCodexIn(reg, claudeLabel, codexLabel);
+  writeRegistry(reg);
+  regenerate(reg);
+}
+
+/** Map (codexLabel) or unmap (undefined) a work organisation. */
+export function setCodexOrg(org: string, codexLabel: string | undefined): void {
+  const reg = readRegistry();
+  setCodexOrgIn(reg, org, codexLabel);
   writeRegistry(reg);
   regenerate(reg);
 }
