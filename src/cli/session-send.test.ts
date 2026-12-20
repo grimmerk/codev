@@ -313,6 +313,16 @@ describe('runSendCli routing', () => {
     expect(w.calls.some((c) => c.method === 'turn/start' || c.method === 'turn/steer')).toBe(false);
   });
 
+  it('a thread found by id in another home is delivered there, not in the caller’s preferred home', async () => {
+    // The caller's rule prefers MAIN; the thread lives in WORK.
+    const idle = world({ [ID_B]: { home: WORK, status: 'idle' } });
+    expect(await runSendCli([`codex:${ID_B}`, 'hi'], fakeDeps(idle, { preferredHome: () => MAIN }))).toBe(0);
+    expect(idle.calls.filter((c) => c.method.startsWith('turn/')).map((c) => c.home)).toEqual([WORK.home]);
+    const busy = world({ [ID_B]: { home: WORK, status: 'active', turn: 't1' } });
+    expect(await runSendCli([`codex:${ID_B}`, 'hi'], fakeDeps(busy, { preferredHome: () => MAIN }))).toBe(0);
+    expect(busy.queued.map((q) => q.home)).toEqual([WORK.home]);
+  });
+
   it('--steer on a busy thread → turn/steer with the running turn id', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'active', turn: 't9' } });
     expect(await runSendCli([`codex:main/${ID_A}`, 'also this', '--steer'], fakeDeps(w))).toBe(0);
