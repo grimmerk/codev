@@ -845,7 +845,8 @@ export function addCodexAccount(
   // Only `~` is expanded: a relative path stays relative, so the absolute-
   // path check below refuses it instead of resolving it against whatever
   // directory the command ran in.
-  const givenHome = expandHome(opts.home || defaultCodexHome(label));
+  // `??`, not `||`: an explicit empty home is refused, not defaulted.
+  const givenHome = expandHome(opts.home ?? defaultCodexHome(label));
   assertCodexLabel(label);
   assertCodexHome(givenHome);
   // Validate before creating anything, so a bad label leaves no folder. The

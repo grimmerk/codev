@@ -117,16 +117,25 @@ export function assertCodexHome(home: unknown): asserts home is string {
 }
 
 /**
- * The path a home should be stored and exported as: the realpath when the
- * folder exists (symlinks resolved, `~` expanded), otherwise the absolute
- * path as given. Reads the file system; never writes.
+ * The path a home should be stored and exported as: its realpath (symlinks
+ * resolved, `~` expanded). For a folder that does not exist yet, the
+ * nearest existing ancestor is resolved and the rest appended, so a missing
+ * home under a symlinked parent is canonical too. Reads the file system;
+ * never writes.
  */
 export function resolveCodexHome(p: string): string {
   const abs = path.resolve(expandHome(p));
-  try {
-    return fs.realpathSync(abs);
-  } catch {
-    return abs;
+  const rest: string[] = [];
+  let dir = abs;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(dir), ...rest);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return abs;
+      rest.unshift(path.basename(dir));
+      dir = parent;
+    }
   }
 }
 
