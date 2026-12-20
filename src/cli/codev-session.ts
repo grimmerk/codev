@@ -19,6 +19,8 @@
  * the transcript archive (never anything under a config dir); and `resume` of
  * a session whose transcript only the archive still has restores it to its
  * original path first (creating that one file, never replacing one).
+ * `send` is not read-only at all: it writes a message to a running Claude
+ * session's peer socket or a Codex thread (session-send.ts).
  *
  * `resume` is the one command with no JSON. It does not start anything: it prints the command on stdout and the
  * `codev()` shell function in accounts.sh evals it, so `claude` becomes a
@@ -35,7 +37,8 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
-import { codexHomeForLaunch } from './codex-launch';
+import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -47,6 +50,15 @@ import {
   Registration,
   resolveSelf,
 } from './session-self';
+import {
+  ClaudeMatch,
+  CodexHome,
+  parseSendArgs,
+  realSendDeps,
+  runSendCli,
+  runThreadsCli,
+  SEND_USAGE,
+} from './session-send';
 import { readLastActivity, readLastMessages } from './session-transcript';
 import {
   cdAndResume,
@@ -141,6 +153,14 @@ Usage:
                                      and projected size only. Archive root:
                                      ~/.config/codev/transcript-archive, or
                                      $CODEV_ARCHIVE_DIR
+  codev session send <target> <text…> [--steer] [--no-reply]
+                                     Send a plain-text message to a RUNNING Claude
+                                     session (title, id or uds: address) or Codex
+                                     thread (codex:<label>/<thread>, codex:<folder>) —
+                                     see "Sending" below
+  codev session threads [--codex <label>]
+                                     Running Codex threads of every Codex account,
+                                     with the address send takes
   codev session help                 Show this help
 
 Output: list, show, view, search and self print JSON on stdout; add --pretty for the
@@ -186,6 +206,9 @@ memoryChanges (show only, when memsaga is set up): how many commits memsaga
   skills). null when its history could not be read; absent without memsaga.
 
 Options: a value that starts with a dash is written --option=<value>.
+
+Sending (send, threads):
+${SEND_USAGE}
 
 Exit status: 0 found · 1 nothing matched or not available · 2 ambiguous or bad usage`;
 
@@ -354,6 +377,9 @@ const COMMANDS: Record<
   resume: { value: [], bool: [], positional: true, pretty: false },
   // Run by runArchiveCli (async); listed here for parsing and help.
   archive: { value: [], bool: ['--dry-run'], positional: false, pretty: true },
+  // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
+  send: { value: [], bool: [], positional: true, pretty: true },
+  threads: { value: [], bool: [], positional: false, pretty: true },
 };
 COMMANDS.ls = COMMANDS.list;
 
@@ -817,7 +843,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
       ? COMMANDS[cmd]
       : undefined;
   // `resume` never speaks JSON: its stdout is a shell command.
-  const pretty = rest.includes('--pretty') || cmd === 'resume';
+  // Options end at `--`: `show -- --pretty` looks up a session titled
+  // `--pretty` (send's resolver passes titles that way) and answers in JSON.
+  const optionEnd = rest.indexOf('--');
+  const pretty =
+    (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).includes('--pretty') || cmd === 'resume';
   // One index for the whole run: every lookup below shares it.
   const index = createTranscriptIndex();
   const archive = createArchiveIndex((deps.archiveRoot ?? archiveRoot)());
@@ -896,6 +926,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
+  }
+  if (cmd === 'send' || cmd === 'threads') {
+    // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
+    // message's text is text, which only send's own parser can tell).
+    return fail(2, `${cmd} runs asynchronously: call runSendMain`);
   }
   let flags: Map<string, string | true>;
   let positional: string[];
@@ -1505,6 +1540,118 @@ export const defaultFullText = (): FullTextDeps => ({
   },
 });
 
+/**
+ * The Codex homes `send` and `threads` look in: every registry Codex account
+ * (realpath), plus ~/.codex as `default` when no account already is it.
+ */
+export const reachableCodexHomes = (
+  warn: (message: string) => void = () => undefined,
+): CodexHome[] => {
+  let accounts: { label: string; home: string }[] = [];
+  try {
+    accounts = getCodexAccounts(manager.readRegistry());
+  } catch (e) {
+    // A missing registry reads as empty without throwing; this is a broken one.
+    warn(`could not read CodeV's account registry, so only ~/.codex is searched: ${(e as Error).message}`);
+    accounts = [];
+  }
+  const list: CodexHome[] = [];
+  // One entry at a time: a broken entry must not hide the good ones.
+  for (const a of accounts) {
+    try {
+      if (typeof a.label === 'string' && typeof a.home === 'string') {
+        list.push({ label: a.label, home: resolveCodexHome(a.home) });
+      }
+    } catch {
+      // skipped
+    }
+  }
+  const dflt = resolveCodexHome(path.join(os.homedir(), '.codex'));
+  if (!list.some((h) => h.home === dflt) && fs.existsSync(dflt)) {
+    list.push({ label: 'default', home: dflt });
+  }
+  return list;
+};
+
+/**
+ * The Claude account the caller runs under: the registry account whose
+ * config dir CLAUDE_CONFIG_DIR names, else the default account. This is
+ * where `send` differs from `codev account codex which`, which takes
+ * `--account` and otherwise the default: run from a session of another
+ * Claude account, `send` applies that account's `defaultCodex`, as a launch
+ * of that account would. The rule itself (codexChoiceForLaunch) is shared.
+ */
+const callerClaudeLabel = (): string | undefined => {
+  try {
+    const reg = manager.readRegistry();
+    const env = process.env.CLAUDE_CONFIG_DIR;
+    if (env) {
+      const want = realPathOrSelf(path.resolve(manager.expandHome(env)));
+      const hit = reg.accounts.find(
+        (a) => realPathOrSelf(path.resolve(manager.expandHome(a.dir))) === want,
+      );
+      if (hit) return hit.label;
+    }
+    return manager.resolveDefaultLabel(reg);
+  } catch {
+    return undefined;
+  }
+};
+
+/** `show`'s answer for a query, as the matches `send` needs — the one resolver. */
+const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
+  const lines: string[] = [];
+  // `--`: a title such as `--help` or `--pretty` is a query, not an option.
+  const code = runSessionCli(['show', '--', query], {
+    out: (l) => lines.push(l),
+    err: () => undefined,
+    accounts: registryAccounts,
+    anchorDir: registryAnchorDir,
+    cwd: () => process.cwd(),
+  });
+  if (code !== 0 || !lines.length) return [];
+  const parsed = JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] };
+  return (parsed.sessions || []).map((s) => ({
+    sessionId: String(s.sessionId),
+    title: typeof s.title === 'string' ? s.title : '',
+    account: typeof s.account === 'string' ? s.account : '',
+    sendTo: typeof s.sendTo === 'string' ? s.sendTo : null,
+  }));
+};
+
+/** `codev session send|threads …` as this process; resolves to the exit status. */
+export const runSendMain = (argv: string[]): Promise<number> => {
+  const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
+  const cmd = args.shift();
+  // The output format the command itself will use, for the one warning
+  // printed before it runs: send's own parser (a `--pretty` that is the
+  // value of --from-name, or text after `--`, is not the flag).
+  const parsed = cmd === 'send' ? parseSendArgs(args) : null;
+  const pretty = parsed
+    ? 'pretty' in parsed && parsed.pretty
+    : args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--pretty');
+  const homes = reachableCodexHomes((m) =>
+    process.stderr.write((pretty ? m : JSON.stringify({ warning: m })) + '\n'),
+  );
+  const deps = realSendDeps({
+    resolveClaude: resolveClaudeForSend,
+    liveRegistrations: () => liveRegistrations(registryAccounts()),
+    codexHomes: () => homes,
+    preferredHome: (dir) => {
+      let c;
+      try {
+        c = codexChoiceForLaunch(callerClaudeLabel(), dir);
+      } catch {
+        return null;
+      }
+      if (!c.account) return null;
+      const home = c.account.home;
+      return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
+    },
+  });
+  return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
+};
+
 /** Run `codev session …` as this process: real I/O and accounts. */
 export const runSessionMain = (argv: string[]): number => {
   // A closed pipe (`codev session list | head`) is not an error.
@@ -1512,6 +1659,18 @@ export const runSessionMain = (argv: string[]): number => {
     if (e.code === 'EPIPE') process.exit(0);
   });
   const sub = argv[0] === 'session' ? argv[1] : argv[0];
+  if (sub === 'send' || sub === 'threads') {
+    runSendMain(argv).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
+  }
   if (sub === 'archive' && !argv.includes('--help') && !argv.includes('-h')) {
     // Async (it streams files through zstd): the exit code is set when it
     // finishes, after the caller has set the provisional 0 returned here.
