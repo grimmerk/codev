@@ -164,7 +164,8 @@ function printCodexList(): void {
     console.log('  work organisations (checked first):');
     for (const [org, l] of orgs) {
       const enforced = (reg.codexEnforcedOrgs || []).includes(org);
-      console.log(`    ${org} → codex ${l}${enforced ? '  (enforced: nothing overrides it)' : ''}`);
+      const note = enforced ? '  (enforced: nothing overrides it)' : '';
+      console.log(`    ${org} → codex ${l}${note}`);
     }
   }
 }
@@ -299,13 +300,18 @@ function runCodexCli(args: string[]): number {
       const [org, codexLabel] = operands;
       const remove = o.flags.has('--remove');
       const enforce = o.flags.has('--enforce');
-      if (!org || operands.length !== (remove ? 1 : 2) || (remove && enforce)) {
+      const bad = !org || operands.length !== (remove ? 1 : 2);
+      if (bad || (remove && enforce)) {
         console.error(
           'codex org: give <org> and either <codex-account> [--enforce] or --remove',
         );
         return 1;
       }
-      manager.setCodexOrg(org, remove ? undefined : codexLabel, enforce);
+      const wasEnforced = manager.setCodexOrg(
+        org,
+        remove ? undefined : codexLabel,
+        enforce,
+      );
       console.log(
         remove
           ? `✓ Removed the rule for "${org.toLowerCase()}"`
@@ -314,6 +320,11 @@ function runCodexCli(args: string[]): number {
                 ? ' — enforced: nothing overrides it'
                 : ' — an explicit per-command --codex can still choose another account'),
       );
+      if (!remove && !enforce && wasEnforced) {
+        console.log(
+          '  note: this rule WAS enforced; it is not any more (add --enforce to keep it)',
+        );
+      }
       console.log(
         remove
           ? "  no longer used by sessions launched from now on, nor by a patched plugin's per-command check"

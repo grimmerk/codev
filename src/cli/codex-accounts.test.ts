@@ -346,6 +346,23 @@ describe('chooseCodexAccount', () => {
     ).toMatchObject({ why: 'enforced', org: 'acme', account: { label: 'work' } });
   });
 
+  it('row 1: an enforced rule on a later remote beats an ordinary rule on origin', () => {
+    const reg: CodexRegistryFields = { ...enf(), codexOrgs: { other: 'main', acme: 'work' } };
+    expect(
+      chooseCodexAccount(reg, {
+        claudeLabel: 'main',
+        remotes: ['https://github.com/other/x', 'git@github.com:acme/x'],
+        explicit: 'main',
+      }),
+    ).toMatchObject({ why: 'enforced', org: 'acme', account: { label: 'work' } });
+    // Without enforcement the first remote's rule is used.
+    expect(
+      chooseCodexAccount({ ...reg, codexEnforcedOrgs: [] }, {
+        remotes: ['https://github.com/other/x', 'git@github.com:acme/x'],
+      }),
+    ).toMatchObject({ why: 'org', org: 'other', account: { label: 'main' } });
+  });
+
   it('row 2: an explicit per-command choice beats an ordinary rule', () => {
     expect(
       chooseCodexAccount(s2(), { claudeLabel: 'ff', remotes: acme, explicit: 'main' }),
@@ -587,6 +604,26 @@ describe('the generated claude launchers choose the Codex account (real shells)'
           '/Users/someone/.codex-work\n',
         );
       }
+    }
+  });
+
+  it('the shell prefers an enforced rule on any remote, like chooseCodexAccount', () => {
+    const r = reg();
+    r.codexOrgs = { other: 'main', acme: 'work' };
+    r.codexEnforcedOrgs = ['acme'];
+    const { repo, run } = setup(r);
+    const d = repo('https://github.com/other/x');
+    execFileSync('git', ['-C', d, 'remote', 'add', 'zz', 'git@github.com:acme/x.git']);
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, d, '_codev_codex_org_home')).toBe('/Users/someone/.codex-work\n');
+    }
+    // Not enforced: origin's rule.
+    r.codexEnforcedOrgs = [];
+    const t = setup(r);
+    const d2 = t.repo('https://github.com/other/x');
+    execFileSync('git', ['-C', d2, 'remote', 'add', 'zz', 'git@github.com:acme/x.git']);
+    for (const shell of ['zsh', 'bash']) {
+      expect(t.run(shell, d2, '_codev_codex_org_home')).toBe('/Users/someone/.codex\n');
     }
   });
 

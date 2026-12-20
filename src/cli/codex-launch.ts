@@ -62,9 +62,10 @@ export function gitRemotes(dir: string): string[] {
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the
  * registry (and runs git only when a work-organisation rule exists). Never
  * throws for a missing or broken registry — that means no choice; an
- * unknown `launch` or `explicit` label does throw, as the shell function
- * refuses it. `launch` is the session's `--codex` (row 4 of #265),
- * `explicit` a per-command choice (row 2).
+ * unknown `launch` or `explicit` label does throw. `launch` is the
+ * session's `--codex` (row 4 of #265), which the generated shell refuses the
+ * same way; `explicit` is a per-command choice (row 2), which exists only
+ * here (asked by `which --explicit`), not in the shell.
  */
 export function codexChoiceForLaunch(
   claudeLabel: string | undefined,

@@ -383,18 +383,20 @@ export function chooseCodexAccount(
   const byLabel = (l: string | undefined) =>
     l ? getCodexAccounts(reg).find((a) => a.label === l) : undefined;
   const orgs = reg.codexOrgs || {};
+  // An enforced rule on ANY remote wins; otherwise the first remote (origin
+  // first) with an ordinary rule. The generated shell does the same.
   let rule: { account: CodexAccount; org: string } | undefined;
+  let enforced: { account: CodexAccount; org: string } | undefined;
   for (const url of opts.remotes || []) {
     const org = remoteOwner(url);
     const account = Object.prototype.hasOwnProperty.call(orgs, org)
       ? byLabel(orgs[org])
       : undefined;
-    if (account) {
-      rule = { account, org };
-      break;
-    }
+    if (!account) continue;
+    if (!rule) rule = { account, org };
+    if (!enforced && isEnforcedOrg(reg, org)) enforced = { account, org };
   }
-  if (rule && isEnforcedOrg(reg, rule.org)) return { ...rule, why: 'enforced' };
+  if (enforced) return { ...enforced, why: 'enforced' };
   if (explicit) return { account: explicit, why: 'explicit' };
   if (rule) return { ...rule, why: 'org' };
   if (launch) return { account: launch, why: 'launch' };
@@ -506,7 +508,10 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
   L.push('#   a remote owned by a work organisation wins, else');
   L.push('#   claude <account> --codex <codex-account> …, else the account default');
   if (orgs.length) {
-    L.push('_codev_codex_org_home() {');
+    // Each matching remote prints E:<home> (enforced rule) or O:<home>; the
+    // first E wins, else the first O — as chooseCodexAccount.
+    // (Two functions: bash 3.2 cannot parse a `case` inside `$( … )`.)
+    L.push('_codev_codex_org_matches() {');
     L.push('  local _u');
     L.push(
       // GIT_DIR and friends would point git at another repository.
@@ -525,11 +530,20 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('    esac');
     L.push('    _u=${_u%%/*}');
     L.push('    case "$_u" in');
+    const enforcedSet = new Set((reg.codexEnforcedOrgs || []).map((o) => o.toLowerCase()));
     for (const [org, home] of orgs) {
-      L.push(`      ${org}) echo "${home}"; break ;;`);
+      L.push(`      ${org}) echo "${enforcedSet.has(org) ? 'E' : 'O'}:${home}" ;;`);
     }
     L.push('    esac');
     L.push('  done');
+    L.push('}');
+    L.push('_codev_codex_org_home() {');
+    L.push('  local _m _h');
+    L.push('  _m=$(_codev_codex_org_matches)');
+    L.push(`  _h=$(printf '%s\\n' "$_m" | grep '^E:' | head -n 1)`);
+    L.push(`  [ -n "$_h" ] || _h=$(printf '%s\\n' "$_m" | grep '^O:' | head -n 1)`);
+    L.push('  [ -n "$_h" ] && echo "${_h#?:}"');
+    L.push('  return 0');
     L.push('}');
   }
   const known = list.map((a) => a.label).join(' ');

@@ -33,6 +33,7 @@ import {
   getCodexAccounts,
   removeCodexAccountFrom,
   renameCodexAccountIn,
+  normaliseOrg,
   setCodexOrgIn,
   setDefaultCodexIn,
   resolveCodexHome,
@@ -924,15 +925,22 @@ export function setDefaultCodex(
 }
 
 /** Map (codexLabel) or unmap (undefined) a work organisation. */
+/**
+ * Map (codexLabel) or unmap (undefined) a work organisation. `enforce` is
+ * stated every time: leaving it out (false) turns enforcement OFF for a rule
+ * that had it. Returns whether the rule was enforced before the change.
+ */
 export function setCodexOrg(
   org: string,
   codexLabel: string | undefined,
   enforce = false,
-): void {
+): boolean {
   const reg = readRegistry();
+  const was = (reg.codexEnforcedOrgs || []).includes(normaliseOrg(org));
   setCodexOrgIn(reg, org, codexLabel, enforce);
   writeRegistry(reg);
   regenerate(reg);
+  return was;
 }
 
 export interface ListedCodexAccount extends CodexAccount {

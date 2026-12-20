@@ -225,8 +225,8 @@ const CodexAccountsSettings = ({
 
           <div style={{ ...rowStyle, marginTop: '6px', color: TEXT.secondary }}>
             Work organisations: a repository with a remote owned by one of them uses its
-            Codex account. An explicit per-command <code>--codex</code> in the patched plugin can
-            choose another one, unless the rule is enforced.
+            Codex account. An explicit per-command <code>--codex</code> in a locally patched Codex
+            plugin (design doc §5.5) can choose another one, unless the rule is enforced.
           </div>
           {orgs.map(([org, l]) => (
             <div key={org} style={rowStyle}>
@@ -238,6 +238,7 @@ const CodexAccountsSettings = ({
               >
                 <input
                   type="checkbox"
+                  aria-label={`Enforce the rule for ${org}`}
                   disabled={disabled}
                   checked={enforcedOrgs.has(org)}
                   onChange={(e) => {
@@ -295,6 +296,7 @@ const CodexAccountsSettings = ({
             >
               <input
                 type="checkbox"
+                aria-label="Enforce the new rule"
                 disabled={disabled}
                 checked={newOrgEnforce}
                 onChange={(e) => setNewOrgEnforce(e.target.checked)}
@@ -307,7 +309,14 @@ const CodexAccountsSettings = ({
               title={lockTip}
               onClick={() =>
                 run(async () => {
-                  const r = await window.electronAPI.setCodexOrg(newOrg, newOrgCodex, newOrgEnforce);
+                  // Re-adding an existing enforced rule (to change its account)
+                  // keeps the enforcement; turning it off is the row's checkbox.
+                  const keep = enforcedOrgs.has(newOrg.toLowerCase());
+                  const r = await window.electronAPI.setCodexOrg(
+                    newOrg,
+                    newOrgCodex,
+                    newOrgEnforce || keep,
+                  );
                   if (r.ok) {
                     setNewOrg('');
                     setNewOrgCodex('');
