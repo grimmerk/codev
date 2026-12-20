@@ -50,6 +50,14 @@ Usage:
   codev account show                 Print the generated accounts.sh (dry run, writes nothing)
   codev account install              Add the source line to ~/.zshrc (idempotent)
   codev account uninstall            Remove the ~/.zshrc block (keeps registry + dir)
+  codev account codex list           List Codex accounts (one CODEX_HOME each)
+  codev account codex add <label> [--home H]
+                                     Register a Codex account (default home
+                                     ~/.codex-<label>, created if missing, stored
+                                     as its realpath); then \`codex <label> …\`
+  codev account codex remove <label> Unregister a Codex account (home left on disk)
+  codev account codex rename <old> <new>
+                                     Rename a Codex account's label (home unchanged)
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -106,12 +114,101 @@ function printShareStatus(name: string): void {
   );
 }
 
+function printCodexList(): void {
+  const list = manager.listCodexAccounts();
+  if (list.length === 0) {
+    console.log(
+      'No Codex accounts configured. Add one with: codev account codex add <label> [--home ~/.codex]',
+    );
+    return;
+  }
+  const pad = Math.max(...list.map((a) => a.label.length), 5);
+  console.log('codex accounts (CODEX_HOME per account)');
+  for (const a of list) {
+    const login = a.hasLogin
+      ? 'auth.json present'
+      : `not logged in — run: codex ${a.label} login --device-auth`;
+    console.log(`    ${a.label.padEnd(pad)}  ${tildify(a.home)}  (${login})`);
+    if (a.realHome) {
+      console.log(
+        `      warning: the stored home now resolves to ${a.realHome}; accounts.sh exports the resolved path`,
+      );
+    }
+  }
+}
+
+/** `codev account codex <cmd> …`; returns the exit status. */
+function runCodexCli(args: string[]): number {
+  const [cmd, ...rest] = args;
+  switch (cmd) {
+    case 'list':
+    case 'ls':
+    case undefined:
+      printCodexList();
+      return 0;
+
+    case 'add': {
+      const home = getFlag(rest, '--home');
+      const hi = rest.indexOf('--home');
+      const label = rest.find(
+        (a, i) => !a.startsWith('-') && !(hi >= 0 && i === hi + 1),
+      );
+      if (!label) {
+        console.error('codex add: <label> is required');
+        return 1;
+      }
+      const acct = manager.addCodexAccount(label, { home });
+      console.log(`✓ Added Codex account "${acct.label}"  (CODEX_HOME=${acct.home})`);
+      if (acct.created) console.log(`  created the folder ${acct.givenHome}`);
+      if (acct.home !== acct.givenHome) {
+        console.log(`  ${acct.givenHome} is a symlink; stored its realpath`);
+      }
+      if (!manager.listCodexAccounts().find((a) => a.label === label)?.hasLogin) {
+        console.log(
+          `  Log in with:  codex ${acct.label} login --device-auth   (one home at a time)`,
+        );
+      }
+      reloadHint();
+      return 0;
+    }
+
+    case 'remove':
+    case 'rm': {
+      const removed = manager.removeCodexAccount(rest[0]);
+      console.log(
+        `✓ Unregistered Codex account "${removed.label}" (${removed.home} is left on disk)`,
+      );
+      reloadHint();
+      return 0;
+    }
+
+    case 'rename': {
+      const [oldLabel, newLabel] = rest;
+      manager.renameCodexAccount(oldLabel, newLabel);
+      console.log(`✓ Renamed Codex account "${oldLabel}" → "${newLabel}" (home unchanged)`);
+      console.log(
+        `  → open a NEW shell (sourcing would keep the old codex-${oldLabel} defined here)`,
+      );
+      return 0;
+    }
+
+    default:
+      console.error(`Unknown codex command: ${cmd}\n`);
+      console.log(USAGE);
+      return 1;
+  }
+}
+
 function printList(): void {
   const accounts = manager.listAccounts();
   if (accounts.length === 0) {
     console.log(
       'No accounts configured yet. Add one with: codev account add <label>',
     );
+    if (manager.listCodexAccounts().length) {
+      console.log('');
+      printCodexList();
+    }
     return;
   }
   const pad = Math.max(...accounts.map((a) => a.label.length), 5);
@@ -128,6 +225,10 @@ function printList(): void {
     console.log(`      ${tags.join('  ')}`);
   }
   console.log("  ('*' = bare 'claude' resolves here)");
+  if (manager.listCodexAccounts().length) {
+    console.log('');
+    printCodexList();
+  }
 }
 
 /** Run one `codev account …` invocation; returns the exit status. */
@@ -323,6 +424,9 @@ export function runAccountCli(args: string[]): number {
       console.log('  applies to NEW Claude Code sessions of that account');
       return 0;
     }
+
+    case 'codex':
+      return runCodexCli(rest);
 
     case 'regenerate':
     case 'regen': {

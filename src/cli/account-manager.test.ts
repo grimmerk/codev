@@ -218,7 +218,7 @@ describe('generateAccountsSh', () => {
     expect(sh).toContain('compadd account session');
     expect(sh).toContain('compadd list show view search self resume help');
     expect(sh).toContain(
-      'compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall help',
+      'compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall codex help',
     );
     expect(sh).toContain('default|rename) compadd personal work ;;');
     // anchor (personal) is not removable/shareable-to

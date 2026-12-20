@@ -20,6 +20,18 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import {
+  addCodexAccountTo,
+  type CodexAccount,
+  codexHomeHasLogin,
+  defaultCodexHome,
+  generateCodexSh,
+  getCodexAccounts,
+  removeCodexAccountFrom,
+  renameCodexAccountIn,
+  resolveCodexHome,
+  withRealCodexHomes,
+} from './codex-accounts';
 import { memoryShellHelper } from './memory-dir';
 
 export interface RegistryAccount {
@@ -48,6 +60,9 @@ export interface Registry {
   appPath?: string; // CodeV.app bundle root (recorded by the app on launch)
   appExec?: string; // full app-binary path (survives .app renames)
   accounts: RegistryAccount[];
+  // Codex accounts, a separate list (docs/codex-accounts-design.md): one
+  // CODEX_HOME per account, stored as its realpath.
+  codexAccounts?: CodexAccount[];
 }
 
 type Identity = Partial<Pick<RegistryAccount, 'email' | 'org' | 'loggedIn'>>;
@@ -395,6 +410,11 @@ export function generateAccountsSh(reg: Registry): string {
     '  echo "  identity: run claude-whoami, or claude <acct> auth status"',
   );
   L.push('}');
+  const codexLines = generateCodexSh(reg);
+  if (codexLines.length) {
+    L.push('');
+    L.push(...codexLines);
+  }
   if (reg.appPath) {
     assertSafeDir(expandHome(reg.appPath));
     const appPath = toShellPath(expandHome(reg.appPath));
@@ -460,10 +480,11 @@ export function generateAccountsSh(reg: Registry): string {
     L.push('    compadd list show view search self resume help');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "account" ]; then');
     L.push(
-      '    compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall help',
+      '    compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall codex help',
     );
     L.push('  elif (( CURRENT == 4 )) && [ "${words[2]}" = "account" ]; then');
     L.push('    case "${words[3]}" in');
+    L.push('      codex) compadd list add remove rm rename ;;');
     if (allLabels) L.push(`      default|rename) compadd ${allLabels} ;;`);
     if (removable) {
       L.push(
@@ -478,6 +499,14 @@ export function generateAccountsSh(reg: Registry): string {
     L.push(
       '      sync-settings) compadd statusLine model effortLevel theme ;;',
     );
+    const codexLabels = getCodexAccounts(reg)
+      .map((a) => a.label)
+      .join(' ');
+    if (codexLabels) {
+      L.push(
+        `      codex) case "\${words[4]}" in remove|rm|rename) compadd ${codexLabels} ;; esac ;;`,
+      );
+    }
     L.push('    esac');
     L.push('  fi');
     L.push('}');
@@ -546,10 +575,17 @@ export function clearAppPath(): boolean {
   return true;
 }
 
+/**
+ * The registry as the shell should see it: Codex homes re-resolved to their
+ * realpath (a hand-edited registry may name a symlink). Reads the file
+ * system; the registry file itself is not rewritten.
+ */
+export const forShell = (reg: Registry): Registry => withRealCodexHomes(reg);
+
 export function regenerate(reg?: Registry): string {
   const r = reg || readRegistry();
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(ACCOUNTS_SH_PATH, generateAccountsSh(r), 'utf-8');
+  fs.writeFileSync(ACCOUNTS_SH_PATH, generateAccountsSh(forShell(r)), 'utf-8');
   return ACCOUNTS_SH_PATH;
 }
 
@@ -608,7 +644,7 @@ export function readAccountsShCheck(
   } catch {
     onDisk = null;
   }
-  return checkAccountsSh(reg || readRegistry(), onDisk);
+  return checkAccountsSh(forShell(reg || readRegistry()), onDisk);
 }
 
 // ---------------------------------------------------------------------------
@@ -787,6 +823,71 @@ export function setShareMemory(label: string, on: boolean): void {
   account.shareMemoryWithAnchor = on;
   writeRegistry(reg);
   regenerate(reg);
+}
+
+// ---------------------------------------------------------------------------
+// Codex accounts (the registry-file wrappers around codex-accounts.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Register a Codex account. The home defaults to `~/.codex-<label>`; it is
+ * created when missing (Codex refuses a CODEX_HOME that does not exist) and
+ * stored as its realpath. Nothing inside it is touched — logging in is the
+ * user's step (`codex <label> login --device-auth`).
+ */
+export function addCodexAccount(
+  label: string,
+  opts: { home?: string } = {},
+): CodexAccount & { created: boolean; givenHome: string } {
+  const reg = readRegistry();
+  const givenHome = path.resolve(
+    expandHome(opts.home || defaultCodexHome(label)),
+  );
+  // Validate before creating anything, so a bad label leaves no folder.
+  addCodexAccountTo(
+    { codexAccounts: getCodexAccounts(reg).map((a) => ({ ...a })) },
+    label,
+    givenHome,
+  );
+  const created = !fs.existsSync(givenHome);
+  if (created) fs.mkdirSync(givenHome, { recursive: true, mode: 0o700 });
+  const entry = addCodexAccountTo(reg, label, resolveCodexHome(givenHome));
+  writeRegistry(reg);
+  regenerate(reg);
+  return { ...entry, created, givenHome };
+}
+
+export function removeCodexAccount(label: string): CodexAccount {
+  const reg = readRegistry();
+  const removed = removeCodexAccountFrom(reg, label);
+  writeRegistry(reg);
+  regenerate(reg);
+  return removed;
+}
+
+export function renameCodexAccount(oldLabel: string, newLabel: string): void {
+  const reg = readRegistry();
+  renameCodexAccountIn(reg, oldLabel, newLabel);
+  writeRegistry(reg);
+  regenerate(reg);
+}
+
+export interface ListedCodexAccount extends CodexAccount {
+  /** auth.json exists in the home (existence only; never read). */
+  hasLogin: boolean;
+  /** The stored home is no longer its own realpath (moved, or a symlink). */
+  realHome?: string;
+}
+
+export function listCodexAccounts(): ListedCodexAccount[] {
+  return getCodexAccounts(readRegistry()).map((a) => {
+    const real = resolveCodexHome(a.home);
+    return {
+      ...a,
+      hasLogin: codexHomeHasLogin(real),
+      ...(real !== a.home ? { realHome: real } : {}),
+    };
+  });
 }
 
 export interface ListedAccount extends RegistryAccount {

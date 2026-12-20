@@ -1,5 +1,7 @@
 # Multi-Account Support — Design Doc
 
+> Codex CLI accounts (one `CODEX_HOME` each) live in the same registry; see [codex-accounts-design.md](codex-accounts-design.md).
+
 Status: **Draft / for review.** Covers CLI-level multi-account for Claude Code plus
 CodeV Sessions-tab integration. Verified against Claude Code **2.1.201** on macOS.
 
