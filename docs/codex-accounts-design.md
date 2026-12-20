@@ -17,6 +17,7 @@ Status: stage 1 (registry, `codex <label>`, `codev account codex …`) and stage
   - §5.2 Where the rule runs
   - §5.3 Limits
   - §5.4 Configuration
+  - §5.5 Choosing per command instead of per session
 - §6 Not done, and known limits
 
 Diagrams: D1 (§4.2) shows how a `codex …` command line is routed; D2 (§5.2) shows the same for a `claude …` launch that picks a Codex account. D2 extends D1's dispatcher idea to the Claude launcher.
@@ -183,10 +184,14 @@ An unknown `--codex` label prints `codev: no Codex account '<label>' (known: …
 |---|---|
 | `codev account codex default <claude-account> <codex-account>` / `--clear` | Step ③ |
 | `codev account codex org <org> <codex-account>` / `--remove` | Step ② |
-| `codev account codex which [--account A] [--codex C] [dir]` | Prints the account a launch in `dir` would get, and why |
+| `codev account codex which [--account A] [--codex C] [--json] [dir]` | Prints the account a launch in `dir` would get, and why; `--json` prints one object `{dir, claudeAccount, account, home, why, org}` for programs |
 | Settings → Accounts → Codex accounts | Add / remove Codex accounts, the default per Claude account, work-organisation rules |
 
 Registry fields: `accounts[].defaultCodex` (a Codex label) and `codexOrgs` (lower-case owner → Codex label).
+
+### 5.5 Choosing per command instead of per session
+
+The account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json <folder>`, and when the answer is `why: "org"` runs that command with the work account's `CODEX_HOME` — even over the session's launch account — and otherwise keeps the session's `CODEX_HOME`. It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
 
 ## 6. Not done, and known limits
 

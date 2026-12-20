@@ -65,9 +65,10 @@ Usage:
   codev account codex org <org> <codex-account>|--remove
                                      Sessions in a repository with a remote owned
                                      by <org> use that Codex account
-  codev account codex which [--account A] [--codex C] [dir]
+  codev account codex which [--account A] [--codex C] [--json] [dir]
                                      Which Codex account a Claude launch in dir
                                      (default: here) would use, and why
+                                     (--json: one object for programs)
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -301,7 +302,7 @@ function runCodexCli(args: string[]): number {
     }
 
     case 'which': {
-      const o = parseCodexOpts(rest, ['--account', '--codex']);
+      const o = parseCodexOpts(rest, ['--account', '--codex'], ['--json']);
       if ('error' in o) {
         console.error(`codex which: ${o.error}`);
         return 1;
@@ -320,6 +321,21 @@ function runCodexCli(args: string[]): number {
       }
       const claudeLabel = account || manager.resolveDefaultLabel(reg);
       const c = codexChoiceForLaunch(claudeLabel, dir, override, reg);
+      if (o.flags.has('--json')) {
+        // For programs (the local Codex plugin patch asks this per command):
+        // one JSON object on stdout, the same choice as the line below.
+        console.log(
+          JSON.stringify({
+            dir,
+            claudeAccount: claudeLabel ?? null,
+            account: c.account?.label ?? null,
+            home: c.account?.home ?? null,
+            why: c.why,
+            org: c.why === 'org' ? c.org : null,
+          }),
+        );
+        return 0;
+      }
       const why =
         c.why === 'override'
           ? '--codex'

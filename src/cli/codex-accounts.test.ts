@@ -683,3 +683,48 @@ describe('parseCodexOpts', () => {
     });
   });
 });
+
+describe('codev account codex which --json (throwaway HOME)', () => {
+  it('prints one object with the choice, for programs', async () => {
+    const home = makeTempDir('codex-json-');
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    vi.resetModules();
+    const out: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((m) => void out.push(String(m)));
+    try {
+      fs.mkdirSync(path.join(home, '.config', 'codev'), { recursive: true });
+      fs.mkdirSync(path.join(home, 'cx-work'));
+      fs.writeFileSync(
+        path.join(home, '.config', 'codev', 'accounts.json'),
+        JSON.stringify({
+          version: 1,
+          defaultAccount: 'main',
+          accounts: [{ label: 'main', dir: path.join(home, '.claude'), configDirEnv: null, isAnchor: true }],
+          codexAccounts: [{ label: 'work', home: path.join(home, 'cx-work') }],
+          codexOrgs: { acme: 'work' },
+        }),
+      );
+      const repo = path.join(home, 'repo');
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:Acme/x.git']);
+      const { runAccountCli } = await import('./codev-account');
+      expect(runAccountCli(['codex', 'which', '--json', repo])).toBe(0);
+      expect(JSON.parse(out[0])).toEqual({
+        dir: repo,
+        claudeAccount: 'main',
+        account: 'work',
+        home: path.join(home, 'cx-work'),
+        why: 'org',
+        org: 'acme',
+      });
+      out.length = 0;
+      expect(runAccountCli(['codex', 'which', '--json', home])).toBe(0);
+      expect(JSON.parse(out[0])).toMatchObject({ account: null, home: null, why: 'none', org: null });
+    } finally {
+      log.mockRestore();
+      process.env.HOME = saved;
+      vi.resetModules();
+    }
+  });
+});
