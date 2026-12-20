@@ -143,6 +143,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('session-lists-updated', callback);
     return () => ipcRenderer.removeListener('session-lists-updated', callback);
   },
+  keepSessionList: (id: string) => ipcRenderer.invoke('keep-session-list', id),
+  getSessionAutoBackupEnabled: () => ipcRenderer.invoke('get-session-auto-backup-enabled'),
+  setSessionAutoBackupEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
@@ -200,6 +204,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       project: string;
       accountLabel?: string;
       title?: string;
+      background?: boolean;
     }[],
   ) => ipcRenderer.invoke('open-session-list-members', members),
   launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) =>

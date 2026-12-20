@@ -67,7 +67,7 @@ const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label
       { keys: '⌘O', label: 'Conversation + Reply' },
       { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
-      { keys: '⌘I', label: 'Details Overlay' },
+      { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌘D', label: 'Pin / Unpin' },
       { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
@@ -217,6 +217,7 @@ const PopupDefaultExample = ({
     }
   };
   const [notchPill, setNotchPill] = useState(false);
+  const [autoBackup, setAutoBackup] = useState(true);
   const [transcriptArchive, setTranscriptArchive] = useState<
     import('./transcript-archive-service').TranscriptArchiveStatus | null
   >(null);
@@ -635,6 +636,7 @@ const PopupDefaultExample = ({
       setNotchPill(enabled);
     });
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
+    window.electronAPI.getSessionAutoBackupEnabled().then(setAutoBackup).catch(() => undefined);
     window.electronAPI.getUpdateStatus().then((data: any) => {
       if (data) {
         setUpdateStatus(data.status);
@@ -1436,6 +1438,70 @@ const PopupDefaultExample = ({
                   transcriptArchive.lastRun.totalArchiveBytes / 1048576
                 ).toFixed(0)} MB in the archive${transcriptArchive.lastRun.failed ? `, ${transcriptArchive.lastRun.failed} failed` : ''}.`}
               {transcriptArchive?.running && ' Archiving now…'}
+            </div>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="A saved list of the sessions running now, written when that set changes, every 15 minutes and on quit"
+              >
+                Auto-backup the running sessions
+              </span>
+              <label
+                style={{
+                  position: 'relative',
+                  display: 'inline-block',
+                  width: '40px',
+                  height: '22px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Auto-backup the running sessions"
+                  checked={autoBackup}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setAutoBackup(enabled);
+                    // A failed save leaves CodeV on the old value: show it.
+                    window.electronAPI
+                      .setSessionAutoBackupEnabled(enabled)
+                      .then(setAutoBackup)
+                      .catch(() => setAutoBackup(!enabled));
+                  }}
+                  style={{ opacity: 0, width: 0, height: 0 }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: autoBackup ? THEME.primary : LINE.strong,
+                    borderRadius: RADIUS.round,
+                    transition: 'background-color 0.2s',
+                  }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '2px',
+                    left: autoBackup ? '20px' : '2px',
+                    width: '18px',
+                    height: '18px',
+                    backgroundColor: TEXT.bright,
+                    borderRadius: '50%',
+                    transition: 'left 0.2s',
+                  }}
+                />
+              </label>
+            </div>
+            <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
+              Saves the running sessions (both accounts, background ones too) as a list under Sessions → 🗂 →
+              Auto backups, a minute after the set changes, every 15 minutes and when CodeV quits. An unchanged set
+              is not saved again; the newest 10 are kept. Open one to reopen what was running after a crash or a
+              reboot; "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
+              still edits your saved lists.
             </div>
           </div>
           )}

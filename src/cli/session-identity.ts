@@ -924,6 +924,19 @@ export const formatOneTurnCommand = (
   );
 
 /**
+ * Continue a stopped background session as a background session again:
+ * `claude --bg --resume <id>` under the session's own account. `--bg`
+ * returns at once and keeps the same session id (Claude Code 2.1.353
+ * `--help`), so no terminal tab is needed. Same prefix as
+ * `formatResumeCommand`; the flag rides in the slot after `claude`.
+ */
+export const formatBackgroundResumeCommand = (
+  sessionId: string,
+  configDirEnv: string | null | undefined,
+  memoryArg = '',
+): string => formatResumeCommand(sessionId, configDirEnv, `${memoryArg} --bg`);
+
+/**
  * The line a person pastes into ANY terminal: go to the project, then resume.
  * The path is single-quoted, so a space, `$`, a quote or a backtick in it
  * cannot change what the line does. No project → no `cd`.

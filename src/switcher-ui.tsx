@@ -1184,6 +1184,10 @@ function SwitcherApp() {
   // fired by the second, same shape as delete. `openingList` while the main
   // process is still staggering the launches.
   const [confirmOpenListId, setConfirmOpenListId] = useState<string | null>(null);
+  // Auto backups (session-auto-backup.ts): folded until asked for, and the
+  // members of the one being restored that the person unticked.
+  const [autoBackupsExpanded, setAutoBackupsExpanded] = useState(false);
+  const [uncheckedRestoreIds, setUncheckedRestoreIds] = useState<Set<string>>(() => new Set());
   const [openingList, setOpeningList] = useState(false);
   // "Unpin all" in the pinned header: armed by a first click (disarms by
   // itself after a few seconds), fired by the second. Then an Undo line holds
@@ -1770,6 +1774,8 @@ function SwitcherApp() {
   const hasPins = Object.keys(sessionMarks.pins).length > 0;
   const viewingList =
     viewingListId ? sessionLists.find((l) => l.id === viewingListId) ?? null : null;
+  const manualLists = sessionLists.filter((l) => l.kind !== 'auto');
+  const autoLists = sessionLists.filter((l) => l.kind === 'auto');
   // Mirrored into a ref for applySearchFilter, which runs from debounced
   // timeouts and setState updaters (the stale-closure trap, see above).
   // Written in an effect, not during render: with concurrent rendering a
@@ -1825,6 +1831,7 @@ function SwitcherApp() {
       ...(p.terminalGone ? { terminalGone: true } : {}),
       ...(p.background ? { background: true } : {}),
       ...(p.background && p.viewer?.terminal ? { viewerTerminal: p.viewer.terminal } : {}),
+      ...(p.background && p.viewer ? { hasViewer: true } : {}),
       ...(p.background && p.branchedFrom ? { branchedFrom: p.branchedFrom } : {}),
     };
     const id = p.sessionId;
@@ -2692,6 +2699,7 @@ function SwitcherApp() {
     setViewingListId(id);
     setConfirmDeleteListId(null);
     setConfirmOpenListId(null);
+    setUncheckedRestoreIds(new Set());
     setSelectedSessionIndex(0);
     // Members resolve their running state from the ps join as well as the
     // registration map (see activeFrom in session-list-view.ts), so viewing a
@@ -2718,6 +2726,7 @@ function SwitcherApp() {
           project: m.project,
           accountLabel: m.accountLabel,
           title: m.title,
+          background: m.background,
         })),
       );
       if (r?.error) {
@@ -2733,6 +2742,18 @@ function SwitcherApp() {
     } finally {
       setOpeningList(false);
       refreshLiveReport();
+    }
+  };
+  const keepList = async (id: string) => {
+    try {
+      const r = await window.electronAPI.keepSessionList(id);
+      applyListsResult(r);
+      // The checklist goes away with the auto kind; what it had unticked
+      // must not keep shaping the open button where nothing shows it. A
+      // failed keep leaves the checklist, and its ticks, as they were.
+      if (r?.ok) setUncheckedRestoreIds(new Set());
+    } catch {
+      showListsNotice('keep failed');
     }
   };
   const deleteList = async (id: string) => {
@@ -3937,7 +3958,7 @@ function SwitcherApp() {
     setMode(tab);
     if (tab === 'sessions') fetchClaudeSessions();
   };
-  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions);
+  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions, liveBySession);
   const commandActions: CommandActions = {
     switchTab,
     openSettings: (section) => setSettingsOpenToTab(section),
@@ -4301,7 +4322,7 @@ function SwitcherApp() {
                   identityUi.handleKey(
                     e,
                     withSearchJump(
-                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions),
+                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession),
                     ),
                   )
                 ) {
@@ -4338,7 +4359,7 @@ function SwitcherApp() {
                   })
                 ) {
                   e.preventDefault();
-                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions);
+                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
                   if (t) setQuickReply(t);
                   return;
                 }
@@ -4828,7 +4849,7 @@ function SwitcherApp() {
                   ['⌘O', 'conversation'],
                   ['r', 'reply here (empty search, row picked with ↑↓)'],
                   ['⌥R', 'reply here, also while searching or filtering'],
-                  ['⌘I', 'details'],
+                  ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],
                   ['⌘G', 'pin to group / move'],
@@ -4950,8 +4971,20 @@ function SwitcherApp() {
                   // cost is on the button because that cost — a process per
                   // session — is exactly why this is a deliberate act.
                   const liveIds = liveSessionIds();
-                  const notRunning = viewingList.members.filter((m) => !isRunning(m, liveIds));
+                  // An auto backup restores what is still ticked in its
+                  // checklist (below the header); a saved list, every member.
+                  const notRunning = viewingList.members.filter(
+                    (m) =>
+                      !isRunning(m, liveIds) &&
+                      !(viewingList.kind === 'auto' && uncheckedRestoreIds.has(m.sessionId)),
+                  );
                   const n = notRunning.length;
+                  // Unticked members are not running: "all running" would
+                  // be false for them.
+                  const noneTicked =
+                    n === 0 &&
+                    viewingList.kind === 'auto' &&
+                    viewingList.members.some((m) => !isRunning(m, liveIds));
                   const meanKb =
                     liveReport && liveReport.live.length > 0
                       ? liveReport.totalRssKb / liveReport.live.length
@@ -4961,11 +4994,13 @@ function SwitcherApp() {
                   const idle = n === 0 || openingList;
                   const label = openingList
                     ? 'opening…'
-                    : n === 0
-                      ? 'all running'
-                      : armed
-                        ? `open ${n} · ~${projected}?`
-                        : `▶ open ${n}`;
+                    : noneTicked
+                      ? 'none ticked'
+                      : n === 0
+                        ? 'all running'
+                        : armed
+                          ? `open ${n} · ~${projected}?`
+                          : `▶ open ${n}`;
                   const fire = () => {
                     if (idle) return;
                     if (armed) openListMembers(notRunning);
@@ -4977,11 +5012,13 @@ function SwitcherApp() {
                       tabIndex={idle ? -1 : 0}
                       aria-disabled={idle}
                       data-tip={
-                        n === 0
-                          ? 'Every member of this list has a running process'
-                          : armed
-                            ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)`
-                            : `Resume the ${n} member${n === 1 ? '' : 's'} not running · ~${projected} of processes`
+                        noneTicked
+                          ? 'Every member not running is unticked in the checklist below — tick the ones to reopen'
+                          : n === 0
+                            ? 'Every member of this list has a running process'
+                            : armed
+                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)`
+                              : `Resume the ${n} member${n === 1 ? '' : 's'} not running · ~${projected} of processes`
                       }
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {
@@ -5007,6 +5044,27 @@ function SwitcherApp() {
                     </span>
                   );
                 })()}
+                {viewingList.kind === 'auto' && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    data-tip="Keep this backup: it becomes a saved list, and rotation (newest 10) no longer deletes it"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      keepList(viewingList.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        keepList(viewingList.id);
+                      }
+                    }}
+                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px' }}
+                  >
+                    keep
+                  </span>
+                )}
                 <span
                   role="button"
                   tabIndex={0}
@@ -5025,19 +5083,62 @@ function SwitcherApp() {
                 </span>
               </div>
             )}
+            {/* Restore checklist of an auto backup: every member not running,
+                ticked by default; the open button takes what stays ticked. */}
+            {listViewActive && viewingList && viewingList.kind === 'auto' && (() => {
+              const liveIds = liveSessionIds();
+              const candidates = viewingList.members.filter((m) => !isRunning(m, liveIds));
+              if (candidates.length === 0) return null;
+              const toggle = (id: string) =>
+                setUncheckedRestoreIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                });
+              return (
+                <div
+                  aria-label="Members to reopen"
+                  style={{ margin: '2px 2px 6px', padding: '4px 8px', border: `1px solid ${LINE.default}`, borderRadius: '6px', fontSize: FONT.sm }}
+                >
+                  <div style={{ color: TEXT.hint, marginBottom: '2px' }}>
+                    Reopen — untick what should stay closed:
+                  </div>
+                  {candidates.map((m) => (
+                    <label
+                      key={m.sessionId}
+                      style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: THEME.text.secondary, whiteSpace: 'nowrap', overflow: 'hidden' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!uncheckedRestoreIds.has(m.sessionId)}
+                        onChange={() => toggle(m.sessionId)}
+                      />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {m.title || m.projectName}
+                        {m.title ? ` · ${m.projectName}` : ''}
+                        {m.accountLabel ? ` · ${m.accountLabel}` : ''}
+                        {m.background ? ' · bg' : ''}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              );
+            })()}
             {/* Saved lists zone: one row per list; click to view it. Opens
                 even when empty — a chip that does nothing reads as broken. */}
             {!listViewActive && listsExpanded && (
               <>
                 <div style={LISTS_HEADER_STYLE}>
-                  <span>🗂 Lists ({sessionLists.length})</span>
+                  <span>🗂 Lists ({manualLists.length})</span>
                 </div>
-                {sessionLists.length === 0 && (
+                {manualLists.length === 0 && (
                   <div style={{ ...LIST_ROW_STYLE, cursor: 'default', color: THEME.text.secondary }}>
                     No saved lists yet — turn on <span style={SCOPE_CHIP_STYLE}>● live</span>, <span style={PINNED_ONLY_CHIP_STYLE}>only</span> or type a search, then click <span style={LISTS_CHIP_STYLE}>save list…</span>
                   </div>
                 )}
-                {sessionLists.map((l) => (
+                {(() => {
+                  const listRow = (l: SessionList) => (
                   // See LIST_WRAPPER_STYLE: opener + two controls as siblings.
                   <div
                     key={l.id}
@@ -5121,7 +5222,33 @@ function SwitcherApp() {
                       {confirmDeleteListId === l.id ? 'delete?' : '✕'}
                     </span>
                   </div>
-                ))}
+                  );
+                  return (
+                    <>
+                      {manualLists.map(listRow)}
+                      {autoLists.length > 0 && (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={autoBackupsExpanded}
+                          data-tip="Written by CodeV when the running sessions change, every 15 minutes and on quit; the newest 10 are kept (Settings → Sessions)"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => setAutoBackupsExpanded((v) => !v)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setAutoBackupsExpanded((v) => !v);
+                            }
+                          }}
+                          style={{ ...LIST_ROW_STYLE, color: TEXT.hint, fontSize: FONT.sm }}
+                        >
+                          {autoBackupsExpanded ? '▾' : '▸'} Auto backups ({autoLists.length})
+                        </div>
+                      )}
+                      {autoBackupsExpanded && autoLists.map(listRow)}
+                    </>
+                  );
+                })()}
                 <div style={{ borderTop: `1px solid ${SURFACE.raised}`, margin: '4px 2px 3px' }} />
               </>
             )}
@@ -5265,7 +5392,7 @@ function SwitcherApp() {
                 )}
                 <div
                   data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions))}
+                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                   onClick={(e) => {
                     // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
                     if (e.metaKey) openSessionRowModified(session, 'click');
@@ -5746,7 +5873,7 @@ function SwitcherApp() {
                         onJump={
                           jumpableMatches &&
                           ((jumpTo) => {
-                            const t = identityTargetOf(session, customTitles, expiredSessions);
+                            const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
                             if (t) identityUi.runAction('conversation', { ...t, jumpTo });
                           })
                         }
@@ -5836,7 +5963,7 @@ function SwitcherApp() {
                                 hitJump
                                   ? (e) => {
                                       stop(e);
-                                      const t = identityTargetOf(session, customTitles, expiredSessions);
+                                      const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
                                       if (t) identityUi.runAction('conversation', { ...t, jumpTo: hitJump });
                                     }
                                   : undefined
@@ -6058,7 +6185,7 @@ function SwitcherApp() {
                     })()}
                   </div>
                 </div>
-                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions))}
+                {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                 {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
                   <QuickReply
                     target={{ ...quickReply, title: quickReply.fallbackTitle }}

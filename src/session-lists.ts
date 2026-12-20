@@ -60,6 +60,14 @@ export interface SessionListMember {
   recap?: SessionListRecap;
   lastUserMessage?: string;
   lastAssistantMessage?: string;
+  /**
+   * A background session (`claude --bg`) at capture: a restore continues it
+   * with `claude --bg --resume <id>` instead of opening a terminal tab.
+   * Auto backups only (session-auto-backup.ts, their own file): this store's
+   * normalizer drops it, so session-lists.json keeps the shape older CodeV
+   * builds read as authoritative.
+   */
+  background?: boolean;
 }
 
 export interface SessionList {
@@ -67,6 +75,14 @@ export interface SessionList {
   name: string;
   createdAt: string; // ISO
   members: SessionListMember[];
+  /**
+   * `auto`: an auto backup, written by CodeV itself and rotated. Auto backups
+   * live in their own file (session-auto-lists.json, session-auto-backup.ts)
+   * and are merged in for the UI; this store's normalizer drops the field, so
+   * session-lists.json never holds one. Only this field marks a list as an
+   * auto backup — never the name, which can be renamed.
+   */
+  kind?: 'auto';
 }
 
 export interface SessionLists {

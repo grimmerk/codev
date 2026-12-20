@@ -29,6 +29,8 @@ interface SessionListMemberRecord {
   recap?: { text: string; at: string };
   lastUserMessage?: string;
   lastAssistantMessage?: string;
+  /** A background session (`claude --bg`) at capture. */
+  background?: boolean;
 }
 
 interface SessionListRecord {
@@ -36,6 +38,8 @@ interface SessionListRecord {
   name: string;
   createdAt: string;
   members: SessionListMemberRecord[];
+  /** `auto`: an auto backup of the running sessions (rotated). */
+  kind?: 'auto';
 }
 
 interface AIAssistantOptionsInfo {
@@ -314,6 +318,10 @@ interface IElectronAPI {
     name: string,
   ) => Promise<{ ok: boolean; error?: string; lists?: { lists: SessionListRecord[] } }>;
   onSessionListsUpdated: (callback: IpcCallback) => () => void;
+  /** Turn an auto backup into a manual list (out of rotation). */
+  keepSessionList: (id: string) => Promise<{ ok: boolean; error?: string; lists?: { lists: SessionListRecord[] } }>;
+  getSessionAutoBackupEnabled: () => Promise<boolean>;
+  setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
   getLiveSessions: () => Promise<{
@@ -445,6 +453,7 @@ interface IElectronAPI {
       project: string;
       accountLabel?: string;
       title?: string;
+      background?: boolean;
     }[],
   ) => Promise<{
     opened: string[];

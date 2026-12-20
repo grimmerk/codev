@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
+  buildHeadlessCommandSpawn,
   buildTerminalEnv,
   buildTerminalSpawn,
   loginShellArgs,
@@ -98,6 +99,56 @@ describe.runIf(canRunZsh)('the planned spawn on a real zsh', () => {
       expect(res.stdout.split(':')).toContain('/usr/local/bin');
     } finally {
       fs.rmSync(zdotdir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('buildHeadlessCommandSpawn (background resume with no terminal)', () => {
+  it('runs the line in the login shell, with claude install dirs after the launchd PATH', () => {
+    const plan = buildHeadlessCommandSpawn('claude --bg --resume x', LAUNCHD_ENV);
+    expect(plan.file).toBe('/bin/zsh');
+    expect(plan.args).toEqual(['-l', '-c', 'claude --bg --resume x']);
+    expect(plan.env.PATH).toBe(
+      '/usr/bin:/bin:/usr/sbin:/sbin:/Users/someone/.local/bin:/Users/someone/.claude/local:/opt/homebrew/bin:/usr/local/bin',
+    );
+  });
+
+  it('runs the POSIX line in zsh when the login shell is fish', () => {
+    const plan = buildHeadlessCommandSpawn("CLAUDE_CONFIG_DIR='/x' command claude", {
+      ...LAUNCHD_ENV,
+      SHELL: '/opt/homebrew/bin/fish',
+    });
+    expect(plan.file).toBe('/bin/zsh');
+    expect(plan.args).toEqual(['-l', '-c', "CLAUDE_CONFIG_DIR='/x' command claude"]);
+    expect(buildHeadlessCommandSpawn('true', { ...LAUNCHD_ENV, SHELL: '/bin/bash' }).file).toBe('/bin/bash');
+  });
+
+  it('keeps a PATH that already has them, in its own order', () => {
+    const plan = buildHeadlessCommandSpawn('true', {
+      ...LAUNCHD_ENV,
+      PATH: '/opt/homebrew/bin:/usr/bin:/Users/someone/.local/bin',
+    });
+    expect(plan.env.PATH).toBe(
+      '/opt/homebrew/bin:/usr/bin:/Users/someone/.local/bin:/Users/someone/.claude/local:/usr/local/bin',
+    );
+  });
+
+  it('finds a claude that only the fallback dirs reach (real zsh)', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-headless-'));
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho fake-claude "$@"\n', { mode: 0o755 });
+      // ZDOTDIR: no profile of the person running the tests is read.
+      const plan = buildHeadlessCommandSpawn('claude --bg --resume abc', {
+        ...LAUNCHD_ENV,
+        HOME: home,
+        ZDOTDIR: home,
+      });
+      const r = spawnSync(plan.file, plan.args, { env: plan.env, encoding: 'utf-8' });
+      expect(r.stdout.trim()).toBe('fake-claude --bg --resume abc');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });
