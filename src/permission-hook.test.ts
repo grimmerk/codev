@@ -147,6 +147,25 @@ describe('the hook against a real socket', () => {
     await s.server.stop();
   });
 
+  it("keeps the card when a parallel call's result lands, using the tool_use written before the hook", async () => {
+    const s = await startServer(3000);
+    const transcript = path.join(tmp, 't.jsonl');
+    const use = (id: string, input: object) =>
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] } }) + '\n';
+    const res = (id: string) =>
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } }) + '\n';
+    // Both calls' tool_use records are already in the transcript.
+    fs.writeFileSync(transcript, use('toolu_other', { command: 'ls' }) + use('toolu_me', { command: 'echo "hi"\nls' }));
+    const run = runHook(s.sock);
+    const [p] = await s.nextPending();
+    fs.appendFileSync(transcript, res('toolu_other'));
+    await new Promise((r) => setTimeout(r, 1500)); // one transcript poll
+    expect(s.broker.list()).toHaveLength(1);
+    expect(s.broker.decide(p.id, p.sessionId, p.nonce, 'allow')).toBe('applied');
+    expect((await run).out.trim()).toBe(decisionOutput('allow'));
+    await s.server.stop();
+  });
+
   it('prints nothing when the feature is turned off while it waits', async () => {
     const s = await startServer();
     const run = runHook(s.sock);
