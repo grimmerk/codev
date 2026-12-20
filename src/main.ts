@@ -1165,6 +1165,7 @@ ipcMain.handle('codex-accounts-get', () => {
       codexAccounts: accountManager.listCodexAccounts(),
       defaults,
       orgs: reg.codexOrgs || {},
+      enforcedOrgs: reg.codexEnforcedOrgs || [],
     };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
@@ -1197,8 +1198,10 @@ ipcMain.handle(
 );
 ipcMain.handle(
   'codex-accounts-set-org',
-  (_event, org: string, codexLabel: string | null) =>
-    codexAccountOp(() => accountManager.setCodexOrg(org, codexLabel || undefined)),
+  (_event, org: string, codexLabel: string | null, enforce?: boolean) =>
+    codexAccountOp(() =>
+      accountManager.setCodexOrg(org, codexLabel || undefined, enforce === true),
+    ),
 );
 
 ipcMain.handle('accounts-remove', (_event, label: string) => {

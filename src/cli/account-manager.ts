@@ -33,6 +33,7 @@ import {
   getCodexAccounts,
   removeCodexAccountFrom,
   renameCodexAccountIn,
+  normaliseOrg,
   setCodexOrgIn,
   setDefaultCodexIn,
   resolveCodexHome,
@@ -74,6 +75,8 @@ export interface Registry {
   codexAccounts?: CodexAccount[];
   // Work-organisation rule: git remote owner (lower case) → Codex label.
   codexOrgs?: Record<string, string>;
+  // Organisations whose rule is enforced (#265): nothing overrides them.
+  codexEnforcedOrgs?: string[];
 }
 
 type Identity = Partial<Pick<RegistryAccount, 'email' | 'org' | 'loggedIn'>>;
@@ -495,7 +498,7 @@ export function generateAccountsSh(reg: Registry): string {
     L.push('  if (( CURRENT == 2 )); then');
     L.push('    compadd account session');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "session" ]; then');
-    L.push('    compadd list show view search self resume help');
+    L.push('    compadd list show view search self resume send threads help');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "account" ]; then');
     L.push(
       '    compadd list add default remove rm rename share unshare share-memory sync-settings regenerate show install uninstall codex help',
@@ -922,11 +925,22 @@ export function setDefaultCodex(
 }
 
 /** Map (codexLabel) or unmap (undefined) a work organisation. */
-export function setCodexOrg(org: string, codexLabel: string | undefined): void {
+/**
+ * Map (codexLabel) or unmap (undefined) a work organisation. `enforce` is
+ * stated every time: leaving it out (false) turns enforcement OFF for a rule
+ * that had it. Returns whether the rule was enforced before the change.
+ */
+export function setCodexOrg(
+  org: string,
+  codexLabel: string | undefined,
+  enforce = false,
+): boolean {
   const reg = readRegistry();
-  setCodexOrgIn(reg, org, codexLabel);
+  const was = (reg.codexEnforcedOrgs || []).includes(normaliseOrg(org));
+  setCodexOrgIn(reg, org, codexLabel, enforce);
   writeRegistry(reg);
   regenerate(reg);
+  return was;
 }
 
 export interface ListedCodexAccount extends CodexAccount {
