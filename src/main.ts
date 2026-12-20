@@ -44,8 +44,6 @@ import { bootstrap } from './server/server';
 import { AIAssistantUIMode, isDebug } from './utility';
 import {
   readClaudeSessions,
-  searchClaudeSessions,
-  searchTranscriptSessions,
   detectActiveSessions,
   openSession,
   attachBackgroundSession,
@@ -139,14 +137,6 @@ import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { stopTerminalGoneSession } from './terminal-gone';
 import { detectTerminals } from './terminal-detect';
 import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
-import {
-  asUserPrompt,
-  legacyModeFor,
-  resolveSessionPreview,
-  SETTINGS_KEY_ASSISTANT_REPLY,
-  SETTINGS_KEY_LEGACY_MODE,
-  SETTINGS_KEY_USER_PROMPT,
-} from './session-preview';
 import { noteLiveReport, startSwitchTiming } from './switch-timing-log';
 import { randomBytes, randomUUID } from 'crypto';
 import {
@@ -179,10 +169,8 @@ import {
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
-  searchTranscriptIndex,
   startTranscriptIndexer,
   stopTranscriptIndexer,
-  transcriptIndexStatus,
 } from './transcript-index-service';
 import { isLaunchTerminal } from './launch-terminals';
 import { planTermRun, shellSettled, TermRunResult } from './term-run';
@@ -3462,45 +3450,8 @@ ipcMain.handle('reset-switcher-window-bounds', async () => {
   }
 });
 
-ipcMain.handle('get-session-terminal-app', async () => {
-  return (await settings.get('session-terminal-app')) || 'iterm2';
-});
-
-ipcMain.on('set-session-terminal-app', async (_event, app: string) => {
-  await settings.set('session-terminal-app', app);
-});
-
-ipcMain.handle('get-session-terminal-mode', async () => {
-  return (await settings.get('session-terminal-mode')) || 'tab';
-});
-
-ipcMain.on('set-session-terminal-mode', async (_event, mode: string) => {
-  await settings.set('session-terminal-mode', mode);
-});
-
-// Session Preview: two settings (user prompt, last assistant reply). The old
-// single key is read as a fallback and never deleted — see session-preview.ts.
-ipcMain.handle('get-session-preview', async () => {
-  return resolveSessionPreview({
-    userPrompt: await settings.get(SETTINGS_KEY_USER_PROMPT),
-    assistantReply: await settings.get(SETTINGS_KEY_ASSISTANT_REPLY),
-    legacyMode: await settings.get(SETTINGS_KEY_LEGACY_MODE),
-  });
-});
-
-ipcMain.on('set-session-preview-user-prompt', async (_event, value: unknown) => {
-  const userPrompt = asUserPrompt(value);
-  if (!userPrompt) return;
-  await settings.set(SETTINGS_KEY_USER_PROMPT, userPrompt);
-  // Mirror what the old key can express, for a downgraded build.
-  const legacy = legacyModeFor(userPrompt);
-  if (legacy) await settings.set(SETTINGS_KEY_LEGACY_MODE, legacy);
-});
-
-ipcMain.on('set-session-preview-assistant-reply', async (_event, value: unknown) => {
-  if (typeof value !== 'boolean') return;
-  await settings.set(SETTINGS_KEY_ASSISTANT_REPLY, value);
-});
+import { registerSessionSettingsIpc } from './main/ipc/session-settings';
+registerSessionSettingsIpc();
 
 ipcMain.handle('get-default-switcher-mode', async () => {
   return readDefaultTab();
@@ -3510,32 +3461,8 @@ ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
   await settings.set('default-switcher-mode', mode);
 });
 
-// Claude Code session handlers
-ipcMain.handle('get-claude-sessions', (_event, limit?: number) => {
-  return readClaudeSessions(limit);
-});
-
-ipcMain.handle('search-claude-sessions', (_event, query: string) => {
-  return searchClaudeSessions(query);
-});
-
-// `text:` queries: the full-text index proposes and orders the sessions, the
-// rest of the query filters them (claude-session-utility.ts).
-ipcMain.handle('search-transcripts', (_event, query: string) => {
-  if (typeof query !== 'string') {
-    return { ok: false, reason: 'error', message: 'bad query' };
-  }
-  return searchTranscriptSessions(query, searchTranscriptIndex);
-});
-
-ipcMain.handle('get-transcript-index-status', () => transcriptIndexStatus());
-
-ipcMain.handle('get-sessions-by-ids', (_event, ids: string[]) => {
-  if (!Array.isArray(ids)) return [];
-  return getSessionsByIds(
-    ids.filter((x: unknown): x is string => typeof x === 'string'),
-  );
-});
+import { registerSessionListingIpc } from './main/ipc/session-listing';
+registerSessionListingIpc();
 
 // A user-level store watched on disk and pushed to the renderer. One factory
 // for the marks store and the saved-lists store: the recreate-with-backoff
