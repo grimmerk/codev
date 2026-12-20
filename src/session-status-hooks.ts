@@ -182,7 +182,7 @@ mv -f "$TMPFILE" "$STATUS_FILE"
  * the hook must be REGISTERED in each account's settings.json so status fires
  * for sessions running under any account.
  */
-const getSettingsPaths = (): string[] =>
+export const getSettingsPaths = (): string[] =>
   getScannableAccounts().map((a) => path.join(a.dir, 'settings.json'));
 
 /** Back up a settings.json before we modify it. */
@@ -269,7 +269,7 @@ const SETTINGS_ATTEMPTS = 5;
  * null when there is nothing to write — which is also only true of the bytes it
  * got, so they are read again then too. `redo` is true after a collision.
  */
-const editSettings = (
+export const editSettings = (
   settingsPath: string,
   edit: (bytes: Buffer | null, redo: boolean) => string | null,
 ): void => {
@@ -318,7 +318,7 @@ const writeScript = (scriptPath: string): boolean => {
  * runs another tool's hook keeps that hook. Returns the new list and how many
  * hooks were removed.
  */
-const withoutCommands = (
+export const withoutCommands = (
   entries: unknown,
   drop: (command: unknown) => boolean,
 ): { list: any[]; removed: number } => {
@@ -341,7 +341,7 @@ const withoutCommands = (
   return { list, removed };
 };
 
-const isPlainObject = (v: unknown): boolean =>
+export const isPlainObject = (v: unknown): boolean =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**

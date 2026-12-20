@@ -248,7 +248,14 @@ interface IElectronAPI {
     onPlacement: (callback: (p: { notched: boolean }) => void) => void;
     open: (sessionId: string) => void;
     setInteractive: (on: boolean) => void;
+    onRequests: (callback: (cards: import('./notch-pill-window').RequestCard[]) => void) => void;
+    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') => void;
+    openRequest: (sessionId: string) => void;
   };
+  // Answer permission prompts from the pill (T2)
+  getPillPermissionEnabled: () => Promise<boolean>;
+  getPillPermissionError: () => Promise<string>;
+  setPillPermissionEnabled: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
 
   // Session pin/hide marks
   getSessionMarks: () => Promise<{
