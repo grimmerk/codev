@@ -466,15 +466,19 @@ const main = async () => {
     options: cfg.options,
     host,
   });
+  // Counted, not a set: a second copy of an existing error in the same file
+  // is a new error. No position in the key: the edit shifts every offset.
   const key = (d: ts.Diagnostic) =>
-    `${d.file ? path.basename(d.file.fileName) : ''}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`;
-  const beforeDiags = new Set(
-    ts.getPreEmitDiagnostics(program).map(key),
-  );
-  const fresh = ts
-    .getPreEmitDiagnostics(after)
-    .map(key)
-    .filter((k) => !beforeDiags.has(k));
+    `${d.file ? path.resolve(d.file.fileName) : ''}: TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`;
+  const count = (ds: readonly ts.Diagnostic[]) => {
+    const m = new Map<string, number>();
+    for (const d of ds) m.set(key(d), (m.get(key(d)) ?? 0) + 1);
+    return m;
+  };
+  const beforeDiags = count(ts.getPreEmitDiagnostics(program));
+  const fresh = [...count(ts.getPreEmitDiagnostics(after)).entries()]
+    .filter(([k, n]) => n > (beforeDiags.get(k) ?? 0))
+    .map(([k]) => k);
   if (fresh.length)
     fail(`the split would add TypeScript errors:\n  - ${fresh.join('\n  - ')}`);
 
