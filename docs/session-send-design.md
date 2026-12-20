@@ -38,7 +38,7 @@ The receiver sees one header line saying who sent it and how to answer, then the
 | `CODEX_HOME` | The Codex CLI's state folder. One per Codex account (docs/codex-accounts-design.md). |
 | app-server daemon | Codex's per-home shared server. Codex TUIs attach to it. Its control socket is `$CODEX_HOME/app-server-control/app-server-control.sock` and speaks JSON-RPC over WebSocket. |
 | thread | A Codex session. `thread/loaded/list` on a daemon lists the running ones. |
-| `turn/start`, `turn/steer`, `codex queue` | The three ways into a Codex thread: start a turn (idle thread), add input to the running turn, queue a message as the next turn. |
+| `turn/start`, `turn/steer`, `codex queue` | The three ways into a Codex thread: start a turn (idle thread), add input to the running turn, queue a message as the next turn (an idle thread starts it at once). `send` uses the last two. |
 | Concord | Get-Concord-AI/concord-mcp (MIT), a coordination framework for coding agents with live messaging. Read, not installed. |
 | open-agent-bridge (OAB) | kevinArgueta96/open-agent-bridge (MIT), a small hub with MCP adapters. Read, not installed. |
 
@@ -107,7 +107,7 @@ codev session threads [--codex <label>] [--home <dir>] [--pretty]
  │   uds: address of a running registration       │   │   daemon socket: thread/loaded/list + read     │
  │ ② refuse if it is the caller's own socket      │   │ ② pickThread(): label / home= / folder / name  │
  │ ③ claudePeerLine(): one JSON line, msgV 1,     │   │ ③ thread/read again → decideCodexAction():     │
- │   no auth line                                 │   │     idle → turn/start                          │
+ │   no auth line                                 │   │     idle → `codex queue` (starts at once)      │
  │ ④ write it to messagingSocketPath, close       │   │     busy → `codex queue` (CODEX_HOME = its home)│
  │                                                │   │     busy + --steer → turn/steer(expectedTurnId)│
  │                                                │   │     waiting on approval/question + --steer →   │
@@ -141,7 +141,7 @@ Everything happens in the **target thread's own home**: the daemon socket of the
 
 | Thread state (re-read just before sending) | Default | With `--steer` |
 |---|---|---|
-| `idle` | `turn/start` (a new turn, live in an attached TUI) | same |
+| `idle` | `codex queue` — the daemon starts the turn at once, live in an attached TUI | same |
 | `active` | `codex queue --thread <id> --message …` (the next turn) | `turn/steer` with `expectedTurnId` = the in-progress turn from `thread/turns/list` |
 | `active` + `waitingOnApproval` / `waitingOnUserInput` | queue | **refused**: a message must not look like an answer to an approval or a question |
 | `notLoaded`, `systemError` | refused | refused |
@@ -150,7 +150,7 @@ The daemon socket is a symlink into `/private/tmp/codex-daemon-<uid>/`; CodeV di
 
 **Live results** (the TUI of § 7, every check on the thread's rollout file, answers computed so the echo of a prompt could not pass): idle → `turn/start`, answered within 2 s; busy (a 1–150 count running) → `codex queue`, answered after the count's `DONE`; busy + `--steer` → `turn/steer`, the count's own answer ended with the steered request's answer. `codev session threads --home <home>` listed the thread with its name, folder and status.
 
-Known race: between the status read and `turn/start`, the thread may become busy; Codex then treats `turn/start` as input to the running turn (documented in its protocol types: "ignored when this request steers an already-active turn"). The window is a few milliseconds.
+**Why not `turn/start` for an idle thread** (it was the first version, and the live run above used it): between the status read and `turn/start` the thread may become busy, and Codex then treats `turn/start` as input to the running turn (its protocol types: "ignored when this request steers an already-active turn") — a send without `--steer` would change the work in progress. A queued message always waits for the next turn, and on an idle thread the daemon starts that turn at once: measured in the 2026-12-20 TUI test (`codex queue` on an idle thread appeared live and was answered within ~2 s), and the busy-queue run above used the same `codex queue` call through this CLI. So both states now go through `codex queue`, and only `--steer` touches the running turn. `turn/steer` itself carries `expectedTurnId`, so it fails rather than landing in a different turn.
 
 ## 7. Codex → Claude and the Codex sandbox
 
@@ -194,7 +194,7 @@ For a folder target, only the preferred home is searched; for a bare thread, a m
 
 ## 10. Limits and out of scope
 
-- No delivery receipts beyond "written": no read state, no retry, no queue for stopped sessions. A retry after an unclear failure may duplicate; the id makes that visible.
+- No delivery receipts beyond "written": no read state, no retry, no queue for stopped sessions. Every invocation makes a new message id, so a retry after an unclear failure may duplicate, and the two copies carry different ids: the id does not identify a retry.
 - Codex desktop-app threads run their own app-server and are not on the daemon; they are not reachable this way (`codex queue` would reach them, but they are not listed).
 - Claude sessions in another permission mode may hold or refuse; the receiving model may also decline a request it judges unsafe (study 2026-12-18).
 - Out of scope now: a CodeV UI, Codex sessions in the Sessions tab, Concord-style claims and hand-offs.

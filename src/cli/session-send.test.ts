@@ -25,6 +25,7 @@ import {
   selfSendCommand,
   SendDeps,
   senderFrom,
+  writeSocketLine,
 } from './session-send';
 
 const MAIN: CodexHome = { label: 'main', home: '/h/main' };
@@ -312,17 +313,16 @@ const world = (threads: FakeWorld['threads']): FakeWorld => ({ threads, calls: [
 const methodsTo = (w: FakeWorld, home: string) => w.calls.filter((c) => c.home === home).map((c) => c.method);
 
 describe('runSendCli routing', () => {
-  it('idle thread → turn/start in the thread’s own home, with the envelope', async () => {
+  it('idle thread → codex queue in the thread’s own home (never turn/start), with the envelope', async () => {
     const w = world({ [ID_B]: { home: WORK, status: 'idle' } });
     const d = fakeDeps(w);
     expect(await runSendCli([`codex:work/${ID_B}`, 'make', 'an', 'image'], d)).toBe(0);
-    const start = w.calls.find((c) => c.method === 'turn/start');
-    expect(start?.home).toBe(WORK.home);
-    expect(start?.params.clientUserMessageId).toBe('msg-0001-uuid');
-    const text = (start?.params.input as { text: string }[])[0].text;
-    expect(text.split('\n')[1]).toBe('make an image');
+    // turn/start on a thread that turned busy meanwhile would steer it.
+    expect(w.calls.some((c) => c.method === 'turn/start' || c.method === 'turn/steer')).toBe(false);
+    expect(w.queued).toEqual([{ home: WORK.home, id: ID_B, text: expect.any(String) }]);
+    expect(w.queued[0].text.split('\n')[1]).toBe('make an image');
     expect(methodsTo(w, MAIN.home)).toEqual([]); // the caller's preferred home is not used
-    expect(JSON.parse(d.outLines[0])).toMatchObject({ sent: true, route: 'codex-turn-start' });
+    expect(JSON.parse(d.outLines[0])).toMatchObject({ sent: true, route: 'codex-queue-idle' });
   });
 
   it('busy thread → codex queue on the thread’s home; nothing started or steered', async () => {
@@ -337,7 +337,9 @@ describe('runSendCli routing', () => {
     // The caller's rule prefers MAIN; the thread lives in WORK.
     const idle = world({ [ID_B]: { home: WORK, status: 'idle' } });
     expect(await runSendCli([`codex:${ID_B}`, 'hi'], fakeDeps(idle, { preferredHome: () => MAIN }))).toBe(0);
-    expect(idle.calls.filter((c) => c.method.startsWith('turn/')).map((c) => c.home)).toEqual([WORK.home]);
+    expect(idle.queued.map((q) => q.home)).toEqual([WORK.home]);
+    // The status was read from the thread's own daemon too.
+    expect(idle.calls.filter((c) => c.method === 'thread/read').every((c) => c.home === WORK.home)).toBe(true);
     const busy = world({ [ID_B]: { home: WORK, status: 'active', turn: 't1' } });
     expect(await runSendCli([`codex:${ID_B}`, 'hi'], fakeDeps(busy, { preferredHome: () => MAIN }))).toBe(0);
     expect(busy.queued.map((q) => q.home)).toEqual([WORK.home]);
@@ -366,7 +368,7 @@ describe('runSendCli routing', () => {
     });
     const d = fakeDeps(w, { preferredHome: () => WORK });
     expect(await runSendCli(['codex:/p/x', 'go'], d)).toBe(0);
-    expect(w.calls.find((c) => c.method === 'turn/start')?.home).toBe(WORK.home);
+    expect(w.queued.map((q) => q.home)).toEqual([WORK.home]);
   });
 
   it('refuses to message its own thread', async () => {
@@ -374,6 +376,7 @@ describe('runSendCli routing', () => {
     const d = fakeDeps(w, { env: { CODEX_THREAD_ID: ID_A } });
     expect(await runSendCli([`codex:main/${ID_A}`, 'loop'], d)).toBe(2);
     expect(w.calls.some((c) => c.method === 'turn/start')).toBe(false);
+    expect(w.queued).toEqual([]);
   });
 
   it('Claude by title → one peer line to its socket, reply-to from the Codex sender', async () => {
@@ -424,7 +427,7 @@ describe('runSendCli routing', () => {
   it('reads the text from stdin with -', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
     expect(await runSendCli([`codex:main/${ID_A}`, '-'], fakeDeps(w))).toBe(0);
-    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    const text = w.queued[w.queued.length - 1].text;
     expect(text.split('\n')[1]).toBe('from stdin');
   });
 });
@@ -446,7 +449,7 @@ describe('the reply command a Codex receiver gets', () => {
     const env = { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/9.sock' };
     const d = fakeDeps(w, { env, isSocket: () => true, codexReplyCommand: cmd });
     expect(await runSendCli([`codex:main/${ID_A}`, 'hi'], d)).toBe(0);
-    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    const text = w.queued[w.queued.length - 1].text;
     expect(text).toContain(`[to answer: ${cmd} 'uds:/tmp/cc-socks/9.sock'`);
     const c = fakeDeps(w, {
       env,
@@ -478,7 +481,7 @@ describe('runSendCli help', () => {
   it('sends a text that contains -h', async () => {
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
     expect(await runSendCli([`codex:main/${ID_A}`, 'fix', 'it', 'with', '-h'], fakeDeps(w))).toBe(0);
-    const text = (w.calls.find((c) => c.method === 'turn/start')?.params.input as { text: string }[])[0].text;
+    const text = w.queued[w.queued.length - 1].text;
     expect(text.split('\n')[1]).toBe('fix it with -h');
   });
 });
@@ -496,6 +499,36 @@ describe('runThreadsCli', () => {
 // ---------------------------------------------------------------------------
 // The WebSocket client against a fake daemon on a real Unix socket
 // ---------------------------------------------------------------------------
+
+describe('writeSocketLine', () => {
+  it('writes one line and lets go of the socket even when the peer keeps its side open', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peerw-'));
+    const sockPath = path.join(dir, 'p.sock');
+    // Node 17+; the installed @types/node predates it.
+    const info = (process as unknown as { getActiveResourcesInfo: () => string[] }).getActiveResourcesInfo;
+    const pipes = () => info().filter((r) => r === 'PipeWrap').length;
+    const base = pipes();
+    let got = '';
+    const conns: net.Socket[] = [];
+    // allowHalfOpen: the peer does not close its side when ours ends.
+    const server = net.createServer({ allowHalfOpen: true }, (c) => {
+      conns.push(c);
+      c.on('data', (d) => (got += d.toString()));
+    });
+    await new Promise<void>((r) => server.listen(sockPath, r));
+    try {
+      await writeSocketLine(sockPath, '{"a":1}\n', 2000);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(got).toBe('{"a":1}\n');
+      // The listener and the peer's end of the connection; not our end.
+      expect(pipes() - base).toBe(2);
+    } finally {
+      for (const c of conns) c.destroy();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('codex-rpc', () => {
   it('frames round-trip, including the 16-bit length form', () => {

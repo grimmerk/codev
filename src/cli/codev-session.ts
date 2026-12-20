@@ -1582,7 +1582,8 @@ const callerClaudeLabel = (): string | undefined => {
 /** `show`'s answer for a query, as the matches `send` needs — the one resolver. */
 const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
   const lines: string[] = [];
-  const code = runSessionCli(['show', query], {
+  // `--`: a title such as `--help` or `--pretty` is a query, not an option.
+  const code = runSessionCli(['show', '--', query], {
     out: (l) => lines.push(l),
     err: () => undefined,
     accounts: registryAccounts,

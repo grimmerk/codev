@@ -9,7 +9,7 @@
  *                   the door Claude Code documents for "a script or hook to
  *                   post into a session".
  *   Codex target  → the target thread's OWN home's app-server daemon:
- *                   idle → `turn/start`; busy → `codex queue` (the next turn);
+ *                   `codex queue` (the next turn; an idle thread starts it at once);
  *                   `--steer` → `turn/steer` into the running turn.
  *
  * Every message carries a one-line header naming the sender and an address
@@ -236,7 +236,8 @@ export type CodexAction =
 
 /**
  * How to deliver into a Codex thread, from its status and (for --steer) its
- * in-progress turn. Idle → start a turn. Busy → queue as the next turn, or
+ * in-progress turn. Idle → a new turn (runSendCli delivers it through
+ * `codex queue`, see there). Busy → queue as the next turn, or
  * with --steer join the running turn — but never while the turn waits on
  * an approval or a question: a message is not an answer to either. Pure.
  */
@@ -403,6 +404,8 @@ export const writeSocketLine = (socketPath: string, line: string, timeoutMs = 50
     sock.on('connect', () => {
       sock.end(line, () => {
         clearTimeout(timer);
+        // Written and flushed: do not wait for a peer that keeps its side open.
+        sock.destroy();
         resolve();
       });
     });
@@ -571,8 +574,9 @@ codev session threads [--codex <label>] [--home <dir>] [--pretty]
 Claude: written to the session's peer socket; it arrives as a message from
 another agent (never as the user, never as an answer to a permission prompt).
 A session in a bypass permission mode holds it until its user accepts.
-Codex: idle → a new turn; busy → queued as the next turn; --steer → added to the
-running turn (refused while it waits on an approval or a question).
+Codex: queued as the thread's next turn (an idle thread starts it at once);
+--steer → added to the running turn (refused while it waits on an approval or a
+question).
 Each message starts with a header naming the sender and a reply-to address.`;
 
 const isFlag = (a: string) => a.startsWith('--');
@@ -849,8 +853,15 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       case 'refuse':
         return fail(1, `send: ${act.why}`);
       case 'start':
-        await rpc.request('turn/start', { threadId: t.id, input, clientUserMessageId: messageId });
-        return done('codex-turn-start', to, `started a turn in Codex thread ${t.id.slice(0, 8)} (${t.home.label})`);
+        // Through `codex queue`, not `turn/start`: on a thread that became
+        // busy since the status read, `turn/start` joins the running turn
+        // (Codex treats it as a steer), while a queued message always waits
+        // for the next turn — and on an idle thread the daemon starts that
+        // turn at once (measured live: within ~2 s).
+        rpc.close();
+        rpc = null;
+        await deps.queue(t.home.home, t.id, codexContent);
+        return done('codex-queue-idle', to, `sent to idle Codex thread ${t.id.slice(0, 8)} (${t.home.label}); it starts a turn now`);
       case 'steer':
         await rpc.request('turn/steer', {
           threadId: t.id,
