@@ -2413,7 +2413,7 @@ function SwitcherApp() {
   quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
     target.expired
       ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r', run: () => setQuickReply(target) }];
+      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => setQuickReply(target) }];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,
@@ -4326,6 +4326,7 @@ function SwitcherApp() {
                       shiftKey: e.shiftKey,
                       isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
                       keyCode: e.keyCode,
+                      code: e.code,
                     },
                     searchText: sessionSearchValue,
                     selectedIndex: selectedSessionIndex,
@@ -4826,6 +4827,7 @@ function SwitcherApp() {
                   ['⌘↩', 'Desktop session: resume in a terminal'],
                   ['⌘O', 'conversation'],
                   ['r', 'reply here (empty search, row picked with ↑↓)'],
+                  ['⌥R', 'reply here, also while searching or filtering'],
                   ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
                   ['⌘→', 'details under the row'],
                   ['⌘D', 'pin'],

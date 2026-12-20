@@ -49,10 +49,21 @@ describe('quickReplyKeyOpens: `r` never steals typing', () => {
     expect(quickReplyKeyOpens(facts({ e: key('R', { shiftKey: true }) }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('r', { metaKey: true }) }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('r', { ctrlKey: true }) }))).toBe(false);
-    expect(quickReplyKeyOpens(facts({ e: key('r', { altKey: true }) }))).toBe(false);
+    // ⌥ alone, without the physical R key, is not the shortcut.
+    expect(quickReplyKeyOpens(facts({ e: key('®', { altKey: true }) }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('r', { isComposing: true }) }))).toBe(false);
     // An IME key Chromium reports by keyCode only.
     expect(quickReplyKeyOpens(facts({ e: key('r', { keyCode: 229 }) }))).toBe(false);
+  });
+
+  it('⌥R opens on the highlighted row even while a search or filter has text', () => {
+    const optR = key('®', { altKey: true, code: 'KeyR' });
+    expect(quickReplyKeyOpens(facts({ e: optR, searchText: 'odin' }))).toBe(true);
+    expect(quickReplyKeyOpens(facts({ e: optR, searchText: 'odin', pickedByKeyboard: false }))).toBe(true);
+    expect(quickReplyKeyOpens(facts({ e: optR, selectedIndex: -1 }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: optR, replyable: false }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('®', { altKey: true, code: 'KeyR', shiftKey: true }) }))).toBe(false);
+    expect(quickReplyKeyOpens(facts({ e: key('®', { altKey: true, code: 'KeyR', isComposing: true }) }))).toBe(false);
   });
 
   it('does nothing on a row that cannot be replied to, or for another letter', () => {
