@@ -144,7 +144,7 @@ The owner is the first path segment after the host, compared in lower case; `acm
 
 The chosen home is exported as `CODEX_HOME` on the `claude` process itself, so everything inside the session inherits it: the Bash tool, codex-plugin-cc, hooks (including the plugin's Stop and SessionEnd hooks) and MCP servers. It is **not** written through `CLAUDE_ENV_FILE`: hooks do not see that file, so the plugin's hooks would use a different account from its commands.
 
-**The account is fixed at launch.** A session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. Start the session in the repository, or pass `--codex`.
+**The launch sets the session's default.** On its own the account is fixed for the session: a session started in `~/git` (rule ③) that later works in a work repository keeps the account it started with. With the per-command plugin check (§5.5), each Codex plugin command re-checks the repository it runs on, and a work-organisation repository always uses its work account, even over an explicit `--codex`; the launch account then applies only where no work organisation matches.
 
 ### 5.2 Where the rule runs
 
@@ -191,7 +191,7 @@ Registry fields: `accounts[].defaultCodex` (a Codex label) and `codexOrgs` (lowe
 
 ### 5.5 Choosing per command instead of per session
 
-The account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json <folder>`, and when the answer is `why: "org"` runs that command with the work account's `CODEX_HOME` — even over the session's launch account — and otherwise keeps the session's `CODEX_HOME`. It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
+Without it the account is fixed at launch (§5.1), which is wrong for a session started in a folder such as `~/git` that then works in several repositories. The launch cannot know which repository a later command will touch; the tool that runs the command can. A local patch of codex-plugin-cc (kept outside this repository, because it changes a third-party plugin) does this: before each plugin command it takes the folder the command operates on (`--cwd`, else its working directory, up to the git root), asks `codev account codex which --json <folder>`, and when the answer is `why: "org"` runs that command with the work account's `CODEX_HOME` — even over the session's launch account — and otherwise keeps the session's `CODEX_HOME`. It prints the account and the reason as its first line. Asking the CLI, rather than re-implementing the rule in the plugin, keeps one definition of the rule (`chooseCodexAccount`, §5.2).
 
 ## 6. Not done, and known limits
 

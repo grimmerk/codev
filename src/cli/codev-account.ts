@@ -272,7 +272,7 @@ function runCodexCli(args: string[]): number {
           ? `✓ Claude account "${claudeLabel}" has no default Codex account`
           : `✓ Claude account "${claudeLabel}" sessions use Codex account "${codexLabel}" by default`,
       );
-      console.log('  applies to sessions launched from now on');
+      console.log('  applies to sessions launched from now on (their default Codex account)');
       reloadHint();
       return 0;
     }
@@ -296,7 +296,9 @@ function runCodexCli(args: string[]): number {
           ? `✓ Removed the rule for "${org.toLowerCase()}"`
           : `✓ Repositories with a remote owned by "${org.toLowerCase()}" use Codex account "${codexLabel}"`,
       );
-      console.log('  applies to sessions launched from now on');
+      console.log(
+        '  applies to sessions launched from now on, and, with the per-command plugin check, to every Codex plugin command in that repository, running sessions included',
+      );
       reloadHint();
       return 0;
     }
