@@ -11,8 +11,12 @@
  *
  * It is meant to be re-run on whatever the base is the day the split lands:
  *
- *   yarn split:switcher [--root <checkout>] [--check] [--dry-run]
- *   yarn split:switcher [--root <checkout>] --verify <ref-of-unsplit-base>
+ *   yarn split:switcher [--target <name>] [--root <checkout>] [--check] [--dry-run]
+ *   yarn split:switcher [--target <name>] [--root <checkout>] --verify <ref-of-unsplit-base>
+ *
+ * `--target` picks the file to split (default `switcher`; see TARGETS). The
+ * same engine and checks run for every target; only SOURCE, ANCHORS and the
+ * manifest change (the other manifests live in ./manifests.ts).
  *
  * `--verify` writes nothing: it proves a split result moved every statement
  * byte for byte and changed nothing else but import lines (see verify()).
@@ -47,6 +51,7 @@ import {
   Statement,
   ts,
 } from 'ts-morph';
+import { RENDERER_TARGETS } from './manifests';
 
 // ---------------------------------------------------------------------------
 // What moves where. Order matters only for readability of the output; each
@@ -54,7 +59,7 @@ import {
 
 type Item = string | { expression: string };
 
-interface ModuleSpec {
+export interface ModuleSpec {
   /** Path relative to the checkout root. */
   file: string;
   /** One-line purpose, written into the module's header comment. */
@@ -62,9 +67,10 @@ interface ModuleSpec {
   items: Item[];
 }
 
-const SOURCE = 'src/switcher-ui.tsx';
+// SOURCE, ANCHORS, ACTIVE and STEP are set once from --target (useTarget).
+let SOURCE = 'src/switcher-ui.tsx';
 /** Must still be in SOURCE: a sanity check that this is the file we know. */
-const ANCHORS = ['SwitcherApp'];
+let ANCHORS = ['SwitcherApp'];
 
 export const MANIFEST: ModuleSpec[] = [
   {
@@ -184,6 +190,39 @@ export const MANIFEST: ModuleSpec[] = [
   },
 ];
 
+export interface Target {
+  source: string;
+  anchors: string[];
+  manifest: ModuleSpec[];
+  /** Written into each new module's header: which step of the plan. */
+  step: string;
+}
+
+const TARGETS: Record<string, Target> = {
+  switcher: {
+    source: 'src/switcher-ui.tsx',
+    anchors: ['SwitcherApp'],
+    manifest: MANIFEST,
+    step: 'phase 1',
+  },
+  ...RENDERER_TARGETS,
+};
+
+let ACTIVE: ModuleSpec[] = MANIFEST;
+let STEP = 'phase 1';
+
+const useTarget = (name: string) => {
+  const t =
+    TARGETS[name] ??
+    fail(
+      `unknown --target ${name} (known: ${Object.keys(TARGETS).join(', ')})`,
+    );
+  SOURCE = t.source;
+  ANCHORS = t.anchors;
+  ACTIVE = t.manifest;
+  STEP = t.step;
+};
+
 // ---------------------------------------------------------------------------
 
 class Refusal extends Error {}
@@ -197,6 +236,7 @@ const itemLabel = (it: Item) =>
 
 interface Args {
   root: string;
+  target: string;
   check: boolean;
   dryRun: boolean;
   /** A git ref of the unsplit base: compare the split result against it. */
@@ -206,6 +246,7 @@ interface Args {
 const parseArgs = (argv: string[]): Args => {
   const args: Args = {
     root: path.resolve(__dirname, '..', '..'),
+    target: 'switcher',
     check: false,
     dryRun: false,
   };
@@ -213,6 +254,8 @@ const parseArgs = (argv: string[]): Args => {
     const a = argv[i];
     if (a === '--root')
       args.root = path.resolve(argv[++i] ?? fail('--root needs a path'));
+    else if (a === '--target')
+      args.target = argv[++i] ?? fail('--target needs a name');
     else if (a === '--check') args.check = true;
     else if (a === '--dry-run') args.dryRun = true;
     else if (a === '--verify')
@@ -516,7 +559,7 @@ const verify = (root: string, ref: string): void => {
   const ranges: [number, number][] = [];
   let same = 0;
   let plusExport = 0;
-  for (const spec of MANIFEST) {
+  for (const spec of ACTIVE) {
     const abs = path.join(root, spec.file);
     if (!fs.existsSync(abs)) {
       problems.push(`${spec.file} does not exist`);
@@ -578,7 +621,7 @@ const verify = (root: string, ref: string): void => {
       `${SOURCE} differs from ${ref} outside its imports and the moved statements`,
     );
 
-  const manifestFiles = new Set(MANIFEST.map((m) => m.file));
+  const manifestFiles = new Set(ACTIVE.map((m) => m.file));
   const changed = git(root, 'diff', '--name-only', ref, '--', 'src')
     .split('\n')
     .filter((f) => f && f !== SOURCE && !manifestFiles.has(f));
@@ -608,7 +651,7 @@ const verify = (root: string, ref: string): void => {
     else problems.push(`${f} changed outside its imports`);
   }
 
-  const total = MANIFEST.reduce((n, m) => n + m.items.length, 0);
+  const total = ACTIVE.reduce((n, m) => n + m.items.length, 0);
   console.log(
     `verify against ${ref}: ${same + plusExport} of ${total} moved statements byte-identical (${same} as is, ${plusExport} with \`export \` added)`,
   );
@@ -624,6 +667,7 @@ const verify = (root: string, ref: string): void => {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const root = args.root;
+  useTarget(args.target);
   if (args.verify) return verify(root, args.verify);
   const tsconfig = path.join(root, 'tsconfig.json');
   const sourcePath = path.join(root, SOURCE);
@@ -651,7 +695,7 @@ async function main() {
   type Planned = { spec: ModuleSpec; abs: string; stmts: Statement[] };
   const todo: Planned[] = [];
   const problems: string[] = [];
-  for (const spec of MANIFEST) {
+  for (const spec of ACTIVE) {
     const abs = path.join(root, spec.file);
     const target =
       project.getSourceFile(abs) ??
@@ -932,8 +976,8 @@ async function main() {
       '/**',
       ...wrap(p.spec.purpose, 74).map((l) => ` * ${l}`),
       ' *',
-      ' * Split out of src/switcher-ui.tsx by scripts/split/split-switcher.ts',
-      ' * (docs/refactor-split-plan.md, phase 1). The code below is unchanged.',
+      ` * Split out of ${SOURCE} by scripts/split/split-switcher.ts`,
+      ` * (docs/refactor-split-plan.md, ${STEP}). The code below is unchanged.`,
       ' */',
       '',
     ].join('\n');
