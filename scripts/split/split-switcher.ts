@@ -527,7 +527,8 @@ const verify = (root: string, ref: string): void => {
       const exported = `${oChunk.slice(0, at)}export ${oChunk.slice(at)}`;
       if (tChunk === oChunk) same++;
       else if (tChunk === exported) plusExport++;
-      else problems.push(`${itemLabel(it)} in ${spec.file} differs from ${ref}`);
+      else
+        problems.push(`${itemLabel(it)} in ${spec.file} differs from ${ref}`);
     }
   }
 
@@ -563,7 +564,10 @@ const verify = (root: string, ref: string): void => {
       problems.push(`${f} changed`);
       continue;
     }
-    if (withoutImports(before, f) === withoutImports(fs.readFileSync(abs, 'utf8'), f))
+    if (
+      withoutImports(before, f) ===
+      withoutImports(fs.readFileSync(abs, 'utf8'), f)
+    )
       importOnly.push(f);
     else problems.push(`${f} changed outside its imports`);
   }
@@ -576,8 +580,7 @@ const verify = (root: string, ref: string): void => {
     `  ${SOURCE}: identical to ${ref} outside imports and the moved statements: ${expected === actual ? 'yes' : 'NO'}`,
   );
   for (const f of importOnly) console.log(`  ${f}: only import lines changed`);
-  if (problems.length)
-    fail(`verify failed:\n  - ${problems.join('\n  - ')}`);
+  if (problems.length) fail(`verify failed:\n  - ${problems.join('\n  - ')}`);
 };
 
 // ---------------------------------------------------------------------------
