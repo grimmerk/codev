@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { HOOK_TIMEOUT_SEC, HOLD_MS } from './permission-approval';
+import { decisionOutput, HOOK_TIMEOUT_SEC, HOLD_MS } from './permission-approval';
 import {
   editSettings,
   getSettingsPaths,
@@ -55,6 +55,9 @@ const HOOK_READ_SEC = Math.ceil(HOLD_MS / 1000) + 5;
  * own read timing out. Claude Code's hook input is one JSON object; raw line
  * breaks in it can only be whitespace between tokens, so removing them makes
  * it one line without changing it.
+ *
+ * Only the two exact decision lines CodeV writes are passed on: anything else
+ * on the socket — a partial line, another shape — is dropped.
  */
 export const PERMISSION_HOOK_SCRIPT = `#!/bin/zsh -f
 # CodeV permission hook — asks CodeV's notch pill to answer a permission
@@ -70,7 +73,7 @@ print -r -u $fd -- "\${INPUT//[$'\\r\\n']/}" 2>/dev/null || exit 0
 IFS= read -r -t ${HOOK_READ_SEC} -u $fd line
 exec {fd}>&-
 case $line in
-  '{"hookSpecificOutput"'*) print -r -- "$line" ;;
+  '${decisionOutput('allow')}'|'${decisionOutput('deny')}') print -r -- "$line" ;;
 esac
 exit 0
 `;
@@ -180,5 +183,9 @@ export const isPermissionHookRegistered = (settingsPath: string, scriptPath: str
 export const installPermissionHook = (): void =>
   installPermissionHookAt(PERMISSION_HOOK_PATH, getSettingsPaths());
 
-export const removePermissionHook = (): boolean =>
-  removePermissionHookAt(PERMISSION_HOOK_PATH, getSettingsPaths());
+/** Unregister from every account; throws when a settings.json could not be cleaned. */
+export const removePermissionHook = (): void => {
+  if (!removePermissionHookAt(PERMISSION_HOOK_PATH, getSettingsPaths())) {
+    throw new Error('a settings.json could not be cleaned; the hook may still be registered there');
+  }
+};

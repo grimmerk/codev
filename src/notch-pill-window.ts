@@ -165,7 +165,13 @@ export class NotchPill {
   async openRequest(sessionId: unknown): Promise<void> {
     if (typeof sessionId !== 'string') return;
     if (!this.requests.some((r) => r.sessionId === sessionId)) return;
-    const s = (await this.deps.liveSessions()).get(sessionId);
+    let s: PillSession | undefined;
+    try {
+      s = (await this.deps.liveSessions()).get(sessionId);
+    } catch (err) {
+      console.error('[notch-pill] could not find the session to open:', err);
+      return;
+    }
     if (!s) return;
     this.deps.open(s, pillTitle(sessionId, s.titleCandidates()));
   }

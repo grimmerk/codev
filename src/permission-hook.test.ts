@@ -9,12 +9,19 @@
  * shows its own prompt), and with no CodeV listening it returns at once.
  */
 import { spawn } from 'child_process';
+import * as net from 'net';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { decisionOutput, HOOK_TIMEOUT_SEC, PermissionBroker, type PendingView } from './permission-approval';
+import {
+  decisionOutput,
+  HOOK_TIMEOUT_SEC,
+  MAX_REQUEST_BYTES,
+  PermissionBroker,
+  type PendingView,
+} from './permission-approval';
 import {
   installPermissionHookAt,
   isPermissionHookRegistered,
@@ -35,7 +42,13 @@ beforeEach(() => {
   fs.writeFileSync(script, PERMISSION_HOOK_SCRIPT, { mode: 0o755 });
 });
 
-afterEach(() => {
+/** Servers and hook processes a test started: stopped even when it fails. */
+const servers: PermissionServer[] = [];
+const children: ReturnType<typeof spawn>[] = [];
+
+afterEach(async () => {
+  for (const c of children.splice(0)) if (c.exitCode === null) c.kill('SIGKILL');
+  for (const s of servers.splice(0)) await s.stop();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -60,6 +73,7 @@ const runHook = (sock: string, input = hookInput()) =>
   new Promise<{ code: number | null; out: string; ms: number }>((resolve) => {
     const t0 = Date.now();
     const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: sock } });
+    children.push(p);
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.on('exit', (code) => resolve({ code, out, ms: Date.now() - t0 }));
@@ -82,6 +96,7 @@ const startServer = async (holdMs = 10_000) => {
     holdMs,
   });
   const server = new PermissionServer({ socketPath: sock, broker });
+  servers.push(server);
   await server.start();
   const nextPending = () => new Promise<PendingView[]>((r) => waiters.push(r));
   return { sock, broker, server, views, nextPending };
@@ -208,12 +223,73 @@ describe('the hook against a real socket', () => {
   it('a hook killed while waiting ends its request', async () => {
     const s = await startServer();
     const p = spawn(script, [], { env: { ...process.env, [PERMISSION_SOCKET_ENV]: s.sock } });
+    children.push(p);
     p.stdin.end(hookInput());
     await s.nextPending();
     p.kill('SIGKILL');
     for (let i = 0; i < 50 && s.broker.list().length > 0; i++) await new Promise((r) => setTimeout(r, 20));
     expect(s.broker.list()).toHaveLength(0);
     await s.server.stop();
+  });
+});
+
+describe('the hook passes on only the exact decision lines', () => {
+  /** A stand-in for whatever might listen on the socket, answering `reply`. */
+  const fakeServer = async (reply: string) => {
+    const sock = path.join(tmp, 'fake.sock');
+    const srv = net.createServer((c) => {
+      c.once('data', () => c.end(reply));
+    });
+    await new Promise<void>((r) => srv.listen(sock, () => r()));
+    return { sock, close: () => new Promise<void>((r) => srv.close(() => r())) };
+  };
+
+  for (const [what, reply] of [
+    ['an allow with extra fields', '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedPermissions":[{"x":1}]}}}\n'],
+    ['another event name', decisionOutput('allow').replace('PermissionRequest', 'PreToolUse') + '\n'],
+    ['a decision with no newline (a torn line)', decisionOutput('allow').slice(0, 40)],
+  ] as const) {
+    it(`drops ${what}`, async () => {
+      const f = await fakeServer(reply);
+      const r = await runHook(f.sock);
+      expect(r.out).toBe('');
+      await f.close();
+    });
+  }
+
+  it('passes the exact allow and deny lines', async () => {
+    for (const b of ['allow', 'deny'] as const) {
+      const f = await fakeServer(decisionOutput(b) + '\n');
+      expect((await runHook(f.sock)).out.trim()).toBe(decisionOutput(b));
+      await f.close();
+    }
+  });
+});
+
+describe('the server', () => {
+  it('drops a line over the size cap even when its newline arrives in the same chunk', async () => {
+    const s = await startServer();
+    const big = JSON.stringify({ session_id: 'a', tool_name: 'Bash', tool_input: { command: 'x'.repeat(MAX_REQUEST_BYTES) } });
+    const got = await new Promise<string>((resolve) => {
+      const c = net.connect(s.sock, () => c.end(big + '\n'));
+      let out = '';
+      c.on('data', (d) => (out += d));
+      c.on('close', () => resolve(out));
+    });
+    expect(got).toBe('');
+    expect(s.views.every((v) => v.length === 0)).toBe(true);
+  });
+
+  it('start and stop asked for in a burst end in the last state asked for', async () => {
+    const s = await startServer();
+    const order = [s.server.stop(), s.server.start(), s.server.stop(), s.server.start(), s.server.stop()];
+    await Promise.all(order);
+    expect(s.server.listening).toBe(false);
+    expect(fs.existsSync(s.sock)).toBe(false);
+    void s.server.stop();
+    await s.server.start();
+    expect(s.server.listening).toBe(true);
+    expect(fs.lstatSync(s.sock).isSocket()).toBe(true);
   });
 });
 

@@ -185,8 +185,9 @@
     .card .input {
       margin: 6px 0 0;
       padding: 6px 8px;
+      /* Scrolls rather than clips: wrapped long lines must stay reachable. */
       max-height: 230px;
-      overflow: hidden;
+      overflow-y: auto;
       border-radius: 6px;
       background: rgba(255, 255, 255, 0.06);
       font: 11px/1.35 ui-monospace, Menlo, monospace;
@@ -224,8 +225,8 @@
     }
 
     .card button.allow {
-      background: #0a84ff;
-      border-color: #0a84ff;
+      background: #0058d0; /* white on it: 6.0:1 */
+      border-color: #0058d0;
     }
 
     .card button.deny {

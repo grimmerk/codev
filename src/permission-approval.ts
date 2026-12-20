@@ -67,7 +67,8 @@ export const parseHookRequest = (line: string): HookRequest | null => {
   };
 };
 
-export const DENY_MESSAGE = "Denied from CodeV's notch pill.";
+/** No quote characters: the hook matches the exact line inside single quotes. */
+export const DENY_MESSAGE = 'Denied from the CodeV notch pill.';
 
 /**
  * The line the hook prints for a decision (Claude Code's PermissionRequest
@@ -109,7 +110,7 @@ export interface InputPreview {
    * approved must never be cut silently.
    */
   hiddenLines: number;
-  /** A line was shortened (it ends in "…"). */
+  /** A line, or the summary, was shortened (it ends in "…"). */
   clipped: boolean;
 }
 
@@ -147,7 +148,9 @@ export const inputPreview = (toolName: string, input: Record<string, unknown>): 
     if (c !== l) clipped = true;
     return c;
   });
-  const shortSummary = clampLine(summary.replace(/\s+/g, ' ').trim() || toolName, 120);
+  const flatSummary = summary.replace(/\s+/g, ' ').trim() || toolName;
+  const shortSummary = clampLine(flatSummary, 120);
+  if (shortSummary !== flatSummary) clipped = true;
   return {
     summary: shortSummary,
     lines,

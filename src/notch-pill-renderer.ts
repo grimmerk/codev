@@ -123,15 +123,22 @@ window.electronAPI.notchPill.onState((next: PillView) => {
 window.electronAPI.notchPill.onRequests((next: RequestCard[]) => {
   requests = Array.isArray(next) ? next : [];
   draw();
+  syncCountdown();
 });
 
-// The countdown on a card.
-setInterval(() => {
-  if (requests.length > 0) {
-    const left = cards.querySelector('.left');
-    if (left) left.textContent = remaining(requests[0].expiresMs);
+// The countdown on a card: ticks only while a request is shown.
+let countdown: ReturnType<typeof setInterval> | null = null;
+const syncCountdown = (): void => {
+  if (requests.length > 0 && !countdown) {
+    countdown = setInterval(() => {
+      const left = cards.querySelector('.left');
+      if (left && requests[0]) left.textContent = remaining(requests[0].expiresMs);
+    }, 1000);
+  } else if (requests.length === 0 && countdown) {
+    clearInterval(countdown);
+    countdown = null;
   }
-}, 1000);
+};
 
 window.electronAPI.notchPill.onPlacement((p: { notched: boolean }) => {
   document.body.classList.toggle('notched', !!p?.notched);

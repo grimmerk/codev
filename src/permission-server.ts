@@ -72,6 +72,8 @@ export class PermissionServer {
   private sockets = new Set<net.Socket>();
   private transcriptOffsets = new Map<string, { path: string; offset: number }>();
   private poll: ReturnType<typeof setInterval> | null = null;
+  /** Start and stop run one at a time, in the order they were asked for. */
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: PermissionServerDeps) {}
 
@@ -79,7 +81,23 @@ export class PermissionServer {
     return this.server !== null;
   }
 
-  async start(): Promise<void> {
+  /** Listen (no-op when listening). Queued behind any start or stop in flight. */
+  start(): Promise<void> {
+    return this.enqueue(() => this.doStart());
+  }
+
+  /** Stop listening; every pending request goes back to its terminal. Queued too. */
+  stop(): Promise<void> {
+    return this.enqueue(() => this.doStop());
+  }
+
+  private enqueue(step: () => Promise<void>): Promise<void> {
+    const run = this.queue.then(step, step);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async doStart(): Promise<void> {
     if (this.server) return;
     const { socketPath } = this.deps;
     prepareSocketDir(path.dirname(socketPath));
@@ -108,8 +126,7 @@ export class PermissionServer {
     this.poll = setInterval(() => this.checkTranscripts(), TRANSCRIPT_POLL_MS);
   }
 
-  /** Stop listening; every pending request goes back to its terminal. */
-  async stop(): Promise<void> {
+  private async doStop(): Promise<void> {
     const server = this.server;
     this.server = null;
     if (this.poll) clearInterval(this.poll);
@@ -148,7 +165,12 @@ export class PermissionServer {
         if (Buffer.byteLength(buf) > MAX_REQUEST_BYTES) finish(null);
         return;
       }
-      const req = parseHookRequest(buf.slice(0, nl));
+      const line = buf.slice(0, nl);
+      if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) {
+        finish(null);
+        return;
+      }
+      const req = parseHookRequest(line);
       buf = '';
       if (!req) {
         finish(null);

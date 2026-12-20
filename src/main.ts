@@ -3094,7 +3094,16 @@ const pillPermissionWanted = async (): Promise<boolean> =>
  * on only while "Answer permission prompts" and the pill are on. A test
  * instance listens on its own socket and never writes settings.json.
  */
-const applyPillPermission = async (): Promise<{ ok: boolean; error?: string }> => {
+let pillPermissionQueue: Promise<unknown> = Promise.resolve();
+const applyPillPermission = (): Promise<{ ok: boolean; error?: string }> => {
+  // One apply at a time (start-up, the two toggles); each reads the settings
+  // when its turn comes, so the last one leaves the state the settings say.
+  const run = pillPermissionQueue.then(applyPillPermissionNow, applyPillPermissionNow);
+  pillPermissionQueue = run.catch(() => {});
+  return run;
+};
+
+const applyPillPermissionNow = async (): Promise<{ ok: boolean; error?: string }> => {
   const want = await pillPermissionWanted();
   try {
     if (want) {

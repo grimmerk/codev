@@ -1399,6 +1399,7 @@ const PopupDefaultExample = ({
                   type="checkbox"
                   checked={pillPermission}
                   disabled={!notchPill}
+                  aria-label="Answer permission prompts from the pill"
                   onChange={(e) => {
                     const enabled = e.target.checked;
                     setPillPermission(enabled);
@@ -1426,7 +1427,7 @@ const PopupDefaultExample = ({
                   style={{
                     position: 'absolute',
                     top: '2px',
-                    left: pillPermission ? '20px' : '2px',
+                    left: pillPermission && notchPill ? '20px' : '2px',
                     width: '18px',
                     height: '18px',
                     backgroundColor: TEXT.bright,

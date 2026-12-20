@@ -352,6 +352,11 @@ describe('inputPreview: what is approved is shown, and shortening is always said
     expect(p.lines).toHaveLength(MAX_INPUT_LINES);
     expect(p.hiddenLines).toBe(7);
   });
+  it('marks a shortened summary (a long path or URL) too', () => {
+    const p = inputPreview('WebFetch', { url: 'https://example.com/' + 'a'.repeat(300) });
+    expect(p.summary.endsWith('…')).toBe(true);
+    expect(p.clipped).toBe(true);
+  });
   it('marks a shortened line', () => {
     const p = inputPreview('Bash', { command: 'x'.repeat(500) });
     expect(p.clipped).toBe(true);
