@@ -28,8 +28,9 @@
  * Refuses (exit 2) when a unit's first or end anchor is not found exactly
  * once, when a listed stay is not in its range, when a returned name is not
  * bound by the range, when a moved statement reads a component binding that
- * is not in its ctx list (or the ctx lists a name it does not read), or when a
- * target file exists. Every other statement in a range moves: a new
+ * is not in its ctx list (or the ctx lists a name it does not read; names
+ * bound by nested destructuring count), when other code shares a line with a
+ * statement it cuts, or when a target file exists. Every other statement in a range moves: a new
  * statement added between the anchors moves with the unit, and the ctx check
  * then names anything it reads.
  *
@@ -233,19 +234,17 @@ const fail = (msg: string): never => {
   throw new Refusal(msg);
 };
 
+/** Every name a binding introduces, nested destructuring included. */
+const namesOf = (name: ts.BindingName): string[] =>
+  ts.isIdentifier(name)
+    ? [name.text]
+    : name.elements.flatMap((e) =>
+        ts.isBindingElement(e) ? namesOf(e.name) : [],
+      );
+
 const boundNames = (s: ts.Statement): string[] => {
   if (ts.isVariableStatement(s))
-    return s.declarationList.declarations.flatMap((d) =>
-      ts.isIdentifier(d.name)
-        ? [d.name.text]
-        : ts.isObjectBindingPattern(d.name) || ts.isArrayBindingPattern(d.name)
-          ? d.name.elements.flatMap((e) =>
-              ts.isBindingElement(e) && ts.isIdentifier(e.name)
-                ? [e.name.text]
-                : [],
-            )
-          : [],
-    );
+    return s.declarationList.declarations.flatMap((d) => namesOf(d.name));
   if (ts.isFunctionDeclaration(s) && s.name) return [s.name.text];
   return [];
 };
@@ -265,6 +264,14 @@ const cutRange = (text: string, s: ts.Node): [number, number] => {
   const trailing = ts.getTrailingCommentRanges(text, end) ?? [];
   if (trailing.length) end = trailing[trailing.length - 1].end;
   const nl = text.indexOf('\n', end);
+  // The cut takes whole lines, so other code on its first or last line would
+  // be cut with it (into the new function, or out of the file): refuse.
+  const before = text.slice(lineStart, from);
+  const after = text.slice(end, nl === -1 ? text.length : nl);
+  if (!/^[ \t]*$/.test(before) || !/^[ \t]*(\/\/.*)?$/.test(after))
+    fail(
+      `line ${ts.getLineAndCharacterOfPosition(s.getSourceFile(), start).line + 1}: other code shares a line with a statement this run cuts`,
+    );
   return [lineStart, nl === -1 ? text.length : nl + 1];
 };
 
@@ -373,7 +380,11 @@ const pruneImports = (text: string, names: Set<string>): string => {
     const keep = nb.elements.filter((e) => !names.has(e.name.text));
     if (keep.length === nb.elements.length) continue;
     const nl = out.indexOf('\n', s.getEnd());
-    const end = nl === -1 ? out.length : nl + 1;
+    // Take the rest of the line only when it is blank or a line comment; a
+    // statement after the import's `;` stays where it is.
+    const restOfLine = out.slice(s.getEnd(), nl === -1 ? out.length : nl);
+    const wholeLine = /^[ \t]*(\/\/.*)?$/.test(restOfLine);
+    const end = !wholeLine ? s.getEnd() : nl === -1 ? out.length : nl + 1;
     const spec = (s.moduleSpecifier as ts.StringLiteral).text;
     const typeOnly = s.importClause?.isTypeOnly ? 'type ' : '';
     const multi = s.getText().includes('\n');
@@ -382,7 +393,10 @@ const pruneImports = (text: string, names: Set<string>): string => {
       : multi
         ? `import ${typeOnly}{\n${keep.map((e) => `  ${e.getText()},\n`).join('')}} from '${spec}';\n`
         : `import ${typeOnly}{ ${keep.map((e) => e.getText()).join(', ')} } from '${spec}';\n`;
-    out = out.slice(0, s.getStart()) + repl + out.slice(end);
+    out =
+      out.slice(0, s.getStart()) +
+      (wholeLine ? repl : repl.replace(/\n$/, '')) +
+      out.slice(end);
   }
   return out;
 };
