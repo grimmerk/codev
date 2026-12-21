@@ -723,6 +723,20 @@ describe('inside Codex’s sandbox (ps and socket connects denied)', () => {
     expect(w.peer).toHaveLength(1);
   });
 
+  it('an unverified socket never takes the background route (no session id to resume)', async () => {
+    const w = world({});
+    let asked = 0;
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [],
+      listingFailure: () => 'ps: Operation not permitted',
+      isSocket: () => true,
+      viaBackground: async () => (asked++, { ok: true, route: 'background-resume', note: 'x' }),
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(asked).toBe(0);
+    expect(w.peer).toHaveLength(1);
+  });
+
   it('EPERM on the socket says it was the sandbox, and names the MCP tool', async () => {
     const w = world({});
     const d = fakeDeps(w, {
