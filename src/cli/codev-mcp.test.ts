@@ -1,0 +1,232 @@
+import { PassThrough } from 'stream';
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  CommandRun,
+  handleMessage,
+  MCP_TOOLS,
+  McpDeps,
+  resolveCaller,
+  serveLines,
+  threadIdFromMeta,
+} from './codev-mcp';
+import type { CodexHome, CodexThread } from './session-send';
+
+const MAIN: CodexHome = { label: 'main', home: '/h/main' };
+const WORK: CodexHome = { label: 'work', home: '/h/work' };
+const ID_A = '019b0000-aaaa-7000-8000-000000000001';
+const ID_B = '019b0000-bbbb-7000-8000-000000000002';
+const ID_H = '019b0000-cccc-7000-8000-00000000000h';
+
+const thread = (home: CodexHome, id: string, over: Partial<CodexThread> = {}): CodexThread => ({
+  home,
+  id,
+  name: null,
+  cwd: '/p/game',
+  status: 'active',
+  activeFlags: [],
+  preview: '',
+  updatedAt: 0,
+  ...over,
+});
+
+/** What Codex 0.178 put in a real tools/call (captured by a probe server, ids replaced). */
+const codexMeta = (threadId: string) => ({
+  callId: 'exec-00000000-0000-0000-0000-000000000000',
+  'x-codex-turn-metadata': {
+    session_id: threadId,
+    thread_id: threadId,
+    turn_id: '019b0000-dddd-7000-8000-000000000009',
+    thread_source: 'user',
+    sandbox: 'seatbelt',
+    sandbox_mode: 'workspace-write',
+    codex_version: '0.178.0',
+  },
+  threadId,
+  sessionId: threadId,
+  progressToken: 1,
+});
+
+interface Calls {
+  send: { args: string[]; env: Record<string, string | undefined> }[];
+  threads: string[][];
+}
+
+const deps = (over: Partial<McpDeps> = {}, threads: CodexThread[] = [], calls?: Calls): McpDeps => ({
+  version: 'test',
+  runSend: async (args, env): Promise<CommandRun> => {
+    calls?.send.push({ args, env });
+    return { code: 0, out: [JSON.stringify({ sent: true, route: 'claude-peer' })], err: [] };
+  },
+  runThreads: async (args): Promise<CommandRun> => {
+    calls?.threads.push(args);
+    return { code: 0, out: [JSON.stringify({ threads: [] })], err: [] };
+  },
+  sessions: () => [],
+  codexHomes: () => [MAIN, WORK],
+  threadsOf: async (h) => threads.filter((t) => t.home.home === h.home),
+  realpath: (p) => p,
+  cwd: () => '/p/game',
+  env: {},
+  ...over,
+});
+
+const call = (name: string, args: Record<string, unknown>, meta?: unknown) => ({
+  jsonrpc: '2.0',
+  id: 7,
+  method: 'tools/call',
+  params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
+});
+
+const resultOf = (r: Record<string, unknown> | null) =>
+  (r as { result: { content: { text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> } }).result;
+
+describe('JSON-RPC', () => {
+  it('initialize answers the client’s protocol version when supported, else the newest', async () => {
+    const a = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, deps());
+    expect(a).toMatchObject({ id: 1, result: { protocolVersion: '2025-03-26', serverInfo: { name: 'codev' }, capabilities: { tools: {} } } });
+    const b = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2099-01-01' } }, deps());
+    expect((b as { result: { protocolVersion: string } }).result.protocolVersion).toBe('2025-06-18');
+  });
+
+  it('server/discover (sent by codex 0.178 before initialize) is method-not-found, not a crash', async () => {
+    const r = await handleMessage({ jsonrpc: '2.0', id: 0, method: 'server/discover', params: {} }, deps());
+    expect(r).toEqual({ jsonrpc: '2.0', id: 0, error: { code: -32601, message: 'Method not found: server/discover' } });
+  });
+
+  it('notifications and client responses get no answer; ping does', async () => {
+    expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, deps())).toBeNull();
+    expect(await handleMessage({ jsonrpc: '2.0', id: 5, result: {} }, deps())).toBeNull();
+    expect(await handleMessage({ jsonrpc: '2.0', id: 3, method: 'ping' }, deps())).toEqual({ jsonrpc: '2.0', id: 3, result: {} });
+    expect(await handleMessage('nonsense', deps())).toMatchObject({ error: { code: -32600 } });
+  });
+
+  it('tools/list: four tools; only send is not read-only', async () => {
+    const r = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, deps())) as { result: { tools: typeof MCP_TOOLS } };
+    expect(r.result.tools.map((t) => t.name)).toEqual(['send', 'sessions', 'threads', 'whoami']);
+    expect(r.result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name)).toEqual(['send']);
+  });
+
+  it('a tool that throws becomes an isError result, not a dead server', async () => {
+    const r = await handleMessage(call('sessions', {}), deps({ sessions: () => { throw new Error('boom'); } }));
+    expect(resultOf(r)).toMatchObject({ isError: true, content: [{ text: 'codev: boom' }] });
+  });
+});
+
+describe('who is calling', () => {
+  it('reads the thread from Codex’s _meta (turn metadata first), JSON string or object', () => {
+    expect(threadIdFromMeta(codexMeta(ID_A))).toBe(ID_A);
+    expect(threadIdFromMeta({ 'x-codex-turn-metadata': JSON.stringify({ thread_id: ID_B }) })).toBe(ID_B);
+    expect(threadIdFromMeta({ threadId: ID_B })).toBe(ID_B);
+    expect(threadIdFromMeta({ threadId: '../../etc' })).toBeNull();
+    expect(threadIdFromMeta(undefined)).toBeNull();
+  });
+
+  it('home from CODEV_CODEX_HOME (registry label when it is one); else the home whose daemon has the thread', async () => {
+    const a = await resolveCaller(codexMeta(ID_A), deps({ env: { CODEV_CODEX_HOME: '/h/work' } }));
+    expect(a).toEqual({ ok: true, caller: { threadId: ID_A, home: WORK, how: 'meta' } });
+    const b = await resolveCaller(codexMeta(ID_B), deps({}, [thread(MAIN, ID_A), thread(WORK, ID_B)]));
+    expect(b.ok && b.caller.home).toEqual(WORK);
+    const c = await resolveCaller(codexMeta(ID_B), deps({}, [thread(MAIN, ID_A)]));
+    expect(c.ok).toBe(false);
+    const d = await resolveCaller(codexMeta(ID_A), deps({ env: { CODEV_CODEX_HOME: '/tmp/x' } }));
+    expect(d.ok && d.caller.home).toEqual({ label: 'home', home: '/tmp/x', unregistered: true });
+  });
+
+  it('without _meta: the one non-ephemeral thread in the server’s folder, else refused', async () => {
+    const env = { CODEV_CODEX_HOME: '/h/main' };
+    const helper = thread(MAIN, ID_H, { ephemeral: true });
+    const one = await resolveCaller({}, deps({ env }, [thread(MAIN, ID_A), helper, thread(MAIN, ID_B, { cwd: '/p/other' })]));
+    expect(one).toEqual({ ok: true, caller: { threadId: ID_A, home: MAIN, how: 'folder' } });
+    const two = await resolveCaller({}, deps({ env }, [thread(MAIN, ID_A), thread(MAIN, ID_B)]));
+    expect(two.ok).toBe(false);
+    expect(await resolveCaller({}, deps())).toMatchObject({ ok: false });
+  });
+});
+
+describe('tools', () => {
+  it('send: the caller becomes the sender (CODEX_THREAD_ID + CODEX_HOME); Claude variables are dropped; text after --', async () => {
+    const calls: Calls = { send: [], threads: [] };
+    const env = {
+      CODEV_CODEX_HOME: '/h/main',
+      CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/1.sock',
+      CLAUDE_CODE_SESSION_ID: 's1',
+      CODEX_THREAD_ID: 'stale',
+      PATH: '/bin',
+    };
+    const r = await handleMessage(call('send', { to: 'uds:/tmp/cc-socks/9.sock', text: '--steer is text', steer: true }, codexMeta(ID_A)), deps({ env }, [], calls));
+    expect(resultOf(r).isError).toBeUndefined();
+    expect(resultOf(r).structuredContent).toMatchObject({ sent: true });
+    expect(calls.send[0].args).toEqual(['--steer', '--', 'uds:/tmp/cc-socks/9.sock', '--steer is text']);
+    expect(calls.send[0].env).toMatchObject({ CODEX_THREAD_ID: ID_A, CODEX_HOME: '/h/main', PATH: '/bin' });
+    expect(calls.send[0].env.CLAUDE_CODE_MESSAGING_SOCKET).toBeUndefined();
+    expect(calls.send[0].env.CLAUDE_CODE_SESSION_ID).toBeUndefined();
+  });
+
+  it('send without an identified caller: sent with no reply address, and the answer says so', async () => {
+    const calls: Calls = { send: [], threads: [] };
+    const r = await handleMessage(call('send', { to: 'game', text: 'hi', no_reply: true }), deps({}, [], calls));
+    expect(calls.send[0].args.slice(0, 3)).toEqual(['--from-name', 'a Codex thread (codev MCP; thread not identified)', '--no-reply']);
+    expect(calls.send[0].env.CODEX_THREAD_ID).toBeUndefined();
+    expect(resultOf(r).structuredContent?.warning).toContain('no reply-to address');
+  });
+
+  it('send refuses a lone "-" (stdin is the protocol stream) and missing fields', async () => {
+    const calls: Calls = { send: [], threads: [] };
+    expect(resultOf(await handleMessage(call('send', { to: 'x', text: '-' }), deps({}, [], calls))).isError).toBe(true);
+    expect(resultOf(await handleMessage(call('send', { to: 'x' }), deps({}, [], calls))).isError).toBe(true);
+    expect(calls.send).toEqual([]);
+  });
+
+  it('send failure: the command’s JSON error comes back as an isError result', async () => {
+    const r = await handleMessage(
+      call('send', { to: 'nobody', text: 'hi' }, codexMeta(ID_A)),
+      deps({
+        env: { CODEV_CODEX_HOME: '/h/main' },
+        runSend: async () => ({ code: 1, out: [], err: [JSON.stringify({ error: 'send: no Claude session matches "nobody"' })] }),
+      }),
+    );
+    expect(resultOf(r)).toMatchObject({ isError: true, structuredContent: { error: 'send: no Claude session matches "nobody"' } });
+  });
+
+  it('threads passes the account and --all; whoami gives the address', async () => {
+    const calls: Calls = { send: [], threads: [] };
+    await handleMessage(call('threads', { codex_account: 'work', all: true }), deps({}, [], calls));
+    expect(calls.threads[0]).toEqual(['--codex', 'work', '--all']);
+    const w = await handleMessage(call('whoami', {}, codexMeta(ID_A)), deps({ env: { CODEV_CODEX_HOME: '/h/main' } }));
+    expect(resultOf(w).structuredContent).toEqual({
+      threadId: ID_A,
+      codexAccount: 'main',
+      codexHome: '/h/main',
+      address: `codex:main/${ID_A}`,
+      identifiedBy: 'meta',
+      sandboxMode: 'workspace-write',
+    });
+  });
+});
+
+describe('serveLines', () => {
+  it('answers each line, skips notifications, reports parse errors, and ends after the last answer', async () => {
+    const input = new PassThrough();
+    const out: string[] = [];
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((r) => (release = r));
+    const done = serveLines(input, (l) => out.push(l), deps({
+      runSend: async () => {
+        await slow;
+        return { code: 0, out: ['{"sent":true}'], err: [] };
+      },
+    }));
+    input.write(JSON.stringify(call('send', { to: 'x', text: 'y' })) + '\n');
+    input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n{not json\n');
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping' }) + '\n');
+    input.end();
+    await new Promise((r) => setTimeout(r, 20));
+    // The slow send has not held up the ping.
+    expect(out.map((l) => JSON.parse(l).id)).toEqual([null, 9]);
+    release();
+    await done;
+    expect(out.map((l) => JSON.parse(l).id)).toEqual([null, 9, 7]);
+  });
+});

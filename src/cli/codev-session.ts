@@ -39,10 +39,14 @@ import { execFileSync } from 'child_process';
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
+import { homeHasCodevMcp } from './codex-mcp-config';
+import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
+import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
   liveRegistrations,
+  processListingFailure,
   ProcessInfo,
   readAncestors,
   readProcesses,
@@ -53,11 +57,13 @@ import {
 import {
   ClaudeMatch,
   CodexHome,
+  listHomeThreads,
   parseSendArgs,
   realSendDeps,
   runSendCli,
   runThreadsCli,
   SEND_USAGE,
+  SendDeps,
 } from './session-send';
 import { readLastActivity, readLastMessages } from './session-transcript';
 import {
@@ -158,9 +164,14 @@ Usage:
                                      session (title, id or uds: address) or Codex
                                      thread (codex:<label>/<thread>, codex:<folder>) —
                                      see "Sending" below
-  codev session threads [--codex <label>]
+  codev session threads [--codex <label>] [--all]
                                      Running Codex threads of every Codex account,
-                                     with the address send takes
+                                     with the address send takes (--all: also
+                                     Codex's short-lived helper threads)
+  codev session mcp                  A stdio MCP server with send, sessions, threads
+                                     and whoami, for Codex: started by Codex once
+                                     codev account codex mcp install <label> adds it
+                                     to that Codex home's config.toml
   codev session help                 Show this help
 
 Output: list, show, view, search and self print JSON on stdout; add --pretty for the
@@ -380,6 +391,8 @@ const COMMANDS: Record<
   // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
   send: { value: [], bool: [], positional: true, pretty: true },
   threads: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
+  mcp: { value: [], bool: [], positional: false, pretty: false },
 };
 COMMANDS.ls = COMMANDS.list;
 
@@ -926,6 +939,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
+  }
+  if (cmd === 'mcp') {
+    return fail(2, 'mcp is a stdio server: call runMcpMain');
   }
   if (cmd === 'send' || cmd === 'threads') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -1620,7 +1636,7 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
 };
 
 /** `codev session send|threads …` as this process; resolves to the exit status. */
-export const runSendMain = (argv: string[]): Promise<number> => {
+export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promise<number> => {
   const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
   const cmd = args.shift();
   // The output format the command itself will use, for the one warning
@@ -1649,7 +1665,68 @@ export const runSendMain = (argv: string[]): Promise<number> => {
       return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
     },
   });
+  deps.codexHasMcp = homeHasCodevMcp;
+  deps.listingFailure = processListingFailure;
+  Object.assign(deps, over);
   return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
+};
+
+declare const CODEV_CLI_VERSION: string | undefined;
+
+/** Run one send/threads command with its output captured (never on stdout). */
+const captureSend = async (
+  argv: string[],
+  env?: Record<string, string | undefined>,
+): Promise<CommandRun> => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runSendMain(argv, {
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    ...(env ? { env } : {}),
+  });
+  return { code, out, err };
+};
+
+/**
+ * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
+ * stdout carries protocol messages only; diagnostics go to stderr, which
+ * Codex logs.
+ */
+export const runMcpMain = async (): Promise<number> => {
+  const log = (l: string) => process.stderr.write(`[codev mcp] ${l}\n`);
+  const deps: McpDeps = {
+    version: typeof CODEV_CLI_VERSION === 'string' ? CODEV_CLI_VERSION : 'app',
+    runSend: (args, env) => captureSend(['send', ...args], env),
+    runThreads: (args) => captureSend(['threads', ...args]),
+    sessions: () =>
+      liveRegistrations(registryAccounts()).map((r) => ({
+        title: r.name,
+        sessionId: r.sessionId,
+        account: r.accountLabel,
+        cwd: r.cwd,
+        status: r.status,
+        kind: r.kind,
+        address: r.messagingSocketPath ? `uds:${r.messagingSocketPath}` : null,
+      })),
+    codexHomes: () => reachableCodexHomes(log),
+    threadsOf: async (h) => {
+      const sock = resolveControlSocket(h.home);
+      if (!sock) return [];
+      const rpc = await connectCodexRpc(sock, { clientName: 'codev-mcp' });
+      try {
+        return await listHomeThreads(rpc, h);
+      } finally {
+        rpc.close();
+      }
+    },
+    realpath: realPathOrSelf,
+    cwd: () => process.cwd(),
+    env: process.env,
+    log,
+  };
+  await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);
+  return 0;
 };
 
 /** Run `codev session …` as this process: real I/O and accounts. */
@@ -1659,6 +1736,16 @@ export const runSessionMain = (argv: string[]): number => {
     if (e.code === 'EPIPE') process.exit(0);
   });
   const sub = argv[0] === 'session' ? argv[1] : argv[0];
+  if (sub === 'mcp') {
+    runMcpMain().then(
+      () => process.exit(0),
+      (e) => {
+        process.stderr.write(`[codev mcp] ${(e as Error).stack || e}\n`);
+        process.exit(1);
+      },
+    );
+    return 0;
+  }
   if (sub === 'send' || sub === 'threads') {
     runSendMain(argv).then(
       (c) => {
