@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { openScopeChange, readSessionsOpenScope, SESSIONS_OPEN_SCOPE_KEY } from './sessions-open-scope';
+import {
+  openScopeChange,
+  readSessionsOpenScope,
+  SESSIONS_OPEN_SCOPE_KEY,
+} from './sessions-open-scope';
 
-const store = (value: string | null) => ({ getItem: (k: string) => (k === SESSIONS_OPEN_SCOPE_KEY ? value : null) });
+const store = (value: string | null) => ({
+  getItem: (k: string) => (k === SESSIONS_OPEN_SCOPE_KEY ? value : null),
+});
 
 describe('readSessionsOpenScope', () => {
   it('is All unless Running only was chosen', () => {
@@ -24,7 +30,13 @@ describe('readSessionsOpenScope', () => {
 });
 
 const open = (over: Partial<Parameters<typeof openScopeChange>[0]> = {}) =>
-  openScopeChange({ setting: 'live', liveOnly: false, liveFromSetting: false, viewingList: false, ...over });
+  openScopeChange({
+    setting: 'live',
+    liveOnly: false,
+    liveFromSetting: false,
+    viewingList: false,
+    ...over,
+  });
 
 describe('openScopeChange', () => {
   it('turns the live scope on at an open with Running only', () => {
@@ -40,11 +52,20 @@ describe('openScopeChange', () => {
   });
 
   it('with All, undoes a live scope Running only had turned on (the setting was switched)', () => {
-    expect(open({ setting: 'all', liveOnly: true, liveFromSetting: true })).toBe('all');
+    expect(
+      open({ setting: 'all', liveOnly: true, liveFromSetting: true }),
+    ).toBe('all');
   });
 
   it('leaves a saved list being viewed alone, either way', () => {
     expect(open({ viewingList: true })).toBeNull();
-    expect(open({ setting: 'all', liveOnly: true, liveFromSetting: true, viewingList: true })).toBeNull();
+    expect(
+      open({
+        setting: 'all',
+        liveOnly: true,
+        liveFromSetting: true,
+        viewingList: true,
+      }),
+    ).toBeNull();
   });
 });

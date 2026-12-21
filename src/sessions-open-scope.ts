@@ -20,9 +20,13 @@ export const SESSIONS_OPEN_SCOPE_KEY = 'codev.sessionsOpenScope';
 /** Sent on window when Settings changes it (detail: SessionsOpenScope). */
 export const SESSIONS_OPEN_SCOPE_EVENT = 'codev-sessions-open-scope';
 
-export const readSessionsOpenScope = (storage: Pick<Storage, 'getItem'> | undefined): SessionsOpenScope => {
+export const readSessionsOpenScope = (
+  storage: Pick<Storage, 'getItem'> | undefined,
+): SessionsOpenScope => {
   try {
-    return storage?.getItem(SESSIONS_OPEN_SCOPE_KEY) === 'live' ? 'live' : 'all';
+    return storage?.getItem(SESSIONS_OPEN_SCOPE_KEY) === 'live'
+      ? 'live'
+      : 'all';
   } catch {
     return 'all';
   }

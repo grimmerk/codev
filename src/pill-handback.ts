@@ -58,7 +58,8 @@ export class HandbackTracker {
 
   /** The app that was in front when the pointer came on (it may arrive late). */
   front(pid: number | null): number | null {
-    this.frontPid = pid !== null && Number.isInteger(pid) && pid > 0 ? pid : null;
+    this.frontPid =
+      pid !== null && Number.isInteger(pid) && pid > 0 ? pid : null;
     if (!this.owed) return null;
     this.owed = false;
     return this.target();
@@ -74,7 +75,11 @@ export class HandbackTracker {
   }
 
   becameActive(now: number): number | null {
-    if (this.press && now - this.press.at >= 0 && now - this.press.at <= HANDBACK_AFTER_MS) {
+    if (
+      this.press &&
+      now - this.press.at >= 0 &&
+      now - this.press.at <= HANDBACK_AFTER_MS
+    ) {
       return this.claim();
     }
     this.unclaimedActiveAt = now;
@@ -95,7 +100,9 @@ export class HandbackTracker {
   }
 
   private target(): number | null {
-    return this.frontPid !== null && this.frontPid !== this.ownPid ? this.frontPid : null;
+    return this.frontPid !== null && this.frontPid !== this.ownPid
+      ? this.frontPid
+      : null;
   }
 }
 

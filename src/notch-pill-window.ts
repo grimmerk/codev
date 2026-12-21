@@ -219,7 +219,9 @@ export class NotchPill {
     this.deps
       .frontmostPid()
       // A click may already have been owed a hand-back while this ran.
-      .then((pid) => (seq === this.frontSeq ? this.handBack(tracker.front(pid)) : undefined))
+      .then((pid) => {
+        if (seq === this.frontSeq) this.handBack(tracker.front(pid));
+      })
       .catch(() => {
         // Unknown: nothing will be handed back.
       });
