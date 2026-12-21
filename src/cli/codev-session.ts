@@ -1718,7 +1718,6 @@ export const runMcpMain = async (): Promise<number> => {
         account: typeof x.account === 'string' ? x.account : '',
         cwd: typeof x.projectPath === 'string' ? x.projectPath : '',
         status: typeof x.status === 'string' ? x.status : '',
-        kind: '',
         address: typeof x.sendTo === 'string' ? x.sendTo : null,
       }));
     },

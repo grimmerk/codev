@@ -155,7 +155,6 @@ export interface ClaudeSessionRow {
   account: string;
   cwd: string;
   status: string;
-  kind: string;
   address: string | null;
 }
 
@@ -410,14 +409,14 @@ export const handleMessage = async (msg: unknown, deps: McpDeps): Promise<Json |
   }
 };
 
+/** The longest request line accepted (a message to send is text; 4 MiB is far above any). */
+export const MAX_LINE_BYTES = 4 * 1024 * 1024;
+
 /**
  * Serve MCP over a line stream until it ends. Requests are answered as they
  * finish (a slow `send` does not hold up a `ping`); the returned promise
  * resolves once input has ended and every answer is written.
  */
-/** The longest request line accepted (a message to send is text; 4 MiB is far above any). */
-export const MAX_LINE_BYTES = 4 * 1024 * 1024;
-
 export const serveLines = (
   input: NodeJS.ReadableStream,
   write: (line: string) => void,

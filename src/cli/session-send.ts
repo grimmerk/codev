@@ -383,7 +383,8 @@ export const selfSendCommand = (
   execPath: string,
   isElectron: boolean,
 ): string | null => {
-  const script = argv[1];
+  // Through an npm bin link the script is an extensionless `codev`: its target is the .js.
+  const script = argv[1] ? realOrSelf(argv[1]) : argv[1];
   if (!script || !path.isAbsolute(script) || !script.endsWith('.js')) return null;
   const words = path.basename(script) === 'codev-session.js' ? 'send' : 'session send';
   return (
@@ -989,12 +990,7 @@ export const realSendDeps = (
     }
   },
   newId: () => crypto.randomUUID(),
-  // Through an npm bin link the script is an extensionless `codev`: its target is the .js.
-  codexReplyCommand: selfSendCommand(
-    [process.argv[0], process.argv[1] ? realOrSelf(process.argv[1]) : ''],
-    process.execPath,
-    Boolean(process.versions.electron),
-  ),
+  codexReplyCommand: selfSendCommand(process.argv, process.execPath, Boolean(process.versions.electron)),
   readStdin: () =>
     new Promise((resolve) => {
       let data = '';

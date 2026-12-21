@@ -266,7 +266,12 @@ function mcpTargets(
   if (homeFlag && positional.length) return 'give a <label> or --home, not both';
   if (positional.length > 1) return 'give one <label>';
   if (homeFlag) return [{ label: tildify(homeFlag), home: resolveCodexHome(manager.expandHome(homeFlag)) }];
-  const accounts = manager.listCodexAccounts();
+  let accounts: ReturnType<typeof manager.listCodexAccounts>;
+  try {
+    accounts = manager.listCodexAccounts();
+  } catch (e) {
+    return `cannot read CodeV's accounts.json (${(e as Error).message}); give the folder with --home`;
+  }
   if (!positional.length) {
     if (!allowAll) return 'give a Codex account <label> (codev account codex list) or --home <CODEX_HOME>';
     return accounts.map((a) => ({ label: a.label, home: a.realHome ?? a.home }));
@@ -406,6 +411,7 @@ function runCodexCli(args: string[]): number {
             `  The account "${acct.label}" was added; only the MCP install failed. ` +
               `Fix the above and run: codev account codex mcp install ${acct.label}`,
           );
+          reloadHint();
           return code;
         }
       } else {

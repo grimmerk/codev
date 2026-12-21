@@ -462,6 +462,21 @@ describe('the reply command a Codex receiver gets', () => {
     expect(selfSendCommand(['ts-node', 'src/cli/codev-session.ts'], '/n', false)).toBeNull();
   });
 
+  it('follows an npm bin link (an extensionless `codev`) to its .js target', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-bin-')));
+    try {
+      fs.mkdirSync(path.join(dir, 'lib'));
+      fs.writeFileSync(path.join(dir, 'lib', 'codev.js'), '');
+      fs.mkdirSync(path.join(dir, 'bin'));
+      fs.symlinkSync(path.join(dir, 'lib', 'codev.js'), path.join(dir, 'bin', 'codev'));
+      expect(selfSendCommand(['/usr/bin/node', path.join(dir, 'bin', 'codev')], '/usr/bin/node', false)).toBe(
+        `'/usr/bin/node' '${path.join(dir, 'lib', 'codev.js')}' session send`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('goes to Codex targets only; a Claude target keeps `codev session send`', async () => {
     const cmd = "'/usr/bin/node' '/x/codev.js' session send";
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
