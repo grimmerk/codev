@@ -25,7 +25,6 @@ import {
 } from './ai-assistant-options';
 import { captureSelection, CaptureOutcome } from './selection-capture';
 import { createMacCaptureDeps } from './selection-capture-macos';
-import { existsSync, readdirSync } from 'fs';
 import { DBPathMigrationManager } from './DBPathMigrationManager';
 import {
   currentInstanceName,
@@ -46,24 +45,15 @@ import {
   readClaudeSessions,
   detectActiveSessions,
   openSession,
-  attachBackgroundSession,
-  copyResumeCommand,
   invalidateSessionCache,
-  loadSessionEnrichment,
-  loadLastAssistantResponses,
-  refreshSessionPreview,
   setCodevTerminalCallback,
   setLaunchInCodevTerminalCallback,
-  launchNewClaudeSession,
-  scanClosedVSCodeSessions,
   getSessionsByIds,
   getSessionIdentity,
   invalidateArchiveIndex,
-  locateSessionTranscript,
   findAccountByLabel,
   flushEnrichmentCache,
   isSafeLaunchPath,
-  openSessionListMembers,
   runBackgroundEnrichmentScan,
   sessionTitleOf,
 } from './claude-session-utility';
@@ -77,15 +67,10 @@ import {
 import { PermissionServer } from './permission-server';
 import {
   mutateSessionMarks,
-  readSessionMarksResult,
-  restoreSessionPins,
-  unpinManySessionMarks,
   watchSessionMarks,
   withHidden,
   withoutGroup,
   withoutHidden,
-  withoutPin,
-  withPin,
   withPinGroup,
   withRenamedGroup,
 } from './session-marks';
@@ -105,15 +90,12 @@ import {
   autoBackupName,
   combineLists,
   emptyAutoLists,
-  keptManualList,
   membersFromRegistrations,
   mutateAutoLists,
   normalizeAutoList,
   readAutoListsResult,
   watchAutoLists,
   withAutoBackup,
-  withKeptAutoList,
-  withKeptManualList,
   withoutAutoList,
   withRenamedAutoList,
   type AutoBackupReason,
@@ -134,10 +116,8 @@ import {
 import { appAncestorPid, parseProcessTable } from './process-tree';
 import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
-import { stopTerminalGoneSession } from './terminal-gone';
-import { detectTerminals } from './terminal-detect';
 import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
-import { noteLiveReport, startSwitchTiming } from './switch-timing-log';
+import { startSwitchTiming } from './switch-timing-log';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
@@ -148,31 +128,22 @@ import {
   scanInitialStatuses,
   settleScannedStatuses,
   cleanupStaleStatuses,
-  readVSCodeIndex,
   SessionStatus,
   checkHookHealth,
   reinstallHooks,
 } from './session-status-hooks';
 import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
-import * as shareManager from './cli/share-manager';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
-import { codevPtyAccess, deliverReply, setReplyDeps } from './session-reply';
+import { codevPtyAccess, setReplyDeps } from './session-reply';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
-import { listSessionChanges, readSessionCommitDiff } from './cli/memsaga-changes';
 import { createReplyDeps } from './session-reply-deps';
-import {
-  isReadableTranscriptFile,
-  readTranscriptPage,
-  readTranscriptTail,
-} from './transcript-pages';
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
 import {
   initTranscriptIndex,
   startTranscriptIndexer,
   stopTranscriptIndexer,
 } from './transcript-index-service';
-import { isLaunchTerminal } from './launch-terminals';
 import { planTermRun, shellSettled, TermRunResult } from './term-run';
 import { SURFACE } from './ui-tokens';
 import {
@@ -182,11 +153,8 @@ import {
   stopTranscriptArchiver,
   transcriptArchiveStatus,
 } from './transcript-archive-service';
-import { materializeForView, viewCacheDir } from './cli/transcript-archive';
-import { isLiveTranscript } from './cli/session-identity';
 import {
   deleteRecentProjectRecord,
-  openVSCodeBasedIDE,
   readVSCodeBasedIDEState,
   updateIDEDataPath,
 } from './vscode-based-ide-utility';
@@ -895,106 +863,8 @@ app.on('activate', async () => {
   }
 });
 
-/** https://www.electronjs.org/docs/latest/tutorial/ipc */
-ipcMain.on('invoke-vscode', (event, path: string, option: string) => {
-  // if (isDebug) {
-  //   console.log('invoke', { /*event,*/ path });
-  //   tray.tray.setTitle(`CodeV(${path ? path[path.length - 1] : 'n'})`);
-  // }
-
-  if (!existsSync(path)) {
-    if (isDebug) {
-      console.log('Path does not exist:', path);
-    }
-    // send message to Electron, not really use now, just in case
-    const window = getSwitcherWindow();
-    if (window) {
-      window.webContents.send('xwin-not-found');
-      
-      dialog.showMessageBox(window, {
-      message: `Path does not exist: ${path}`,
-      buttons: ['OK'],
-      defaultId: 0, // bound to buttons array
-      cancelId: 1, // bound to buttons array
-      });
-    }
-
-    return;
-  }
-
-  const ifForceReuseWin = option ? true : false;
-
-  openVSCodeBasedIDE(path, ifForceReuseWin);
-
-  hideSwitcherWindow();
-});
-
-ipcMain.on('pop-alert', (event, alert: string) => {
-  const window = getSwitcherWindow();
-  if (window) {
-    dialog.showMessageBox(window, {
-    message: alert,
-    buttons: ['OK'],
-    defaultId: 0, // bound to buttons array
-    cancelId: 1, // bound to buttons array
-    });
-  }
-});
-
-ipcMain.on('search-working-folder', (event, path: string) => {
-  if (!path) {
-    return;
-  }
-
-  // console.time('readdir');
-
-  // 0.2ms ~ 100 item
-  // 0.27ms ~ 2item
-  // 0.4ms for git folder, ~200
-  /** TODO: use async way to improve performance */
-  const directoriesInDIrectory = readdirSync(path, {
-    withFileTypes: true,
-  });
-
-  /** readdir-all subfolder: 96.554ms */
-  const returnPathlist = [];
-  // const subListCount = 0; // 3785
-  for (const item of directoriesInDIrectory) {
-    if (item.name.startsWith('.')) {
-      continue;
-    }
-
-    const itemPath = path + '/' + item.name;
-    if (!item.isDirectory()) {
-      if (item.name.endsWith('.code-workspace')) {
-        returnPathlist.push(itemPath);
-      }
-      continue;
-    }
-    returnPathlist.push(itemPath);
-
-    // TODO: this is macOs path style. use Node.js path.join()
-    const targetSpacePath = itemPath + '/' + item.name + '.code-workspace';
-    if (existsSync(targetSpacePath)) {
-      returnPathlist.push(targetSpacePath);
-      // if (targetSpacePath.endsWith('.code-workspace')) {
-      //   console.log('targetSpacePath,', targetSpacePath);
-      // }
-    }
-  }
-
-  // console.timeEnd('readdir');
-  // console.log({ returnPathlist: returnPathlist.length });
-
-  const window = getSwitcherWindow();
-  if (window) {
-    window.webContents.send('working-folder-iterated', returnPathlist);
-  }
-});
-
-ipcMain.handle('get-home-dir', () => {
-  return require('os').homedir();
-});
+import { registerProjectsIpc } from './main/ipc/projects';
+registerProjectsIpc({ getSwitcherWindow, hideSwitcherWindow });
 
 // --- codev multi-account management (Settings → Accounts, Batch 2b) ---
 
@@ -1171,177 +1041,8 @@ const codexAccountOp = (op: () => void) => {
   }
 };
 
-ipcMain.handle('codex-accounts-add', (_event, label: string, home?: string) =>
-  codexAccountOp(() => accountManager.addCodexAccount(label, { home })),
-);
-ipcMain.handle('codex-accounts-remove', (_event, label: string) =>
-  codexAccountOp(() => accountManager.removeCodexAccount(label)),
-);
-ipcMain.handle(
-  'codex-accounts-set-default',
-  (_event, claudeLabel: string, codexLabel: string | null) =>
-    codexAccountOp(() =>
-      accountManager.setDefaultCodex(claudeLabel, codexLabel || undefined),
-    ),
-);
-ipcMain.handle(
-  'codex-accounts-set-org',
-  (_event, org: string, codexLabel: string | null, enforce?: boolean) =>
-    codexAccountOp(() =>
-      accountManager.setCodexOrg(org, codexLabel || undefined, enforce === true),
-    ),
-);
-
-ipcMain.handle('accounts-remove', (_event, label: string) => {
-  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-  try {
-    accountManager.removeAccount(label);
-    invalidateAccountsCache();
-    syncAccountsAppPath();
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: (error as Error).message };
-  }
-});
-
-ipcMain.handle(
-  'accounts-rename',
-  (_event, oldLabel: string, newLabel: string) => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      accountManager.renameAccount(oldLabel, newLabel);
-      invalidateAccountsCache();
-      syncAccountsAppPath();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
-
-ipcMain.handle('accounts-set-default', (_event, label: string) => {
-  if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-  try {
-    accountManager.setDefault(label);
-    invalidateAccountsCache();
-    syncAccountsAppPath();
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: (error as Error).message };
-  }
-});
-
-ipcMain.handle(
-  'accounts-share-memory',
-  (_event, label: string, on: boolean) => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      accountManager.setShareMemory(label, on);
-      invalidateAccountsCache();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
-
-// --- cross-account sharing (Batch 3) — thin wrappers over share-manager ---
-ipcMain.handle('accounts-share-status', (_event, label: string) => {
-  try {
-    return {
-      ok: true,
-      status: shareManager.shareStatusFor(label),
-      // Single source of truth for the UI's sync buttons — keeps the
-      // renderer from drifting when the allowlist changes.
-      syncableKeys: [...shareManager.SYNCABLE_SETTINGS_KEYS],
-    };
-  } catch (error) {
-    return { ok: false, error: (error as Error).message };
-  }
-});
-
-ipcMain.handle(
-  'accounts-share',
-  (_event, label: string, item: string, mode: 'link' | 'copy') => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      // A malformed payload must fail, not silently fork a copy.
-      if (mode !== 'link' && mode !== 'copy') {
-        return { ok: false, error: `Unknown share mode "${String(mode)}"` };
-      }
-      const r = shareManager.shareFor(
-        label,
-        item as shareManager.ShareItemKey,
-        mode,
-      );
-      return { ok: true, backedUpTo: r.backedUpTo };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
-
-ipcMain.handle(
-  'accounts-unshare',
-  (
-    _event,
-    label: string,
-    item: string,
-    opts: { restoreBackup?: boolean; keepCopy?: boolean },
-  ) => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      const r = shareManager.unshareFor(
-        label,
-        item as shareManager.ShareItemKey,
-        opts || {},
-      );
-      return { ok: true, restoredFrom: r.restoredFrom };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
-
-ipcMain.handle(
-  'accounts-sync-settings',
-  (_event, label: string, keys: string[]) => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      if (!Array.isArray(keys)) {
-        return { ok: false, error: 'keys must be an array' };
-      }
-      const r = shareManager.syncSettingsFor(label, keys);
-      return { ok: true, copied: r.copied, missingInSource: r.missingInSource };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
-
-ipcMain.handle(
-  'accounts-shell-hook',
-  (_event, action: 'install' | 'uninstall') => {
-    if (INSTANCE_NAME) return refuseInTestInstance('Account changes');
-    try {
-      // Validate: a malformed payload must fail, not silently uninstall.
-      if (action !== 'install' && action !== 'uninstall') {
-        return {
-          ok: false,
-          error: `Unknown shell-hook action "${String(action)}"`,
-        };
-      }
-      if (action === 'install') syncAccountsAppPath();
-      const result =
-        action === 'install'
-          ? accountManager.installShellHook()
-          : accountManager.uninstallShellHook();
-      return { ok: true, changed: result.changed, path: result.path };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-);
+import { registerAccountsIpc } from './main/ipc/accounts';
+registerAccountsIpc({ codexAccountOp, INSTANCE_NAME, refuseInTestInstance, syncAccountsAppPath });
 
 ipcMain.on('hide-app', (event) => {
   hideSwitcherWindow();
@@ -1359,27 +1060,8 @@ ipcMain.on('close-app-click', async (event) => {
   app.quit();
 });
 
-// Settings window handlers
-ipcMain.on('open-settings', (event, settingsType = 'ai_assistant_setting') => {
-  createSettingsWindow(settingsType);
-});
-
-// Create Settings windows from tray menu
-ipcMain.on('open-ai-assistant-settings', () => {
-  createSettingsWindow('ai_assistant_setting');
-});
-
-ipcMain.on('open-api-key-settings', () => {
-  createSettingsWindow('apiKey');
-});
-
-ipcMain.on('open-left-click-settings', () => {
-  createSettingsWindow('leftClick');
-});
-
-ipcMain.on('open-ide-settings', () => {
-  createSettingsWindow('idePreference');
-});
+import { registerSettingsWindowsIpc } from './main/ipc/settings-windows';
+registerSettingsWindowsIpc({ createSettingsWindow });
 
 // Import our Anthropic service
 import axios from 'axios';
@@ -1394,7 +1076,7 @@ ipcMain.on('get-server-url', (event) => {
 
 // Import the function to update IDE mode and IDE enum
 import { IDEMode } from './ide-enum';
-import { detectActiveIDEProjects, updateCurrentIDEMode } from './vscode-based-ide-utility';
+import { updateCurrentIDEMode } from './vscode-based-ide-utility';
 
 // Track user settings
 let userSettings = {
@@ -3544,95 +3226,8 @@ const ensureAutoListsWatcher = makeStoreWatcher(
     }, onError),
 );
 
-ipcMain.handle('get-session-marks', () => {
-  ensureMarksWatcher();
-  // `known` travels with the marks: an unreadable store yields empty marks
-  // that must not be mistaken for "this user has no pins" (see MarksRead).
-  const read = readSessionMarksResult();
-  return { ...read.marks, known: read.known };
-});
-
-ipcMain.handle('pin-session', (_event, sessionId: string, info: { cwd?: string; accountLabel?: string; group?: string }) => {
-  if (!sessionId || typeof sessionId !== 'string') {
-    return { ok: false, error: 'invalid sessionId' };
-  }
-  const res = mutateSessionMarks((prev) => {
-    const pinned = withPin(prev, sessionId, {
-      pinnedAt: new Date().toISOString(),
-      cwd: typeof info?.cwd === 'string' ? info.cwd : '',
-      accountLabel:
-        typeof info?.accountLabel === 'string'
-          ? info.accountLabel
-          : undefined,
-    });
-    // Pin straight into a group (⌘G on an unpinned row): one write, so a
-    // refusal cannot leave the session pinned but ungrouped.
-    return info?.group === undefined
-      ? pinned
-      : withPinGroup(pinned, [sessionId], info.group);
-  });
-  if (!res.known) {
-    // The store exists but could not be read. Writing now would overwrite it
-    // with an empty set plus this one change, erasing every other mark.
-    console.warn('[session-marks] pin refused: store unreadable', sessionId);
-    return { ok: false, error: 'marks store unreadable' };
-  }
-  const marks = res.marks;
-  // Audit trail for the lost-pin reports (visible in Console.app / stdout)
-  console.log('[session-marks] pin', sessionId, 'pins:', Object.keys(marks.pins).length);
-  return { ok: true, marks };
-});
-
-ipcMain.handle('unpin-session', (_event, sessionId: string) => {
-  if (!sessionId || typeof sessionId !== 'string') {
-    return { ok: false, error: 'invalid sessionId' };
-  }
-  const res = mutateSessionMarks((prev) => withoutPin(prev, sessionId));
-  if (!res.known) {
-    // The store exists but could not be read. Writing now would overwrite it
-    // with an empty set plus this one change, erasing every other mark.
-    console.warn('[session-marks] unpin refused: store unreadable', sessionId);
-    return { ok: false, error: 'marks store unreadable' };
-  }
-  const marks = res.marks;
-  console.log('[session-marks] unpin', sessionId, 'pins:', Object.keys(marks.pins).length);
-  return { ok: true, marks };
-});
-
-// "Unpin all": the renderer sends the ids it showed when the user confirmed,
-// and gets back the removed records, which it holds for the undo.
-ipcMain.handle('unpin-sessions', (_event, sessionIds: unknown) => {
-  if (
-    !Array.isArray(sessionIds) ||
-    !sessionIds.every((id) => typeof id === 'string' && id.length > 0)
-  ) {
-    return { ok: false, error: 'invalid sessionIds' };
-  }
-  const res = unpinManySessionMarks(sessionIds as string[]);
-  if (!res.known) {
-    console.warn('[session-marks] unpin-all refused: store unreadable', sessionIds.length);
-    return { ok: false, error: 'marks store unreadable' };
-  }
-  console.log(
-    '[session-marks] unpin-all',
-    Object.keys(res.removed).length,
-    'of',
-    sessionIds.length,
-    'pins left:',
-    Object.keys(res.marks.pins).length,
-  );
-  return { ok: true, marks: res.marks, removed: res.removed };
-});
-
-ipcMain.handle('restore-pins', (_event, removed: unknown) => {
-  const res = restoreSessionPins(removed);
-  if (!res.known) {
-    console.warn('[session-marks] restore-pins refused: store unreadable');
-    return { ok: false, error: 'marks store unreadable' };
-  }
-  console.log('[session-marks] restore-pins', 'pins:', Object.keys(res.marks.pins).length);
-  return { ok: true, marks: res.marks };
-});
+import { registerSessionMarksIpc } from './main/ipc/session-marks';
+registerSessionMarksIpc({ ensureMarksWatcher });
 
 // Pin groups (item 18). A group is the name each pin carries; these three
 // rewrite that name and never add or remove a pin.
@@ -3868,133 +3463,8 @@ ipcMain.handle('set-session-auto-backup-enabled', async (_event, enabled: unknow
   return on;
 });
 
-// "Keep": an auto list moves into session-lists.json as an ordinary list,
-// with only the fields older builds know, out of rotation's reach. The manual
-// store is written first: if the second write fails, the list shows once (as
-// the manual one, see combineLists) and nothing is lost.
-ipcMain.handle('keep-session-list', (_event, id: unknown) => {
-  if (!id || typeof id !== 'string') return { ok: false, error: 'invalid id' };
-  const autoRead = readAutoListsResult();
-  if (!autoRead.known) return { ok: false, error: 'auto backups store unreadable' };
-  const auto = autoRead.value.lists.find((l) => l.id === id);
-  const kept = auto ? keptManualList(auto) : null;
-  if (!kept) return { ok: false, error: 'not an auto backup' };
-  const manual = mutateSessionLists((prev) => withKeptManualList(prev, kept));
-  if (!manual.known) {
-    console.warn('[session-lists] keep refused: store unreadable', id);
-    return { ok: false, error: 'lists store unreadable' };
-  }
-  const after = mutateAutoLists((prev) => withKeptAutoList(prev, id));
-  if (!after.known) console.warn('[auto-backup] keep: auto store unreadable, left in place', id);
-  console.log('[session-lists] keep', id, 'members:', kept.members.length);
-  return { ok: true, lists: combineLists(manual.value, after.known ? after.value : autoRead.value) };
-});
-
-// --- Live claude processes (issue #94) ---
-
-ipcMain.handle('get-live-sessions', async () => {
-  try {
-    const report = await collectLiveSessions();
-    noteLiveReport(report); // the process count and ttys the switch timing log reuses
-    // A background session's row names the terminal its `claude attach`
-    // viewer runs in (its own process is under the daemon: `unknown`). The
-    // badge path reuses the shared process listing, so no extra `ps`.
-    const viewed = report.live.filter((s) => s.viewer);
-    if (viewed.length > 0) {
-      const terminals = await detectTerminals(
-        viewed.map((s) => s.viewer!.pid),
-        'badge',
-      );
-      for (const s of viewed) s.viewer!.terminal = terminals.get(s.viewer!.pid);
-    }
-    return report;
-  } catch (err) {
-    // null, not an empty report: "we could not look" must never render as
-    // "nothing is running" — the renderer keeps its last good report.
-    console.error('[live-sessions] collect failed:', err);
-    return null;
-  }
-});
-
-// A background session (`claude --bg`): attach it in a new tab of the launch
-// terminal. Main re-reads its registration; the renderer's word is not enough.
-ipcMain.handle('attach-background-session', async (_event, sessionId: unknown, pid: unknown) => {
-  if (typeof sessionId !== 'string' || !Number.isInteger(pid) || (pid as number) <= 0) {
-    return { ok: false, reason: 'not-background', message: 'No such background session.' };
-  }
-  const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
-  const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
-  return attachBackgroundSession(sessionId, pid as number, terminalApp, terminalMode);
-});
-
-// A session whose terminal is gone (#94): stop its process, only after an
-// explicit "Stop" in a dialog, and only if a fresh report still says so
-// before and after the question (src/terminal-gone.ts).
-ipcMain.handle('stop-terminal-gone-session', async (_event, pid: unknown, sessionId: unknown, title: unknown) =>
-  stopTerminalGoneSession(pid, sessionId, {
-    collect: () => collectLiveSessions(),
-    confirm: async (target) => {
-      const label = typeof title === 'string' && title.trim() ? `"${title.trim().slice(0, 80)}"` : `in ${target.cwd || 'an unknown folder'}`;
-      const options = {
-        type: 'warning' as const,
-        buttons: ['Cancel', 'Stop process'],
-        defaultId: 0,
-        cancelId: 0,
-        message: `Stop the Claude Code process ${target.pid}?`,
-        detail:
-          `The session ${label} is running, but the terminal it was started in is closed, so nothing can type into it. ` +
-          'Stopping it sends SIGTERM, as closing a terminal does. The transcript is kept: you can resume the session afterwards.',
-      };
-      const window = getSwitcherWindow();
-      const { response } = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options);
-      return response === 1;
-    },
-    kill: (pid) => {
-      process.kill(pid, 'SIGTERM');
-    },
-  }),
-);
-
-ipcMain.handle('detect-active-sessions', async () => {
-  const { activeMap, vscodeSessions, entrypoints } = await detectActiveSessions();
-  return {
-    activeMap: Object.fromEntries(activeMap),
-    vscodeSessions,
-    entrypoints: Object.fromEntries(entrypoints),
-  };
-});
-
-ipcMain.handle('detect-terminal-apps', async (_event, pidMap: Record<string, number>, entrypointMap: Record<string, string>) => {
-  const results: Record<string, string> = {};
-  const toWalk: [string, number][] = [];
-  for (const [sessionId, pid] of Object.entries(pidMap || {})) {
-    // VS Code sessions: return 'vscode' directly without process tree walk
-    if (entrypointMap && entrypointMap[sessionId] === 'claude-vscode') {
-      results[sessionId] = 'vscode';
-      continue;
-    }
-    // Claude Desktop's Code tab: its process tree holds no terminal
-    if (entrypointMap && entrypointMap[sessionId] === 'claude-desktop') {
-      results[sessionId] = 'desktop';
-      continue;
-    }
-    toWalk.push([sessionId, pid]);
-  }
-  // One process listing for every badge; each answer found is remembered
-  // for the switch to that session (terminal-detect.ts).
-  const terminals = await detectTerminals(toWalk.map(([, pid]) => pid), 'badge');
-  for (const [sessionId, pid] of toWalk) {
-    results[sessionId] = terminals.get(pid) ?? 'unknown';
-  }
-  return results;
-});
-
-ipcMain.handle('scan-closed-vscode-sessions', async (_event, activeSessionIds: string[]) => {
-  const vsCodeIndex = readVSCodeIndex();
-  return scanClosedVSCodeSessions(new Set(activeSessionIds), vsCodeIndex);
-});
+import { registerLiveSessionsIpc } from './main/ipc/live-sessions';
+registerLiveSessionsIpc({ getSwitcherWindow });
 
 /**
  * Switch to a session (a running one) or resume it: the Sessions tab's
@@ -4070,142 +3540,8 @@ const handleOpenClaudeSession = async (
       });
   };
 
-ipcMain.on(
-  'open-claude-session',
-  (
-    _event,
-    sessionId: string,
-    projectPath: string,
-    isActive: boolean,
-    activePid?: number,
-    customTitle?: string,
-    accountLabel?: string,
-    stamp?: unknown,
-  ) =>
-    void handleOpenClaudeSession(
-      sessionId,
-      projectPath,
-      isActive,
-      activePid,
-      customTitle,
-      accountLabel,
-      stamp,
-    ),
-);
-
-// ⌘↩ / ⌘-click on a Claude Desktop row, and the palette's "Resume in a
-// terminal" (issue #167): `claude --resume` in the configured terminal
-// instead of Desktop's deep link. `isActive` is passed so openSession can
-// refuse a session Desktop is running (two writers of one transcript).
-ipcMain.on(
-  'resume-session-in-terminal',
-  (
-    _event,
-    sessionId: string,
-    projectPath: string,
-    isActive: boolean,
-    customTitle?: string,
-    accountLabel?: string,
-    stamp?: unknown,
-  ) =>
-    void handleOpenClaudeSession(
-      sessionId,
-      projectPath,
-      !!isActive,
-      undefined,
-      customTitle,
-      accountLabel,
-      stamp,
-      true,
-    ),
-);
-
-// Resume every member of a saved list that is not running (issue #145).
-ipcMain.handle(
-  'open-session-list-members',
-  async (
-    _event,
-    members: {
-      sessionId: string;
-      project: string;
-      accountLabel?: string;
-      title?: string;
-      background?: boolean;
-    }[],
-  ) => {
-    const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
-    const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
-    // Background members need no terminal at all (`claude --bg --resume`).
-    const needsTerminal =
-      Array.isArray(members) && members.some((m) => m && m.background !== true);
-    if (terminalApp === 'codev' && needsTerminal) {
-      // The embedded terminal holds one session; "open twelve" has no meaning there.
-      return {
-        opened: [],
-        skipped: [],
-        error: 'The embedded terminal holds one session — pick a terminal app in Settings first',
-      };
-    }
-    const safe = Array.isArray(members)
-      ? members.filter(
-          (m) => m && typeof m.sessionId === 'string' && typeof m.project === 'string',
-        )
-      : [];
-    return openSessionListMembers(safe, terminalApp, terminalMode);
-  },
-);
-
-ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string, terminalOverride?: unknown) => {
-  if (!existsSync(projectPath)) {
-    console.log('[launch-new-claude-session] path does not exist:', projectPath);
-    return;
-  }
-  // The command palette may name a terminal for this one launch; anything
-  // not on the list falls back to the setting.
-  const terminalApp = isLaunchTerminal(terminalOverride)
-    ? terminalOverride
-    : (((await settings.get('session-terminal-app')) || 'iterm2') as string);
-  const terminalMode = ((await settings.get('session-terminal-mode')) || 'tab') as string;
-  launchNewClaudeSession(projectPath, terminalApp, terminalMode, accountLabel);
-});
-
-ipcMain.on('launch-new-claude-session-in-codev', (_event, projectPath: string) => {
-  if (!existsSync(projectPath)) {
-    console.log('[launch-new-claude-session-in-codev] path does not exist:', projectPath);
-    return;
-  }
-  launchNewClaudeSession(projectPath, 'codev', 'tab');
-});
-
-ipcMain.on('copy-claude-session-command', (_event, sessionId: string, projectPath: string) => {
-  copyResumeCommand(sessionId, projectPath);
-});
-
-// Session identity (title, id, account, paths, resume command) for the
-// Sessions tab's copy menu and detail view — same resolver as `codev session`.
-ipcMain.handle(
-  'get-session-identity',
-  async (
-    _event,
-    sessionId: unknown,
-    project: unknown,
-    accountLabel?: unknown,
-    fallbackTitle?: unknown,
-  ) => {
-    if (typeof sessionId !== 'string' || !sessionId) return null;
-    try {
-      return await getSessionIdentity(
-        sessionId,
-        typeof project === 'string' ? project : '',
-        typeof accountLabel === 'string' ? accountLabel : undefined,
-        typeof fallbackTitle === 'string' ? fallbackTitle : undefined,
-      );
-    } catch (error) {
-      console.error('[get-session-identity]', error);
-      return null;
-    }
-  },
-);
+import { registerSessionActionsIpc } from './main/ipc/session-actions';
+registerSessionActionsIpc({ handleOpenClaudeSession });
 
 // Clipboard writes go through main: the renderer's own clipboard API needs
 // the document focused, which a menu-bar window cannot promise.
@@ -4222,86 +3558,8 @@ ipcMain.handle('copy-text', (_event, text: unknown) => {
 // read-any-file calls.
 const transcriptAccountDirs = (): string[] => getScannableAccounts().map((a) => a.dir);
 
-ipcMain.handle(
-  'transcript-open',
-  async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown) => {
-    if (typeof sessionId !== 'string' || !sessionId) return null;
-    try {
-      const identity = await getSessionIdentity(
-        sessionId,
-        typeof project === 'string' ? project : '',
-        typeof accountLabel === 'string' ? accountLabel : undefined,
-      );
-      let file = identity?.transcriptPath ?? null;
-      let archived = false;
-      if (!file) {
-        // Gone, but maybe archived: read a decompressed copy in the
-        // archive's view cache — nothing is restored for a read.
-        const loc = locateSessionTranscript(
-          sessionId,
-          typeof project === 'string' ? project : '',
-          typeof accountLabel === 'string' ? accountLabel : undefined,
-        );
-        if (loc && !isLiveTranscript(loc)) {
-          file = materializeForView(loc);
-          archived = true;
-        }
-      }
-      if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
-        return { path: null, page: null };
-      }
-      return { path: file, page: readTranscriptPage(file), archived };
-    } catch (error) {
-      console.error('[transcript-open]', error);
-      return null;
-    }
-  },
-);
-
-ipcMain.handle('transcript-earlier', (_event, file: unknown, before: unknown) => {
-  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
-  if (typeof before !== 'number' || !Number.isFinite(before) || before < 0) return null;
-  try {
-    return readTranscriptPage(file, { before });
-  } catch (error) {
-    console.error('[transcript-earlier]', error);
-    return null;
-  }
-});
-
-ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
-  if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
-  if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
-  try {
-    return readTranscriptTail(file, after);
-  } catch (error) {
-    console.error('[transcript-tail]', error);
-    return null;
-  }
-});
-
-// ── Conversation view: memory changes (memsaga) ──────────────────────────
-// The commits memsaga made for one session, and one commit's diff. Both are
-// scoped to the session id (validated as a UUID in memsaga-changes.ts), and
-// a diff is only of a commit of that session. Null hides the tab. Nothing
-// here is logged: these are the user's private memory files.
-ipcMain.handle('memsaga-changes', async (_event, sessionId: unknown) => {
-  if (typeof sessionId !== 'string') return null;
-  try {
-    return await listSessionChanges(sessionId);
-  } catch {
-    return null;
-  }
-});
-
-ipcMain.handle('memsaga-diff', async (_event, sessionId: unknown, sha: unknown) => {
-  if (typeof sessionId !== 'string' || typeof sha !== 'string') return null;
-  try {
-    return await readSessionCommitDiff(sessionId, sha);
-  } catch {
-    return null;
-  }
-});
+import { registerTranscriptsIpc } from './main/ipc/transcripts';
+registerTranscriptsIpc({ transcriptAccountDirs });
 
 // The pty half of reply delivery: CodeV's own Term tab lives in this file.
 setReplyDeps(
@@ -4352,75 +3610,7 @@ setReplyDeps(
   }),
 );
 
-ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
-  if (!target || typeof target !== 'object') {
-    return { ok: false, via: 'error', message: 'No session.' };
-  }
-  const t = target as Record<string, unknown>;
-  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  const project = str(t.project);
-  return deliverReply(
-    {
-      sessionId: str(t.sessionId) ?? '',
-      // The resume path embeds it in launch commands (see isSafeLaunchPath).
-      project: project && isSafeLaunchPath(project) ? project : undefined,
-      accountLabel: str(t.accountLabel),
-      // The state the person confirmed (a confirmKey), never a bare `true`.
-      confirmBusy: str(t.confirmBusy),
-      resumeIfNotRunning: t.resumeIfNotRunning === true,
-    },
-    typeof text === 'string' ? text : '',
-  );
-});
-
-ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
-  const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);
-  return {
-    titles: Object.fromEntries(titles),
-    branches: Object.fromEntries(branches),
-    prLinks: Object.fromEntries(prLinks),
-    recaps: Object.fromEntries(recaps),
-    expired: Object.fromEntries(expired),
-    archived: Object.fromEntries(archived),
-  };
-});
-
-ipcMain.handle('load-last-assistant-responses', async (_event, sessions: any[]) => {
-  const responseMap = await loadLastAssistantResponses(sessions);
-  return Object.fromEntries(responseMap);
-});
-
-ipcMain.handle('refresh-session-preview', async (_event, sessions: any[]) => {
-  const previewMap = await refreshSessionPreview(sessions);
-  const result: Record<string, any> = {};
-  previewMap.forEach((v, k) => { result[k] = v; });
-  return result;
-});
-
-ipcMain.handle('load-project-branches', async (_event, paths: string[]) => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 2000 }, (_e: any, out: string) => resolve(out || ''));
-    });
-
-  const results: Record<string, string> = {};
-  await Promise.all(
-    paths.map(async (p: string) => {
-      try {
-        const branch = (await execPromise(`git -C "${p}" branch --show-current 2>/dev/null`)).trim();
-        if (branch && branch !== 'HEAD') {
-          results[p] = branch;
-        }
-      } catch {}
-    }),
-  );
-  return results;
-});
-
-ipcMain.handle('detect-active-ide-projects', async () => {
-  const folderNames = await detectActiveIDEProjects();
-  return Array.from(folderNames);
-});
+import { registerSessionExtrasIpc } from './main/ipc/session-extras';
+registerSessionExtrasIpc();
 
 // Dock visibility managed via app.setActivationPolicy() (see set-app-mode handler)
