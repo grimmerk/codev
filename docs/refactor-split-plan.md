@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phase 1 of `src/switcher-ui.tsx` is done** (the codemod run on `main` on 2026-12-21, see §11). **Phases 2–7 and the other three files are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **phases 1 and 2 of `src/switcher-ui.tsx` are done** (2026-12-21, see §11). **Phases 3–6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -14,7 +14,7 @@ Status: **phase 1 of `src/switcher-ui.tsx` is done** (the codemod run on `main` 
 - [8. `src/main.ts`](#8-srcmaints)
 - [9. Order across the four files](#9-order-across-the-four-files)
 - [10. The codemod: how to run it on any base (README)](#10-the-codemod-how-to-run-it-on-any-base-readme)
-- [11. What phase 1 produced](#11-what-phase-1-produced)
+- [11. What phases 1 and 2 produced](#11-what-phases-1-and-2-produced)
 - [12. Not covered / follow-ups](#12-not-covered--follow-ups)
 
 Diagrams:
@@ -141,12 +141,12 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases — **future work**, by hand, one PR each; names are proposals:
+Later phases, by hand, one PR each; names are proposals. Phase 2 is done (§11.3); phases 3–6 are **future work**:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
-| 2 | `src/switcher/search-filter.ts` (+ test) | `filterSessionsLocally`, `applySearchFilter`, `filterSessionsByQuery`, `searchTitleOf`, `isRunning` / `liveSessionIds` — rewritten to take `liveReport`, `customTitles`, the full-text response and the active map as arguments | 1049–1262 | They close over 6 pieces of state and 2 refs today; the move turns those into parameters |
-| 2 | `src/switcher/live-rows.ts` (+ test) | The row-building block: live rows, orphans, `representativeOf`, scoped list, memory summary, title duplicates | 1416–1610 | Same: derived values from state become a function of its inputs |
+| 2 (**done 2026-12-21**, §11.3) | `src/switcher/search-filter.ts` (+ test) | `liveSessionIds`, `terminalGoneIds`, `isRunning`, `searchTitleOf`, `filterSessionsLocally`, `applySearchFilter`, `filterSessionsByQuery`, as one factory `createSearchFilters(ctx)` | 1049–1262 | They closed over 8 state values and 11 refs; `ctx` carries exactly those |
+| 2 (**done 2026-12-21**, §11.3) | `src/switcher/live-rows.ts`, `memory-summary.ts`, `title-dupes.ts` (+ tests) | The row-building block (live rows, orphans, `representativeOf`), the memory summary, the title duplicates. The scoped list stayed: it is one `mergeSessionsById` call | 1416–1610 | Same: derived values from state become a function of its inputs |
 | 3 | `src/switcher/LaunchAccountPicker.tsx` | Picker dialog JSX + `useLaunchAccountPicker` hook | 710–749, 5033–5114 | Reads `ref` (the react-select ref) to refocus |
 | 3 | `src/switcher/SaveListDialog.tsx`, `src/switcher/PinGroupDialog.tsx` | The two top-level dialogs | 5117–5185, 5187–5315 | Take state + callbacks as props |
 | 3 | `src/switcher/SearchHelp.tsx` | The search-syntax help panel | 3573–3621 | Props only |
@@ -172,7 +172,7 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 
 ### 5.5 Order
 
-Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests) → 3 (dialogs) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 2–6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 3–6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
 
@@ -251,16 +251,16 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Box ① is done (2026-12-21); boxes ② to ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); box ④ has started (#271); boxes ⑤ to ⑦ are future work, one PR each.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
         │
- ② ai-assistant + popup pure parts      — styles, constants, types, pure helpers (+ tests)
+ ② ai-assistant + popup pure parts      — styles, constants, types, pure helpers (+ tests) (DONE, #270)
         │
- ③ switcher phase 2 (pure logic + tests) — search filters, row building
+ ③ switcher phase 2 (pure logic + tests) — search filters, row building (DONE, §11.3)
         │
- ④ main.ts IPC groups                   — one register function per PR, low coupling first
+ ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
  ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views
         │
@@ -339,7 +339,7 @@ Then build and open the app once (`yarn make`, which the coordinator runs): the 
 
 A second run on an already-split base prints `skip … already split` for every module and exits 0.
 
-## 11. What phase 1 produced
+## 11. What phases 1 and 2 produced
 
 ### 11.1 The run that landed (2026-12-21)
 
@@ -387,10 +387,43 @@ Checks: `tsc` 0 errors before and after; `yarn test` 48 files, 917 passed and 1 
 
 Re-run checks: a second run is a no-op (exit 0). A `--dry-run` on the newer `nightly-20261210` head `2f04672` (which had changed both `switcher-ui.tsx` and `popup.tsx` since `c8906ad`) succeeds with the same eight modules. On `main` (`d7e10bd`, older than the pin-group work) it refuses, naming five missing declarations. On three hand-broken copies it refuses as intended: a renamed `formatMb` (missing name), a new top-level constant read by `formatUptime` (dependency that stays), and an assignment to `_homeDir` inside `SwitcherApp` (write from outside the module).
 
+### 11.3 Phase 2 (2026-12-21): code inside `SwitcherApp`
+
+Phase 2 is **not a pure move of top-level code** like phase 1. The search filters and the live-row building live inside the `SwitcherApp` component and read its state and refs, so they cannot just be cut and pasted into another file. `scripts/split/split-switcher-phase2.ts` moves them so that what they see stays the same:
+
+- Each unit's statements move **byte for byte** into the body of an exported function whose only parameter is `ctx`. The body starts with one line that destructures `ctx` into exactly the names the statements read from the component, and ends with a `return`.
+- At the place the statements were, the component calls that function with an object of shorthand properties built from the same bindings in the same render: `buildLiveRows({ allSessions, extraScopeSessions, liveReport, activeStateRef })`. State values are this render's values, as the old closures saw them. Refs are passed as the same objects, so they are still read when the code runs; there is no `ref.current` copy and no default value.
+- The script checks the `ctx` list both ways: a name the statements read from the component but `ctx` lacks, or a name in `ctx` they do not read, stops the run.
+- A statement of the component that sat between the moved ones and is not part of the unit stays, in place, right before the call: `terminalGoneCacheRef` (a `useRef`, so hook order is unchanged) and `isWaitingId` (used elsewhere).
+- Calls between the search functions (`applySearchFilter` → `filterSessionsByQuery` → `filterSessionsLocally`, and their uses of `liveSessionIds`, `isRunning`, `terminalGoneIds`, `searchTitleOf`) stay inside the one function body, so they always reach siblings made from the same `ctx`.
+
+| New file | Function | Moved | `ctx` | Stays in place |
+| --- | --- | --- | --- | --- |
+| `src/switcher/search-filter.ts` | `createSearchFilters` | 7 statements (the seven search functions) | 8 state values, 11 refs | `terminalGoneCacheRef` |
+| `src/switcher/live-rows.ts` | `buildLiveRows` | 9 statements (`liveBySession` … the process loop) | `allSessions`, `extraScopeSessions`, `liveReport`, `activeStateRef` | `isWaitingId` |
+| `src/switcher/memory-summary.ts` | `memorySummaryOf` | `memorySummary` | `memory` | — |
+| `src/switcher/title-dupes.ts` | `liveTitleDupesOf` | `liveTitleDupes` | `displayedSessions`, `customTitles` | — |
+
+**When each function is made, before and after.** A closure that was a `useCallback` dependency, stored in a ref, or registered once would change behaviour if its lifetime changed. None of the moved functions was any of those, so a plain call in each render keeps every lifetime:
+
+| Moved | Before | After | Callers, and what they see |
+| --- | --- | --- | --- |
+| The seven search functions | Plain `const`s in `SwitcherApp`, made in each render; in no `useCallback` / `useMemo`, no dependency list, no ref | Made in each render by `createSearchFilters`, called once at the same place | The enrichment effect (its dependency list names state, not these functions); `fetchClaudeSessions` (plain); `setSessionSearchText`; render code; and a `setTimeout` inside the mount-once listener effect, which still holds the **first** render's `applySearchFilter`, exactly as before |
+| `liveBySession`, `liveOrphans` | Computed during render | Computed during render by `buildLiveRows`, at the same place | `buildSessionListView`, `backgroundPidOf` and the rows read the returned objects |
+| `memorySummary`, `liveTitleDupes` | Computed during render | Computed during render, at the same place | Render code |
+
+Checks:
+
+- `ts-node scripts/split/split-switcher-phase2.ts --verify 5f515ff`: 4 functions, 18 statements byte for byte; `switcher-ui.tsx` identical to `5f515ff` outside its imports and the four replaced ranges. The verify re-derives everything from the unsplit commit, so a later hand edit to a moved statement, to a call or to a `ctx` list fails it.
+- `src/switcher-ui.tsx`: 6,220 → 5,919 lines. New: `search-filter.ts` 312, `live-rows.ts` 107, `title-dupes.ts` 34, `memory-summary.ts` 28. Six imports that only the moved code used were dropped.
+- `tsc` 0 errors. `yarn test`: 104 files, 1,852 passed and 3 skipped before; 108 files, 1,876 passed with 24 new tests. Nine guard mutations each turned a test red: the live-set fallback before the first report, `isRunning` trusting `isActive` once a report exists, the terminal-gone rule, its per-report cache, saved-list placeholders, the deep-match `is:` gate, the representative pid, the critical-pressure threshold and the duplicate-title count.
+- Lint over the touched files: 2,794 errors and 119 warnings before, 2,793 and 119 after. The moved code keeps its old formatting; the lines the script writes (destructuring, return, the calls) are Prettier-clean.
+
 ## 12. Not covered / follow-ups
 
-- The codemod covers phase 1 of `switcher-ui.tsx` only. The same engine can do the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` by making `SOURCE` and `MANIFEST` per-file; future work.
-- Phases 2–7 are future hand work, one PR each, as listed above.
+- The phase-1 engine also split the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` (box ②, `--target`, #270). Phase 2 has its own script, `scripts/split/split-switcher-phase2.ts` (§11.3).
+- Phases 3–6 of the switcher are future hand work, one PR each, as listed above.
+- The `is:` / `group:` check that `applySearchFilter` and `filterSessionsByQuery` both run on a match from the main side is written out twice in `src/switcher/search-filter.ts` (it was twice in `switcher-ui.tsx` too). One shared helper would keep the two from drifting; it is left out of phase 2, which moves statements unchanged.
 - Cleanups deliberately left out of the move commit, each its own small change later:
   - the commented-out retry function, still in `switcher-ui.tsx` above `loadTimes`;
   - `sleep` in `src/switcher/format.ts` has no caller (only the commented-out retry used it);
