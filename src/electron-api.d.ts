@@ -248,6 +248,8 @@ interface IElectronAPI {
     onPlacement: (callback: (p: { notched: boolean }) => void) => void;
     open: (sessionId: string) => void;
     setInteractive: (on: boolean) => void;
+    /** A mouse-down on the pill: does it switch to a session (pill-handback.ts). */
+    press: (kind: 'open' | 'stay') => void;
     onRequests: (callback: (cards: import('./notch-pill-window').RequestCard[]) => void) => void;
     decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') => void;
     openRequest: (sessionId: string) => void;

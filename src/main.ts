@@ -58,6 +58,7 @@ import {
   sessionTitleOf,
 } from './claude-session-utility';
 import { NotchPill, type PillSession } from './notch-pill-window';
+import { activatePid, frontmostPid } from './pill-handback-macos';
 import { PermissionBroker } from './permission-approval';
 import {
   installPermissionHook,
@@ -2733,7 +2734,10 @@ const notchPill = new NotchPill({
     const result = permissionBroker.decide(id, sessionId, nonce, behavior);
     console.log(`[permission] ${behavior} from the pill: ${result}`);
   },
+  // macOS 27 activates CodeV on a click on the pill (pill-handback.ts).
+  ...(process.platform === 'darwin' ? { frontmostPid, activatePid, ownPid: process.pid } : {}),
 });
+app.on('did-become-active', () => notchPill.appBecameActive());
 
 // Answer permission prompts from the pill (T2; Settings → Sessions, off by
 // default, needs the pill). A PermissionRequest hook hands each prompt to
@@ -2870,6 +2874,7 @@ ipcMain.on('set-notch-pill-enabled', async (_event, enabled: unknown) => {
 
 ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(sessionId));
 ipcMain.on('notch-pill-interactive', (_event, on: unknown) => notchPill.setInteractive(on));
+ipcMain.on('notch-pill-press', (_event, kind: unknown) => notchPill.pressed(kind));
 
 /**
  * Push the statuses after a Term-tab report. With Session Status off there
