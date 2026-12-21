@@ -209,9 +209,26 @@ const openingOf = (fn: string, deps: string[], iface: string) =>
 
 const ifaceName = (fn: string) => `${fn.replace(/^register/, '')}Deps`;
 
-/** Split already: its module exists and its first channel is gone from main.ts. */
-const alreadySplit = (sf: ts.SourceFile, g: Group, moduleExists: boolean) =>
-  moduleExists && !sf.statements.some((s) => channelOf(s) === g.first);
+/**
+ * Split already: its module exists and NONE of the module's channels is still
+ * registered in main.ts. A module whose channels are partly back in main.ts
+ * (a partial undo or a hand edit) is refused, not skipped.
+ */
+const alreadySplit = (
+  sf: ts.SourceFile,
+  g: Group,
+  moduleText: string | undefined,
+): boolean => {
+  if (moduleText === undefined) return false;
+  const inMain = new Set(
+    sf.statements.map(channelOf).filter((c): c is string => !!c),
+  );
+  const left = channelsIn(moduleText).filter((c) => inMain.has(c));
+  if (!left.length && !inMain.has(g.first)) return true;
+  return fail(
+    `${g.file} exists but ${SOURCE} still registers ${[...new Set([g.first, ...left].filter((c) => inMain.has(c)))].join(', ')}: half split`,
+  );
+};
 
 /** Identifier texts used anywhere outside import declarations. */
 const namesOutsideImports = (sf: ts.SourceFile): Set<string> => {
@@ -364,20 +381,29 @@ const verify = (ref: string) => {
   );
   const b = sorted(before);
   const a = sorted(after);
-  if (JSON.stringify(a) !== JSON.stringify(b))
-    problems.push(
-      `channel registrations differ: only before [${b.filter((x) => !a.includes(x)).join(', ')}], only after [${a.filter((x) => !b.includes(x)).join(', ')}]`,
-    );
+  if (JSON.stringify(a) !== JSON.stringify(b)) {
+    // Compared by count: a channel registered twice is a difference too.
+    const count = (xs: string[]) => {
+      const m = new Map<string, number>();
+      for (const x of xs) m.set(x, (m.get(x) ?? 0) + 1);
+      return m;
+    };
+    const cb = count(b);
+    const ca = count(a);
+    const diff = [...new Set([...b, ...a])]
+      .filter((c) => (cb.get(c) ?? 0) !== (ca.get(c) ?? 0))
+      .map((c) => `${c} (${cb.get(c) ?? 0} before, ${ca.get(c) ?? 0} after)`);
+    problems.push(`channel registrations differ: ${diff.join(', ')}`);
+  }
   // 2 + 3. moved text and main.ts
   const origText = git('show', `${ref}:${SOURCE}`);
   const orig = ts.createSourceFile(SOURCE, origText, ts.ScriptTarget.Latest, true);
   // Groups already split at <ref> are not part of this comparison.
-  const atRef = (f: string) => {
+  const atRef = (f: string): string | undefined => {
     try {
-      git('cat-file', '-e', `${ref}:${f}`);
-      return true;
+      return git('show', `${ref}:${f}`);
     } catch {
-      return false;
+      return undefined;
     }
   };
   const groups = GROUPS.filter((g) => !alreadySplit(orig, g, atRef(g.file)));
@@ -451,13 +477,11 @@ const main = async () => {
   const text = sf.getFullText();
   const todo: Group[] = [];
   for (const g of GROUPS) {
-    const exists = fs.existsSync(path.join(root, g.file));
-    if (alreadySplit(sf, g, exists)) {
+    const abs = path.join(root, g.file);
+    if (alreadySplit(sf, g, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined)) {
       console.log(`skip  ${g.fn}: already split`);
       continue;
     }
-    if (exists)
-      fail(`${g.file} exists but ${SOURCE} still has ${g.first}: half split`);
     todo.push(g);
   }
   if (!todo.length) {
