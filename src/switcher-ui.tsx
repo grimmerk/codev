@@ -1,5 +1,5 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
-import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FC, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
 import Highlighter from 'react-highlight-words';
 import Select from 'react-select';
@@ -61,6 +61,12 @@ import {
 } from './live-preview';
 import { blockedLineOf, programStatusTip } from './program-status';
 import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
+import {
+  opensLiveScope,
+  readSessionsOpenScope,
+  SESSIONS_OPEN_SCOPE_EVENT,
+  SessionsOpenScope,
+} from './sessions-open-scope';
 import { hoverSelects, PointerPoint } from './hover-selection';
 import {
   cycleTab,
@@ -79,7 +85,7 @@ import {
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
 import { branchedJobHint } from './background-session';
-import { quickReplyKeyOpens } from './reply-sender';
+import { quickReplyKeyOpens, selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
@@ -337,6 +343,10 @@ function SwitcherApp() {
   // index, cleared by the effect below — not by each pointer handler, which
   // a new one would forget.
   const keyboardIndexRef = useRef(-1);
+  // The list under the selection was replaced (a scope, fold or chip):
+  // the best match with text in the box, no row with an empty box
+  // (reply-sender.ts, selectionAfterReset).
+  const resetSelection = () => setSelectedSessionIndex(selectionAfterReset(sessionSearchRef2.current));
   useEffect(() => {
     if (keyboardIndexRef.current !== selectedSessionIndex) keyboardIndexRef.current = -1;
   }, [selectedSessionIndex]);
@@ -354,7 +364,9 @@ function SwitcherApp() {
   // pointer travelled from the anchor, not when a row slid under it.
   const pointerNowRef = useRef<PointerPoint | null>(null);
   const pointerAnchorRef = useRef<PointerPoint | null>(null);
-  useEffect(() => {
+  // Layout, not passive: the open row must move in the same frame as the
+  // selection, or the row the selection left stays open for one paint.
+  useLayoutEffect(() => {
     const hovered = hoverSelectRef.current;
     hoverSelectRef.current = -1;
     if (hovered === selectedSessionIndex) return;
@@ -556,6 +568,9 @@ function SwitcherApp() {
     }
   });
   const [viewingListId, setViewingListId] = useState<string | null>(null);
+  // Read by the open-scope handlers below, which run from events.
+  const viewingListIdRef = useRef<string | null>(null);
+  viewingListIdRef.current = viewingListId;
   const [confirmDeleteListId, setConfirmDeleteListId] = useState<string | null>(null);
   // "Open the members not running" (issue #145): armed by a first click,
   // fired by the second, same shape as delete. `openingList` while the main
@@ -1040,7 +1055,13 @@ function SwitcherApp() {
   // mouseenter Chromium fires on the row that slides under a still pointer.
   const selectedIdRef = useRef<string | null>(null);
   const firstWaitingKeyRef = useRef(true);
-  useEffect(() => {
+  // A LAYOUT effect: it runs before the reordered list is painted. As a
+  // passive effect it ran after, and for one frame the selection bar and
+  // highlight sat on whichever session had slid into the old index — the
+  // flash on the left of the list (measured over CDP: 8 ms on the wrong
+  // row). Layout effects all run before passive ones, so the effect below
+  // still has not recorded this render's selection when this one reads it.
+  useLayoutEffect(() => {
     if (firstWaitingKeyRef.current) {
       firstWaitingKeyRef.current = false;
       return;
@@ -1055,7 +1076,11 @@ function SwitcherApp() {
         break;
       }
     }
-    if (next >= 0 && next !== selectedSessionIndex) setSelectedSessionIndex(next);
+    if (next >= 0 && next !== selectedSessionIndex) {
+      // The same session, moved: still the row the arrows picked.
+      if (keyboardIndexRef.current === selectedSessionIndex) keyboardIndexRef.current = next;
+      setSelectedSessionIndex(next);
+    }
     // Only the waiting set triggers this; the list and index are read as of now.
   }, [waitingKey]);
   // Declared after the effect above, so that effect still sees the id the
@@ -1207,7 +1232,7 @@ function SwitcherApp() {
     setPinnedCollapsed((prev) => !prev);
     // The list just changed length — snap the selection back to the top,
     // same as the minors fold collapse does.
-    setSelectedSessionIndex(0);
+    resetSelection();
   };
   // Pinned-only needs pins to mean anything, so an empty pin set must clear the
   // stored preference — otherwise the next pin, possibly weeks later, silently
@@ -1226,7 +1251,7 @@ function SwitcherApp() {
   }, [marksLoaded, hasPins, pinnedOnly]);
   const togglePinnedOnly = () => {
     setPinnedOnly((prev) => !prev);
-    setSelectedSessionIndex(0);
+    resetSelection();
   };
   // Unpin every pinned session, every account, in one write — undoable for
   // UNPIN_ALL_UNDO_MS. The ids sent are the ones on screen when the user
@@ -1256,7 +1281,7 @@ function SwitcherApp() {
         return;
       }
       applyMarksResult(r);
-      setSelectedSessionIndex(0);
+      resetSelection();
       const removed = r.removed ?? {};
       const count = Object.keys(removed).length;
       if (pinsUndoTimerRef.current) clearTimeout(pinsUndoTimerRef.current);
@@ -1312,7 +1337,7 @@ function SwitcherApp() {
     setPinGroupCollapsed(group, !collapsedPinGroups.has(group));
     // Rows above the selection may have folded away; same snap as the
     // pinned header's own toggle.
-    setSelectedSessionIndex(0);
+    resetSelection();
   };
   const refocusSearch = () => setTimeout(() => sessionSearchRef.current?.focus(), 0);
   const openGroupPicker = (session: {
@@ -1611,7 +1636,7 @@ function SwitcherApp() {
     } catch {
       // Best effort, same as the other chips.
     }
-    setSelectedSessionIndex(0);
+    resetSelection();
   };
   const renderProjectGroupHeader = (g: RowGroup) => (
     <div
@@ -1738,9 +1763,46 @@ function SwitcherApp() {
     setLiveOnly(next);
     // Scopes are exclusive: entering one leaves the other.
     if (next) setViewingListId(null);
-    setSelectedSessionIndex(0);
+    resetSelection();
     if (next) refreshLiveReport();
   };
+  // Settings → Sessions → "When the window opens, show" (sessions-open-scope.ts):
+  // with Running only, each open of the Sessions tab starts in the live scope.
+  const sessionsOpenScopeRef = useRef<SessionsOpenScope>(readSessionsOpenScope(window.localStorage));
+  const applyOpenScope = () => {
+    if (
+      !opensLiveScope({
+        setting: sessionsOpenScopeRef.current,
+        liveOnly: liveOnlyRef.current,
+        viewingList: viewingListIdRef.current !== null,
+      })
+    ) {
+      return;
+    }
+    liveOnlyRef.current = true;
+    setLiveOnly(true);
+    resetSelection();
+    refreshLiveReport();
+  };
+  // Entering the tab (a click, Tab, the default tab at start-up).
+  useEffect(() => {
+    if (mode === 'sessions') applyOpenScope();
+  }, [mode]);
+  useEffect(() => {
+    // The window showing again (⌃⌘R, the tray): hidden → visible.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && modeRef.current === 'sessions') applyOpenScope();
+    };
+    const onSetting = (e: Event) => {
+      sessionsOpenScopeRef.current = (e as CustomEvent<SessionsOpenScope>).detail === 'live' ? 'live' : 'all';
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
+    };
+  }, []);
 
   // --- Saved lists (issue #145) ---
   useEffect(() => {
@@ -1778,7 +1840,7 @@ function SwitcherApp() {
     setConfirmDeleteListId(null);
     setConfirmOpenListId(null);
     setUncheckedRestoreIds(new Set());
-    setSelectedSessionIndex(0);
+    resetSelection();
     // Members resolve their running state from the ps join as well as the
     // registration map (see activeFrom in session-list-view.ts), so viewing a
     // list refreshes the report too — one `ps`, and a click switches instead
@@ -1788,7 +1850,7 @@ function SwitcherApp() {
   const closeList = () => {
     setViewingListId(null);
     setConfirmOpenListId(null);
-    setSelectedSessionIndex(0);
+    resetSelection();
   };
   // Resume the members of a list that are not running (issue #145). The
   // main process staggers the launches and reports what it skipped; the
@@ -2830,7 +2892,7 @@ function SwitcherApp() {
     sessionSearchRef2.current = val;
     scheduleDeepSearch(val);
     setSessions(applySearchFilter(allSessions, val));
-    setSelectedSessionIndex(0);
+    setSelectedSessionIndex(selectionAfterReset(val));
   };
   // Open a row: switch to its terminal, or resume it. Enter in the search
   // box and the palette's "Open the selected session" both come here.
@@ -3452,6 +3514,9 @@ function SwitcherApp() {
                   if (sessionSearchValue) {
                     setSessionSearchValue('');
                     sessionSearchRef2.current = '';
+                    // A different list is underneath: the row at the old
+                    // index is another session (reply-sender.ts).
+                    setSelectedSessionIndex(selectionAfterReset(''));
                     scheduleDeepSearch('');
                     setSessions(allSessions);
                   } else {
@@ -4455,12 +4520,12 @@ function SwitcherApp() {
                     role="button"
                     tabIndex={0}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { setMinorsExpanded(false); setSelectedSessionIndex(0); }}
+                    onClick={() => { setMinorsExpanded(false); resetSelection(); }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         setMinorsExpanded(false);
-                        setSelectedSessionIndex(0);
+                        resetSelection();
                       }
                     }}
                     style={MINOR_FOLD_HEADER_STYLE}
@@ -5309,12 +5374,12 @@ function SwitcherApp() {
               role="button"
               tabIndex={0}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { setMinorsExpanded(false); setSelectedSessionIndex(0); }}
+              onClick={() => { setMinorsExpanded(false); resetSelection(); }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   setMinorsExpanded(false);
-                  setSelectedSessionIndex(0);
+                  resetSelection();
                 }
               }}
               style={MINOR_FOLD_BAR_STYLE}

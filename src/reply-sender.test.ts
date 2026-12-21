@@ -7,6 +7,7 @@ import {
   quickReplyKey,
   quickReplyKeyOpens,
   replyStep,
+  selectionAfterReset,
   sendingLabel,
   textAfterSent,
   type KeyLike,
@@ -71,6 +72,39 @@ describe('quickReplyKeyOpens: `r` never steals typing', () => {
   it('does nothing on a row that cannot be replied to, or for another letter', () => {
     expect(quickReplyKeyOpens(facts({ replyable: false }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('t') }))).toBe(false);
+  });
+});
+
+describe('selectionAfterReset: `r` follows the same rule on every row', () => {
+  it('highlights no row on an empty box, the best match with text', () => {
+    expect(selectionAfterReset('')).toBe(-1);
+    expect(selectionAfterReset('cod')).toBe(0);
+    expect(selectionAfterReset(' ')).toBe(0);
+  });
+
+  // The first-row bug: a reset left row 0 highlighted on an empty box, `r`
+  // typed into the search, while ↓ then `r` replied on every other row.
+  // Invariant: after any reset, a highlighted row on an empty box is one
+  // `r` replies on — so a reset never highlights a row there — and ↓ from
+  // the reset reaches the first row like any other.
+  it('never leaves a highlight on an empty box that `r` would type past', () => {
+    for (const text of ['', 'r', 'review', ' ', 'is:live']) {
+      const index = selectionAfterReset(text);
+      const highlighted = index >= 0;
+      const opens = quickReplyKeyOpens(
+        facts({ searchText: text, selectedIndex: index, pickedByKeyboard: false }),
+      );
+      if (text === '') expect(highlighted).toBe(opens);
+      // With text, `r` is always the next letter of the query.
+      if (text !== '') expect(opens).toBe(false);
+      // ↓ (the switcher's own step: min(i + 1, last)) lands on the first row.
+      if (text === '') expect(Math.min(index + 1, 9)).toBe(0);
+    }
+  });
+
+  it('the first row picked with ↓ replies like any other row', () => {
+    const first = Math.min(selectionAfterReset('') + 1, 9);
+    expect(quickReplyKeyOpens(facts({ selectedIndex: first, pickedByKeyboard: true }))).toBe(true);
   });
 });
 

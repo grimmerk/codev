@@ -132,6 +132,23 @@ export const quickReplyKeyOpens = (facts: {
 };
 
 /**
+ * Where the Sessions selection goes when the list under it is replaced — a
+ * search typed or cleared, a scope, a fold or a chip toggled: the first row
+ * while the search box has text (the best match, which Enter opens), and NO
+ * row while it is empty.
+ *
+ * Why no row: plain `r` opens the quick reply only on a row the arrow keys
+ * picked (quickReplyKeyOpens), so that the first letter of a search typed
+ * into an empty box is never taken. A first row highlighted by a reset
+ * looked exactly like a picked one, yet `r` typed into the box — the one
+ * row of the list where ↓ then `r` did not reply, because ↓ was never
+ * needed to reach it. With no row highlighted, ↓ picks the first row like
+ * any other, and a highlight on an empty box always means `r` replies
+ * (the pointer's highlight aside: a resting mouse never counts).
+ */
+export const selectionAfterReset = (searchText: string): number => (searchText !== '' ? 0 : -1);
+
+/**
  * The text the box should hold after `sent` was delivered: empty when it
  * still holds exactly what was sent, otherwise what the person typed while
  * the reply was on its way (it is not the reply, so it is not cleared).
