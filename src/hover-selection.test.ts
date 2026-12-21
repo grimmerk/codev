@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hoverSelects, pointerMoved } from './hover-selection';
+import { hoverSelects, pointerMoved, selectionByHover } from './hover-selection';
 
 const at = (x: number, y: number) => ({ x, y });
 const base = { suppressed: false, alreadySelected: false, anchor: at(10, 100), now: at(10, 120) };
@@ -32,5 +32,19 @@ describe('pointerMoved', () => {
   it('3px of travel on either axis is', () => {
     expect(pointerMoved(at(10, 10), at(13, 10))).toBe(true);
     expect(pointerMoved(at(10, 10), at(10, 7))).toBe(true);
+  });
+});
+
+describe('selectionByHover', () => {
+  it('is a hover only when a hover selected exactly this row', () => {
+    expect(selectionByHover(3, 3)).toBe(true);
+    expect(selectionByHover(3, 4)).toBe(false);
+    expect(selectionByHover(-1, 2)).toBe(false);
+  });
+
+  // A reset that highlights no row (-1, reply-sender.ts selectionAfterReset)
+  // must close the open row; "no hover" (-1) is not a hover of "no row".
+  it('never treats "no hover" as a hover of "no row"', () => {
+    expect(selectionByHover(-1, -1)).toBe(false);
   });
 });
