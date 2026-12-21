@@ -1230,8 +1230,8 @@ function SwitcherApp() {
   }, [pinnedOnly]);
   const togglePinnedCollapsed = () => {
     setPinnedCollapsed((prev) => !prev);
-    // The list just changed length — snap the selection back to the top,
-    // same as the minors fold collapse does.
+    // The list just changed length — reset the selection (the top row, or
+    // none on an empty box), same as the minors fold collapse does.
     resetSelection();
   };
   // Pinned-only needs pins to mean anything, so an empty pin set must clear the
