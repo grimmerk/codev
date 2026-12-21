@@ -322,10 +322,64 @@ interface Planned {
   replacement: string; // stays + call, for switcher-ui.tsx
 }
 
-const callText = (u: Unit) =>
-  `  ${u.receive} ${u.fn}({ ${u.ctx.join(', ')} });\n`;
+/** The call that replaces a range, formatted with the repository's Prettier config. */
+const callText = async (u: Unit, root: string): Promise<string> => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const prettier = require('prettier');
+  const file = path.join(root, SOURCE);
+  const cfg = (await prettier.resolveConfig(file)) ?? {};
+  const wrapped = await prettier.format(
+    `function SwitcherApp() {\n${u.receive} ${u.fn}({ ${u.ctx.join(', ')} });\n}\n`,
+    { ...cfg, parser: 'typescript', filepath: file },
+  );
+  // Drop the wrapper's first and last lines; the body is indented two spaces.
+  return wrapped.split('\n').slice(1, -2).join('\n') + '\n';
+};
 
-const plan = (text: string): Planned[] => {
+/** Named imports of `before` that `after` no longer uses (as identifiers, not text). */
+const droppedImports = (before: string, after: string): Set<string> => {
+  const used = (text: string) => {
+    const sf = parse(text);
+    const ids = new Set<string>();
+    const walk = (n: ts.Node) => {
+      if (ts.isImportDeclaration(n)) return;
+      if (ts.isIdentifier(n)) ids.add(n.text);
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+    return ids;
+  };
+  const was = used(before);
+  const now = used(after);
+  return new Set([...was].filter((n) => !now.has(n)));
+};
+
+/** Remove the named import specifiers in `names` (and an import left empty). */
+const pruneImports = (text: string, names: Set<string>): string => {
+  const sf = parse(text);
+  let out = text;
+  for (const s of [...sf.statements].reverse()) {
+    if (!ts.isImportDeclaration(s)) continue;
+    const nb = s.importClause?.namedBindings;
+    if (!nb || !ts.isNamedImports(nb) || s.importClause?.name) continue;
+    const keep = nb.elements.filter((e) => !names.has(e.name.text));
+    if (keep.length === nb.elements.length) continue;
+    const nl = out.indexOf('\n', s.getEnd());
+    const end = nl === -1 ? out.length : nl + 1;
+    const spec = (s.moduleSpecifier as ts.StringLiteral).text;
+    const typeOnly = s.importClause?.isTypeOnly ? 'type ' : '';
+    const multi = s.getText().includes('\n');
+    const repl = !keep.length
+      ? ''
+      : multi
+        ? `import ${typeOnly}{\n${keep.map((e) => `  ${e.getText()},\n`).join('')}} from '${spec}';\n`
+        : `import ${typeOnly}{ ${keep.map((e) => e.getText()).join(', ')} } from '${spec}';\n`;
+    out = out.slice(0, s.getStart()) + repl + out.slice(end);
+  }
+  return out;
+};
+
+const plan = async (text: string, root: string): Promise<Planned[]> => {
   const sf = parse(text);
   const body = appBody(sf);
   const stmts = body.statements;
@@ -376,7 +430,7 @@ const plan = (text: string): Planned[] => {
       moved,
       stays,
       block,
-      replacement: stayChunks.join('') + callText(u),
+      replacement: stayChunks.join('') + (await callText(u, root)),
     });
   }
   return out;
@@ -420,9 +474,9 @@ const git = (root: string, ...argv: string[]): string =>
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-const verify = (root: string, ref: string): void => {
+const verify = async (root: string, ref: string): Promise<void> => {
   const orig = git(root, 'show', `${ref}:${SOURCE}`);
-  const planned = plan(orig);
+  const planned = await plan(orig, root);
   const problems: string[] = [];
   for (const p of planned) {
     const abs = path.join(root, p.unit.file);
@@ -439,11 +493,15 @@ const verify = (root: string, ref: string): void => {
       );
     // Nothing else in the module but its head (imports, ctx type) and the function.
     const rest = text.replace(expected, '');
-    if (withoutImports(rest).replace(/\s+$/, '') !== withoutImports(p.unit.head).replace(/\s+$/, ''))
+    if (
+      withoutImports(rest).replace(/\s+$/, '') !==
+      withoutImports(p.unit.head).replace(/\s+$/, '')
+    )
       problems.push(`${p.unit.file} holds more than its head and ${p.unit.fn}`);
   }
   const now = fs.readFileSync(path.join(root, SOURCE), 'utf8');
-  const sameOutside = withoutImports(newSource(orig, planned)) === withoutImports(now);
+  const sameOutside =
+    withoutImports(newSource(orig, planned)) === withoutImports(now);
   if (!sameOutside)
     problems.push(
       `${SOURCE} differs from ${ref} outside its imports and the replaced ranges`,
@@ -462,49 +520,69 @@ const verify = (root: string, ref: string): void => {
   if (problems.length) fail(`verify failed:\n  - ${problems.join('\n  - ')}`);
 };
 
-const write = (root: string, check: boolean): void => {
+const write = async (root: string, check: boolean): Promise<void> => {
   const srcPath = path.join(root, SOURCE);
   const text = fs.readFileSync(srcPath, 'utf8');
   for (const u of UNITS)
     if (fs.existsSync(path.join(root, u.file)))
       fail(`${u.file} exists: already split, or a half-split tree`);
-  const planned = plan(text);
+  const planned = await plan(text, root);
   for (const p of planned)
     console.log(
       `${p.unit.fn} → ${p.unit.file}: ${p.moved.length} statements, ctx ${p.unit.ctx.length} names, stays: ${p.unit.stays.join(', ') || '—'}`,
     );
   if (check) return;
-  let out = newSource(text, planned);
-  // Imports: the new functions, after the last import line.
+  const replaced = newSource(text, planned);
+  const imported = new Set(
+    parse(text)
+      .statements.filter(ts.isImportDeclaration)
+      .flatMap((s) => {
+        const nb = s.importClause?.namedBindings;
+        return nb && ts.isNamedImports(nb)
+          ? nb.elements.map((e) => e.name.text)
+          : [];
+      }),
+  );
+  const dropped = new Set(
+    [...droppedImports(text, replaced)].filter((n) => imported.has(n)),
+  );
+  let out = pruneImports(replaced, dropped);
+  // Imports of the new functions, after the last import line.
   const sf = parse(out);
   const lastImport = [...sf.statements].filter(ts.isImportDeclaration).pop()!;
   const at = out.indexOf('\n', lastImport.getEnd()) + 1;
   const added = planned
-    .map((p) => `import { ${p.unit.fn} } from './${p.unit.file.replace(/^src\//, '').replace(/\.ts$/, '')}';\n`)
+    .map(
+      (p) =>
+        `import { ${p.unit.fn} } from './${p.unit.file.replace(/^src\//, '').replace(/\.ts$/, '')}';\n`,
+    )
     .join('');
   out = out.slice(0, at) + added + out.slice(at);
   fs.writeFileSync(srcPath, out);
   for (const p of planned)
-    fs.writeFileSync(path.join(root, p.unit.file), `${p.unit.head}\n${fnText(p)}`);
+    fs.writeFileSync(
+      path.join(root, p.unit.file),
+      `${p.unit.head}\n${fnText(p)}`,
+    );
   console.log(
-    `written. Unused imports in ${SOURCE} are left for tsc/eslint to name; then: yarn test && npx tsc --noEmit -p .`,
+    `written; imports dropped from ${SOURCE}: ${[...dropped].sort().join(', ') || 'none'}. Then: npx tsc --noEmit -p . && yarn test && --verify <ref>`,
   );
 };
 
-const main = () => {
+const main = async () => {
   const argv = process.argv.slice(2);
   const root = path.resolve(__dirname, '..', '..');
   const vi = argv.indexOf('--verify');
-  if (vi >= 0) return verify(root, argv[vi + 1] ?? fail('--verify needs a ref'));
-  write(root, argv.includes('--check'));
+  if (vi >= 0)
+    return verify(root, argv[vi + 1] ?? fail('--verify needs a ref'));
+  return write(root, argv.includes('--check'));
 };
 
-try {
-  main();
-} catch (e) {
+main().catch((e) => {
   if (e instanceof Refusal) {
     console.error(`split-switcher-phase2: REFUSED — ${e.message}`);
     process.exit(2);
   }
-  throw e;
-}
+  console.error(e);
+  process.exit(1);
+});
