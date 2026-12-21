@@ -26,9 +26,12 @@
  *    the one function body, so they reach siblings made from the same ctx.
  *
  * Refuses (exit 2) when a unit's first or end anchor is not found exactly
- * once, when a statement in a range is neither moved nor a listed stay, when a
- * moved statement reads a component binding that is not in its ctx list (or
- * the ctx lists a name it does not read), or when a target file exists.
+ * once, when a listed stay is not in its range, when a returned name is not
+ * bound by the range, when a moved statement reads a component binding that
+ * is not in its ctx list (or the ctx lists a name it does not read), or when a
+ * target file exists. Every other statement in a range moves: a new
+ * statement added between the anchors moves with the unit, and the ctx check
+ * then names anything it reads.
  *
  * `--verify <ref>` writes nothing. Against the unsplit commit <ref> it checks:
  * each new function's body is the destructuring line, the original

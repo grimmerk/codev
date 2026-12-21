@@ -104,7 +104,7 @@ describe('buildLiveRows', () => {
     expect(liveOrphans.map((r) => r.activePid)).toEqual([2]);
   });
 
-  it('gives an unregistered process a row of its own, named after its folder', () => {
+  it('gives a process with no session id a row of its own, named after its folder', () => {
     const { liveOrphans } = buildLiveRows(
       ctx({
         liveReport: report([

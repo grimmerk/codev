@@ -44,4 +44,16 @@ describe('liveTitleDupesOf', () => {
     });
     expect([...dupes]).toEqual(['same']);
   });
+
+  it('prefers the enrichment title over the captured one when a row has both', () => {
+    const member = { sessionId: 'b', title: 'same' } as SessionListMember;
+    const dupes = liveTitleDupesOf({
+      displayedSessions: [
+        row('a', { isActive: true }),
+        row('b', { isActive: true, __listMember: member }),
+      ],
+      customTitles: { a: 'same', b: 'renamed' },
+    });
+    expect(dupes.size).toBe(0);
+  });
 });

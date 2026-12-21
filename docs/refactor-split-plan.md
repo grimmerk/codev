@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases — **future work**, by hand, one PR each; names are proposals:
+Later phases, by hand, one PR each; names are proposals. Phase 2 is done (§11.3); phases 3–7 are **future work**:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -172,7 +172,7 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 
 ### 5.5 Order
 
-Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests) → 3 (dialogs) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 2–6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 3–6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
 
@@ -251,7 +251,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Box ① is done (2026-12-21); boxes ② to ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); box ④ has started (#271); boxes ⑤ to ⑦ are future work, one PR each.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -421,8 +421,9 @@ Checks:
 
 ## 12. Not covered / follow-ups
 
-- The codemod covers phase 1 of `switcher-ui.tsx` only. The same engine can do the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` by making `SOURCE` and `MANIFEST` per-file; future work.
-- Phases 2–7 are future hand work, one PR each, as listed above.
+- The phase-1 engine also split the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` (box ②, `--target`, #270). Phase 2 has its own script, `scripts/split/split-switcher-phase2.ts` (§11.3).
+- Phases 3–7 of the switcher are future hand work, one PR each, as listed above.
+- The `is:` / `group:` check that `applySearchFilter` and `filterSessionsByQuery` both run on a match from the main side is written out twice in `src/switcher/search-filter.ts` (it was twice in `switcher-ui.tsx` too). One shared helper would keep the two from drifting; it is left out of phase 2, which moves statements unchanged.
 - Cleanups deliberately left out of the move commit, each its own small change later:
   - the commented-out retry function, still in `switcher-ui.tsx` above `loadTimes`;
   - `sleep` in `src/switcher/format.ts` has no caller (only the commented-out retry used it);
