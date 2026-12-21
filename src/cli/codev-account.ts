@@ -233,12 +233,16 @@ export function parseCodexOpts(
   return { ok: true, values, flags: set, positional };
 }
 
-/** `codex mcp get codev --json` on `home`: null when the config loads, else why not. */
+/**
+ * `codex mcp list --json` on `home`: null when Codex can load the config,
+ * else why not. Not `mcp get codev`, which also fails once the table is
+ * removed (found in the live test).
+ */
 function validateWithCodex(home: string): string | null {
   const bin = findCodexBinary(process.env);
   if (!bin) return null;
   try {
-    execFileSync(bin, ['mcp', 'get', 'codev', '--json'], {
+    execFileSync(bin, ['mcp', 'list', '--json'], {
       env: codexChildEnv(process.env, home),
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 20000,
@@ -339,7 +343,11 @@ export function runCodexMcpCli(args: string[]): number {
   }
   console.log(`✓ ${cmd === 'install' ? 'Wrote' : 'Removed'} [mcp_servers.codev] in ${tildify(r.file)}`);
   if (r.backup) console.log(`  backup: ${tildify(r.backup)}`);
-  console.log('  New Codex threads of that account pick it up; a running thread keeps its old tool list.');
+  console.log(
+    cmd === 'install'
+      ? '  New Codex threads of that account get the codev tools; a thread already running keeps its tool list.'
+      : '  New Codex threads of that account start without the codev tools.',
+  );
   return 0;
 }
 

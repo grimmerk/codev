@@ -358,8 +358,8 @@ export interface ConfigIo {
   remove: (file: string) => void;
   now: () => Date;
   /**
-   * Ask Codex itself whether the edited file still loads (`codex mcp get
-   * codev --json` on this home). Null: it loads. A string: why it does not.
+   * Ask Codex itself whether the edited file still loads (`codex mcp list
+   * --json` on this home). Null: it loads. A string: why it does not.
    * Absent: no check (no codex binary).
    */
   validate?: (home: string) => string | null;

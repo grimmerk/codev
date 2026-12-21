@@ -1,6 +1,6 @@
 # `codev session send` — plain-text messages between Claude Code and Codex sessions
 
-Status: implemented as a CLI (`codev session send`, `codev session threads`). No UI. Written 2026-12-20.
+Status: implemented as a CLI (`codev session send`, `codev session threads`) and, for Codex, an MCP server (`codev session mcp`, § 7b). No UI. Written 2026-12-20; § 7b added 2026-12-22.
 
 ## Contents
 
@@ -11,11 +11,12 @@ Status: implemented as a CLI (`codev session send`, `codev session threads`). No
 - [5. Delivery into Claude Code](#5-delivery-into-claude-code)
 - [6. Delivery into Codex](#6-delivery-into-codex)
 - [7. Codex → Claude and the Codex sandbox](#7-codex--claude-and-the-codex-sandbox)
+- [7b. The codev MCP server for Codex](#7b-the-codev-mcp-server-for-codex)
 - [8. The envelope](#8-the-envelope)
 - [9. Which Codex account](#9-which-codex-account)
 - [10. Limits and out of scope](#10-limits-and-out-of-scope)
 
-Diagram: **D1** in § 4 shows the two routes a send takes. It is the only diagram.
+Diagrams: **D1** in § 4 shows the two routes a send takes. **D2** in § 7b shows where the MCP server runs, outside the sandbox that blocks the reply command.
 
 ## 1. Summary
 
@@ -41,6 +42,8 @@ The receiver sees one header line saying who sent it and how to answer, then the
 | `turn/start`, `turn/steer`, `codex queue` | The three ways into a Codex thread: start a turn (idle thread), add input to the running turn, queue a message as the next turn (an idle thread starts it at once). `send` uses the last two. |
 | Concord | Get-Concord-AI/concord-mcp (MIT), a coordination framework for coding agents with live messaging. Read, not installed. |
 | open-agent-bridge (OAB) | kevinArgueta96/open-agent-bridge (MIT), a small hub with MCP adapters. Read, not installed. |
+| MCP server | A program Codex starts and calls through tool calls (Model Context Protocol), configured under `[mcp_servers.<name>]` in `$CODEX_HOME/config.toml`. |
+| approval policy | Codex's rule for when to ask the user. `on-request` lets the model ask to leave the sandbox; `granular{sandbox_approval:false, …}` — what a thread in a folder that is not trusted and not a git repository gets — refuses that request without asking. |
 
 ## 3. What was borrowed from Concord and open-agent-bridge
 
@@ -168,7 +171,71 @@ A Codex thread answers by running `codev session send <claude target> "…"` fro
 
 **Chosen: keep the approval.** One approval per reply is visible, safe, and it worked every time. A Codex session started with full access (no sandbox) needs no approval. Not built: an inbox-file fallback (the sandbox can write the workspace, and a Claude hook could drain it), because it needs a hook in the user's Claude settings, which CodeV does not install; and the message would arrive only at the receiver's next hook, not at once.
 
+**Update 2026-12-22: in a folder Codex does not trust, this route does not work at all.** Such a thread gets the approval policy `granular{sandbox_approval:false, …}`, under which Codex refuses the escalation request without asking, so there is nothing to approve. And inside the sandbox `ps` is denied too, so `send` used to report "no running Claude session listens on …" for a session that was running. Both are handled now: a failed process listing is not read as "not running" (the socket is tried, and an `EPERM` says the sandbox blocked it and names the MCP tool), and § 7b gives Codex a route that is not sandboxed.
+
 **`codev` is not on a Codex shell's PATH.** `codev` is a shell function that `~/.zshrc` defines; Codex runs commands in a shell that does not read `~/.zshrc` (measured: `type codev` → `codev not found`), while Claude Code's Bash tool does. So a message **to a Codex thread** carries a reply command with this CLI's absolute path (`ELECTRON_RUN_AS_NODE=1 '<CodeV binary>' '<…>/Resources/cli/codev-session.js' send …`, or `'<node>' '<…>/codev.js' session send …` for the standalone package — `selfSendCommand`). Codex ran that command as given in every live run. A message to a Claude session keeps the short `codev session send …`.
+
+## 7b. The codev MCP server for Codex
+
+**What it is.** `codev session mcp` is a stdio MCP server inside the CodeV CLI. Codex starts it from `$CODEX_HOME/config.toml` and the model calls its tools:
+
+| Tool | Does | Asks? |
+|---|---|---|
+| `send {to, text, steer?, no_reply?}` | `codev session send`, with the calling thread as the sender (so the receiver gets its `codex:…` reply-to) | Pre-approved by the installer |
+| `sessions` | Running Claude Code sessions of every Claude account: title, id, folder, `uds:` address | Never (read-only) |
+| `threads {codex_account?, all?}` | `codev session threads` | Never (read-only) |
+| `whoami` | The calling thread: id, Codex account, home, address, the turn's sandbox mode | Never (read-only) |
+
+**Why it works where the shell command does not.** Codex starts MCP servers as children of its app-server daemon, not inside the command sandbox (measured with a probe server on codex 0.178: it connected a Unix socket in `/tmp` and wrote outside the workspace from a thread in `workspace-write`).
+
+**D2 — where each part runs.** Read top to bottom.
+
+```
+ Codex app-server daemon (one per CODEX_HOME)
+   ├─ thread T (TUI attached) ─ shell commands run in the SANDBOX
+   │     `codev session send …` → socket connect EPERM, ps denied        ✗
+   └─ codev session mcp (child of the daemon, one per thread, NOT sandboxed)
+         ① tools/call send {to, text}, _meta.x-codex-turn-metadata.thread_id = T
+         ② runSendCli with CODEX_THREAD_ID=T, CODEX_HOME=<home>  (§ 4, D1)
+         ③ one line to the Claude session's peer socket                 ✓
+```
+
+**Who is calling.** Every `tools/call` from Codex 0.178 carries the calling thread in `_meta` (`x-codex-turn-metadata.thread_id`, also `threadId`, plus `turn_id` and `sandbox_mode`; captured with a probe server). The server takes the thread from there; the model cannot change it. Codex does not pass `CODEX_HOME` to MCP servers (measured: the server's environment had no `CODEX_*` variable), so the installer writes the home into the server's `env` as `CODEV_CODEX_HOME`; without it, the server asks each known home's daemon which one has the thread loaded. Without `_meta` (another client), the caller is the one non-ephemeral thread of that home whose folder is the server's working folder — Codex starts a thread's servers in its folder — and anything else is refused rather than guessed.
+
+**Lifetime and cost** (measured on 0.178): one server process per thread, started with the thread (in the thread's folder) and stopped with it — SIGTERM about a minute after its last TUI leaves, when the daemon unloads the thread; the same pid answers every call of that thread. Resident memory after `initialize` and two calls: 53–57 MB under `node`, 71–74 MB as the CodeV binary with `ELECTRON_RUN_AS_NODE` (three runs each); 42–47 MB under `node` inside a live Codex thread. So three running Codex threads cost about 0.2 GB. Not reduced yet; the options are in § 10.
+
+**Registration.** `codev account codex mcp install <label>` writes one table into that home's `config.toml`:
+
+```toml
+[mcp_servers.codev]
+# Written by CodeV (codev account codex mcp install): …
+command = "/Applications/CodeV.app/Contents/MacOS/CodeV"
+args = ["/Applications/CodeV.app/Contents/Resources/cli/codev-session.js", "mcp"]
+env = { ELECTRON_RUN_AS_NODE = "1", CODEV_CODEX_HOME = "/Users/<you>/.codex" }
+
+[mcp_servers.codev.tools.send]
+approval_mode = "approve"
+```
+
+- The file is edited as text, never re-emitted by a TOML library: the table and its sub-tables (to the next table header) are replaced in place or appended after one blank line, and every other byte stays. A header-like line inside a multi-line string is not a header. A codev server written in any other form (an inline table, dotted keys under `[mcp_servers]`) is refused. Install then remove gives the file back exactly.
+- Before writing: a copy `config.toml.codev-backup-<UTC time>`. After writing: `codex mcp list --json` on that home; if Codex cannot load the file, the backup goes back (a `config.toml` Codex cannot read stops every Codex session of that home — measured: an unknown `approval_mode` value fails with "failed to load bootstrap configuration").
+- The command names the installed app (the registry's `appPath`, which the app refreshes at each launch), so a test build does not end up in a long-lived config; `--self` names the running CLI instead.
+- **`approval_mode = "approve"`** is the per-tool key Codex 0.178 reads (`auto`, `prompt`, `writes`, `approve`; checked with `codex mcp get`). Measured: a tool with no annotations asked ("Allow the probe MCP server to run tool …? Allow / Allow for this session / Always allow / Cancel") even in a folder that is not trusted, so the prompt *can* appear there (`mcp_elicitations: true`); the read-only tools never asked; and `send`, which says `destructiveHint: false, openWorldHint: false`, did not ask even without the key. The key is kept anyway, so the answer does not depend on how a later Codex reads annotations.
+- A running thread keeps the tool list it started with; new threads get the server.
+
+**The reply hint.** When the receiving Codex home has the server (its `config.toml` has an enabled `[mcp_servers.codev]`), the last line of the envelope (§ 8) names the tool and keeps the command as a fallback: `[to answer: call the codev MCP tool `send` with to="<address>" and your answer as text (without that tool: <command> '<address>' "<your answer>")]`. The server's `initialize` answer also carries a one-paragraph instruction (what a `[codev message …]` turn is, and how to answer it), Concord's idea of saying the standing explanation once.
+
+**Live results** (codex-cli 0.178, a throwaway home logged in to a personal account, a TUI started with no `-a`/`-s` flags in a folder that is neither trusted nor a git repository — the case that failed; the thread's policy was `granular{sandbox_approval:false, …, mcp_elicitations:true}`, sandbox `workspace-write`):
+
+| Case | Result |
+|---|---|
+| Claude → idle Codex thread, "answer me" | Codex called `send` within ~6 s; the answer reached the Claude session; 0 prompts |
+| Claude → busy Codex thread (counting to 120) | Queued; after `DONE` Codex called `send`; the answer arrived; 0 prompts |
+| `whoami`, `threads` from Codex | `identifiedBy: meta`, the right `codex:home=…` address; 0 prompts |
+| Server as the CodeV binary (`ELECTRON_RUN_AS_NODE`), `send` not pre-approved | The answer arrived; 0 prompts |
+| `threads --all` during the TUI's helper thread | Two threads; without `--all` one — the helper is `ephemeral` |
+
+**What it does not do.** No authentication beyond the user's own processes (any process of the user can talk to the same sockets, as before). It does not reach Codex desktop-app threads (§ 10). The `threads` tool lists the registry's homes; a throwaway home that the registry does not list shows up in `whoami` but not in `threads`.
 
 ## 8. The envelope
 
@@ -180,7 +247,7 @@ A Codex thread answers by running `codev session send <claude target> "…"` fro
 
 - `<name>`: a Claude sender's session title (its registration name), `Codex thread <id8> (<label>)`, or `--from-name`. A name is a label, never proof.
 - `<address>`: a Claude sender's `uds:` peer address, or a Codex sender's `codex:<label>/<thread>` (`codex:home=…:<thread>` for an unregistered home). It is passed straight back to `send`.
-- The last line names `codev session send` for a Claude receiver and this CLI's absolute command for a Codex receiver (§ 7).
+- The last line names `codev session send` for a Claude receiver and this CLI's absolute command for a Codex receiver (§ 7) — or, when that Codex home has the codev MCP server, the `send` tool first and the command as a fallback (§ 7b).
 - `--no-reply` adds `· no reply needed` and drops the last line. A terminal sender has no address and says so.
 - The id is the first 8 characters of the message id, which is also Claude's `msg_id` and Codex's `clientUserMessageId`, so a duplicate can be recognised in either transcript.
 
@@ -198,3 +265,4 @@ For a folder target, only the preferred home is searched; for a bare thread, a m
 - Codex desktop-app threads run their own app-server and are not on the daemon; they are not reachable this way (`codex queue` would reach them, but they are not listed).
 - Claude sessions in another permission mode may hold or refuse; the receiving model may also decline a request it judges unsafe (study 2026-12-18).
 - Out of scope now: a CodeV UI, Codex sessions in the Sessions tab, Concord-style claims and hand-offs.
+- The MCP server costs one process per running Codex thread (§ 7b: ~45–75 MB each). Ways to make it lighter, not built: prefer a plain `node` when one is installed (about 18 MB less per thread, but nvm paths change with Node versions); or a tiny launcher that forwards to one shared server per user (one process for all threads, at the cost of a new long-running process and its lifecycle). Exiting when idle was not chosen: whether Codex starts a server again after it exits was not measured, and until it does the thread has no codev tools.
