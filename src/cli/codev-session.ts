@@ -65,6 +65,12 @@ import {
   SEND_USAGE,
   SendDeps,
 } from './session-send';
+import {
+  defaultScheduleDir,
+  DeliveryResult,
+  runScheduledCli,
+  ScheduledSend,
+} from './scheduled-send';
 import { readLastActivity, readLastMessages } from './session-transcript';
 import {
   cdAndResume,
@@ -164,6 +170,11 @@ Usage:
                                      session (title, id or uds: address) or Codex
                                      thread (codex:<label>/<thread>, codex:<folder>) —
                                      see "Sending" below
+  codev session send --at <time> <target> <text…>
+                                     Store the message; the running CodeV app sends
+                                     it at <time> (HH:MM, +30m, ISO) — see "Sending"
+  codev session scheduled [--all] [--cancel <id> | --now <id>]
+                                     Pending scheduled sends; cancel one or send it now
   codev session threads [--codex <label>] [--all]
                                      Running Codex threads of every Codex account,
                                      with the address send takes (--all: also
@@ -393,6 +404,7 @@ const COMMANDS: Record<
   threads: { value: [], bool: [], positional: false, pretty: true },
   // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
   mcp: { value: [], bool: [], positional: false, pretty: false },
+  scheduled: { value: [], bool: [], positional: false, pretty: true },
 };
 COMMANDS.ls = COMMANDS.list;
 
@@ -943,7 +955,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
   }
-  if (cmd === 'send' || cmd === 'threads') {
+  if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
     // message's text is text, which only send's own parser can tell).
     return fail(2, `${cmd} runs asynchronously: call runSendMain`);
@@ -1597,7 +1609,7 @@ export const reachableCodexHomes = (
  * Claude account, `send` applies that account's `defaultCodex`, as a launch
  * of that account would. The rule itself (codexChoiceForLaunch) is shared.
  */
-const callerClaudeLabel = (): string | undefined => {
+export const callerClaudeLabel = (): string | undefined => {
   try {
     const reg = manager.readRegistry();
     const env = process.env.CLAUDE_CONFIG_DIR;
@@ -1635,7 +1647,86 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
   }));
 };
 
-/** `codev session send|threads …` as this process; resolves to the exit status. */
+/**
+ * The real `send` dependencies: resolver, live registrations, Codex homes and
+ * the account rule. `warn` gets the one registry warning, if any.
+ */
+export const buildSendDeps = (
+  warn: (message: string) => void,
+  account?: string,
+  codexReplyCommand?: string | null,
+): SendDeps => {
+  const homes = reachableCodexHomes(warn);
+  // A scheduled message is resolved under the account it was scheduled from.
+  const caller = (): string | undefined => account ?? callerClaudeLabel();
+  const deps = realSendDeps({
+    resolveClaude: resolveClaudeForSend,
+    liveRegistrations: () => liveRegistrations(registryAccounts()),
+    codexHomes: () => homes,
+    preferredHome: (dir) => {
+      let c;
+      try {
+        c = codexChoiceForLaunch(caller(), dir);
+      } catch {
+        return null;
+      }
+      if (!c.account) return null;
+      const home = c.account.home;
+      return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
+    },
+  });
+  // undefined: keep realSendDeps's own value (the CLI); null: no reply command (the app without a shipped CLI).
+  return {
+    ...deps,
+    callerAccount: caller,
+    // The reply hint names the codev MCP tool for a Codex home that has it (§ 7b);
+    // a `ps` that failed (Codex's sandbox) is not read as "not running".
+    codexHasMcp: homeHasCodevMcp,
+    listingFailure: processListingFailure,
+    ...(codexReplyCommand !== undefined ? { codexReplyCommand } : {}),
+  };
+};
+
+/**
+ * Send one stored scheduled message through `runSendCli`, as its creator
+ * would have: the recorded sender, the message's own id, its folder. `deps`
+ * may add the app's background route (`viaBackground`). Never throws.
+ */
+export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Promise<DeliveryResult> => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runSendCli(
+    [...(e.noReply ? ['--no-reply'] : []), '--', e.target, e.text],
+    {
+      ...deps,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      cwd: () => e.cwd || deps.cwd(),
+      // A text that is exactly `-` reads "stdin": hand it the stored text.
+      readStdin: async () => e.text,
+    },
+    { sender: e.sender, messageId: e.id, allowSelf: true },
+  );
+  const pick = (lines: string[], field: string): string => {
+    for (const l of lines) {
+      try {
+        const o = JSON.parse(l) as Record<string, unknown>;
+        if (typeof o[field] === 'string') return o[field] as string;
+      } catch {
+        // not JSON
+      }
+    }
+    return lines.join(' ').trim();
+  };
+  if (code === 0) {
+    const route = pick(out, 'route');
+    return { ok: true, detail: `${route}: ${pick(out, 'note')}` };
+  }
+  return { ok: false, detail: pick(err, 'error') || `send exited with ${code}` };
+};
+
+/** `codev session send|threads|scheduled …` as this process; resolves to the exit status. */
+/** `codev session send|threads|scheduled …` as this process; resolves to the exit status. */
 export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promise<number> => {
   const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
   const cmd = args.shift();
@@ -1646,28 +1737,22 @@ export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promi
   const pretty = parsed
     ? 'pretty' in parsed && parsed.pretty
     : args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--pretty');
-  const homes = reachableCodexHomes((m) =>
+  const deps = buildSendDeps((m) =>
     process.stderr.write((pretty ? m : JSON.stringify({ warning: m })) + '\n'),
   );
-  const deps = realSendDeps({
-    resolveClaude: resolveClaudeForSend,
-    liveRegistrations: () => liveRegistrations(registryAccounts()),
-    codexHomes: () => homes,
-    preferredHome: (dir) => {
-      let c;
-      try {
-        c = codexChoiceForLaunch(callerClaudeLabel(), dir);
-      } catch {
-        return null;
-      }
-      if (!c.account) return null;
-      const home = c.account.home;
-      return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
-    },
-  });
-  deps.codexHasMcp = homeHasCodevMcp;
-  deps.listingFailure = processListingFailure;
+  // The MCP server runs this in-process with its output captured.
   Object.assign(deps, over);
+  if (cmd === 'scheduled') {
+    return runScheduledCli(args, {
+      out: deps.out,
+      err: deps.err,
+      dir: defaultScheduleDir(),
+      now: () => new Date(),
+      // From the CLI: the peer socket for a Claude session, `codex queue`
+      // for a thread. Only the app has the background (hidden resume) route.
+      deliver: (e) => deliverScheduledWith(e, deps),
+    });
+  }
   return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
 };
 
@@ -1772,7 +1857,7 @@ export const runSessionMain = (argv: string[]): number => {
     );
     return 0;
   }
-  if (sub === 'send' || sub === 'threads') {
+  if (sub === 'send' || sub === 'threads' || sub === 'scheduled') {
     runSendMain(argv).then(
       (c) => {
         process.exitCode = c;

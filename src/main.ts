@@ -135,7 +135,11 @@ import {
 import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
-import { codevPtyAccess, setReplyDeps } from './session-reply';
+import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
+import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { selfSendCommand } from './cli/session-send';
+import { scheduleDir } from './cli/scheduled-send';
+import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { createReplyDeps } from './session-reply-deps';
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
@@ -1516,6 +1520,32 @@ const trayToggleEvtHandler = async () => {
 (async () => {
   if (!gotInstanceLock) return;
   await app.whenReady();
+
+  // Scheduled sends (`codev session send --at`): send what is due, and what
+  // fell due while CodeV was not running (scheduled-send-runner.ts). The
+  // store is this instance's own (a test instance never sends grimmer's).
+  // The app's own argv names no script, so a Codex receiver's reply hint is
+  // built from the CLI this app ships (Resources/cli), run through its binary.
+  const shippedCli = path.join(process.resourcesPath || '', 'cli', 'codev-session.js');
+  // Not in a Mac App Store build, where ELECTRON_RUN_AS_NODE is unsupported.
+  const codexReply = app.isPackaged && !process.mas && require('fs').existsSync(shippedCli)
+    ? selfSendCommand([process.execPath, shippedCli], process.execPath, true)
+    : null;
+  try {
+    startScheduledSendRunner({
+      dir: scheduleDir(process.env, os.homedir()),
+      instance: INSTANCE_NAME,
+      deliver: (e) => {
+        const reply = getReplyDeps();
+        return deliverScheduledWith(e, {
+          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account, codexReply),
+          ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
+        });
+      },
+    });
+  } catch (err) {
+    console.error('[scheduled-send] not started:', (err as Error).message);
+  }
 
   // Load app mode setting early (before window creation)
   appMode = ((await settings.get('app-mode')) as 'normal' | 'menubar') || 'normal';

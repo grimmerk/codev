@@ -632,6 +632,9 @@ const sendBackground = async (
 
 let configured: ReplyDeps | null = null;
 
+/** The installed dependencies (the scheduled-send runner reuses the background route). */
+export const getReplyDeps = (): ReplyDeps | null => configured;
+
 /** main.ts installs the real dependencies once at startup. */
 export const setReplyDeps = (deps: ReplyDeps): void => {
   configured = deps;
