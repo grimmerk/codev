@@ -79,8 +79,11 @@ describe('parseAt', () => {
     process.env.TZ = 'America/New_York';
     try {
       // 14 Mar 2027 02:00-03:00 does not exist in New York; at 04:00, 02:30 means tomorrow 02:30.
-      const at = (parseAt('02:30', new Date(2027, 2, 14, 4, 0)) as { at: Date }).at;
-      expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([15, 2, 30]);
+      const at = (parseAt('02:30', new Date(2027, 2, 14, 4, 0)) as { at: Date })
+        .at;
+      expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([
+        15, 2, 30,
+      ]);
     } finally {
       if (tz === undefined) delete process.env.TZ;
       else process.env.TZ = tz;
@@ -88,15 +91,21 @@ describe('parseAt', () => {
   });
 
   it('relative minutes and hours', () => {
-    expect((parseAt('+30m', now) as { at: Date }).at.getTime() - now.getTime()).toBe(30 * 60000);
-    expect((parseAt('+2h', now) as { at: Date }).at.getTime() - now.getTime()).toBe(2 * 3600000);
+    expect(
+      (parseAt('+30m', now) as { at: Date }).at.getTime() - now.getTime(),
+    ).toBe(30 * 60000);
+    expect(
+      (parseAt('+2h', now) as { at: Date }).at.getTime() - now.getTime(),
+    ).toBe(2 * 3600000);
     expect(parseAt('+0m', now)).toHaveProperty('error');
   });
 
   it('ISO: local without an offset, exact with Z or ±HH:MM; past is refused', () => {
     const local = parseAt('2026-12-22T11:33', now) as { at: Date };
     expect(local.at.getTime()).toBe(new Date(2026, 11, 22, 11, 33).getTime());
-    expect((parseAt('2026-12-22 11:33', now) as { at: Date }).at.getTime()).toBe(local.at.getTime());
+    expect(
+      (parseAt('2026-12-22 11:33', now) as { at: Date }).at.getTime(),
+    ).toBe(local.at.getTime());
     const z = parseAt('2030-01-01T00:00:00Z', now) as { at: Date };
     expect(z.at.toISOString()).toBe('2030-01-01T00:00:00.000Z');
     const off = parseAt('2030-01-01T11:33+08:00', now) as { at: Date };
@@ -108,11 +117,21 @@ describe('parseAt', () => {
     expect(parseAt('2027-02-30T10:00', now)).toHaveProperty('error');
     expect(parseAt('2027-04-31T10:00', now)).toHaveProperty('error');
     expect(parseAt('2027-01-01T24:00', now)).toHaveProperty('error');
-    expect((parseAt('2028-02-29T10:00', now) as { at: Date }).at.getDate()).toBe(29);
+    expect(
+      (parseAt('2028-02-29T10:00', now) as { at: Date }).at.getDate(),
+    ).toBe(29);
   });
 
   it('refuses anything else', () => {
-    for (const bad of ['', 'tomorrow', '25:00', '11:3', '+5d', '2026-13-01T00:00', 'now']) {
+    for (const bad of [
+      '',
+      'tomorrow',
+      '25:00',
+      '11:3',
+      '+5d',
+      '2026-13-01T00:00',
+      'now',
+    ]) {
       expect(parseAt(bad, now)).toHaveProperty('error');
     }
   });
@@ -135,7 +154,9 @@ describe('scheduleDir', () => {
     const home = '/Users/x';
     for (const name of [undefined, '', '  ', 'test', 'a-1', 'z9']) {
       const env = { CODEV_INSTANCE: name };
-      expect(scheduleDir(env, home)).toBe(path.join(configDir(home, instanceName(env)), 'scheduled-sends'));
+      expect(scheduleDir(env, home)).toBe(
+        path.join(configDir(home, instanceName(env)), 'scheduled-sends'),
+      );
     }
   });
   it('refuses an unusable instance name, as instance.ts does, instead of the real store', () => {
@@ -145,7 +166,12 @@ describe('scheduleDir', () => {
     }
   });
   it('CODEV_SCHEDULE_DIR wins', () => {
-    expect(scheduleDir({ CODEV_SCHEDULE_DIR: '/tmp/s', CODEV_INSTANCE: 'test' }, '/Users/x')).toBe('/tmp/s');
+    expect(
+      scheduleDir(
+        { CODEV_SCHEDULE_DIR: '/tmp/s', CODEV_INSTANCE: 'test' },
+        '/Users/x',
+      ),
+    ).toBe('/tmp/s');
   });
 });
 
@@ -162,7 +188,10 @@ describe('the store', () => {
     addScheduled(dir, e);
     fs.writeFileSync(path.join(dir, 'pending', `.${e.id}.json.1.ab.tmp`), '{');
     fs.writeFileSync(path.join(dir, 'pending', 'junk.json'), 'not json');
-    fs.writeFileSync(path.join(dir, 'pending', `${uuid()}.json`), JSON.stringify(e));
+    fs.writeFileSync(
+      path.join(dir, 'pending', `${uuid()}.json`),
+      JSON.stringify(e),
+    );
     expect(listPending(dir).map((x) => x.id)).toEqual([e.id]);
   });
 
@@ -179,7 +208,10 @@ describe('the store', () => {
     addScheduled(dir, e);
     expect(cancelScheduled(dir, e.id)).toBe(true);
     expect(listPending(dir)).toEqual([]);
-    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({ id: e.id, outcome: 'cancelled' });
+    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({
+      id: e.id,
+      outcome: 'cancelled',
+    });
   });
 
   it('one pending message per key', () => {
@@ -189,9 +221,19 @@ describe('the store', () => {
     addScheduled(dir, a);
     addScheduled(dir, other);
     addScheduled(dir, b);
-    expect(replaceKeyed(dir, 'qg:s1', b.id)).toEqual({ cancelled: [a.id], kept: b.id });
-    expect(listPending(dir).map((x) => x.id).sort()).toEqual([other.id, b.id].sort());
-    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({ id: a.id, outcome: 'cancelled' });
+    expect(replaceKeyed(dir, 'qg:s1', b.id)).toEqual({
+      cancelled: [a.id],
+      kept: b.id,
+    });
+    expect(
+      listPending(dir)
+        .map((x) => x.id)
+        .sort(),
+    ).toEqual([other.id, b.id].sort());
+    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({
+      id: a.id,
+      outcome: 'cancelled',
+    });
   });
 
   it('two schedulers racing on one key: the newest survives, never none', () => {
@@ -216,7 +258,10 @@ describe('the store', () => {
       { ...entry(), noReply: 'no' },
       { ...entry(), cwd: undefined },
     ]) {
-      fs.writeFileSync(path.join(dir, 'pending', `${bad.id}.json`), JSON.stringify(bad));
+      fs.writeFileSync(
+        path.join(dir, 'pending', `${bad.id}.json`),
+        JSON.stringify(bad),
+      );
     }
     expect(listPending(dir).map((e) => e.id)).toEqual([good.id]);
   });
@@ -252,7 +297,10 @@ describe('the store', () => {
     fs.mkdirSync(path.join(dir, 'done'));
     fs.chmodSync(path.join(dir, 'done'), 0o500);
     try {
-      const rec = await deliverClaimed(dir, mine, async () => ({ ok: true, detail: 'claude-peer: written' }));
+      const rec = await deliverClaimed(dir, mine, async () => ({
+        ok: true,
+        detail: 'claude-peer: written',
+      }));
       expect(rec.outcome).toBe('sent');
       expect(rec.detail).toContain('could not be recorded');
     } finally {
@@ -261,7 +309,10 @@ describe('the store', () => {
   });
 
   it('findById takes a unique prefix', () => {
-    const list = [entry({ id: 'abcd1111-0000-4000-8000-000000000001' }), entry({ id: 'abcd2222-0000-4000-8000-000000000002' })];
+    const list = [
+      entry({ id: 'abcd1111-0000-4000-8000-000000000001' }),
+      entry({ id: 'abcd2222-0000-4000-8000-000000000002' }),
+    ];
     expect(findById(list, 'abcd1')).toMatchObject({ entry: list[0] });
     expect(findById(list, 'abcd')).toMatchObject({ code: 2 });
     expect(findById(list, 'ffff')).toMatchObject({ code: 1 });
@@ -274,8 +325,19 @@ describe('concurrent writers (separate processes)', () => {
   const MOD = path.join(__dirname, 'scheduled-send.ts');
   const run = (script: string, args: string[]): Promise<string> =>
     new Promise((resolve, reject) => {
-      execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', '-e', script, MOD, ...args],
-        { timeout: 30000 }, (e, out) => (e ? reject(e) : resolve(out)));
+      execFile(
+        process.execPath,
+        [
+          '--experimental-strip-types',
+          '--no-warnings',
+          '-e',
+          script,
+          MOD,
+          ...args,
+        ],
+        { timeout: 30000 },
+        (e, out) => (e ? reject(e) : resolve(out)),
+      );
     });
 
   it('adds from 8 processes all land, whole', async () => {
@@ -283,10 +345,16 @@ describe('concurrent writers (separate processes)', () => {
       for (let i = 0; i < 25; i++) { const id = 'bbbbbbbb-0000-4000-8000-' + (Number(p) * 1000 + i).toString(16).padStart(12, '0');
         m.addScheduled(dir, { v: 1, id, target: 't', text: 'x'.repeat(2000), dueAt: '2026-12-22T00:00:00Z', createdAt: '', creator: 'p' + p,
           sender: { kind: 'terminal', name: 'p', replyTo: null }, noReply: true, cwd: '/' }); }`;
-    await Promise.all([...Array(8).keys()].map((p) => run(script, [dir, String(p)])));
+    await Promise.all(
+      [...Array(8).keys()].map((p) => run(script, [dir, String(p)])),
+    );
     const all = listPending(dir);
     expect(all).toHaveLength(200);
-    expect(fs.readdirSync(path.join(dir, 'pending')).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    expect(
+      fs
+        .readdirSync(path.join(dir, 'pending'))
+        .filter((f) => f.endsWith('.tmp')),
+    ).toEqual([]);
   });
 
   it('claims from 8 processes over the same 40 messages: each claimed exactly once', async () => {
@@ -298,7 +366,9 @@ describe('concurrent writers (separate processes)', () => {
     }
     const script = `const m = require(process.argv[1]); const dir = process.argv[2]; const got = [];
       for (const id of process.argv.slice(3)) { if (m.claim(dir, id)) got.push(id); } console.log(JSON.stringify(got));`;
-    const outs = await Promise.all([...Array(8).keys()].map(() => run(script, [dir, ...ids])));
+    const outs = await Promise.all(
+      [...Array(8).keys()].map(() => run(script, [dir, ...ids])),
+    );
     const claimed = outs.flatMap((o) => JSON.parse(o) as string[]);
     expect(claimed.sort()).toEqual([...ids].sort());
     expect(listPending(dir)).toEqual([]);
@@ -314,10 +384,14 @@ describe('fireDue', () => {
     const old = entry({ dueAt: '2026-12-20T03:00:00.000Z' });
     for (const e of [due1, due0, future, old]) addScheduled(dir, e);
     const sent: string[] = [];
-    const done = await fireDue(dir, () => now, async (e) => {
-      sent.push(e.id);
-      return { ok: true, detail: 'claude-peer: written' };
-    });
+    const done = await fireDue(
+      dir,
+      () => now,
+      async (e) => {
+        sent.push(e.id);
+        return { ok: true, detail: 'claude-peer: written' };
+      },
+    );
     expect(sent).toEqual([due0.id, due1.id]);
     expect(done.map((d) => [d.id, d.outcome])).toEqual([
       [old.id, 'expired'],
@@ -336,7 +410,10 @@ describe('fireDue', () => {
       await new Promise((r) => setTimeout(r, 20));
       return { ok: true, detail: 'ok' };
     };
-    await Promise.all([fireDue(dir, () => now, deliver), fireDue(dir, () => now, deliver)]);
+    await Promise.all([
+      fireDue(dir, () => now, deliver),
+      fireDue(dir, () => now, deliver),
+    ]);
     await fireDue(dir, () => now, deliver);
     expect(calls).toBe(1);
   });
@@ -365,10 +442,15 @@ describe('fireDue', () => {
     const b = entry({ dueAt: '2026-12-22T03:34:00.000Z' });
     addScheduled(dir, a);
     addScheduled(dir, b);
-    const done = await fireDue(dir, () => now, async (e) => {
-      if (e.id === a.id) return { ok: false, detail: 'send: "game" is not running' };
-      throw new Error('boom');
-    });
+    const done = await fireDue(
+      dir,
+      () => now,
+      async (e) => {
+        if (e.id === a.id)
+          return { ok: false, detail: 'send: "game" is not running' };
+        throw new Error('boom');
+      },
+    );
     expect(done.map((d) => [d.outcome, d.detail])).toEqual([
       ['failed', 'send: "game" is not running'],
       ['failed', 'boom'],
@@ -382,9 +464,18 @@ describe('fireDue', () => {
     claim(dir, e.id);
     const f = path.join(dir, 'sending', `${e.id}.json`);
     const t = Date.now();
-    expect(closeStaleClaims(dir, new Date(t + STALE_CLAIM_MS - 5000))).toEqual([]);
-    expect(closeStaleClaims(dir, new Date(fs.statSync(f).mtimeMs + STALE_CLAIM_MS + 1))).toEqual([e.id]);
-    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({ outcome: 'unknown' });
+    expect(closeStaleClaims(dir, new Date(t + STALE_CLAIM_MS - 5000))).toEqual(
+      [],
+    );
+    expect(
+      closeStaleClaims(
+        dir,
+        new Date(fs.statSync(f).mtimeMs + STALE_CLAIM_MS + 1),
+      ),
+    ).toEqual([e.id]);
+    expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({
+      outcome: 'unknown',
+    });
   });
 });
 
@@ -392,7 +483,12 @@ describe('codev session scheduled', () => {
   const io = () => {
     const out: string[] = [];
     const err: string[] = [];
-    return { out, err, o: (l: string) => out.push(l), e: (l: string) => err.push(l) };
+    return {
+      out,
+      err,
+      o: (l: string) => out.push(l),
+      e: (l: string) => err.push(l),
+    };
   };
   const now = () => new Date('2026-12-22T01:00:00.000Z');
 
@@ -400,12 +496,34 @@ describe('codev session scheduled', () => {
     const e = entry({ creator: 'quiet-guard' });
     addScheduled(dir, e);
     const x = io();
-    expect(await runScheduledCli([], { out: x.o, err: x.e, dir, now, deliver: async () => ({ ok: true, detail: '' }) })).toBe(0);
+    expect(
+      await runScheduledCli([], {
+        out: x.o,
+        err: x.e,
+        dir,
+        now,
+        deliver: async () => ({ ok: true, detail: '' }),
+      }),
+    ).toBe(0);
     const j = JSON.parse(x.out[0]);
-    expect(j.pending).toEqual([expect.objectContaining({ id: e.id, target: 'game', creator: 'quiet-guard', text: 'hello', dueAt: e.dueAt })]);
+    expect(j.pending).toEqual([
+      expect.objectContaining({
+        id: e.id,
+        target: 'game',
+        creator: 'quiet-guard',
+        text: 'hello',
+        dueAt: e.dueAt,
+      }),
+    ]);
     expect(j.runner).toEqual({ running: false, lastTick: null });
     const p = io();
-    await runScheduledCli(['--pretty'], { out: p.o, err: p.e, dir, now, deliver: async () => ({ ok: true, detail: '' }) });
+    await runScheduledCli(['--pretty'], {
+      out: p.o,
+      err: p.e,
+      dir,
+      now,
+      deliver: async () => ({ ok: true, detail: '' }),
+    });
     expect(p.out.join('\n')).toContain('No CodeV is firing scheduled sends');
   });
 
@@ -413,7 +531,13 @@ describe('codev session scheduled', () => {
     const e = entry();
     addScheduled(dir, e);
     const x = io();
-    const deps = { out: x.o, err: x.e, dir, now, deliver: async () => ({ ok: true, detail: '' }) };
+    const deps = {
+      out: x.o,
+      err: x.e,
+      dir,
+      now,
+      deliver: async () => ({ ok: true, detail: '' }),
+    };
     expect(await runScheduledCli(['--cancel', e.id.slice(0, 8)], deps)).toBe(0);
     expect(await runScheduledCli(['--cancel', e.id.slice(0, 8)], deps)).toBe(1);
     expect(listState<DoneRecord>(dir, 'done')[0].outcome).toBe('cancelled');
@@ -426,22 +550,44 @@ describe('codev session scheduled', () => {
     addScheduled(dir, f);
     const got: ScheduledSend[] = [];
     const x = io();
-    const ok = { out: x.o, err: x.e, dir, now, deliver: async (s: ScheduledSend) => (got.push(s), { ok: true, detail: 'claude-peer: written' }) };
+    const ok = {
+      out: x.o,
+      err: x.e,
+      dir,
+      now,
+      deliver: async (s: ScheduledSend) => (
+        got.push(s),
+        { ok: true, detail: 'claude-peer: written' }
+      ),
+    };
     expect(await runScheduledCli(['--now', e.id], ok)).toBe(0);
     expect(got).toEqual([e]);
-    const bad = { ...ok, deliver: async () => ({ ok: false, detail: 'not running' }) };
+    const bad = {
+      ...ok,
+      deliver: async () => ({ ok: false, detail: 'not running' }),
+    };
     expect(await runScheduledCli(['--now', f.id], bad)).toBe(1);
-    const done = Object.fromEntries(listState<DoneRecord>(dir, 'done').map((d) => [d.id, d.outcome]));
+    const done = Object.fromEntries(
+      listState<DoneRecord>(dir, 'done').map((d) => [d.id, d.outcome]),
+    );
     expect(done).toEqual({ [e.id]: 'sent', [f.id]: 'failed' });
     expect(listPending(dir)).toEqual([]);
   });
 
   it('bad usage exits 2', async () => {
     const x = io();
-    const deps = { out: x.o, err: x.e, dir, now, deliver: async () => ({ ok: true, detail: '' }) };
+    const deps = {
+      out: x.o,
+      err: x.e,
+      dir,
+      now,
+      deliver: async () => ({ ok: true, detail: '' }),
+    };
     expect(await runScheduledCli(['--cancel'], deps)).toBe(2);
     expect(await runScheduledCli(['--bogus'], deps)).toBe(2);
-    expect(await runScheduledCli(['--cancel', 'abcd', '--now', 'abcd'], deps)).toBe(2);
+    expect(
+      await runScheduledCli(['--cancel', 'abcd', '--now', 'abcd'], deps),
+    ).toBe(2);
     const e = entry();
     addScheduled(dir, e);
     expect(await runScheduledCli(['--all', '--cancel', e.id], deps)).toBe(2);

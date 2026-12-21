@@ -81,7 +81,8 @@ export interface DoneRecord extends ScheduledSend {
 
 const HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const REL_RE = /^\+(\d{1,5})(m|h)$/;
-const ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+const ISO_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
 
 /**
  * When `--at <raw>` is due, relative to `now`. Forms:
@@ -90,7 +91,10 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[
  *   YYYY-MM-DDTHH:MM[:SS] local time, or with Z / ±HH:MM (a space for T works too)
  * A time that has already passed is refused (HH:MM never is). Pure.
  */
-export const parseAt = (raw: string, now: Date): { at: Date } | { error: string } => {
+export const parseAt = (
+  raw: string,
+  now: Date,
+): { at: Date } | { error: string } => {
   const s = (raw || '').trim();
   const hm = HHMM_RE.exec(s);
   if (hm) {
@@ -109,7 +113,9 @@ export const parseAt = (raw: string, now: Date): { at: Date } | { error: string 
   if (rel) {
     const n = Number(rel[1]);
     if (n === 0) return { error: `--at ${s}: give a positive amount` };
-    return { at: new Date(now.getTime() + n * (rel[2] === 'h' ? 3600000 : 60000)) };
+    return {
+      at: new Date(now.getTime() + n * (rel[2] === 'h' ? 3600000 : 60000)),
+    };
   }
   if (ISO_RE.test(s)) {
     const t = Date.parse(s.replace(' ', 'T'));
@@ -117,17 +123,30 @@ export const parseAt = (raw: string, now: Date): { at: Date } | { error: string 
     const [y, mo, d] = s.slice(0, 10).split('-').map(Number);
     const [hh, mi] = s.slice(11, 16).split(':').map(Number);
     const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-    if (Number.isNaN(t) || mo < 1 || mo > 12 || d < 1 || d > days || hh > 23 || mi > 59) {
+    if (
+      Number.isNaN(t) ||
+      mo < 1 ||
+      mo > 12 ||
+      d < 1 ||
+      d > days ||
+      hh > 23 ||
+      mi > 59
+    ) {
       return { error: `--at ${s}: not a valid date and time` };
     }
     if (t <= now.getTime()) return { error: `--at ${s}: that time has passed` };
     return { at: new Date(t) };
   }
-  return { error: `--at ${s || '""'}: write HH:MM, +<n>m, +<n>h or an ISO date-time (2026-12-22T11:33, Z or +08:00 allowed)` };
+  return {
+    error: `--at ${s || '""'}: write HH:MM, +<n>m, +<n>h or an ISO date-time (2026-12-22T11:33, Z or +08:00 allowed)`,
+  };
 };
 
 /** What to do with a pending message now. Pure. */
-export const dueState = (dueAt: string, now: Date): 'wait' | 'send' | 'expired' => {
+export const dueState = (
+  dueAt: string,
+  now: Date,
+): 'wait' | 'send' | 'expired' => {
   const t = Date.parse(dueAt);
   if (Number.isNaN(t)) return 'expired';
   const late = now.getTime() - t;
@@ -147,17 +166,25 @@ const INSTANCE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
  * CODEV_INSTANCE rather than falling back to the real store, as instance.ts
  * does. Pure.
  */
-export const scheduleDir = (env: Record<string, string | undefined>, home: string): string => {
+export const scheduleDir = (
+  env: Record<string, string | undefined>,
+  home: string,
+): string => {
   const set = env.CODEV_SCHEDULE_DIR;
   if (set && set.trim()) return path.resolve(set.trim());
   const raw = env.CODEV_INSTANCE;
-  if (raw === undefined || raw.trim() === '') return path.join(home, '.config', 'codev', 'scheduled-sends');
+  if (raw === undefined || raw.trim() === '')
+    return path.join(home, '.config', 'codev', 'scheduled-sends');
   const name = raw.trim();
-  if (!INSTANCE_NAME_RE.test(name)) throw new Error(`CODEV_INSTANCE=${JSON.stringify(raw)} is not a valid instance name`);
+  if (!INSTANCE_NAME_RE.test(name))
+    throw new Error(
+      `CODEV_INSTANCE=${JSON.stringify(raw)} is not a valid instance name`,
+    );
   return path.join(home, '.config', `codev-${name}`, 'scheduled-sends');
 };
 
-export const defaultScheduleDir = (): string => scheduleDir(process.env, os.homedir());
+export const defaultScheduleDir = (): string =>
+  scheduleDir(process.env, os.homedir());
 
 // ---------------------------------------------------------------------------
 // The store
@@ -165,9 +192,13 @@ export const defaultScheduleDir = (): string => scheduleDir(process.env, os.home
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const sub = (dir: string, state: 'pending' | 'sending' | 'done') => path.join(dir, state);
-const fileOf = (dir: string, state: 'pending' | 'sending' | 'done', id: string) =>
-  path.join(sub(dir, state), `${id}.json`);
+const sub = (dir: string, state: 'pending' | 'sending' | 'done') =>
+  path.join(dir, state);
+const fileOf = (
+  dir: string,
+  state: 'pending' | 'sending' | 'done',
+  id: string,
+) => path.join(sub(dir, state), `${id}.json`);
 
 /** Write `obj` to `file` atomically: a temporary name in the same folder, then rename. */
 export const writeJsonAtomic = (file: string, obj: unknown): void => {
@@ -204,12 +235,21 @@ const isEntry = (o: unknown): o is ScheduledSend => {
   if (!e || typeof e !== 'object') return false;
   const s = e.sender as Sender | undefined;
   return (
-    typeof e.id === 'string' && ID_RE.test(e.id) &&
-    typeof e.target === 'string' && typeof e.text === 'string' && typeof e.dueAt === 'string' &&
-    typeof e.createdAt === 'string' && typeof e.creator === 'string' && typeof e.cwd === 'string' &&
-    typeof e.noReply === 'boolean' && (e.key === undefined || typeof e.key === 'string') &&
+    typeof e.id === 'string' &&
+    ID_RE.test(e.id) &&
+    typeof e.target === 'string' &&
+    typeof e.text === 'string' &&
+    typeof e.dueAt === 'string' &&
+    typeof e.createdAt === 'string' &&
+    typeof e.creator === 'string' &&
+    typeof e.cwd === 'string' &&
+    typeof e.noReply === 'boolean' &&
+    (e.key === undefined || typeof e.key === 'string') &&
     (e.account === undefined || typeof e.account === 'string') &&
-    !!s && typeof s === 'object' && SENDER_KINDS.includes(s.kind) && typeof s.name === 'string' &&
+    !!s &&
+    typeof s === 'object' &&
+    SENDER_KINDS.includes(s.kind) &&
+    typeof s.name === 'string' &&
     (s.replyTo === null || typeof s.replyTo === 'string')
   );
 };
@@ -231,10 +271,13 @@ export const listState = <T extends ScheduledSend = ScheduledSend>(
     const o = readJson<T>(path.join(sub(dir, state), n));
     if (isEntry(o) && `${o.id}.json` === n) out.push(o);
   }
-  return out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));
+  return out.sort(
+    (a, b) => a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id),
+  );
 };
 
-export const listPending = (dir: string): ScheduledSend[] => listState(dir, 'pending');
+export const listPending = (dir: string): ScheduledSend[] =>
+  listState(dir, 'pending');
 
 /** Store a new pending message. */
 export const addScheduled = (dir: string, entry: ScheduledSend): void => {
@@ -267,24 +310,49 @@ export const claim = (dir: string, id: string): ScheduledSend | null => {
   if (isEntry(entry)) return entry;
   // Claimed but unreadable: close it so it does not sit in sending/.
   writeJsonAtomic(fileOf(dir, 'done', id), {
-    v: 1, id, target: '', text: '', dueAt: '', createdAt: '', creator: '', noReply: true, cwd: '',
+    v: 1,
+    id,
+    target: '',
+    text: '',
+    dueAt: '',
+    createdAt: '',
+    creator: '',
+    noReply: true,
+    cwd: '',
     sender: { kind: 'terminal', name: '', replyTo: null },
-    outcome: 'failed', finishedAt: new Date().toISOString(), detail: 'the stored file could not be read',
+    outcome: 'failed',
+    finishedAt: new Date().toISOString(),
+    detail: 'the stored file could not be read',
   });
   fs.rmSync(to, { force: true });
   return null;
 };
 
 /** Close a claimed message with its outcome. */
-export const finish = (dir: string, entry: ScheduledSend, outcome: Outcome, detail: string, now = new Date()): DoneRecord => {
-  const rec: DoneRecord = { ...entry, outcome, finishedAt: now.toISOString(), detail };
+export const finish = (
+  dir: string,
+  entry: ScheduledSend,
+  outcome: Outcome,
+  detail: string,
+  now = new Date(),
+): DoneRecord => {
+  const rec: DoneRecord = {
+    ...entry,
+    outcome,
+    finishedAt: now.toISOString(),
+    detail,
+  };
   writeJsonAtomic(fileOf(dir, 'done', entry.id), rec);
   fs.rmSync(fileOf(dir, 'sending', entry.id), { force: true });
   return rec;
 };
 
 /** Cancel a pending message. False when it is not pending any more. */
-export const cancelScheduled = (dir: string, id: string, why = 'cancelled'): boolean => {
+export const cancelScheduled = (
+  dir: string,
+  id: string,
+  why = 'cancelled',
+): boolean => {
   const e = claim(dir, id);
   if (!e) return false;
   finish(dir, e, 'cancelled', why);
@@ -299,10 +367,16 @@ export const findById = (
   idOrPrefix: string,
 ): { entry: ScheduledSend } | { error: string; code: 1 | 2 } => {
   const q = idOrPrefix.trim().toLowerCase();
-  if (!/^[0-9a-f-]{4,36}$/.test(q)) return { error: `"${idOrPrefix}" is not an id or id prefix`, code: 2 };
+  if (!/^[0-9a-f-]{4,36}$/.test(q))
+    return { error: `"${idOrPrefix}" is not an id or id prefix`, code: 2 };
   const hits = list.filter((e) => e.id.startsWith(q));
-  if (hits.length === 0) return { error: `no pending scheduled send ${idOrPrefix}`, code: 1 };
-  if (hits.length > 1) return { error: `${hits.length} pending scheduled sends start with ${idOrPrefix}; give more of the id`, code: 2 };
+  if (hits.length === 0)
+    return { error: `no pending scheduled send ${idOrPrefix}`, code: 1 };
+  if (hits.length > 1)
+    return {
+      error: `${hits.length} pending scheduled sends start with ${idOrPrefix}; give more of the id`,
+      code: 2,
+    };
   return { entry: hits[0] };
 };
 
@@ -313,16 +387,29 @@ export const findById = (
  * other and leave none: both cancel the older. `kept` is the survivor —
  * not `myId` when a newer one with the same key appeared meanwhile.
  */
-export const replaceKeyed = (dir: string, key: string, myId: string): { cancelled: string[]; kept: string } => {
+export const replaceKeyed = (
+  dir: string,
+  key: string,
+  myId: string,
+): { cancelled: string[]; kept: string } => {
   const same = listPending(dir).filter((e) => e.key === key);
   const newest = same.reduce<ScheduledSend | null>(
-    (best, e) => (!best || e.createdAt > best.createdAt || (e.createdAt === best.createdAt && e.id > best.id) ? e : best),
+    (best, e) =>
+      !best ||
+      e.createdAt > best.createdAt ||
+      (e.createdAt === best.createdAt && e.id > best.id)
+        ? e
+        : best,
     null,
   );
   const kept = newest ? newest.id : myId;
   const cancelled: string[] = [];
   for (const e of same) {
-    if (e.id !== kept && cancelScheduled(dir, e.id, `replaced by ${kept.slice(0, 8)}`)) cancelled.push(e.id);
+    if (
+      e.id !== kept &&
+      cancelScheduled(dir, e.id, `replaced by ${kept.slice(0, 8)}`)
+    )
+      cancelled.push(e.id);
   }
   return { cancelled, kept };
 };
@@ -358,7 +445,13 @@ export const closeStaleClaims = (dir: string, now: Date): string[] => {
         fs.rmSync(fileOf(dir, 'sending', e.id), { force: true });
         continue;
       }
-      finish(dir, e, 'unknown', 'the process sending it stopped before recording the result; not resent (it may have arrived)', now);
+      finish(
+        dir,
+        e,
+        'unknown',
+        'the process sending it stopped before recording the result; not resent (it may have arrived)',
+        now,
+      );
       out.push(e.id);
     }
   }
@@ -395,8 +488,15 @@ export const fireDue = async (
     const mine = claim(dir, e.id);
     if (!mine) continue; // another process has it
     if (st === 'expired') {
-      done.push(finish(dir, mine, 'expired',
-        `not sent: more than ${MAX_LATE_MS / 3600000} h overdue when CodeV next looked (it was not running at ${mine.dueAt})`, now()));
+      done.push(
+        finish(
+          dir,
+          mine,
+          'expired',
+          `not sent: more than ${MAX_LATE_MS / 3600000} h overdue when CodeV next looked (it was not running at ${mine.dueAt})`,
+          now(),
+        ),
+      );
       continue;
     }
     done.push(await deliverClaimed(dir, mine, deliver, now));
@@ -422,7 +522,12 @@ export const deliverClaimed = async (
     return finish(dir, e, outcome, r.detail, now());
   } catch (err) {
     // The send happened (or failed) either way; only the record could not be written.
-    return { ...e, outcome, finishedAt: now().toISOString(), detail: `${r.detail} (the outcome could not be recorded: ${(err as Error).message})` };
+    return {
+      ...e,
+      outcome,
+      finishedAt: now().toISOString(),
+      detail: `${r.detail} (the outcome could not be recorded: ${(err as Error).message})`,
+    };
   }
 };
 
@@ -445,7 +550,8 @@ export const runnerStatus = (
   alive: (pid: number) => boolean,
 ): { running: boolean; lastTick: string | null } => {
   const b = readJson<RunnerBeat>(path.join(dir, 'runner.json'));
-  if (!b || typeof b.pid !== 'number' || typeof b.at !== 'string') return { running: false, lastTick: null };
+  if (!b || typeof b.pid !== 'number' || typeof b.at !== 'string')
+    return { running: false, lastTick: null };
   const fresh = now.getTime() - Date.parse(b.at) <= RUNNER_FRESH_MS;
   return { running: fresh && alive(b.pid), lastTick: b.at };
 };
@@ -496,11 +602,16 @@ const row = (e: ScheduledSend | DoneRecord) => ({
   creator: e.creator,
   text: firstLine(e.text, 200),
   ...(e.key ? { key: e.key } : {}),
-  ...('outcome' in e ? { outcome: e.outcome, finishedAt: e.finishedAt, detail: e.detail } : {}),
+  ...('outcome' in e
+    ? { outcome: e.outcome, finishedAt: e.finishedAt, detail: e.detail }
+    : {}),
 });
 
 /** `codev session scheduled …` */
-export const runScheduledCli = async (args: string[], deps: ScheduledCliDeps): Promise<number> => {
+export const runScheduledCli = async (
+  args: string[],
+  deps: ScheduledCliDeps,
+): Promise<number> => {
   let pretty = false;
   let all = false;
   let cancel: string | undefined;
@@ -521,7 +632,9 @@ export const runScheduledCli = async (args: string[], deps: ScheduledCliDeps): P
       if (a === '--cancel') cancel = v;
       else nowId = v;
     } else {
-      deps.err(`scheduled: unexpected argument "${a}"\n\nUsage:\n${SCHEDULED_USAGE}`);
+      deps.err(
+        `scheduled: unexpected argument "${a}"\n\nUsage:\n${SCHEDULED_USAGE}`,
+      );
       return 2;
     }
   }
@@ -529,8 +642,13 @@ export const runScheduledCli = async (args: string[], deps: ScheduledCliDeps): P
     deps.err(pretty ? message : JSON.stringify({ error: message }));
     return code;
   };
-  if (cancel && nowId) return fail(2, 'scheduled: give --cancel or --now, not both');
-  if (all && (cancel || nowId)) return fail(2, 'scheduled: --all lists; it does not go with --cancel or --now');
+  if (cancel && nowId)
+    return fail(2, 'scheduled: give --cancel or --now, not both');
+  if (all && (cancel || nowId))
+    return fail(
+      2,
+      'scheduled: --all lists; it does not go with --cancel or --now',
+    );
   const pending = listPending(deps.dir);
   const pick = cancel ?? nowId;
   if (pick) {
@@ -538,38 +656,67 @@ export const runScheduledCli = async (args: string[], deps: ScheduledCliDeps): P
     if ('error' in f) return fail(f.code, `scheduled: ${f.error}`);
     const id = f.entry.id;
     if (cancel) {
-      if (!cancelScheduled(deps.dir, id)) return fail(1, `scheduled: ${id.slice(0, 8)} is no longer pending (sent or being sent)`);
-      deps.out(pretty ? `✓ cancelled ${id.slice(0, 8)}` : JSON.stringify({ cancelled: id }));
+      if (!cancelScheduled(deps.dir, id))
+        return fail(
+          1,
+          `scheduled: ${id.slice(0, 8)} is no longer pending (sent or being sent)`,
+        );
+      deps.out(
+        pretty
+          ? `✓ cancelled ${id.slice(0, 8)}`
+          : JSON.stringify({ cancelled: id }),
+      );
       return 0;
     }
     const mine = claim(deps.dir, id);
-    if (!mine) return fail(1, `scheduled: ${id.slice(0, 8)} is no longer pending (sent or being sent)`);
+    if (!mine)
+      return fail(
+        1,
+        `scheduled: ${id.slice(0, 8)} is no longer pending (sent or being sent)`,
+      );
     const rec = await deliverClaimed(deps.dir, mine, deps.deliver, deps.now);
-    if (rec.outcome !== 'sent') return fail(1, `scheduled: ${id.slice(0, 8)} not sent: ${rec.detail}`);
-    deps.out(pretty ? `✓ sent ${id.slice(0, 8)}: ${rec.detail}` : JSON.stringify({ sent: id, detail: rec.detail }));
+    if (rec.outcome !== 'sent')
+      return fail(1, `scheduled: ${id.slice(0, 8)} not sent: ${rec.detail}`);
+    deps.out(
+      pretty
+        ? `✓ sent ${id.slice(0, 8)}: ${rec.detail}`
+        : JSON.stringify({ sent: id, detail: rec.detail }),
+    );
     return 0;
   }
   const runner = runnerStatus(deps.dir, deps.now(), deps.alive ?? pidAlive);
-  const done = all ? listState<DoneRecord>(deps.dir, 'done').sort((a, b) => b.finishedAt.localeCompare(a.finishedAt)) : [];
+  const done = all
+    ? listState<DoneRecord>(deps.dir, 'done').sort((a, b) =>
+        b.finishedAt.localeCompare(a.finishedAt),
+      )
+    : [];
   if (!pretty) {
-    deps.out(JSON.stringify({
-      pending: pending.map(row),
-      ...(all ? { done: done.map(row) } : {}),
-      runner,
-    }));
+    deps.out(
+      JSON.stringify({
+        pending: pending.map(row),
+        ...(all ? { done: done.map(row) } : {}),
+        runner,
+      }),
+    );
     return 0;
   }
   if (!pending.length) deps.out('No pending scheduled sends.');
   for (const e of pending) {
-    deps.out(`${e.id.slice(0, 8)}  ${localTime(e.dueAt)}  → ${e.target}  (from ${e.creator})  ${firstLine(e.text)}`);
+    deps.out(
+      `${e.id.slice(0, 8)}  ${localTime(e.dueAt)}  → ${e.target}  (from ${e.creator})  ${firstLine(e.text)}`,
+    );
   }
   if (all) {
     for (const d of done) {
-      deps.out(`${d.id.slice(0, 8)}  ${localTime(d.dueAt)}  ${d.outcome.toUpperCase()}  → ${d.target}  ${firstLine(d.detail)}`);
+      deps.out(
+        `${d.id.slice(0, 8)}  ${localTime(d.dueAt)}  ${d.outcome.toUpperCase()}  → ${d.target}  ${firstLine(d.detail)}`,
+      );
     }
   }
   if (!runner.running) {
-    deps.out(`No CodeV is firing scheduled sends right now${runner.lastTick ? ` (last seen ${localTime(runner.lastTick)})` : ''}: they wait for the next CodeV start.`);
+    deps.out(
+      `No CodeV is firing scheduled sends right now${runner.lastTick ? ` (last seen ${localTime(runner.lastTick)})` : ''}: they wait for the next CodeV start.`,
+    );
   }
   return 0;
 };

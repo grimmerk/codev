@@ -35,7 +35,11 @@ const PRUNE_EVERY_MS = 60 * 60 * 1000;
 export interface BackgroundRouteDeps {
   liveProcesses: (sessionId: string) => Promise<LiveSession[]>;
   statusOf: (sessionId: string) => Promise<{ status?: string } | undefined>;
-  sendToBackground?: (req: { sessionId: string; proc: LiveSession; text: string }) => Promise<HiddenSendOutcome>;
+  sendToBackground?: (req: {
+    sessionId: string;
+    proc: LiveSession;
+    text: string;
+  }) => Promise<HiddenSendOutcome>;
 }
 
 /**
@@ -64,7 +68,11 @@ export const backgroundRoute =
     if (!bg) return null;
     const st = await deps.statusOf(sessionId).catch((): undefined => undefined);
     if (st?.status === 'needs-attention') return null;
-    const out = await deps.sendToBackground({ sessionId, proc: bg, text: content });
+    const out = await deps.sendToBackground({
+      sessionId,
+      proc: bg,
+      text: content,
+    });
     if (out.kind === 'sent') {
       return {
         ok: true,
@@ -105,10 +113,16 @@ export const startScheduledSendRunner = (
   let lastPrune = 0;
   const pass = async (): Promise<DoneRecord[]> => {
     try {
-      writeHeartbeat(o.dir, { pid: process.pid, at: now().toISOString(), instance: o.instance });
-      for (const id of closeStaleClaims(o.dir, now())) log(`[scheduled-send] ${id.slice(0, 8)} unknown (stale claim)`);
+      writeHeartbeat(o.dir, {
+        pid: process.pid,
+        at: now().toISOString(),
+        instance: o.instance,
+      });
+      for (const id of closeStaleClaims(o.dir, now()))
+        log(`[scheduled-send] ${id.slice(0, 8)} unknown (stale claim)`);
       const done = await fireDue(o.dir, now, o.deliver);
-      for (const d of done) log(`[scheduled-send] ${d.id.slice(0, 8)} ${d.outcome}: ${d.detail}`);
+      for (const d of done)
+        log(`[scheduled-send] ${d.id.slice(0, 8)} ${d.outcome}: ${d.detail}`);
       if (now().getTime() - lastPrune > PRUNE_EVERY_MS) {
         lastPrune = now().getTime();
         pruneDone(o.dir, now());
@@ -121,7 +135,11 @@ export const startScheduledSendRunner = (
   };
   const beat = () => {
     try {
-      writeHeartbeat(o.dir, { pid: process.pid, at: now().toISOString(), instance: o.instance });
+      writeHeartbeat(o.dir, {
+        pid: process.pid,
+        at: now().toISOString(),
+        instance: o.instance,
+      });
     } catch {
       // the pass reports store errors
     }
@@ -137,8 +155,11 @@ export const startScheduledSendRunner = (
     return busy;
   };
   void tick();
-  const si = o.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
-  const ci = o.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
+  const si =
+    o.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
+  const ci =
+    o.clearInterval ??
+    ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
   const handle = si(() => void tick(), o.intervalMs ?? RUNNER_INTERVAL_MS);
   return { stop: () => ci(handle), tick };
 };
