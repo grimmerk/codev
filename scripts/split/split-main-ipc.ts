@@ -7,13 +7,21 @@
  *   ts-node --transpile-only scripts/split/split-main-ipc.ts [--check]
  *   ts-node --transpile-only scripts/split/split-main-ipc.ts --verify <ref>
  *
- * Only groups that read NO top-level binding of main.ts other than imports
- * are moved: such a group needs no `deps` argument, so its code moves
- * unchanged except for a two-space indent inside the function. Refuses when:
+ * A group may read top-level bindings of main.ts other than imports only
+ * when each is a `const` (or a function declaration) declared before the
+ * group: those never change, so main.ts passes them once, in a `deps` object
+ * (`registerXIpc({ a, b })`), and the function's first line unpacks it under
+ * the same names (`const { a, b } = deps;`). The handlers then move unchanged
+ * except for a two-space indent. A `let` (module state such as
+ * `switcherWindow` or `appMode`, which main.ts reassigns) is refused: passing
+ * its value would freeze it, and a getter would change the handler's code.
+ * Groups whose module exists and whose channels are gone from main.ts are
+ * already split and skipped. Refuses when:
  *  - a group's first/last channel is not found exactly once, or the run
  *    between them holds anything but ipcMain registrations (and comments);
- *  - a moved statement reads a main.ts binding that is not an import
- *    (module state such as `switcherWindow` must go through getters: §8);
+ *  - a moved statement reads a main.ts `let`, or a `const` declared after
+ *    the group (it would be in its temporal dead zone when main.ts builds
+ *    the deps object);
  *  - an import the group needs is declared after the group in main.ts (the
  *    new module would load that module earlier than main.ts does today);
  *  - a moved statement holds a multi-line string or template literal (the
@@ -55,6 +63,71 @@ export const GROUPS: Group[] = [
       'Reading Claude Code sessions for the Sessions tab: the list, search, full-text search and lookup by id.',
     first: 'get-claude-sessions',
     last: 'get-sessions-by-ids',
+  },
+  // Step 2: groups that read main.ts constants, passed in `deps`.
+  {
+    file: 'src/main/ipc/projects.ts',
+    fn: 'registerProjectsIpc',
+    purpose:
+      'The Projects tab: open a project in the IDE, the working-folder search, alerts, and the home directory.',
+    first: 'invoke-vscode',
+    last: 'get-home-dir',
+  },
+  {
+    file: 'src/main/ipc/accounts.ts',
+    fn: 'registerAccountsIpc',
+    purpose:
+      'Settings → Accounts: Codex accounts, and removing, renaming, sharing and syncing Claude Code accounts.',
+    first: 'codex-accounts-add',
+    last: 'accounts-shell-hook',
+  },
+  {
+    file: 'src/main/ipc/settings-windows.ts',
+    fn: 'registerSettingsWindowsIpc',
+    purpose: 'Opening the separate settings window on one of its pages.',
+    first: 'open-settings',
+    last: 'open-ide-settings',
+  },
+  {
+    file: 'src/main/ipc/session-marks.ts',
+    fn: 'registerSessionMarksIpc',
+    purpose: 'Session pins: read the marks, pin, unpin, and restore pins.',
+    first: 'get-session-marks',
+    last: 'restore-pins',
+  },
+  {
+    file: 'src/main/ipc/live-sessions.ts',
+    fn: 'registerLiveSessionsIpc',
+    purpose:
+      'Running sessions: keep a list, the live list, background sessions, terminal-gone sessions, and detecting sessions and terminal apps.',
+    first: 'keep-session-list',
+    last: 'scan-closed-vscode-sessions',
+  },
+  {
+    file: 'src/main/ipc/session-actions.ts',
+    fn: 'registerSessionActionsIpc',
+    purpose:
+      'Acting on a session row: open or resume it, open a list, launch a new session, copy its command or identity.',
+    first: 'open-claude-session',
+    // Not `copy-text`: it reads `clipboard`, whose inferred type prints as
+    // `Clipboard` and names the DOM type here, not Electron's.
+    last: 'get-session-identity',
+  },
+  {
+    file: 'src/main/ipc/transcripts.ts',
+    fn: 'registerTranscriptsIpc',
+    purpose:
+      'Reading a transcript for the conversation view, and the memory changes a session made (memsaga).',
+    first: 'transcript-open',
+    last: 'memsaga-diff',
+  },
+  {
+    file: 'src/main/ipc/session-extras.ts',
+    fn: 'registerSessionExtrasIpc',
+    purpose:
+      'Replies, row enrichment and previews, project branches, and the active IDE projects.',
+    first: 'deliver-reply',
+    last: 'detect-active-ide-projects',
   },
 ];
 
@@ -115,16 +188,47 @@ const dedent = (block: string) =>
     .map((l) => (l.startsWith('  ') ? l.slice(2) : l))
     .join('\n');
 
-const replacement = (g: Group) =>
+const replacement = (g: Group, deps: string[]) =>
   `import { ${g.fn} } from './${path
     .relative('src', g.file)
-    .replace(/\.ts$/, '')}';\n${g.fn}();\n`;
+    .replace(/\.ts$/, '')}';\n${g.fn}(${deps.length ? `{ ${deps.join(', ')} }` : ''});\n`;
+
+/** The deps a split module unpacks on its first line, or [] for none. */
+const depsOf = (mod: string, fn: string): string[] => {
+  const m = mod.match(
+    new RegExp(`export const ${fn} = \\(deps: \\w+\\): void => \\{\\n  const \\{ ([\\w, ]+) \\} = deps;\\n\\n`),
+  );
+  return m ? m[1].split(', ') : [];
+};
+
+/** Opening of the register function, up to and including the deps line. */
+const openingOf = (fn: string, deps: string[], iface: string) =>
+  deps.length
+    ? `export const ${fn} = (deps: ${iface}): void => {\n  const { ${deps.join(', ')} } = deps;\n\n`
+    : `export const ${fn} = (): void => {\n`;
+
+const ifaceName = (fn: string) => `${fn.replace(/^register/, '')}Deps`;
+
+/** Split already: its module exists and its first channel is gone from main.ts. */
+const alreadySplit = (sf: ts.SourceFile, g: Group, moduleExists: boolean) =>
+  moduleExists && !sf.statements.some((s) => channelOf(s) === g.first);
 
 /** Identifier texts used anywhere outside import declarations. */
 const namesOutsideImports = (sf: ts.SourceFile): Set<string> => {
   const out = new Set<string>();
   const visit = (n: ts.Node) => {
-    if (ts.isIdentifier(n)) out.add(n.text);
+    // A property name (`fs.existsSync`, `{ key: … }`) is not a use of a
+    // binding with that name; a shorthand `{ name }` is.
+    const p = n.parent;
+    const isPropertyName =
+      (ts.isPropertyAccessExpression(p) && p.name === n) ||
+      (ts.isQualifiedName(p) && p.right === n) ||
+      ((ts.isPropertyAssignment(p) ||
+        ts.isPropertySignature(p) ||
+        ts.isPropertyDeclaration(p) ||
+        ts.isMethodDeclaration(p)) &&
+        p.name === n);
+    if (ts.isIdentifier(n) && !isPropertyName) out.add(n.text);
     ts.forEachChild(n, visit);
   };
   for (const s of sf.statements) if (!ts.isImportDeclaration(s)) visit(s);
@@ -143,6 +247,16 @@ const dropUnusedImports = (text: string, candidates: Set<string>): string => {
   for (const s of sf.statements) {
     if (!ts.isImportDeclaration(s)) continue;
     const nb = s.importClause?.namedBindings;
+    if (
+      nb &&
+      ts.isNamespaceImport(nb) &&
+      candidates.has(nb.name.text) &&
+      !used.has(nb.name.text) &&
+      !s.importClause!.name
+    ) {
+      edits.push([s.getStart(), lineEnd(text, s.getEnd()), '']);
+      continue;
+    }
     if (!nb || !ts.isNamedImports(nb)) continue;
     const drop = nb.elements.filter(
       (e) => candidates.has(e.name.text) && !used.has(e.name.text),
@@ -195,8 +309,8 @@ interface Run {
   stmts: ts.Statement[];
 }
 
-const findRuns = (sf: ts.SourceFile, text: string): Run[] =>
-  GROUPS.map((g) => {
+const findRuns = (sf: ts.SourceFile, text: string, groups: Group[]): Run[] =>
+  groups.map((g) => {
     const idx = (ch: string) => {
       const hits = sf.statements
         .map((s, i) => (channelOf(s) === ch ? i : -1))
@@ -257,11 +371,26 @@ const verify = (ref: string) => {
   // 2 + 3. moved text and main.ts
   const origText = git('show', `${ref}:${SOURCE}`);
   const orig = ts.createSourceFile(SOURCE, origText, ts.ScriptTarget.Latest, true);
-  const runs = findRuns(orig, origText);
+  // Groups already split at <ref> are not part of this comparison.
+  const atRef = (f: string) => {
+    try {
+      git('cat-file', '-e', `${ref}:${f}`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const groups = GROUPS.filter((g) => !alreadySplit(orig, g, atRef(g.file)));
+  const runs = findRuns(orig, origText, groups);
+  const modText = new Map(
+    runs.map((r) => [r.g.file, fs.readFileSync(path.join(root, r.g.file), 'utf8')]),
+  );
   let expected = origText;
   for (const r of [...runs].sort((x, y) => y.from - x.from))
     expected =
-      expected.slice(0, r.from) + replacement(r.g) + expected.slice(r.to);
+      expected.slice(0, r.from) +
+      replacement(r.g, depsOf(modText.get(r.g.file)!, r.g.fn)) +
+      expected.slice(r.to);
   // Import lines are compared apart: the move drops the imports only the
   // moved code used (tsc and lint check that the rest are right).
   const actual = fs.readFileSync(path.join(root, SOURCE), 'utf8');
@@ -273,8 +402,8 @@ const verify = (ref: string) => {
   let moved = 0;
   for (const r of runs) {
     const want = origText.slice(r.from, r.to);
-    const mod = fs.readFileSync(path.join(root, r.g.file), 'utf8');
-    const open = `export const ${r.g.fn} = (): void => {\n`;
+    const mod = modText.get(r.g.file)!;
+    const open = openingOf(r.g.fn, depsOf(mod, r.g.fn), ifaceName(r.g.fn));
     const at = mod.indexOf(open);
     const end = mod.lastIndexOf('};\n');
     if (at < 0 || end < at) {
@@ -294,7 +423,7 @@ const verify = (ref: string) => {
     `verify against ${ref}: ${a.length} ipcMain registrations (${new Set(a).size} channels) before and after: ${JSON.stringify(a) === JSON.stringify(b) ? 'equal' : 'DIFFERENT'}`,
   );
   console.log(
-    `  ${moved} moved statements identical to ${ref} apart from the two-space indent`,
+    `  ${runs.length} group(s) checked (${GROUPS.length - runs.length} already split at ${ref}); ${moved} moved statements identical to ${ref} apart from the two-space indent and the deps line`,
   );
   console.log(
     `  ${SOURCE}: equal to ${ref} with each run replaced by import + call, import lines aside: ${mainSame ? 'yes' : 'NO'}`,
@@ -320,19 +449,32 @@ const main = async () => {
   const checker = program.getTypeChecker();
   const sf = program.getSourceFile(sourcePath) ?? fail(`no ${SOURCE}`);
   const text = sf.getFullText();
-  for (const g of GROUPS)
-    if (fs.existsSync(path.join(root, g.file)))
-      fail(`${g.file} exists already: this base is split (or half split)`);
-  const runs = findRuns(sf, text);
+  const todo: Group[] = [];
+  for (const g of GROUPS) {
+    const exists = fs.existsSync(path.join(root, g.file));
+    if (alreadySplit(sf, g, exists)) {
+      console.log(`skip  ${g.fn}: already split`);
+      continue;
+    }
+    if (exists)
+      fail(`${g.file} exists but ${SOURCE} still has ${g.first}: half split`);
+    todo.push(g);
+  }
+  if (!todo.length) {
+    console.log('nothing to do: every group is already split');
+    return;
+  }
+  const runs = findRuns(sf, text, todo);
 
   const topOf = (n: ts.Node) => {
     while (n.parent && n.parent !== sf) n = n.parent;
     return n.parent === sf ? (n as ts.Statement) : undefined;
   };
-  const outputs: { r: Run; code: string }[] = [];
+  const outputs: { r: Run; code: string; deps: string[] }[] = [];
   const usedByMoved = new Set<string>(); // local names of imports the moved code reads
   for (const r of runs) {
     const imports = new Map<string, Set<string>>(); // spec -> clause parts
+    const deps = new Map<string, string>(); // name -> type text
     const visit = (n: ts.Node, owner: ts.Statement) => {
       if (
         (ts.isNoSubstitutionTemplateLiteral(n) ||
@@ -347,10 +489,32 @@ const main = async () => {
           if (d.getSourceFile() !== sf) continue;
           const top = topOf(d);
           if (!top || r.stmts.includes(top)) continue;
-          if (!ts.isImportDeclaration(top))
-            fail(
-              `${r.g.fn}: ${channelOf(owner)} reads ${n.text}, a binding of ${SOURCE} that is not an import`,
-            );
+          if (!ts.isImportDeclaration(top)) {
+            const isConst =
+              (ts.isVariableStatement(top) &&
+                !!(top.declarationList.flags & ts.NodeFlags.Const)) ||
+              ts.isFunctionDeclaration(top);
+            if (!isConst)
+              fail(
+                `${r.g.fn}: ${channelOf(owner)} reads ${n.text}, a \`let\` of ${SOURCE} (module state: needs a getter, not a value)`,
+              );
+            if (!ts.isFunctionDeclaration(top) && top.getStart() > r.from)
+              fail(
+                `${r.g.fn}: ${channelOf(owner)} reads ${n.text}, declared after the group (temporal dead zone at the call)`,
+              );
+            if (!deps.has(n.text))
+              deps.set(
+                n.text,
+                checker.typeToString(
+                  checker.getTypeAtLocation(
+                    (d as ts.NamedDeclaration).name ?? d,
+                  ),
+                  undefined,
+                  ts.TypeFormatFlags.NoTruncation,
+                ),
+              );
+            continue;
+          }
           if (top.getStart() > r.from)
             fail(
               `${r.g.fn}: ${n.text} is imported after the run in ${SOURCE}`,
@@ -381,6 +545,30 @@ const main = async () => {
       ts.forEachChild(n, (c) => visit(c, owner));
     };
     for (const s of r.stmts) visit(s, s);
+    // Type names the deps interface mentions: import them the way main.ts
+    // does (type-only). A name main.ts does not import is left for the
+    // TypeScript check below to refuse.
+    const typeImports = new Map<string, Set<string>>();
+    for (const t of deps.values())
+      for (const [name] of t.matchAll(/\b[A-Z][A-Za-z0-9_]*\b/g)) {
+        for (const st of sf.statements) {
+          if (!ts.isImportDeclaration(st)) continue;
+          const nb = st.importClause?.namedBindings;
+          if (!nb || !ts.isNamedImports(nb)) continue;
+          const el = nb.elements.find((e) => e.name.text === name);
+          if (!el) continue;
+          const spec = (st.moduleSpecifier as ts.StringLiteral).text;
+          const rebased = spec.startsWith('.')
+            ? path
+                .relative(path.dirname(r.g.file), path.join('src', spec))
+                .replace(/^(?!\.)/, './')
+            : spec;
+          if ([...(imports.get(rebased) ?? [])].includes(name)) continue;
+          const set = typeImports.get(rebased) ?? new Set<string>();
+          set.add(name);
+          typeImports.set(rebased, set);
+        }
+      }
     const byName = (x: string, y: string) =>
       x.toLowerCase().localeCompare(y.toLowerCase());
     const specs = [...imports.keys()].sort(
@@ -403,6 +591,14 @@ const main = async () => {
         .join(', ');
       return `import ${clause} from '${spec}';`;
     });
+    for (const [spec, names] of typeImports)
+      importLines.push(
+        `import type { ${[...names].sort(byName).join(', ')} } from '${spec}';`,
+      );
+    const depNames = [...deps.keys()];
+    const iface = depNames.length
+      ? `\n\n/** What main.ts passes in: constants it never reassigns. */\nexport interface ${ifaceName(r.g.fn)} {\n${depNames.map((k) => `  ${k}: ${deps.get(k)};`).join('\n')}\n}`
+      : '';
     const header = [
       '/**',
       ...r.g.purpose
@@ -424,22 +620,23 @@ const main = async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const prettier = require('prettier');
     const importText = (
-      await prettier.format(importLines.join('\n'), {
+      await prettier.format(importLines.join('\n') + iface, {
         ...((await prettier.resolveConfig(path.join(root, r.g.file))) ?? {}),
         parser: 'typescript',
       })
     ).trimEnd();
-    const code = `${header}\n${importText}\n\nexport const ${r.g.fn} = (): void => {\n${indent(text.slice(r.from, r.to))}};\n`;
-    outputs.push({ r, code });
+    const code = `${header}\n${importText}\n\n${openingOf(r.g.fn, depNames, ifaceName(r.g.fn))}${indent(text.slice(r.from, r.to))}};\n`;
+    outputs.push({ r, code, deps: depNames });
     console.log(
-      `${r.g.fn}: ${r.stmts.length} handlers [${r.stmts.map(channelOf).join(', ')}] -> ${r.g.file}`,
+      `${r.g.fn}: ${r.stmts.length} handlers [${r.stmts.map(channelOf).join(', ')}]${depNames.length ? ` deps {${depNames.join(', ')}}` : ''} -> ${r.g.file}`,
     );
   }
   if (check) return;
 
   let newMain = text;
-  for (const { r } of [...outputs].sort((x, y) => y.r.from - x.r.from))
-    newMain = newMain.slice(0, r.from) + replacement(r.g) + newMain.slice(r.to);
+  for (const { r, deps } of [...outputs].sort((x, y) => y.r.from - x.r.from))
+    newMain =
+      newMain.slice(0, r.from) + replacement(r.g, deps) + newMain.slice(r.to);
   newMain = dropUnusedImports(newMain, usedByMoved);
 
   // Diagnostics before and after, in memory.
