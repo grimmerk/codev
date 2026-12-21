@@ -29,6 +29,7 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 
 import { CodexRpc, connectCodexRpc, resolveControlSocket } from './codex-rpc';
+import { addScheduled, defaultScheduleDir, parseAt, pidAlive, replaceKeyed, runnerStatus } from './scheduled-send';
 import type { Registration } from './session-self';
 
 // ---------------------------------------------------------------------------
@@ -558,10 +559,36 @@ export interface SendDeps {
   defaultCodexHome?: string;
   /** The reply command for a Codex receiver (selfSendCommand); absent: `codev session send`. */
   codexReplyCommand?: string | null;
+  /** `--at`: the scheduled-send store (scheduled-send.ts); absent: the default for this environment. */
+  scheduleDir?: string;
+  /** The clock `--at` reads; absent: the system clock. */
+  now?: () => Date;
+  /** `--at`: the caller's Claude account label, stored so the app resolves `codex:<folder>` the same way. */
+  callerAccount?: () => string | undefined;
+  /**
+   * The app's scheduled-send runner only: deliver to a running Claude
+   * session as a real next turn when it is a background session with no
+   * viewer (a hidden `claude --resume`, background-reply.ts). Null → not
+   * such a session (or not now): the peer socket is used.
+   */
+  viaBackground?: (sessionId: string, content: string) => Promise<{ route: string; note: string; ok: boolean } | null>;
+}
+
+/** How the app's runner calls runSendCli for a scheduled message. */
+export interface SendOverrides {
+  /** The sender recorded when it was scheduled (not this process's environment). */
+  sender?: Sender;
+  /** The scheduled message's id, so the envelope shows the id `scheduled` listed. */
+  messageId?: string;
+  /** A session may schedule a message to itself (a reminder, a resume). */
+  allowSelf?: boolean;
 }
 
 export const SEND_USAGE = `codev session send <target> <text…> [--steer] [--no-reply] [--from-name <name>] [--pretty]
 codev session send <target> - …           read the text from stdin
+codev session send --at <time> [--key <k>] <target> <text…>
+                                          store it; CodeV sends it at <time>
+codev session scheduled [--all] | --cancel <id> | --now <id>
 codev session threads [--codex <label>] [--home <dir>] [--pretty]
 
 <target>:
@@ -581,7 +608,15 @@ A session in a bypass permission mode holds it until its user accepts.
 Codex: queued as the thread's next turn (an idle thread starts it at once);
 --steer → added to the running turn (refused while it waits on an approval or a
 question).
-Each message starts with a header naming the sender and a reply-to address.`;
+Each message starts with a header naming the sender and a reply-to address.
+
+--at <time>: HH:MM (today, or tomorrow once passed), +<n>m / +<n>h, or an ISO
+date-time (2026-12-22T11:33, Z or +08:00 allowed). The message is stored, not
+sent; the running CodeV app sends it when due (to a background Claude session
+with no viewer, as a real next turn), or at its next start when it was not
+running — more than 24 h late, it is not sent and is listed as expired.
+--key <k>: replaces the pending scheduled send with the same key.
+The target is resolved when it is sent, not when it is scheduled.`;
 
 const isFlag = (a: string) => a.startsWith('--');
 
@@ -589,13 +624,25 @@ const isFlag = (a: string) => a.startsWith('--');
 export const parseSendArgs = (
   args: string[],
 ):
-  | { target: string; text: string[]; steer: boolean; noReply: boolean; pretty: boolean; fromName?: string; stdin: boolean }
+  | {
+      target: string;
+      text: string[];
+      steer: boolean;
+      noReply: boolean;
+      pretty: boolean;
+      fromName?: string;
+      stdin: boolean;
+      at?: string;
+      key?: string;
+    }
   | { help: true }
   | { error: string; pretty: boolean } => {
   let steer = false;
   let noReply = false;
   let pretty = false;
   let fromName: string | undefined;
+  let at: string | undefined;
+  let key: string | undefined;
   const pos: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -610,6 +657,13 @@ export const parseSendArgs = (
       const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i];
       if (!v) return { error: '--from-name needs a value', pretty };
       fromName = v;
+    } else if (pos.length === 0 && (a === '--at' || a.startsWith('--at=') || a === '--key' || a.startsWith('--key='))) {
+      // Only before the target, like the other options: after it, words are text.
+      const name = a.startsWith('--at') ? '--at' : '--key';
+      const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i];
+      if (!v) return { error: `${name} needs a value`, pretty };
+      if (name === '--at') at = v;
+      else key = v;
     } else if (pos.length === 0 && (a === '--help' || a === '-h')) {
       // Only before the target: `send bob fix it with -h` is text, not help.
       return { help: true };
@@ -626,7 +680,19 @@ export const parseSendArgs = (
   if (!stdin && text.join(' ').trim() === '') {
     return { error: 'give the text to send (or - to read stdin)', pretty };
   }
-  return { target, text: stdin ? [] : text, steer, noReply, pretty, fromName, stdin };
+  if (key !== undefined && at === undefined) return { error: '--key goes with --at', pretty };
+  if (at !== undefined && steer) return { error: '--steer cannot be scheduled (the turn it would steer is gone by then)', pretty };
+  return {
+    target,
+    text: stdin ? [] : text,
+    steer,
+    noReply,
+    pretty,
+    fromName,
+    stdin,
+    ...(at !== undefined ? { at } : {}),
+    ...(key !== undefined ? { key } : {}),
+  };
 };
 
 const threadRow = (t: CodexThread) => ({
@@ -670,7 +736,7 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   const pretty = args.includes('--pretty');
   let label: string | undefined;
   let home: string | undefined;
-  const usage = SEND_USAGE.split('\n')[2];
+  const usage = SEND_USAGE.split('\n').find((l) => l.startsWith('codev session threads')) ?? SEND_USAGE;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--pretty') continue;
@@ -718,7 +784,7 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
 };
 
 /** `codev session send …` */
-export const runSendCli = async (args: string[], deps: SendDeps): Promise<number> => {
+export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverrides = {}): Promise<number> => {
   const p = parseSendArgs(args);
   if ('help' in p) {
     deps.out(SEND_USAGE);
@@ -740,7 +806,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
   }
 
   const homes = deps.codexHomes();
-  const sender = senderFrom(deps.env, {
+  const sender = over.sender ?? senderFrom(deps.env, {
     isSocket: deps.isSocket,
     claudeName: (sid) => {
       if (!sid) return null;
@@ -752,7 +818,59 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     defaultCodexHome: deps.defaultCodexHome ?? path.join(os.homedir(), '.codex'),
     nameOverride: p.fromName,
   });
-  const messageId = deps.newId();
+  const messageId = over.messageId ?? deps.newId();
+
+  // --- --at: store it; the app sends it when due ----------------------------
+  if (p.at !== undefined) {
+    const now = deps.now ? deps.now() : new Date();
+    const when = parseAt(p.at, now);
+    if ('error' in when) return fail(2, `send: ${when.error}`);
+    const dir = deps.scheduleDir ?? defaultScheduleDir();
+    const account = deps.callerAccount?.();
+    const entry = {
+      v: 1 as const,
+      id: messageId,
+      target: p.target,
+      text,
+      dueAt: when.at.toISOString(),
+      createdAt: now.toISOString(),
+      creator: sender.name,
+      sender,
+      noReply: p.noReply,
+      cwd: deps.cwd(),
+      ...(p.key ? { key: p.key } : {}),
+      ...(account ? { account } : {}),
+    };
+    try {
+      addScheduled(dir, entry);
+    } catch (e) {
+      return fail(1, `send: could not store the scheduled send in ${dir}: ${(e as Error).message}`);
+    }
+    const keyed = p.key ? replaceKeyed(dir, p.key, messageId) : { cancelled: [], kept: messageId };
+    const replaced = keyed.cancelled.filter((id) => id !== messageId);
+    const runner = runnerStatus(dir, now, pidAlive);
+    const note =
+      (keyed.kept !== messageId ? `a newer send with the same key (${keyed.kept.slice(0, 8)}) replaced this one; ` : '') +
+      (runner.running
+        ? 'CodeV is running and will send it when due'
+        : 'no CodeV is firing scheduled sends right now: it is sent when CodeV next runs (not at all if that is more than 24 h late)');
+    const local = when.at.toLocaleString('sv-SE', { hour12: false }).slice(0, 16);
+    deps.out(pretty
+      ? `✓ scheduled ${messageId.slice(0, 8)} for ${local} → ${p.target}${replaced.length ? ` (replaced ${replaced.map((r) => r.slice(0, 8)).join(', ')})` : ''}; ${note}`
+      : JSON.stringify({
+          scheduled: true,
+          id: messageId,
+          dueAt: entry.dueAt,
+          dueLocal: local,
+          target: p.target,
+          replaced,
+          ...(keyed.kept !== messageId ? { supersededBy: keyed.kept } : {}),
+          runner,
+          note,
+        }));
+    return 0;
+  }
+
   // A Claude receiver's Bash tool has the `codev` shell function; a Codex
   // shell does not, so a Codex receiver gets this CLI's absolute command.
   const content = renderEnvelope(text, sender, messageId, !p.noReply);
@@ -777,6 +895,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     if (p.steer) return fail(2, 'send: --steer is for Codex threads only');
     let socketPath: string;
     let label: string;
+    let sessionId: string;
     if (target.kind === 'claude-uds') {
       const reg = deps.liveRegistrations().find((r) => r.messagingSocketPath === target.socketPath);
       if (!reg) {
@@ -784,6 +903,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       }
       socketPath = target.socketPath;
       label = reg.name || reg.sessionId;
+      sessionId = reg.sessionId;
     } else {
       const matches = deps.resolveClaude(target.query);
       if (!matches.length) return fail(1, `send: no Claude session matches "${target.query}"`);
@@ -799,16 +919,30 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       }
       socketPath = (live[0].sendTo as string).slice(4);
       label = live[0].title || live[0].sessionId;
+      sessionId = live[0].sessionId;
     }
-    if (socketPath === deps.env.CLAUDE_CODE_MESSAGING_SOCKET) {
+    if (!over.allowSelf && socketPath === deps.env.CLAUDE_CODE_MESSAGING_SOCKET) {
       return fail(2, 'send: that is this session itself');
+    }
+    const toClaude = { kind: 'claude', name: label, sendTo: `uds:${socketPath}` };
+    if (deps.viaBackground) {
+      let bg: Awaited<ReturnType<NonNullable<SendDeps['viaBackground']>>>;
+      try {
+        bg = await deps.viaBackground(sessionId, content);
+      } catch (e) {
+        return fail(1, `send: ${(e as Error).message}`);
+      }
+      if (bg) {
+        if (!bg.ok) return fail(1, `send: ${bg.note}`, { route: bg.route });
+        return done(bg.route, toClaude, bg.note);
+      }
     }
     try {
       await deps.writePeer(socketPath, claudePeerLine(content, sender, messageId));
     } catch (e) {
       return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}`);
     }
-    return done('claude-peer', { kind: 'claude', name: label, sendTo: `uds:${socketPath}` },
+    return done('claude-peer', toClaude,
       `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
   }
 
@@ -839,7 +973,7 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
   }
   const t = picked.thread;
   // Same id AND same home: ids are per home (codexAddress keeps the home).
-  if (sender.kind === 'codex' && sender.replyTo === codexAddress(t.home, t.id)) {
+  if (!over.allowSelf && sender.kind === 'codex' && sender.replyTo === codexAddress(t.home, t.id)) {
     return fail(2, 'send: that is this thread itself');
   }
   const sock = deps.socketOf(t.home.home);

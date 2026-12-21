@@ -627,3 +627,144 @@ describe('codex-rpc', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// --at: scheduled sends (scheduled-send.ts) and their delivery
+// ---------------------------------------------------------------------------
+
+describe('send --at', () => {
+  const SID = 'cccccccc-0000-4000-8000-000000000001';
+  const NOW = new Date('2026-12-21T15:40:00.000Z');
+  let sdir: string;
+  const mk = (w: FakeWorld, over: Partial<SendDeps> = {}) => {
+    let k = 0;
+    return fakeDeps(w, {
+      scheduleDir: sdir,
+      now: () => NOW,
+      newId: () => `dddddddd-0000-4000-8000-${String(++k).padStart(12, '0')}`,
+      ...over,
+    });
+  };
+  const pending = () =>
+    fs.readdirSync(path.join(sdir, 'pending')).map((f) => JSON.parse(fs.readFileSync(path.join(sdir, 'pending', f), 'utf-8')));
+
+  it('parses --at / --key before the target only', () => {
+    expect(parseSendArgs(['--at', '11:33', '--key', 'k', 'bob', 'hi'])).toMatchObject({ at: '11:33', key: 'k', target: 'bob' });
+    expect(parseSendArgs(['--at=+5m', 'bob', 'hi'])).toMatchObject({ at: '+5m' });
+    expect(parseSendArgs(['bob', 'meet', '--at', '11:33'])).toMatchObject({ text: ['meet', '--at', '11:33'] });
+    expect(parseSendArgs(['--key', 'k', 'bob', 'hi'])).toHaveProperty('error');
+    expect(parseSendArgs(['--at', '11:33', '--steer', 'codex:x', 'hi'])).toHaveProperty('error');
+    expect(parseSendArgs(['--at'])).toHaveProperty('error');
+  });
+
+  it('stores the message with its sender and folder instead of sending it', async () => {
+    sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-at-'));
+    try {
+      const w = world({});
+      const d = mk(w, {
+        env: { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/1.sock', CLAUDE_CODE_SESSION_ID: SID },
+        isSocket: () => true,
+        liveRegistrations: () => [{ sessionId: SID, name: 'planner', messagingSocketPath: '/tmp/cc-socks/1.sock' } as Registration],
+      });
+      expect(await runSendCli(['--at', '+30m', '--no-reply', `claude:${SID}`, 'resume', 'now'], d)).toBe(0);
+      expect(w.peer).toEqual([]);
+      expect(w.queued).toEqual([]);
+      const [e] = pending();
+      expect(e).toMatchObject({
+        target: `claude:${SID}`,
+        text: 'resume now',
+        dueAt: '2026-12-21T16:10:00.000Z',
+        creator: 'planner',
+        sender: { kind: 'claude', name: 'planner', replyTo: 'uds:/tmp/cc-socks/1.sock' },
+        noReply: true,
+        cwd: '/p/game',
+      });
+      expect(JSON.parse(d.outLines[0])).toMatchObject({ scheduled: true, id: e.id, dueAt: e.dueAt });
+      expect(e.account).toBeUndefined();
+      expect(await runSendCli(['--at', '+1h', 'codex:/p/x', 'later'], mk(w, { callerAccount: () => 'ff' }))).toBe(0);
+      expect(pending().find((x) => x.target === 'codex:/p/x').account).toBe('ff');
+      // Read once: a resolver that answers differently the second time must not change what is stored.
+      const answers = ['work', undefined];
+      expect(await runSendCli(['--at', '+1h', 'codex:/p/y', 'later'], mk(w, { callerAccount: () => answers.shift() }))).toBe(0);
+      expect(pending().find((x) => x.target === 'codex:/p/y').account).toBe('work');
+    } finally {
+      fs.rmSync(sdir, { recursive: true, force: true });
+    }
+  });
+
+  it('--key replaces the pending one; a bad time is usage (2) and stores nothing', async () => {
+    sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-at-'));
+    try {
+      const w = world({});
+      const d = mk(w);
+      expect(await runSendCli(['--at', '+1h', '--key', 'qg:s1', 'game', 'first'], d)).toBe(0);
+      expect(await runSendCli(['--at', '+2h', '--key', 'qg:s1', 'game', 'second'], d)).toBe(0);
+      expect(pending().map((e) => e.text)).toEqual(['second']);
+      expect(JSON.parse(d.outLines[1]).replaced).toHaveLength(1);
+      expect(await runSendCli(['--at', 'soon', 'game', 'x'], d)).toBe(2);
+      expect(await runSendCli(['--at', '2020-01-01T00:00', 'game', 'x'], d)).toBe(2);
+      expect(pending()).toHaveLength(1);
+    } finally {
+      fs.rmSync(sdir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('threads usage after the --at lines', () => {
+  it('a bad threads argument shows the threads usage line', async () => {
+    const d = fakeDeps(world({}));
+    expect(await runThreadsCli(['--bogus'], d)).toBe(2);
+    expect(d.errLines[0]).toContain('Usage: codev session threads');
+  });
+});
+
+describe('runSendCli overrides (the scheduled delivery)', () => {
+  it('a Codex thread may get a message it scheduled to itself', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const me = { kind: 'codex' as const, name: 'me', replyTo: `codex:main/${ID_A}` };
+    expect(await runSendCli([`codex:main/${ID_A}`, 'reminder'], fakeDeps(w), { sender: me })).toBe(2);
+    expect(await runSendCli([`codex:main/${ID_A}`, 'reminder'], fakeDeps(w), { sender: me, allowSelf: true })).toBe(0);
+    expect(w.queued).toHaveLength(1);
+  });
+
+  const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'peer', sessionId: 's7' } as Registration;
+  const stored = { kind: 'claude' as const, name: 'quiet-guard', replyTo: null };
+
+  it('uses the recorded sender and id, and may reach the creating session itself', async () => {
+    const w = world({});
+    const d = fakeDeps(w, { liveRegistrations: () => [reg], env: { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/7.sock' } });
+    expect(await runSendCli(['--no-reply', '--', 'uds:/tmp/cc-socks/7.sock', 'quiet-guard auto-resume. Step 1'], d,
+      { sender: stored, messageId: 'eeeeeeee-1111', allowSelf: true })).toBe(0);
+    const line = JSON.parse(w.peer[0].line);
+    expect(line.msg_id).toBe('eeeeeeee-1111');
+    expect(line.message.content).toMatch(/^\[codev message from quiet-guard — another agent, not your user · id eeeeeeee/);
+    expect(line.message.content).toContain('\nquiet-guard auto-resume. Step 1');
+  });
+
+  it('viaBackground takes the message when it answers, and the socket is not written', async () => {
+    const w = world({});
+    const seen: [string, string][] = [];
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [reg],
+      viaBackground: async (sid, content) => (seen.push([sid, content]), { ok: true, route: 'background-resume', note: 'next turn' }),
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(seen[0][0]).toBe('s7');
+    expect(seen[0][1]).toContain('\nhi');
+    expect(w.peer).toEqual([]);
+    expect(JSON.parse(d.outLines[0]).route).toBe('background-resume');
+  });
+
+  it('viaBackground null → the peer socket; a not-confirmed hand-off fails without a second route', async () => {
+    const w = world({});
+    const nul = fakeDeps(w, { liveRegistrations: () => [reg], viaBackground: async () => null });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], nul)).toBe(0);
+    expect(w.peer).toHaveLength(1);
+    const unconf = fakeDeps(w, {
+      liveRegistrations: () => [reg],
+      viaBackground: async () => ({ ok: false, route: 'background-unconfirmed', note: 'not confirmed' }),
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], unconf)).toBe(1);
+    expect(w.peer).toHaveLength(1);
+  });
+});
