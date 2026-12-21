@@ -680,6 +680,9 @@ describe('send --at', () => {
         cwd: '/p/game',
       });
       expect(JSON.parse(d.outLines[0])).toMatchObject({ scheduled: true, id: e.id, dueAt: e.dueAt });
+      expect(e.account).toBeUndefined();
+      expect(await runSendCli(['--at', '+1h', 'codex:/p/x', 'later'], mk(w, { callerAccount: () => 'ff' }))).toBe(0);
+      expect(pending().find((x) => x.target === 'codex:/p/x').account).toBe('ff');
     } finally {
       fs.rmSync(sdir, { recursive: true, force: true });
     }
@@ -703,7 +706,23 @@ describe('send --at', () => {
   });
 });
 
+describe('threads usage after the --at lines', () => {
+  it('a bad threads argument shows the threads usage line', async () => {
+    const d = fakeDeps(world({}));
+    expect(await runThreadsCli(['--bogus'], d)).toBe(2);
+    expect(d.errLines[0]).toContain('Usage: codev session threads');
+  });
+});
+
 describe('runSendCli overrides (the scheduled delivery)', () => {
+  it('a Codex thread may get a message it scheduled to itself', async () => {
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
+    const me = { kind: 'codex' as const, name: 'me', replyTo: `codex:main/${ID_A}` };
+    expect(await runSendCli([`codex:main/${ID_A}`, 'reminder'], fakeDeps(w), { sender: me })).toBe(2);
+    expect(await runSendCli([`codex:main/${ID_A}`, 'reminder'], fakeDeps(w), { sender: me, allowSelf: true })).toBe(0);
+    expect(w.queued).toHaveLength(1);
+  });
+
   const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'peer', sessionId: 's7' } as Registration;
   const stored = { kind: 'claude' as const, name: 'quiet-guard', replyTo: null };
 

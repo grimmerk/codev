@@ -228,11 +228,11 @@ codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 | `+<n>m`, `+<n>h` | That many minutes or hours from now. |
 | `YYYY-MM-DDTHH:MM[:SS]` | Local time. With `Z` or `±HH:MM`, exactly that instant. A space works instead of `T`. A time in the past is refused (exit 2). |
 
-`--key <k>` replaces the pending send with the same key: a caller that may schedule several times (a hook) keeps one pending message per key. `--steer` cannot be scheduled (the turn it would steer is over by then). `--at` and `--key` are options only before the target, like the others: after it, they are message text.
+`--key <k>` replaces the pending send with the same key: a caller that may schedule several times (a hook) keeps one pending message per key. Of the pending messages with one key, the newest (by creation time, then id) is kept; every scheduler computes the same newest, so two racing on one key cannot cancel each other and leave none. When a newer one has already replaced yours, the answer says so (`supersededBy`). `--steer` cannot be scheduled (the turn it would steer is over by then). `--at` and `--key` are options only before the target, like the others: after it, they are message text.
 
 ### The store and its states
 
-**D2 — the life of one scheduled send.** Each box is a folder of the store; each arrow is a `rename`, done by the process named on it.
+**D2 — the life of one scheduled send.** Each box is a folder of the store. The claim is a `rename`, done by the process named on it; finishing writes the `done/` record (temporary file + rename) and then deletes the `sending/` file.
 
 ```
    send --at ──► pending/<id>.json
@@ -247,16 +247,16 @@ codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 | Rule | Why |
 |---|---|
 | One JSON file per message, written to a temporary name in the same folder and renamed into place. | The CLI, a hook and the app can write at the same moment without a lock and without rewriting each other's data (a single shared file would need a lock and a read-modify-write). Tested with 8 processes adding 25 messages each: all 200 present, no temporary file left. |
-| A message changes state only by `rename`; whoever renames it out of `pending/` owns it. | Two runners (or the runner and `--now`) can never both send one message. Tested with 8 processes claiming the same 40 messages: each claimed exactly once. |
+| A message leaves `pending/` only by `rename`; whoever renames it out owns it. Finishing writes `done/<id>.json`, then deletes `sending/<id>.json`. | Two runners (or the runner and `--now`) can never both send one message. Tested with 8 processes claiming the same 40 messages: each claimed exactly once. |
 | Nothing is retried. A send whose result is unclear is recorded, not repeated. | A retry could deliver twice; the message id lets a receiver notice a duplicate, but not prevent it. |
-| A claim older than 5 minutes whose process died is closed as `unknown`. | It may have been sent. |
+| A claim older than 5 minutes (counted from the claim; `claim` sets the file time) is closed as `unknown`, never resent. | Normally its process stopped, and it may have been sent. A delivery still running after 5 minutes is closed too, and its own result then overwrites the record. |
 | Finished records are kept 14 days, then deleted. | `codev session scheduled --all` shows them. |
 
-The stored message keeps the **sender as it was when scheduled** (name and reply-to) and the folder it was scheduled from, and the envelope (§ 8) is rendered from that when it is sent; the message id is the scheduled id, so the header's `id` matches `codev session scheduled`. The **target is resolved when it is sent**, not when it is scheduled — give a session id (`claude:<uuid>`) rather than a `uds:` address, because a session that restarts gets a new socket. A session may schedule a message to itself (the self check of § 4 applies only to an immediate send).
+The stored message keeps the **sender as it was when scheduled** (name and reply-to) and the folder it was scheduled from, and the envelope (§ 8) is rendered from that when it is sent; the message id is the scheduled id, so the header's `id` matches `codev session scheduled`. The caller's Claude account is stored too, so a `codex:<folder>` target is resolved under the same account rule as an immediate send from that session (§ 9), not under the app's own default. The **target is resolved when it is sent**, not when it is scheduled — give a session id (`claude:<uuid>`) rather than a `uds:` address, because a session that restarts gets a new socket. A session or Codex thread may schedule a message to itself (the self check of § 4 applies only to an immediate send).
 
 ### When it is sent
 
-- **The runner** looks at the store every 20 s while CodeV runs, so a message is sent at most about 20 s late. Each pass also writes `runner.json` (pid, time), which `send --at` and `scheduled` read to say whether a CodeV is firing scheduled sends right now.
+- **The runner** looks at the store every 20 s while CodeV runs, so a message is usually sent within about 20 s of its time. Passes do not overlap and sends run one after another, so a slow send delays the next: a hidden resume can take up to 60 s. Each pass also writes `runner.json` (pid, time), which `send --at` and `scheduled` read to say whether a CodeV is firing scheduled sends right now.
 - **CodeV not running at the due time:** the message waits; the first pass after CodeV starts sends it (catch-up). There is no launchd job and nothing else sends it.
 - **More than 24 hours late** when CodeV next looks: not sent, closed as `expired`. Chosen over asking because this PR has no UI to ask in, and an old message is usually wrong by then (a "resume at 11:33" that arrives two days later would restart work the person has since taken over). `scheduled --all` lists it, and it can be scheduled again.
 - A test instance has its own store and never sends the normal app's messages, nor the reverse.
@@ -266,7 +266,7 @@ The stored message keeps the **sender as it was when scheduled** (name and reply
 
 | Target, at the time it is sent | Route | The receiver sees |
 |---|---|---|
-| A Claude session running in the background (`claude --bg`) with no `claude attach` viewer, not waiting on a prompt — **runner only** | hidden resume (`background-resume`) | A normal next turn whose text is the envelope: the header ("another agent, not your user"), the text. Queued after the running turn when the session is busy. The transcript is watched up to 60 s for the record (as for a reply from the Sessions view). |
+| A Claude session running in the background (`claude --bg`) with no `claude attach` viewer, not waiting on a prompt — **runner only** | hidden resume (`background-resume`) | A normal next turn whose text is the envelope: the header ("another agent, not your user"), the text. Queued after the running turn when the session is busy. The transcript is watched up to 60 s for the record (as for a reply from the Sessions view). Caveat, as for that reply: a session that stops in the moment between the last liveness check and the start of `claude --resume` would be resumed by it rather than sent to. |
 | The same, but the hidden resume could not start | peer socket | As below. Nothing had been sent, so a second route is safe. |
 | The same, but the hidden resume started and the transcript did not show the text in time | none — `failed` | Possibly the message (it may have arrived). Not resent through the socket, which could deliver it twice. |
 | Any other running Claude session (a terminal tab, a background session with a viewer, one waiting on a prompt), and every send from `scheduled --now` | peer socket (`claude-peer`) | "Another Claude session sent a message:" + the envelope, as in § 5. A session waiting on a permission prompt holds it until the prompt is answered; it can never answer the prompt. |

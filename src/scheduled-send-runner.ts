@@ -76,7 +76,7 @@ export const backgroundRoute =
     return {
       ok: false,
       route: 'background-unconfirmed',
-      note: `handed to background session ${sessionId.slice(0, 8)} through a hidden claude --resume, but its transcript did not show it in time; not resent (it may have arrived)`,
+      note: `handed to background session ${sessionId.slice(0, 8)} through a hidden claude --resume, but delivery was not confirmed (its transcript did not show it in time); not resent — check the session before sending it again, it may have arrived`,
     };
   };
 

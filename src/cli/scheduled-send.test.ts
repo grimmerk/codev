@@ -89,6 +89,13 @@ describe('parseAt', () => {
     expect(parseAt('2026-12-21T10:00', now)).toHaveProperty('error');
   });
 
+  it('ISO: an impossible calendar date is refused, not rolled over', () => {
+    expect(parseAt('2027-02-30T10:00', now)).toHaveProperty('error');
+    expect(parseAt('2027-04-31T10:00', now)).toHaveProperty('error');
+    expect(parseAt('2027-01-01T24:00', now)).toHaveProperty('error');
+    expect((parseAt('2028-02-29T10:00', now) as { at: Date }).at.getDate()).toBe(29);
+  });
+
   it('refuses anything else', () => {
     for (const bad of ['', 'tomorrow', '25:00', '11:3', '+5d', '2026-13-01T00:00', 'now']) {
       expect(parseAt(bad, now)).toHaveProperty('error');
@@ -167,9 +174,45 @@ describe('the store', () => {
     addScheduled(dir, a);
     addScheduled(dir, other);
     addScheduled(dir, b);
-    expect(replaceKeyed(dir, 'qg:s1', b.id)).toEqual([a.id]);
+    expect(replaceKeyed(dir, 'qg:s1', b.id)).toEqual({ cancelled: [a.id], kept: b.id });
     expect(listPending(dir).map((x) => x.id).sort()).toEqual([other.id, b.id].sort());
     expect(listState<DoneRecord>(dir, 'done')[0]).toMatchObject({ id: a.id, outcome: 'cancelled' });
+  });
+
+  it('two schedulers racing on one key: the newest survives, never none', () => {
+    const a = entry({ key: 'k', createdAt: '2026-12-21T15:00:00.000Z' });
+    const b = entry({ key: 'k', createdAt: '2026-12-21T15:00:00.001Z' });
+    addScheduled(dir, a);
+    addScheduled(dir, b);
+    // Both listed the other before either cancelled: each runs its replace now.
+    const ra = replaceKeyed(dir, 'k', a.id);
+    const rb = replaceKeyed(dir, 'k', b.id);
+    expect(listPending(dir).map((e) => e.id)).toEqual([b.id]);
+    expect(ra).toEqual({ cancelled: [a.id], kept: b.id });
+    expect(rb).toEqual({ cancelled: [], kept: b.id });
+  });
+
+  it('skips a readable record that lacks what delivery needs', () => {
+    const good = entry();
+    addScheduled(dir, good);
+    for (const bad of [
+      { ...entry(), sender: { kind: 'claude' } },
+      { ...entry(), sender: { kind: 'robot', name: 'x', replyTo: null } },
+      { ...entry(), noReply: 'no' },
+      { ...entry(), cwd: undefined },
+    ]) {
+      fs.writeFileSync(path.join(dir, 'pending', `${bad.id}.json`), JSON.stringify(bad));
+    }
+    expect(listPending(dir).map((e) => e.id)).toEqual([good.id]);
+  });
+
+  it('a claim counts its age from the claim, not from when it was scheduled', () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const old = new Date(Date.now() - 3600000);
+    fs.utimesSync(path.join(dir, 'pending', `${e.id}.json`), old, old);
+    claim(dir, e.id);
+    expect(closeStaleClaims(dir, new Date())).toEqual([]);
   });
 
   it('findById takes a unique prefix', () => {
@@ -354,5 +397,9 @@ describe('codev session scheduled', () => {
     expect(await runScheduledCli(['--cancel'], deps)).toBe(2);
     expect(await runScheduledCli(['--bogus'], deps)).toBe(2);
     expect(await runScheduledCli(['--cancel', 'abcd', '--now', 'abcd'], deps)).toBe(2);
+    const e = entry();
+    addScheduled(dir, e);
+    expect(await runScheduledCli(['--all', '--cancel', e.id], deps)).toBe(2);
+    expect(listPending(dir)).toHaveLength(1);
   });
 });

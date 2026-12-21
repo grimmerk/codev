@@ -563,6 +563,8 @@ export interface SendDeps {
   scheduleDir?: string;
   /** The clock `--at` reads; absent: the system clock. */
   now?: () => Date;
+  /** `--at`: the caller's Claude account label, stored so the app resolves `codex:<folder>` the same way. */
+  callerAccount?: () => string | undefined;
   /**
    * The app's scheduled-send runner only: deliver to a running Claude
    * session as a real next turn when it is a background session with no
@@ -734,7 +736,7 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   const pretty = args.includes('--pretty');
   let label: string | undefined;
   let home: string | undefined;
-  const usage = SEND_USAGE.split('\n')[2];
+  const usage = SEND_USAGE.split('\n').find((l) => l.startsWith('codev session threads')) ?? SEND_USAGE;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--pretty') continue;
@@ -836,21 +838,35 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       noReply: p.noReply,
       cwd: deps.cwd(),
       ...(p.key ? { key: p.key } : {}),
+      ...(deps.callerAccount?.() ? { account: deps.callerAccount() } : {}),
     };
     try {
       addScheduled(dir, entry);
     } catch (e) {
       return fail(1, `send: could not store the scheduled send in ${dir}: ${(e as Error).message}`);
     }
-    const replaced = p.key ? replaceKeyed(dir, p.key, messageId) : [];
+    const keyed = p.key ? replaceKeyed(dir, p.key, messageId) : { cancelled: [], kept: messageId };
+    const replaced = keyed.cancelled.filter((id) => id !== messageId);
     const runner = runnerStatus(dir, now, pidAlive);
-    const note = runner.running
-      ? 'CodeV is running and will send it when due'
-      : 'no CodeV is firing scheduled sends right now: it is sent when CodeV next runs (not at all if that is more than 24 h late)';
+    const note =
+      (keyed.kept !== messageId ? `a newer send with the same key (${keyed.kept.slice(0, 8)}) replaced this one; ` : '') +
+      (runner.running
+        ? 'CodeV is running and will send it when due'
+        : 'no CodeV is firing scheduled sends right now: it is sent when CodeV next runs (not at all if that is more than 24 h late)');
     const local = when.at.toLocaleString('sv-SE', { hour12: false }).slice(0, 16);
     deps.out(pretty
       ? `✓ scheduled ${messageId.slice(0, 8)} for ${local} → ${p.target}${replaced.length ? ` (replaced ${replaced.map((r) => r.slice(0, 8)).join(', ')})` : ''}; ${note}`
-      : JSON.stringify({ scheduled: true, id: messageId, dueAt: entry.dueAt, dueLocal: local, target: p.target, replaced, runner, note }));
+      : JSON.stringify({
+          scheduled: true,
+          id: messageId,
+          dueAt: entry.dueAt,
+          dueLocal: local,
+          target: p.target,
+          replaced,
+          ...(keyed.kept !== messageId ? { supersededBy: keyed.kept } : {}),
+          runner,
+          note,
+        }));
     return 0;
   }
 
@@ -956,7 +972,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
   }
   const t = picked.thread;
   // Same id AND same home: ids are per home (codexAddress keeps the home).
-  if (sender.kind === 'codex' && sender.replyTo === codexAddress(t.home, t.id)) {
+  if (!over.allowSelf && sender.kind === 'codex' && sender.replyTo === codexAddress(t.home, t.id)) {
     return fail(2, 'send: that is this thread itself');
   }
   const sock = deps.socketOf(t.home.home);

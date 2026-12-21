@@ -1594,7 +1594,7 @@ export const reachableCodexHomes = (
  * Claude account, `send` applies that account's `defaultCodex`, as a launch
  * of that account would. The rule itself (codexChoiceForLaunch) is shared.
  */
-const callerClaudeLabel = (): string | undefined => {
+export const callerClaudeLabel = (): string | undefined => {
   try {
     const reg = manager.readRegistry();
     const env = process.env.CLAUDE_CONFIG_DIR;
@@ -1636,16 +1636,18 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
  * The real `send` dependencies: resolver, live registrations, Codex homes and
  * the account rule. `warn` gets the one registry warning, if any.
  */
-export const buildSendDeps = (warn: (message: string) => void): SendDeps => {
+export const buildSendDeps = (warn: (message: string) => void, account?: string): SendDeps => {
   const homes = reachableCodexHomes(warn);
-  return realSendDeps({
+  // A scheduled message is resolved under the account it was scheduled from.
+  const caller = (): string | undefined => account ?? callerClaudeLabel();
+  const deps = realSendDeps({
     resolveClaude: resolveClaudeForSend,
     liveRegistrations: () => liveRegistrations(registryAccounts()),
     codexHomes: () => homes,
     preferredHome: (dir) => {
       let c;
       try {
-        c = codexChoiceForLaunch(callerClaudeLabel(), dir);
+        c = codexChoiceForLaunch(caller(), dir);
       } catch {
         return null;
       }
@@ -1654,6 +1656,7 @@ export const buildSendDeps = (warn: (message: string) => void): SendDeps => {
       return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
     },
   });
+  return { ...deps, callerAccount: caller };
 };
 
 /**

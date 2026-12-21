@@ -36,7 +36,7 @@ import type { Sender } from './session-send';
 
 /** A due message more than this late is not sent (catch-up after CodeV was not running). */
 export const MAX_LATE_MS = 24 * 60 * 60 * 1000;
-/** A claimed message whose sender died is closed as `unknown` after this long (never resent). */
+/** A claim older than this is closed as `unknown` (never resent): its process most likely stopped. */
 export const STALE_CLAIM_MS = 5 * 60 * 1000;
 /** Finished records older than this are deleted by the runner. */
 export const DONE_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
@@ -62,6 +62,8 @@ export interface ScheduledSend {
   cwd: string;
   /** Scheduling again with the same key replaces the pending one (`--key`). */
   key?: string;
+  /** The caller's Claude account: a `codex:<folder>` target is resolved under it, as an immediate send would be. */
+  account?: string;
 }
 
 export type Outcome = 'sent' | 'failed' | 'expired' | 'cancelled' | 'unknown';
@@ -105,7 +107,13 @@ export const parseAt = (raw: string, now: Date): { at: Date } | { error: string 
   }
   if (ISO_RE.test(s)) {
     const t = Date.parse(s.replace(' ', 'T'));
-    if (Number.isNaN(t)) return { error: `--at ${s}: not a valid date and time` };
+    // Date.parse rolls 2026-02-30 over to March: check the written fields.
+    const [y, mo, d] = s.slice(0, 10).split('-').map(Number);
+    const [hh, mi] = s.slice(11, 16).split(':').map(Number);
+    const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    if (Number.isNaN(t) || mo < 1 || mo > 12 || d < 1 || d > days || hh > 23 || mi > 59) {
+      return { error: `--at ${s}: not a valid date and time` };
+    }
     if (t <= now.getTime()) return { error: `--at ${s}: that time has passed` };
     return { at: new Date(t) };
   }
@@ -183,12 +191,20 @@ const readJson = <T>(file: string): T | null => {
   }
 };
 
+const SENDER_KINDS = ['claude', 'codex', 'terminal'];
+
 const isEntry = (o: unknown): o is ScheduledSend => {
   const e = o as ScheduledSend;
+  if (!e || typeof e !== 'object') return false;
+  const s = e.sender as Sender | undefined;
   return (
-    !!e && typeof e === 'object' && typeof e.id === 'string' && ID_RE.test(e.id) &&
+    typeof e.id === 'string' && ID_RE.test(e.id) &&
     typeof e.target === 'string' && typeof e.text === 'string' && typeof e.dueAt === 'string' &&
-    !!e.sender && typeof e.sender === 'object'
+    typeof e.createdAt === 'string' && typeof e.creator === 'string' && typeof e.cwd === 'string' &&
+    typeof e.noReply === 'boolean' && (e.key === undefined || typeof e.key === 'string') &&
+    (e.account === undefined || typeof e.account === 'string') &&
+    !!s && typeof s === 'object' && SENDER_KINDS.includes(s.kind) && typeof s.name === 'string' &&
+    (s.replyTo === null || typeof s.replyTo === 'string')
   );
 };
 
@@ -234,6 +250,13 @@ export const claim = (dir: string, id: string): ScheduledSend | null => {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
+  // rename keeps the scheduling time; the claim's age is what closeStaleClaims measures.
+  try {
+    const t = new Date();
+    fs.utimesSync(to, t, t);
+  } catch {
+    // gone already
+  }
   const entry = readJson<ScheduledSend>(to);
   if (isEntry(entry)) return entry;
   // Claimed but unreadable: close it so it does not sit in sending/.
@@ -278,17 +301,24 @@ export const findById = (
 };
 
 /**
- * Cancel every OTHER pending message with this key (`--key`): one pending
- * message per key. Returns the ids it cancelled.
+ * One pending message per key (`--key`): every pending message with this key
+ * except the NEWEST (createdAt, then id) is cancelled. Every process computes
+ * the same newest, so two schedulers racing on one key cannot cancel each
+ * other and leave none: both cancel the older. `kept` is the survivor —
+ * not `myId` when a newer one with the same key appeared meanwhile.
  */
-export const replaceKeyed = (dir: string, key: string, keepId: string): string[] => {
-  const gone: string[] = [];
-  for (const e of listPending(dir)) {
-    if (e.key === key && e.id !== keepId && cancelScheduled(dir, e.id, `replaced by ${keepId.slice(0, 8)}`)) {
-      gone.push(e.id);
-    }
+export const replaceKeyed = (dir: string, key: string, myId: string): { cancelled: string[]; kept: string } => {
+  const same = listPending(dir).filter((e) => e.key === key);
+  const newest = same.reduce<ScheduledSend | null>(
+    (best, e) => (!best || e.createdAt > best.createdAt || (e.createdAt === best.createdAt && e.id > best.id) ? e : best),
+    null,
+  );
+  const kept = newest ? newest.id : myId;
+  const cancelled: string[] = [];
+  for (const e of same) {
+    if (e.id !== kept && cancelScheduled(dir, e.id, `replaced by ${kept.slice(0, 8)}`)) cancelled.push(e.id);
   }
-  return gone;
+  return { cancelled, kept };
 };
 
 // ---------------------------------------------------------------------------
@@ -302,8 +332,10 @@ export interface DeliveryResult {
 }
 
 /**
- * Close claims whose process died before finishing (older than
- * STALE_CLAIM_MS by file time): outcome `unknown`, never resent.
+ * Close claims older than STALE_CLAIM_MS (by the file time `claim` sets):
+ * outcome `unknown`, never resent. Normally that means the process sending
+ * it stopped; a delivery still running after 5 minutes is closed too, and
+ * its own result then overwrites this record.
  */
 export const closeStaleClaims = (dir: string, now: Date): string[] => {
   const out: string[] = [];
@@ -481,6 +513,7 @@ export const runScheduledCli = async (args: string[], deps: ScheduledCliDeps): P
     return code;
   };
   if (cancel && nowId) return fail(2, 'scheduled: give --cancel or --now, not both');
+  if (all && (cancel || nowId)) return fail(2, 'scheduled: --all lists; it does not go with --cancel or --now');
   const pending = listPending(deps.dir);
   const pick = cancel ?? nowId;
   if (pick) {

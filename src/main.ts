@@ -1530,7 +1530,7 @@ const trayToggleEvtHandler = async () => {
       deliver: (e) => {
         const reply = getReplyDeps();
         return deliverScheduledWith(e, {
-          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`)),
+          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account),
           ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
         });
       },
