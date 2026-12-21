@@ -264,7 +264,13 @@ const cutRange = (text: string, s: ts.Node): [number, number] => {
 };
 
 const parse = (text: string, name = SOURCE) =>
-  ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  ts.createSourceFile(
+    name,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
 
 const appBody = (sf: ts.SourceFile): ts.Block => {
   const fns = sf.statements.filter(
@@ -285,10 +291,7 @@ const findOne = (stmts: readonly ts.Statement[], name: string): number => {
 };
 
 /** Identifiers in `nodes` that resolve (by name) to a binding of SwitcherApp outside them. */
-const componentReads = (
-  body: ts.Block,
-  nodes: ts.Statement[],
-): Set<string> => {
+const componentReads = (body: ts.Block, nodes: ts.Statement[]): Set<string> => {
   const own = new Set<string>();
   for (const s of body.statements)
     if (!nodes.includes(s)) for (const n of boundNames(s)) own.add(n);
@@ -406,7 +409,9 @@ const plan = async (text: string, root: string): Promise<Planned[]> => {
     const missing = [...reads].filter((n) => !u.ctx.includes(n));
     const unused = u.ctx.filter((n) => !reads.has(n));
     if (missing.length)
-      fail(`${u.fn}: reads ${missing.join(', ')} from SwitcherApp, not in its ctx`);
+      fail(
+        `${u.fn}: reads ${missing.join(', ')} from SwitcherApp, not in its ctx`,
+      );
     if (unused.length)
       fail(`${u.fn}: ctx lists ${unused.join(', ')}, which it does not read`);
     // Range: from the first statement's attached comments to the end of the
@@ -438,10 +443,19 @@ const plan = async (text: string, root: string): Promise<Planned[]> => {
 
 const fnText = (p: Planned): string => {
   const u = p.unit;
-  const destructure = `  const {\n${u.ctx.map((n) => `    ${n},\n`).join('')}  } = ctx;\n`;
-  const ret =
+  // One line when it fits Prettier's 80 columns, else one name per line.
+  const oneLine = `  const { ${u.ctx.join(', ')} } = ctx;\n`;
+  const destructure =
+    oneLine.length <= 81
+      ? oneLine
+      : `  const {\n${u.ctx.map((n) => `    ${n},\n`).join('')}  } = ctx;\n`;
+  const retLine =
     u.returns.length === 1
       ? `  return ${u.returns[0]};\n`
+      : `  return { ${u.returns.join(', ')} };\n`;
+  const ret =
+    retLine.length <= 81
+      ? retLine
       : `  return {\n${u.returns.map((n) => `    ${n},\n`).join('')}  };\n`;
   return `export const ${u.fn} = (ctx: ${u.ctxType}) => {\n${destructure}\n${p.block}${ret}};\n`;
 };
@@ -460,7 +474,8 @@ const withoutImports = (text: string): string => {
   for (const s of [...sf.statements].reverse()) {
     if (!ts.isImportDeclaration(s)) continue;
     const nl = text.indexOf('\n', s.getEnd());
-    out = out.slice(0, s.getStart()) + out.slice(nl === -1 ? text.length : nl + 1);
+    out =
+      out.slice(0, s.getStart()) + out.slice(nl === -1 ? text.length : nl + 1);
   }
   return out;
 };
