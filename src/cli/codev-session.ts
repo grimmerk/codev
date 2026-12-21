@@ -1636,7 +1636,11 @@ const resolveClaudeForSend = (query: string): ClaudeMatch[] => {
  * The real `send` dependencies: resolver, live registrations, Codex homes and
  * the account rule. `warn` gets the one registry warning, if any.
  */
-export const buildSendDeps = (warn: (message: string) => void, account?: string): SendDeps => {
+export const buildSendDeps = (
+  warn: (message: string) => void,
+  account?: string,
+  codexReplyCommand?: string | null,
+): SendDeps => {
   const homes = reachableCodexHomes(warn);
   // A scheduled message is resolved under the account it was scheduled from.
   const caller = (): string | undefined => account ?? callerClaudeLabel();
@@ -1656,7 +1660,7 @@ export const buildSendDeps = (warn: (message: string) => void, account?: string)
       return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
     },
   });
-  return { ...deps, callerAccount: caller };
+  return { ...deps, callerAccount: caller, ...(codexReplyCommand ? { codexReplyCommand } : {}) };
 };
 
 /**

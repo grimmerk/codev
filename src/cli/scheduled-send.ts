@@ -94,9 +94,15 @@ export const parseAt = (raw: string, now: Date): { at: Date } | { error: string 
   const s = (raw || '').trim();
   const hm = HHMM_RE.exec(s);
   if (hm) {
+    const [h, m] = [Number(hm[1]), Number(hm[2])];
     const at = new Date(now);
-    at.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
-    if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
+    at.setHours(h, m, 0, 0);
+    if (at.getTime() <= now.getTime()) {
+      // Set the clock time again on the new day: today's could have been a
+      // daylight-saving gap that setHours moved by an hour.
+      at.setDate(at.getDate() + 1);
+      at.setHours(h, m, 0, 0);
+    }
     return { at };
   }
   const rel = REL_RE.exec(s);
@@ -347,6 +353,11 @@ export const closeStaleClaims = (dir: string, now: Date): string[] => {
       continue;
     }
     if (now.getTime() - mtime > STALE_CLAIM_MS) {
+      if (fs.existsSync(fileOf(dir, 'done', e.id))) {
+        // Finished, but its sending/ file was not removed: keep the real outcome.
+        fs.rmSync(fileOf(dir, 'sending', e.id), { force: true });
+        continue;
+      }
       finish(dir, e, 'unknown', 'the process sending it stopped before recording the result; not resent (it may have arrived)', now);
       out.push(e.id);
     }
@@ -406,7 +417,13 @@ export const deliverClaimed = async (
   } catch (err) {
     r = { ok: false, detail: (err as Error).message || String(err) };
   }
-  return finish(dir, e, r.ok ? 'sent' : 'failed', r.detail, now());
+  const outcome: Outcome = r.ok ? 'sent' : 'failed';
+  try {
+    return finish(dir, e, outcome, r.detail, now());
+  } catch (err) {
+    // The send happened (or failed) either way; only the record could not be written.
+    return { ...e, outcome, finishedAt: now().toISOString(), detail: `${r.detail} (the outcome could not be recorded: ${(err as Error).message})` };
+  }
 };
 
 export interface RunnerBeat {

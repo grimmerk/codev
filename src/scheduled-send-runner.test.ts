@@ -142,4 +142,30 @@ describe('startScheduledSendRunner', () => {
     expect(listState<DoneRecord>(dir, 'done')).toHaveLength(1);
     r.stop();
   });
+
+  it('keeps its heartbeat fresh while a long batch is still sending', async () => {
+    let t = new Date('2026-12-22T03:40:00.000Z');
+    addScheduled(dir, {
+      v: 1, id: 'ffffffff-0000-4000-8000-000000000003', target: 'x', text: 't', dueAt: '2026-12-22T03:33:00.000Z',
+      createdAt: '', creator: 'c', sender: { kind: 'terminal', name: 'c', replyTo: null }, noReply: true, cwd: '/',
+    });
+    let release: () => void = () => undefined;
+    const r = startScheduledSendRunner({
+      dir,
+      instance: null,
+      now: () => t,
+      log: () => undefined,
+      deliver: () => new Promise((res) => (release = () => res({ ok: true, detail: 'ok' }))),
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+    await new Promise((res) => setTimeout(res, 10));
+    t = new Date('2026-12-22T03:45:00.000Z');
+    const busy = r.tick();
+    const beat = JSON.parse(fs.readFileSync(path.join(dir, 'runner.json'), 'utf-8'));
+    expect(beat.at).toBe('2026-12-22T03:45:00.000Z');
+    release();
+    await busy;
+    r.stop();
+  });
 });

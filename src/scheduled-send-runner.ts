@@ -119,8 +119,18 @@ export const startScheduledSendRunner = (
       return [];
     }
   };
+  const beat = () => {
+    try {
+      writeHeartbeat(o.dir, { pid: process.pid, at: now().toISOString(), instance: o.instance });
+    } catch {
+      // the pass reports store errors
+    }
+  };
   const tick = (): Promise<DoneRecord[]> => {
-    if (busy) return busy;
+    if (busy) {
+      beat(); // a long batch (slow hidden resumes) is still a running runner
+      return busy;
+    }
     busy = pass().finally(() => {
       busy = null;
     });

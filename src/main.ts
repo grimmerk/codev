@@ -137,6 +137,7 @@ import { buildTerminalSpawn } from './terminal-spawn';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
 import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { selfSendCommand } from './cli/session-send';
 import { scheduleDir } from './cli/scheduled-send';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
@@ -1523,6 +1524,12 @@ const trayToggleEvtHandler = async () => {
   // Scheduled sends (`codev session send --at`): send what is due, and what
   // fell due while CodeV was not running (scheduled-send-runner.ts). The
   // store is this instance's own (a test instance never sends grimmer's).
+  // The app's own argv names no script, so a Codex receiver's reply hint is
+  // built from the CLI this app ships (Resources/cli), run through its binary.
+  const shippedCli = path.join(process.resourcesPath || '', 'cli', 'codev-session.js');
+  const codexReply = app.isPackaged && require('fs').existsSync(shippedCli)
+    ? selfSendCommand([process.execPath, shippedCli], process.execPath, true)
+    : null;
   try {
     startScheduledSendRunner({
       dir: scheduleDir(process.env, os.homedir()),
@@ -1530,7 +1537,7 @@ const trayToggleEvtHandler = async () => {
       deliver: (e) => {
         const reply = getReplyDeps();
         return deliverScheduledWith(e, {
-          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account),
+          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`), e.account, codexReply),
           ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
         });
       },

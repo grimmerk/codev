@@ -11,6 +11,8 @@ import {
   cancelScheduled,
   claim,
   closeStaleClaims,
+  deliverClaimed,
+  finish,
   DoneRecord,
   dueState,
   findById,
@@ -70,6 +72,19 @@ describe('parseAt', () => {
     expect([morning.at.getHours(), morning.at.getMinutes()]).toEqual([11, 33]);
     expect((parseAt('23:40', now) as { at: Date }).at.getDate()).toBe(22);
     expect((parseAt('7:05', now) as { at: Date }).at.getHours()).toBe(7);
+  });
+
+  it('HH:MM after a daylight-saving gap today keeps the requested time tomorrow', () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      // 14 Mar 2027 02:00-03:00 does not exist in New York; at 04:00, 02:30 means tomorrow 02:30.
+      const at = (parseAt('02:30', new Date(2027, 2, 14, 4, 0)) as { at: Date }).at;
+      expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([15, 2, 30]);
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
   });
 
   it('relative minutes and hours', () => {
@@ -213,6 +228,36 @@ describe('the store', () => {
     fs.utimesSync(path.join(dir, 'pending', `${e.id}.json`), old, old);
     claim(dir, e.id);
     expect(closeStaleClaims(dir, new Date())).toEqual([]);
+  });
+
+  it('a finished record is never overwritten as unknown by the stale-claim sweep', () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const mine = claim(dir, e.id) as ScheduledSend;
+    finish(dir, mine, 'sent', 'claude-peer: written');
+    // The sending/ file came back (its removal failed): it must not turn "sent" into "unknown".
+    const f = path.join(dir, 'sending', `${e.id}.json`);
+    fs.writeFileSync(f, JSON.stringify(e));
+    const old = new Date(Date.now() - 3600000);
+    fs.utimesSync(f, old, old);
+    expect(closeStaleClaims(dir, new Date())).toEqual([]);
+    expect(listState<DoneRecord>(dir, 'done')[0].outcome).toBe('sent');
+    expect(fs.existsSync(f)).toBe(false);
+  });
+
+  it('deliverClaimed does not throw when the outcome cannot be written', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const mine = claim(dir, e.id) as ScheduledSend;
+    fs.mkdirSync(path.join(dir, 'done'));
+    fs.chmodSync(path.join(dir, 'done'), 0o500);
+    try {
+      const rec = await deliverClaimed(dir, mine, async () => ({ ok: true, detail: 'claude-peer: written' }));
+      expect(rec.outcome).toBe('sent');
+      expect(rec.detail).toContain('could not be recorded');
+    } finally {
+      fs.chmodSync(path.join(dir, 'done'), 0o700);
+    }
   });
 
   it('findById takes a unique prefix', () => {
