@@ -21,7 +21,7 @@
 export type PillPressKind = 'open' | 'stay';
 
 /**
- * How far apart the press and the activation may be to belong together.
+ * How far apart a press and an activation may be to belong together.
  * AppKit activates on the mouse-down itself, so the activation is at most a
  * moment before the renderer's report of it arrives; after it, a busy main
  * process may deliver the event late. An activation well before the press
@@ -30,26 +30,74 @@ export type PillPressKind = 'open' | 'stay';
 export const HANDBACK_BEFORE_MS = 500;
 export const HANDBACK_AFTER_MS = 1500;
 
-export interface HandbackFacts {
-  /** The app in front when the pointer came onto the pill (null: unknown). */
-  frontPid: number | null;
-  /** CodeV's own pid: if it was in front already, nothing was taken. */
-  ownPid: number;
-  press: { kind: PillPressKind; at: number } | null;
-  /** When CodeV last became the active app (null: not since the press). */
-  activeAt: number | null;
-}
+/**
+ * The state of one hover over the pill. Each activation belongs to at most
+ * one press — the press it follows (within HANDBACK_AFTER_MS), or else the
+ * next press (within HANDBACK_BEFORE_MS) — and is spent by it, whatever its
+ * kind: an Open click that activated CodeV cannot lend its activation to an
+ * Allow clicked a moment later. Each method returns the pid to activate
+ * again, or null.
+ */
+export class HandbackTracker {
+  private frontPid: number | null = null;
+  private press: { kind: PillPressKind; at: number } | null = null;
+  /** An activation no press has claimed yet. */
+  private unclaimedActiveAt: number | null = null;
+  /** A `stay` press that claimed an activation before the front app was known. */
+  private owed = false;
 
-/** The pid to activate again, or null to do nothing. */
-export const handBackTo = (f: HandbackFacts): number | null => {
-  if (f.frontPid === null || f.frontPid <= 0 || f.frontPid === f.ownPid) return null;
-  if (!f.press || f.press.kind !== 'stay' || f.activeAt === null) return null;
-  // Either order: AppKit activates on mouse-down, and the renderer's report
-  // of the same mouse-down may reach main before or after that event.
-  const d = f.activeAt - f.press.at;
-  if (d < -HANDBACK_BEFORE_MS || d > HANDBACK_AFTER_MS) return null;
-  return f.frontPid;
-};
+  constructor(private readonly ownPid: number) {}
+
+  /** The pointer came onto the pill: a new hover, nothing carried over. */
+  enter(): void {
+    this.frontPid = null;
+    this.press = null;
+    this.unclaimedActiveAt = null;
+    this.owed = false;
+  }
+
+  /** The app that was in front when the pointer came on (it may arrive late). */
+  front(pid: number | null): number | null {
+    this.frontPid = pid !== null && Number.isInteger(pid) && pid > 0 ? pid : null;
+    if (!this.owed) return null;
+    this.owed = false;
+    return this.target();
+  }
+
+  pressed(kind: PillPressKind, now: number): number | null {
+    this.press = { kind, at: now };
+    this.owed = false;
+    const a = this.unclaimedActiveAt;
+    this.unclaimedActiveAt = null;
+    if (a === null || now - a > HANDBACK_BEFORE_MS) return null;
+    return this.claim();
+  }
+
+  becameActive(now: number): number | null {
+    if (this.press && now - this.press.at >= 0 && now - this.press.at <= HANDBACK_AFTER_MS) {
+      return this.claim();
+    }
+    this.unclaimedActiveAt = now;
+    return null;
+  }
+
+  /** The current press takes the activation; only a `stay` press gives the front back. */
+  private claim(): number | null {
+    const kind = this.press?.kind;
+    this.press = null;
+    if (kind !== 'stay') return null;
+    if (this.frontPid === null) {
+      // The lookup has not answered yet: hand back when it does.
+      this.owed = true;
+      return null;
+    }
+    return this.target();
+  }
+
+  private target(): number | null {
+    return this.frontPid !== null && this.frontPid !== this.ownPid ? this.frontPid : null;
+  }
+}
 
 /** The pill page's press, as the renderer reports it; anything else is ignored. */
 export const pressKindOf = (raw: unknown): PillPressKind | null =>

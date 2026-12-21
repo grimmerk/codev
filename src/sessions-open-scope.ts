@@ -9,6 +9,10 @@
 // setting alone says what an open shows, so there is one rule to learn.
 // A saved list being viewed is left as it is — it is a scope too, and one
 // someone is working through (switcher-ui.tsx, the focus handler).
+//
+// With All, an open undoes only a live scope this setting put there (it
+// was switched from Running only meanwhile); a live scope turned on with
+// the chip stays across opens, as it always has.
 
 export type SessionsOpenScope = 'all' | 'live';
 
@@ -24,9 +28,15 @@ export const readSessionsOpenScope = (storage: Pick<Storage, 'getItem'> | undefi
   }
 };
 
-/** Should opening the Sessions tab turn the live scope on now? */
-export const opensLiveScope = (opts: {
+/** What opening the Sessions tab does to the live scope: turn it on, off, or nothing. */
+export const openScopeChange = (opts: {
   setting: SessionsOpenScope;
   liveOnly: boolean;
+  /** The live scope is on because this setting turned it on (not the chip). */
+  liveFromSetting: boolean;
   viewingList: boolean;
-}): boolean => opts.setting === 'live' && !opts.liveOnly && !opts.viewingList;
+}): 'live' | 'all' | null => {
+  if (opts.viewingList) return null;
+  if (opts.setting === 'live') return opts.liveOnly ? null : 'live';
+  return opts.liveOnly && opts.liveFromSetting ? 'all' : null;
+};

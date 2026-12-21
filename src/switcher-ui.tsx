@@ -62,7 +62,7 @@ import {
 import { blockedLineOf, programStatusTip } from './program-status';
 import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
 import {
-  opensLiveScope,
+  openScopeChange,
   readSessionsOpenScope,
   SESSIONS_OPEN_SCOPE_EVENT,
   SessionsOpenScope,
@@ -1760,6 +1760,7 @@ function SwitcherApp() {
   const toggleLiveOnly = () => {
     const next = !liveOnly;
     liveOnlyRef.current = next;
+    liveFromSettingRef.current = false;
     setLiveOnly(next);
     // Scopes are exclusive: entering one leaves the other.
     if (next) setViewingListId(null);
@@ -1769,20 +1770,22 @@ function SwitcherApp() {
   // Settings → Sessions → "When the window opens, show" (sessions-open-scope.ts):
   // with Running only, each open of the Sessions tab starts in the live scope.
   const sessionsOpenScopeRef = useRef<SessionsOpenScope>(readSessionsOpenScope(window.localStorage));
+  // Is the live scope on because the setting turned it on (not the chip)?
+  const liveFromSettingRef = useRef(false);
   const applyOpenScope = () => {
-    if (
-      !opensLiveScope({
-        setting: sessionsOpenScopeRef.current,
-        liveOnly: liveOnlyRef.current,
-        viewingList: viewingListIdRef.current !== null,
-      })
-    ) {
-      return;
-    }
-    liveOnlyRef.current = true;
-    setLiveOnly(true);
+    const change = openScopeChange({
+      setting: sessionsOpenScopeRef.current,
+      liveOnly: liveOnlyRef.current,
+      liveFromSetting: liveFromSettingRef.current,
+      viewingList: viewingListIdRef.current !== null,
+    });
+    if (!change) return;
+    const live = change === 'live';
+    liveOnlyRef.current = live;
+    liveFromSettingRef.current = live;
+    setLiveOnly(live);
     resetSelection();
-    refreshLiveReport();
+    if (live) refreshLiveReport();
   };
   // Entering the tab (a click, Tab, the default tab at start-up).
   useEffect(() => {
@@ -1835,6 +1838,7 @@ function SwitcherApp() {
   };
   const openList = (id: string) => {
     liveOnlyRef.current = false;
+    liveFromSettingRef.current = false;
     setLiveOnly(false);
     setViewingListId(id);
     setConfirmDeleteListId(null);
