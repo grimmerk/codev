@@ -129,15 +129,6 @@ pill.addEventListener('click', () => {
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
 hit.addEventListener('mouseenter', () => window.electronAPI.notchPill.setInteractive(true));
 hit.addEventListener('mouseleave', () => window.electronAPI.notchPill.setInteractive(false));
-// macOS 27 makes CodeV the active app on this mouse-down (pill-handback.ts):
-// say whether the press switches to a session (Open, a row, the pill) or
-// stays (Allow, Deny, the card), so main gives the front back only for the
-// second kind.
-hit.addEventListener('mousedown', (e) => {
-  const t = e.target as Element | null;
-  const opens = !!t?.closest('button.open, .row, #pill');
-  window.electronAPI.notchPill.press(opens ? 'open' : 'stay');
-});
 
 window.electronAPI.notchPill.onState((next: PillView) => {
   view = next;

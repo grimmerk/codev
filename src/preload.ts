@@ -111,7 +111,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('notch-pill-placement', (_e: unknown, p: unknown) => callback(p)),
     open: (sessionId: string) => ipcRenderer.send('notch-pill-open', sessionId),
     setInteractive: (on: boolean) => ipcRenderer.send('notch-pill-interactive', on),
-    press: (kind: 'open' | 'stay') => ipcRenderer.send('notch-pill-press', kind),
     // Permission requests (T2): the cards, a card's Allow / Deny, its Open
     onRequests: (callback: (cards: unknown) => void) =>
       ipcRenderer.on('notch-pill-requests', (_e: unknown, cards: unknown) => callback(cards)),

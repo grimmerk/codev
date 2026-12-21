@@ -27,8 +27,6 @@ import { BrowserWindow, screen } from 'electron';
 
 import type { PendingView } from './permission-approval';
 
-import { HandbackTracker, pressKindOf } from './pill-handback';
-
 import {
   attentionEntries,
   pillPlacement,
@@ -77,13 +75,6 @@ export interface NotchPillDeps {
   title: string;
   /** Allow / Deny on a request card (T2); the broker checks id, session and nonce. */
   decide?: (id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown) => void;
-  /**
-   * macOS 27 (pill-handback.ts): the app in front now, and how to put an
-   * app in front again. Without both, a click that activates CodeV stays.
-   */
-  frontmostPid?: () => Promise<number | null>;
-  activatePid?: (pid: number) => void;
-  ownPid?: number;
 }
 
 export class NotchPill {
@@ -99,17 +90,8 @@ export class NotchPill {
   private refreshing = false;
   private refreshAgain = false;
   private readonly onDisplays = () => this.place();
-  // pill-handback.ts: which app was in front when the pointer arrived, and
-  // which press each activation belongs to. Null without the macOS deps.
-  private readonly handback: HandbackTracker | null;
-  private frontSeq = 0;
 
-  constructor(private readonly deps: NotchPillDeps) {
-    this.handback =
-      deps.frontmostPid && deps.activatePid && deps.ownPid !== undefined
-        ? new HandbackTracker(deps.ownPid)
-        : null;
-  }
+  constructor(private readonly deps: NotchPillDeps) {}
 
   get enabled(): boolean {
     return this.win !== null;
@@ -202,46 +184,8 @@ export class NotchPill {
   /** The pointer entered (true) or left (false) the pill or its list. */
   setInteractive(on: unknown): void {
     if (!this.win || this.win.isDestroyed()) return;
-    if (on === true) {
-      this.win.setIgnoreMouseEvents(false);
-      this.noteFront();
-    } else {
-      this.win.setIgnoreMouseEvents(true, { forward: true });
-    }
-  }
-
-  /** The pointer came onto the pill: remember which app is in front. */
-  private noteFront(): void {
-    const tracker = this.handback;
-    if (!tracker || !this.deps.frontmostPid) return;
-    const seq = ++this.frontSeq;
-    tracker.enter();
-    this.deps
-      .frontmostPid()
-      // A click may already have been owed a hand-back while this ran.
-      .then((pid) => {
-        if (seq === this.frontSeq) this.handBack(tracker.front(pid));
-      })
-      .catch(() => {
-        // Unknown: nothing will be handed back.
-      });
-  }
-
-  /** The renderer saw a mouse-down on the pill (kind: does it switch). */
-  pressed(kind: unknown): void {
-    const k = pressKindOf(kind);
-    if (!k || !this.handback) return;
-    this.handBack(this.handback.pressed(k, Date.now()));
-  }
-
-  /** CodeV became the active app (Electron's `did-become-active`). */
-  appBecameActive(): void {
-    if (!this.handback) return;
-    this.handBack(this.handback.becameActive(Date.now()));
-  }
-
-  private handBack(pid: number | null): void {
-    if (pid !== null) this.deps.activatePid?.(pid);
+    if (on === true) this.win.setIgnoreMouseEvents(false);
+    else this.win.setIgnoreMouseEvents(true, { forward: true });
   }
 
   /** For tests and diagnostics: what the pill shows now. */

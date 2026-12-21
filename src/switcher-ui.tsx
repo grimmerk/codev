@@ -67,7 +67,7 @@ import {
   SESSIONS_OPEN_SCOPE_EVENT,
   SessionsOpenScope,
 } from './sessions-open-scope';
-import { hoverSelects, PointerPoint } from './hover-selection';
+import { hoverSelects, PointerPoint, selectionByHover } from './hover-selection';
 import {
   cycleTab,
   readShowProjectsTab,
@@ -369,7 +369,7 @@ function SwitcherApp() {
   useLayoutEffect(() => {
     const hovered = hoverSelectRef.current;
     hoverSelectRef.current = -1;
-    if (hovered === selectedSessionIndex) return;
+    if (selectionByHover(hovered, selectedSessionIndex)) return;
     setExpandedIndex(selectedSessionIndex);
     // A selection the mouse did not make: jitter from here on is not a move.
     pointerAnchorRef.current = pointerNowRef.current;
