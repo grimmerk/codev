@@ -196,7 +196,7 @@ describe('the store', () => {
     const good = entry();
     addScheduled(dir, good);
     for (const bad of [
-      { ...entry(), sender: { kind: 'claude' } },
+      { ...entry(), sender: { kind: 'claude', replyTo: null } },
       { ...entry(), sender: { kind: 'robot', name: 'x', replyTo: null } },
       { ...entry(), noReply: 'no' },
       { ...entry(), cwd: undefined },
