@@ -273,6 +273,13 @@ The stored message keeps the **sender as it was when scheduled** (name and reply
 | A Claude session that is not running | none — `failed` | Nothing. (`codev session show` gives a stopped session's `oneTurnCommand`; the scheduler does not start sessions.) |
 | A Codex thread | as in § 6 (`codex queue`) | As in § 6. The runner finds `codex` on `PATH` or in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`. |
 
+**Live results** (2026-12-22, Claude Code 2.1.353, throwaway Haiku test sessions, the runner compiled from this branch on a throwaway store):
+
+- Terminal session (tmux), scheduled by a quiet-hours hook: at the due minute the runner sent it as `claude-peer`; the session got the peer-message turn with the envelope. Twice the Haiku session then **declined** to act on it, saying a message from another session asking it to continue a denied step looked like a way around the deny. Delivery worked; acceptance is the receiving model's call (Claude Code adds its own "this came from another Claude session" paragraph to every peer message).
+- Background session with no viewer, runner run as Electron-as-node so node-pty loads: sent as `background-resume`, the transcript showed it after 1 s, as a `user` record with `turnOrigin: "human"`. The session ran the check the message named and continued the paused step.
+
+So a program that relies on a scheduled message being *acted on* should note that the background route reads as a normal turn, and that a `user` record from this route carries `turnOrigin: "human"` — a hook that counts the person's own messages must skip text that starts with the `[codev message from` header.
+
 Why the hidden resume is preferred for a background session with no viewer: it is a real turn, the same as a reply typed in the Sessions view, and it is what Claude Code documents for "a prompt to a running session"; a peer message would work too, but it is held, not run, by a session in a bypass permission mode. The hidden resume needs node-pty and the reply machinery of the main process, so the CLI's `--now` uses the peer socket.
 
 ### Files
