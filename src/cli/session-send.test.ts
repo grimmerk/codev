@@ -683,6 +683,10 @@ describe('send --at', () => {
       expect(e.account).toBeUndefined();
       expect(await runSendCli(['--at', '+1h', 'codex:/p/x', 'later'], mk(w, { callerAccount: () => 'ff' }))).toBe(0);
       expect(pending().find((x) => x.target === 'codex:/p/x').account).toBe('ff');
+      // Read once: a resolver that answers differently the second time must not change what is stored.
+      const answers = ['work', undefined];
+      expect(await runSendCli(['--at', '+1h', 'codex:/p/y', 'later'], mk(w, { callerAccount: () => answers.shift() }))).toBe(0);
+      expect(pending().find((x) => x.target === 'codex:/p/y').account).toBe('work');
     } finally {
       fs.rmSync(sdir, { recursive: true, force: true });
     }

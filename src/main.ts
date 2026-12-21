@@ -1527,7 +1527,8 @@ const trayToggleEvtHandler = async () => {
   // The app's own argv names no script, so a Codex receiver's reply hint is
   // built from the CLI this app ships (Resources/cli), run through its binary.
   const shippedCli = path.join(process.resourcesPath || '', 'cli', 'codev-session.js');
-  const codexReply = app.isPackaged && require('fs').existsSync(shippedCli)
+  // Not in a Mac App Store build, where ELECTRON_RUN_AS_NODE is unsupported.
+  const codexReply = app.isPackaged && !process.mas && require('fs').existsSync(shippedCli)
     ? selfSendCommand([process.execPath, shippedCli], process.execPath, true)
     : null;
   try {

@@ -826,6 +826,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     const when = parseAt(p.at, now);
     if ('error' in when) return fail(2, `send: ${when.error}`);
     const dir = deps.scheduleDir ?? defaultScheduleDir();
+    const account = deps.callerAccount?.();
     const entry = {
       v: 1 as const,
       id: messageId,
@@ -838,7 +839,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       noReply: p.noReply,
       cwd: deps.cwd(),
       ...(p.key ? { key: p.key } : {}),
-      ...(deps.callerAccount?.() ? { account: deps.callerAccount() } : {}),
+      ...(account ? { account } : {}),
     };
     try {
       addScheduled(dir, entry);

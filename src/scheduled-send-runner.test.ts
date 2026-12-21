@@ -4,7 +4,8 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { deliverScheduledWith } from './cli/codev-session';
+import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { realSendDeps } from './cli/session-send';
 import { addScheduled, listState, DoneRecord, ScheduledSend } from './cli/scheduled-send';
 import type { SendDeps } from './cli/session-send';
 import type { Registration } from './cli/session-self';
@@ -102,6 +103,15 @@ describe('deliverScheduledWith', () => {
     const r = await deliverScheduledWith(e({ target: 'claude:gone' }), base([]));
     expect(r.ok).toBe(false);
     expect(r.detail).toContain('no Claude session matches "gone"');
+  });
+});
+
+describe('buildSendDeps reply command', () => {
+  it('null switches the Codex reply command off; undefined keeps the CLI’s own', () => {
+    const quiet = () => undefined;
+    expect(buildSendDeps(quiet, undefined, null).codexReplyCommand).toBeNull();
+    expect(buildSendDeps(quiet, undefined, "ELECTRON_RUN_AS_NODE=1 'x' 'y' send").codexReplyCommand).toBe("ELECTRON_RUN_AS_NODE=1 'x' 'y' send");
+    expect(buildSendDeps(quiet).codexReplyCommand).toBe(realSendDeps(buildSendDeps(quiet)).codexReplyCommand);
   });
 });
 

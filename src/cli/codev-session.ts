@@ -1660,7 +1660,8 @@ export const buildSendDeps = (
       return homes.find((h) => h.home === home) ?? { label: c.account.label, home };
     },
   });
-  return { ...deps, callerAccount: caller, ...(codexReplyCommand ? { codexReplyCommand } : {}) };
+  // undefined: keep realSendDeps's own value (the CLI); null: no reply command (the app without a shipped CLI).
+  return { ...deps, callerAccount: caller, ...(codexReplyCommand !== undefined ? { codexReplyCommand } : {}) };
 };
 
 /**
