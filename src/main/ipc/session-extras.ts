@@ -3,8 +3,9 @@
  * projects.
  *
  * Moved out of src/main.ts by scripts/split/split-main-ipc.ts
- * (docs/refactor-split-plan.md §8, box 4). The handlers are unchanged;
- * main.ts calls this once, where they were registered before.
+ * (docs/refactor-split-plan.md §8, box 4); main.ts calls this once, where
+ * they were registered before. Changed since the move: load-project-branches
+ * runs git without a shell (#275).
  */
 import { ipcMain } from 'electron';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../../claude-session-utility';
 import { deliverReply } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
+import { loadProjectBranches } from '../project-branches';
 
 export const registerSessionExtrasIpc = (): void => {
   ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
@@ -62,26 +64,10 @@ export const registerSessionExtrasIpc = (): void => {
     return result;
   });
 
-  ipcMain.handle('load-project-branches', async (_event, paths: string[]) => {
-    const { exec } = require('child_process');
-    const execPromise = (cmd: string): Promise<string> =>
-      new Promise((resolve) => {
-        exec(cmd, { encoding: 'utf-8', timeout: 2000 }, (_e: any, out: string) => resolve(out || ''));
-      });
-
-    const results: Record<string, string> = {};
-    await Promise.all(
-      paths.map(async (p: string) => {
-        try {
-          const branch = (await execPromise(`git -C "${p}" branch --show-current 2>/dev/null`)).trim();
-          if (branch && branch !== 'HEAD') {
-            results[p] = branch;
-          }
-        } catch {}
-      }),
-    );
-    return results;
-  });
+  // No shell: the folder is passed to git as one argument (#275).
+  ipcMain.handle('load-project-branches', async (_event, paths: string[]) =>
+    loadProjectBranches(paths),
+  );
 
   ipcMain.handle('detect-active-ide-projects', async () => {
     const folderNames = await detectActiveIDEProjects();
