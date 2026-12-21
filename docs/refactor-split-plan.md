@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phases 1 and 2 of `src/switcher-ui.tsx` are done** (2026-12-21, see §11). **Phases 3–7 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **phases 1 and 2 of `src/switcher-ui.tsx` are done** (2026-12-21, see §11). **Phases 3–6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, by hand, one PR each; names are proposals. Phase 2 is done (§11.3); phases 3–7 are **future work**:
+Later phases, by hand, one PR each; names are proposals. Phase 2 is done (§11.3); phases 3–6 are **future work**:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -256,11 +256,11 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
         │
- ② ai-assistant + popup pure parts      — styles, constants, types, pure helpers (+ tests)
+ ② ai-assistant + popup pure parts      — styles, constants, types, pure helpers (+ tests) (DONE, #270)
         │
  ③ switcher phase 2 (pure logic + tests) — search filters, row building (DONE, §11.3)
         │
- ④ main.ts IPC groups                   — one register function per PR, low coupling first
+ ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
  ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views
         │
@@ -422,7 +422,7 @@ Checks:
 ## 12. Not covered / follow-ups
 
 - The phase-1 engine also split the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` (box ②, `--target`, #270). Phase 2 has its own script, `scripts/split/split-switcher-phase2.ts` (§11.3).
-- Phases 3–7 of the switcher are future hand work, one PR each, as listed above.
+- Phases 3–6 of the switcher are future hand work, one PR each, as listed above.
 - The `is:` / `group:` check that `applySearchFilter` and `filterSessionsByQuery` both run on a match from the main side is written out twice in `src/switcher/search-filter.ts` (it was twice in `switcher-ui.tsx` too). One shared helper would keep the two from drifting; it is left out of phase 2, which moves statements unchanged.
 - Cleanups deliberately left out of the move commit, each its own small change later:
   - the commented-out retry function, still in `switcher-ui.tsx` above `loadTimes`;
