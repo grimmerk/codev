@@ -414,7 +414,7 @@ Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environme
 
 | Requirement | How |
 |---|---|
-| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV |
+| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV. **Known issue, macOS 27:** a click on the pill can make CodeV the active app, because Electron's panel is not a real NSPanel (electron/electron#53889, open; its fix PR was closed unmerged). Seen 3 of 3 times on the first click after the pill appeared on 2026-12-22, then 0 of 16. The only known fix is the private `_setPreventsActivation:` called from native code; a JavaScript hand-back of the front app was tried in grimmerk/codev#279 and dropped (its pending state could outlive the click). Not fixed |
 | Not in the Dock, ⌘-Tab or Mission Control | a panel; `hiddenInMissionControl: true`; `skipTaskbar` |
 | Above other windows, on every Space | `setAlwaysOnTop(true, 'status')` (the menu bar's level); `setVisibleOnAllWorkspaces(true, …)` |
 | Shown over full-screen apps | `visibleOnFullScreen: true`. Decided yes: a full-screen terminal or editor is where a session waiting in another terminal goes unnoticed, which is the pill's whole purpose. It covers a strip at the top centre of a full-screen app only while something waits. `skipTransformProcessType: true`, because without it Electron hides the Dock icon to get there, which would change the normal app mode |

@@ -20,6 +20,12 @@ import {
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
 import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
+import {
+  readSessionsOpenScope,
+  SESSIONS_OPEN_SCOPE_EVENT,
+  SESSIONS_OPEN_SCOPE_KEY,
+  SessionsOpenScope,
+} from './sessions-open-scope';
 import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
@@ -70,6 +76,7 @@ const PopupDefaultExample = ({
   const [defaultSwitcherMode, setDefaultSwitcherMode] = useState<string>(FALLBACK_DEFAULT_TAB);
   const [showProjectsTab, setShowProjectsTabSetting] = useState(() => readShowProjectsTab(window.localStorage));
   const [rowDensity, setRowDensitySetting] = useState<RowDensity>(() => readRowDensity(window.localStorage));
+  const [openScope, setOpenScopeSetting] = useState<SessionsOpenScope>(() => readSessionsOpenScope(window.localStorage));
   const [idePreference, setIdePreference] = useState('VSCode');
   const [leftClickBehavior, setLeftClickBehavior] =
     useState('switcher_window');
@@ -1052,6 +1059,32 @@ const PopupDefaultExample = ({
               >
                 <option value="compact">Compact — preview on the selected row</option>
                 <option value="comfortable">Comfortable — preview on every row</option>
+              </select>
+            </div>
+            <div style={rowStyle}>
+              <span
+                style={labelStyle}
+                title="Running only: each time the window opens on Sessions, or you switch to the Sessions tab, the list starts in the live scope (the same as the ● live chip or is:live). The chip still shows every session until the next open. A saved list you are viewing stays as it is."
+              >
+                When the window opens, show
+              </span>
+              <select
+                aria-label="When the window opens, show"
+                value={openScope}
+                onChange={(e) => {
+                  const value: SessionsOpenScope = e.target.value === 'live' ? 'live' : 'all';
+                  setOpenScopeSetting(value);
+                  try {
+                    localStorage.setItem(SESSIONS_OPEN_SCOPE_KEY, value);
+                  } catch {
+                    // Best effort, like the row density above.
+                  }
+                  window.dispatchEvent(new CustomEvent(SESSIONS_OPEN_SCOPE_EVENT, { detail: value }));
+                }}
+                style={selectStyle}
+              >
+                <option value="all">All sessions</option>
+                <option value="live">Running sessions only</option>
               </select>
             </div>
             <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
