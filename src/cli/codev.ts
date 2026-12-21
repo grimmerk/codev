@@ -28,13 +28,13 @@ export const OVERVIEW = `codev — find, read and resume Claude Code sessions; m
 
 Usage:
   codev session <command> …   list · show · view · self · resume · send ·
-                              threads · help
+                              scheduled · threads · mcp · help
                               (codev session help for the details)
   codev account <command> …   list · add · default · remove · rename · share ·
                               unshare · share-memory · sync-settings ·
                               regenerate · show · install · uninstall ·
                               codex (list · add · remove · rename · default ·
-                              org · which)
+                              org · which · mcp)
                               (codev account help for the details)
   codev --version             Print the version
 

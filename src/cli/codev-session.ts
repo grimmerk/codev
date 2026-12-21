@@ -39,10 +39,14 @@ import { execFileSync } from 'child_process';
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
+import { homeHasCodevMcp } from './codex-mcp-config';
+import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
+import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
   liveRegistrations,
+  processListingFailure,
   ProcessInfo,
   readAncestors,
   readProcesses,
@@ -53,6 +57,7 @@ import {
 import {
   ClaudeMatch,
   CodexHome,
+  listHomeThreads,
   parseSendArgs,
   realSendDeps,
   runSendCli,
@@ -170,9 +175,14 @@ Usage:
                                      it at <time> (HH:MM, +30m, ISO) — see "Sending"
   codev session scheduled [--all] [--cancel <id> | --now <id>]
                                      Pending scheduled sends; cancel one or send it now
-  codev session threads [--codex <label>]
+  codev session threads [--codex <label>] [--all]
                                      Running Codex threads of every Codex account,
-                                     with the address send takes
+                                     with the address send takes (--all: also
+                                     Codex's short-lived helper threads)
+  codev session mcp                  A stdio MCP server with send, sessions, threads
+                                     and whoami, for Codex: started by Codex once
+                                     codev account codex mcp install <label> adds it
+                                     to that Codex home's config.toml
   codev session help                 Show this help
 
 Output: list, show, view, search and self print JSON on stdout; add --pretty for the
@@ -392,6 +402,8 @@ const COMMANDS: Record<
   // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
   send: { value: [], bool: [], positional: true, pretty: true },
   threads: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
+  mcp: { value: [], bool: [], positional: false, pretty: false },
   scheduled: { value: [], bool: [], positional: false, pretty: true },
 };
 COMMANDS.ls = COMMANDS.list;
@@ -939,6 +951,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
+  }
+  if (cmd === 'mcp') {
+    return fail(2, 'mcp is a stdio server: call runMcpMain');
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -1661,7 +1676,15 @@ export const buildSendDeps = (
     },
   });
   // undefined: keep realSendDeps's own value (the CLI); null: no reply command (the app without a shipped CLI).
-  return { ...deps, callerAccount: caller, ...(codexReplyCommand !== undefined ? { codexReplyCommand } : {}) };
+  return {
+    ...deps,
+    callerAccount: caller,
+    // The reply hint names the codev MCP tool for a Codex home that has it (§ 7b);
+    // a `ps` that failed (Codex's sandbox) is not read as "not running".
+    codexHasMcp: homeHasCodevMcp,
+    listingFailure: processListingFailure,
+    ...(codexReplyCommand !== undefined ? { codexReplyCommand } : {}),
+  };
 };
 
 /**
@@ -1703,7 +1726,8 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
 };
 
 /** `codev session send|threads|scheduled …` as this process; resolves to the exit status. */
-export const runSendMain = (argv: string[]): Promise<number> => {
+/** `codev session send|threads|scheduled …` as this process; resolves to the exit status. */
+export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promise<number> => {
   const args = argv[0] === 'session' ? argv.slice(1) : [...argv];
   const cmd = args.shift();
   // The output format the command itself will use, for the one warning
@@ -1716,6 +1740,8 @@ export const runSendMain = (argv: string[]): Promise<number> => {
   const deps = buildSendDeps((m) =>
     process.stderr.write((pretty ? m : JSON.stringify({ warning: m })) + '\n'),
   );
+  // The MCP server runs this in-process with its output captured.
+  Object.assign(deps, over);
   if (cmd === 'scheduled') {
     return runScheduledCli(args, {
       out: deps.out,
@@ -1730,6 +1756,80 @@ export const runSendMain = (argv: string[]): Promise<number> => {
   return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
 };
 
+declare const CODEV_CLI_VERSION: string | undefined;
+
+/** Run one send/threads command with its output captured (never on stdout). */
+const captureSend = async (
+  argv: string[],
+  env?: Record<string, string | undefined>,
+): Promise<CommandRun> => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runSendMain(argv, {
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    ...(env ? { env } : {}),
+  });
+  return { code, out, err };
+};
+
+/**
+ * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
+ * stdout carries protocol messages only; diagnostics go to stderr, which
+ * Codex logs.
+ */
+export const runMcpMain = async (): Promise<number> => {
+  const log = (l: string) => process.stderr.write(`[codev mcp] ${l}\n`);
+  const deps: McpDeps = {
+    version: typeof CODEV_CLI_VERSION === 'string' ? CODEV_CLI_VERSION : 'app',
+    runSend: (args, env) => captureSend(['send', ...args], env),
+    runThreads: (args) => captureSend(['threads', ...args]),
+    // `list --live`: the titles `show` gives (a renamed session's name, else
+    // the generated title from its transcript), not the bare registration name.
+    sessions: () => {
+      const lines: string[] = [];
+      const code = runSessionCli(['list', '--live'], {
+        out: (l) => lines.push(l),
+        err: (l) => log(l),
+        accounts: registryAccounts,
+        anchorDir: registryAnchorDir,
+        cwd: () => process.cwd(),
+      });
+      if (code !== 0) throw new Error('codev session list --live failed');
+      const parsed = JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] };
+      return (parsed.sessions || []).map((x) => ({
+        title: typeof x.title === 'string' ? x.title : '',
+        sessionId: String(x.sessionId),
+        account: typeof x.account === 'string' ? x.account : '',
+        cwd: typeof x.projectPath === 'string' ? x.projectPath : '',
+        status: typeof x.status === 'string' ? x.status : '',
+        address: typeof x.sendTo === 'string' ? x.sendTo : null,
+      }));
+    },
+    codexHomes: () => reachableCodexHomes(log),
+    threadsOf: async (h) => {
+      const sock = resolveControlSocket(h.home);
+      if (!sock) return [];
+      const rpc = await connectCodexRpc(sock, { clientName: 'codev-mcp' });
+      try {
+        return await listHomeThreads(rpc, h);
+      } finally {
+        rpc.close();
+      }
+    },
+    realpath: realPathOrSelf,
+    cwd: () => process.cwd(),
+    env: process.env,
+    log,
+  };
+  await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);
+  return 0;
+};
+
+export const MCP_USAGE = `codev session mcp — a stdio MCP server (tools: send, sessions, threads, whoami).
+Codex starts it after: codev account codex mcp install <label>
+It reads JSON-RPC from stdin and writes it to stdout; it takes no options.`;
+
 /** Run `codev session …` as this process: real I/O and accounts. */
 export const runSessionMain = (argv: string[]): number => {
   // A closed pipe (`codev session list | head`) is not an error.
@@ -1737,6 +1837,26 @@ export const runSessionMain = (argv: string[]): number => {
     if (e.code === 'EPIPE') process.exit(0);
   });
   const sub = argv[0] === 'session' ? argv[1] : argv[0];
+  if (sub === 'mcp') {
+    const extra = argv.slice(argv[0] === 'session' ? 2 : 1);
+    if (extra.includes('--help') || extra.includes('-h')) {
+      process.stdout.write(MCP_USAGE + '\n');
+      return 0;
+    }
+    if (extra.length) {
+      process.stderr.write(`mcp: unexpected argument "${extra[0]}"\n\n${MCP_USAGE}\n`);
+      return 2;
+    }
+    runMcpMain().then(
+      // Exit once stdout has flushed: a forced exit can cut the last answer.
+      () => process.stdout.write('', () => process.exit(0)),
+      (e) => {
+        process.stderr.write(`[codev mcp] ${(e as Error).stack || e}\n`);
+        process.exit(1);
+      },
+    );
+    return 0;
+  }
   if (sub === 'send' || sub === 'threads' || sub === 'scheduled') {
     runSendMain(argv).then(
       (c) => {

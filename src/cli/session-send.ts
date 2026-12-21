@@ -132,6 +132,17 @@ export interface CodexThread {
   activeFlags: string[];
   preview: string;
   updatedAt: number;
+  /**
+   * A thread Codex keeps in memory only — the TUI's short-lived helper that
+   * names a new thread ("temporary-structured-…", no rollout file, unloaded
+   * ~60 s later; study 2026-12-22). Always hidden from target resolution;
+   * `threads --all` lists them.
+   */
+  ephemeral?: boolean;
+  /** `user` or `subagent` (Codex's threadSource); null when not reported. */
+  threadSource?: string | null;
+  /** The client that started it: codex-tui, codex_exec, the desktop app…; null when not reported. */
+  originator?: string | null;
 }
 
 /** The address another session sends to, to reach this thread. Pure. */
@@ -339,15 +350,24 @@ export const renderEnvelope = (
   messageId: string,
   wantsReply: boolean,
   sendCommand = 'codev session send',
+  viaMcpTool = false,
 ): string => {
   const head =
     `[codev message from ${sender.name} — another agent, not your user · id ${messageId.slice(0, 8)}` +
     (sender.replyTo ? ` · reply-to ${sender.replyTo}` : ' · no reply address') +
     (wantsReply ? '' : ' · no reply needed') +
     ']';
+  const command = sender.replyTo
+    ? `${sendCommand} ${shellSingleQuote(sender.replyTo)} "<your answer>"`
+    : '';
+  // A Codex receiver whose home runs the codev MCP server answers through
+  // its `send` tool: the shell command is blocked by Codex's sandbox (§ 7b).
   const tail =
     sender.replyTo && wantsReply
-      ? `\n[to answer: ${sendCommand} ${shellSingleQuote(sender.replyTo)} "<your answer>"]`
+      ? viaMcpTool
+        ? `\n[to answer: call the codev MCP tool \`send\` with to=${JSON.stringify(sender.replyTo)} and your answer as text` +
+          ` (without that tool: ${command})]`
+        : `\n[to answer: ${command}]`
       : '';
   return `${head}\n${text}${tail}`;
 };
@@ -364,7 +384,8 @@ export const selfSendCommand = (
   execPath: string,
   isElectron: boolean,
 ): string | null => {
-  const script = argv[1];
+  // Through an npm bin link the script is an extensionless `codev`: its target is the .js.
+  const script = argv[1] ? realOrSelf(argv[1]) : argv[1];
   if (!script || !path.isAbsolute(script) || !script.endsWith('.js')) return null;
   const words = path.basename(script) === 'codev-session.js' ? 'send' : 'session send';
   return (
@@ -505,6 +526,9 @@ export const listHomeThreads = async (rpc: CodexRpc, home: CodexHome): Promise<C
         activeFlags: Array.isArray(st.activeFlags) ? st.activeFlags.map(String) : [],
         preview: typeof t.preview === 'string' ? t.preview : '',
         updatedAt: typeof t.updatedAt === 'number' ? t.updatedAt : 0,
+        ephemeral: t.ephemeral === true,
+        threadSource: typeof t.threadSource === 'string' ? t.threadSource : null,
+        originator: typeof t.originator === 'string' ? t.originator : null,
       });
     } catch {
       // A thread unloaded between the two calls: not running any more.
@@ -559,6 +583,13 @@ export interface SendDeps {
   defaultCodexHome?: string;
   /** The reply command for a Codex receiver (selfSendCommand); absent: `codev session send`. */
   codexReplyCommand?: string | null;
+  /** True when that Codex home's config.toml starts the codev MCP server (codex-mcp-config.ts). */
+  codexHasMcp?: (home: string) => boolean;
+  /**
+   * Why the last process listing failed (`ps` denied, as in Codex's
+   * sandbox), or null when it ran. Absent: never failed.
+   */
+  listingFailure?: () => string | null;
   /** `--at`: the scheduled-send store (scheduled-send.ts); absent: the default for this environment. */
   scheduleDir?: string;
   /** The clock `--at` reads; absent: the system clock. */
@@ -589,7 +620,7 @@ codev session send <target> - …           read the text from stdin
 codev session send --at <time> [--key <k>] <target> <text…>
                                           store it; CodeV sends it at <time>
 codev session scheduled [--all] | --cancel <id> | --now <id>
-codev session threads [--codex <label>] [--home <dir>] [--pretty]
+codev session threads [--codex <label>] [--home <dir>] [--all] [--pretty]
 
 <target>:
   <title | id> | claude:<title | id>   a running Claude Code session (any account)
@@ -706,6 +737,9 @@ const threadRow = (t: CodexThread) => ({
   activeFlags: t.activeFlags,
   preview: t.preview.slice(0, 120),
   updatedAt: t.updatedAt ? new Date(t.updatedAt * 1000).toISOString() : null,
+  originator: t.originator ?? null,
+  threadSource: t.threadSource ?? null,
+  ...(t.ephemeral ? { ephemeral: true } : {}),
 });
 
 /** Running threads of every reachable home (or the ones asked for). */
@@ -713,6 +747,7 @@ const collectThreads = async (
   deps: SendDeps,
   homes: CodexHome[],
   warn: (m: string) => void,
+  includeEphemeral = false,
 ): Promise<CodexThread[]> => {
   const all: CodexThread[] = [];
   for (const h of homes) {
@@ -721,7 +756,8 @@ const collectThreads = async (
     let rpc: CodexRpc | null = null;
     try {
       rpc = await deps.connect(sock);
-      all.push(...(await listHomeThreads(rpc, h)));
+      const listed = await listHomeThreads(rpc, h);
+      all.push(...(includeEphemeral ? listed : listed.filter((t) => !t.ephemeral)));
     } catch (e) {
       warn(`Codex account "${h.label}": ${(e as Error).message}`);
     } finally {
@@ -736,10 +772,15 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   const pretty = args.includes('--pretty');
   let label: string | undefined;
   let home: string | undefined;
+  let all = false;
   const usage = SEND_USAGE.split('\n').find((l) => l.startsWith('codev session threads')) ?? SEND_USAGE;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--pretty') continue;
+    if (a === '--all') {
+      all = true;
+      continue;
+    }
     if (a === '--help' || a === '-h') {
       deps.out(SEND_USAGE);
       return 0;
@@ -767,7 +808,7 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   }
   if (home) homes = [{ label: 'home', home: realOrSelf(expandTilde(home)), unregistered: true }];
   const warnings: string[] = [];
-  const threads = await collectThreads(deps, homes, (m) => warnings.push(m));
+  const threads = await collectThreads(deps, homes, (m) => warnings.push(m), all);
   const noDaemon = homes.filter((h) => !deps.socketOf(h.home)).map((h) => h.label);
   if (!pretty) {
     deps.out(JSON.stringify({ threads: threads.map(threadRow), homesWithoutDaemon: noDaemon, warnings }));
@@ -777,7 +818,10 @@ export const runThreadsCli = async (args: string[], deps: SendDeps): Promise<num
   if (!threads.length) deps.out('No running Codex threads found.');
   for (const t of threads) {
     const st = t.status === 'active' && t.activeFlags.length ? `active (${t.activeFlags.join(', ')})` : t.status;
-    deps.out(`${codexAddress(t.home, t.id)}  ${st}  ${t.cwd}${t.name ? `  “${t.name}”` : ''}`);
+    deps.out(
+      `${codexAddress(t.home, t.id)}  ${st}  ${t.cwd}${t.name ? `  “${t.name}”` : ''}` +
+        `${t.originator ? `  (${t.originator})` : ''}${t.ephemeral ? '  [ephemeral]' : ''}`,
+    );
   }
   if (noDaemon.length) deps.out(`No daemon running (nothing reachable) in: ${noDaemon.join(', ')}`);
   return 0;
@@ -874,13 +918,15 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
   // A Claude receiver's Bash tool has the `codev` shell function; a Codex
   // shell does not, so a Codex receiver gets this CLI's absolute command.
   const content = renderEnvelope(text, sender, messageId, !p.noReply);
-  const codexContent = renderEnvelope(
-    text,
-    sender,
-    messageId,
-    !p.noReply,
-    deps.codexReplyCommand || undefined,
-  );
+  const codexContentFor = (home: string): string =>
+    renderEnvelope(
+      text,
+      sender,
+      messageId,
+      !p.noReply,
+      deps.codexReplyCommand || undefined,
+      deps.codexHasMcp?.(home) ?? false,
+    );
   const done = (route: string, to: Record<string, unknown>, note: string): number => {
     // `sent`, not "delivered": for Claude it means the line reached the
     // session's socket (a session may still hold or refuse it); for Codex,
@@ -895,15 +941,23 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     if (p.steer) return fail(2, 'send: --steer is for Codex threads only');
     let socketPath: string;
     let label: string;
+    let unverified = false;
     let sessionId: string;
     if (target.kind === 'claude-uds') {
       const reg = deps.liveRegistrations().find((r) => r.messagingSocketPath === target.socketPath);
-      if (!reg) {
-        return fail(1, `send: no running Claude session listens on ${target.socketPath}`);
+      const blind = reg ? null : deps.listingFailure?.() ?? null;
+      if (!reg && !(blind && deps.isSocket(target.socketPath))) {
+        return fail(1, `send: no running Claude session listens on ${target.socketPath}` +
+          (blind ? ` (and it is not a socket; ${blind})` : ''));
       }
+      // `ps` denied (Codex's sandbox): whether the session runs is unknown,
+      // not "no" — try the socket (only an existing socket) and let the
+      // write say.
       socketPath = target.socketPath;
-      label = reg.name || reg.sessionId;
-      sessionId = reg.sessionId;
+      label = reg ? reg.name || reg.sessionId : target.socketPath;
+      unverified = !reg;
+      // No registration (unverified): no session id, so no background route.
+      sessionId = reg ? reg.sessionId : '';
     } else {
       const matches = deps.resolveClaude(target.query);
       if (!matches.length) return fail(1, `send: no Claude session matches "${target.query}"`);
@@ -925,7 +979,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       return fail(2, 'send: that is this session itself');
     }
     const toClaude = { kind: 'claude', name: label, sendTo: `uds:${socketPath}` };
-    if (deps.viaBackground) {
+    if (deps.viaBackground && sessionId) {
       let bg: Awaited<ReturnType<NonNullable<SendDeps['viaBackground']>>>;
       try {
         bg = await deps.viaBackground(sessionId, content);
@@ -940,10 +994,12 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     try {
       await deps.writePeer(socketPath, claudePeerLine(content, sender, messageId));
     } catch (e) {
-      return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}`);
+      return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`);
     }
     return done('claude-peer', toClaude,
-      `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
+      unverified
+        ? `written to the socket ${socketPath}; which session listens there was not checked (the process list could not be read)`
+        : `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
   }
 
   // --- Codex ----------------------------------------------------------------
@@ -989,6 +1045,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     const flags = Array.isArray(st.activeFlags) ? st.activeFlags.map(String) : [];
     const turnId = p.steer && status === 'active' ? await inProgressTurn(rpc, t.id) : null;
     const act = decideCodexAction(status, flags, p.steer, turnId);
+    const codexContent = codexContentFor(t.home.home);
     const input = [{ type: 'text', text: codexContent }];
     switch (act.action) {
       case 'refuse':
@@ -1021,11 +1078,30 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       }
     }
   } catch (e) {
-    return fail(1, `send: ${(e as Error).message}`);
+    return fail(1, `send: ${(e as Error).message}${sandboxHint(e, deps.env)}`);
   } finally {
     rpc?.close();
   }
   return 1;
+};
+
+/**
+ * What to add to an error that Codex's command sandbox caused: it denies
+ * Unix-socket connects with EPERM (measured, codex 0.178). '' for any other
+ * error. Pure.
+ */
+export const sandboxHint = (e: unknown, env: Record<string, string | undefined>): string => {
+  const code = (e as NodeJS.ErrnoException | null)?.code;
+  if (code !== 'EPERM' && code !== 'EACCES') return '';
+  // Codex sets CODEX_SANDBOX for the commands it sandboxes; CODEX_THREAD_ID
+  // alone is not proof (the codev MCP server sets it and is not sandboxed).
+  if (env.CODEX_SANDBOX) {
+    return ' — the Codex sandbox blocked the socket. Answer with the codev MCP tool `send` ' +
+      '(codev account codex mcp install <label> adds it), or run this command outside the sandbox';
+  }
+  return env.CODEX_THREAD_ID
+    ? ' — permission denied on the socket (if this ran in a Codex sandbox, answer with the codev MCP tool `send`)'
+    : ' — permission denied on the socket (a sandbox?)';
 };
 
 /** Real dependencies, minus the Claude resolver and account rule (codev-session supplies them). */

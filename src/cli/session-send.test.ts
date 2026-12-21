@@ -21,6 +21,7 @@ import {
   pickThread,
   renderEnvelope,
   runSendCli,
+  sandboxHint,
   runThreadsCli,
   selfSendCommand,
   SendDeps,
@@ -255,7 +256,7 @@ describe('parseSendArgs', () => {
 // ---------------------------------------------------------------------------
 
 interface FakeWorld {
-  threads: Record<string, { home: CodexHome; status: string; flags?: string[]; turn?: string; cwd?: string; name?: string }>;
+  threads: Record<string, { home: CodexHome; status: string; flags?: string[]; turn?: string; cwd?: string; name?: string; ephemeral?: boolean }>;
   calls: { home: string; method: string; params: Record<string, unknown> }[];
   queued: { home: string; id: string; text: string }[];
   peer: { socket: string; line: string }[];
@@ -279,6 +280,7 @@ const fakeDeps = (w: FakeWorld, over: Partial<SendDeps> = {}): SendDeps & { outL
             id: params.threadId,
             name: t.name ?? null,
             cwd: t.cwd ?? '/p/game',
+            ...(t.ephemeral ? { ephemeral: true, originator: 'codex-tui' } : { originator: 'codex-tui', threadSource: 'user' }),
             status: t.status === 'active' ? { type: 'active', activeFlags: t.flags ?? [] } : { type: t.status },
           },
         };
@@ -460,6 +462,21 @@ describe('the reply command a Codex receiver gets', () => {
     expect(selfSendCommand(['ts-node', 'src/cli/codev-session.ts'], '/n', false)).toBeNull();
   });
 
+  it('follows an npm bin link (an extensionless `codev`) to its .js target', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-bin-')));
+    try {
+      fs.mkdirSync(path.join(dir, 'lib'));
+      fs.writeFileSync(path.join(dir, 'lib', 'codev.js'), '');
+      fs.mkdirSync(path.join(dir, 'bin'));
+      fs.symlinkSync(path.join(dir, 'lib', 'codev.js'), path.join(dir, 'bin', 'codev'));
+      expect(selfSendCommand(['/usr/bin/node', path.join(dir, 'bin', 'codev')], '/usr/bin/node', false)).toBe(
+        `'/usr/bin/node' '${path.join(dir, 'lib', 'codev.js')}' session send`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('goes to Codex targets only; a Claude target keeps `codev session send`', async () => {
     const cmd = "'/usr/bin/node' '/x/codev.js' session send";
     const w = world({ [ID_A]: { home: MAIN, status: 'idle' } });
@@ -625,6 +642,123 @@ describe('codex-rpc', () => {
       server.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the codev MCP tool in the reply hint (Codex receivers whose home has it)', () => {
+  it('names the tool and keeps the shell command as a fallback', () => {
+    const sender = { kind: 'claude' as const, name: 'game art', replyTo: 'uds:/tmp/cc-socks/9.sock' };
+    const env = renderEnvelope('hi', sender, 'abcdef0123', true, "'/n' '/x/codev.js' session send", true);
+    const tail = env.split('\n')[2];
+    expect(tail).toContain('call the codev MCP tool `send` with to="uds:/tmp/cc-socks/9.sock"');
+    expect(tail).toContain(`(without that tool: '/n' '/x/codev.js' session send 'uds:/tmp/cc-socks/9.sock' "<your answer>")`);
+    // Without the tool: the plain command line, as before.
+    expect(renderEnvelope('hi', sender, 'abcdef0123', true, 'cmd', false).split('\n')[2]).toBe(
+      `[to answer: cmd 'uds:/tmp/cc-socks/9.sock' "<your answer>"]`,
+    );
+    // No reply wanted: no hint either way.
+    expect(renderEnvelope('hi', sender, 'abcdef0123', false, 'cmd', true).split('\n')).toHaveLength(2);
+  });
+
+  it('is chosen per receiving home: only the home that has the server gets the tool hint', async () => {
+    const env = { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/9.sock' };
+    const w = world({ [ID_A]: { home: MAIN, status: 'idle' }, [ID_B]: { home: WORK, status: 'idle' } });
+    const d = fakeDeps(w, { env, isSocket: () => true, codexHasMcp: (h) => h === WORK.home });
+    expect(await runSendCli([`codex:work/${ID_B}`, 'hi'], d)).toBe(0);
+    expect(await runSendCli([`codex:main/${ID_A}`, 'hi'], d)).toBe(0);
+    expect(w.queued[0].text).toContain('codev MCP tool `send`');
+    expect(w.queued[1].text).not.toContain('MCP tool');
+  });
+});
+
+describe('ephemeral helper threads', () => {
+  const w = () =>
+    world({
+      [ID_A]: { home: MAIN, status: 'idle', cwd: '/p/game' },
+      [ID_C]: { home: MAIN, status: 'idle', cwd: '/p/game', ephemeral: true },
+    });
+
+  it('threads hides them unless --all, and shows originator', async () => {
+    const d = fakeDeps(w());
+    expect(await runThreadsCli([], d)).toBe(0);
+    const rows = JSON.parse(d.outLines[0]).threads;
+    expect(rows.map((r: { threadId: string }) => r.threadId)).toEqual([ID_A]);
+    expect(rows[0]).toMatchObject({ originator: 'codex-tui', threadSource: 'user' });
+    const all = fakeDeps(w());
+    expect(await runThreadsCli(['--all'], all)).toBe(0);
+    const allRows = JSON.parse(all.outLines[0]).threads;
+    expect(allRows.map((r: { threadId: string }) => r.threadId)).toEqual([ID_A, ID_C]);
+    expect(allRows[1].ephemeral).toBe(true);
+  });
+
+  it('a folder target is not made ambiguous by the TUI helper in the same folder', async () => {
+    const x = w();
+    expect(await runSendCli(['codex:/p/game', 'hi'], fakeDeps(x))).toBe(0);
+    expect(x.queued.map((q) => q.id)).toEqual([ID_A]);
+  });
+});
+
+describe('inside Codex’s sandbox (ps and socket connects denied)', () => {
+  const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'peer', sessionId: 's7' } as Registration;
+  const eperm = Object.assign(new Error('connect EPERM /tmp/cc-socks/7.sock'), { code: 'EPERM' });
+
+  it('a failed process listing is not "not running": the socket is tried', async () => {
+    const w = world({});
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [],
+      listingFailure: () => 'ps: Operation not permitted',
+      isSocket: (p) => p === '/tmp/cc-socks/7.sock',
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(w.peer).toHaveLength(1);
+    // The note does not claim a session it did not check.
+    expect(JSON.parse(d.outLines[0]).note).toContain('was not checked');
+    // A path that is not a socket is still refused.
+    expect(await runSendCli(['uds:/tmp/not-a-socket', 'hi'], d)).toBe(1);
+    expect(w.peer).toHaveLength(1);
+    // A listing that ran and found nothing still refuses.
+    const ran = fakeDeps(w, { liveRegistrations: () => [], listingFailure: () => null });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], ran)).toBe(1);
+    expect(ran.errLines[0]).toContain('no running Claude session listens');
+    expect(w.peer).toHaveLength(1);
+  });
+
+  it('an unverified socket never takes the background route (no session id to resume)', async () => {
+    const w = world({});
+    let asked = 0;
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [],
+      listingFailure: () => 'ps: Operation not permitted',
+      isSocket: () => true,
+      viaBackground: async () => (asked++, { ok: true, route: 'background-resume', note: 'x' }),
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(asked).toBe(0);
+    expect(w.peer).toHaveLength(1);
+  });
+
+  it('EPERM on the socket says it was the sandbox, and names the MCP tool', async () => {
+    const w = world({});
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [reg],
+      env: { CODEX_THREAD_ID: ID_A, CODEX_SANDBOX: 'seatbelt' },
+      writePeer: async () => {
+        throw eperm;
+      },
+    });
+    expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(1);
+    const msg = JSON.parse(d.errLines[0]).error;
+    expect(msg).toContain('the Codex sandbox blocked the socket');
+    expect(msg).toContain('MCP tool `send`');
+    expect(msg).not.toContain('no running Claude session');
+  });
+
+  it('sandboxHint is empty for other errors and outside Codex is only a guess', () => {
+    expect(sandboxHint(Object.assign(new Error('x'), { code: 'ENOENT' }), { CODEX_THREAD_ID: 'x' })).toBe('');
+    expect(sandboxHint(eperm, {})).toContain('a sandbox?');
+    // A Codex thread id alone (the MCP server sets one) is not proof of the sandbox.
+    expect(sandboxHint(eperm, { CODEX_THREAD_ID: 'x' })).toContain('if this ran in a Codex sandbox');
+    expect(sandboxHint(eperm, { CODEX_THREAD_ID: 'x' })).not.toContain('the Codex sandbox blocked');
   });
 });
 

@@ -14,10 +14,23 @@
  * `codev account` binary on PATH is wired up in Batch 2b.
  */
 
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 
 import * as manager from './account-manager';
+import { resolveCodexHome } from './codex-accounts';
 import { codexChoiceForLaunch } from './codex-launch';
+import {
+  applyCodexMcp,
+  codevMcpSpec,
+  codexMcpStatus,
+  installCodexMcp,
+  realConfigIo,
+  removeCodexMcp,
+  Validation,
+} from './codex-mcp-config';
+import { codexChildEnv, findCodexBinary } from './session-send';
 import * as share from './share-manager';
 import type { ShareItemKey, ShareState } from './share-manager';
 
@@ -52,10 +65,11 @@ Usage:
   codev account install              Add the source line to ~/.zshrc (idempotent)
   codev account uninstall            Remove the ~/.zshrc block (keeps registry + dir)
   codev account codex list           List Codex accounts (one CODEX_HOME each)
-  codev account codex add <label> [--home H]
+  codev account codex add <label> [--home H] [--mcp]
                                      Register a Codex account (default home
                                      ~/.codex-<label>, created if missing, stored
-                                     as its realpath); then \`codex <label> …\`
+                                     as its realpath); then \`codex <label> …\`;
+                                     --mcp: also codex mcp install (below)
   codev account codex remove <label> Unregister a Codex account (home left on disk)
   codev account codex rename <old> <new>
                                      Rename a Codex account's label (home unchanged)
@@ -74,6 +88,18 @@ Usage:
                                      session's launch choice; --explicit: a
                                      per-command choice (the patched plugin's);
                                      --json: one object for programs
+  codev account codex mcp install <label> | --home H [--no-approve] [--self]
+                                     Let that Codex account's threads message
+                                     Claude sessions and other Codex threads: writes
+                                     one [mcp_servers.codev] table into its
+                                     config.toml (backed up first; the rest of the
+                                     file is kept as is), with the send tool
+                                     pre-approved (--no-approve: Codex asks).
+                                     --self: this CLI instead of the installed app
+  codev account codex mcp remove <label> | --home H
+                                     Take that table out again
+  codev account codex mcp status [<label> | --home H]
+                                     Whether each Codex account has it
   codev account help                 Show this help
 
 After add/default/remove: open a new shell or \`source ~/.zshrc\` to pick up changes.`;
@@ -209,6 +235,142 @@ export function parseCodexOpts(
   return { ok: true, values, flags: set, positional };
 }
 
+/**
+ * `codex mcp list --json` on `home`: null when Codex can load the config,
+ * else why not. Not `mcp get codev`, which also fails once the table is
+ * removed (found in the live test).
+ */
+function validateWithCodex(home: string): Validation {
+  const bin = findCodexBinary(process.env);
+  if (!bin) return { ok: 'skipped', why: 'codex is not on PATH' };
+  try {
+    execFileSync(bin, ['mcp', 'list', '--json'], {
+      env: codexChildEnv(process.env, home),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 20000,
+    });
+    return { ok: true };
+  } catch (e) {
+    const x = e as { stderr?: unknown; message?: string };
+    const why = String(x.stderr ?? '').trim() || x.message || 'codex failed';
+    return { ok: false, why: why.split('\n').slice(0, 6).join(' ') };
+  }
+}
+
+/** The Codex homes a `codex mcp` command names: one label, --home, or (status only) all. */
+function mcpTargets(
+  positional: string[],
+  homeFlag: string | undefined,
+  allowAll: boolean,
+): { label: string; home: string }[] | string {
+  if (homeFlag && positional.length) return 'give a <label> or --home, not both';
+  if (positional.length > 1) return 'give one <label>';
+  if (homeFlag) return [{ label: tildify(homeFlag), home: resolveCodexHome(manager.expandHome(homeFlag)) }];
+  let accounts: ReturnType<typeof manager.listCodexAccounts>;
+  try {
+    accounts = manager.listCodexAccounts();
+  } catch (e) {
+    return `cannot read CodeV's accounts.json (${(e as Error).message}); give the folder with --home`;
+  }
+  if (!positional.length) {
+    if (!allowAll) return 'give a Codex account <label> (codev account codex list) or --home <CODEX_HOME>';
+    return accounts.map((a) => ({ label: a.label, home: a.realHome ?? a.home }));
+  }
+  const hit = accounts.find((a) => a.label === positional[0]);
+  if (!hit) {
+    return `no Codex account "${positional[0]}" (have: ${accounts.map((a) => a.label).join(', ') || 'none'})`;
+  }
+  return [{ label: hit.label, home: hit.realHome ?? hit.home }];
+}
+
+/** `codev account codex mcp install|remove|status …`; returns the exit status. */
+export function runCodexMcpCli(args: string[]): number {
+  const [cmd, ...rest] = args;
+  // --no-approve and --self shape what install writes; elsewhere they are errors.
+  const o = parseCodexOpts(rest, ['--home'], cmd === 'install' ? ['--no-approve', '--self'] : []);
+  if ('error' in o) {
+    console.error(`codex mcp: ${o.error}`);
+    return 1;
+  }
+  const targets = mcpTargets(o.positional, o.values['--home'], cmd === 'status');
+  if (cmd !== 'install' && cmd !== 'remove' && cmd !== 'status') {
+    console.error('codex mcp: install | remove | status (codev account help)');
+    return 1;
+  }
+  if (typeof targets === 'string') {
+    console.error(`codex mcp ${cmd}: ${targets}`);
+    return 1;
+  }
+  const io = realConfigIo(validateWithCodex);
+  if (cmd === 'status') {
+    if (!targets.length) console.log('No Codex accounts configured.');
+    for (const t of targets) {
+      const text = io.read(`${t.home}/config.toml`) ?? '';
+      const st = codexMcpStatus(text);
+      const state = st.foreign
+        ? `defined by hand (${st.foreign})`
+        : !st.installed
+          ? 'not installed'
+          : st.disabled
+            ? 'installed but disabled (enabled = false)'
+            : `installed — ${st.command} ${st.args.join(' ')}; ` +
+              (st.approvedTools.length ? `pre-approved: ${st.approvedTools.join(', ')}` : 'Codex asks before send');
+      console.log(`  ${t.label}  ${tildify(t.home)}  ${state}`);
+    }
+    return 0;
+  }
+  const t = targets[0];
+  let reg: ReturnType<typeof manager.readRegistry> | null = null;
+  try {
+    reg = manager.readRegistry();
+  } catch (e) {
+    // A missing registry reads as empty; this is an unreadable one.
+    console.error(`codex mcp: cannot read CodeV's accounts.json (${(e as Error).message}), so the installed app's path is not known`);
+    reg = null;
+  }
+  let argv1 = process.argv[1];
+  try {
+    // Through an npm bin link the script is an extensionless `codev`.
+    if (argv1) argv1 = fs.realpathSync(argv1);
+  } catch {
+    // keep it
+  }
+  const spec = codevMcpSpec({
+    home: t.home,
+    appPath: reg?.appPath ? manager.expandHome(reg.appPath) : undefined,
+    appExec: reg?.appExec ? manager.expandHome(reg.appExec) : undefined,
+    self: o.flags.has('--self'),
+    argv1,
+    execPath: process.execPath,
+    isElectron: Boolean(process.versions.electron),
+    approve: !o.flags.has('--no-approve'),
+  });
+  if (cmd === 'install' && !spec) {
+    console.error('codex mcp install: cannot tell where the codev CLI is (run it from the CodeV app or the codev package)');
+    return 1;
+  }
+  const r = applyCodexMcp(t.home, cmd === 'install' && spec ? (x) => installCodexMcp(x, spec) : removeCodexMcp, io);
+  if (r.ok === false) {
+    console.error(`✗ codex mcp ${cmd} (${t.label}): ${r.error}`);
+    return 1;
+  }
+  if (!r.changed) {
+    console.log(`• ${tildify(r.file)}: ${cmd === 'install' ? 'already has this codev table' : 'has no codev table'} (no change)`);
+    return 0;
+  }
+  console.log(`✓ ${cmd === 'install' ? 'Wrote' : 'Removed'} [mcp_servers.codev] in ${tildify(r.file)}`);
+  if (r.backup) console.log(`  backup: ${tildify(r.backup)}`);
+  if (r.checked && r.checked.ok === 'skipped') {
+    console.log(`  not checked by Codex (${r.checked.why}): run  codex mcp list  with CODEX_HOME=${tildify(t.home)} to be sure it loads`);
+  }
+  console.log(
+    cmd === 'install'
+      ? '  New Codex threads of that account get the codev tools; a thread already running keeps its tool list.'
+      : '  New Codex threads of that account start without the codev tools.',
+  );
+  return 0;
+}
+
 /** `codev account codex <cmd> …`; returns the exit status. */
 function runCodexCli(args: string[]): number {
   const [cmd, ...rest] = args;
@@ -220,7 +382,7 @@ function runCodexCli(args: string[]): number {
       return 0;
 
     case 'add': {
-      const o = parseCodexOpts(rest, ['--home']);
+      const o = parseCodexOpts(rest, ['--home'], ['--mcp']);
       if ('error' in o) {
         console.error(`codex add: ${o.error}`);
         return 1;
@@ -242,9 +404,27 @@ function runCodexCli(args: string[]): number {
           `  Log in with:  codex ${acct.label} login --device-auth   (one home at a time)`,
         );
       }
+      if (o.flags.has('--mcp')) {
+        const code = runCodexMcpCli(['install', acct.label]);
+        if (code !== 0) {
+          console.error(
+            `  The account "${acct.label}" was added; only the MCP install failed. ` +
+              `Fix the above and run: codev account codex mcp install ${acct.label}`,
+          );
+          reloadHint();
+          return code;
+        }
+      } else {
+        console.log(
+          `  To let its threads message Claude sessions: codev account codex mcp install ${acct.label}`,
+        );
+      }
       reloadHint();
       return 0;
     }
+
+    case 'mcp':
+      return runCodexMcpCli(rest);
 
     case 'remove':
     case 'rm': {

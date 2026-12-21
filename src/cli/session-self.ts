@@ -312,21 +312,38 @@ const pick = (all: Map<number, ProcessInfo>, pids: number[]): Map<number, Proces
  * running is absent. One `ps` call (`PROCESS_LISTING_ARGS`) for all of them.
  */
 export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
-  if (pids.length === 0) return new Map();
+  // With nothing to look up, `ps` is skipped — unless the last listing
+  // failed: then it runs, so that failure is not reported again unchecked.
+  if (pids.length === 0 && lastListingFailure === null) return new Map();
   let text = '';
   try {
     text = execFileSync('ps', PROCESS_LISTING_ARGS, {
       encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,
       env: psEnv(),
     });
+    // `ps` lists at least itself: a run that parsed to nothing saw nothing.
+    lastListingFailure = processesFromPs(text).size ? null : 'ps listed no processes';
   } catch (e) {
     // Whatever it printed before failing is still what it saw.
     text = String((e as { stdout?: unknown }).stdout ?? '');
+    const why = String((e as { stderr?: unknown }).stderr ?? '').trim() || (e as Error).message;
+    // Nothing listed at all: not "no process runs" but "could not look"
+    // (`ps` is denied in Codex's sandbox: "Operation not permitted").
+    lastListingFailure = text.trim() ? null : why || 'ps failed';
   }
   return pick(processesFromPs(text), pids);
 };
+
+let lastListingFailure: string | null = null;
+
+/**
+ * Why the last `readProcesses` listing saw nothing because `ps` failed, or
+ * null when it ran. A caller that would conclude "not running" from an
+ * empty listing must check this first.
+ */
+export const processListingFailure = (): string | null => lastListingFailure;
 
 /** Every `pid ppid lstart comm` line of a `ps` output, keyed by pid. Pure. */
 export const processesFromPs = (
