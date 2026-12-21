@@ -135,7 +135,10 @@ import {
 import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
-import { codevPtyAccess, setReplyDeps } from './session-reply';
+import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
+import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { scheduleDir } from './cli/scheduled-send';
+import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
 import { foregroundVerdict, readTtyProcs } from './tty-foreground';
 import { createReplyDeps } from './session-reply-deps';
 import { initRemoteAccess, shutdownRemoteAccess } from './remote-access/main-wiring';
@@ -1516,6 +1519,25 @@ const trayToggleEvtHandler = async () => {
 (async () => {
   if (!gotInstanceLock) return;
   await app.whenReady();
+
+  // Scheduled sends (`codev session send --at`): send what is due, and what
+  // fell due while CodeV was not running (scheduled-send-runner.ts). The
+  // store is this instance's own (a test instance never sends grimmer's).
+  try {
+    startScheduledSendRunner({
+      dir: scheduleDir(process.env, os.homedir()),
+      instance: INSTANCE_NAME,
+      deliver: (e) => {
+        const reply = getReplyDeps();
+        return deliverScheduledWith(e, {
+          ...buildSendDeps((m) => console.warn(`[scheduled-send] ${m}`)),
+          ...(reply ? { viaBackground: backgroundRoute(reply) } : {}),
+        });
+      },
+    });
+  } catch (err) {
+    console.error('[scheduled-send] not started:', (err as Error).message);
+  }
 
   // Load app mode setting early (before window creation)
   appMode = ((await settings.get('app-mode')) as 'normal' | 'menubar') || 'normal';

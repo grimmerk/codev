@@ -1,0 +1,145 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { deliverScheduledWith } from './cli/codev-session';
+import { addScheduled, listState, DoneRecord, ScheduledSend } from './cli/scheduled-send';
+import type { SendDeps } from './cli/session-send';
+import type { Registration } from './cli/session-self';
+import type { LiveSession } from './live-sessions';
+import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
+
+const SID = 'cccccccc-0000-4000-8000-000000000001';
+const proc = (over: Partial<LiveSession> = {}): LiveSession =>
+  ({ pid: 10, sessionId: SID, cwd: '/p', rssKb: 1, tty: null, uptimeSec: 1, registered: true, ...over }) as LiveSession;
+
+describe('backgroundRoute', () => {
+  const route = (procs: LiveSession[], status: string | undefined, out: unknown, calls: unknown[] = []) =>
+    backgroundRoute({
+      liveProcesses: async () => procs,
+      statusOf: async () => (status ? { status } : undefined),
+      sendToBackground: async (req) => (calls.push(req), out as never),
+    });
+
+  it('a background session with no viewer gets a real next turn', async () => {
+    const calls: { text: string }[] = [];
+    const r = await route([proc({ background: true } as Partial<LiveSession>)], 'busy', { kind: 'sent', afterMs: 8200 }, calls)(SID, 'env\ntext');
+    expect(r).toMatchObject({ ok: true, route: 'background-resume' });
+    expect(calls[0].text).toBe('env\ntext');
+  });
+
+  it('a session in a tab, one with a viewer, or one waiting on a prompt → null (the peer socket)', async () => {
+    const calls: unknown[] = [];
+    expect(await route([proc({ tty: 'ttys001' })], 'idle', null, calls)(SID, 'x')).toBeNull();
+    expect(await route([proc({ background: true, viewer: { pid: 11, tty: 'ttys002' } } as Partial<LiveSession>)], 'idle', null, calls)(SID, 'x')).toBeNull();
+    expect(await route([proc({ background: true } as Partial<LiveSession>)], 'needs-attention', null, calls)(SID, 'x')).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('a hidden resume that could not start → null; one not confirmed → failed (never a second route)', async () => {
+    const bg = [proc({ background: true } as Partial<LiveSession>)];
+    expect(await route(bg, 'idle', { kind: 'spawn-failed', message: 'no dir' })(SID, 'x')).toBeNull();
+    expect(await route(bg, 'idle', { kind: 'not-confirmed' })(SID, 'x')).toMatchObject({ ok: false, route: 'background-unconfirmed' });
+  });
+
+  it('without the background route at all → null', async () => {
+    const r = backgroundRoute({ liveProcesses: async () => [proc({ background: true } as Partial<LiveSession>)], statusOf: async () => undefined });
+    expect(await r(SID, 'x')).toBeNull();
+  });
+});
+
+describe('deliverScheduledWith', () => {
+  const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'parked', sessionId: SID } as Registration;
+  const base = (peer: string[], over: Partial<SendDeps> = {}): SendDeps => ({
+    out: () => undefined,
+    err: () => undefined,
+    env: {},
+    cwd: () => '/elsewhere',
+    resolveClaude: (q) => (q === SID ? [{ sessionId: SID, title: 'parked', account: 'main', sendTo: 'uds:/tmp/cc-socks/7.sock' }] : []),
+    liveRegistrations: () => [reg],
+    codexHomes: () => [],
+    preferredHome: () => null,
+    socketOf: () => null,
+    connect: async () => {
+      throw new Error('no');
+    },
+    writePeer: async (_s, line) => {
+      peer.push(line);
+    },
+    queue: async () => '',
+    isSocket: () => false,
+    newId: () => 'fresh-id',
+    readStdin: async () => '',
+    ...over,
+  });
+  const e = (over: Partial<ScheduledSend> = {}): ScheduledSend => ({
+    v: 1, id: 'ffffffff-0000-4000-8000-000000000001', target: `claude:${SID}`, text: 'quiet-guard auto-resume. Step 1', dueAt: '',
+    createdAt: '', creator: 'quiet-guard', sender: { kind: 'claude', name: 'quiet-guard', replyTo: 'uds:/tmp/cc-socks/7.sock' },
+    noReply: true, cwd: '/p', ...over,
+  });
+
+  it('sends as the creator would: recorded sender, its id, no reply line, even to the creating session', async () => {
+    const peer: string[] = [];
+    const r = await deliverScheduledWith(e(), base(peer, { env: { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/7.sock' } }));
+    expect(r).toMatchObject({ ok: true });
+    expect(r.detail).toMatch(/^claude-peer: /);
+    const line = JSON.parse(peer[0]);
+    expect(line.msg_id).toBe('ffffffff-0000-4000-8000-000000000001');
+    expect(line.message.content).toContain('from quiet-guard');
+    expect(line.message.content).toContain('no reply needed');
+    expect(line.message.content).not.toContain('[to answer');
+  });
+
+  it('a text that is exactly "-" is sent, not read from stdin', async () => {
+    const peer: string[] = [];
+    expect((await deliverScheduledWith(e({ text: '-' }), base(peer))).ok).toBe(true);
+    expect(JSON.parse(peer[0]).message.content.split('\n')[1]).toBe('-');
+  });
+
+  it('a target that is not running fails with the reason', async () => {
+    const r = await deliverScheduledWith(e({ target: 'claude:gone' }), base([]));
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain('no Claude session matches "gone"');
+  });
+});
+
+describe('startScheduledSendRunner', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-runner-'));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('catches up at start, writes its heartbeat, and passes never overlap', async () => {
+    const now = new Date('2026-12-22T03:40:00.000Z');
+    addScheduled(dir, {
+      v: 1, id: 'ffffffff-0000-4000-8000-000000000002', target: 'x', text: 't', dueAt: '2026-12-22T03:33:00.000Z',
+      createdAt: '', creator: 'c', sender: { kind: 'terminal', name: 'c', replyTo: null }, noReply: true, cwd: '/',
+    });
+    let fire: () => void = () => undefined;
+    let delivered = 0;
+    const r = startScheduledSendRunner({
+      dir,
+      instance: 'test',
+      now: () => now,
+      log: () => undefined,
+      deliver: async () => (delivered++, { ok: true, detail: 'ok' }),
+      setInterval: (fn) => ((fire = fn), 1),
+      clearInterval: () => undefined,
+    });
+    const again = r.tick(); // while the first pass runs: the same pass
+    const done = await again;
+    expect(delivered).toBe(1);
+    expect(done.map((d) => d.outcome)).toEqual(['sent']);
+    fire();
+    await r.tick();
+    expect(delivered).toBe(1);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'runner.json'), 'utf-8'))).toMatchObject({ pid: process.pid, instance: 'test' });
+    expect(listState<DoneRecord>(dir, 'done')).toHaveLength(1);
+    r.stop();
+  });
+});
