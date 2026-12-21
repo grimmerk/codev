@@ -1,6 +1,6 @@
 # `codev session send` — plain-text messages between Claude Code and Codex sessions
 
-Status: implemented as a CLI (`codev session send`, `codev session threads`). No UI. Written 2026-12-20.
+Status: implemented as a CLI (`codev session send`, `codev session threads`, and scheduled sends: `send --at`, `codev session scheduled`). No UI. Written 2026-12-20; § 11 added 2026-12-21.
 
 ## Contents
 
@@ -14,8 +14,9 @@ Status: implemented as a CLI (`codev session send`, `codev session threads`). No
 - [8. The envelope](#8-the-envelope)
 - [9. Which Codex account](#9-which-codex-account)
 - [10. Limits and out of scope](#10-limits-and-out-of-scope)
+- [11. Scheduled sends](#11-scheduled-sends)
 
-Diagram: **D1** in § 4 shows the two routes a send takes. It is the only diagram.
+Diagrams: **D1** in § 4 shows the two routes a send takes; **D2** in § 11 shows the life of a scheduled send (its states, and who moves it between them).
 
 ## 1. Summary
 
@@ -194,7 +195,90 @@ For a folder target, only the preferred home is searched; for a bare thread, a m
 
 ## 10. Limits and out of scope
 
-- No delivery receipts beyond "written": no read state, no retry, no queue for stopped sessions. Every invocation makes a new message id, so a retry after an unclear failure may duplicate, and the two copies carry different ids: the id does not identify a retry.
+- No delivery receipts beyond "written": no read state, no retry, no queue for stopped sessions (a scheduled send, § 11, waits for its *time*, not for a stopped session to start). Every invocation makes a new message id, so a retry after an unclear failure may duplicate, and the two copies carry different ids: the id does not identify a retry.
 - Codex desktop-app threads run their own app-server and are not on the daemon; they are not reachable this way (`codex queue` would reach them, but they are not listed).
 - Claude sessions in another permission mode may hold or refuse; the receiving model may also decline a request it judges unsafe (study 2026-12-18).
 - Out of scope now: a CodeV UI, Codex sessions in the Sessions tab, Concord-style claims and hand-offs.
+
+## 11. Scheduled sends
+
+```sh
+codev session send --at 11:33 claude:<session id> "Continue from your hand-off."
+codev session send --at +30m --key nightly-check "game art" "Is the image done?"
+codev session scheduled --pretty          # pending ones
+codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
+```
+
+**What it is for.** A program — first of all grimmer's quiet-guard hook, which parks sessions during his quiet hours — needs a session to get a message *later*, without the receiving model having to schedule anything itself. Asking the parked model to create its own wake-up failed in a live probe: the model read the request as work nobody asked for, and Claude Code's auto-mode classifier blocked a pre-authorised attempt. So the hook schedules the resume itself, through this command, and CodeV delivers it.
+
+### Glossary for this section
+
+| Term | Meaning |
+|---|---|
+| store | The folder `scheduled-sends/` in CodeV's store directory: `~/.config/codev`, `~/.config/codev-<name>` for a test instance (`CODEV_INSTANCE`), or `$CODEV_SCHEDULE_DIR`. |
+| runner | The timer in CodeV's main process that sends due messages (`src/scheduled-send-runner.ts`). |
+| claim | Renaming `pending/<id>.json` to `sending/<id>.json`. Exactly one process can win a rename; that process owns the message. |
+| hidden resume | Running `claude --resume <id> "<text>"` in a pseudo-terminal nobody sees, which hands the text to a running background session as its next turn (`src/background-reply.ts`, the route the Sessions view uses to reply to a `claude --bg` session). |
+
+### Time forms
+
+| `--at` | Means |
+|---|---|
+| `HH:MM` | Local time, today; tomorrow once that time has passed (or is now). |
+| `+<n>m`, `+<n>h` | That many minutes or hours from now. |
+| `YYYY-MM-DDTHH:MM[:SS]` | Local time. With `Z` or `±HH:MM`, exactly that instant. A space works instead of `T`. A time in the past is refused (exit 2). |
+
+`--key <k>` replaces the pending send with the same key: a caller that may schedule several times (a hook) keeps one pending message per key. `--steer` cannot be scheduled (the turn it would steer is over by then). `--at` and `--key` are options only before the target, like the others: after it, they are message text.
+
+### The store and its states
+
+**D2 — the life of one scheduled send.** Each box is a folder of the store; each arrow is a `rename`, done by the process named on it.
+
+```
+   send --at ──► pending/<id>.json
+                   │ claim (rename) — the runner when due, or scheduled --now / --cancel
+                   ▼
+                 sending/<id>.json ──► deliver once (§ 4 routes, + the hidden resume)
+                   │ record the outcome
+                   ▼
+                 done/<id>.json   outcome: sent · failed · expired · cancelled · unknown
+```
+
+| Rule | Why |
+|---|---|
+| One JSON file per message, written to a temporary name in the same folder and renamed into place. | The CLI, a hook and the app can write at the same moment without a lock and without rewriting each other's data (a single shared file would need a lock and a read-modify-write). Tested with 8 processes adding 25 messages each: all 200 present, no temporary file left. |
+| A message changes state only by `rename`; whoever renames it out of `pending/` owns it. | Two runners (or the runner and `--now`) can never both send one message. Tested with 8 processes claiming the same 40 messages: each claimed exactly once. |
+| Nothing is retried. A send whose result is unclear is recorded, not repeated. | A retry could deliver twice; the message id lets a receiver notice a duplicate, but not prevent it. |
+| A claim older than 5 minutes whose process died is closed as `unknown`. | It may have been sent. |
+| Finished records are kept 14 days, then deleted. | `codev session scheduled --all` shows them. |
+
+The stored message keeps the **sender as it was when scheduled** (name and reply-to) and the folder it was scheduled from, and the envelope (§ 8) is rendered from that when it is sent; the message id is the scheduled id, so the header's `id` matches `codev session scheduled`. The **target is resolved when it is sent**, not when it is scheduled — give a session id (`claude:<uuid>`) rather than a `uds:` address, because a session that restarts gets a new socket. A session may schedule a message to itself (the self check of § 4 applies only to an immediate send).
+
+### When it is sent
+
+- **The runner** looks at the store every 20 s while CodeV runs, so a message is sent at most about 20 s late. Each pass also writes `runner.json` (pid, time), which `send --at` and `scheduled` read to say whether a CodeV is firing scheduled sends right now.
+- **CodeV not running at the due time:** the message waits; the first pass after CodeV starts sends it (catch-up). There is no launchd job and nothing else sends it.
+- **More than 24 hours late** when CodeV next looks: not sent, closed as `expired`. Chosen over asking because this PR has no UI to ask in, and an old message is usually wrong by then (a "resume at 11:33" that arrives two days later would restart work the person has since taken over). `scheduled --all` lists it, and it can be scheduled again.
+- A test instance has its own store and never sends the normal app's messages, nor the reverse.
+- `codev session scheduled --now <id>` sends from the CLI process itself, whatever the time.
+
+### How it is delivered, and what the receiver sees
+
+| Target, at the time it is sent | Route | The receiver sees |
+|---|---|---|
+| A Claude session running in the background (`claude --bg`) with no `claude attach` viewer, not waiting on a prompt — **runner only** | hidden resume (`background-resume`) | A normal next turn whose text is the envelope: the header ("another agent, not your user"), the text. Queued after the running turn when the session is busy. The transcript is watched up to 60 s for the record (as for a reply from the Sessions view). |
+| The same, but the hidden resume could not start | peer socket | As below. Nothing had been sent, so a second route is safe. |
+| The same, but the hidden resume started and the transcript did not show the text in time | none — `failed` | Possibly the message (it may have arrived). Not resent through the socket, which could deliver it twice. |
+| Any other running Claude session (a terminal tab, a background session with a viewer, one waiting on a prompt), and every send from `scheduled --now` | peer socket (`claude-peer`) | "Another Claude session sent a message:" + the envelope, as in § 5. A session waiting on a permission prompt holds it until the prompt is answered; it can never answer the prompt. |
+| A Claude session that is not running | none — `failed` | Nothing. (`codev session show` gives a stopped session's `oneTurnCommand`; the scheduler does not start sessions.) |
+| A Codex thread | as in § 6 (`codex queue`) | As in § 6. The runner finds `codex` on `PATH` or in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`. |
+
+Why the hidden resume is preferred for a background session with no viewer: it is a real turn, the same as a reply typed in the Sessions view, and it is what Claude Code documents for "a prompt to a running session"; a peer message would work too, but it is held, not run, by a session in a bypass permission mode. The hidden resume needs node-pty and the reply machinery of the main process, so the CLI's `--now` uses the peer socket.
+
+### Files
+
+`src/cli/scheduled-send.ts` (time forms, the store, the due rule, `codev session scheduled`), `src/cli/session-send.ts` (`--at`, `--key`, and the overrides the runner passes: recorded sender, message id, self allowed, `viaBackground`), `src/cli/codev-session.ts` (`deliverScheduledWith`), `src/scheduled-send-runner.ts` (the timer and the background route), `src/main.ts` (starts it).
+
+### Not in this change
+
+A UI (a later change may show ⏰ on rows and a list in the Sessions view); repeating schedules; sending to a stopped session; a launchd job to send while CodeV is not running.
