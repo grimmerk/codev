@@ -210,9 +210,10 @@ const openingOf = (fn: string, deps: string[], iface: string) =>
 const ifaceName = (fn: string) => `${fn.replace(/^register/, '')}Deps`;
 
 /**
- * Split already: its module exists and NONE of the module's channels is still
- * registered in main.ts. A module whose channels are partly back in main.ts
- * (a partial undo or a hand edit) is refused, not skipped.
+ * Split already: its module exists, and neither end of the group nor any of
+ * the module's channels is still registered in main.ts. A group that is
+ * partly back in main.ts (a partial undo or a hand edit) is refused, not
+ * skipped.
  */
 const alreadySplit = (
   sf: ts.SourceFile,
@@ -223,10 +224,16 @@ const alreadySplit = (
   const inMain = new Set(
     sf.statements.map(channelOf).filter((c): c is string => !!c),
   );
-  const left = channelsIn(moduleText).filter((c) => inMain.has(c));
-  if (!left.length && !inMain.has(g.first)) return true;
+  // The group's two ends (known from GROUPS even when the module lacks
+  // them) and every channel the module holds must all be gone from main.ts.
+  // A handler between the ends that stayed only in main.ts is caught by
+  // --verify (main.ts would differ from the base with the run cut out).
+  const left = [g.first, g.last, ...channelsIn(moduleText)].filter((c) =>
+    inMain.has(c),
+  );
+  if (!left.length) return true;
   return fail(
-    `${g.file} exists but ${SOURCE} still registers ${[...new Set([g.first, ...left].filter((c) => inMain.has(c)))].join(', ')}: half split`,
+    `${g.file} exists but ${SOURCE} still registers ${[...new Set(left)].join(', ')}: half split`,
   );
 };
 
