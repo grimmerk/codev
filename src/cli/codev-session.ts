@@ -1699,16 +1699,29 @@ export const runMcpMain = async (): Promise<number> => {
     version: typeof CODEV_CLI_VERSION === 'string' ? CODEV_CLI_VERSION : 'app',
     runSend: (args, env) => captureSend(['send', ...args], env),
     runThreads: (args) => captureSend(['threads', ...args]),
-    sessions: () =>
-      liveRegistrations(registryAccounts()).map((r) => ({
-        title: r.name,
-        sessionId: r.sessionId,
-        account: r.accountLabel,
-        cwd: r.cwd,
-        status: r.status,
-        kind: r.kind,
-        address: r.messagingSocketPath ? `uds:${r.messagingSocketPath}` : null,
-      })),
+    // `list --live`: the titles `show` gives (a renamed session's name, else
+    // the generated title from its transcript), not the bare registration name.
+    sessions: () => {
+      const lines: string[] = [];
+      const code = runSessionCli(['list', '--live'], {
+        out: (l) => lines.push(l),
+        err: (l) => log(l),
+        accounts: registryAccounts,
+        anchorDir: registryAnchorDir,
+        cwd: () => process.cwd(),
+      });
+      if (code !== 0) throw new Error('codev session list --live failed');
+      const parsed = JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] };
+      return (parsed.sessions || []).map((x) => ({
+        title: typeof x.title === 'string' ? x.title : '',
+        sessionId: String(x.sessionId),
+        account: typeof x.account === 'string' ? x.account : '',
+        cwd: typeof x.projectPath === 'string' ? x.projectPath : '',
+        status: typeof x.status === 'string' ? x.status : '',
+        kind: '',
+        address: typeof x.sendTo === 'string' ? x.sendTo : null,
+      }));
+    },
     codexHomes: () => reachableCodexHomes(log),
     threadsOf: async (h) => {
       const sock = resolveControlSocket(h.home);
@@ -1729,6 +1742,10 @@ export const runMcpMain = async (): Promise<number> => {
   return 0;
 };
 
+export const MCP_USAGE = `codev session mcp — a stdio MCP server (tools: send, sessions, threads, whoami).
+Codex starts it after: codev account codex mcp install <label>
+It reads JSON-RPC from stdin and writes it to stdout; it takes no options.`;
+
 /** Run `codev session …` as this process: real I/O and accounts. */
 export const runSessionMain = (argv: string[]): number => {
   // A closed pipe (`codev session list | head`) is not an error.
@@ -1737,8 +1754,18 @@ export const runSessionMain = (argv: string[]): number => {
   });
   const sub = argv[0] === 'session' ? argv[1] : argv[0];
   if (sub === 'mcp') {
+    const extra = argv.slice(argv[0] === 'session' ? 2 : 1);
+    if (extra.includes('--help') || extra.includes('-h')) {
+      process.stdout.write(MCP_USAGE + '\n');
+      return 0;
+    }
+    if (extra.length) {
+      process.stderr.write(`mcp: unexpected argument "${extra[0]}"\n\n${MCP_USAGE}\n`);
+      return 2;
+    }
     runMcpMain().then(
-      () => process.exit(0),
+      // Exit once stdout has flushed: a forced exit can cut the last answer.
+      () => process.stdout.write('', () => process.exit(0)),
       (e) => {
         process.stderr.write(`[codev mcp] ${(e as Error).stack || e}\n`);
         process.exit(1);

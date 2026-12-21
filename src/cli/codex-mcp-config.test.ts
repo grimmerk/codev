@@ -6,6 +6,7 @@ import {
   codexMcpStatus,
   ConfigIo,
   installCodexMcp,
+  lineEndState,
   McpServerSpec,
   parseHeader,
   removeCodexMcp,
@@ -162,7 +163,7 @@ describe('applyCodexMcp', () => {
   it('backs up, writes, and does nothing the second time', () => {
     const io = memIo({ '/h/config.toml': CURATED });
     const r = applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), io);
-    expect(r).toEqual({ ok: true, changed: true, file: '/h/config.toml', backup: '/h/config.toml.codev-backup-20261222-010203' });
+    expect(r).toEqual({ ok: true, changed: true, file: '/h/config.toml', backup: '/h/config.toml.codev-backup-20261222-010203', checked: null });
     expect(io.files['/h/config.toml.codev-backup-20261222-010203']).toBe(CURATED);
     expect(io.files['/h/config.toml']).toContain('[mcp_servers.codev]');
     const again = applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), io);
@@ -170,12 +171,12 @@ describe('applyCodexMcp', () => {
   });
 
   it('puts the old file back when Codex cannot load the new one', () => {
-    const io = memIo({ '/h/config.toml': CURATED }, () => 'unknown variant `bogus`');
+    const io = memIo({ '/h/config.toml': CURATED }, () => ({ ok: false, why: 'unknown variant `bogus`' }));
     const r = applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), io);
     expect(r.ok).toBe(false);
     expect(io.files['/h/config.toml']).toBe(CURATED);
     // A file that did not exist is removed again.
-    const fresh = memIo({}, () => 'broken');
+    const fresh = memIo({}, () => ({ ok: false, why: 'broken' }));
     expect(applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), fresh).ok).toBe(false);
     expect(fresh.files['/h/config.toml']).toBeUndefined();
   });
@@ -212,5 +213,81 @@ describe('codevMcpSpec', () => {
       approvedTools: [],
     });
     expect(codevMcpSpec({ ...base, self: true, argv1: 'src/cli/codev-account.ts' })).toBeNull();
+  });
+});
+
+describe('review round 1', () => {
+  it('a comment just above the next table stays with it (install and remove)', () => {
+    const text = `[mcp_servers.codev]\ncommand = "/old"\n\n# Settings for the next table\n[after]\nx = 1\n`;
+    const next = ok(installCodexMcp(text, SPEC));
+    expect(next).toContain('\n# Settings for the next table\n[after]\n');
+    expect(next).not.toContain('/old');
+    expect(ok(removeCodexMcp(next))).toBe('\n# Settings for the next table\n[after]\nx = 1\n');
+    // A trailing comment after our last table at the end of the file stays too.
+    const tail = ok(installCodexMcp('a = 1\n', SPEC)) + '# my note\n';
+    expect(ok(removeCodexMcp(tail))).toBe('a = 1\n\n# my note\n');
+  });
+
+  it('a triple quote inside a comment or a one-line string opens no multi-line string', () => {
+    const text = [
+      '[x]',
+      'note = "say \\"\\"\\" here" # and here: """',
+      "# Example delimiter: '''",
+      '',
+      '[mcp_servers.codev]',
+      'command = "/old"',
+      '',
+      '[after]',
+      'y = 2',
+      '',
+    ].join('\n');
+    expect(scanConfig(text.split('\n')).blocks).toHaveLength(1);
+    const next = ok(installCodexMcp(text, SPEC));
+    expect(next).toContain('\n[after]\ny = 2\n');
+    expect(next).not.toContain('/old');
+    expect(lineEndState('a = """start', null)).toBe('"""');
+    expect(lineEndState('end""" # """', '"""')).toBeNull();
+    expect(lineEndState("b = '''x", null)).toBe("'''");
+  });
+
+  it('two changes in one second keep two backups', () => {
+    const files: Record<string, string> = { '/h/config.toml': CURATED };
+    const io: ConfigIo = {
+      read: (f) => (f in files ? files[f] : null),
+      write: (f, t) => {
+        files[f] = t;
+      },
+      copy: (a, b) => {
+        files[b] = files[a];
+      },
+      remove: (f) => {
+        delete files[f];
+      },
+      now: () => new Date('2026-12-22T01:02:03Z'),
+    };
+    const a = applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), io);
+    const b = applyCodexMcp('/h', removeCodexMcp, io);
+    expect(a.backup).toBe('/h/config.toml.codev-backup-20261222-010203');
+    expect(b.backup).toBe('/h/config.toml.codev-backup-20261222-010203-2');
+    expect(files[a.backup as string]).toBe(CURATED);
+    expect(files[b.backup as string]).toContain('[mcp_servers.codev]');
+  });
+
+  it('says when Codex was not asked to check the file', () => {
+    const files: Record<string, string> = {};
+    const io: ConfigIo = {
+      read: (f) => (f in files ? files[f] : null),
+      write: (f, t) => {
+        files[f] = t;
+      },
+      copy: () => undefined,
+      remove: () => undefined,
+      now: () => new Date(0),
+      validate: () => ({ ok: 'skipped', why: 'codex is not on PATH' }),
+    };
+    expect(applyCodexMcp('/h', (x) => installCodexMcp(x, SPEC), io)).toMatchObject({
+      ok: true,
+      checked: { ok: 'skipped', why: 'codex is not on PATH' },
+    });
   });
 });

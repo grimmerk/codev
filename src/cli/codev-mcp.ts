@@ -101,11 +101,10 @@ export const MCP_INSTRUCTIONS =
 // The caller
 // ---------------------------------------------------------------------------
 
-/** The calling thread's id from a tool call's `_meta`, or null. Pure. */
-export const threadIdFromMeta = (meta: unknown): string | null => {
-  if (!meta || typeof meta !== 'object') return null;
-  const m = meta as Record<string, unknown>;
-  let turn = m['x-codex-turn-metadata'];
+/** `_meta['x-codex-turn-metadata']` as an object (Codex may send it as a JSON string). Pure. */
+const turnMeta = (meta: unknown): Record<string, unknown> => {
+  if (!meta || typeof meta !== 'object') return {};
+  let turn = (meta as Record<string, unknown>)['x-codex-turn-metadata'];
   if (typeof turn === 'string') {
     try {
       turn = JSON.parse(turn);
@@ -113,17 +112,27 @@ export const threadIdFromMeta = (meta: unknown): string | null => {
       turn = null;
     }
   }
-  const t = turn && typeof turn === 'object' ? (turn as Record<string, unknown>) : {};
+  return turn && typeof turn === 'object' && !Array.isArray(turn) ? (turn as Record<string, unknown>) : {};
+};
+
+/** A Codex thread id: hex and hyphens, at least 8 hex digits (`a-------` is not one). Pure. */
+const isThreadId = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f-]+$/i.test(v) && v.replace(/-/g, '').length >= 8;
+
+/** The calling thread's id from a tool call's `_meta`, or null. Pure. */
+export const threadIdFromMeta = (meta: unknown): string | null => {
+  if (!meta || typeof meta !== 'object') return null;
+  const m = meta as Record<string, unknown>;
+  const t = turnMeta(meta);
   for (const v of [t.thread_id, m.threadId, t.session_id, m.sessionId]) {
-    if (typeof v === 'string' && /^[0-9a-f][0-9a-f-]{7,}$/i.test(v)) return v;
+    if (isThreadId(v)) return v;
   }
   return null;
 };
 
 /** The sandbox mode of the calling turn, as Codex reports it; null when absent. Pure. */
-const sandboxFromMeta = (meta: unknown): string | null => {
-  const t = (meta as Record<string, unknown> | undefined)?.['x-codex-turn-metadata'];
-  const v = t && typeof t === 'object' ? (t as Record<string, unknown>).sandbox_mode : null;
+export const sandboxFromMeta = (meta: unknown): string | null => {
+  const v = turnMeta(meta).sandbox_mode;
   return typeof v === 'string' ? v : null;
 };
 
@@ -239,13 +248,20 @@ const textResult = (value: unknown, isError = false): ToolResult => ({
   ...(isError ? { isError: true } : {}),
 });
 
-/** Variables that would make `send` take a Claude session (the one Codex runs under) as the sender. */
+/**
+ * Variables that decide who `send` says the sender is (a Claude session a
+ * Codex daemon was started from, a stale Codex thread) or that would make it
+ * think it runs in Codex's command sandbox, which this server does not.
+ * Removed, then the caller's own thread and home are set.
+ */
 const SENDER_VARS = [
   'CLAUDE_CODE_MESSAGING_SOCKET',
   'CLAUDE_CODE_MESSAGING_TOKEN',
   'CLAUDE_CODE_SESSION_ID',
   'CODEX_THREAD_ID',
   'CODEX_HOME',
+  'CODEX_SANDBOX',
+  'CODEX_SANDBOX_NETWORK_DISABLED',
 ];
 
 /** The command's JSON answer (its last JSON line), or its text. Pure. */
@@ -399,13 +415,19 @@ export const handleMessage = async (msg: unknown, deps: McpDeps): Promise<Json |
  * finish (a slow `send` does not hold up a `ping`); the returned promise
  * resolves once input has ended and every answer is written.
  */
+/** The longest request line accepted (a message to send is text; 4 MiB is far above any). */
+export const MAX_LINE_BYTES = 4 * 1024 * 1024;
+
 export const serveLines = (
   input: NodeJS.ReadableStream,
   write: (line: string) => void,
   deps: McpDeps,
+  maxLine = MAX_LINE_BYTES,
 ): Promise<void> =>
   new Promise((resolve) => {
     let buf = '';
+    // Set while the rest of an over-long line is being thrown away.
+    let skipping = false;
     let pending = 0;
     let ended = false;
     const finish = () => {
@@ -421,6 +443,10 @@ export const serveLines = (
         return;
       }
       const batch = Array.isArray(msg) ? msg : [msg];
+      if (batch.length === 0) {
+        write(JSON.stringify(rpcError(null, -32600, 'Invalid Request')));
+        return;
+      }
       pending++;
       Promise.all(batch.map((x) => handleMessage(x, deps)))
         .then((answers) => {
@@ -439,11 +465,19 @@ export const serveLines = (
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        onLine(line.replace(/\r$/, ''));
+        if (skipping) skipping = false;
+        else onLine(line.replace(/\r$/, ''));
+      }
+      if (buf.length > maxLine) {
+        // Answer once and drop the line up to its newline, instead of
+        // holding an unbounded request in memory.
+        if (!skipping) write(JSON.stringify(rpcError(null, -32700, `Parse error: request over ${maxLine} bytes`)));
+        skipping = true;
+        buf = '';
       }
     });
     input.on('end', () => {
-      if (buf) onLine(buf);
+      if (buf && !skipping) onLine(buf);
       buf = '';
       ended = true;
       finish();

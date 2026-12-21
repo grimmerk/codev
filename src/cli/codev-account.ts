@@ -15,6 +15,7 @@
  */
 
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 
 import * as manager from './account-manager';
@@ -27,6 +28,7 @@ import {
   installCodexMcp,
   realConfigIo,
   removeCodexMcp,
+  Validation,
 } from './codex-mcp-config';
 import { codexChildEnv, findCodexBinary } from './session-send';
 import * as share from './share-manager';
@@ -238,20 +240,20 @@ export function parseCodexOpts(
  * else why not. Not `mcp get codev`, which also fails once the table is
  * removed (found in the live test).
  */
-function validateWithCodex(home: string): string | null {
+function validateWithCodex(home: string): Validation {
   const bin = findCodexBinary(process.env);
-  if (!bin) return null;
+  if (!bin) return { ok: 'skipped', why: 'codex is not on PATH' };
   try {
     execFileSync(bin, ['mcp', 'list', '--json'], {
       env: codexChildEnv(process.env, home),
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 20000,
     });
-    return null;
+    return { ok: true };
   } catch (e) {
     const x = e as { stderr?: unknown; message?: string };
     const why = String(x.stderr ?? '').trim() || x.message || 'codex failed';
-    return why.split('\n').slice(0, 6).join(' ');
+    return { ok: false, why: why.split('\n').slice(0, 6).join(' ') };
   }
 }
 
@@ -279,7 +281,8 @@ function mcpTargets(
 /** `codev account codex mcp install|remove|status …`; returns the exit status. */
 export function runCodexMcpCli(args: string[]): number {
   const [cmd, ...rest] = args;
-  const o = parseCodexOpts(rest, ['--home'], ['--no-approve', '--self']);
+  // --no-approve and --self shape what install writes; elsewhere they are errors.
+  const o = parseCodexOpts(rest, ['--home'], cmd === 'install' ? ['--no-approve', '--self'] : []);
   if ('error' in o) {
     console.error(`codex mcp: ${o.error}`);
     return 1;
@@ -315,15 +318,24 @@ export function runCodexMcpCli(args: string[]): number {
   let reg: ReturnType<typeof manager.readRegistry> | null = null;
   try {
     reg = manager.readRegistry();
-  } catch {
+  } catch (e) {
+    // A missing registry reads as empty; this is an unreadable one.
+    console.error(`codex mcp: cannot read CodeV's accounts.json (${(e as Error).message}), so the installed app's path is not known`);
     reg = null;
+  }
+  let argv1 = process.argv[1];
+  try {
+    // Through an npm bin link the script is an extensionless `codev`.
+    if (argv1) argv1 = fs.realpathSync(argv1);
+  } catch {
+    // keep it
   }
   const spec = codevMcpSpec({
     home: t.home,
     appPath: reg?.appPath ? manager.expandHome(reg.appPath) : undefined,
     appExec: reg?.appExec ? manager.expandHome(reg.appExec) : undefined,
     self: o.flags.has('--self'),
-    argv1: process.argv[1],
+    argv1,
     execPath: process.execPath,
     isElectron: Boolean(process.versions.electron),
     approve: !o.flags.has('--no-approve'),
@@ -343,6 +355,9 @@ export function runCodexMcpCli(args: string[]): number {
   }
   console.log(`✓ ${cmd === 'install' ? 'Wrote' : 'Removed'} [mcp_servers.codev] in ${tildify(r.file)}`);
   if (r.backup) console.log(`  backup: ${tildify(r.backup)}`);
+  if (r.checked && r.checked.ok === 'skipped') {
+    console.log(`  not checked by Codex (${r.checked.why}): run  codex mcp list  with CODEX_HOME=${tildify(t.home)} to be sure it loads`);
+  }
   console.log(
     cmd === 'install'
       ? '  New Codex threads of that account get the codev tools; a thread already running keeps its tool list.'
@@ -386,7 +401,13 @@ function runCodexCli(args: string[]): number {
       }
       if (o.flags.has('--mcp')) {
         const code = runCodexMcpCli(['install', acct.label]);
-        if (code !== 0) return code;
+        if (code !== 0) {
+          console.error(
+            `  The account "${acct.label}" was added; only the MCP install failed. ` +
+              `Fix the above and run: codev account codex mcp install ${acct.label}`,
+          );
+          return code;
+        }
       } else {
         console.log(
           `  To let its threads message Claude sessions: codev account codex mcp install ${acct.label}`,

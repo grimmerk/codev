@@ -8,6 +8,7 @@ import {
   MCP_TOOLS,
   McpDeps,
   resolveCaller,
+  sandboxFromMeta,
   serveLines,
   threadIdFromMeta,
 } from './codev-mcp';
@@ -117,6 +118,12 @@ describe('JSON-RPC', () => {
 describe('who is calling', () => {
   it('reads the thread from Codex’s _meta (turn metadata first), JSON string or object', () => {
     expect(threadIdFromMeta(codexMeta(ID_A))).toBe(ID_A);
+    // thread_id wins over the top-level ids.
+    expect(threadIdFromMeta({ ...codexMeta(ID_A), threadId: ID_B, sessionId: ID_B })).toBe(ID_A);
+    // Hyphens alone are not an id.
+    expect(threadIdFromMeta({ threadId: 'a-------' })).toBeNull();
+    expect(sandboxFromMeta({ 'x-codex-turn-metadata': JSON.stringify({ sandbox_mode: 'read-only' }) })).toBe('read-only');
+    expect(sandboxFromMeta({ 'x-codex-turn-metadata': '{bad' })).toBeNull();
     expect(threadIdFromMeta({ 'x-codex-turn-metadata': JSON.stringify({ thread_id: ID_B }) })).toBe(ID_B);
     expect(threadIdFromMeta({ threadId: ID_B })).toBe(ID_B);
     expect(threadIdFromMeta({ threadId: '../../etc' })).toBeNull();
@@ -228,5 +235,35 @@ describe('serveLines', () => {
     release();
     await done;
     expect(out.map((l) => JSON.parse(l).id)).toEqual([null, 9, 7]);
+  });
+});
+
+describe('serveLines limits', () => {
+  it('an empty batch is an Invalid Request; an over-long line gets one parse error and is dropped', async () => {
+    const input = new PassThrough();
+    const out: string[] = [];
+    const done = serveLines(input, (l) => out.push(l), deps(), 64);
+    input.write('[]\n');
+    input.write('x'.repeat(50));
+    input.write('y'.repeat(50)); // now over 64 bytes without a newline
+    input.write('z'.repeat(50) + '\n');
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }) + '\n');
+    input.end();
+    await done;
+    const answers = out.map((l) => JSON.parse(l));
+    expect(answers[0]).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(answers[1]).toMatchObject({ id: null, error: { code: -32700 } });
+    expect(answers[2]).toEqual({ jsonrpc: '2.0', id: 4, result: {} });
+    expect(answers).toHaveLength(3);
+  });
+});
+
+describe('send runs outside the sandbox', () => {
+  it('drops CODEX_SANDBOX from the environment send sees', async () => {
+    const calls: Calls = { send: [], threads: [] };
+    const env = { CODEV_CODEX_HOME: '/h/main', CODEX_SANDBOX: 'seatbelt', CODEX_SANDBOX_NETWORK_DISABLED: '1' };
+    await handleMessage(call('send', { to: 'x', text: 'y' }, codexMeta(ID_A)), deps({ env }, [], calls));
+    expect(calls.send[0].env.CODEX_SANDBOX).toBeUndefined();
+    expect(calls.send[0].env.CODEX_SANDBOX_NETWORK_DISABLED).toBeUndefined();
   });
 });

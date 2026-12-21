@@ -134,8 +134,8 @@ export interface CodexThread {
   /**
    * A thread Codex keeps in memory only — the TUI's short-lived helper that
    * names a new thread ("temporary-structured-…", no rollout file, unloaded
-   * ~60 s later; study 2026-12-22). Hidden from `threads` and from target
-   * resolution unless asked for.
+   * ~60 s later; study 2026-12-22). Always hidden from target resolution;
+   * `threads --all` lists them.
    */
   ephemeral?: boolean;
   /** `user` or `subagent` (Codex's threadSource); null when not reported. */
@@ -822,16 +822,20 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
     if (p.steer) return fail(2, 'send: --steer is for Codex threads only');
     let socketPath: string;
     let label: string;
+    let unverified = false;
     if (target.kind === 'claude-uds') {
       const reg = deps.liveRegistrations().find((r) => r.messagingSocketPath === target.socketPath);
       const blind = reg ? null : deps.listingFailure?.() ?? null;
-      if (!reg && !blind) {
-        return fail(1, `send: no running Claude session listens on ${target.socketPath}`);
+      if (!reg && !(blind && deps.isSocket(target.socketPath))) {
+        return fail(1, `send: no running Claude session listens on ${target.socketPath}` +
+          (blind ? ` (and it is not a socket; ${blind})` : ''));
       }
       // `ps` denied (Codex's sandbox): whether the session runs is unknown,
-      // not "no" — try its socket and let the write say.
+      // not "no" — try the socket (only an existing socket) and let the
+      // write say.
       socketPath = target.socketPath;
       label = reg ? reg.name || reg.sessionId : target.socketPath;
+      unverified = !reg;
     } else {
       const matches = deps.resolveClaude(target.query);
       if (!matches.length) return fail(1, `send: no Claude session matches "${target.query}"`);
@@ -857,7 +861,9 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
       return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`);
     }
     return done('claude-peer', { kind: 'claude', name: label, sendTo: `uds:${socketPath}` },
-      `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
+      unverified
+        ? `written to the socket ${socketPath}; which session listens there was not checked (the process list could not be read)`
+        : `written to the inbox of Claude session "${label}" (a session in a bypass mode holds it for its user; this does not mean it was read)`);
   }
 
   // --- Codex ----------------------------------------------------------------
@@ -951,9 +957,14 @@ export const runSendCli = async (args: string[], deps: SendDeps): Promise<number
 export const sandboxHint = (e: unknown, env: Record<string, string | undefined>): string => {
   const code = (e as NodeJS.ErrnoException | null)?.code;
   if (code !== 'EPERM' && code !== 'EACCES') return '';
-  return env.CODEX_THREAD_ID || env.CODEX_SANDBOX
-    ? ' — the Codex sandbox blocked the socket. Answer with the codev MCP tool `send` ' +
-        '(codev account codex mcp install <label> adds it), or run this command outside the sandbox'
+  // Codex sets CODEX_SANDBOX for the commands it sandboxes; CODEX_THREAD_ID
+  // alone is not proof (the codev MCP server sets it and is not sandboxed).
+  if (env.CODEX_SANDBOX) {
+    return ' — the Codex sandbox blocked the socket. Answer with the codev MCP tool `send` ' +
+      '(codev account codex mcp install <label> adds it), or run this command outside the sandbox';
+  }
+  return env.CODEX_THREAD_ID
+    ? ' — permission denied on the socket (if this ran in a Codex sandbox, answer with the codev MCP tool `send`)'
     : ' — permission denied on the socket (a sandbox?)';
 };
 
@@ -978,7 +989,12 @@ export const realSendDeps = (
     }
   },
   newId: () => crypto.randomUUID(),
-  codexReplyCommand: selfSendCommand(process.argv, process.execPath, Boolean(process.versions.electron)),
+  // Through an npm bin link the script is an extensionless `codev`: its target is the .js.
+  codexReplyCommand: selfSendCommand(
+    [process.argv[0], process.argv[1] ? realOrSelf(process.argv[1]) : ''],
+    process.execPath,
+    Boolean(process.versions.electron),
+  ),
   readStdin: () =>
     new Promise((resolve) => {
       let data = '';

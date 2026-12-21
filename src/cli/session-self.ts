@@ -312,7 +312,9 @@ const pick = (all: Map<number, ProcessInfo>, pids: number[]): Map<number, Proces
  * running is absent. One `ps` call (`PROCESS_LISTING_ARGS`) for all of them.
  */
 export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
-  if (pids.length === 0) return new Map();
+  // With nothing to look up, `ps` is skipped — unless the last listing
+  // failed: then it runs, so that failure is not reported again unchecked.
+  if (pids.length === 0 && lastListingFailure === null) return new Map();
   let text = '';
   try {
     text = execFileSync('ps', PROCESS_LISTING_ARGS, {
@@ -321,7 +323,8 @@ export const readProcesses = (pids: number[]): Map<number, ProcessInfo> => {
       maxBuffer: 16 * 1024 * 1024,
       env: psEnv(),
     });
-    lastListingFailure = null;
+    // `ps` lists at least itself: a run that parsed to nothing saw nothing.
+    lastListingFailure = processesFromPs(text).size ? null : 'ps listed no processes';
   } catch (e) {
     // Whatever it printed before failing is still what it saw.
     text = String((e as { stdout?: unknown }).stdout ?? '');

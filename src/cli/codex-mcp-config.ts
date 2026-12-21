@@ -10,7 +10,7 @@
  *
  * The file is hand-curated, so this module edits it as text, not through a
  * TOML parser that would re-emit it: everything outside our own table stays
- * byte for byte. Our table is the header `[mcp_servers.codev]` (any quoting)
+ * byte for byte (a file without a final newline gets one). Our table is the header `[mcp_servers.codev]` (any quoting)
  * and its sub-tables (`[mcp_servers.codev.tools.send]`), each running to the
  * next table header. A codev server written in any other form (an inline
  * table, dotted keys under `[mcp_servers]`) is refused: it is the user's own
@@ -164,7 +164,7 @@ export const scanConfig = (lines: string[]): ConfigScan => {
   let foreign: string | null = null;
   let current: string[] = []; // the table the line is in ([] = root)
   let openStart = -1;
-  let inMulti: string | null = null;
+  let inMulti: MultiState = null;
   const close = (at: number) => {
     if (openStart >= 0) blocks.push({ start: openStart, end: at });
     openStart = -1;
@@ -172,7 +172,7 @@ export const scanConfig = (lines: string[]): ConfigScan => {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (inMulti) {
-      if (countOf(line, inMulti) % 2 === 1) inMulti = null;
+      inMulti = lineEndState(line, inMulti);
       continue;
     }
     const header = parseHeader(line);
@@ -194,25 +194,73 @@ export const scanConfig = (lines: string[]): ConfigScan => {
         foreign = `line ${i + 1}: mcp_servers is an inline table`;
       }
     }
-    for (const delim of ['"""', "'''"]) {
-      if (countOf(line, delim) % 2 === 1) {
-        inMulti = delim;
-        break;
-      }
-    }
+    inMulti = lineEndState(line, null);
   }
   close(lines.length);
   return { blocks, foreign };
 };
 
-const countOf = (s: string, sub: string): number => s.split(sub).length - 1;
+type MultiState = null | '"""' | "'''";
 
-/** The lines of a block without its trailing blank lines. Pure. */
+/**
+ * Whether a multi-line string is still open at the end of `line`, given the
+ * state at its start. Single-line strings and comments are skipped, so a
+ * `"""` inside `# …` or inside `"…"` opens nothing. Pure.
+ */
+export const lineEndState = (line: string, start: MultiState): MultiState => {
+  let state = start;
+  let i = 0;
+  while (i < line.length) {
+    if (state === '"""') {
+      // Escapes count inside a multi-line basic string.
+      while (i < line.length && !line.startsWith('"""', i)) i += line[i] === '\\' ? 2 : 1;
+      if (i >= line.length) return state;
+      i += 3;
+      state = null;
+      continue;
+    }
+    if (state === "'''") {
+      const j = line.indexOf("'''", i);
+      if (j < 0) return state;
+      i = j + 3;
+      state = null;
+      continue;
+    }
+    const c = line[i];
+    if (c === '#') return null;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      state = line.slice(i, i + 3) as MultiState;
+      i += 3;
+    } else if (c === '"') {
+      i++;
+      while (i < line.length && line[i] !== '"') i += line[i] === '\\' ? 2 : 1;
+      i++;
+    } else if (c === "'") {
+      const j = line.indexOf("'", i + 1);
+      i = j < 0 ? line.length : j + 1;
+    } else i++;
+  }
+  return state;
+};
+
+const isBlankOrComment = (line: string): boolean => {
+  const t = line.trim();
+  return t === '' || t.startsWith('#');
+};
+
+/**
+ * The lines of a block without its trailing blank and comment lines: a
+ * comment just above the next table describes that table, and stays. Pure.
+ */
 const trimBlock = (lines: string[], b: { start: number; end: number }): { start: number; end: number } => {
   let end = b.end;
-  while (end > b.start + 1 && lines[end - 1].trim() === '') end--;
+  while (end > b.start + 1 && isBlankOrComment(lines[end - 1])) end--;
   return { start: b.start, end };
 };
+
+/** True when the lines after a trimmed block, up to the next header, are all blank. */
+const blankTail = (lines: string[], t: { end: number }, b: { end: number }): boolean =>
+  lines.slice(t.end, b.end).every((l) => l.trim() === '');
 
 export type EditResult =
   | { ok: true; changed: boolean; text: string }
@@ -244,7 +292,9 @@ export const installCodexMcp = (text: string, spec: McpServerSpec): EditResult =
       const t = trimBlock(lines, b);
       out.push(...lines.slice(at, t.start));
       if (n === 0) out.push(...block);
-      at = n === 0 ? t.end : b.end;
+      // A later sub-table goes with its blank lines, not with a comment
+      // that belongs to the table after it.
+      at = n === 0 || !blankTail(lines, t, b) ? t.end : b.end;
     });
     out.push(...lines.slice(at));
     const next = out.join(eol);
@@ -267,10 +317,15 @@ export const removeCodexMcp = (text: string): EditResult => {
   if (scan.foreign) return { ok: false, error: `${scan.foreign}; edit it by hand` };
   if (!scan.blocks.length) return { ok: true, changed: false, text };
   const drop = new Set<number>();
-  for (const b of scan.blocks) for (let i = b.start; i < b.end; i++) drop.add(i);
+  let toEnd = false;
+  for (const b of scan.blocks) {
+    const t = trimBlock(lines, b);
+    const whole = blankTail(lines, t, b);
+    for (let i = b.start; i < (whole ? b.end : t.end); i++) drop.add(i);
+    toEnd = whole && b.end === lines.length;
+  }
   let kept = lines.filter((_, i) => !drop.has(i));
-  const lastBlock = scan.blocks[scan.blocks.length - 1];
-  if (lastBlock.end === lines.length) {
+  if (toEnd) {
     // `kept` ends where the block began: drop the blank separator line.
     if (kept.length >= 1 && kept[kept.length - 1] === '') kept = kept.slice(0, -1);
     kept.push('');
@@ -359,14 +414,16 @@ export interface ConfigIo {
   now: () => Date;
   /**
    * Ask Codex itself whether the edited file still loads (`codex mcp list
-   * --json` on this home). Null: it loads. A string: why it does not.
-   * Absent: no check (no codex binary).
+   * --json` on this home). Absent: no check.
    */
-  validate?: (home: string) => string | null;
+  validate?: (home: string) => Validation;
 }
 
+/** Codex loaded the file · could not (why) · was not asked (why: no codex binary). */
+export type Validation = { ok: true } | { ok: false; why: string } | { ok: 'skipped'; why: string };
+
 export type ApplyResult =
-  | { ok: true; changed: boolean; file: string; backup: string | null }
+  | { ok: true; changed: boolean; file: string; backup: string | null; checked: Validation | null }
   | { ok: false; error: string; file: string; backup: string | null };
 
 const stamp = (d: Date): string =>
@@ -387,25 +444,32 @@ export const applyCodexMcp = (
   const before = io.read(file);
   const r = edit(before ?? '');
   if (r.ok === false) return { ok: false, error: r.error, file, backup: null };
-  if (!r.changed) return { ok: true, changed: false, file, backup: null };
-  const backup = before !== null ? `${file}.codev-backup-${stamp(io.now())}` : null;
-  if (backup) io.copy(file, backup);
+  if (!r.changed) return { ok: true, changed: false, file, backup: null, checked: null };
+  let backup: string | null = null;
+  if (before !== null) {
+    // Never over an earlier backup (two changes within one second): each
+    // change keeps its own copy of the file it started from.
+    const base = `${file}.codev-backup-${stamp(io.now())}`;
+    backup = base;
+    for (let n = 2; io.read(backup) !== null; n++) backup = `${base}-${n}`;
+    io.copy(file, backup);
+  }
   io.write(file, r.text);
-  const why = io.validate ? io.validate(home) : null;
-  if (why) {
+  const checked = io.validate ? io.validate(home) : null;
+  if (checked && checked.ok === false) {
     if (backup) io.copy(backup, file);
     else io.remove(file);
     return {
       ok: false,
-      error: `Codex could not load the edited config.toml, so it was put back: ${why}`,
+      error: `Codex could not load the edited config.toml, so it was put back: ${checked.why}`,
       file,
       backup,
     };
   }
-  return { ok: true, changed: true, file, backup };
+  return { ok: true, changed: true, file, backup, checked };
 };
 
-export const realConfigIo = (validate?: (home: string) => string | null): ConfigIo => ({
+export const realConfigIo = (validate?: (home: string) => Validation): ConfigIo => ({
   read: (file) => {
     try {
       return fs.readFileSync(file, 'utf-8');

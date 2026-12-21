@@ -689,8 +689,17 @@ describe('inside Codex’s sandbox (ps and socket connects denied)', () => {
 
   it('a failed process listing is not "not running": the socket is tried', async () => {
     const w = world({});
-    const d = fakeDeps(w, { liveRegistrations: () => [], listingFailure: () => 'ps: Operation not permitted' });
+    const d = fakeDeps(w, {
+      liveRegistrations: () => [],
+      listingFailure: () => 'ps: Operation not permitted',
+      isSocket: (p) => p === '/tmp/cc-socks/7.sock',
+    });
     expect(await runSendCli(['uds:/tmp/cc-socks/7.sock', 'hi'], d)).toBe(0);
+    expect(w.peer).toHaveLength(1);
+    // The note does not claim a session it did not check.
+    expect(JSON.parse(d.outLines[0]).note).toContain('was not checked');
+    // A path that is not a socket is still refused.
+    expect(await runSendCli(['uds:/tmp/not-a-socket', 'hi'], d)).toBe(1);
     expect(w.peer).toHaveLength(1);
     // A listing that ran and found nothing still refuses.
     const ran = fakeDeps(w, { liveRegistrations: () => [], listingFailure: () => null });
@@ -703,7 +712,7 @@ describe('inside Codex’s sandbox (ps and socket connects denied)', () => {
     const w = world({});
     const d = fakeDeps(w, {
       liveRegistrations: () => [reg],
-      env: { CODEX_THREAD_ID: ID_A },
+      env: { CODEX_THREAD_ID: ID_A, CODEX_SANDBOX: 'seatbelt' },
       writePeer: async () => {
         throw eperm;
       },
@@ -718,5 +727,8 @@ describe('inside Codex’s sandbox (ps and socket connects denied)', () => {
   it('sandboxHint is empty for other errors and outside Codex is only a guess', () => {
     expect(sandboxHint(Object.assign(new Error('x'), { code: 'ENOENT' }), { CODEX_THREAD_ID: 'x' })).toBe('');
     expect(sandboxHint(eperm, {})).toContain('a sandbox?');
+    // A Codex thread id alone (the MCP server sets one) is not proof of the sandbox.
+    expect(sandboxHint(eperm, { CODEX_THREAD_ID: 'x' })).toContain('if this ran in a Codex sandbox');
+    expect(sandboxHint(eperm, { CODEX_THREAD_ID: 'x' })).not.toContain('the Codex sandbox blocked');
   });
 });
