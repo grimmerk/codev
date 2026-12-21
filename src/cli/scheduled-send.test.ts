@@ -253,6 +253,25 @@ describe('fireDue', () => {
     expect(calls).toBe(1);
   });
 
+  it('a message listed by one pass but claimed by another is skipped by the first', async () => {
+    // Pass A lists both and is slow on the first; pass B takes the second meanwhile.
+    const a = entry({ dueAt: '2026-12-22T03:30:00.000Z' });
+    const b = entry({ dueAt: '2026-12-22T03:31:00.000Z' });
+    addScheduled(dir, a);
+    addScheduled(dir, b);
+    const sent: string[] = [];
+    const deliver = async (e: ScheduledSend) => {
+      sent.push(e.id);
+      await new Promise((r) => setTimeout(r, e.id === a.id ? 40 : 1));
+      return { ok: true, detail: 'ok' };
+    };
+    const passA = fireDue(dir, () => now, deliver);
+    await new Promise((r) => setTimeout(r, 5));
+    const passB = fireDue(dir, () => now, deliver);
+    await Promise.all([passA, passB]);
+    expect(sent.sort()).toEqual([a.id, b.id].sort());
+  });
+
   it('a failed or throwing delivery is recorded as failed, not retried', async () => {
     const a = entry({ dueAt: '2026-12-22T03:33:00.000Z' });
     const b = entry({ dueAt: '2026-12-22T03:34:00.000Z' });
