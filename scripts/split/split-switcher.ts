@@ -52,6 +52,7 @@ import {
   ts,
 } from 'ts-morph';
 import { RENDERER_TARGETS } from './manifests';
+import { withoutImports } from './strip-imports';
 
 // ---------------------------------------------------------------------------
 // What moves where. Order matters only for readability of the output; each
@@ -522,35 +523,6 @@ const git = (root: string, ...argv: string[]): string =>
     // A file new since <ref> makes `git show` fail on purpose; callers catch it.
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-
-/** The text with every top-level import declaration (and its line) removed. */
-const withoutImports = (text: string, fileName: string): string => {
-  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
-  const ranges = sf.statements
-    .filter(ts.isImportDeclaration)
-    .map((s): [number, number] => {
-      const end = s.getEnd();
-      const nl = text.indexOf('\n', end);
-      const lineEnd = nl === -1 ? text.length : nl;
-      // Take the rest of the line only when it holds nothing but blanks or a
-      // line comment: a statement after the import's `;` must stay visible.
-      return /^[ \t]*(\/\/.*)?$/.test(text.slice(end, lineEnd))
-        ? [s.getStart(), nl === -1 ? text.length : nl + 1]
-        : [s.getStart(), end];
-    });
-  let out = text;
-  for (const [a, b] of ranges.sort((x, y) => y[0] - x[0])) {
-    // Collapse blank lines only at the seam this removal makes, never inside
-    // the rest of the file (a literal's newlines are part of its value).
-    const left = out.slice(0, a);
-    const right = out.slice(b);
-    const l = left.length - left.replace(/\n+$/, '').length;
-    const r = right.length - right.replace(/^\n+/, '').length;
-    const head = left.slice(0, left.length - l);
-    out = head + '\n'.repeat(head ? Math.min(l + r, 2) : 0) + right.slice(r);
-  }
-  return out;
-};
 
 const verify = (root: string, ref: string): void => {
   const mem = new Project({ useInMemoryFileSystem: true });

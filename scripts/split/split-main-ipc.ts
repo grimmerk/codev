@@ -39,6 +39,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 
+import { withoutImports } from './strip-imports';
+
 interface Group {
   file: string; // relative to the checkout root
   fn: string;
@@ -316,16 +318,6 @@ const dropUnusedImports = (text: string, candidates: Set<string>): string => {
   return out;
 };
 
-/** The text with every top-level import declaration (and its line) removed. */
-const withoutImports = (text: string): string => {
-  const sf = ts.createSourceFile(SOURCE, text, ts.ScriptTarget.Latest, true);
-  let out = text;
-  for (const s of [...sf.statements].reverse())
-    if (ts.isImportDeclaration(s))
-      out = out.slice(0, s.getStart()) + out.slice(lineEnd(text, s.getEnd()));
-  return out;
-};
-
 interface Run {
   g: Group;
   from: number; // char offsets in main.ts, whole lines
@@ -427,7 +419,8 @@ const verify = (ref: string) => {
   // Import lines are compared apart: the move drops the imports only the
   // moved code used (tsc and lint check that the rest are right).
   const actual = fs.readFileSync(path.join(root, SOURCE), 'utf8');
-  const mainSame = withoutImports(expected) === withoutImports(actual);
+  const mainSame =
+    withoutImports(expected, SOURCE) === withoutImports(actual, SOURCE);
   if (!mainSame)
     problems.push(
       `${SOURCE} is not the ${ref} version with each run replaced by its import and call (import lines aside)`,

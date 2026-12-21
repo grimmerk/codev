@@ -44,6 +44,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 
+import { withoutImports } from './strip-imports';
+
 interface Unit {
   file: string; // relative to the checkout root
   fn: string;
@@ -470,19 +472,6 @@ const newSource = (text: string, planned: Planned[]): string => {
   return out;
 };
 
-/** The text with every top-level import declaration (and its line) removed. */
-const withoutImports = (text: string): string => {
-  const sf = parse(text);
-  let out = text;
-  for (const s of [...sf.statements].reverse()) {
-    if (!ts.isImportDeclaration(s)) continue;
-    const nl = text.indexOf('\n', s.getEnd());
-    out =
-      out.slice(0, s.getStart()) + out.slice(nl === -1 ? text.length : nl + 1);
-  }
-  return out;
-};
-
 // ---------------------------------------------------------------------------
 
 const git = (root: string, ...argv: string[]): string =>
@@ -512,14 +501,15 @@ const verify = async (root: string, ref: string): Promise<void> => {
     // Nothing else in the module but its head (imports, ctx type) and the function.
     const rest = text.replace(expected, '');
     if (
-      withoutImports(rest).replace(/\s+$/, '') !==
-      withoutImports(p.unit.head).replace(/\s+$/, '')
+      withoutImports(rest, p.unit.file).replace(/\s+$/, '') !==
+      withoutImports(p.unit.head, p.unit.file).replace(/\s+$/, '')
     )
       problems.push(`${p.unit.file} holds more than its head and ${p.unit.fn}`);
   }
   const now = fs.readFileSync(path.join(root, SOURCE), 'utf8');
   const sameOutside =
-    withoutImports(newSource(orig, planned)) === withoutImports(now);
+    withoutImports(newSource(orig, planned), SOURCE) ===
+    withoutImports(now, SOURCE);
   if (!sameOutside)
     problems.push(
       `${SOURCE} differs from ${ref} outside its imports and the replaced ranges`,
