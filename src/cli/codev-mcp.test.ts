@@ -244,9 +244,10 @@ describe('serveLines limits', () => {
     const out: string[] = [];
     const done = serveLines(input, (l) => out.push(l), deps(), 64);
     input.write('[]\n');
-    input.write('x'.repeat(50));
+    // A valid request, but over the 64-byte cap: answered with a parse error, never run.
+    input.write('{"jsonrpc":"2.0","id":5,"method":"ping","params":{"pad":"');
     input.write('y'.repeat(50)); // now over 64 bytes without a newline
-    input.write('z'.repeat(50) + '\n');
+    input.write('z'.repeat(50) + '"}}\n');
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }) + '\n');
     input.end();
     await done;
@@ -255,6 +256,7 @@ describe('serveLines limits', () => {
     expect(answers[1]).toMatchObject({ id: null, error: { code: -32700 } });
     expect(answers[2]).toEqual({ jsonrpc: '2.0', id: 4, result: {} });
     expect(answers).toHaveLength(3);
+    expect(answers.some((a) => a.id === 5)).toBe(false);
   });
 });
 
