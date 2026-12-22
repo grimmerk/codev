@@ -173,10 +173,10 @@ Usage:
                                      Sessions whose last /loop wake-up never continued,
                                      newest first; --pending = only the ones nothing
                                      will continue — see "Loops" below
-  codev session waiting [--ended <days>]
-                                     Sessions that wait for you, longest first: a prompt,
-                                     a question in plain text, a usage limit, an error —
-                                     see "Waiting" below
+  codev session waiting [--ended <days>] [--pretty [--all] [--context]]
+                                     Sessions that wait for you: a prompt, a question in
+                                     plain text, a usage limit, an error — see "Waiting"
+                                     below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -262,6 +262,10 @@ Waiting (waiting): the running sessions of every account, and the background
   and did something in the last <days> days. One that is working, or that got a
   prompt since, is not listed. Read-only; no model call, and
   no network of its own.
+  --pretty shows two lines per item, newest first, unsure ones last, and folds
+  what is older than 2 days into one line: --all lists those too, --context adds
+  the text around each question. The JSON always has everything, longest wait
+  first, and counts per kind.
   Each item has kind, session, text (what is asked, one line), context (the
   text around it), since, waitedSeconds, and detail (what only that kind has).
   kind:
@@ -366,6 +370,13 @@ const localTime = (ms: number): string => {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 };
 
+/**
+ * `waiting --pretty` folds what has waited longer than this into one line. Of
+ * 1,560 questions the author answered in the month before 2026-12-23, 98.5%
+ * got their answer within two days.
+ */
+const OLD_WAIT_MS = 2 * 86_400_000;
+
 /** Text from a transcript, safe to print: no escape sequence or other control character. */
 const printable = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
@@ -455,7 +466,7 @@ const COMMANDS: Record<
   view: { value: ['--last'], bool: [], positional: true, pretty: true },
   self: { value: [], bool: [], positional: false, pretty: true },
   loops: { value: [], bool: ['--pending'], positional: true, pretty: true },
-  waiting: { value: ['--ended'], bool: [], positional: false, pretty: true },
+  waiting: { value: ['--ended'], bool: ['--all', '--context'], positional: false, pretty: true },
   search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
@@ -1311,9 +1322,12 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         // Longest wait first; one whose time is unknown last.
         found.sort((a, b) => (a.w.since || Infinity) - (b.w.since || Infinity));
         attachTitles(found.map((f) => f.s));
+        const counts: Record<string, number> = {};
+        for (const { w } of found) counts[w.kind] = (counts[w.kind] ?? 0) + 1;
         emit(
           {
             total: found.length,
+            counts,
             items: found.map(({ s, w, background, attachId }) => ({
               kind: w.kind,
               session: {
@@ -1339,29 +1353,35 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               out('No session is waiting for you');
               return;
             }
-            for (const { s, w, background } of found) {
-              const where = background ? (s.live ? 'background' : 'background, asleep') : s.live ? '' : 'ended';
-              const header = [
+            // To read: newest first, the unsure ones after the clear ones. The JSON keeps the longest wait first.
+            const isOld = (f: (typeof found)[number]) => f.w.since > 0 && now - f.w.since > OLD_WAIT_MS;
+            const shown = found
+              .filter((f) => flags.has('--all') || !isOld(f))
+              .sort(
+                (a, b) =>
+                  Number(a.w.kind === 'unsure') - Number(b.w.kind === 'unsure') || b.w.since - a.w.since,
+              );
+            for (const { s, w, background } of shown) {
+              const row = [
                 w.since ? describeAge(now - w.since) : 'time unknown',
                 w.kind,
                 clip(s.title || '(no title)', 60),
                 s.accountLabel,
-                tildify(s.project),
-                where,
+                background ? 'bg' : s.live ? '' : 'ended',
                 s.sessionId.slice(0, 8),
               ];
-              out(printable(header.filter(Boolean).join(' · ')));
-              out(`  ▸ ${printable(w.text)}`);
-              if (w.context.trim() !== w.text) {
+              out(printable(row.filter(Boolean).join(' · ')));
+              out(`  ▸ ${printable(clip(w.text, 160))}`);
+              if (flags.has('--context')) {
                 for (const l of w.context.split('\n').filter((x) => x.trim())) out(`    ${printable(l)}`);
+                out('');
               }
-              out('');
             }
-            const count = new Map<string, number>();
-            for (const { w } of found) count.set(w.kind, (count.get(w.kind) ?? 0) + 1);
+            const older = found.length - shown.length;
+            if (older > 0) out(`${older} older than 2 days, --all to list`);
             out(
-              `${found.length} waiting: ${[...count].map(([k, n]) => `${n} ${k}`).join(', ')}` +
-                ' · read one: codev session view <id> --pretty',
+              `${found.length} waiting: ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')}` +
+                ' · the text around each: --context · read one: codev session view <id> --pretty',
             );
           },
         );

@@ -1475,13 +1475,35 @@ describe('codev session waiting', () => {
     expect(JSON.parse(r.stderr).warning).toContain('"work" (spawn claude ENOENT)');
   });
 
-  it('--pretty prints the question, and no control character from a transcript', () => {
+  it('--pretty: two lines per item, newest first, older ones folded, counts last', () => {
     addSession(main, ID_A, app, { title: 'tax rate', at: 1, extra: [said('\u001b[31m改好了。\n\n\u001b[1m要我開 PR 嗎？', NOW - 5 * MIN)] });
-    const text = waiting('--pretty').stdout;
-    expect(text).toContain('5 min ago · question · tax rate · main');
-    expect(text).toMatch(/▸ .*要我開 PR 嗎？/);
-    expect(text).toContain('2 waiting: 2 question');
-    expect(text).not.toContain('\u001b');
+    addSession(work, ID_C, api, { title: 'parked', at: 1, extra: [said('全部完成。', NOW - MIN)] });
+    agents.agents.push({ sessionId: ID_C, id: 'job1', state: 'blocked', cwd: api, accountLabel: 'work' });
+    addSession(main, ID_D, app, { title: 'last week', at: 1, extra: [said('要我刪掉舊檔嗎？', NOW - 5 * 1440 * MIN)] });
+    register(main, ID_D, 104);
+    const lines = waiting('--pretty').out;
+    expect(lines.slice(0, 7)).toEqual([
+      `5 min ago · question · tax rate · main · ${ID_A.slice(0, 8)}`,
+      expect.stringMatching(/^ {2}▸ .*要我開 PR 嗎？$/),
+      `2 h ago · question · older one · work · ${ID_B.slice(0, 8)}`,
+      '  ▸ Should I delete the old table?',
+      // Newer than both, but Claude Code's word alone: after the clear ones.
+      `1 min ago · unsure · parked · work · bg · ${ID_C.slice(0, 8)}`,
+      '  ▸ 全部完成。',
+      '1 older than 2 days, --all to list',
+    ]);
+    expect(lines[7]).toContain('4 waiting: 3 question, 1 unsure');
+    expect(lines).toHaveLength(8);
+    expect(lines.join('')).not.toContain('\u001b');
+
+    const all = waiting('--pretty', '--all').stdout;
+    expect(all).toContain('last week');
+    expect(all).not.toContain('--all to list');
+    expect(all).not.toContain('改好了。');
+    expect(waiting('--pretty', '--context').stdout).toContain('改好了。');
+    // The JSON is complete either way.
+    expect(waiting()).toMatchObject({ items: { length: 4 } });
+    expect(JSON.parse(waiting().stdout).counts).toEqual({ question: 3, unsure: 1 });
   });
 
   it('bad usage is an error, an empty list is not', () => {

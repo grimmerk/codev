@@ -19,9 +19,14 @@ Status: step 1, a CLI. No UI. Written 2026-12-23.
 With many Claude Code sessions open, most of them end a turn by asking something in plain text: "Shall I open the pull request?". CodeV shows such a session as idle, the same as one that has finished, because Claude Code reports it so ([anthropics/claude-code#85192](https://github.com/anthropics/claude-code/issues/85192)). The orange "needs attention" state covers permission prompts and the question tool only.
 
 ```sh
-codev session waiting --pretty            # running sessions of every account, longest wait first
+codev session waiting --pretty            # every account: two lines per item, newest first
+codev session waiting --pretty --context  # with the text around each question
+codev session waiting --pretty --all      # with those older than 2 days
 codev session waiting --ended 3 --pretty  # and the ones that ended with a question in the last 3 days
+codev session waiting                     # JSON: everything, longest wait first
 ```
+
+**The list to read folds what is older than 2 days into one line.** The first version printed 345 lines on real data and began with background sessions 5–7 days old. Of 1,560 questions the author answered between 2026-11-20 and 2026-12-23, 90% got the answer within an hour and 98.5% within two days, so an older one is rarely still being looked for. (Questions that never got an answer are not in that count.) `unsure` items come after the clear ones.
 
 It reads files and asks Claude Code; it calls no model, uses no network of its own and changes nothing.
 
@@ -79,7 +84,7 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 
 ## 6. The JSON, and adding kinds to it
 
-`{ "total": n, "items": [ … ] }`. Every item has:
+`{ "total": n, "counts": { "<kind>": n, … }, "items": [ … ] }`, the longest wait first, nothing folded. Every item has:
 
 | Field | Meaning |
 |---|---|
@@ -109,7 +114,7 @@ Only the end of each transcript is read, in 256 KB steps, at most 8 MB. Measured
 As a list you open: yes, after some days of use. As a badge, a notification or a count: not yet.
 
 - What it lists is right about 94% of the time, and it shows the question itself, so a wrong item costs one glance. On the first real run, all 11 running sessions listed did ask something. Of the running sessions it left out, about 3 were waiting: one asked for something to be deleted, one for a small edit, one had asked before a later automatic turn.
-- Three things would come first. **A way to put an item away**: without it, a question that is no longer open stays at the top, because the longest wait comes first. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
+- Three things would come first. **A way to put an item away**: without it, a question that is no longer open stays in the list until it is 2 days old, and counts for ever. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
 - In the app, the `Stop` hook could hand over the last message and spare reading the transcript.
 
 ## 9. How other tools decide, and whether it would help here
