@@ -55,10 +55,13 @@ export const renderHook = async <P, R>(
     return null;
   };
   const root = createRoot(fakeContainer());
-  const settle = (fn: () => unknown) =>
-    act(async () => {
+  // Awaited here: what `act` returns is no real promise (its `then` gives
+  // nothing back), so a caller could not chain on it.
+  const settle = async (fn: () => unknown): Promise<void> => {
+    await act(async () => {
       await fn();
     });
+  };
   await settle(() => root.render(createElement(Probe, { value: props })));
   return {
     renders,
