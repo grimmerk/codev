@@ -433,7 +433,9 @@ const typeTextOf = (
       ts.TypeFormatFlags.WriteArrowStyleSignature,
   );
   // An optional member may be left out; that says it already.
-  return text.replace(/(\?: [^;{}]*?) \| undefined;/g, '$1;');
+  return text
+    .replace(/(\?: [^;{}]*?) \| undefined;/g, '$1;')
+    .replace(/\bTimeout\b/g, 'ReturnType<typeof setTimeout>');
 };
 
 // --- text ------------------------------------------------------------------
@@ -991,7 +993,11 @@ const typeNames = (text: string): Set<string> => {
     if (ts.isTypeParameterDeclaration(n)) own.add(n.name.text);
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName))
       out.add(n.typeName.text);
-    if (ts.isTypeQueryNode(n) && ts.isIdentifier(n.exprName))
+    if (
+      ts.isTypeQueryNode(n) &&
+      ts.isIdentifier(n.exprName) &&
+      n.exprName.text !== 'setTimeout'
+    )
       out.add(n.exprName.text);
     ts.forEachChild(n, walk);
   };
