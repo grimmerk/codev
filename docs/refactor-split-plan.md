@@ -251,7 +251,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); box ④ has started (#271); boxes ⑤ to ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs, §11.4) have started; boxes ⑥ and ⑦ are future work, one PR each.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -262,7 +262,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
         │
  ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
- ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §11.4)
         │
  ⑥ state hooks                           — one concern per PR, verified in the real app
         │

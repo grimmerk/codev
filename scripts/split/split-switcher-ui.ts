@@ -16,18 +16,24 @@ import { fail, Refusal, verify, write } from './component-engine';
 import { PASSES } from './switcher-passes';
 
 const main = async () => {
-  const argv = process.argv.slice(2);
+  const [name, ...rest] = process.argv.slice(2);
   const root = path.resolve(__dirname, '..', '..');
-  const pass =
-    PASSES[argv[0]] ??
-    fail(`name a pass: ${Object.keys(PASSES).join(', ')} (got ${argv[0]})`);
-  const opt = (name: string) => {
-    const i = argv.indexOf(name);
-    return i < 0 ? undefined : (argv[i + 1] ?? fail(`${name} needs a commit`));
-  };
-  const ref = opt('--verify');
-  if (ref) return verify(root, pass, ref, opt('--at'));
-  return write(root, pass, argv.includes('--check'));
+  if (!name || !Object.hasOwn(PASSES, name))
+    fail(`name a pass: ${Object.keys(PASSES).join(', ')} (got ${name})`);
+  // Exactly the documented forms: a mistyped --check must not write.
+  const commit = (s: string | undefined) => !!s && !s.startsWith('-');
+  const pass = PASSES[name];
+  if (rest.length === 0) return write(root, pass, false);
+  if (rest.length === 1 && rest[0] === '--check')
+    return write(root, pass, true);
+  if (rest[0] === '--verify' && commit(rest[1])) {
+    if (rest.length === 2) return verify(root, pass, rest[1]);
+    if (rest.length === 4 && rest[2] === '--at' && commit(rest[3]))
+      return verify(root, pass, rest[1], rest[3]);
+  }
+  return fail(
+    `not understood: ${rest.join(' ')} (--check, or --verify <ref> [--at <commit>])`,
+  );
 };
 
 main().catch((e) => {
