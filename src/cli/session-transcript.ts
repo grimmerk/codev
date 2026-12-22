@@ -177,6 +177,37 @@ export const readLastMessages = (
   return out;
 };
 
+/**
+ * The folder a transcript's session started in: the `cwd` of its first record
+ * that has one ('' when none does in the first `maxBytes`). For a session
+ * history does not have.
+ */
+export const readStartCwd = (file: string, maxBytes = 256 * 1024): string => {
+  let head: string;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(maxBytes);
+      const n = fs.readSync(fd, buf as unknown as Uint8Array, 0, maxBytes, 0);
+      head = buf.toString('utf-8', 0, n);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+  for (const line of head.split('\n')) {
+    if (!line.includes('"cwd"')) continue;
+    try {
+      const cwd = JSON.parse(line)?.cwd;
+      if (typeof cwd === 'string' && cwd) return cwd;
+    } catch {
+      // the line the read ended in
+    }
+  }
+  return '';
+};
+
 /** A line's own top-level `timestamp` in epoch ms, or 0. Pure. */
 export const timestampOfLine = (line: string): number => {
   // Cheap reject first: lines without the key are most bookkeeping records.

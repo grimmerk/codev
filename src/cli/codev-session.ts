@@ -80,7 +80,7 @@ import {
   readPendingLoop,
   scheduledResumes,
 } from './pending-loop';
-import { readLastActivity, readLastMessages } from './session-transcript';
+import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
 import {
   cdAndResume,
   createTranscriptIndex,
@@ -1102,9 +1102,33 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
       case 'loops': {
         const accounts = deps.accounts();
         const query = positional.join(' ').trim();
-        const sessions = query
+        const known = query
           ? find(query, accounts)
           : loadSessions(accounts, warn, index, archive, running(accounts));
+        // A session started with its prompt on the command line, every
+        // `claude --bg` one included, is not in history: go by its transcript.
+        const have = new Set(known.map((s) => s.sessionId));
+        const wanted = query.toLowerCase();
+        const sessions = [...known];
+        for (const a of accounts) {
+          if (query && (!isFullSessionId(query) || known.length > 0)) break;
+          for (const id of index.sessionIds(a.dir)) {
+            if (have.has(id) || (query && id.toLowerCase() !== wanted)) continue;
+            have.add(id);
+            const loc = locateTranscriptAnywhere([a.dir], '', id, index, null);
+            sessions.push({
+              ...sessionFromRegistration(
+                { sessionId: id, cwd: '', accountLabel: a.label, accountDir: a.dir },
+                a,
+              ),
+              title: '',
+              titleKind: 'none',
+              ...locatedFields(loc),
+              live: null,
+              lastActivityMs: 0,
+            });
+          }
+        }
         if (query && sessions.length === 0) {
           return fail(1, `No session matches "${query}" (see: codev session list)`);
         }
@@ -1116,8 +1140,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         for (const s of sessions) {
           const loop = s.transcriptPath ? readPendingLoop(s.transcriptPath) : null;
           if (!loop) continue;
-          const state = loopState(loop, s.sessionId, liveById.get(s.sessionId) ?? null, resumes);
+          const live = liveById.get(s.sessionId) ?? null;
+          const state = loopState(loop, s.sessionId, live, resumes);
           if (flags.has('--pending') && state !== 'pending') continue;
+          s.live = s.live ?? live;
+          s.project = s.project || readStartCwd(s.transcriptPath as string);
           found.push({ s, loop, state });
         }
         found.sort((a, b) => b.loop.dueAt - a.loop.dueAt);
@@ -1146,7 +1173,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             }
             for (const { s, loop, state } of found) {
               const ago = now - loop.dueAt;
-              const due = ago >= 0 ? `due ${describeAge(ago)} ago` : `due ${localTime(loop.dueAt)}`;
+              const due = ago >= 0 ? `due ${describeAge(ago)}` : `due ${localTime(loop.dueAt)}`;
               out(`${s.sessionId}  ${s.accountLabel}  ${clip(s.title || '(no title)', 60)}`);
               out(
                 `  ${state} · ${due}${isOldLoop(loop, now) ? ' (old)' : ''}` +

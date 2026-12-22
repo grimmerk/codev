@@ -439,6 +439,8 @@ export interface TranscriptLocation {
  */
 export interface TranscriptIndex {
   slugsFor: (accountDir: string, sessionId: string) => string[];
+  /** Every session id with a transcript under this account. */
+  sessionIds: (accountDir: string) => string[];
 }
 
 export const createTranscriptIndex = (): TranscriptIndex => {
@@ -469,15 +471,17 @@ export const createTranscriptIndex = (): TranscriptIndex => {
     }
     return ids;
   };
+  const idsOf = (accountDir: string): Map<string, string[]> => {
+    let ids = byAccount.get(accountDir);
+    if (!ids) {
+      ids = read(accountDir);
+      byAccount.set(accountDir, ids);
+    }
+    return ids;
+  };
   return {
-    slugsFor: (accountDir, sessionId) => {
-      let ids = byAccount.get(accountDir);
-      if (!ids) {
-        ids = read(accountDir);
-        byAccount.set(accountDir, ids);
-      }
-      return ids.get(sessionId) ?? [];
-    },
+    slugsFor: (accountDir, sessionId) => idsOf(accountDir).get(sessionId) ?? [],
+    sessionIds: (accountDir) => [...idsOf(accountDir).keys()].filter(isSessionId),
   };
 };
 
