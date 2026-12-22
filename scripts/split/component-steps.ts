@@ -36,7 +36,7 @@ export const STEPS: Record<string, Step> = {
           ],
         },
         as: 'appUpdate',
-        before: 'accounts',
+        before: 'AccountRow',
       },
       {
         kind: 'hook',
@@ -48,7 +48,7 @@ export const STEPS: Record<string, Step> = {
         moves: ['shortcuts', 'editingShortcut', 'shortcutError'],
         mount: { effect: MOUNT, statements: ['getShortcuts()'] },
         as: 'shortcutSettings',
-        before: 'accounts',
+        before: 'AccountRow',
       },
       {
         kind: 'view',

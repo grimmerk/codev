@@ -594,7 +594,9 @@ const generate = async (
       });
       const ctxName = `${spec.name.replace(/^use/, '')}Context`;
       const ctxDecl = spec.ctx.length
-        ? `/** What the hook reads from ${step.component}, as values of the current render. */\ninterface ${ctxName} {\n${ctxTypes.join('')}}\n\n`
+        ? `${await format(
+            `/** What the hook reads from ${step.component}, as values of the current render. */\ninterface ${ctxName} {\n${ctxTypes.join('')}}\n`,
+          )}\n`
         : '';
       const mount = spec.mount
         ? `\n  useEffect(() => {\n${joined(u.slices, spec)}  }, []);\n`

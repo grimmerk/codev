@@ -129,6 +129,11 @@ const PopupDefaultExample = ({
   }, [settingsTab]);
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
 
+  const appUpdate = useAppUpdate();
+  const { updateStatus } = appUpdate;
+  const shortcutSettings = useShortcutSettings();
+  const { editingShortcut, setEditingShortcut, setShortcutError } =
+    shortcutSettings;
   // --- Accounts tab (codev multi-account, Batch 2b) ---
   type AccountRow = {
     label: string;
@@ -139,11 +144,6 @@ const PopupDefaultExample = ({
     email?: string;
     loggedIn?: boolean;
   };
-  const appUpdate = useAppUpdate();
-  const { updateStatus } = appUpdate;
-  const shortcutSettings = useShortcutSettings();
-  const { editingShortcut, setEditingShortcut, setShortcutError } =
-    shortcutSettings;
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [accountsShellInstalled, setAccountsShellInstalled] = useState(false);
