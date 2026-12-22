@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **Phases 5 and 6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **`src/popup.tsx` is done** (2026-12-23, see §7). **Phases 5 and 6 of the switcher, and the parts of the other two files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -269,7 +269,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5) have started; boxes ⑥ and ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5; the popup tabs, §7) have started, and so has box ⑥ (the popup's hooks, §7); box ⑦ is future work, one PR each. Nothing of the popup is left in any box.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -280,9 +280,9 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
         │
  ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
- ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §11.4, §11.5)
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §7, §11.4, §11.5)
         │
- ⑥ state hooks                           — one concern per PR, verified in the real app
+ ⑥ state hooks                           — one concern per PR, verified in the real app (started, §7)
         │
  ⑦ listeners and start-up                — switcher / ai-assistant IPC effects, main.ts shortcuts
 ```
