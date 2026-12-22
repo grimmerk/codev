@@ -52,7 +52,9 @@ const endsTheWait = (r: Json, parts: Json[]): boolean => {
   const text =
     typeof r.message?.content === 'string'
       ? r.message.content
-      : parts.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n');
+      : parts
+          .map((x) => (typeof x?.text === 'string' ? x.text : ''))
+          .join('\n');
   return !LOCAL_COMMAND.test(text);
 };
 
@@ -74,15 +76,18 @@ export const createTurnEndVisitor = () => {
   };
 
   const visit = (line: string): boolean => {
-    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return false;
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"'))
+      return false;
     let r: Json;
     try {
       r = JSON.parse(line);
     } catch {
       return false;
     }
-    if (!r || r.isSidechain || (r.type !== 'user' && r.type !== 'assistant')) return false;
-    if (texts.length === 0) entrypoint = typeof r.entrypoint === 'string' ? r.entrypoint : '';
+    if (!r || r.isSidechain || (r.type !== 'user' && r.type !== 'assistant'))
+      return false;
+    if (texts.length === 0)
+      entrypoint = typeof r.entrypoint === 'string' ? r.entrypoint : '';
     const content = r.message?.content;
     const parts: Json[] = Array.isArray(content) ? content : [];
     // The final message is known; collect the rest of it.
@@ -93,19 +98,32 @@ export const createTurnEndVisitor = () => {
       return false;
     }
     if (r.type === 'user') {
-      if (parts.some((x) => x?.type === 'tool_result')) return done({ kind: 'open', at: msOf(r) });
-      return endsTheWait(r, parts) ? done({ kind: 'open', at: msOf(r) }) : false;
+      if (parts.some((x) => x?.type === 'tool_result'))
+        return done({ kind: 'open', at: msOf(r) });
+      return endsTheWait(r, parts)
+        ? done({ kind: 'open', at: msOf(r) })
+        : false;
     }
     const text = parts
       .filter((x) => x?.type === 'text' && typeof x.text === 'string')
       .map((x) => x.text)
       .join('\n');
     if (r.isApiErrorMessage) {
-      return done({ kind: 'error', text, at: msOf(r), limit: r.error === 'rate_limit' });
+      return done({
+        kind: 'error',
+        text,
+        at: msOf(r),
+        limit: r.error === 'rate_limit',
+      });
     }
     const tool = parts.find((x) => x?.type === 'tool_use');
     if (tool) {
-      return done({ kind: 'tool', name: String(tool.name ?? ''), input: tool.input, at: msOf(r) });
+      return done({
+        kind: 'tool',
+        name: String(tool.name ?? ''),
+        input: tool.input,
+        at: msOf(r),
+      });
     }
     // Written by Claude Code, not said by the model ("No response requested.").
     if (r.message?.model === '<synthetic>') return false;
@@ -121,7 +139,9 @@ export const createTurnEndVisitor = () => {
     result: (): TurnEnd | null => {
       const end: End | null =
         answer ??
-        (texts.length ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at } : null);
+        (texts.length
+          ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at }
+          : null);
       return end && { entrypoint, ...end };
     },
   };

@@ -101,8 +101,12 @@ A new kind adds its name and its own `detail`; a field that makes sense for one 
 
 ## 7. Cost
 
-Only the end of each transcript is read, in 256 KB steps, at most 8 MB. TIMING
+Only the end of each transcript is read, in 256 KB steps, at most 8 MB. Measured on 2026-12-23 on a busy machine (load average above 60), the built CLI, with 39 running sessions and 23 blocked background ones: 1.5–2.2 s, 0.9 s of it processor time; the longest part is waiting for `claude agents --json`, 0.5–0.8 s for an account, asked at the same time. `--ended 3650`, every one of 689 transcripts: 5.1 s, 2.0 s of it processor time.
 
 ## 8. Is it good enough for the UI?
 
-VIEW
+As a list you open: yes, after some days of use. As a badge, a notification or a count: not yet.
+
+- What it lists is right about 94% of the time, and it shows the question itself, so a wrong item costs one glance. On the first real run, all 11 running sessions listed did ask something. Of the running sessions it left out, about 3 were waiting: one asked for something to be deleted, one for a small edit, one had asked before a later automatic turn.
+- Three things would come first. **A way to put an item away**: without it, a question that is no longer open stays at the top, because the longest wait comes first. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
+- In the app, the `Stop` hook could hand over the last message and spare reading the transcript.

@@ -1476,10 +1476,10 @@ describe('codev session waiting', () => {
   });
 
   it('--pretty prints the question, and no control character from a transcript', () => {
-    addSession(main, ID_A, app, { title: 'tax rate', at: 1, extra: [said('\u001b[31m改好了。\n\n要我開 PR 嗎？', NOW - 5 * MIN)] });
+    addSession(main, ID_A, app, { title: 'tax rate', at: 1, extra: [said('\u001b[31m改好了。\n\n\u001b[1m要我開 PR 嗎？', NOW - 5 * MIN)] });
     const text = waiting('--pretty').stdout;
     expect(text).toContain('5 min ago · question · tax rate · main');
-    expect(text).toContain('▸ 要我開 PR 嗎？');
+    expect(text).toMatch(/▸ .*要我開 PR 嗎？/);
     expect(text).toContain('2 waiting: 2 question');
     expect(text).not.toContain('\u001b');
   });

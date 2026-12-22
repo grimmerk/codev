@@ -48,7 +48,10 @@ const stripQuoted = (text: string, cut: string[]): string => {
     .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/https?:\/\/[^\s)）」]+/g, ' ')
     .replace(/`([^`\n]*)`/g, (_, code) => `\`${hole(code)}\``)
-    .replace(/「([^」\n]*)」|『([^』\n]*)』|“([^”\n]*)”/g, (_, a, b, c) => `「${hole(a ?? b ?? c)}」`)
+    .replace(
+      /「([^」\n]*)」|『([^』\n]*)』|“([^”\n]*)”/g,
+      (_, a, b, c) => `「${hole(a ?? b ?? c)}」`,
+    )
     .replace(/[*_]{2,}/g, '');
 };
 
@@ -56,14 +59,19 @@ const stripQuoted = (text: string, cut: string[]): string => {
 const restore = (text: string, cut: string[]): string => {
   let out = text;
   while (/[\ue000-\uefff]/.test(out)) {
-    out = out.replace(/[\ue000-\uefff]/g, (c) => cut[c.charCodeAt(0) - HOLE] ?? '');
+    out = out.replace(
+      /[\ue000-\uefff]/g,
+      (c) => cut[c.charCodeAt(0) - HOLE] ?? '',
+    );
   }
   return out.replace(/[*_]{2,}/g, '');
 };
 
 /** One line's sentences, each with its end mark; `?` before a letter or digit (`a?b=1`) ends nothing. */
 const sentencesOf = (line: string): string[] =>
-  line.match(/(?:[^。！？!?]|[!?](?=[\w=&/.]))+(?:[。！？!?]+[)）」"'*_]*)?/g) ?? [];
+  line.match(
+    /(?:[^。！？!?]|[!?](?=[\w=&/.]))+(?:[。！？!?]+[)）」"'*_]*)?/g,
+  ) ?? [];
 
 const LIST_MARK = /^\s*(?:[-*•]|\(?\d+[.)、]|\(?[a-zA-Z][.)])\s+/;
 const HEADING = /^\s*#{1,6}\s/;
@@ -86,10 +94,12 @@ const TO_READER = new RegExp(
 );
 
 /** A question that settles something, although it names nobody: only as the message's last words, or one of its last list. */
-const OPEN_CHOICE = /嗎[？?]|還是|哪(一|個|些|種|裡|邊|項)|或是|\bor\b|^\s*which\b/i;
+const OPEN_CHOICE =
+  /嗎[？?]|還是|哪(一|個|些|種|裡|邊|項)|或是|\bor\b|^\s*which\b/i;
 
 /** What follows a question put to the reader: examples of an answer, or more choices. */
-const HELPS_ANSWER = /^\s*(例如|比如|還是|或是|跟我說|告訴我|for example|e\.g\.|or\b)/i;
+const HELPS_ANSWER =
+  /^\s*(例如|比如|還是|或是|跟我說|告訴我|for example|e\.g\.|or\b)/i;
 
 /** Says itself that no answer is needed, or that the question was somebody else's. */
 const NOT_ASKING =
@@ -114,7 +124,7 @@ const REQUEST = new RegExp(
     '請(?:你|您)?(?:先)?(?:補一句|補充|補上你|選一個|告訴我)',
     // 你點頭我就做 · 你確認的話我就這樣改
     '(?:你|您)(?:點頭|確認|同意|OK|ok|說好)(?:的話|後|之後)?[，,]?\\s*(?:我就|我才|才會|我再)',
-    "\\b(?:needs?|waiting (?:for|on)|awaiting|pending|requires?) your (?:ok|okay|approval|decision|confirmation|input|answer|go-ahead|call|reply|sign-off)\\b",
+    '\\b(?:needs?|waiting (?:for|on)|awaiting|pending|requires?) your (?:ok|okay|approval|decision|confirmation|input|answer|go-ahead|call|reply|sign-off)\\b',
     '\\bplease (?:confirm|choose|decide|approve|pick|tell me|let me know (?:which|whether|what|how))\\b',
     '\\b(?:decisions?|questions?) for you\\b',
   ].join('|'),
@@ -129,7 +139,12 @@ const NO_REQUEST =
 const OFFER =
   /(如果|若|假如|要是|萬一).{0,40}(你|您|要)|(要|需要|想|有興趣)[^，。\n]{0,12}的話|有(問題|錯|需要|興趣)|隨時|說一聲|\blet me know if\b|\bfeel free\b|\bif you('d| would)? (want|like|prefer|need)\b/i;
 
-const oneLine = (s: string): string => s.replace(LIST_MARK, '').replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim();
+const oneLine = (s: string): string =>
+  s
+    .replace(LIST_MARK, '')
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 /** The sentence with which the message asks the reader something, or null. */
 export const findAsk = (message: string): Ask | null => {
@@ -141,7 +156,8 @@ export const findAsk = (message: string): Ask | null => {
     .map((text, number) => ({ text, number }))
     .filter((l) => l.text.trim());
   let first = lines.length;
-  for (let chars = 0; first > 0 && chars < TAIL_CHARS; first--) chars += lines[first - 1].text.length;
+  for (let chars = 0; first > 0 && chars < TAIL_CHARS; first--)
+    chars += lines[first - 1].text.length;
   // Where the last run of list items starts: its questions are the message's last words together.
   let lastList = lines.length;
   while (lastList > 0 && LIST_MARK.test(lines[lastList - 1].text)) lastList--;
@@ -161,15 +177,22 @@ export const findAsk = (message: string): Ask | null => {
       const s = sentences[k];
       if (/[？?][)）」"'*_]*\s*$/.test(s)) {
         if (heading || GENERIC.test(s) || NOT_ASKING.test(s)) continue;
-        const last = (i === lines.length - 1 && k === sentences.length - 1) || i >= lastList;
-        const helped = k + 1 < sentences.length && HELPS_ANSWER.test(sentences[k + 1]);
+        const last =
+          (i === lines.length - 1 && k === sentences.length - 1) ||
+          i >= lastList;
+        const helped =
+          k + 1 < sentences.length && HELPS_ANSWER.test(sentences[k + 1]);
         if (TO_READER.test(s) || ((last || helped) && OPEN_CHOICE.test(s))) {
           return ask(s, 'question', number);
         }
       } else if (!request) {
         const m = REQUEST.exec(s);
         // An offer after the request takes nothing back: only what leads up to it counts.
-        if (m && !NO_REQUEST.test(s) && !OFFER.test(s.slice(0, m.index + m[0].length))) {
+        if (
+          m &&
+          !NO_REQUEST.test(s) &&
+          !OFFER.test(s.slice(0, m.index + m[0].length))
+        ) {
           // Kept while a question is looked for, which says more than "waiting for you".
           request = ask(s, 'request', number);
         }

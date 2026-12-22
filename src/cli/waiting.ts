@@ -31,7 +31,12 @@ import { TurnEnd } from './turn-end';
  *
  * More kinds may come: whoever reads the JSON must ignore one it does not know.
  */
-export type WaitingKind = 'prompt' | 'question' | 'usage-limit' | 'error' | 'unsure';
+export type WaitingKind =
+  | 'prompt'
+  | 'question'
+  | 'usage-limit'
+  | 'error'
+  | 'unsure';
 
 export interface Waiting {
   kind: WaitingKind;
@@ -60,16 +65,28 @@ const clipped = (s: string, max: number): string => {
   const points = Array.from(s);
   return points.length <= max ? s : `${points.slice(0, max - 1).join('')}…`;
 };
-const oneLine = (s: string, max = 300): string => clipped(s.replace(/\s+/g, ' ').trim(), max);
+const oneLine = (s: string, max = 300): string =>
+  clipped(s.replace(/\s+/g, ' ').trim(), max);
 
 /** The message's lines around `line`: what leads up to it first, then a little of what follows. Pure. */
 export const contextAround = (message: string, line: number): string => {
   const lines = message.split('\n');
   let from = line;
   let to = line;
-  for (let n = 0; from > 0 && n + lines[from - 1].length <= CONTEXT_BEFORE; ) n += lines[--from].length;
-  for (let n = 0; to < lines.length - 1 && n + lines[to + 1].length <= CONTEXT_AFTER; ) n += lines[++to].length;
-  const text = clipped(lines.slice(from, to + 1).join('\n').trim(), 4 * CONTEXT_BEFORE);
+  for (let n = 0; from > 0 && n + lines[from - 1].length <= CONTEXT_BEFORE; )
+    n += lines[--from].length;
+  for (
+    let n = 0;
+    to < lines.length - 1 && n + lines[to + 1].length <= CONTEXT_AFTER;
+  )
+    n += lines[++to].length;
+  const text = clipped(
+    lines
+      .slice(from, to + 1)
+      .join('\n')
+      .trim(),
+    4 * CONTEXT_BEFORE,
+  );
   const more = (part: string[]) => part.some((l) => l.trim());
   return `${more(lines.slice(0, from)) ? '…\n' : ''}${text}${more(lines.slice(to + 1)) ? '\n…' : ''}`;
 };
@@ -79,12 +96,23 @@ export const contextAround = (message: string, line: number): string => {
  * nothing by itself: the items under it, up to the next heading, on the same
  * line. Pure.
  */
-export const withItems = (message: string, question: string, line: number): string => {
-  const next = message.split('\n').slice(line + 1).filter((l) => l.trim());
+export const withItems = (
+  message: string,
+  question: string,
+  line: number,
+): string => {
+  const next = message
+    .split('\n')
+    .slice(line + 1)
+    .filter((l) => l.trim());
   const heading = /[：:]$/.test(question) || Array.from(question).length <= 12;
   if (!heading || !next.length) return question;
-  const end = next.findIndex((l) => /^\s*(#{1,6}\s|\*\*[^*]+\*\*[：:]?\s*$)/.test(l));
-  const items = (end < 0 ? next : next.slice(0, end)).join(' ').replace(/\*\*/g, '');
+  const end = next.findIndex((l) =>
+    /^\s*(#{1,6}\s|\*\*[^*]+\*\*[：:]?\s*$)/.test(l),
+  );
+  const items = (end < 0 ? next : next.slice(0, end))
+    .join(' ')
+    .replace(/\*\*/g, '');
   return items ? `${question.replace(/[：:]$/, '')}: ${items}` : question;
 };
 
@@ -92,27 +120,51 @@ export const withItems = (message: string, question: string, line: number): stri
 type Json = any;
 
 /** An open prompt, from the tool call it is about when the transcript shows one. */
-const promptOf = (end: TurnEnd | null, waitingFor: string, since: number): Waiting => {
+const promptOf = (
+  end: TurnEnd | null,
+  waitingFor: string,
+  since: number,
+): Waiting => {
   const detail: Record<string, unknown> = { waitingFor };
   if (end?.kind !== 'tool') {
     return { kind: 'prompt', text: waitingFor, context: '', since, detail };
   }
   detail.tool = end.name;
   const input: Json = end.input ?? {};
-  const questions: Json[] = Array.isArray(input.questions) ? input.questions : [];
+  const questions: Json[] = Array.isArray(input.questions)
+    ? input.questions
+    : [];
   if (end.name === 'AskUserQuestion' && questions.length) {
     detail.questions = questions.map((q) => ({
       question: q?.question,
-      options: (Array.isArray(q?.options) ? q.options : []).map((o: Json) => o?.label),
+      options: (Array.isArray(q?.options) ? q.options : []).map(
+        (o: Json) => o?.label,
+      ),
     }));
     const context = questions
       .map((q) =>
-        [q?.question, ...(q?.options ?? []).map((o: Json) => `- ${o?.label}: ${o?.description ?? ''}`)].join('\n'),
+        [
+          q?.question,
+          ...(q?.options ?? []).map(
+            (o: Json) => `- ${o?.label}: ${o?.description ?? ''}`,
+          ),
+        ].join('\n'),
       )
       .join('\n\n');
-    return { kind: 'prompt', text: oneLine(String(questions[0]?.question ?? '')), context, since, detail };
+    return {
+      kind: 'prompt',
+      text: oneLine(String(questions[0]?.question ?? '')),
+      context,
+      since,
+      detail,
+    };
   }
-  const what = input.command ?? input.file_path ?? input.url ?? input.plan ?? JSON.stringify(input);
+  const what =
+    input.command ??
+    input.file_path ??
+    input.url ??
+    input.plan ??
+    JSON.stringify(input);
   return {
     kind: 'prompt',
     text: oneLine(`${end.name}: ${what}`),
@@ -126,11 +178,19 @@ const promptOf = (end: TurnEnd | null, waitingFor: string, since: number): Waiti
  * What the session waits for, or null: it is working, somebody has written to
  * it since, or its last message only reports. Pure.
  */
-export const waitingOf = (end: TurnEnd | null, reported: Reported): Waiting | null => {
+export const waitingOf = (
+  end: TurnEnd | null,
+  reported: Reported,
+): Waiting | null => {
   const { statuses, state } = reported;
   if (statuses.some((s) => s.status === 'busy')) return null;
   const open = statuses.find((s) => s.status === 'waiting');
-  if (open) return promptOf(end, open.waitingFor || 'prompt', open.updatedAt || end?.at || 0);
+  if (open)
+    return promptOf(
+      end,
+      open.waitingFor || 'prompt',
+      open.updatedAt || end?.at || 0,
+    );
   // Between two steps of work it drives by itself (a /loop, a wait on CI).
   if (state === 'working' || !end) return null;
   if (end.kind === 'tool') {
@@ -152,7 +212,9 @@ export const waitingOf = (end: TurnEnd | null, reported: Reported): Waiting | nu
     return {
       kind: 'question',
       text: oneLine(
-        ask.form === 'request' ? withItems(end.text, ask.question, ask.line) : ask.question,
+        ask.form === 'request'
+          ? withItems(end.text, ask.question, ask.line)
+          : ask.question,
       ),
       context: contextAround(end.text, ask.line),
       since: end.at,
@@ -187,7 +249,10 @@ export interface AgentsResult {
 }
 
 /** The background sessions in one `claude agents --json` answer. Throws when it is not one. Pure. */
-export const parseAgents = (stdout: string, accountLabel: string): BackgroundAgent[] => {
+export const parseAgents = (
+  stdout: string,
+  accountLabel: string,
+): BackgroundAgent[] => {
   const rows: Json = JSON.parse(stdout);
   if (!Array.isArray(rows)) throw new Error('not a list');
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -216,26 +281,41 @@ const hasJobs = (dir: string): boolean => {
  * unset, never set to `~/.claude`: Claude Code would then keep its
  * `.claude.json` inside that folder, a new empty one.
  */
-export const readBackgroundAgents = async (accounts: IdentityAccount[]): Promise<AgentsResult> => {
+export const readBackgroundAgents = async (
+  accounts: IdentityAccount[],
+): Promise<AgentsResult> => {
   const result: AgentsResult = { agents: [], failed: [] };
   const ask = (account: IdentityAccount): Promise<void> =>
     new Promise((resolve) => {
       const env: NodeJS.ProcessEnv = { ...process.env };
       delete env.CLAUDE_CONFIG_DIR;
       if (account.configDirEnv) env.CLAUDE_CONFIG_DIR = account.configDirEnv;
-      env.PATH = [env.PATH, path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+      env.PATH = [
+        env.PATH,
+        path.join(os.homedir(), '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+      ]
         .filter(Boolean)
         .join(path.delimiter);
       execFile(
         'claude',
         ['agents', '--json'],
-        { env, encoding: 'utf-8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 },
+        {
+          env,
+          encoding: 'utf-8',
+          timeout: 10_000,
+          maxBuffer: 16 * 1024 * 1024,
+        },
         (error, stdout) => {
           try {
             if (error) throw error;
             result.agents.push(...parseAgents(stdout, account.label));
           } catch (e) {
-            result.failed.push({ account: account.label, error: (e as Error).message.split('\n')[0] });
+            result.failed.push({
+              account: account.label,
+              error: (e as Error).message.split('\n')[0],
+            });
           }
           resolve();
         },
