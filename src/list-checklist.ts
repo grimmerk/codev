@@ -105,7 +105,7 @@ export const setAllTicks = <M extends Member>(
 export const openSetKey = (
   listId: string,
   c: Pick<Checklist<Member>, 'toOpen'>,
-): string => [listId, ...c.toOpen.map((m) => m.sessionId)].join(',');
+): string => JSON.stringify([listId, ...c.toOpen.map((m) => m.sessionId)]);
 
 /** The open button's text; `idle` when a press can open nothing. */
 export const openButtonState = (

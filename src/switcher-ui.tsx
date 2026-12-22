@@ -1068,6 +1068,14 @@ function SwitcherApp() {
       shownIds: listShownIds,
     });
   })();
+  // The first press confirms one exact set. Once the set differs the
+  // confirmation is gone for good: ticking a member off and on again must not
+  // bring it back.
+  const openKey =
+    checklist && viewingList ? openSetKey(viewingList.id, checklist) : null;
+  useEffect(() => {
+    setArmedOpenKey((armed) => (armed === openKey ? armed : null));
+  }, [openKey]);
   const toggleMemberTick = (id: string) => {
     if (!checklist?.tickableIds.has(id)) return;
     setUntickedMemberIds((prev) => toggleTick(prev, id));
@@ -2075,7 +2083,12 @@ function SwitcherApp() {
       if (p.sessionId) wanted.add(p.sessionId);
     }
     const missing = [...wanted].filter((id) => !loaded.has(id));
-    const key = missing.sort().join(',');
+    // The list's own missing members are part of the key: they get an extra
+    // question below, also when a live session had already asked for the id.
+    const missingMembers = (viewingList?.members ?? [])
+      .map((m) => m.sessionId)
+      .filter((id) => !loaded.has(id));
+    const key = JSON.stringify([missing.sort(), missingMembers.sort()]);
     if (key === extraScopeKeyRef.current) return;
     extraScopeKeyRef.current = key;
     if (missing.length === 0) {
@@ -4207,8 +4220,7 @@ function SwitcherApp() {
                       ? liveReport.totalRssKb / liveReport.live.length
                       : 145 * 1024;
                   const projected = formatMb(n * meanKb);
-                  const openKey = openSetKey(viewingList.id, checklist);
-                  const armed = armedOpenKey === openKey;
+                  const armed = openKey !== null && armedOpenKey === openKey;
                   const { label, idle } = openButtonState(checklist, {
                     opening: openingList,
                     armed,

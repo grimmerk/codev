@@ -73,7 +73,7 @@ One implementation for auto backups and ordinary saved lists. The first version 
 | Question | Rule | Why |
 |---|---|---|
 | What is ticked when a list opens? | Every member not running, in both kinds of list | Opening the whole list stays two presses, as before. Picking 3 of 30 is `none` and three ticks. |
-| `none`, then a running member ends | It stays unticked | `none` covers running members too; otherwise the member would join the next open unasked. |
+| `none`, then a running member ends | It stays unticked | `none` covers running members too; otherwise the member would join the next open unasked. (`none shown`, below, reaches only the rows on screen.) |
 | Search active, or a project folded | Ticks are kept, and hidden ticked members **are** opened; the line under the header says how many | A set can be collected over several searches. |
 | `all` / `none` while some **checkboxes** are hidden | They change only the rows shown, and read `all shown` / `none shown`. When only running rows are hidden every checkbox is on screen, so they keep their plain meaning: every member, running ones included | Lets a search tick one group without touching the rest. |
 | Running member | No checkbox; main checks again before each launch | Never opened twice. |
