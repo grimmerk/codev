@@ -480,4 +480,76 @@ export type PinsUndo = {
       },
     ],
   },
+
+  lists: {
+    name: 'phase 5c',
+    modules: {
+      [`${S}/use-live-scope.ts`]:
+        'The live scope: which processes run, and when the list shows only them.',
+      [`${S}/use-list-checklist.ts`]:
+        'The reopen checklist of the saved list on screen: ticks, the armed button, and the stopped loops of its members.',
+      [`${S}/use-session-lists.ts`]:
+        'Saved lists: their state, what the user does with them, and keeping them in step with the store.',
+    },
+    types: TYPES,
+    units: [
+      {
+        kind: 'statements',
+        file: `${S}/use-live-scope.ts`,
+        name: 'useLiveScopeState',
+        doc: 'State and one ref, declared before the search filters that read them.',
+        ranges: [['liveOnly', 'liveReport']],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-live-scope.ts`,
+        name: 'useLiveScope',
+        doc: 'Reading the live report, the live chip, and the scope the Sessions tab opens in.',
+        ranges: [
+          [
+            "text:localStorage.setItem('codev-live-stats'",
+            'text:window.addEventListener(SESSIONS_OPEN_SCOPE_EVENT',
+          ],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-lists.ts`,
+        name: 'useSessionListsState',
+        doc: 'State and refs only, declared before the search filters that read them.',
+        ranges: [
+          ['sessionLists', 'loopsAsked'],
+          ['listsStoreProblem', 'viewingListRef'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-list-checklist.ts`,
+        name: 'useListChecklist',
+        doc: 'Null checklist while no list is viewed.',
+        ranges: [['listShownIds', 'tickAllMembers']],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-lists.ts`,
+        name: 'useSessionLists',
+        doc: 'What the user does with lists: open, close, reopen members, save, rename, keep, delete.',
+        ranges: [
+          ["text:localStorage.setItem('codev-lists-expanded'", 'saveList'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-lists.ts`,
+        name: 'useSessionListsSync',
+        doc: 'Loads the store and follows its pushes, leaves a list that was deleted, and fetches the rows a scope needs outside the list.',
+        ranges: [
+          [
+            'text:.getSessionLists() .then',
+            'text:extraScopeKeyRef.current = key',
+          ],
+        ],
+      },
+    ],
+  },
 };

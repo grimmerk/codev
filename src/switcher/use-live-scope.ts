@@ -1,0 +1,152 @@
+/**
+ * The live scope: which processes run, and when the list shows only them.
+ *
+ * Moved out of SwitcherApp (src/switcher-ui.tsx) by
+ * scripts/split/split-switcher-ui.ts
+ * (docs/refactor-split-plan.md, phase 5c). The moved code is
+ * unchanged; what it used to close over arrives as one typed parameter.
+ */
+import { useEffect, useRef, useState } from 'react';
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import {
+  openScopeChange,
+  readSessionsOpenScope,
+  SESSIONS_OPEN_SCOPE_EVENT,
+  SessionsOpenScope,
+} from '../sessions-open-scope';
+import type { LiveReport, SwitcherMode } from './types';
+
+/** What useLiveScope reads from one render of SwitcherApp. */
+export interface UseLiveScopeContext {
+  liveStats: boolean;
+  setLiveReport: Dispatch<SetStateAction<LiveReport | null>>;
+  liveOnly: boolean;
+  liveOnlyRef: MutableRefObject<boolean>;
+  setLiveOnly: Dispatch<SetStateAction<boolean>>;
+  setViewingListId: Dispatch<SetStateAction<string | null>>;
+  resetSelection: () => void;
+  viewingListIdRef: MutableRefObject<string | null>;
+  mode: SwitcherMode;
+  modeRef: MutableRefObject<SwitcherMode>;
+}
+
+/** State and one ref, declared before the search filters that read them. */
+export const useLiveScopeState = () => {
+  // Live scope (issue #94): only running sessions, with process facts. Not
+  // persisted — it describes this moment, not a preference.
+  const [liveOnly, setLiveOnly] = useState(false);
+  const liveOnlyRef = useRef(false);
+  // Per-row process figures inside the live scope. Off by default: memory
+  // and uptime track message count closely enough that on most rows they
+  // are noise (user verdict, second live test); the one number that says
+  // whether there is a problem is the total beside the search box, which
+  // stays. Persisted — a preference, not a moment.
+  const [liveStats, setLiveStats] = useState(() => {
+    try {
+      return localStorage.getItem('codev-live-stats') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [liveReport, setLiveReport] = useState<LiveReport | null>(null);
+  return {
+    liveOnly,
+    setLiveOnly,
+    liveOnlyRef,
+    liveStats,
+    setLiveStats,
+    liveReport,
+    setLiveReport,
+  };
+};
+
+/** Reading the live report, the live chip, and the scope the Sessions tab opens in. */
+export const useLiveScope = (ctx: UseLiveScopeContext) => {
+  const {
+    liveStats,
+    setLiveReport,
+    liveOnly,
+    liveOnlyRef,
+    setLiveOnly,
+    setViewingListId,
+    resetSelection,
+    viewingListIdRef,
+    mode,
+    modeRef,
+  } = ctx;
+
+  // --- Live scope (issue #94) ---
+  useEffect(() => {
+    try {
+      localStorage.setItem('codev-live-stats', liveStats ? '1' : '0');
+    } catch {
+      // Best effort, same as the pinned toggles.
+    }
+  }, [liveStats]);
+  // Requests overlap (every session refetch starts one, and `ps` can take
+  // half a second on a swapping machine); only the newest may land, or an
+  // older snapshot would overwrite a newer one. Same pattern as the deep
+  // search's deepSearchSeqRef.
+  const liveReportSeqRef = useRef(0);
+  const refreshLiveReport = async () => {
+    const seq = ++liveReportSeqRef.current;
+    try {
+      // null = "could not look" (a failed ps); keep the last good report.
+      const r = await window.electronAPI.getLiveSessions();
+      if (seq !== liveReportSeqRef.current) return; // superseded meanwhile
+      if (r) setLiveReport(r);
+    } catch {
+      // Same: never replace a good report with nothing.
+    }
+  };
+  const toggleLiveOnly = () => {
+    const next = !liveOnly;
+    liveOnlyRef.current = next;
+    liveFromSettingRef.current = false;
+    setLiveOnly(next);
+    // Scopes are exclusive: entering one leaves the other.
+    if (next) setViewingListId(null);
+    resetSelection();
+    if (next) refreshLiveReport();
+  };
+  // Settings → Sessions → "When the window opens, show" (sessions-open-scope.ts):
+  // with Running only, each open of the Sessions tab starts in the live scope.
+  const sessionsOpenScopeRef = useRef<SessionsOpenScope>(readSessionsOpenScope(window.localStorage));
+  // Is the live scope on because the setting turned it on (not the chip)?
+  const liveFromSettingRef = useRef(false);
+  const applyOpenScope = () => {
+    const change = openScopeChange({
+      setting: sessionsOpenScopeRef.current,
+      liveOnly: liveOnlyRef.current,
+      liveFromSetting: liveFromSettingRef.current,
+      viewingList: viewingListIdRef.current !== null,
+    });
+    if (!change) return;
+    const live = change === 'live';
+    liveOnlyRef.current = live;
+    liveFromSettingRef.current = live;
+    setLiveOnly(live);
+    resetSelection();
+    if (live) refreshLiveReport();
+  };
+  // Entering the tab (a click, Tab, the default tab at start-up).
+  useEffect(() => {
+    if (mode === 'sessions') applyOpenScope();
+  }, [mode]);
+  useEffect(() => {
+    // The window showing again (⌃⌘R, the tray): hidden → visible.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && modeRef.current === 'sessions') applyOpenScope();
+    };
+    const onSetting = (e: Event) => {
+      sessionsOpenScopeRef.current = (e as CustomEvent<SessionsOpenScope>).detail === 'live' ? 'live' : 'all';
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
+    };
+  }, []);
+  return { refreshLiveReport, toggleLiveOnly, liveFromSettingRef };
+};
