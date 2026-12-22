@@ -4284,7 +4284,7 @@ function SwitcherApp() {
               {checklist.tickableIds.size > 0 && (
                 <div style={LIST_TICKS_LINE_STYLE}>
                   <span
-                    data-tip="▶ open resumes the ticked members, also the ones a search or a folded project hides · ⌥X ticks or unticks the selected row"
+                    data-tip="▶ open resumes the ticked members, also the ones a search or a folded project hides"
                     style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                   >
                     {checklistSummary(checklist)}
@@ -4315,6 +4315,7 @@ function SwitcherApp() {
                       </span>
                     );
                   })}
+                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>⌥X: the selected row</span>
                 </div>
               )}
               </div>
@@ -4610,14 +4611,20 @@ function SwitcherApp() {
                 >
                   {/* In a saved list: the reopen box. A running member has
                       none, only its space, so the titles stay aligned. The
-                      label covers the row's left edge from top to bottom: a
-                      click that just misses the box must tick, not open. */}
+                      span covers the row's left edge from top to bottom: a
+                      click that just misses the box must tick, not open. It
+                      takes the click itself (not a <label>, whose click
+                      focuses its input): ↑↓ and ⌥X need the focus to stay in
+                      the search box. */}
                   {checklist && checklist.tickableIds.size > 0 && (
                     checklist.tickableIds.has(session.sessionId) ? (
-                      <label
-                        data-tip="Reopen this one with ▶ open (⌥X)"
+                      <span
+                        data-row-tick
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMemberTick(session.sessionId);
+                        }}
                         style={ROW_TICK_STYLE}
                       >
                         <input
@@ -4625,10 +4632,10 @@ function SwitcherApp() {
                           tabIndex={-1}
                           aria-label={`Reopen ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
                           checked={checklist.tickedIds.has(session.sessionId)}
-                          onChange={() => toggleMemberTick(session.sessionId)}
-                          style={{ margin: 0, cursor: 'pointer' }}
+                          readOnly
+                          style={{ margin: 0, pointerEvents: 'none' }}
                         />
-                      </label>
+                      </span>
                     ) : (
                       <span style={{ width: ROW_TICK_WIDTH, flexShrink: 0 }} />
                     )

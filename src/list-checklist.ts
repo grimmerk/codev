@@ -127,7 +127,7 @@ export const checklistSummary = (
   >,
 ): string =>
   [
-    `${c.toOpen.length} of ${c.tickableIds.size} not running ticked`,
+    `Ticked ${c.toOpen.length} of ${c.tickableIds.size} not running`,
     c.hiddenTicked > 0 ? `includes ${c.hiddenTicked} not shown` : '',
     c.expiredCount > 0 ? `${c.expiredCount} expired, will be skipped` : '',
   ]

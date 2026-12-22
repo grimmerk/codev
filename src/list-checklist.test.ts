@@ -60,7 +60,7 @@ describe('buildChecklist', () => {
     expect(c.openCount).toBe(3);
     expect(c.hiddenTicked).toBe(2);
     expect(checklistSummary(c)).toBe(
-      '3 of 5 not running ticked · includes 2 not shown',
+      'Ticked 3 of 5 not running · includes 2 not shown',
     );
   });
 
@@ -69,7 +69,7 @@ describe('buildChecklist', () => {
     expect(ids(c.toOpen)).toContain('c');
     expect(c.openCount).toBe(4);
     expect(checklistSummary(c)).toBe(
-      '5 of 5 not running ticked · 1 expired, will be skipped',
+      'Ticked 5 of 5 not running · 1 expired, will be skipped',
     );
   });
 });
@@ -85,6 +85,12 @@ describe('setAllTicks', () => {
 
   it('a session that ends after "none" does not come back ticked', () => {
     const none = setAllTicks(facts({ running: ['c'] }), false, false);
+    expect(buildChecklist({ ...facts(), unticked: none }).toOpen).toEqual([]);
+  });
+
+  it('"none" reaches a running member the search hides, when every box is shown', () => {
+    const f = facts({ running: ['c'], shown: ['a', 'b', 'd', 'e'] });
+    const none = setAllTicks(f, buildChecklist(f).partlyShown, false);
     expect(buildChecklist({ ...facts(), unticked: none }).toOpen).toEqual([]);
   });
 
