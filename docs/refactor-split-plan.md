@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phases 1 to 3 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **Phases 4–6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **Phases 5 and 6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 and 3 are done (§11.3, §11.4); the names of phases 4–6 are proposals and those phases are **future work**:
+Later phases, one PR each. Phases 2 to 4 are done (§11.3 to §11.5); the names of phases 5 and 6 are proposals and those phases are **future work**:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -150,7 +150,7 @@ Later phases, one PR each. Phases 2 and 3 are done (§11.3, §11.4); the names o
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/LaunchAccountPicker.tsx` | Picker dialog JSX + `useLaunchAccountPicker` hook | 710–749, 5033–5114 | Nothing from the component: the hook reads no other state |
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/SaveListDialog.tsx`, `src/switcher/PinGroupDialog.tsx` | The two top-level dialogs | 5117–5185, 5187–5315 | Take state + callbacks as props |
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/SearchHelp.tsx` | The search-syntax help panel | 3573–3621 | Props only |
-| 4 | `src/switcher/SessionRow.tsx` | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
+| 4 (**done 2026-12-23**, §11.5) | `src/switcher/SessionRow.tsx` and one file per part of the row | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
 | 5 | `src/switcher/use-session-marks.ts` | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
 | 5 | `src/switcher/use-session-lists.ts` | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5 | `src/switcher/use-live-report.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
@@ -172,7 +172,7 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 
 ### 5.5 Order
 
-Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 (row) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 4–6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 (row, done 2026-12-23) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 5 and 6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
 
@@ -251,7 +251,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs, §11.4) have started; boxes ⑥ and ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5) have started; boxes ⑥ and ⑦ are future work, one PR each.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -262,7 +262,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
         │
  ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
- ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §11.4)
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §11.4, §11.5)
         │
  ⑥ state hooks                           — one concern per PR, verified in the real app
         │
@@ -436,10 +436,31 @@ Checks:
 
 **What changes for React.** Each dialog was JSX inside `SwitcherApp`; now it is a component rendered at the same place under the same condition (`saveListPrompt && …`). It mounts and unmounts when it did before, so `autoFocus` and the picker's focusing `ref` run as before. The components hold no state and no effects. The three `useState` calls of the picker moved together into one hook, called at the place they had.
 
+### 11.5 Phase 4 (2026-12-23): the session row
+
+`yarn split:switcher-ui row` moved the row out, one file per part of it:
+
+| New file | What it draws | Moved lines |
+| --- | --- | --- |
+| `src/switcher/SessionRow.tsx` | the row: clicks, hover, the tick box, and the parts below in order | 128 |
+| `src/switcher/SessionRowDot.tsx` | the status dot | 37 |
+| `src/switcher/SessionRowTitle.tsx` | star, title, project, branch | 87 |
+| `src/switcher/SessionRowBadges.tsx` | pin and hide buttons, badges, the time | 271 |
+| `src/switcher/SessionRowPrompts.tsx` | the first and last prompt | 62 |
+| `src/switcher/SessionRowMatches.tsx` | why the row is a search result | 228 |
+| `src/switcher/SessionRowReply.tsx` | what blocks it, the recap, or the last reply | 58 |
+| `src/switcher/session-row-context.ts` | the `SessionRowContext` type | — |
+
+`src/switcher-ui.tsx`: 5,836 → 5,015 lines.
+
+The seven components read 44 names of `SwitcherApp`. They arrive in one object, `rowContext`, built once per render right before `SwitcherApp`'s `return` and handed to every row and every part of a row. A new value for the row is added in two places, the interface and that object, and TypeScript names the missing one. The row and its index are separate props.
+
+**What changes for React.** Each part is a component with no state and no effects, rendered at the place its JSX had. `rowContext` is a new object in every render, so every row renders whenever `SwitcherApp` does, exactly as before; nothing is memoized. The key stays on the `Fragment` around the row, in `switcher-ui.tsx`, with the details panel and the quick reply, whose “is my row on screen” flag is still set while that `Fragment` is built.
+
 ## 12. Not covered / follow-ups
 
 - The phase-1 engine also split the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` (box ②, `--target`, #270). Phase 2 has its own script, `scripts/split/split-switcher-phase2.ts` (§11.3).
-- Phases 4–6 of the switcher are future work, one PR each, as listed above; they use the engine of §11.4.
+- Phases 5 and 6 of the switcher are future work, one PR each, as listed above; they use the engine of §11.4.
 - The `is:` / `group:` check that `applySearchFilter` and `filterSessionsByQuery` both run on a match from the main side is written out twice in `src/switcher/search-filter.ts` (it was twice in `switcher-ui.tsx` too). One shared helper would keep the two from drifting; it is left out of phase 2, which moves statements unchanged.
 - Cleanups deliberately left out of the move commit, each its own small change later:
   - the commented-out retry function, still in `switcher-ui.tsx` above `loadTimes`;
