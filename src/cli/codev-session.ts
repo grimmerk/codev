@@ -78,6 +78,7 @@ import {
   loopState,
   PendingLoop,
   readPendingLoop,
+  restartPrompt,
   scheduledResumes,
 } from './pending-loop';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
@@ -237,7 +238,9 @@ Reaching a session from another one (list, show and self):
   argument. It cd's to the project and uses the session's own account.
 
 Loops (loops): read from each transcript, archived ones left out. command is the
-  /loop line that starts it again, reason why it stopped (died-before-wake: the
+  /loop line the loop runs, restartPrompt what to submit to start it again (the
+  command, and that the old wake-up is gone: without that a model may answer
+  "already scheduled" and start nothing), reason why it stopped (died-before-wake: the
   session ended first; wake-failed:<error>: the wake-up hit an API error), dueAt
   when the missed wake-up was due, old = due over 7 days ago. state:
   pending           it stopped and nothing will continue it
@@ -1161,6 +1164,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               state,
               reason: loop.reason,
               command: loop.command,
+              restartPrompt: restartPrompt(loop.command),
               armedAt: isoOrNull(loop.armedAt),
               dueAt: isoOrNull(loop.dueAt),
               old: isOldLoop(loop, now),

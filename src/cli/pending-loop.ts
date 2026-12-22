@@ -54,12 +54,32 @@ const LONGEST_WAIT_MS = 2 * 60 * 60 * 1000;
  */
 export const OLD_LOOP_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Added to the command when a loop is restarted. The conversation still says
+ * that a wake-up is scheduled, and without this a model can take the command
+ * for a repeat and arm nothing ("already scheduled for 21:28"). Measured
+ * 2026-12-22 on Haiku 5.5, on forks of a session that had declined once: 0 of
+ * 9 armed a wake-up without the note, 0 of 9 with the same said through
+ * `--append-system-prompt`, 6 of 6 with this. Worded to stay true later: the
+ * model may carry it into the loop's next prompts (1 of 12 did).
+ */
+const RESTART_NOTE =
+  "(Restarted by CodeV after the session's process ended. Wake-ups armed before" +
+  ' the restart are gone; only one armed after it counts.)';
+
 /** The command that starts the loop again, from the wake-up's own prompt. Pure. */
 export const loopCommand = (prompt: unknown): string => {
-  const p = typeof prompt === 'string' ? prompt.trim() : '';
+  const p = (typeof prompt === 'string' ? prompt : '').split(RESTART_NOTE).join('').trim();
   if (!p || p === '<<autonomous-loop-dynamic>>' || p === '<<autonomous-loop>>') return '/loop';
   return /^\/loop(\s|$)/.test(p) ? p : `/loop ${p}`;
 };
+
+/**
+ * What to submit to start the loop again: its command and the note above. A
+ * bare `/loop` goes alone, since any text after it would become its task. Pure.
+ */
+export const restartPrompt = (command: string): string =>
+  command === '/loop' ? command : `${command}\n\n${RESTART_NOTE}`;
 
 /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
 type Json = any;

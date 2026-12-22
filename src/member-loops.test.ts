@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { restartPrompt } from './cli/pending-loop';
 import { loopLaunch, MemberLoop } from './member-loops';
 
 // openSessionListMembers with `restartLoop`, over a throw-away HOME (every
@@ -108,7 +109,7 @@ const open = async (
     0,
   );
 };
-const quoted = `'${COMMAND.replace(/'/g, `'\\''`)}'`;
+const quoted = `'${restartPrompt(COMMAND).replace(/'/g, `'\\''`)}'`;
 
 describe('openSessionListMembers with restartLoop', () => {
   it('resumes with the /loop command as the first prompt, in a terminal and in the background', async () => {
@@ -207,8 +208,8 @@ describe('loopLaunch', () => {
   it('never moves a Claude Desktop conversation into a terminal for its loop', () => {
     const route = { background: false, terminalApp: 'iterm2', inDesktop: true };
     expect(loopLaunch(loop, route)).toEqual({ left: 'Claude Desktop takes no command' });
-    expect(loopLaunch(loop, { ...route, inDesktop: false })).toEqual({ prompt: '/loop x' });
+    expect(loopLaunch(loop, { ...route, inDesktop: false })).toEqual({ prompt: restartPrompt('/loop x') });
     // The background launcher takes one whatever the terminal setting is.
-    expect(loopLaunch(loop, { ...route, terminalApp: 'vscode', background: true, inDesktop: false })).toEqual({ prompt: '/loop x' });
+    expect(loopLaunch(loop, { ...route, terminalApp: 'vscode', background: true, inDesktop: false })).toEqual({ prompt: restartPrompt('/loop x') });
   });
 });

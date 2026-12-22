@@ -1312,6 +1312,7 @@ describe('codev session loops', () => {
         {
           sessionId: ID_A, title: 'watcher', account: 'main', projectPath: app, live: false,
           state: 'pending', reason: 'died-before-wake', command: '/loop /watch run',
+          restartPrompt: expect.stringMatching(/^\/loop \/watch run\n\n\(/),
           armedAt: '2026-12-20T12:00:00.000Z', dueAt: '2026-12-20T12:10:00.000Z', old: false,
         },
         expect.objectContaining({ sessionId: ID_OLD, account: work.label, old: true }),

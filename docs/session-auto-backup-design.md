@@ -91,6 +91,16 @@ A `/loop` without a fixed interval lives from one `ScheduleWakeup` call to the n
 
 **What restarts it.** The session is resumed with its own `/loop …` as the first prompt: `claude --resume <id> '/loop …'`, and `claude --bg --resume <id> '/loop …'` for a background member. Measured on Claude Code 2.1.355: both run it as the command it is and arm a new wake-up, with several lines, quotes and `$HOME` unchanged. In a terminal the prompt travels in the self-deleting script file the conversation view's "Resume with this message" uses (`resumeSessionWithPrompt`), so it is never part of an AppleScript.
 
+**The command alone is not enough.** The conversation still says that a wake-up is scheduled, and a model can take the command for a repeat: in the first live check a session answered that the loop was "already scheduled for 21:28" and armed nothing. So the prompt ends with a note that the wake-ups armed before the restart are gone (`restartPrompt`). Measured on Haiku 5.5, on forks of that session:
+
+| Prompt | Armed a new wake-up |
+|---|---|
+| `/loop …` alone | 0 of 9 |
+| `/loop …`, and the note in `--append-system-prompt` | 0 of 9 |
+| `/loop …` with the note after it | 6 of 6 |
+
+On fresh sessions that had not declined before, the command alone worked in 6 of 6 (four on Haiku 5.5, two on Sonnet 5.6). The note is removed again when the command is read from a later wake-up, so it never piles up. A bare `/loop` is sent without it, because any text after it would become its task.
+
 | Question | Rule | Why |
 |---|---|---|
 | When is a loop started? | Only with the header switch `⟳ restart N loops` on and `▶ open` pressed twice. The switch is off each time a list opens and after each open; the button then reads `▶ open 5 + 2 loops` | A loop spends tokens for as long as it runs. |

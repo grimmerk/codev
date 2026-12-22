@@ -6,7 +6,8 @@
  * Restarting means resuming the session with its own `/loop …` as the first
  * prompt: Claude Code runs that as the command it is, in a terminal and with
  * `--bg` alike (measured 2026-12-22 on 2.1.355, several lines and quotes
- * included).
+ * included). The prompt also says that the old wake-up is gone
+ * (`restartPrompt`): the conversation still claims it is scheduled.
  *
  * Main process only: the rule reads the transcript. The renderer imports the
  * types alone.
@@ -20,6 +21,7 @@ import {
   isOldLoop,
   loopState,
   readPendingLoop,
+  restartPrompt,
 } from './cli/pending-loop';
 
 export interface MemberLoop {
@@ -71,5 +73,5 @@ export const loopLaunch = (
     if (route.inDesktop) return { left: 'Claude Desktop takes no command' };
     if (route.terminalApp === 'vscode') return { left: 'VS Code takes no command' };
   }
-  return { prompt: loop.command };
+  return { prompt: restartPrompt(loop.command) };
 };

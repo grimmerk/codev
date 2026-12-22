@@ -11,6 +11,7 @@ import {
   OLD_LOOP_MS,
   PendingLoop,
   readPendingLoop,
+  restartPrompt,
   scheduledResumes,
 } from './pending-loop';
 
@@ -189,6 +190,20 @@ describe('loopCommand', () => {
     expect(loopCommand('/loopback check')).toBe('/loop /loopback check');
     expect(loopCommand('<<autonomous-loop-dynamic>>')).toBe('/loop');
     expect(loopCommand(undefined)).toBe('/loop');
+  });
+});
+
+describe('restartPrompt', () => {
+  it('adds a note that a second restart does not repeat', () => {
+    const first = restartPrompt('/loop 2 checks\nof "x"');
+    expect(first).toMatch(/^\/loop 2 checks\nof "x"\n\n\(Restarted by CodeV /);
+    // The model may hand the note on as part of the next wake-up's prompt.
+    expect(loopCommand(first)).toBe('/loop 2 checks\nof "x"');
+    expect(loopCommand(first.replace('/loop ', ''))).toBe('/loop 2 checks\nof "x"');
+  });
+
+  it('gives a bare /loop no text, which would become its task', () => {
+    expect(restartPrompt(loopCommand('<<autonomous-loop-dynamic>>'))).toBe('/loop');
   });
 });
 
