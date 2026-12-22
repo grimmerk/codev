@@ -180,6 +180,15 @@ describe('itemAtTime', () => {
 
   it('is null when no user message is within a minute', () => {
     expect(itemAtTime(items, Date.parse('2026-11-01T10:02:30.000Z'))).toBeNull();
+    // A slash command is a prompt too; one typed mid-turn counts from when it was typed.
+    const command = { id: '40:0', kind: 'command', timestamp: '2026-11-01T10:07:00.000Z' };
+    expect(itemAtTime([...items, command], Date.parse('2026-11-01T10:07:00.010Z'))).toBe('40:0');
+    const queued = {
+      type: 'attachment',
+      attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'also this', timestamp: '2026-11-01T10:09:00.000Z' },
+      timestamp: '2026-11-01T10:15:00.000Z',
+    };
+    expect(itemAtTime(itemsFromRecord(queued, 50).items, Date.parse('2026-11-01T10:09:00.010Z'))).toBe('50:0');
     expect(itemAtTime([], 5)).toBeNull();
   });
 });

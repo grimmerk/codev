@@ -22,7 +22,7 @@
  */
 import * as fs from 'fs';
 
-import { mayHavePieces, piecesOfRecord } from './transcript-record';
+import { mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export interface TranscriptMessage {
   role: 'user' | 'assistant';
@@ -35,10 +35,9 @@ export interface TranscriptMessage {
 export const messageFromRecord = (record: unknown): TranscriptMessage | null => {
   for (const p of piecesOfRecord(record)) {
     if (p.type !== 'command' && (p.type !== 'said' || p.interim)) continue;
-    const { timestamp } = record as { timestamp?: unknown };
     return {
       role: p.type === 'said' ? p.role : 'user',
-      timestamp: typeof timestamp === 'string' ? timestamp : '',
+      timestamp: timeOfRecord(record),
       text: p.text,
     };
   }

@@ -82,7 +82,7 @@ the same engine without loading Electron. Every command prints one JSON object o
 ## 4. What is indexed, and what is not
 
 **Indexed: one document per message**, where "message" is what `codev session view` shows
-(`messageFromLine` in `src/cli/session-transcript.ts`), with three known gaps below:
+(`messageFromLine` in `src/cli/session-transcript.ts`), with the known gaps below:
 
 - string content and `text` blocks of `user` and `assistant` records;
 - not tool calls, tool results, thinking or images — tool output is most of the bytes (the
@@ -95,7 +95,7 @@ Each document stores the session id, account label, the transcript's `cwd`, role
 the line's byte offset (for a later "jump to the match") and the text (for snippets).
 
 **The Rust port cannot drift from the TypeScript rule** because both run one fixture file,
-`native/codev-index/fixtures/extraction-cases.json` (54 cases: JS truthiness of the flags,
+`native/codev-index/fixtures/extraction-cases.json` (56 cases: JS truthiness of the flags,
 duplicate keys, JavaScript's whitespace set for `trim`, a lone UTF-16 surrogate, CRLF, junk
 blocks…), in `cargo test` and in `vitest`. On the real corpus both produced the same 80,568
 messages and the same 65,594,557 bytes of text (§9).
@@ -104,8 +104,9 @@ messages and the same 65,594,557 bytes of text (§9).
 (`src/cli/transcript-record.ts`), and the index has not followed, because it would mean building
 every index again: a message **typed while a turn was running** is not found by `text:` search, a
 plugin's message is found as if the user had written it, and a slash command is indexed as its raw
-`<command-name>` XML. Each is a fixture case with both answers (`expect` for the index, `view`
-for the views), so a fourth difference turns the tests red.
+`<command-name>` XML (or not at all when Claude Code wrote it as a `system` record). "[Request
+interrupted by user]" is still indexed as a message. Each is a fixture case with both answers:
+`expect` for the index, `view` for the views.
 
 **Not indexed, by choice:**
 

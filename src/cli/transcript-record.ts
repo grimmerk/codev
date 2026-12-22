@@ -5,7 +5,7 @@
  * and then chooses what it draws. A second set of rules is how the views
  * came to miss different things.
  *
- * Counted over 217 real transcripts (2.2 GB, Claude Code 2.1.267 to 2.1.356)
+ * Counted over 222 real transcripts (2.2 GB, Claude Code 2.1.267 to 2.1.356)
  * on 2026-12-23:
  *
  * - **Progress messages** ("· reading the config") are `thinking` blocks with
@@ -64,6 +64,8 @@ export type RecordPiece =
       isError: boolean;
       /** AskUserQuestion: the answer by question text. */
       answers?: Record<string, string>;
+      /** AskUserQuestion: what the user added to an answer, by question text. */
+      notes?: Record<string, string>;
       /** Edit / Write: the change, as unified-diff hunks, and its size. */
       change?: FileChange;
     };
@@ -82,8 +84,42 @@ export const mayHavePieces = (line: string): boolean =>
   line.includes('"away_summary"') ||
   line.includes('"local_command"');
 
-const stripReminders = (text: string): string =>
-  text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+/**
+ * The first `<name …>…</name>` at or after `from`: its bounds and its text.
+ * By `indexOf`, not a lazy regex: that one is quadratic when a long text
+ * opens many tags and closes none (72 s on 3 MB, measured).
+ */
+const findTag = (
+  text: string,
+  name: string,
+  from = 0,
+): { start: number; end: number; inner: string } | null => {
+  for (let at = text.indexOf(`<${name}`, from); at >= 0; at = text.indexOf(`<${name}`, at + 1)) {
+    if (!/[\s>]/.test(text[at + name.length + 1] ?? '')) continue;
+    const open = text.indexOf('>', at);
+    const close = open < 0 ? -1 : text.indexOf(`</${name}>`, open);
+    if (close < 0) return null;
+    return { start: at, end: close + name.length + 3, inner: text.slice(open + 1, close) };
+  }
+  return null;
+};
+
+/** The text without any `<name>…</name>` of the given names. */
+const withoutTags = (text: string, names: readonly string[]): string => {
+  let out = text;
+  for (const name of names) {
+    const kept: string[] = [];
+    let from = 0;
+    for (let t = findTag(out, name); t; t = findTag(out, name, from)) {
+      kept.push(out.slice(from, t.start));
+      from = t.end;
+    }
+    if (from) out = kept.join('') + out.slice(from);
+  }
+  return out;
+};
+
+const stripReminders = (text: string): string => withoutTags(text, ['system-reminder']).trim();
 
 const textOf = (content: unknown): string => {
   if (typeof content === 'string') return content;
@@ -98,13 +134,15 @@ const textOf = (content: unknown): string => {
 };
 
 /** The text inside the first `<name>…</name>`, or null. */
-const tagged = (text: string, name: string): string | null => {
-  const m = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`).exec(text);
-  return m ? m[1].trim() : null;
-};
+const tagged = (text: string, name: string): string | null =>
+  findTag(text, name)?.inner.trim() ?? null;
 
 // eslint-disable-next-line no-control-regex
-const ANSI = /\u001b?\[[0-9;]*m/g;
+const ANSI = /\u001b\[[0-9;]*m/g;
+
+const COMMAND_TAGS = ['command-name', 'command-message', 'command-args'];
+const OUTPUT_TAGS = ['local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr'];
+const HARNESS_TAGS = [...COMMAND_TAGS, ...OUTPUT_TAGS, 'bash-input', 'local-command-caveat', 'system-reminder'];
 
 const oneLine = (text: string, max = 160): string => {
   const t = text.replace(/\s+/g, ' ').trim();
@@ -114,10 +152,12 @@ const oneLine = (text: string, max = 160): string => {
 /**
  * Text the harness wrote as if the user had: a slash command, its output, a
  * `!` shell command. Null when the text is none of them. An empty list means
- * "one of them, with nothing to show".
+ * "one of them, with nothing to show". The tags must be the WHOLE text: a
+ * prompt that quotes one and goes on is the user speaking.
  */
 const harnessPieces = (text: string): RecordPiece[] | null => {
   const open = /^\s*<([a-z-]+)[\s>]/.exec(text)?.[1];
+  if (!open || !HARNESS_TAGS.includes(open) || withoutTags(text, HARNESS_TAGS).trim()) return null;
   switch (open) {
     case 'command-name':
     case 'command-message': {
@@ -131,8 +171,7 @@ const harnessPieces = (text: string): RecordPiece[] | null => {
     case 'local-command-stderr':
     case 'bash-stdout':
     case 'bash-stderr': {
-      const out = ['local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr']
-        .map((t) => tagged(text, t))
+      const out = OUTPUT_TAGS.map((t) => tagged(text, t))
         .filter(Boolean)
         .join('\n')
         .replace(ANSI, '')
@@ -187,7 +226,10 @@ const inputPieces = (
 ): RecordPiece[] => {
   const kind =
     typeof origin === 'string' ? origin : typeof origin?.kind === 'string' ? origin.kind : '';
-  if (opts.mode === 'task-notification' || /^\s*<task-notification[\s>]/.test(raw)) {
+  if (
+    opts.mode === 'task-notification' ||
+    (kind !== 'human' && /^\s*<task-notification[\s>]/.test(raw))
+  ) {
     return fromPiece('task-notification', origin, raw);
   }
   // Never "You" unless the record says so, or says nothing (older versions).
@@ -235,6 +277,14 @@ const answersOf = (result: Json): Record<string, string> | undefined => {
   return out;
 };
 
+const notesOf = (result: Json): Record<string, string> | undefined => {
+  const out: Record<string, string> = {};
+  for (const [q, a] of Object.entries<Json>(result?.annotations ?? {})) {
+    if (typeof a?.notes === 'string' && a.notes.trim()) out[q] = a.notes.trim();
+  }
+  return Object.keys(out).length ? out : undefined;
+};
+
 /** What an Edit or Write changed; a new file is all added lines. */
 const changeOf = (result: Json): FileChange | undefined => {
   const hunks: { head: string; lines: string[] }[] = (
@@ -257,6 +307,15 @@ const changeOf = (result: Json): FileChange | undefined => {
     removed: count('-'),
     patch: hunks.map((h) => [h.head, ...h.lines].join('\n')).join('\n'),
   };
+};
+
+/**
+ * When it was said, '' when unknown. For a prompt typed mid-turn that is when
+ * it was typed (what history.jsonl has too), not when the turn took it. Pure.
+ */
+export const timeOfRecord = (record: unknown): string => {
+  const r = record as Json;
+  return str(r?.attachment?.timestamp) || str(r?.timestamp);
 };
 
 /** Everything one parsed record says, in order. Pure. */
@@ -294,6 +353,7 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
       .filter((b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string')
       .map((b) => {
         const answers = answersOf(r.toolUseResult);
+        const notes = answers && notesOf(r.toolUseResult);
         const change = changeOf(r.toolUseResult);
         return {
           type: 'tool-result',
@@ -301,6 +361,7 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
           content: b.content,
           isError: b.is_error === true,
           ...(answers ? { answers } : {}),
+          ...(notes ? { notes } : {}),
           ...(change ? { change } : {}),
         };
       });

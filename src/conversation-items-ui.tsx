@@ -30,7 +30,7 @@ export const itemText = (item: TranscriptItem): string => {
   return item.kind === 'note' ? `${item.label ?? ''} ${item.detail ?? item.text}` : item.text;
 };
 
-const Question: FC<{ q: AskedQuestion; answer?: string }> = ({ q, answer }) => {
+const Question: FC<{ q: AskedQuestion; answer?: string; note?: string }> = ({ q, answer, note }) => {
   const picked = answer === undefined ? null : chosenOptions(q, answer);
   return (
     <div style={{ marginTop: '6px' }}>
@@ -58,6 +58,7 @@ const Question: FC<{ q: AskedQuestion; answer?: string }> = ({ q, answer }) => {
       {picked?.other && (
         <div style={{ margin: '3px 0 0 4px', color: STATE.live.text, whiteSpace: 'pre-wrap' }}>✓ {picked.other}</div>
       )}
+      {note && <div style={{ margin: '3px 0 0 4px', color: TEXT.body, whiteSpace: 'pre-wrap' }}>Your note: {note}</div>}
     </div>
   );
 };
@@ -87,7 +88,7 @@ export const AsideRow: FC<{ item: AsideItem; result?: ToolResultInfo; current: b
           {waiting ? 'Claude asks — answer it in the session' : result.answers ? 'Claude asked · you answered' : 'Claude asked · not answered'}
         </div>
         {item.questions.map((q, i) => (
-          <Question key={i} q={q} answer={result?.answers?.[q.question]} />
+          <Question key={i} q={q} answer={result?.answers?.[q.question]} note={result?.notes?.[q.question]} />
         ))}
       </div>
     );

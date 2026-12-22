@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord } from './cli/transcript-record';
+import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './cli/transcript-record';
 
 export type TranscriptItem =
   | {
@@ -82,6 +82,8 @@ export interface ToolResultInfo {
   isError: boolean;
   /** AskUserQuestion: the answer by question text. */
   answers?: Record<string, string>;
+  /** AskUserQuestion: what the user added to an answer, by question text. */
+  notes?: Record<string, string>;
   /** Edit / Write: the change, its patch cut like `text`. */
   change?: FileChange;
 }
@@ -118,6 +120,17 @@ const CHUNK = 1024 * 1024;
 
 const cut = (s: string, max = MAX_DETAIL_CHARS): string =>
   s.length > max ? `${s.slice(0, max)}\n… (${s.length - max} more characters)` : s;
+
+/** Keys are cut like the questions they belong to, so that they still meet. */
+const cutAll = (byQuestion: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(byQuestion).map(([q, a]) => [cut(q), cut(a)]));
+
+const cutQuestion = (q: AskedQuestion): AskedQuestion => ({
+  ...q,
+  header: cut(q.header),
+  question: cut(q.question),
+  options: q.options.map((o) => ({ label: cut(o.label), description: cut(o.description) })),
+});
 
 const firstLine = (s: string, max = 160): string => {
   const line = s.split('\n').find((l) => l.trim()) ?? '';
@@ -194,8 +207,7 @@ export const itemsFromRecord = (
   const items: TranscriptItem[] = [];
   const results: Record<string, ToolResultInfo> = {};
   if (!record || typeof record !== 'object') return { items, results };
-  const ts = (record as { timestamp?: unknown }).timestamp;
-  const timestamp = typeof ts === 'string' ? ts : '';
+  const timestamp = timeOfRecord(record);
   piecesOfRecord(record).forEach((p, i) => {
     const at = { id: `${offset}:${i}`, timestamp };
     switch (p.type) {
@@ -232,7 +244,7 @@ export const itemsFromRecord = (
         break;
       case 'tool':
         if (p.questions) {
-          items.push({ kind: 'question', ...at, questions: p.questions, toolUseId: p.id });
+          items.push({ kind: 'question', ...at, questions: p.questions.map(cutQuestion), toolUseId: p.id });
           break;
         }
         items.push({
@@ -248,7 +260,8 @@ export const itemsFromRecord = (
         results[p.toolUseId] = {
           text: cut(resultText(p.content)),
           isError: p.isError,
-          ...(p.answers ? { answers: p.answers } : {}),
+          ...(p.answers ? { answers: cutAll(p.answers) } : {}),
+          ...(p.notes ? { notes: cutAll(p.notes) } : {}),
           ...(p.change ? { change: { ...p.change, patch: cut(p.change.patch) } } : {}),
         };
         break;

@@ -123,6 +123,30 @@ describe('commands', () => {
     expect(piecesOfRecord(user('<local-command-stdout></local-command-stdout>'))).toEqual([]);
     expect(messageFromRecord(user(effort))?.text).toBe('/effort max');
   });
+  it('a prompt that quotes a tag and goes on is the user speaking, whole', () => {
+    for (const text of [
+      '<bash-stdout>boom</bash-stdout>\nwhy does this fail?',
+      '<command-name>/effort</command-name> what does this do?',
+      '<local-command-caveat> what is this tag?',
+      '<task-notification>\n<summary>x</summary>\n</task-notification>\nwhy did I get this?',
+    ]) {
+      expect(piecesOfRecord(user(text, { origin: { kind: 'human' } }))).toEqual([{ type: 'said', role: 'user', text }]);
+    }
+  });
+  it('strips colour codes only, not text in brackets', () => {
+    expect(piecesOfRecord(user('<local-command-stdout>Set model to opus[1m]</local-command-stdout>'))).toEqual([
+      { type: 'command-output', text: 'Set model to opus[1m]' },
+    ]);
+  });
+  it('is not slow on a long text of unclosed tags', () => {
+    const t0 = Date.now();
+    for (const tag of ['command-name', 'system-reminder', 'summary']) {
+      const text = `<${tag}> `.repeat(100_000);
+      piecesOfRecord(user(text));
+      piecesOfRecord(user(`<task-notification>${text}</task-notification>`));
+    }
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
   it('a loop prompt puts command-message first', () => {
     expect(
       piecesOfRecord(user('<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>check\nCI</command-args>', { turnOrigin: 'scheduled' })),
@@ -155,9 +179,9 @@ describe('questions and edits', () => {
     ]);
     expect(
       piecesOfRecord(
-        user([{ type: 'tool_result', tool_use_id: 't1', content: 'answered' }], { toolUseResult: { questions, answers: { 'Which jam?': 'Fig' } } }),
+        user([{ type: 'tool_result', tool_use_id: 't1', content: 'answered' }], { toolUseResult: { questions, answers: { 'Which jam?': 'Fig' }, annotations: { 'Which jam?': { preview: 'p', notes: 'the small jar' } } } }),
       ),
-    ).toMatchObject([{ type: 'tool-result', toolUseId: 't1', answers: { 'Which jam?': 'Fig' } }]);
+    ).toMatchObject([{ type: 'tool-result', toolUseId: 't1', answers: { 'Which jam?': 'Fig' }, notes: { 'Which jam?': 'the small jar' } }]);
   });
   it('a malformed question is an ordinary tool call', () => {
     const [p] = piecesOfRecord(assistant([{ type: 'tool_use', id: 't', name: 'AskUserQuestion', input: { questions: 'x' } }]));
