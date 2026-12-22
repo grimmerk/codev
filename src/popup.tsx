@@ -19,6 +19,7 @@ import {
   withShortcutDefaults,
 } from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
+import { SessionPanelSetting } from './session-panel/SessionPanelSetting';
 import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
 import {
   readSessionsOpenScope,
@@ -1087,6 +1088,7 @@ const PopupDefaultExample = ({
                 <option value="live">Running sessions only</option>
               </select>
             </div>
+            <SessionPanelSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
             <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
               Session Preview — the lines under each row's title
             </div>

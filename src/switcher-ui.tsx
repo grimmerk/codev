@@ -183,6 +183,8 @@ import type {
   SearchHit,
   SwitcherMode,
 } from './switcher/types';
+import { SessionPanel, SessionPanelButton } from './session-panel/SessionPanel';
+import { useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
@@ -1190,6 +1192,35 @@ function SwitcherApp() {
   useEffect(() => {
     selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
   });
+  // The side panel (src/session-panel): off by default, and then no more than
+  // this state. While it shows, rows are selected by ↑↓ and clicks only.
+  const sessionPanel = useSessionPanel<ListViewSession>({
+    onSessionsTab: mode === 'sessions',
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId]),
+    keysBlocked: () => layerOwnsKeyboard(),
+    searchBoxRef: sessionSearchRef,
+  });
+  // `r` and "Reply here": the panel's reply box when it is there, so one
+  // session never has two boxes for the same draft.
+  const replyHere = (target: IdentityTarget) => {
+    if (!sessionPanel.visible) {
+      setQuickReply(target);
+      return;
+    }
+    const index = displayedSessions.findIndex((s) => sessionRowKey(s) === target.rowKey);
+    if (index >= 0) {
+      keyboardIndexRef.current = index;
+      setSelectedSessionIndex(index);
+    }
+    sessionPanel.requestReply();
+  };
+  useEffect(() => {
+    if (sessionPanel.visible) setQuickReply(null);
+  }, [sessionPanel.visible]);
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -1199,7 +1230,8 @@ function SwitcherApp() {
   const previewOpenFor = (session: any, index: number) =>
     showsPreviewLines({
       density: rowDensity,
-      keyboardSelected: index === expandedIndex,
+      // The panel shows more of that row than its preview lines do.
+      keyboardSelected: index === expandedIndex && !sessionPanel.visible,
       waiting: waitingIdSet.has(session.sessionId),
     });
   const toggleWaitingScope = () =>
@@ -1255,6 +1287,8 @@ function SwitcherApp() {
   };
   // A mouse event over a Sessions row: select it, if the pointer moved.
   const hoverSelectRow = (e: { clientX: number; clientY: number }, index: number) => {
+    // Crossing the list to reach the side panel must not change what it shows.
+    if (sessionPanel.visible) return;
     if (
       !hoverSelects({
         suppressed: ignoreMouseEnterRef.current,
@@ -1625,7 +1659,7 @@ function SwitcherApp() {
   quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
     target.expired
       ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => setQuickReply(target) }];
+      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) }];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,
@@ -3276,6 +3310,10 @@ function SwitcherApp() {
       if (modeRef.current !== 'sessions') switchTab('sessions');
       else fetchClaudeSessions();
     },
+    toggleSidePanel: () => {
+      switchTab('sessions');
+      sessionPanel.toggleFromPalette();
+    },
     showCheatSheet: () => {
       switchTab('sessions');
       setSearchHelpOpen(true);
@@ -3586,7 +3624,7 @@ function SwitcherApp() {
                   identityUi.handleKey(
                     e,
                     withSearchJump(
-                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession),
+                      identityTargetOf(displayedSessions[selectedSessionIndex] ?? sessionPanel.row, customTitles, expiredSessions, liveBySession),
                     ),
                   )
                 ) {
@@ -3624,7 +3662,7 @@ function SwitcherApp() {
                 ) {
                   e.preventDefault();
                   const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
-                  if (t) setQuickReply(t);
+                  if (t) replyHere(t);
                   return;
                 }
                 // ⌥X: tick / untick the highlighted member of a saved list
@@ -3689,7 +3727,7 @@ function SwitcherApp() {
                 } else if (e.key === 'ArrowDown') {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
-                    const next = Math.min(i + 1, displayedSessions.length - 1);
+                    const next = sessionPanel.step(i, 1);
                     keyboardIndexRef.current = next;
                     setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
                     return next;
@@ -3697,7 +3735,7 @@ function SwitcherApp() {
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault();
                   setSelectedSessionIndex((i) => {
-                    const next = i <= 0 ? -1 : i - 1;
+                    const next = sessionPanel.step(i, -1);
                     keyboardIndexRef.current = next;
                     if (next >= 0) {
                       setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
@@ -3722,12 +3760,13 @@ function SwitcherApp() {
                   });
                 } else if (e.key === 'Enter') {
                   const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
+                  const row = sessionPanel.held ? sessionPanel.row : displayedSessions[idx];
                   // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
                   if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
                     e.preventDefault();
-                    openSessionRowModified(displayedSessions[idx], 'enter');
+                    openSessionRowModified(row, 'enter');
                   } else {
-                    openSessionRow(displayedSessions[idx]);
+                    openSessionRow(row);
                   }
                 } else if (
                   (e.metaKey || e.ctrlKey) &&
@@ -4032,6 +4071,13 @@ function SwitcherApp() {
             >
               🗂 {sessionLists.length}
             </span>
+            {sessionPanel.enabled && (
+              <SessionPanelButton
+                visible={sessionPanel.visible}
+                tooNarrow={sessionPanel.tooNarrow}
+                onToggle={sessionPanel.toggle}
+              />
+            )}
             {/* Tabular digits: a count that changes while typing does not
                 nudge the search box. */}
             {/* The count is the one item here that may shrink: at the 640px
@@ -4224,6 +4270,10 @@ function SwitcherApp() {
               </span>
             </div>
           )}
+          {/* `contents` without the panel: this box is then not there at all.
+              Always the same element, so the list keeps its scroll position
+              when the panel comes and goes. */}
+          <div style={sessionPanel.visible ? { display: 'flex', flex: 1, minHeight: 0 } : { display: 'contents' }}>
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
@@ -4711,7 +4761,12 @@ function SwitcherApp() {
                   onClick={(e) => {
                     // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
                     if (e.metaKey) openSessionRowModified(session, 'click');
-                    else openSessionRowByClick(session);
+                    // With the side panel, a click shows the session there
+                    // and a double-click opens it.
+                    else if (sessionPanel.visible && e.detail < 2) {
+                      keyboardIndexRef.current = index;
+                      setSelectedSessionIndex(index);
+                    } else openSessionRowByClick(session);
                   }}
                   style={{
                     display: 'flex',
@@ -5595,6 +5650,54 @@ function SwitcherApp() {
                 </div>
               )}
             </>)}
+          </div>
+          {sessionPanel.visible && (
+            <SessionPanel
+              width={sessionPanel.width}
+              onWidth={sessionPanel.setWidth}
+              target={identityTargetOf(sessionPanel.row, customTitles, expiredSessions, liveBySession)}
+              info={
+                sessionPanel.row && {
+                  title:
+                    customTitles[sessionPanel.row.sessionId] ||
+                    sessionPanel.row.__listMember?.title ||
+                    sessionPanel.row.firstUserMessage ||
+                    sessionPanel.row.projectName ||
+                    sessionPanel.row.sessionId,
+                  projectName: sessionPanel.row.projectName,
+                  accountLabel: isMultiAccountUI
+                    ? sessionPanel.row.accountLabel ?? sessionPanel.row.__listMember?.accountLabel
+                    : undefined,
+                  branch: branches[sessionPanel.row.sessionId] || sessionPanel.row.__listMember?.branch,
+                  pr: prLinks[sessionPanel.row.sessionId],
+                  status: sessionStatuses[sessionPanel.row.sessionId] ?? '',
+                  running: !!(sessionPanel.row.isActive || liveBySession[sessionPanel.row.sessionId]),
+                  background: backgroundPidOf(sessionPanel.row) !== undefined,
+                  lastPrompt: sessionPanel.row.lastUserMessage,
+                }
+              }
+              held={sessionPanel.held}
+              covered={identityUi.conversationOpen}
+              replyRequest={sessionPanel.replyRequest}
+              onReplyFocused={sessionPanel.replyFocused}
+              onEngaged={sessionPanel.engage}
+              focusList={refocusRespectingLayers}
+              onOpenFull={(target) => identityUi.runAction('conversation', target)}
+              onOpenSession={() => openSessionRow(sessionPanel.row)}
+              onHide={sessionPanel.toggle}
+              onShowSession={(sessionId) => {
+                const index = displayedSessions.findIndex((s) => s.sessionId === sessionId && !s.__liveOrphan);
+                if (index < 0) {
+                  flashBanner('That session is not in the list now — clear the search or the scope to see it');
+                  return;
+                }
+                keyboardIndexRef.current = index;
+                setSelectedSessionIndex(index);
+                setTimeout(() => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+              }}
+              scrollerRef={sessionPanel.scrollerRef}
+            />
+          )}
           </div>
           {/* Always-visible fold bar (outside the scroll area) while minors
               are expanded — collapsing never depends on scroll position. */}

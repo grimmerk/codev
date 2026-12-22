@@ -1017,5 +1017,5 @@ export const useSessionIdentityUi = (opts: {
     </>
   );
 
-  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer };
+  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer, conversationOpen: !!conversation };
 };

@@ -8,6 +8,7 @@ import {
   isReadableTranscriptPath,
   itemsFromRecord,
   MAX_PARSE_BYTES,
+  PANEL_PAGE,
   readTranscriptPage,
   readTranscriptTail,
   toolSummary,
@@ -203,6 +204,36 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     const end = readTranscriptPage(file).end;
     fs.writeFileSync(file, `${userText('new file')}\n`.slice(0, 10));
     expect(readTranscriptTail(file, end).reset).toBe(true);
+  });
+
+  it('the side panel’s page reaches back to the prompt of the last turn', () => {
+    const calls = Array.from({ length: 90 }, (_, i) => toolUse(`toolu_c${i}`, 'Bash', { command: `c${i}` }));
+    const file = write('panel.jsonl', [
+      ...conversation(),
+      userText('the last prompt'),
+      ...calls,
+      assistant([{ type: 'text', text: 'the last reply' }], {}),
+    ]);
+    // ⌘O's fixed count stops among the tool calls.
+    expect(readTranscriptPage(file).items.some((i) => i.kind === 'user')).toBe(false);
+    const page = readTranscriptPage(file, PANEL_PAGE);
+    expect(page.items[0]).toMatchObject({ kind: 'user', text: 'the last prompt' });
+    expect(page.items).toHaveLength(92);
+    // A short last turn still brings some of the turns before it.
+    const short = readTranscriptPage(write('short.jsonl', conversation()), PANEL_PAGE);
+    expect(short.items.length).toBeGreaterThanOrEqual(PANEL_PAGE.untilPrompt!);
+    // And the budgets still end a turn whose prompt is far away.
+    expect(readTranscriptPage(file, { ...PANEL_PAGE, maxItems: 30 }).items).toHaveLength(30);
+    expect(readTranscriptPage(file, { ...PANEL_PAGE, maxBytes: 2000 }).items.length).toBeLessThan(20);
+  });
+
+  it('names the model of the newest reply, not of one Claude Code wrote itself', () => {
+    const by = (model: string) =>
+      assistant([{ type: 'text', text: 'x' }], { message: { model, role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+    const file = write('m.jsonl', [by('claude-old'), by('claude-new'), by('<synthetic>')]);
+    expect(readTranscriptPage(file).model).toBe('claude-new');
+    expect(readTranscriptTail(file, 0).model).toBe('claude-new');
+    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).model).toBeUndefined();
   });
 
   it('handles an empty file', () => {

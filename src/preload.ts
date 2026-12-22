@@ -242,8 +242,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
-  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
-    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string, view?: 'panel') =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel, view),
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
   transcriptTail: (file: string, after: number) =>

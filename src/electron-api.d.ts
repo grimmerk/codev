@@ -499,12 +499,14 @@ interface IElectronAPI {
   /**
    * Conversation view (⌘O): the last page of a session's transcript, and the
    * path to pass back to `transcriptEarlier` / `transcriptTail`. `path` null:
-   * no transcript was found. Null: the lookup failed.
+   * no transcript was found. Null: the lookup failed. `view: 'panel'` reads
+   * the last turn only (the Sessions side panel, src/session-panel).
    */
   transcriptOpen: (
     sessionId: string,
     project: string,
     accountLabel?: string,
+    view?: 'panel',
   ) => Promise<{
     path: string | null;
     page: import('./transcript-pages').TranscriptPage | null;

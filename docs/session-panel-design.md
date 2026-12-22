@@ -1,0 +1,71 @@
+# Sessions side panel
+
+Status: experimental, off by default (Settings → Sessions → **Side panel**).
+
+The Sessions tab can show the selected session's conversation beside the list, with a reply box, so that several sessions waiting for you can be read and answered one after another without opening each one. `⌘O` shows the same thing over the whole window, one session at a time.
+
+## What it looks like
+
+```
+┌ search box ───────────────────── chips ── ◨ ┐
+│ list                    ┃ title     Open ⌘O ✕│
+│  row                    ┃ [waiting] acct  PR │
+│ ▌selected row           ┃ You: last prompt   │
+│  row                    ┃ ▸ 14 tool calls    │
+│  row                    ┃ Claude: last reply │
+│  row                    ┃ ┌ reply ─────────┐ │
+└─────────────────────────┸─┴────────────────┴─┘
+```
+
+## Keys and mouse
+
+| Input | With the panel shown |
+| --- | --- |
+| `↑` / `↓`, click | Selects a row and shows it. The keys stay in the search box |
+| `↩`, double-click | Opens the session, as `↩` and a click do without the panel |
+| `r`, "Reply here" | Focus goes to the panel's reply box (without the panel: the box under the row) |
+| `↩` in the reply box | Sends. After a sent reply the focus is back in the list, so `↓` goes on |
+| `Esc` in the reply box | Back to the list; the text is kept as a draft |
+| `⌥↑` / `⌥↓` | Scrolls the panel from the list |
+| `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on) |
+
+**A click selects instead of opening** because reading is what the panel is for. **Passing the mouse over a row no longer selects it** because the way from the list to the panel crosses other rows, and each would replace what you were about to read. Both apply only while the panel is shown.
+
+## Which session is shown
+
+The list's selection is a position, and lists move: a turn ends, a refresh reorders, an answered session leaves `is:waiting`. A panel you type in must not change under you, so it follows the session (`followSelection` in `src/session-panel/panel-selection.ts`):
+
+1. The selection moved (`↑↓`, a click), or the search or a chip changed: show the row there.
+2. The list moved under a chosen row: the selection moves with the session.
+3. The session left the list: the panel keeps it and says so. `↓` goes to the row that took its place, so none is skipped.
+4. The top result of a search, which nobody chose, is replaced by a better one, unless you are in the reply box.
+
+The decision is made while rendering, not in an effect: an effect would give the panel the wrong session for one commit, which unmounts the reply box and drops its focus.
+
+## Reading
+
+- One step down reads at once. A held `↓` reads the first session and the one it stops on (`createSettler`); a session that was left never settles, and an answer that arrives for it is dropped with its view.
+- `transcript-open` with `view: 'panel'` finds the file only; `⌘O` also resolves the title and the `/branch` parent, which scans the whole file when the session was never named.
+- The first page (`PANEL_PAGE`) ends at the last prompt once it has 20 items, within 200 items and 4 MB. A line over 4 MB is not parsed (`transcript-pages.ts`), but its bytes are still read.
+- At most 400 turns are kept. While the panel follows a running session the oldest are dropped; reading further back than that is `⌘O`.
+- New lines are polled every 1.5 s, as in `⌘O`, and not while the window is hidden. The scroll position stays; a reply that arrives below shows a "New reply" button.
+- A finished reply taller than the panel opens at its first line (`landingScroll`). A working session opens at the end.
+
+## One view, one reply path
+
+The body is `SessionConversation` (`src/session-conversation-ui.tsx`) with its `panel` prop, and sending is `useReplySender`, with its confirmations. Nothing is sent, marked or answered by showing a session.
+
+If you send and move on before the answer, a refusal would vanish with the view. It is shown at the top of the panel instead ("Not sent to …"), and the draft is kept.
+
+While `⌘O` is open over the panel, the panel's own view is unmounted, so a draft has one box.
+
+## Files
+
+| File | What |
+| --- | --- |
+| `src/session-panel/panel-layout.ts` | The setting, the stored width, the minimum sizes |
+| `src/session-panel/panel-selection.ts` | Which session, and when it is read |
+| `src/session-panel/panel-view.ts` | Tool runs, the cap on turns, where it opens |
+| `src/session-panel/use-session-panel.ts` | The state and the keys |
+| `src/session-panel/SessionPanel.tsx` | Divider, header, button |
+| `src/session-panel/SessionPanelSetting.tsx` | The Settings row |

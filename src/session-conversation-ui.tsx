@@ -14,15 +14,31 @@
  * and refuses with a reason when it should not go anywhere yet; two of those
  * reasons — a busy session, a stopped one — become a second, explicit
  * button here.
+ *
+ * With `panel` set the same component is the body of the Sessions side panel
+ * (src/session-panel): no window layer, no Find or Memory tab, tool runs on
+ * one line, a bounded number of turns, and the keyboard stays in the list
+ * until the person asks to reply. Everything `panel` changes is behind that
+ * prop, so ⌘O is as it was.
  */
-import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FC, Fragment, memo, MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
-import { BACKGROUND_REPLY_HINT, sendingLabel, textAfterSent } from './reply-sender';
+import type { ReplyResult } from './session-reply';
+import {
+  cutPrompt,
+  foldToolRuns,
+  landingScroll,
+  lastTurn,
+  PANEL_MAX_ITEMS,
+  toolRunSummary,
+  trimOldest,
+} from './session-panel/panel-view';
+import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -47,6 +63,26 @@ export interface ConversationTarget {
   jumpTo?: JumpTo;
   /** A background session with no viewer (IdentityTarget.background): wording only. */
   background?: boolean;
+}
+
+/** What the side panel gives the conversation it shows (src/session-panel). */
+export interface ConversationPanelHost {
+  /** The session is mid-turn: open at the end and follow it. */
+  working: boolean;
+  /** The row's last prompt, shown when the page read does not reach it. */
+  lastPrompt?: string;
+  /** Changes each time the person asks to reply; the box takes focus then. */
+  replyRequest: number;
+  onReplyFocused: () => void;
+  /** The box is being used: the panel must not move to another session. */
+  onEngaged: () => void;
+  /** Esc, or a reply that was sent: focus goes back to the list. */
+  onLeave: () => void;
+  onModel: (model: string) => void;
+  /** A send answered after the panel had moved on (null: it failed). */
+  onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
+  /** The scrolling element, for the keys that scroll it from the list. */
+  scrollerRef: MutableRefObject<HTMLDivElement | null>;
 }
 
 /** A jump stops reading earlier pages after this many (a runaway guard). */
@@ -118,7 +154,8 @@ const markdownComponents = {
   ),
 };
 
-const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }>; current: boolean }> = ({ item, current }) => {
+// Memoised: typing a reply re-renders the view, not every message's Markdown.
+const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }>; current: boolean; cutLong?: boolean }> = memo(({ item, current, cutLong }) => {
   const isUser = item.kind === 'user';
   return (
     <div
@@ -141,7 +178,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
-        <div style={{ whiteSpace: 'pre-wrap' }}>{item.text}</div>
+        <div style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
       ) : (
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
           {item.text}
@@ -149,7 +186,8 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       )}
     </div>
   );
-};
+});
+Message.displayName = 'Message';
 
 const ToolRow: FC<{
   item: Extract<TranscriptItem, { kind: 'tool' }>;
@@ -342,7 +380,8 @@ const MemoryChanges: FC<{
 export const SessionConversation: FC<{
   target: ConversationTarget;
   onClose: () => void;
-}> = ({ target, onClose }) => {
+  panel?: ConversationPanelHost;
+}> = ({ target, onClose, panel }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -374,17 +413,49 @@ export const SessionConversation: FC<{
   const busy = useRef(false); // one transcript request at a time
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
+  // The host's latest callbacks, for the timers and answers below.
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
+  const inPanel = !!panel;
 
   const scrollToBottom = () => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
 
+  // The panel opens where a finished reply starts (landingScroll), placed
+  // before the first paint: a jump after it would show on every step.
+  const landPending = useRef(false);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!landPending.current || loadState !== 'ready' || !el) return;
+    landPending.current = false;
+    const { promptId, replyId } = lastTurn(items);
+    const topOf = (id: string | null): number | null => {
+      const node = id && el.querySelector(`[data-conv-item="${CSS.escape(id)}"]`);
+      return node ? node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
+    };
+    el.scrollTop = landingScroll({
+      viewport: el.clientHeight,
+      content: el.scrollHeight,
+      promptTop: topOf(promptId),
+      replyTop: topOf(replyId),
+      working: !!panelRef.current?.working,
+    });
+  }, [items, loadState]);
+  // Replies that arrived below what is on screen (panel only).
+  const [newBelow, setNewBelow] = useState(0);
+
   const load = useCallback(async () => {
     setLoadState('loading');
     busy.current = true;
     try {
-      const got = await window.electronAPI.transcriptOpen(target.sessionId, target.project, target.accountLabel);
+      const got = await window.electronAPI.transcriptOpen(
+        target.sessionId,
+        target.project,
+        target.accountLabel,
+        ...(inPanel ? (['panel'] as const) : []),
+      );
       if (!alive.current) return;
       if (!got) return setLoadState('failed');
       if (!got.path || !got.page) return setLoadState('missing');
@@ -395,8 +466,11 @@ export const SessionConversation: FC<{
       setAtStart(got.page.atStart);
       cursor.current = { start: got.page.start, end: got.page.end };
       stickToBottom.current = true;
+      if (got.page.model) panelRef.current?.onModel(got.page.model);
+      setNewBelow(0);
+      landPending.current = inPanel;
       setLoadState('ready');
-      setTimeout(scrollToBottom, 0);
+      if (!inPanel) setTimeout(scrollToBottom, 0);
     } catch {
       if (alive.current) setLoadState('failed');
     } finally {
@@ -406,9 +480,19 @@ export const SessionConversation: FC<{
 
   useEffect(() => {
     load();
+    // The panel is shown by moving in the list: the keys stay there.
+    if (inPanel) return;
     // No reply box to type in for an expired session: Find takes the keys.
     setTimeout(() => (target.expired ? findRef : replyRef).current?.focus(), 0);
   }, [load]);
+
+  // `r` in the list, or "Reply here": the panel's box takes the keys.
+  const replyRequest = panel?.replyRequest ?? 0;
+  useEffect(() => {
+    if (!replyRequest) return;
+    replyRef.current?.focus();
+    panelRef.current?.onReplyFocused();
+  }, [replyRequest]);
 
   const loadMemory = useCallback(async () => {
     memoryAskedAt.current = Date.now();
@@ -423,13 +507,17 @@ export const SessionConversation: FC<{
     }
   }, [target.sessionId]);
   useEffect(() => {
-    loadMemory();
+    // Not in the panel: it runs git once per session, on every step.
+    if (!inPanel) loadMemory();
   }, [loadMemory]);
 
+  const atCap = inPanel && items.length >= PANEL_MAX_ITEMS;
   const loadEarlier = useCallback(async () => {
-    if (!path || atStart || busy.current) return;
+    if (!path || atStart || atCap || busy.current) return;
     busy.current = true;
     setLoadingEarlier(true);
+    // Reading back: the panel's trim (below) must not undo it.
+    if (inPanel) stickToBottom.current = false;
     try {
       const page = await window.electronAPI.transcriptEarlier(path, cursor.current.start);
       if (!alive.current || !page) return;
@@ -450,13 +538,15 @@ export const SessionConversation: FC<{
       busy.current = false;
       if (alive.current) setLoadingEarlier(false);
     }
-  }, [path, atStart]);
+  }, [path, atStart, atCap]);
 
   // The tail: a live session keeps writing. Poll only while open.
   useEffect(() => {
     if (!path) return;
     const timer = setInterval(async () => {
       if (busy.current) return;
+      // The panel can stay open for hours behind a hidden window.
+      if (inPanel && document.hidden) return;
       busy.current = true;
       try {
         const tail = await window.electronAPI.transcriptTail(path, cursor.current.end);
@@ -468,6 +558,7 @@ export const SessionConversation: FC<{
         }
         if (tail.end === cursor.current.end) return;
         cursor.current.end = tail.end;
+        if (tail.model) panelRef.current?.onModel(tail.model);
         const el = listRef.current;
         stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         if (Object.keys(tail.results).length) setResults((r) => ({ ...r, ...tail.results }));
@@ -477,6 +568,11 @@ export const SessionConversation: FC<{
             return [...cur, ...tail.items.filter((i) => !seen.has(i.id))];
           });
           if (stickToBottom.current) setTimeout(scrollToBottom, 0);
+          if (inPanel) {
+            const replies = tail.items.filter((i) => i.kind === 'assistant').length;
+            if (!stickToBottom.current && replies) setNewBelow((n) => n + replies);
+            return;
+          }
           // A turn that ended may have changed memory: ask again, not too often.
           if (Date.now() - memoryAskedAt.current > MEMORY_REFRESH_MS) loadMemory();
         }
@@ -488,6 +584,20 @@ export const SessionConversation: FC<{
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [path, load, loadMemory]);
+
+  // The panel keeps a bounded number of turns. Only while it follows the
+  // end: cutting above someone reading further up would move the text.
+  useLayoutEffect(() => {
+    if (!inPanel || !stickToBottom.current || landPending.current) return;
+    const cut = trimOldest(items, results);
+    // Not while a page is being read: it ends at the start this moves.
+    if (!cut || busy.current) return;
+    cursor.current.start = cut.start;
+    setAtStart(false);
+    setResults(cut.results);
+    setItems(cut.items);
+    setTimeout(scrollToBottom, 0);
+  }, [items]);
 
   // A jump (target.jumpTo): read earlier pages until its line is loaded,
   // then outline the item and put the searched words in Find.
@@ -618,24 +728,36 @@ export const SessionConversation: FC<{
   };
 
   // What was typed while the reply was on its way stays (textAfterSent).
-  const afterSend = (sent: string) => (result: { ok: boolean } | null) => {
-    if (!alive.current) return;
+  const afterSend = (sent: string) => (result: ReplyResult | null) => {
+    // The panel moved on before the answer came: a refusal must not be lost.
+    if (!alive.current) return panelRef.current?.onAnsweredAway(target, result);
     if (result?.ok) {
       setReply((cur) => textAfterSent(cur, sent));
       stickToBottom.current = true;
+      if (panelRef.current) {
+        scrollToBottom();
+        // Answered: ↓ goes on to the next session, unless more was typed.
+        if (!textAfterSent(replyDrafts.get(target.sessionId), sent).trim()) return panelRef.current.onLeave();
+      }
     }
     replyRef.current?.focus();
   };
   const send = () => {
-    if (target.expired) return;
+    // In the panel a blank or repeated Enter must not read as an answer.
+    if (target.expired || !reply.trim() || sending) return;
     void sender.send(reply).then(afterSend(reply));
   };
-  const confirmPending = () => void sender.confirmPending(reply).then(afterSend(reply));
+  const confirmPending = () => {
+    // Attaching sends nothing: its null is not a failed reply.
+    const attaching = !!pending && isAttachVia(pending.via);
+    const after = afterSend(reply);
+    void sender.confirmPending(reply).then((r) => (attaching && !alive.current ? undefined : after(r)));
+  };
 
   // Hidden without memsaga, and for a session it recorded nothing for.
   const showMemoryTab = !!memory && (memory.changes.length > 0 || !!memory.error);
 
-  const rows = items.map((item) => {
+  const rowOf = (item: TranscriptItem) => {
     const current = item.id === (jumpPending ? jumpHit : (currentMatch ?? jumpHit));
     if (item.kind === 'tool') {
       return (
@@ -656,18 +778,48 @@ export const SessionConversation: FC<{
         </div>
       );
     }
-    return <Message key={item.id} item={item} current={current} />;
-  });
+    return <Message key={item.id} item={item} current={current} cutLong={inPanel} />;
+  };
+  const rows = inPanel
+    ? foldToolRuns(items).map((row) => {
+        if (row.kind === 'item') return rowOf(row.item);
+        const failed = row.items.filter((i) => results[i.toolUseId]?.isError).length;
+        return (
+          <Fragment key={row.id}>
+            <div
+              role="button"
+              tabIndex={-1}
+              onClick={() => setOpen((o) => ({ ...o, [row.id]: !o[row.id] }))}
+              title={open[row.id] ? 'Fold these tool calls' : 'List these tool calls'}
+              style={{ padding: '1px 10px', cursor: 'pointer', fontSize: FONT.sm, color: TEXT.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            >
+              {open[row.id] ? '▾' : '▸'} {row.items.length} tool calls · {toolRunSummary(row.items)}
+              {failed > 0 && <span style={{ color: STATE.danger.text }}> · {failed} failed</span>}
+            </div>
+            {open[row.id] && <div style={{ paddingLeft: '12px' }}>{row.items.map(rowOf)}</div>}
+          </Fragment>
+        );
+      })
+    : items.map(rowOf);
 
+  // The panel is a region beside the list, not a layer over it: `role=dialog`
+  // would make the switcher treat it as one that owns the keyboard.
+  const rootProps = inPanel
+    ? ({ 'data-session-panel-body': true } as Record<string, unknown>)
+    : { 'data-settings-panel': true, role: 'dialog', 'aria-modal': true, 'aria-label': 'Session conversation' };
   return (
     <div
-      data-settings-panel
-      role="dialog"
-      aria-modal="true"
-      aria-label="Session conversation"
+      {...rootProps}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
+        if (inPanel) {
+          if (e.key !== 'Escape') return;
+          e.preventDefault();
+          if (pending) sender.cancelPending();
+          else onClose();
+          return;
+        }
         if (e.key === 'Escape') {
           e.preventDefault();
           if (pending) sender.cancelPending();
@@ -684,16 +836,15 @@ export const SessionConversation: FC<{
         }
       }}
       style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
+        ...(inPanel ? { flex: 1, minHeight: 0 } : { position: 'fixed', inset: 0, zIndex: 1000 }),
         background: SURFACE.base,
         display: 'flex',
         flexDirection: 'column',
         color: TEXT.primary,
       }}
     >
-      {/* Header: what this is, find, close */}
+      {/* Header: what this is, find, close. The panel has its own. */}
+      {!inPanel && (
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', borderBottom: `1px solid ${LINE.subtle}` }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: FONT.heading, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -727,6 +878,7 @@ export const SessionConversation: FC<{
         <button onClick={() => stepFind(1)} disabled={!matches.length} style={navButton} title="Next (Enter)">↓</button>
         <button onClick={onClose} style={navButton} title="Close (Esc)">✕</button>
       </div>
+      )}
 
       {/* Tabs: only when memsaga has something for this session */}
       {showMemoryTab && (
@@ -776,9 +928,14 @@ export const SessionConversation: FC<{
 
         {/* The conversation */}
         <div
-          ref={listRef}
+          ref={(el) => {
+            listRef.current = el;
+            if (panel) panel.scrollerRef.current = el;
+          }}
           onScroll={(e) => {
-            if (e.currentTarget.scrollTop < 60) loadEarlier();
+            const el = e.currentTarget;
+            if (el.scrollTop < 60) loadEarlier();
+            if (inPanel && el.scrollHeight - el.scrollTop - el.clientHeight < 40) setNewBelow(0);
           }}
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px' }}
         >
@@ -790,6 +947,8 @@ export const SessionConversation: FC<{
               <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
                 {atStart ? (
                   <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Start of the session</span>
+                ) : atCap ? (
+                  <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Older turns: ⌘O shows the whole conversation</span>
                 ) : (
                   <button onClick={loadEarlier} disabled={loadingEarlier} style={{ ...navButton, padding: '2px 10px' }}>
                     {loadingEarlier ? 'Loading…' : 'Load earlier'}
@@ -802,10 +961,27 @@ export const SessionConversation: FC<{
                 </div>
               )}
               {items.length === 0 && <div style={centerNote}>No messages yet.</div>}
+              {panel?.lastPrompt && !atStart && !items.some((i) => i.kind === 'user') && (
+                <div style={{ margin: '0 0 6px', padding: '6px 10px', borderRadius: RADIUS.panel, background: STATE.list.bg, fontSize: FONT.md, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  <div style={{ fontSize: FONT.xs, color: TEXT.secondary, marginBottom: '2px' }}>You · last prompt, further back than what is loaded</div>
+                  {cutPrompt(panel.lastPrompt)}
+                </div>
+              )}
               {rows}
             </Fragment>
           )}
         </div>
+        {newBelow > 0 && (
+          <button
+            onClick={() => {
+              setNewBelow(0);
+              scrollToBottom();
+            }}
+            style={{ ...navButton, position: 'absolute', bottom: '8px', left: '50%', transform: 'translateX(-50%)', borderRadius: RADIUS.round, padding: '3px 12px', color: TEXT.primary, borderColor: LINE.strong }}
+          >
+            ↓ {newBelow === 1 ? 'New reply' : `${newBelow} new replies`}
+          </button>
+        )}
       </div>
 
       {/* Reply */}
@@ -824,11 +1000,14 @@ export const SessionConversation: FC<{
           <textarea
             ref={replyRef}
             value={reply}
+            onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
             title={target.expired ? EXPIRED_HINT : undefined}
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
             placeholder={
-              target.expired
+              inPanel && !target.expired
+                ? 'Reply (r)… ↩ sends · ⇧↩ new line'
+                : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
                 : 'Reply to this session… (Enter sends, ⇧Enter new line)'
             }
@@ -864,7 +1043,11 @@ export const SessionConversation: FC<{
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
-            : target.background
+            : inPanel
+              ? target.background
+                ? BACKGROUND_REPLY_HINT
+                : 'Typed into the session’s terminal, as from ⌘O. Esc: back to the list, the text is kept.'
+              : target.background
               ? `${BACKGROUND_REPLY_HINT} Esc closes and keeps an unsent reply.`
               : "Typed into the session's terminal and submitted — anything already typed there is sent with it. Esc closes and keeps an unsent reply."}
         </div>
