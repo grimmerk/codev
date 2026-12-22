@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **Phases 5 and 6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **`src/popup.tsx` is done** (2026-12-23, see §7). **Phases 5 and 6 of the switcher, and the parts of the other two files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -28,7 +28,7 @@ Diagrams:
 | --- | --- | --- | --- | --- |
 | `src/switcher-ui.tsx` | 5,331 (6,841 on 2026-12-21) | One component, `SwitcherApp`, is 4,617 lines (64 `useState`, 38 `useRef`, 19 `useEffect`) | Phase 1 codemod: move the pure top-level statements into `src/switcher/*` — **done 2026-12-21**: 64 statements, 6,841 → 6,220 lines | Split `SwitcherApp`'s state core into hooks |
 | `src/ai-assistant-ui.tsx` | 2,392 | One component, `AIAssistantApp`, is 2,050 lines; a 235-line `styles` object | Move `styles`, `getDefaultLanguage`, the two interfaces | The insight / chat state machine |
-| `src/popup.tsx` | 1,641 | One component with five settings tabs inline | Move style constants; then one file per tab (the Remote tab already is one) | Accounts tab state |
+| `src/popup.tsx` | 1,641 (2,179 on 2026-12-23) | One component with five settings tabs inline | **Done 2026-12-23** (§7): one view and one hook per tab, 254 lines left | — |
 | `src/main.ts` | 3,697 | 126 `ipcMain` handlers at top level, plus an 885-line start-up function | Move groups of IPC handlers into `register…Ipc()` functions | The start-up function and the global shortcuts |
 
 The codemod for phase 1 of the switcher is `scripts/split/split-switcher.ts` (§10). It is re-runnable, refuses to run on a base whose names do not match, and refuses to write anything that would add a TypeScript error.
@@ -197,6 +197,24 @@ Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-2
 
 ## 7. `src/popup.tsx`
 
+**Done 2026-12-23**, in three steps of `scripts/split/split-component.ts` (#287, #292 and the Accounts step after them). `src/popup.tsx`: 2,179 → 254 lines; it keeps the open state, the current tab, the tab bar and the Settings button.
+
+| Tab | View (no state) | Hook the popup calls | Step |
+| --- | --- | --- | --- |
+| Top bar | `src/settings/SettingsTopBar.tsx` | `use-app-update.ts` | `settings-shortcuts` |
+| Shortcuts | `src/settings/ShortcutsTab.tsx` | `use-shortcut-settings.ts` | `settings-shortcuts` |
+| General | `src/settings/GeneralTab.tsx` | `use-general-settings.ts` | `settings-general-sessions` |
+| Sessions | `src/settings/SessionsTab.tsx` | `use-session-settings.ts` | `settings-general-sessions` |
+| Accounts | `src/settings/AccountsTab.tsx` | `use-accounts.ts` | `settings-accounts` |
+
+**Where the state lives, and why.** The popup unmounts a tab when the user leaves it. State inside the tab would be lost then, and it was not before the split. So the popup calls each hook, in every render, and the tab gets what the hook returns (`<GeneralTab {...generalSettings} />`). To add a setting, edit its hook and its tab; `popup.tsx` does not change.
+
+**What `split-component.ts` does.** A step in `component-steps.ts` names statements and JSX elements; the script moves them and writes the hook's `ctx` type, its `return` and the call. It resolves names with the type checker and refuses when the lists do not match what the code reads. Statements of the popup's one mount-once effect went to one mount-once effect per hook: the same calls in the same commit, in another order. `yarn split:component <step> --verify <unsplit commit> [<result commit>]` runs a step again and compares every file.
+
+Left for later, because a move changes no code: `keyEventToAccelerator` in `popup.tsx` has no caller; the seven on/off switches repeat ~40 lines of JSX each; most controls have no accessible name (#294).
+
+The table below is the plan as it was written, with the lines of `c8906ad`.
+
 | Lines | What | Proposed file |
 | --- | --- | --- |
 | 14–60 | `THEME`, `selectStyle`, `rowStyle`, `labelStyle`, `smallButtonStyle` | `src/settings/styles.ts` |
@@ -251,7 +269,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5) have started; boxes ⑥ and ⑦ are future work, one PR each.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5; the popup tabs, §7) have started, and so has box ⑥ (the popup's hooks, §7); box ⑦ is future work, one PR each. Nothing of the popup is left in any box.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -262,9 +280,9 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
         │
  ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
         │
- ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §11.4, §11.5)
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §7, §11.4, §11.5)
         │
- ⑥ state hooks                           — one concern per PR, verified in the real app
+ ⑥ state hooks                           — one concern per PR, verified in the real app (started, §7)
         │
  ⑦ listeners and start-up                — switcher / ai-assistant IPC effects, main.ts shortcuts
 ```
