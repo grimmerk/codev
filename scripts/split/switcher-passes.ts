@@ -187,4 +187,150 @@ export type GroupPrompt =
       },
     ],
   },
+
+  zones: {
+    name: 'phase 4b',
+    modules: {
+      [`${S}/SwitcherHeader.tsx`]:
+        'The window header: the app name, the shortcut hint, the tab buttons and Settings.',
+      [`${S}/SessionSearchBox.tsx`]:
+        'The Sessions search box: typing, every key of the list, and the two chips inside its right end.',
+      [`${S}/SessionScopeChips.tsx`]:
+        'The chips and the count to the right of the Sessions search box.',
+      [`${S}/SessionNotices.tsx`]:
+        'The lines between the search box and the list: the full-text status, ignored terms, store problems, refusals and the unpin undo.',
+      [`${S}/ListViewHeader.tsx`]:
+        'The header over the rows while a saved list is viewed: rename, open, keep, close, and the reopen checklist line.',
+      [`${S}/SavedListsZone.tsx`]:
+        'The saved lists above the rows: one line per list, and the auto backups.',
+      [`${S}/PinnedHeader.tsx`]:
+        'The header of the pinned zone: fold, unpin all, only.',
+      [`${S}/group-headers.tsx`]:
+        'The sub-headers inside the Sessions list: one per named pin group, one per project.',
+      [`${S}/ProjectSelect.tsx`]:
+        'The Projects tab: the search box and the list of project folders (react-select).',
+    },
+    contexts: {
+      searchBoxContext: {
+        type: 'SearchBoxContext',
+        file: `${S}/SessionSearchBox.tsx`,
+        types: {
+          identityUi: 'ReturnType<typeof useSessionIdentityUi>',
+          checklist: 'Checklist<SessionListMember> | null',
+        },
+      },
+      projectSelectContext: {
+        type: 'ProjectSelectContext',
+        file: `${S}/ProjectSelect.tsx`,
+        types: { ref: 'MutableRefObject<any>', selectedOptions: 'any[]' },
+      },
+    },
+    types: {
+      liveReport: 'LiveReport | null',
+      listsStoreProblem: 'ListsStoreProblem | null',
+      pinsUndo: 'PinsUndo | null',
+    },
+    declare: {
+      [`${S}/SessionNotices.tsx`]: `
+/** What a lists store holds that cannot be trusted as written. */
+export type ListsStoreProblem = {
+  parseable: boolean;
+  rawLists: number;
+  rawMembers: number;
+  keptLists: number;
+  keptMembers: number;
+};
+
+/** The pin records an "unpin all" removed, while they can be put back. */
+export type PinsUndo = {
+  removed: Record<
+    string,
+    {
+      pinnedAt: string;
+      cwd: string;
+      accountLabel?: string;
+      group: string | null;
+    }
+  >;
+  count: number;
+  wasPinnedOnly: boolean;
+};`,
+    },
+    units: [
+      {
+        kind: 'jsx',
+        file: `${S}/SwitcherHeader.tsx`,
+        name: 'SwitcherHeader',
+        doc: 'Always on screen; it is also the drag area in normal mode.',
+        at: "<div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: '6px 15px', borderBottom:",
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionSearchBox.tsx`,
+        name: 'SessionSearchBox',
+        doc: 'The input keeps the focus while the Sessions tab is on screen.',
+        at: "<div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>",
+        context: 'searchBoxContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionScopeChips.tsx`,
+        name: 'SessionScopeChips',
+        doc: 'Siblings of the search box in one row, hence the fragment.',
+        at: '<span role="button" tabIndex={0} aria-pressed={searchHelpOpen}',
+        through:
+          '<span style={{ color: TEXT.hint, fontSize: FONT.sm, whiteSpace:',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionNotices.tsx`,
+        name: 'SessionNotices',
+        doc: 'Each line is shown only when it has something to say.',
+        at: '{isFullTextSearch && ( <div',
+        through: '{pinsUndo && (',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/ListViewHeader.tsx`,
+        name: 'ListViewHeader',
+        doc: 'Rendered only while a list is viewed.',
+        guard: 'listViewActive && viewingList && checklist',
+        types: { checklist: 'Checklist<SessionListMember>' },
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SavedListsZone.tsx`,
+        name: 'SavedListsZone',
+        doc: 'Rendered while the lists chip is on and no list is viewed.',
+        guard: '!listViewActive && listsExpanded',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/PinnedHeader.tsx`,
+        name: 'PinnedHeader',
+        doc: 'Rendered only over a pinned zone, and in the pinned-only scope.',
+        guard:
+          'pinnedRows.length > 0 && !liveOnlyActive && !listViewActive && (!isSearchingSessions || pinnedOnlyActive)',
+      },
+      {
+        kind: 'statements',
+        file: `${S}/group-headers.tsx`,
+        name: 'createGroupHeaders',
+        doc: 'Made in each render; the two functions are called while the rows are built.',
+        ranges: [
+          ['headerChip', 'headerChip'],
+          ['renderProjectGroupHeader', 'renderPinGroupHeader'],
+        ],
+        callAt: 1,
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/ProjectSelect.tsx`,
+        name: 'ProjectSelect',
+        doc: 'The list is always open; the select only does the filtering and the keys.',
+        at: '<Select filterOption={filterOptions}',
+        context: 'projectSelectContext',
+      },
+    ],
+  },
 };
