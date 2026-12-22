@@ -62,7 +62,7 @@ const drawCards = (): void => {
   const actions = el('div', 'actions');
   const open = el('button', 'open', 'Open') as HTMLButtonElement;
   open.title =
-    'Switch to the session; its prompt stays open. A background session with no viewer: copies its attach command';
+    'Switch to the session; its prompt stays open. A background session with no viewer: opens one in a new terminal tab';
   open.addEventListener('click', (e) => {
     e.stopPropagation();
     window.electronAPI.notchPill.openRequest(r.sessionId);
