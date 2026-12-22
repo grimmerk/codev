@@ -589,7 +589,7 @@ function SwitcherApp() {
   // "Open the members not running" (issue #145): armed by a first click,
   // fired by the second, same shape as delete. `openingList` while the main
   // process is still staggering the launches. What is armed is the exact set
-  // (openSetKey), so a tick or a member that stops running in between leaves
+  // (openSetKey), so a tick or a member that starts or stops in between leaves
   // the button unarmed: the second press confirms what the first one showed.
   const [armedOpenKey, setArmedOpenKey] = useState<string | null>(null);
   // Auto backups (session-auto-backup.ts): folded until asked for.
