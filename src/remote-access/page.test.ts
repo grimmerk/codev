@@ -33,6 +33,19 @@ class FakeEl {
     this.children.push(c);
     return c;
   }
+  insertBefore(c: FakeEl, at: FakeEl | null): FakeEl {
+    this.children = this.children.filter((x) => x !== c);
+    const n = at ? this.children.indexOf(at) : -1;
+    this.children.splice(n < 0 ? this.children.length : n, 0, c);
+    return c;
+  }
+  removeChild(c: FakeEl): void {
+    this.children = this.children.filter((x) => x !== c);
+  }
+  /** Every text in it, as a reader sees it. */
+  get all(): string {
+    return [this.textContent, ...this.children.map((c) => c.all)].filter(Boolean).join(' | ');
+  }
   fire(type: string, e: unknown = { preventDefault: () => undefined, target: this }): void {
     for (const fn of this.listeners[type] ?? []) fn(e);
   }
@@ -62,6 +75,8 @@ const loadPage = (
   }
   const docListeners: Record<string, (() => void)[]> = {};
   const posts: Post[] = [];
+  const gets: string[] = [];
+  let poll = () => {};
   const fetch = async (path: string, opts: { method?: string; body?: string }) => {
     let status = 200;
     let data: unknown = {};
@@ -71,8 +86,9 @@ const loadPage = (
       ({ status, data } = answer(body));
       await hold.post;
     } else if (path.startsWith('/api/session?')) {
+      gets.push(path);
       await hold.detail?.(path);
-      data = { title: 't', project: 'p', live: true, status: 'working', messages: [], hasMore: false, replyAvailable: true, ...session };
+      data = { title: 't', project: 'p', live: true, status: 'working', items: [], key: 'k1', hasMore: false, replyAvailable: true, ...session };
     } else {
       data = { rows: [], replyAvailable: true };
     }
@@ -92,7 +108,7 @@ const loadPage = (
     fetch,
     setTimeout: () => 0,
     clearTimeout: () => undefined,
-    setInterval: () => 0,
+    setInterval: (fn: () => void) => ((poll = fn), 0),
     Date,
     JSON,
     Math,
@@ -106,6 +122,13 @@ const loadPage = (
   return {
     $,
     posts,
+    gets,
+    session,
+    poll: async () => {
+      poll();
+      await settle();
+      await settle();
+    },
     settle,
     /** Open another session, or the list (no id), as the browser does: by the hash. */
     go: (id?: string) => {
@@ -315,5 +338,72 @@ describe('remote page: a draft belongs to the session it was typed in', () => {
     expect(p.$('replySend').disabled).toBe(false);
     await p.submit();
     expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'too early' }]);
+  });
+});
+
+describe('the conversation', () => {
+  const user = { id: '0:0', kind: 'user', timestamp: '', text: 'fix the build' };
+  const run = (count: number) => ({ id: '9:0', kind: 'tools', count, summary: `Bash ×${count}`, calls: Array.from({ length: count }, (_, i) => `Bash step ${i + 1}`) });
+  const question = (state: string, chosen: boolean) => ({
+    id: '20:0',
+    kind: 'question',
+    state,
+    questions: [{ header: 'Jam', question: 'Which jam?', multiSelect: false, other: '', options: [{ label: 'Plum', description: 'tart', chosen }, { label: 'Fig', description: '', chosen: false }] }],
+  });
+
+  it('draws every kind of item as text, and says that the turn is running', async () => {
+    const p = loadPage(() => ({ status: 200, data: {} }), {
+      items: [
+        user,
+        { id: '5:0', kind: 'progress', text: 'reading <b>the</b> log' },
+        run(3),
+        { id: '15:0', kind: 'user', timestamp: '', text: 'also the docs', midTurn: true },
+        { id: '16:0', kind: 'command', text: '/effort max' },
+        { id: '17:0', kind: 'note', label: 'Plugin notes', text: 're-read the plan' },
+      ],
+    });
+    await p.settle();
+    const texts = p.$('msgs').children.map((c) => c.all);
+    expect(texts[0]).toBe('fix the build');
+    expect(texts[1]).toContain('reading <b>the</b> log');
+    expect(texts[2]).toContain('3 tool calls · Bash ×3');
+    expect(texts[2]).toContain('Bash step 3');
+    expect(texts[3]).toBe('also the docs | sent while Claude was working');
+    expect(texts[4]).toContain('/effort max');
+    expect(texts[5]).toContain('Plugin notes');
+    expect([p.$('now').hidden, p.$('now').textContent]).toEqual([false, 'Working…']);
+    // A run at the end is what it is doing now: the newest call is named.
+    Object.assign(p.session, { key: 'k2', items: [user, run(3)] });
+    await p.poll();
+    expect(p.$('now').textContent).toBe('Working… Bash step 3');
+  });
+
+  it('an open question shows its options; an answered one shows the choice', async () => {
+    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'needs-attention', items: [question('open', false)] });
+    await p.settle();
+    expect(p.$('msgs').children[0].all).toContain('Claude asks');
+    expect(p.$('msgs').children[0].all).toContain('1. Plum | tart');
+    expect(p.$('now').textContent).toBe('Waiting for your answer in the session.');
+    Object.assign(p.session, { status: 'idle', key: 'k2', items: [question('answered', true)] });
+    await p.poll();
+    expect(p.$('msgs').children[0].all).toContain('✓ Plum');
+    expect(p.$('now').hidden).toBe(true);
+  });
+
+  it('a poll names the key it has; unchanged draws nothing, a longer run redraws only itself', async () => {
+    const p = loadPage(() => ({ status: 200, data: {} }), { items: [user, run(2)] });
+    await p.settle();
+    const [first, tools] = p.$('msgs').children;
+    expect(p.gets[0]).not.toContain('have=');
+    Object.assign(p.session, { unchanged: true, items: undefined });
+    await p.poll();
+    expect(p.gets[1]).toContain('&have=k1');
+    expect(p.$('msgs').children).toEqual([first, tools]);
+    Object.assign(p.session, { unchanged: undefined, key: 'k2', items: [user, run(3)] });
+    await p.poll();
+    expect(p.$('msgs').children).toHaveLength(2);
+    expect(p.$('msgs').children[0]).toBe(first);
+    expect(p.$('msgs').children[1]).not.toBe(tools);
+    expect(p.$('msgs').children[1].all).toContain('3 tool calls');
   });
 });

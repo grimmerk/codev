@@ -16,10 +16,10 @@ import {
   searchClaudeSessions,
 } from '../claude-session-utility';
 import type { ClaudeSession } from '../claude-session-utility';
-import { readLastMessages } from '../cli/session-transcript';
 import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
 import { readAllStatuses } from '../session-status-hooks';
 import { createRemoteAccessController, EnableOptions } from './controller';
+import { createPhoneReader } from './phone-items';
 import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
 import type { RemoteTranscript } from './server';
 import { buildRemoteRows, RemoteStatus } from './session-rows';
@@ -40,6 +40,7 @@ const ENRICH_FIRST_WAIT_MS = 1500;
 // of MB) to find them. Older messages than this are not reachable from the
 // page; the Sessions tab's conversation view still reads all of it.
 const READ_SESSION_MAX_BYTES = 16 * 1024 * 1024;
+const readPhoneTranscript = createPhoneReader(READ_SESSION_MAX_BYTES);
 // Session metadata by id (project, account, first prompt) from the merged
 // history.jsonl files — a full parse of every account's history (13 MB here)
 // on each poll otherwise. A session new since the last build is found by its
@@ -153,9 +154,9 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     known?.accountLabel ?? proc?.accountLabel,
     known?.firstUserMessage,
   );
-  const msgs = identity.transcriptPath
-    ? readLastMessages(identity.transcriptPath, limit + 1, undefined, READ_SESSION_MAX_BYTES)
-    : [];
+  const { items, hasMore } = identity.transcriptPath
+    ? readPhoneTranscript(identity.transcriptPath, limit)
+    : { items: [], hasMore: false };
   const isLive = report ? !!proc : null;
   // The same check as the row's `expired` marker: gone everywhere, archive included.
   const expired =
@@ -172,8 +173,8 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     account: known?.accountIsAnchor ? '' : known?.accountLabel || proc?.accountLabel || '',
     live: isLive,
     status,
-    messages: msgs.slice(-limit),
-    hasMore: msgs.length > limit,
+    items,
+    hasMore,
     expired,
   };
 };
