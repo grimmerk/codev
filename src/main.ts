@@ -2898,6 +2898,7 @@ ipcMain.on('notch-pill-open-request', (_event, sessionId: unknown) =>
 
 /** The statuses the dots are drawn from: to the Sessions tab and the pill. */
 const publishStatuses = (statuses: Record<string, any>) => {
+  answeredStatuses.notePublished();
   switcherWindow?.webContents.send('session-statuses-updated', statuses);
   notchPill.update(statuses);
   // A session that moved past its prompt was answered in the terminal.

@@ -29,6 +29,11 @@ const reg = (status: string, sec: number, extra: Partial<AnsweredRegistration> =
   ...extra,
 });
 const asks = (sec = 0) => ({ [S]: { status: 'needs-attention', timestamp: T + sec } });
+/** main.ts `publishStatuses`: apply, then hand to every subscriber. */
+const publish = (hook: Record<string, any>) => {
+  view.apply(hook);
+  view.notePublished();
+};
 const statusOf = (hook: Record<string, any>) => view.apply(hook)[S].status;
 
 beforeEach(() => {
@@ -164,7 +169,7 @@ describe('when in doubt the request stays shown', () => {
 
 describe('looking again', () => {
   it('watches while a running session waits, and says when the answer shows', () => {
-    view.apply(asks());
+    publish(asks());
     expect(view.watching).toBe(true);
     expect(view.recheck()).toBe(false);
     regs = [reg('busy', 6.5)];
@@ -173,9 +178,20 @@ describe('looking again', () => {
     expect(view.recheck()).toBe(false);
   });
 
+  it('an answer first seen by a mere read is still published', () => {
+    // get-session-statuses answers one window; the pill's cards and the
+    // other subscribers learn of it only by a publish.
+    publish(asks());
+    regs = [reg('busy', 6.5)];
+    view.apply(asks());
+    expect(view.watching).toBe(true);
+    expect(view.recheck()).toBe(true);
+    expect(view.watching).toBe(false);
+  });
+
   it('keeps watching an answer from the pill until Claude Code took it', () => {
     view.noteAnswered(S);
-    view.apply(asks());
+    publish(asks());
     expect(view.watching).toBe(true);
     now += ANSWER_GRACE_MS + 1;
     expect(view.recheck()).toBe(true); // it did not land: back to waiting
@@ -183,7 +199,7 @@ describe('looking again', () => {
 
   it('does not watch a status file whose session is gone, or when nothing waits', () => {
     regs = [];
-    view.apply(asks());
+    publish(asks());
     expect(view.watching).toBe(false);
     regs = [reg('waiting', 0.4)];
     view.apply({ [S]: { status: 'working', timestamp: T } });

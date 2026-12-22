@@ -99,6 +99,8 @@ export class AnsweredStatuses {
   /** The last `apply`: its waiting entries as they came, and as shown. */
   private last: Record<string, HookEntry> = {};
   private shown = new Map<string, unknown>();
+  /** What was shown at the last publish: a mere read must not use up a change. */
+  private published = new Map<string, unknown>();
 
   constructor(private readonly deps: AnsweredDeps) {}
 
@@ -108,22 +110,34 @@ export class AnsweredStatuses {
   }
 
   /**
-   * After the last `apply`: does a running session still wait, so that its
-   * registration is worth reading again soon? False when nothing waits, and
-   * for a status file whose session is gone.
+   * After the last `apply`: is there a reason to `recheck` soon? A running
+   * session still waits, or a read (`get-session-statuses`) saw an answer
+   * that was not published yet. False when nothing waits, and for a status
+   * file whose session is gone.
    */
   get watching(): boolean {
-    return this.unsettled;
+    return this.unsettled || this.unpublished();
+  }
+
+  /** What the last `apply` returned went to every subscriber. */
+  notePublished(): void {
+    this.published = new Map(this.shown);
+  }
+
+  private unpublished(): boolean {
+    return [...this.shown].some(([id, status]) => this.published.get(id) !== status);
   }
 
   /**
    * Read the registrations again for the entries of the last `apply`: true
-   * when one would now be shown differently (the caller then publishes).
+   * when one is now shown differently than at the last publish. The caller
+   * then publishes, so this counts as published.
    */
   recheck(): boolean {
-    const before = this.shown;
-    const after = this.apply(this.last);
-    return Object.keys(after).some((id) => after[id].status !== before.get(id));
+    this.apply(this.last);
+    const changed = this.unpublished();
+    if (changed) this.notePublished();
+    return changed;
   }
 
   /** The hook statuses, with every answered request shown as what follows it. */

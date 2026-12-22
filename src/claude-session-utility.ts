@@ -97,6 +97,7 @@ import {
   readSessionRegistrations,
   runningCheck,
   sessionIdFromArgs,
+  viewerOf,
 } from './live-sessions';
 import {
   buildGhosttySwitchScript,
@@ -1318,15 +1319,14 @@ const switchToAttachViewer = async (
   sessionId: string,
   projectPath: string,
 ): Promise<ViewerSwitch> => {
-  let viewer: { pid: number; tty: string } | undefined;
+  let viewer: ReturnType<typeof viewerOf>;
   try {
-    viewer = (await collectLiveSessions()).live.find(
-      (s) => s.sessionId === sessionId && s.background && s.viewer,
-    )?.viewer;
+    viewer = viewerOf((await collectLiveSessions()).live, sessionId);
   } catch {
     return 'unreachable'; // could not look: one may be open
   }
-  if (!viewer) return 'none';
+  if (viewer === 'unknown') return 'unreachable';
+  if (viewer === 'none') return 'none';
   const { terminal } = await resolveSwitchTerminal(viewer.pid);
   const script =
     terminal === 'ghostty'

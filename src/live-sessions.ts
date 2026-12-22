@@ -332,6 +332,21 @@ export const backgroundForAttachTarget = <T extends { sessionId: string; attachI
 };
 
 /**
+ * The open viewer of a background session: `none` only when the report holds
+ * the session and no viewer of it; `unknown` when the session itself is not
+ * in the report (its registration was unreadable at that moment), since then
+ * a viewer could not have been tied to it either.
+ */
+export const viewerOf = (
+  live: readonly LiveSession[],
+  sessionId: string,
+): NonNullable<LiveSession['viewer']> | 'none' | 'unknown' => {
+  const rows = live.filter((s) => s.sessionId === sessionId && s.background);
+  if (rows.length === 0) return 'unknown';
+  return rows.find((s) => s.viewer)?.viewer ?? 'none';
+};
+
+/**
  * Tie each `claude attach` viewer (a process with a tty) to the background
  * session it shows. The first viewer found wins when a session has several:
  * each of them shows that same session, so any is a right tab.
