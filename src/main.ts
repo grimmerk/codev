@@ -210,7 +210,10 @@ if (!gotInstanceLock) {
     // window exists before that, but its first API calls would fail, so a
     // relaunch during startup shows nothing (normal mode shows the window
     // once startup is done anyway).
-    if (tray) showSwitcherWindow();
+    if (!tray) return;
+    const window = getSwitcherWindow();
+    if (window && window.isVisible() && !window.isFocused()) tellSwitcherOpened(window);
+    showSwitcherWindow();
   });
 }
 let lastUpdateStatus: Record<string, string> | null = null;
@@ -344,6 +347,18 @@ const saveSwitcherBounds = (window: BrowserWindow) => {
   }, 400);
 };
 
+/**
+ * The person asked for the window: a shortcut, the Dock icon, the tray, a
+ * second launch. The Sessions tab then starts in the scope Settings names
+ * (sessions-open-scope.ts). The page cannot see this by itself: in Normal
+ * mode the window mostly waits behind others, still visible, and bringing it
+ * forward looks there like a click on it or ⌘-Tab, which must keep the scope.
+ * Sent before the window shows, so the right rows are there at once. A page
+ * still loading misses it and needs none: it starts in that scope.
+ */
+const tellSwitcherOpened = (window: BrowserWindow) =>
+  window.webContents.send('switcher-opened');
+
 // ref: https://blog.logrocket.com/building-a-menu-bar-application-with-electron-and-react/
 // NOTE: setVisibleOnAllWorkspaces is needed ?
 const showSwitcherWindow = () => {
@@ -360,6 +375,8 @@ const showSwitcherWindow = () => {
   } else {
     window.setResizable(true);
   }
+  // Not when it is on screen already: a drag ends here too ('move').
+  if (!window.isVisible() || window.isMinimized()) tellSwitcherOpened(window);
   const target = window;
   const reveal = () => {
     if (target.isDestroyed()) return;
@@ -559,7 +576,12 @@ setSwitchKilledListener((message, opts) => {
   }
 });
 
+/** When the switcher last got the focus, and how long after it a Dock click may report itself. */
+let switcherFocusedAt = 0;
+const DOCK_FOCUS_MS = 500;
+
 const onFocus = (event: any) => {
+  switcherFocusedAt = Date.now();
   // Don't invalidate session cache on every focus - cache has 5s TTL
   const window = getSwitcherWindow();
   if (window) {
@@ -785,6 +807,8 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
 
   window.on('blur', onBlur);
   window.on('focus', onFocus);
+  // Back from the Dock, minimized until now.
+  window.on('restore', () => tellSwitcherOpened(window));
 
   // mainWindow.on('close', function (event) {
   //   console.log("mainWindow close");
@@ -864,6 +888,12 @@ app.on('activate', async () => {
   const window = getSwitcherWindow();
   if (window && !window.isVisible()) {
     showSwitcherWindow();
+  } else if (
+    window &&
+    // A Dock click focuses the window first and reports itself after.
+    (!window.isFocused() || Date.now() - switcherFocusedAt < DOCK_FOCUS_MS)
+  ) {
+    tellSwitcherOpened(window);
   }
 });
 
@@ -1492,6 +1522,7 @@ const trayToggleEvtHandler = async () => {
           if (isDebug) {
             console.log('is visible but unfocused, bringing to front');
           }
+          tellSwitcherOpened(window);
           if (appMode === 'normal') {
             app.focus({ steal: true });
           }
@@ -1924,6 +1955,7 @@ const trayToggleEvtHandler = async () => {
             app.focus({ steal: true });
           }
           leaveTerminalTab(window);
+          tellSwitcherOpened(window);
           window.show();
           window.focus();
         }
@@ -2377,6 +2409,7 @@ const trayToggleEvtHandler = async () => {
         app.focus({ steal: true });
       }
       openPalette(window, false);
+      tellSwitcherOpened(window);
       window.show();
       window.focus();
       return;

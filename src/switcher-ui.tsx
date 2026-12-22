@@ -884,6 +884,7 @@ function SwitcherApp() {
       setLiveOnly,
       setViewingListId,
       resetSelection,
+      viewingListId,
       viewingListIdRef,
       mode,
       modeRef,
