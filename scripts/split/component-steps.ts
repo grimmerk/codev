@@ -395,6 +395,7 @@ export const STEPS: Record<string, Step> = {
           'messagesRef',
           'inputRef',
         ],
+        typeImports: [`import type { Message } from './types';`],
         moves: [
           'currentConversationId',
           'conversations',

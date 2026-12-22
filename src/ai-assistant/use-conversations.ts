@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AIAssistantUIMode } from '../utility';
 import { firstAssistantMsg } from './constants';
-import type { Conversation } from './types';
+import type { Conversation, Message } from './types';
 
 /** What the hook reads from AIAssistantApp, as values of the current render. */
 interface ConversationsContext {

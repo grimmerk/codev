@@ -474,7 +474,19 @@ const generate = async (
         text: `import ${c.isTypeOnly ? 'type ' : ''}${parts.join(', ')} from '${from}';`,
       });
     }
-    return [...lines.map((l) => l.text), ...extra].join('\n');
+    // A type import of a module that is imported for types already joins it.
+    const out = lines.map((l) => l.text);
+    for (const x of extra) {
+      const m = /^import type \{ (.*) \} from (.*);$/.exec(x);
+      const at = m
+        ? out.findIndex(
+            (l) => l.startsWith('import type {') && l.endsWith(`from ${m[2]};`),
+          )
+        : -1;
+      if (m && at >= 0) out[at] = out[at].replace(' }', `, ${m[1]} }`);
+      else out.push(x);
+    }
+    return out.join('\n');
   };
 
   /** The one edit inside a slice: `import('./x')` types point one folder up. */
