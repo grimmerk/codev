@@ -82,10 +82,10 @@ describe('stepIndex', () => {
   });
 
   it('goes on from where a held session was: the next one is not skipped', () => {
-    // a b c, b answered and gone: c took place 1.
-    const held = followSelection(at(1, 'b'), now(1, ['a', 'c']));
-    expect(stepIndex(held, -1, 1, 2)).toBe(1);
-    expect(stepIndex(held, -1, -1, 2)).toBe(0);
+    // a b c d, b answered and gone: c took place 1.
+    const held = followSelection(at(1, 'b'), now(1, ['a', 'c', 'd']));
+    expect(stepIndex(held, -1, 1, 3)).toBe(1);
+    expect(stepIndex(held, -1, -1, 3)).toBe(0);
     expect(stepIndex(held, -1, 1, 1)).toBe(0);
     expect(stepIndex(held, -1, 1, 0)).toBe(-1);
   });
