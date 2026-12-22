@@ -15,10 +15,18 @@ on:
         description: 'Release notes. Leave empty to auto-read from CHANGELOG.md'
         type: string
         default: ''
+      runner:
+        description: 'arm64 macOS runner. Pick another one when a run fails with "The job was not acquired by Runner"'
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-26
+        default: macos-latest
 
 jobs:
   build-and-notarize:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
