@@ -93,7 +93,7 @@ What a record means is decided once for every view, in `src/cli/transcript-recor
 
 Under the items the page says "Working… <the newest call>" while a turn runs, or that the session waits for you. An open question is in the transcript only when a `PreToolUse` hook runs in that session (measured, same document, "When a question is in the transcript"); without one the page says only that the session waits for a permission prompt or a question.
 
-**The poll.** Every 4 s the page asks with the `key` it has. The key is a hash of the whole answer, so any new item, a status change or a grown tool run changes it, and an unchanged session answers 59 bytes. The file is not read when its size and time have not changed. Measured on 2026-12-23 on the ten largest real transcripts (152 to 276 MB), 60 items: 5 to 34 ms per read when the file grew, 0.03 ms when it did not, 5 to 38 KB sent. At most the last 16 MB is read. The page redraws only the items that changed, so a text selection and an opened tool run survive a poll.
+**The poll.** Every 4 s the page asks with the `key` it has. The key is a hash of the whole answer, so any new item, a status change or a grown tool run changes it, and an unchanged session answers 59 bytes. The file is not read when its size and time have not changed. Measured on 2026-12-23 on the ten largest real transcripts (152 to 276 MB), 60 items: 5 to 34 ms per read when the file grew (7 to 48 ms with a build running beside it), under 0.1 ms when it did not, 5 to 38 KB sent. At most the last 16 MB is read. The page redraws only the items that changed, so a text selection and an opened tool run survive a poll.
 
 ### Replying
 
