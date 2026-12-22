@@ -2171,7 +2171,9 @@ export const runSessionMain = (argv: string[]): number => {
       out: (l: string) => process.stdout.write(l + '\n'),
       err: (l: string) => process.stderr.write(l + '\n'),
     };
-    readBackgroundAgents(registryAccounts())
+    // Inside the chain, so that a registry that cannot be read is reported like any other failure.
+    Promise.resolve()
+      .then(() => readBackgroundAgents(registryAccounts()))
       .then((agents) =>
         runSessionCli(argv, {
           ...io,

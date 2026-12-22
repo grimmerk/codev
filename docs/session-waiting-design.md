@@ -12,6 +12,7 @@ Status: step 1, a CLI. No UI. Written 2026-12-23.
 - [6. The JSON, and adding kinds to it](#6-the-json-and-adding-kinds-to-it)
 - [7. Cost](#7-cost)
 - [8. Is it good enough for the UI?](#8-is-it-good-enough-for-the-ui)
+- [9. How other tools decide, and whether it would help here](#9-how-other-tools-decide-and-whether-it-would-help-here)
 
 ## 1. Summary
 
@@ -29,10 +30,10 @@ It reads files and asks Claude Code; it calls no model, uses no network of its o
 | Source | Says | Used for |
 |---|---|---|
 | The session's registration, `<config dir>/sessions/<pid>.json` | `status`: `busy`, `idle` or `waiting`; with `waiting`, `waitingFor` (`permission prompt`, `input needed`, …) | Leaving out a working session; kind `prompt` |
-| `claude agents --json`, once per account | `state` of a background session (`claude --bg`): `working`, `blocked`, `done`, … | Finding background sessions that need the user although their process is gone |
+| `claude agents --json`, once per account that has background jobs | `state` of a background session (`claude --bg`): `working`, `blocked`, `done`, … | Finding background sessions that need the user although their process is gone |
 | The end of the transcript (`src/cli/turn-end.ts`) | How the last turn ended: a message, an API error, an open tool call — and whether a prompt came after it | Everything else |
 
-**Background sessions with no process are listed by default.** Claude Code stops the process of a background session nobody looks at; the session stays in its agent view and a reply starts it again. `claude agents --json` lists the `working` and `blocked` ones without a process too. Leaving them out would hide most questions a background session asks once Claude Code has stopped it.
+**A blocked background session with no process is listed by default**, when its transcript shows what it waits for or only that it is blocked (`unsure`). Claude Code stops the process of a background session nobody looks at; the session stays in its agent view and a reply starts it again. `claude agents --json` lists the `working` and `blocked` ones without a process too. Leaving them out would hide most questions a background session asks once Claude Code has stopped it.
 
 **The supported command, not `jobs/<id>/state.json`.** That file also holds a one-line summary of what is needed, but Claude Code's documentation says the files are not a stable interface and names `claude agents --json` as the way to read the state. For the anchor account the command runs with `CLAUDE_CONFIG_DIR` unset. When it fails, the command warns on stderr and judges the running sessions by the other two sources.
 
@@ -53,7 +54,7 @@ In doubt it says no. A list with reports in it stops being read, so a missed que
 
 Measured on 2026-12-23 on the author's own transcripts (mostly Traditional Chinese). The texts and labels are private and are not in this repository; every sentence in the tests is invented.
 
-**Method.** One random end of turn per session, so that no chatty session dominates, `claude -p` runs left out. Each text got one of three labels from a written rubric: *asks*, *optional* (a soft offer, a greeting) or *nothing*. Only *asks* counts as right; *optional* counts as wrong. The rule was committed before each held-out sample was labelled, and the labellers did not see the rule or its answers. After sample C only the displayed sentence was changed; the answers on all 700 texts are the same.
+**Method.** One random end of turn per session, so that no chatty session dominates, `claude -p` runs left out. Each text got one of three labels from a written rubric: *asks*, *optional* (a soft offer, a greeting) or *nothing*. Only *asks* counts as right; *optional* counts as wrong. The rule was committed before each held-out sample was labelled, and the labellers did not see the rule or its answers. Edits after sample C changed the displayed sentence and closed cases found in review (quotes, `~~~` fences, questions with "why"); the answers on all 700 texts are the same as before them.
 
 | Sample | Texts | Asks | Rule says "asks" | Right | Found |
 |---|---|---|---|---|---|
@@ -110,3 +111,39 @@ As a list you open: yes, after some days of use. As a badge, a notification or a
 - What it lists is right about 94% of the time, and it shows the question itself, so a wrong item costs one glance. On the first real run, all 11 running sessions listed did ask something. Of the running sessions it left out, about 3 were waiting: one asked for something to be deleted, one for a small edit, one had asked before a later automatic turn.
 - Three things would come first. **A way to put an item away**: without it, a question that is no longer open stays at the top, because the longest wait comes first. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
 - In the app, the `Stop` hook could hand over the last message and spare reading the transcript.
+
+## 9. How other tools decide, and whether it would help here
+
+Seven open-source tools that manage agent sessions, their source read on 2026-12-23 (nothing installed or run). HAPI is AGPL and claude-control-room has no license: ideas only. No code was copied from any of them.
+
+| Tool | Reads the text? | Signals beyond the text |
+|---|---|---|
+| T3 Code (MIT) | No | Open approval and input requests, a subagent's included; a proposed plan; failed or finished runs not seen yet; background work that holds back "completed" |
+| Happy (MIT) | No | Open permission and question requests, and "ready" when a turn ends; no push while the user is looking at the app |
+| HAPI (AGPL) | No | Open requests; unread output since the user last looked |
+| Agent Deck (MIT) | A line that starts with `NEED:`, `QUESTION:` or `ASK:`, or one of the last two lines ends in `?` | What the terminal shows; whether the user has seen the session since it stopped; what started the turn (a person, another session, the system) |
+| claude-tracker (MIT) | The last paragraph ends in `?`; patterns and paragraph count can be set | The registration's `status` |
+| rex-agent (MIT) | Any `?` or "tell me / choose / confirm …", to find sessions that ask for nothing | States reported through the Rex terminal; "done" turns into "idle" after a day |
+| claude-control-room (no license) | The last three lines: a `?`, or an English phrase; polite closings left out | `status` and `waitingFor`; a permission hook that stores what each prompt asks |
+
+None of the text rules handles Chinese. The three MIT ones, rewritten with a full-width `？` added, on sample C:
+
+| Rule | Says "asks" | Right | Found |
+|---|---|---|---|
+| **This one** | 97 | **91 (93.8%)** | **83.5%** |
+| Agent Deck | 34 | 31 (91.2%) | 28.4% |
+| claude-tracker, last paragraph (its default) | 31 | 28 (90.3%) | 25.7% |
+| claude-tracker, last five paragraphs | 36 | 32 (88.9%) | 29.4% |
+| rex-agent (made for the opposite question) | 66 | 50 (75.8%) | 45.9% |
+
+**The other signals do not say whether a message asks.** Two could be read from the transcripts of sample C:
+
+- What started the turn. 34% of the turns a person started ended by asking, 47% of those another session started, 52% of those a finished background task started. That is no ground to answer differently.
+- Whether the turn set a wake-up or a monitor. 40% asked with one, 38% without.
+
+So the rule stays as measured. Four ideas are worth having for a later step:
+
+1. **A "seen" or "handled" mark** (Agent Deck, HAPI, T3 Code): the way to put an item away that § 8 asks for.
+2. **What started the turn**, for the buried question (§ 5): a turn started by a wake-up or another session does not answer what an earlier one asked, so the search could go past it. It needs its own measurement: the later turn may have settled the question.
+3. **A fixed line the session writes when it asks** (Agent Deck's `NEED:`). It would remove the guessing for sessions told to write it, but it is an instruction to every session, not something CodeV can decide.
+4. **The permission hook's record**, for a prompt raised by a subagent. CodeV already has such a hook for the notch pill (`docs/pill-permission-approval-design.md`). For the session's own prompts it is not needed: on Claude Code 2.1.356 the transcript already held the call while the prompt was open.

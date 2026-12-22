@@ -86,6 +86,7 @@ describe('readTurnEnd', () => {
       user('<local-command-stdout>Set effort to low</local-command-stdout>'),
       user('<bash-input>ls</bash-input>'),
       user('<system-reminder>date changed</system-reminder>', { isMeta: true }),
+      user('<system-reminder>date changed</system-reminder>'),
     ]) {
       expect(end(said('keep it?'), r)?.kind).toBe('text');
     }
@@ -106,6 +107,8 @@ describe('readTurnEnd', () => {
         turnOrigin: 'human',
       }),
       user('[Request interrupted by user]'),
+      user('<system-reminder>date changed</system-reminder>\nyes'),
+      user([{ type: 'image', source: {} }]),
       user('This session is being continued', { isCompactSummary: true }),
     ]) {
       expect(end(said('keep it?'), r)?.kind).toBe('open');

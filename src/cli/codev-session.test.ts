@@ -1486,8 +1486,11 @@ describe('codev session waiting', () => {
 
   it('bad usage is an error, an empty list is not', () => {
     expect(waiting('--ended', '0').code).toBe(2);
-    expect(waiting('--ended').code).toBe(2);
-    expect(waiting('x').code).toBe(2);
+    for (const bad of [['--ended'], ['x'], ['--limit', '1']]) {
+      const r = waiting(...bad);
+      expect(r).toMatchObject({ code: 2, stdout: '' });
+      expect(r.stderr).toContain('Usage:');
+    }
     for (const a of [main, work]) fs.rmSync(path.join(a.dir, 'sessions'), { recursive: true });
     expect(waiting('--pretty')).toMatchObject({ code: 0, stdout: 'No session is waiting for you' });
   });

@@ -43,14 +43,14 @@ const stripQuoted = (text: string, cut: string[]): string => {
   };
   return text
     .replace(/[\ue000-\uefff]/g, '')
-    .replace(/```[\s\S]*?(```|$)/g, (m) => m.replace(/[^\n]+/g, ''))
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, (m) => m.replace(/[^\n]+/g, ''))
     .replace(/^[ \t]*[>|].*$/gm, '')
     .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/https?:\/\/[^\s)）」]+/g, ' ')
     .replace(/`([^`\n]*)`/g, (_, code) => `\`${hole(code)}\``)
     .replace(
-      /「([^」\n]*)」|『([^』\n]*)』|“([^”\n]*)”/g,
-      (_, a, b, c) => `「${hole(a ?? b ?? c)}」`,
+      /「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|"[^"\n]*"/g,
+      (q) => `${q[0]}${hole(q.slice(1, -1))}${q.slice(-1)}`,
     )
     .replace(/[*_]{2,}/g, '');
 };
@@ -103,7 +103,7 @@ const HELPS_ANSWER =
 
 /** Says itself that no answer is needed, or that the question was somebody else's. */
 const NOT_ASKING =
-  /(他|她|他們|對方|客戶|同事|reviewer).{0,20}(問|想知道)|問(他|她|他們|對方)|為什麼|怎麼(回事|會)|\bwhy\b/i;
+  /(他|她|他們|對方|客戶|同事|reviewer).{0,20}(問|想知道)|問(他|她|他們|對方)|^\s*(為什麼|why\b)|怎麼(回事|會)|\b(he|she|they|customers?|clients?|reviewers?)\b.{0,20}\b(asks?|asked|wants? to know)\b/i;
 
 const DECIDE =
   '(?:決定|決策|定案|拍板|確認|同意|點頭|回覆|回答|選|裁決|批准|核准|核可|授權|答覆|處理|告訴我|OK\\b|ok\\b)';
@@ -156,8 +156,12 @@ export const findAsk = (message: string): Ask | null => {
     .map((text, number) => ({ text, number }))
     .filter((l) => l.text.trim());
   let first = lines.length;
-  for (let chars = 0; first > 0 && chars < TAIL_CHARS; first--)
-    chars += lines[first - 1].text.length;
+  for (let left = TAIL_CHARS; first > 0 && left > 0; first--) {
+    const l = lines[first - 1];
+    // Of one very long line, its end.
+    if (l.text.length > left) l.text = l.text.slice(-left);
+    left -= l.text.length;
+  }
   // Where the last run of list items starts: its questions are the message's last words together.
   let lastList = lines.length;
   while (lastList > 0 && LIST_MARK.test(lines[lastList - 1].text)) lastList--;

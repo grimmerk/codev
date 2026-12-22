@@ -55,7 +55,10 @@ const endsTheWait = (r: Json, parts: Json[]): boolean => {
       : parts
           .map((x) => (typeof x?.text === 'string' ? x.text : ''))
           .join('\n');
-  return !LOCAL_COMMAND.test(text);
+  // Only a reminder, marked `isMeta` or not, answers nothing; typed text after one does.
+  const own = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
+  if (text.trim() && !own.trim()) return false;
+  return !LOCAL_COMMAND.test(own);
 };
 
 /**

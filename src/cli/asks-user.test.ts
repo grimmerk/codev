@@ -15,6 +15,8 @@ describe('findAsk: a question put to the reader', () => {
     '你想保留舊的稅率欄位，還是直接刪掉？',
     '要不要順便更新文件？',
     '這樣可以嗎？',
+    '要我查一下為什麼變慢嗎？',
+    'Do you want to know why it was slow?',
     '要先合併嗎？',
     'Should I open the pull request now?',
     'Do you want the old column kept?',
@@ -44,6 +46,9 @@ describe('findAsk: a question put to the reader', () => {
   });
 
   it('gives the sentence as it was written, and its line', () => {
+    expect(ask('要我把 "old rate" 和『舊稅率』刪掉嗎？')).toBe(
+      '要我把 "old rate" 和『舊稅率』刪掉嗎？',
+    );
     const text = '做完了。\n\n**要我把 `a.ts` 的「舊稅率」刪掉嗎？**';
     expect(findAsk(text)).toEqual({
       question: '要我把 `a.ts` 的「舊稅率」刪掉嗎？',
@@ -99,6 +104,15 @@ describe('findAsk: not asking', () => {
     ['a block quote', '草稿：\n\n> Do you want a refund?'],
     ['code', '```sh\nread -p "要我刪除嗎？"\n```'],
     ['a table', '| 問題 | 答案 |\n|---|---|\n| 要我付稅嗎？ | 不用 |'],
+    [
+      'a question in plain quotes',
+      'The last line of the draft is "Do you want a refund?"',
+    ],
+    ['code between tildes', '~~~sh\nread -p "要我刪除嗎？"\n~~~'],
+    [
+      "somebody else's question in English",
+      'The reviewer asked if you want the old column kept?',
+    ],
     ['a question in a link', '見 https://example.com/search?you=1 的說明。'],
     ['waiting for something else', '等 CI 跑完我再回報。'],
   ])('%s', (_, last) => {
@@ -110,6 +124,10 @@ describe('findAsk: not asking', () => {
       findAsk(
         `要我先備份嗎？\n\n${'已經處理的項目，沒有問題。\n'.repeat(200)}`,
       ),
+    ).toBeNull();
+    // The same when it is one long line.
+    expect(
+      findAsk(`要我先備份嗎？${'已經處理的項目，沒有問題。'.repeat(200)}`),
     ).toBeNull();
     expect(findAsk('')).toBeNull();
   });
