@@ -32,10 +32,10 @@ export const pruneImports = (text: string, names: Set<string>): string => {
     if (!ts.isImportDeclaration(s) || !s.importClause) continue;
     const clause = s.importClause;
     const nb = clause.namedBindings;
-    if (nb && !ts.isNamedImports(nb)) continue;
+    if (nb && ts.isNamespaceImport(nb)) continue;
     const def =
       clause.name && !names.has(clause.name.text) ? clause.name.text : '';
-    const was = nb ? [...nb.elements] : [];
+    const was = nb ? [...(nb as ts.NamedImports).elements] : [];
     const keep = was.filter((e) => !names.has(e.name.text));
     if (keep.length === was.length && !!def === !!clause.name) continue;
     const spec = (s.moduleSpecifier as ts.StringLiteral).text;
