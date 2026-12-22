@@ -26,16 +26,52 @@ closes the view.
   first — the Bash command, the file path, the search pattern, the URL. Click a line
   to see the tool's input (pretty JSON) and its result; a failed call's line is red.
   Inputs and results are cut at 4,000 characters before they leave the main process.
-- **Hidden**: thinking blocks, sub-agent (sidechain) traffic, meta records, text the
-  harness wrote on the user's behalf (`<local-command-stdout>`, `<task-notification>`,
-  …) and `<system-reminder>` blocks. These are the rules `codev session view` uses
-  (`src/cli/session-transcript.ts`, counted on 150 real transcripts); the view calls
-  the same function, `messageFromRecord`.
+- **Edits as a diff**: an Edit or Write row ends in `+5 −1`, and opens to the change
+  as a coloured diff (from the patch Claude Code records with the result) instead of
+  the raw input.
+- **What was typed while a turn ran**: the user's own message, marked "sent while Claude
+  was working". It is not a `user` record but an `attachment` (`queued_command`).
+- **Progress messages** ("reading the config"): one quiet line each, between the tool
+  calls. They are `thinking` blocks of a record with `thinkingDisplay: "updates"`.
+- **A question with options** (AskUserQuestion): header, options, descriptions; after the
+  answer a ✓ on each chosen option, and typed text when the user wrote their own. See
+  "When a question is in the transcript" below. Showing only: it is answered in the session.
+- **Slash commands** as one line (`❯ /effort max`), their output under it.
+- **Messages from someone else** — a plugin, another session or a sub-agent, a finished
+  background task, a scheduled prompt — as one folded grey line with the sender named.
+  Never "You": only a record whose origin is `human`, or that has no origin (older
+  versions), is the user.
+- **Recap** lines, and where a turn was interrupted.
+- **Hidden**: thinking (also the readable thinking of older Claude Code versions, which
+  has no `thinkingDisplay`), sub-agent (sidechain) traffic, meta records such as a skill's
+  own text, and `<system-reminder>` blocks.
+
+What a record means is decided in one place, `piecesOfRecord` in
+`src/cli/transcript-record.ts` (its header has the counts over 217 real transcripts);
+this view and `codev session view` both use it and choose what to draw.
+
 - **Notes** in grey: where the conversation was compacted (the summary itself is not
   shown), and where a record was too large to read (see below).
 - **Find** (`⌘F`): matches the loaded messages and tool lines; `Enter` / `⇧Enter`
   move to the next / previous match. It searches only what is loaded — scroll up or
   press **Load earlier** to search further back.
+
+### When a question is in the transcript
+
+Measured on 2026-12-23 with throwaway sessions (Claude Code 2.1.356): Claude Code writes
+the question's `tool_use` record while the question is still open **only when a
+`PreToolUse` hook runs for it** (then within about a second). Without one, the record is
+written after the answer. A `PermissionRequest` hook alone does not change that.
+
+| Hooks in the session | In the transcript while the question is open |
+|---|---|
+| `PreToolUse` matching the tool (any command) | yes, about 1 s after it appears |
+| `PermissionRequest` only (what CodeV installs) | no, not in 20 s |
+| none | no, not in 90 s; it is written with the answer |
+
+So on a Mac with no such hook the view shows the question only after it was answered; the
+row's orange "needs attention" is then the only sign. Both hook events do receive the
+whole question in their input, so a CodeV hook could supply it (not built).
 
 ## Reading a transcript of any size
 
