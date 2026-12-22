@@ -15,10 +15,13 @@ export { findElement as theElement };
 export const elementsOf = (node: ReactNode): AnyElement[] =>
   findElements(node, () => true);
 
-/** The text a node renders, elements' own text only (no nested components). */
+/** The text a node renders: elements' own text, and what a Highlighter shows. */
 export const textOf = (node: ReactNode): string => {
   if (Array.isArray(node)) return node.map(textOf).join('');
-  if (isValidElement(node)) return textOf((node as AnyElement).props.children);
+  if (isValidElement(node)) {
+    const { textToHighlight, children } = (node as AnyElement).props;
+    return textToHighlight ?? textOf(children);
+  }
   return typeof node === 'string' || typeof node === 'number'
     ? String(node)
     : '';

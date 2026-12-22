@@ -95,4 +95,96 @@ export type GroupPrompt =
       },
     ],
   },
+  row: {
+    name: 'phase 4',
+    modules: {
+      [`${S}/session-row-context.ts`]:
+        'What the parts of a Sessions row read from the component: one typed object for all of them.',
+      [`${S}/SessionRow.tsx`]:
+        'One row of the Sessions list: the tick box of a saved list, the status dot, the title line and the lines under it.',
+      [`${S}/SessionRowDot.tsx`]:
+        'The status dot at the left of a Sessions row.',
+      [`${S}/SessionRowTitle.tsx`]:
+        'Star, title, project and branch: the left part of a Sessions row’s first line.',
+      [`${S}/SessionRowBadges.tsx`]:
+        'Pin and hide buttons, badges and the time: the right part of a Sessions row’s first line.',
+      [`${S}/SessionRowPrompts.tsx`]:
+        'The first and last prompt under a Sessions row’s title.',
+      [`${S}/SessionRowMatches.tsx`]:
+        'Why a Sessions row is a search result: the matching prompt, and the fields that matched off the row.',
+      [`${S}/SessionRowReply.tsx`]:
+        'The last line of a Sessions row: what blocks it, a list’s captured recap, or the last reply.',
+    },
+    contexts: {
+      rowContext: {
+        type: 'SessionRowContext',
+        file: `${S}/session-row-context.ts`,
+        types: {
+          identityUi: 'ReturnType<typeof useSessionIdentityUi>',
+          checklist: 'Checklist<SessionListMember> | null',
+          jumpableMatches: 'Record<string, FullTextSessionMatch> | null',
+          backgroundPidOf: '(s: any) => number | undefined',
+          searchSnippets: 'Record<string, SearchHit>',
+        },
+      },
+    },
+    units: [
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRow.tsx`,
+        name: 'SessionRow',
+        doc: 'The row itself; `index` is its place in the rows on screen.',
+        at: '<div data-session-index={index}',
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowDot.tsx`,
+        name: 'SessionRowDot',
+        doc: 'A fixed-width box, empty for a session that is not running.',
+        at: '<div // The dot centres on the title line (20px)',
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowTitle.tsx`,
+        name: 'SessionRowTitle',
+        doc: 'The project name stands in when the session has no title.',
+        at: "<div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}> {sessionMarks.pins",
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowBadges.tsx`,
+        name: 'SessionRowBadges',
+        doc: 'The two buttons are on the selected row only.',
+        at: "<div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}> {index === selectedSessionIndex",
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowPrompts.tsx`,
+        name: 'SessionRowPrompts',
+        doc: 'Null when no prompt is to be shown, so there is no empty line.',
+        at: '(() => { const promptLines = userPromptLines(',
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowMatches.tsx`,
+        name: 'SessionRowMatches',
+        doc: 'Null outside a search, and when the row already shows its match.',
+        at: '(() => { if (!isSearchingSessions) return null; // No main-side',
+        context: 'rowContext',
+      },
+      {
+        kind: 'jsx',
+        file: `${S}/SessionRowReply.tsx`,
+        name: 'SessionRowReply',
+        doc: 'One line, or null.',
+        at: '(() => { const blocked = session.isActive',
+        context: 'rowContext',
+      },
+    ],
+  },
 };

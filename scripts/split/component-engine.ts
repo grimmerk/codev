@@ -55,11 +55,16 @@ export interface JsxUnit extends UnitBase {
   guard?: string;
   at?: string;
   /**
-   * Pass the component's own bindings as one object, built once per render
-   * right before SwitcherApp's `return`, under this name. Names bound in a
-   * callback around the JSX (a row and its index) stay separate props.
+   * With `at`: the unit runs from that child to the one starting with this
+   * text, siblings in between included, and is wrapped in a fragment.
    */
-  contextVar?: string;
+  through?: string;
+  /**
+   * Take the component's own bindings from this context object of the pass
+   * instead of one prop each. Names bound in a callback around the JSX (a
+   * row and its index) stay separate props.
+   */
+  context?: string;
 }
 
 /** Statements of SwitcherApp that become the body of a hook or function. */
@@ -91,12 +96,28 @@ export interface EffectBodyUnit extends UnitBase {
 
 export type Unit = JsxUnit | StatementsUnit | EffectBodyUnit;
 
+export interface ContextSpec {
+  /** The interface's name, and the module it goes to. */
+  type: string;
+  file: string;
+  /** Type text for a field, where the inferred one reads badly. */
+  types?: Record<string, string>;
+}
+
 export interface Pass {
   name: string;
   /** Doc-comment sentence per new module. */
   modules: Record<string, string>;
   /** Exported types written by hand at the top of a module, for `types`. */
   declare?: Record<string, string>;
+  /**
+   * Typed objects, by name, built once per render right before
+   * SwitcherApp's `return`: one for all units that name it, so the parts of
+   * a row cannot disagree. The name is also the prop that carries it.
+   */
+  contexts?: Record<string, ContextSpec>;
+  /** Type text for a name in every unit of the pass. */
+  types?: Record<string, string>;
   units: Unit[];
 }
 
@@ -124,6 +145,9 @@ const load = (root: string, text: string): Ctx => {
     ts.sys,
     root,
   );
+  // The app compiles without strict null checks; the types written into the
+  // new modules say where null can be.
+  cfg.options.strictNullChecks = true;
   const srcPath = path.join(root, SOURCE);
   const host = ts.createCompilerHost(cfg.options, true);
   const read = host.getSourceFile.bind(host);
@@ -227,8 +251,11 @@ const calledArrow = (n: ts.Node): ts.ArrowFunction | null => {
 const isJsx = (n: ts.Node) =>
   ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n);
 
-const findJsx = (c: Ctx, u: JsxUnit): ts.Node => {
+/** The unit's node, or its first and last with everything in between. */
+const findJsx = (c: Ctx, u: JsxUnit): ts.Node[] => {
   const hits: ts.Node[] = [];
+  const startsWith = (n: ts.Node, text: string) =>
+    squash(n.getText()).startsWith(squash(text));
   const walk = (n: ts.Node) => {
     if (
       u.guard !== undefined &&
@@ -242,8 +269,8 @@ const findJsx = (c: Ctx, u: JsxUnit): ts.Node => {
     }
     if (
       u.at !== undefined &&
-      (isJsx(n) || calledArrow(n)) &&
-      squash(n.getText()).startsWith(squash(u.at))
+      (isJsx(n) || calledArrow(n) || (u.through && ts.isJsxExpression(n))) &&
+      startsWith(n, u.at)
     )
       hits.push(n);
     ts.forEachChild(n, walk);
@@ -251,7 +278,16 @@ const findJsx = (c: Ctx, u: JsxUnit): ts.Node => {
   walk(c.body);
   if (hits.length !== 1)
     fail(`${u.name}: ${hits.length} nodes match its selector, not 1`);
-  return hits[0];
+  if (u.through === undefined) return hits;
+  const parent = hits[0].parent;
+  if (!ts.isJsxElement(parent) && !ts.isJsxFragment(parent))
+    return fail(`${u.name}: its first node is not a child of an element`);
+  const kids = parent.children;
+  const from = kids.findIndex((k) => k === hits[0]);
+  const ends = kids.filter((k, i) => i >= from && startsWith(k, u.through!));
+  if (ends.length !== 1)
+    fail(`${u.name}: ${ends.length} siblings start with its last text, not 1`);
+  return kids.slice(from, kids.indexOf(ends[0]) + 1);
 };
 
 // --- what a piece of code reads --------------------------------------------
@@ -304,6 +340,8 @@ const readsOf = (
   who: string,
   nodes: readonly ts.Node[],
   localTypes: Set<string>,
+  /** Parts of `nodes` that another unit of the pass takes. */
+  skip: readonly ts.Node[] = [],
 ): Reads => {
   const captured = new Map<string, boolean>();
   const imports = new Set<string>();
@@ -346,7 +384,7 @@ const readsOf = (
                   d,
                   s.declarationList.declarations.map((x) => x.name),
                 )) ||
-              s === d,
+              (s as ts.Node) === d,
           ) ||
           (ts.isVariableDeclaration(d) &&
             c.body.statements.includes(d.parent.parent as ts.Statement));
@@ -361,6 +399,7 @@ const readsOf = (
     }
   };
   const walk = (n: ts.Node) => {
+    if (skip.includes(n)) return;
     if (ts.isIdentifier(n)) visit(n);
     ts.forEachChild(n, walk);
   };
@@ -369,7 +408,12 @@ const readsOf = (
 };
 
 /** The type of a captured name, as text, and the names that text uses. */
-const typeTextOf = (c: Ctx, u: Unit, name: string, at: ts.Node): string => {
+const typeTextOf = (
+  c: Ctx,
+  u: { name: string; types?: Record<string, string> },
+  name: string,
+  at: ts.Node,
+): string => {
   const given = u.types?.[name];
   if (given) return given;
   const sym = c.checker
@@ -380,7 +424,7 @@ const typeTextOf = (c: Ctx, u: Unit, name: string, at: ts.Node): string => {
   if (!sym) return fail(`${u.name}: ${name} is not in scope where it is read`);
   const d = sym.declarations![0];
   const t = c.checker.getTypeOfSymbolAtLocation(sym, d);
-  return c.checker.typeToString(
+  const text = c.checker.typeToString(
     t,
     undefined,
     ts.TypeFormatFlags.NoTruncation |
@@ -388,6 +432,8 @@ const typeTextOf = (c: Ctx, u: Unit, name: string, at: ts.Node): string => {
       ts.TypeFormatFlags.UseSingleQuotesForStringLiteralType |
       ts.TypeFormatFlags.WriteArrowStyleSignature,
   );
+  // An optional member may be left out; that says it already.
+  return text.replace(/(\?: [^;{}]*?) \| undefined;/g, '$1;');
 };
 
 // --- text ------------------------------------------------------------------
@@ -409,10 +455,23 @@ const shift = (block: string, by: number, who: string): string =>
     .join('\n');
 
 /** Tokens of a node, with JSX text's line breaks folded as JSX itself does. */
-const tokensOf = (n: ts.Node, sf: ts.SourceFile): string[] => {
+const HOLE = '\u0002';
+const tokensOf = (
+  n: ts.Node,
+  sf: ts.SourceFile,
+  holes: readonly ts.Node[] = [],
+): string[] => {
   const out: string[] = [];
   const walk = (m: ts.Node) => {
-    if (ts.isJsxText(m)) out.push(m.text.replace(/\s*\n\s*/g, '\n'));
+    // A called arrow goes with the braces around it.
+    const hole = holes.some(
+      (h) =>
+        h !== n && (h === m || (ts.isJsxExpression(m) && m.expression === h)),
+    );
+    // A comment, not a token: the text comparison covers it.
+    if (ts.isJSDoc(m)) return;
+    if (hole) out.push(HOLE);
+    else if (ts.isJsxText(m)) out.push(m.text.replace(/\s*\n\s*/g, '\n'));
     else {
       const kids = m.getChildren(sf);
       if (kids.length) kids.forEach(walk);
@@ -461,8 +520,12 @@ interface Planned {
   unit: Unit;
   /** Ranges cut from the source, and what stands there instead. */
   cuts: { range: [number, number]; text: string }[];
-  /** The context object to build before SwitcherApp's return, if any. */
-  beforeReturn: string;
+  /** The nodes a JSX unit takes; another unit's may be inside them. */
+  nodes: readonly ts.Node[];
+  /** True when that node is inside another unit's: its call stands there. */
+  nested: boolean;
+  /** The moved text is statements with their own return, not one element. */
+  isBlock: boolean;
   /** Moved text, dedented to stand in the new function. */
   moved: string;
   hoisted: string;
@@ -477,21 +540,88 @@ interface Planned {
 const pascal = (s: string) => s[0].toUpperCase() + s.slice(1);
 const paramType = (u: Unit) =>
   `${pascal(u.name)}${u.kind === 'jsx' ? 'Props' : 'Context'}`;
-const contextType = (u: Unit) => `${pascal(u.name)}Context`;
 
 const isEffect = (s: ts.Statement): boolean =>
   ts.isExpressionStatement(s) &&
   ts.isCallExpression(s.expression) &&
   ['useEffect', 'useLayoutEffect'].includes(s.expression.expression.getText());
 
-const planJsx = async (c: Ctx, u: JsxUnit): Promise<Planned> => {
-  let node = findJsx(c, u);
-  const arrow = calledArrow(node);
-  refuseMultilineTemplates([node], u.name);
-  const { captured, imports } = readsOf(c, u.name, [node], new Set());
+/** The context object a unit takes, if any. */
+const contextOf = (pass: Pass, u: Unit) => {
+  if (u.kind !== 'jsx' || !u.context) return null;
+  const spec = pass.contexts?.[u.context];
+  return spec
+    ? { name: u.context, ...spec }
+    : fail(`${u.name}: the pass has no ${u.context}`);
+};
+
+/** Is `name`, as read in `at`, bound inside `nodes`? */
+const boundInside = (
+  c: Ctx,
+  nodes: readonly ts.Node[],
+  at: ts.Node,
+  name: string,
+): boolean =>
+  !!c.checker
+    .getSymbolsInScope(at, ts.SymbolFlags.Value)
+    .find((s) => s.name === name)
+    ?.declarations?.some((d) => inside(d, nodes));
+
+/**
+ * Plan a JSX unit. `inner` are the planned units whose nodes are inside this
+ * one, already done: their calls replace them in the text that moves.
+ */
+const planJsx = (
+  c: Ctx,
+  u: JsxUnit,
+  pass: Pass,
+  inner: Planned[],
+  nested: boolean,
+): Planned => {
+  const found = findJsx(c, u);
+  const shared = contextOf(pass, u);
+  let node = found[0];
+  const last = found[found.length - 1];
+  const arrow = found.length === 1 ? calledArrow(node) : null;
+  refuseMultilineTemplates(found, u.name);
+  const { captured, imports } = readsOf(
+    c,
+    u.name,
+    found,
+    new Set(),
+    inner.flatMap((p) => p.nodes),
+  );
+  // What the inner calls pass on is read here now, unless it is bound here.
+  for (const p of inner) {
+    const byContext = contextOf(pass, p.unit);
+    if (byContext && byContext.name !== shared?.name)
+      fail(`${u.name}: passes ${byContext.name} on, so it must take it`);
+    for (const [n, top] of p.captured)
+      if (
+        (!byContext || !top) &&
+        (top || !boundInside(c, found, p.nodes[0], n))
+      )
+        captured.set(n, top);
+  }
   const names = [...captured];
+  // React keeps these two for itself: such a prop would never arrive.
+  for (const [n, top] of names)
+    if ((n === 'ref' || n === 'key') && !(shared && top))
+      fail(`${u.name}: reads ${n}, which cannot be a prop: give it a context`);
+  const types = { ...pass.types, ...shared?.types, ...u.types };
   const typeTexts: Record<string, string> = {};
-  for (const [n] of names) typeTexts[n] = typeTextOf(c, u, n, node);
+  for (const [n] of names)
+    typeTexts[n] = typeTextOf(c, { name: u.name, types }, n, node);
+
+  /** The source from `from` to `to`, with the inner units' calls in place. */
+  const textOf = (from: number, to: number): string => {
+    let out = c.text.slice(from, to);
+    const cuts = inner.flatMap((p) => p.cuts);
+    for (const x of cuts.sort((a, b) => b.range[0] - a.range[0]))
+      out =
+        out.slice(0, x.range[0] - from) + x.text + out.slice(x.range[1] - from);
+    return out;
+  };
 
   let moved: string;
   let range: [number, number];
@@ -499,14 +629,12 @@ const planJsx = async (c: Ctx, u: JsxUnit): Promise<Planned> => {
     if (!ts.isBlock(arrow.body))
       return fail(`${u.name}: its arrow has no block`);
     const stmts = arrow.body.statements;
-    const from = statementLines(c.text, stmts[0])[0];
-    const to = statementLines(c.text, stmts[stmts.length - 1])[1];
-    const block = c.text.slice(from, to);
-    moved = shift(
-      block,
-      indentOf(block.split('\n').find((l) => l.trim())!) - 2,
-      u.name,
+    const block = textOf(
+      statementLines(c.text, stmts[0])[0],
+      statementLines(c.text, stmts[stmts.length - 1])[1],
     );
+    const first = block.split('\n').find((l) => l.trim()) ?? '';
+    moved = shift(block, indentOf(first) - 2, u.name);
     // `{(() => …)()}` as a child: the braces go with it.
     if (
       ts.isJsxExpression(node.parent) &&
@@ -520,19 +648,21 @@ const planJsx = async (c: Ctx, u: JsxUnit): Promise<Planned> => {
     const lineStart = c.text.lastIndexOf('\n', from - 1) + 1;
     if (/\S/.test(c.text.slice(lineStart, from)))
       fail(`${u.name}: its JSX does not start a line (line ${lineOf(node)})`);
-    const block = c.text.slice(lineStart, node.getEnd());
-    moved = `${shift(block, indentOf(block) - 4, u.name)}\n`;
-    range = [from, node.getEnd()];
+    const block = textOf(lineStart, last.getEnd());
+    moved =
+      u.through === undefined
+        ? `${shift(block, indentOf(block) - 4, u.name)}\n`
+        : `    <>\n${shift(block, indentOf(block) - 6, u.name)}\n    </>\n`;
+    range = [from, last.getEnd()];
   }
 
   const attrs = names
-    .filter(([, top]) => !u.contextVar || !top)
+    .filter(([, top]) => !shared || !top)
     .map(([n]) => `${n}={${n}}`);
-  if (u.contextVar) attrs.push(`ctx={${u.contextVar}}`);
+  if (shared) attrs.push(`${shared.name}={${shared.name}}`);
   const lineStart = c.text.lastIndexOf('\n', range[0] - 1) + 1;
   const pad = indentOf(c.text.slice(lineStart));
-  const startsLine = !/\S/.test(c.text.slice(lineStart, range[0]));
-  const wrap = !startsLine;
+  const wrap = /\S/.test(c.text.slice(lineStart, range[0]));
   const at = wrap ? pad + 2 : pad;
   const one = `<${u.name}${attrs.map((a) => ` ${a}`).join('')} />`;
   const call =
@@ -540,19 +670,12 @@ const planJsx = async (c: Ctx, u: JsxUnit): Promise<Planned> => {
       ? one
       : `<${u.name}\n${attrs.map((a) => `${' '.repeat(at + 2)}${a}\n`).join('')}${' '.repeat(at)}/>`;
   const text = wrap ? `(\n${' '.repeat(at)}${call}\n${' '.repeat(pad)})` : call;
-  const ctxNames = names.filter(([, top]) => top).map(([n]) => n);
-  const beforeReturn = u.contextVar
-    ? `  const ${u.contextVar}: ${contextType(u)} = {\n${ctxNames.map((n) => `    ${n},\n`).join('')}  };\n`
-    : '';
-  if (
-    u.contextVar &&
-    c.body.statements.some((s) => boundNames(s).includes(u.contextVar!))
-  )
-    fail(`${u.name}: ${u.contextVar} is already bound in ${COMPONENT}`);
   return {
     unit: u,
     cuts: [{ range, text }],
-    beforeReturn,
+    nodes: found,
+    nested,
+    isBlock: !!arrow,
     moved,
     hoisted: '',
     captured: names,
@@ -601,7 +724,11 @@ const callOf = async (
   return `${shift(code.split('\n').slice(1, -2).join('\n'), 2 - pad, u.name)}\n`;
 };
 
-const planStatements = async (c: Ctx, u: StatementsUnit): Promise<Planned> => {
+const planStatements = async (
+  c: Ctx,
+  u: StatementsUnit,
+  pass: Pass,
+): Promise<Planned> => {
   const stmts = c.body.statements;
   const groups = u.ranges.map(([a, b]) => {
     const i0 = findStatement(stmts, a);
@@ -626,7 +753,13 @@ const planStatements = async (c: Ctx, u: StatementsUnit): Promise<Planned> => {
   );
   const names = [...captured];
   const typeTexts: Record<string, string> = {};
-  for (const [n] of names) typeTexts[n] = typeTextOf(c, u, n, c.body);
+  for (const [n] of names)
+    typeTexts[n] = typeTextOf(
+      c,
+      { name: u.name, types: { ...pass.types, ...u.types } },
+      n,
+      c.body,
+    );
   const bound = new Set(moved.filter((s) => !hoist.has(s)).flatMap(boundNames));
   const outside = readOutside(c, bound, moved);
   for (const n of u.alsoReturn ?? [])
@@ -677,7 +810,9 @@ const planStatements = async (c: Ctx, u: StatementsUnit): Promise<Planned> => {
   return {
     unit: u,
     cuts,
-    beforeReturn: '',
+    nodes: [],
+    nested: false,
+    isBlock: true,
     moved: chunks.join('\n'),
     hoisted,
     captured: names,
@@ -689,7 +824,11 @@ const planStatements = async (c: Ctx, u: StatementsUnit): Promise<Planned> => {
   };
 };
 
-const planEffectBody = async (c: Ctx, u: EffectBodyUnit): Promise<Planned> => {
+const planEffectBody = async (
+  c: Ctx,
+  u: EffectBodyUnit,
+  pass: Pass,
+): Promise<Planned> => {
   const eff =
     c.body.statements[findStatement(c.body.statements, `text:${u.effect}`)];
   const fn =
@@ -707,7 +846,13 @@ const planEffectBody = async (c: Ctx, u: EffectBodyUnit): Promise<Planned> => {
         fail(`${u.name}: reads ${n}, bound in the part that stays`);
   const names = [...captured];
   const typeTexts: Record<string, string> = {};
-  for (const [n] of names) typeTexts[n] = typeTextOf(c, u, n, c.body);
+  for (const [n] of names)
+    typeTexts[n] = typeTextOf(
+      c,
+      { name: u.name, types: { ...pass.types, ...u.types } },
+      n,
+      c.body,
+    );
   const range: [number, number] = [
     statementLines(c.text, moved[0])[0],
     statementLines(c.text, moved[moved.length - 1])[1],
@@ -726,7 +871,9 @@ const planEffectBody = async (c: Ctx, u: EffectBodyUnit): Promise<Planned> => {
         ),
       },
     ],
-    beforeReturn: '',
+    nodes: [],
+    nested: false,
+    isBlock: true,
     moved: shift(c.text.slice(...range), 2, u.name),
     hoisted: '',
     captured: names,
@@ -759,18 +906,40 @@ const checkEffectOrder = (c: Ctx, planned: Planned[]) => {
 };
 
 const plan = async (c: Ctx, pass: Pass): Promise<Planned[]> => {
-  const out: Planned[] = [];
-  for (const u of pass.units)
-    out.push(
-      u.kind === 'jsx'
-        ? await planJsx(c, u)
-        : u.kind === 'statements'
-          ? await planStatements(c, u)
-          : await planEffectBody(c, u),
+  const done = new Map<Unit, Planned>();
+  // JSX units may stand inside one another: the inner ones go first.
+  const jsx = pass.units
+    .filter((u): u is JsxUnit => u.kind === 'jsx')
+    .map((u) => ({ u, nodes: findJsx(c, u) }));
+  const size = (n: readonly ts.Node[]) => n[n.length - 1].end - n[0].pos;
+  const within = (a: readonly ts.Node[], b: readonly ts.Node[]) =>
+    size(a) < size(b) && a.every((n) => inside(n, b));
+  jsx.sort((a, b) => size(a.nodes) - size(b.nodes));
+  for (const { u, nodes } of jsx) {
+    const inner = jsx.filter(
+      (x) =>
+        within(x.nodes, nodes) &&
+        !jsx.some((y) => within(x.nodes, y.nodes) && within(y.nodes, nodes)),
     );
-  const cuts = out.flatMap((p) =>
-    p.cuts.map((x) => ({ ...x, who: p.unit.name })),
-  );
+    done.set(
+      u,
+      planJsx(
+        c,
+        u,
+        pass,
+        inner.map((x) => done.get(x.u)!),
+        jsx.some((x) => within(nodes, x.nodes)),
+      ),
+    );
+  }
+  for (const u of pass.units)
+    if (u.kind === 'statements') done.set(u, await planStatements(c, u, pass));
+    else if (u.kind === 'effect-body')
+      done.set(u, await planEffectBody(c, u, pass));
+  const out = pass.units.map((u) => done.get(u)!);
+  const cuts = out
+    .filter((p) => !p.nested)
+    .flatMap((p) => p.cuts.map((x) => ({ ...x, who: p.unit.name })));
   cuts.sort((a, b) => a.range[0] - b.range[0]);
   for (let i = 1; i < cuts.length; i++)
     if (cuts[i].range[0] < cuts[i - 1].range[1])
@@ -778,6 +947,19 @@ const plan = async (c: Ctx, pass: Pass): Promise<Planned[]> => {
         `${cuts[i].who} overlaps ${cuts[i - 1].who}: put them in two passes`,
       );
   checkEffectOrder(c, out);
+  return out;
+};
+
+/** A context's fields and types, in the order its units read them. */
+const contextFields = (
+  pass: Pass,
+  planned: Planned[],
+  name: string,
+): Map<string, string> => {
+  const out = new Map<string, string>();
+  for (const p of planned)
+    if (contextOf(pass, p.unit)?.name === name)
+      for (const [n, top] of p.captured) if (top) out.set(n, p.typeTexts[n]);
   return out;
 };
 
@@ -803,15 +985,18 @@ const typeNames = (text: string): Set<string> => {
     true,
   );
   const out = new Set<string>();
+  // `<T>(t: T) => T` names its own T.
+  const own = new Set<string>();
   const walk = (n: ts.Node) => {
+    if (ts.isTypeParameterDeclaration(n)) own.add(n.name.text);
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName))
       out.add(n.typeName.text);
     if (ts.isTypeQueryNode(n) && ts.isIdentifier(n.exprName))
-      fail(`type text needs a value: ${text}`);
+      out.add(n.exprName.text);
     ts.forEachChild(n, walk);
   };
   walk(sf);
-  return out;
+  return new Set([...out].filter((n) => !own.has(n)));
 };
 
 /** The type texts inside hand-written `export type X = …;` declarations. */
@@ -896,7 +1081,7 @@ const isGlobalType = (c: Ctx, name: string): boolean =>
         !s.declarations?.some((d) => ts.isImportSpecifier(d)),
     );
 
-const functionText = (p: Planned): string => {
+const functionText = (p: Planned, pass: Pass): string => {
   const u = p.unit;
   const destructure = (names: string[], from: string): string => {
     if (!names.length) return '';
@@ -908,16 +1093,14 @@ const functionText = (p: Planned): string => {
   const names = p.captured.map(([n]) => n);
   const doc = `/** ${u.doc} */\n`;
   if (u.kind === 'jsx') {
-    const own = p.captured.filter(([, t]) => !t).map(([n]) => n);
-    const top = p.captured.filter(([, t]) => t).map(([n]) => n);
-    const head = u.contextVar
-      ? destructure([...own, 'ctx'], 'props') + destructure(top, 'ctx')
-      : destructure(names, 'props');
-    const param = names.length ? `props: ${paramType(u)}` : '';
-    // A called arrow's block already returns; an element is returned here.
-    const isBlock =
-      !/^\s*(<|\/\/|\/\*)/.test(p.moved) || /\n {2}return\b/.test(p.moved);
-    const body = isBlock ? p.moved : `  return (\n${p.moved}  );\n`;
+    const shared = contextOf(pass, u);
+    const own = p.captured.filter(([, t]) => !shared || !t).map(([n]) => n);
+    const top = p.captured.filter(([, t]) => shared && t).map(([n]) => n);
+    const head =
+      destructure(shared ? [...own, shared.name] : own, 'props') +
+      (shared ? destructure(top, shared.name) : '');
+    const param = head ? `props: ${paramType(u)}` : '';
+    const body = p.isBlock ? p.moved : `  return (\n${p.moved}  );\n`;
     return `${doc}export const ${u.name} = (${param}) => {\n${head}${head ? '\n' : ''}${body}};\n`;
   }
   const head = destructure(names, 'ctx');
@@ -933,25 +1116,22 @@ const functionText = (p: Planned): string => {
   return `${doc}export const ${u.name} = (${param}) => {\n${head}${head ? '\n' : ''}${p.moved}${ret}};\n`;
 };
 
-const typesText = (p: Planned): string => {
+const typesText = (p: Planned, pass: Pass): string => {
   const u = p.unit;
   const field = ([n]: [string, boolean]) => `  ${n}: ${p.typeTexts[n]};\n`;
-  if (!p.captured.length) return p.hoisted;
+  const shared = contextOf(pass, u);
+  if (!p.captured.length && !shared) return p.hoisted;
   const decl = (name: string, doc: string, fields: string) =>
     `/** ${doc} */\nexport interface ${name} {\n${fields}}\n`;
   const from = `What ${u.name} reads from one render of ${COMPONENT}.`;
-  if (u.kind === 'jsx' && u.contextVar) {
+  if (shared) {
     const own = p.captured.filter(([, t]) => !t);
-    const top = p.captured.filter(([, t]) => t);
-    return (
-      p.hoisted +
-      decl(contextType(u), from, top.map(field).join('')) +
-      '\n' +
-      decl(
-        paramType(u),
-        `One of its places, and the context they share.`,
-        own.map(field).join('') + `  ctx: ${contextType(u)};\n`,
-      )
+    return decl(
+      paramType(u),
+      own.length
+        ? 'What it is rendered for, and what its siblings share.'
+        : `Everything ${u.name} reads, in one object.`,
+      `${own.map(field).join('')}  ${shared.name}: ${shared.type};\n`,
     );
   }
   return p.hoisted + decl(paramType(u), from, p.captured.map(field).join(''));
@@ -979,6 +1159,51 @@ const wrapWords = (s: string, width: number): string[] => {
   return out;
 };
 
+/** The import a type name needs in `file`; null when it is global or local. */
+const typeImport = (c: Ctx, src: Map<string, Imp>, n: string, file: string) => {
+  const type = { name: n, as: n, type: true, isDefault: false };
+  if (REACT_TYPES.has(n)) return { ...type, spec: 'react' };
+  const known = src.get(n);
+  if (known)
+    return { ...known, type: true, spec: rebase(known.spec, SOURCE, file) };
+  const mod = declaringModule(c, n);
+  if (mod === file) return null;
+  if (mod) return { ...type, spec: specOf(mod, file) };
+  return isGlobalType(c, n) ? null : fail(`${file}: where is the type ${n}?`);
+};
+
+/** How `file` imports the module `mod` (both relative to the root). */
+const specOf = (mod: string, file: string) =>
+  rebase(
+    `./${path.posix.relative('src', mod).replace(/\.tsx?$/, '')}`,
+    SOURCE,
+    file,
+  );
+
+const importLines = (wanted: Iterable<Imp>): string => {
+  const all = [...wanted];
+  const lines: string[] = [];
+  const rank = (s: string) =>
+    s === 'react' ? 0 : !s.startsWith('.') ? 1 : s.startsWith('..') ? 2 : 3;
+  const specs = [...new Set(all.map((i) => i.spec))];
+  specs.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  for (const spec of specs)
+    for (const type of [false, true]) {
+      const is = all.filter((i) => i.spec === spec && i.type === type);
+      if (!is.length) continue;
+      const def = is.find((i) => i.isDefault);
+      const named = is
+        .filter((i) => !i.isDefault)
+        .map((i) => (i.name === i.as ? i.name : `${i.name} as ${i.as}`))
+        .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      const clause = [def?.as, named.length ? `{ ${named.join(', ')} }` : '']
+        .filter(Boolean)
+        .join(', ');
+      lines.push(`import ${type ? 'type ' : ''}${clause} from '${spec}';\n`);
+    }
+  return lines.join('');
+};
+
 /** Text of each new module. */
 const moduleTexts = async (
   c: Ctx,
@@ -987,110 +1212,97 @@ const moduleTexts = async (
 ): Promise<Map<string, string>> => {
   const out = new Map<string, string>();
   const src = sourceImports(c.sf);
-  for (const file of new Set(planned.map((p) => p.unit.file))) {
+  const contexts = Object.entries(pass.contexts ?? {});
+  const files = new Set(planned.map((p) => p.unit.file));
+  for (const [, spec] of contexts) files.add(spec.file);
+  for (const file of files) {
     const mine = planned.filter((p) => p.unit.file === file);
     if (!pass.modules[file]) fail(`${file} has no purpose line in the pass`);
     const wanted = new Map<string, Imp>();
-    const local = new Set<string>();
-    const declared = pass.declare?.[file] ?? '';
-    for (const m of declared.matchAll(/^export (?:type|interface) (\w+)/gm))
-      local.add(m[1]);
-    for (const p of mine) {
-      const u = p.unit;
-      local.add(u.name).add(paramType(u)).add(contextType(u));
-      for (const m of p.hoisted.matchAll(/^export type (\w+)/gm))
+    const declared = (pass.declare?.[file] ?? '').trim();
+    const local = new Set(
+      mine.flatMap((p) => [p.unit.name, paramType(p.unit)]),
+    );
+    for (const t of [declared, ...mine.map((p) => p.hoisted)])
+      for (const m of t.matchAll(/^export (?:type|interface) (\w+)/gm))
         local.add(m[1]);
-    }
+    const texts = declaredTypeTexts(declared);
     for (const p of mine) {
       for (const n of p.imports) {
         const i = src.get(n)!;
         wanted.set(n, { ...i, spec: rebase(i.spec, SOURCE, file) });
       }
-      const texts = Object.values(p.typeTexts);
-      // The types a hand-written declaration names are imported with them.
-      if (p === mine[0]) texts.push(...declaredTypeTexts(declared));
-      for (const t of texts)
-        for (const n of typeNames(t)) {
-          if (wanted.has(n) || local.has(n)) continue;
-          const i = src.get(n);
-          if (REACT_TYPES.has(n))
-            wanted.set(n, {
-              name: n,
-              as: n,
-              type: true,
-              spec: 'react',
-              isDefault: false,
-            });
-          else if (i)
-            wanted.set(n, {
-              ...i,
-              type: true,
-              spec: rebase(i.spec, SOURCE, file),
-            });
-          else {
-            const mod = declaringModule(c, n);
-            if (mod === file) continue;
-            if (mod)
-              wanted.set(n, {
-                name: n,
-                as: n,
-                type: true,
-                isDefault: false,
-                spec: rebase(
-                  `./${path.posix.relative('src', mod).replace(/\.tsx?$/, '')}`,
-                  SOURCE,
-                  file,
-                ),
-              });
-            else if (!isGlobalType(c, n))
-              fail(`${p.unit.name}: where is the type ${n}?`);
-          }
-        }
+      const shared = contextOf(pass, p.unit);
+      for (const [n, top] of p.captured)
+        if (!shared || !top) texts.push(p.typeTexts[n]);
+      if (shared && shared.file !== file)
+        wanted.set(shared.type, {
+          name: shared.type,
+          as: shared.type,
+          type: true,
+          isDefault: false,
+          spec: specOf(shared.file, file),
+        });
+      // The components whose calls stand inside this one's code.
+      for (const q of planned)
+        if (q !== p && q.nested && q.unit.file !== file && callsIt(p, q))
+          wanted.set(q.unit.name, {
+            name: q.unit.name,
+            as: q.unit.name,
+            type: false,
+            isDefault: false,
+            spec: specOf(q.unit.file, file),
+          });
     }
-    const lines: string[] = [];
-    const specs = [...new Set([...wanted.values()].map((i) => i.spec))];
-    const rank = (s: string) =>
-      s === 'react' ? 0 : !s.startsWith('.') ? 1 : s.startsWith('..') ? 2 : 3;
-    specs.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
-    for (const spec of specs)
-      for (const type of [false, true]) {
-        const is = [...wanted.values()].filter(
-          (i) => i.spec === spec && i.type === type,
-        );
-        if (!is.length) continue;
-        const def = is.find((i) => i.isDefault);
-        const named = is
-          .filter((i) => !i.isDefault)
-          .map((i) => (i.name === i.as ? i.name : `${i.name} as ${i.as}`))
-          .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-        const clause = [def?.as, named.length ? `{ ${named.join(', ')} }` : '']
-          .filter(Boolean)
-          .join(', ');
-        lines.push(`import ${type ? 'type ' : ''}${clause} from '${spec}';`);
-      }
+    let contextDecl = '';
+    for (const [name, spec] of contexts) {
+      if (spec.file !== file) continue;
+      const fields = contextFields(pass, planned, name);
+      local.add(spec.type);
+      texts.push(...fields.values());
+      contextDecl += `/** Built once per render of ${COMPONENT}. */\nexport interface ${spec.type} {\n${[...fields].map(([n, t]) => `  ${n}: ${t};\n`).join('')}}\n\n`;
+    }
+    for (const n of texts.flatMap((t) => [...typeNames(t)])) {
+      if (wanted.has(n) || local.has(n)) continue;
+      const i = typeImport(c, src, n, file);
+      if (i) wanted.set(n, i);
+    }
     // Only the generated lines go through Prettier; moved code does not.
     const head = await prettier(
       c.root,
-      `${header(pass.modules[file], pass)}\n${lines.join('\n')}\n\n${declared ? `${declared.trim()}\n\n` : ''}${mine.map(typesText).join('\n')}`,
+      [
+        `${header(pass.modules[file], pass)}\n${importLines(wanted.values())}`,
+        declared,
+        contextDecl,
+        ...mine.map((p) => typesText(p, pass)),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       file,
     );
-    out.set(file, `${head}\n${mine.map(functionText).join('\n')}`);
+    out.set(file, [head, ...mine.map((p) => functionText(p, pass))].join('\n'));
   }
   return out;
 };
 
-const newSource = (c: Ctx, planned: Planned[]): string => {
-  const cuts = planned.flatMap((p) => p.cuts);
-  const before = planned
-    .map((p) => p.beforeReturn)
-    .filter(Boolean)
-    .join('');
-  if (before) {
+/** Does the text of `p` hold the call of the nested unit `q`? */
+const callsIt = (p: Planned, q: Planned) =>
+  new RegExp(`<${q.unit.name}[\\s/]`).test(p.moved);
+
+const newSource = (c: Ctx, pass: Pass, planned: Planned[]): string => {
+  const cuts = planned.filter((p) => !p.nested).flatMap((p) => p.cuts);
+  for (const [name, { type }] of Object.entries(pass.contexts ?? {})) {
+    if (c.body.statements.some((s) => boundNames(s).includes(name)))
+      fail(`${name} is already bound in ${COMPONENT}`);
     const ret = c.body.statements[c.body.statements.length - 1];
     if (!ts.isReturnStatement(ret))
       fail(`${COMPONENT} does not end in a return`);
     const at = statementLines(c.text, ret)[0];
-    cuts.push({ range: [at, at], text: `${before}\n` });
+    const fields = [...contextFields(pass, planned, name).keys()];
+    cuts.push({
+      range: [at, at],
+      text: `  const ${name}: ${type} = {\n${fields.map((n) => `    ${n},\n`).join('')}  };\n\n`,
+    });
   }
   let out = c.text;
   for (const x of cuts.sort((a, b) => b.range[0] - a.range[0]))
@@ -1098,22 +1310,24 @@ const newSource = (c: Ctx, planned: Planned[]): string => {
   return out;
 };
 
-const callImports = (planned: Planned[]): string => {
-  const files = [...new Set(planned.map((p) => p.unit.file))];
-  return files
-    .map((f) => {
-      const mine = planned.filter((p) => p.unit.file === f);
-      const spec = `./${path.posix.relative('src', f).replace(/\.tsx?$/, '')}`;
-      const names = mine.map((p) => p.unit.name);
-      for (const p of mine)
-        if (p.unit.kind === 'jsx' && p.unit.contextVar)
-          names.push(`type ${contextType(p.unit)}`);
-      const one = `import { ${names.join(', ')} } from '${spec}';\n`;
-      return one.length <= 81
-        ? one
-        : `import {\n${names.map((n) => `  ${n},\n`).join('')}} from '${spec}';\n`;
-    })
-    .join('');
+const callImports = (pass: Pass, planned: Planned[]): string => {
+  const called = planned.filter((p) => !p.nested);
+  const files = [...new Set(called.map((p) => p.unit.file))];
+  const lines = files.map((f) => {
+    const names = called
+      .filter((p) => p.unit.file === f)
+      .map((p) => p.unit.name);
+    for (const { type, file } of Object.values(pass.contexts ?? {}))
+      if (file === f) names.push(`type ${type}`);
+    const one = `import { ${names.join(', ')} } from '${specOf(f, SOURCE)}';\n`;
+    return one.length <= 81
+      ? one
+      : `import {\n${names.map((n) => `  ${n},\n`).join('')}} from '${specOf(f, SOURCE)}';\n`;
+  });
+  for (const { type, file } of Object.values(pass.contexts ?? {}))
+    if (!files.includes(file))
+      lines.push(`import type { ${type} } from '${specOf(file, SOURCE)}';\n`);
+  return lines.join('');
 };
 
 /** Everything a pass writes, computed from `text` and nothing else. */
@@ -1121,7 +1335,7 @@ const derive = async (root: string, pass: Pass, text: string) => {
   const c = load(root, text);
   const planned = await plan(c, pass);
   const modules = await moduleTexts(c, pass, planned);
-  const replaced = newSource(c, planned);
+  const replaced = newSource(c, pass, planned);
   const was = usedIdentifiers(text);
   const now = usedIdentifiers(replaced);
   const imported = new Set(sourceImports(c.sf).keys());
@@ -1138,7 +1352,7 @@ const derive = async (root: string, pass: Pass, text: string) => {
   );
   const last = sf.statements.filter(ts.isImportDeclaration).pop()!;
   const at = out.indexOf('\n', last.getEnd()) + 1;
-  out = out.slice(0, at) + callImports(planned) + out.slice(at);
+  out = out.slice(0, at) + callImports(pass, planned) + out.slice(at);
   checkTokens(c, planned, modules);
   return { planned, modules, out, dropped };
 };
@@ -1166,18 +1380,28 @@ const checkTokens = (
     const all = tokensOf(sf, sf).join('\u0001');
     for (const p of planned) {
       if (p.unit.file !== file) continue;
-      for (const n of movedNodes(c, p.unit))
-        if (!all.includes(tokensOf(n, c.sf).join('\u0001')))
-          fail(`${p.unit.name}: tokens changed (line ${lineOf(n)})`);
+      // Another unit's node inside this one was replaced by its call: the
+      // tokens on either side of it must still be here, in order.
+      const inner = planned.flatMap((q) => (q !== p ? q.nodes : []));
+      for (const n of movedNodes(c, p.unit)) {
+        let from = 0;
+        for (const part of tokensOf(n, c.sf, inner)
+          .join('\u0001')
+          .split(HOLE)) {
+          const i = all.indexOf(part, from);
+          if (i < 0) fail(`${p.unit.name}: tokens changed (line ${lineOf(n)})`);
+          from = i + part.length;
+        }
+      }
     }
   }
 };
 
 const movedNodes = (c: Ctx, u: Unit): ts.Node[] => {
   if (u.kind === 'jsx') {
-    const n = findJsx(c, u);
-    const f = calledArrow(n);
-    return f ? [...(f.body as ts.Block).statements] : [n];
+    const found = findJsx(c, u);
+    const f = found.length === 1 ? calledArrow(found[0]) : null;
+    return f ? [...(f.body as ts.Block).statements] : [...found];
   }
   const stmts = c.body.statements;
   if (u.kind === 'effect-body') {
