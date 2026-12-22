@@ -260,7 +260,8 @@ Waiting (waiting): the running sessions of every account, and the background
   sessions Claude Code reports as blocked (their process may be gone: a reply
   starts it again). --ended <days> adds the sessions that ended with a question
   and did something in the last <days> days. One that is working, or that got a
-  prompt since, is not listed. Read-only; no model and no network.
+  prompt since, is not listed. Read-only; no model call, and
+  no network of its own.
   Each item has kind, session, text (what is asked, one line), context (the
   text around it), since, waitedSeconds, and detail (what only that kind has).
   kind:
@@ -1340,19 +1341,16 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             }
             for (const { s, w, background } of found) {
               const where = background ? (s.live ? 'background' : 'background, asleep') : s.live ? '' : 'ended';
-              out(
-                [
-                  w.since ? describeAge(now - w.since) : 'time unknown',
-                  w.kind,
-                  clip(s.title || '(no title)', 60),
-                  s.accountLabel,
-                  tildify(s.project),
-                  where,
-                  s.sessionId.slice(0, 8),
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
-              );
+              const header = [
+                w.since ? describeAge(now - w.since) : 'time unknown',
+                w.kind,
+                clip(s.title || '(no title)', 60),
+                s.accountLabel,
+                tildify(s.project),
+                where,
+                s.sessionId.slice(0, 8),
+              ];
+              out(printable(header.filter(Boolean).join(' · ')));
               out(`  ▸ ${printable(w.text)}`);
               if (w.context.trim() !== w.text) {
                 for (const l of w.context.split('\n').filter((x) => x.trim())) out(`    ${printable(l)}`);

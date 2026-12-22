@@ -22,7 +22,7 @@ codev session waiting --pretty            # running sessions of every account, l
 codev session waiting --ended 3 --pretty  # and the ones that ended with a question in the last 3 days
 ```
 
-It reads files and asks Claude Code; it calls no model, uses no network and changes nothing.
+It reads files and asks Claude Code; it calls no model, uses no network of its own and changes nothing.
 
 ## 2. Where the answer comes from
 
