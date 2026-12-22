@@ -58,7 +58,7 @@ export const plainSearchJump = (
 const PROMPT_TIME_SLACK_MS = 60_000;
 
 /**
- * The user message a prompt-time jump lands on: the one nearest `at`, within
+ * The prompt (or slash command) a prompt-time jump lands on: the one nearest `at`, within
  * a minute (history.jsonl and the transcript stamp the same prompt a few
  * milliseconds apart). Null when none is that close in what is loaded. Pure.
  */
@@ -69,7 +69,8 @@ export const itemAtTime = (
   let best: string | null = null;
   let bestGap = PROMPT_TIME_SLACK_MS + 1;
   for (const i of items) {
-    if (i.kind !== 'user') continue;
+    // What the user sent: a message, or a slash command.
+    if (i.kind !== 'user' && i.kind !== 'command') continue;
     const t = Date.parse(i.timestamp);
     if (!Number.isFinite(t)) continue;
     const gap = Math.abs(t - at);
@@ -304,9 +305,8 @@ export const jumpNeedsEarlier = (jump: JumpTo, loaded: LoadedPages): boolean => 
  * there is nowhere to jump, and the oldest loaded message is not the match,
  * so the view says so instead. Otherwise the item at or before the line (the
  * first one when the line comes before every item the view shows), or, by
- * time, the user message within a minute: null when the view does not show
- * that prompt (one queued while Claude was busy), and the view stays at the
- * end. Pure.
+ * time, the prompt within a minute: null when the view does not show it,
+ * and the view stays at the end. Pure.
  */
 export const jumpLanding = (jump: JumpTo, loaded: LoadedPages): { id: string | null; notLoaded: boolean } => {
   if (jumpNeedsEarlier(jump, loaded)) return { id: null, notLoaded: true };

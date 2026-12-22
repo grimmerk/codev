@@ -47,7 +47,7 @@ closes the view.
   own text, and `<system-reminder>` blocks.
 
 What a record means is decided in one place, `piecesOfRecord` in
-`src/cli/transcript-record.ts` (its header has the counts over 217 real transcripts);
+`src/cli/transcript-record.ts` (its header has the counts over 222 real transcripts);
 this view and `codev session view` both use it and choose what to draw.
 
 - **Notes** in grey: where the conversation was compacted (the summary itself is not

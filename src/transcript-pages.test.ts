@@ -106,6 +106,16 @@ describe('itemsFromRecord', () => {
     expect(res.results).toEqual({ toolu_1: { text: 'clean', isError: true } });
   });
 
+  it('cuts a huge question, and its answer still meets it', () => {
+    const long = 'why '.repeat(5000);
+    const questions = [{ question: long, header: 'h', multiSelect: false, options: [{ label: 'Yes', description: long }] }];
+    const [q] = itemsFromRecord(JSON.parse(toolUse('q', 'AskUserQuestion', { questions })), 0).items;
+    if (q.kind !== 'question') throw new Error(q.kind);
+    expect(JSON.stringify(q).length).toBeLessThan(9000);
+    const answered = { ...JSON.parse(toolResult('q', 'ok')), toolUseResult: { questions, answers: { [long]: 'Yes' } } };
+    expect(itemsFromRecord(answered, 9).results.q.answers?.[q.questions[0].question]).toBe('Yes');
+  });
+
   it('shows a prompt typed mid-turn once, where it was read, though the queue logs it too', () => {
     const file = path.join(dir, 'queued.jsonl');
     const prompt = 'also check the tests';
