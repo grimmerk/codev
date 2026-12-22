@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 to 5c are done (§11.3 to §11.9); the names in the rest of phase 5 and in phase 6 are proposals:
+Later phases, one PR each. Phases 2 to 5d are done (§11.3 to §11.10); phase 6 is next:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -156,6 +156,7 @@ Later phases, one PR each. Phases 2 to 5c are done (§11.3 to §11.9); the names
 | 5b (**done 2026-12-23**, §11.8) | `src/switcher/use-session-marks.ts`, `use-lists-notice.ts` (+ tests) | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
 | 5c (**done 2026-12-23**, §11.9) | `src/switcher/use-session-lists.ts`, `use-list-checklist.ts` (+ tests) | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5c (**done 2026-12-23**, §11.9) | `src/switcher/use-live-scope.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
+| 5d (**done 2026-12-23**, §11.10) | `src/switcher/use-row-selection.ts`, `row-actions.ts`, `use-command-palette.ts`, `use-keyboard-layers.ts`, `command-context.ts` (+ tests) | Selection and the open row, what a row does, the palette, who owns the keyboard | not in the first plan | After the hooks whose values they read |
 | 6 | `src/switcher/use-switcher-ipc.ts` | The mount-once listeners | 2598–2967 | Last: see §5.4 |
 | 6 | stays in `switcher-ui.tsx` | `SwitcherApp` as composition: mode, window, hooks wired together, layout | — | Target: under ~1,000 lines |
 
@@ -594,6 +595,36 @@ Nothing in this list changed: `ctx` is built in the render the callback was made
 | The load effect and the store's push | first render; unsubscribed at unmount | `listsPushSeenRef` and setters |
 | The effect that leaves a deleted list | after a render that changed the lists or the open list | That render's values |
 | The fetch of a scope's missing rows | after a render that changed the list, the live report or the rows | That render's `viewingList`, also in its answer; dropped when `extraScopeKeyRef` moved on |
+
+### 11.10 Phase 5d (2026-12-23): selection, row actions, palette
+
+`yarn split:switcher-ui commands`. `src/switcher-ui.tsx`: 2,548 → 2,110 lines.
+
+| Function | File in `src/switcher/` | State · refs · effects | Reads |
+| --- | --- | --- | --- |
+| `useRowSelection` | `use-row-selection.ts` | 3 · 7 · 5 | 3 names |
+| `useWaitingReanchor` | same | 0 · 2 · 2 | 6 names |
+| `createRowActions` | `row-actions.ts` | — | 20 names |
+| `useCommandPalette` | `use-command-palette.ts` | 3 · 2 · 0 | 4 names |
+| `useKeyboardLayers` | `use-keyboard-layers.ts` | 0 · 2 · 1 | 10 names |
+| `buildCommandState`, `createCommandActions` | `command-context.ts` | — | 14 and 21 names |
+
+**Which render's values each callback sees.**
+
+| Callback | Lives | What it reads, before and after |
+| --- | --- | --- |
+| `resetSelection`, `suppressHoverSelection` | made in each render; kept by the mount-once listeners | Refs and a setter only |
+| `hoverSelectRow` | made in each render, for that render's rows | `selectedSessionIndex` of that render, refs |
+| The layout effect on the selection | after a render that changed the selection, before the paint | That render's index. Still a layout effect: the open row moves in the same frame |
+| The mouse-move listener | first render, removed at unmount | Refs |
+| The quick-reply effect | after every render | `quickReplyShownRef`, set to false when the hook runs and to true while the rows are built, later in the same render |
+| The waiting layout effect | after a render in which `waitingKey` changed | That render's rows and index; the id comes from `selectedIdRef`, which the passive effect after it has not updated yet |
+| The menu item functions | assigned to refs in each render, now a little later in it. The identity hook reads them while it renders an open menu, which is before both the old and the new place, so it gets the previous render's | The report, pins and titles of the render that assigned them |
+| `openPalette`, `closePalette` | the listeners reach them through `paletteActionsRef`, assigned in each render | The latest render's `setSessionSearchText` |
+| `layerOwnsKeyboard`, `focusOpenLayer`, `refocusRespectingLayers` | made in each render; kept by the mount-once listeners | Refs only; `hostLayerOpenRef` and `identityUiRef` are assigned in each render |
+| The command actions | made in each render, for that render's palette | That render's values |
+
+**What the type checker caught.** The row menu's code named two functions declared further down. As a closure that is fine; as a call it is not, because the call builds its context at once. `tsc` refused it, the menu moved into one function with the row openers, and the engine now checks that a call stands after everything it passes.
 
 ## 12. Not covered / follow-ups
 

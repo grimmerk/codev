@@ -1,5 +1,5 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
-import { FC, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FC, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
 import {
   identityTargetOf,
@@ -23,12 +23,10 @@ import {
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
-import { groupKeyOf } from './pin-groups';
 import {
   DEFAULT_SESSION_PREVIEW,
   SessionPreviewSettings,
 } from './session-preview';
-import { EXPIRED_HINT, isExpiredRow } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
 import {
@@ -44,7 +42,6 @@ import {
   workingSessionsToRefresh,
 } from './live-preview';
 import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
-import { hoverSelects, PointerPoint, selectionByHover } from './hover-selection';
 import {
   cycleTab,
   readShowProjectsTab,
@@ -63,14 +60,7 @@ import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
-import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
 import {
-  COMMAND_IDS,
-  CommandActions,
-  CommandState,
-  MRU_KEY,
-  parseMru,
-  pushMru,
   SettingsSection,
 } from './commands';
 import {
@@ -88,7 +78,6 @@ import {
 import {
   acceleratorToSymbols,
   formatMb,
-  switchStamp,
 } from './switcher/format';
 import { getHomeDir, shortenPath } from './switcher/home-dir';
 import {
@@ -150,6 +139,17 @@ import {
   useSessionListsSync,
 } from './switcher/use-session-lists';
 import { useListChecklist } from './switcher/use-list-checklist';
+import {
+  useRowSelection,
+  useWaitingReanchor,
+} from './switcher/use-row-selection';
+import { createRowActions } from './switcher/row-actions';
+import { useCommandPalette } from './switcher/use-command-palette';
+import { useKeyboardLayers } from './switcher/use-keyboard-layers';
+import {
+  buildCommandState,
+  createCommandActions,
+} from './switcher/command-context';
 
 // Apply global styles
 const styleElement = document.createElement('style');
@@ -294,7 +294,6 @@ function SwitcherApp() {
   // list says "Reading sessions…" rather than "no sessions".
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessions, setSessions] = useState<ListViewSession[]>([]);
-  const [selectedSessionIndex, setSelectedSessionIndex] = useState(-1);
   // Row density (src/row-density.ts): compact rows open their preview lines
   // on the row the KEYBOARD selected, never on a hover-selected one.
   const [rowDensity, setRowDensity] = useState<RowDensity>(() => readRowDensity(window.localStorage));
@@ -303,67 +302,24 @@ function SwitcherApp() {
     window.addEventListener(ROW_DENSITY_EVENT, onChange);
     return () => window.removeEventListener(ROW_DENSITY_EVENT, onChange);
   }, []);
-  const [expandedIndex, setExpandedIndex] = useState(-1);
-  // The index a hover selected, or -1. An index rather than a flag: a flag
-  // left set by a hover could swallow the next selection change that was not
-  // a hover (one from a timeout, say), and the open row would not follow it.
-  const hoverSelectRef = useRef(-1);
-  // The index ↑↓ / PageUp / PageDown last selected, or -1 once anything
-  // else changed the selection (a hover, a click on a header, a search, a
-  // fold): `r` opens the quick reply only on a row the keyboard chose
-  // (reply-sender.ts, quickReplyKeyOpens). Set where the keys compute the
-  // index, cleared by the effect below — not by each pointer handler, which
-  // a new one would forget.
-  const keyboardIndexRef = useRef(-1);
-  // The list under the selection was replaced (a scope, fold or chip):
-  // the best match with text in the box, no row with an empty box
-  // (reply-sender.ts, selectionAfterReset).
-  const resetSelection = () => setSelectedSessionIndex(selectionAfterReset(sessionSearchRef2.current));
-  useEffect(() => {
-    if (keyboardIndexRef.current !== selectedSessionIndex) keyboardIndexRef.current = -1;
-  }, [selectedSessionIndex]);
-  // The quick reply (`r`): a box under one rendered row (by `sessionRowKey`).
-  const [quickReply, setQuickReply] = useState<IdentityTarget | null>(null);
-  // Is its row on screen in THIS render? Set while the rows are built; a box
-  // whose row was filtered out, folded or dropped is closed (effect below).
-  const quickReplyShownRef = useRef(false);
-  quickReplyShownRef.current = false;
-  useEffect(() => {
-    if (quickReply && !quickReplyShownRef.current) setQuickReply(null);
+  const {
+    selectedSessionIndex,
+    setSelectedSessionIndex,
+    expandedIndex,
+    keyboardIndexRef,
+    resetSelection,
+    quickReply,
+    setQuickReply,
+    quickReplyShownRef,
+    pointerNowRef,
+    pointerAnchorRef,
+    suppressHoverSelection,
+    hoverSelectRow,
+  } = useRowSelection({
+    sessionSearchRef2,
+    sessionSearchValue,
+    ignoreMouseEnterRef,
   });
-  // The pointer (src/hover-selection.ts): where it is now, and where it was
-  // when the selection last changed. The mouse selects a row only after the
-  // pointer travelled from the anchor, not when a row slid under it.
-  const pointerNowRef = useRef<PointerPoint | null>(null);
-  const pointerAnchorRef = useRef<PointerPoint | null>(null);
-  // Layout, not passive: the open row must move in the same frame as the
-  // selection, or the row the selection left stays open for one paint.
-  useLayoutEffect(() => {
-    const hovered = hoverSelectRef.current;
-    hoverSelectRef.current = -1;
-    if (selectionByHover(hovered, selectedSessionIndex)) return;
-    setExpandedIndex(selectedSessionIndex);
-    // A selection the mouse did not make: jitter from here on is not a move.
-    pointerAnchorRef.current = pointerNowRef.current;
-  }, [selectedSessionIndex]);
-  useEffect(() => {
-    // Bubble phase on window: runs after React's row handlers for the same
-    // event. The first point after the window shows becomes the anchor.
-    const onMove = (e: MouseEvent) => {
-      pointerNowRef.current = { x: e.clientX, y: e.clientY };
-      if (!pointerAnchorRef.current) pointerAnchorRef.current = pointerNowRef.current;
-    };
-    window.addEventListener('mousemove', onMove, { passive: true });
-    return () => window.removeEventListener('mousemove', onMove);
-  }, []);
-  // Clearing the search closes the open row: the list underneath is a
-  // different list, and its first row was not chosen with the keyboard.
-  const searchingForExpandRef = useRef(false);
-  useEffect(() => {
-    const searching = sessionSearchValue.trim().length > 0;
-    if (searchingForExpandRef.current && !searching) setExpandedIndex(-1);
-    searchingForExpandRef.current = searching;
-  }, [sessionSearchValue]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
   const {
     customTitles,
@@ -483,24 +439,6 @@ function SwitcherApp() {
   } = useSessionListsState();
   // The query-language cheat sheet under the search box (issue #140).
   const [searchHelpOpen, setSearchHelpOpen] = useState(false);
-  // Command mode of the search box (commands.ts, command-palette-ui.tsx).
-  // `key` remounts the palette, so a second ⌘K / > starts it afresh. The
-  // search text is never touched on the way in, so leaving restores it.
-  const [palette, setPalette] = useState<{ query: string; key: number } | null>(null);
-  const paletteOpenRef = useRef(false);
-  const [commandMru, setCommandMru] = useState<string[]>(() => {
-    try {
-      return parseMru(localStorage.getItem(MRU_KEY), COMMAND_IDS);
-    } catch {
-      return [];
-    }
-  });
-  // What the palette shows that lives in main: read each time it opens.
-  const [paletteInfo, setPaletteInfo] = useState<{
-    remoteAccess: CommandState['remoteAccess'];
-    archive: CommandState['archive'];
-    defaultTerminal: string;
-  }>({ remoteAccess: 'unknown', archive: 'unknown', defaultTerminal: 'iterm2' });
   // Width of the sessions list, for width-aware line caps (issue #148).
   // 0 until measured, which the cap scale treats as the default width.
   const sessionListRef = useRef<HTMLDivElement | null>(null);
@@ -516,7 +454,6 @@ function SwitcherApp() {
     return () => ro.disconnect();
   });
   const { listsNotice, showListsNotice } = useListsNotice();
-  const hoverSuppressTokenRef = useRef(0);
   const modeRef = useRef<SwitcherMode>(initialMode);
   const activeStateRef = useRef<Record<string, number>>({});
   const allSessionsRef = useRef<ListViewSession[]>([]);
@@ -809,45 +746,13 @@ function SwitcherApp() {
   // The chip's own set: a compact row opens for exactly the sessions the
   // `N waiting` chip counts (the live report), not the detection cache.
   const waitingIdSet = new Set(waitingIds);
-  // A session starting or stopping to wait moves rows: in the live scope it
-  // reorders them (waiting first), in compact mode it opens or closes a row.
-  // Keep the selection on the same SESSION (a position would now name a
-  // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
-  // mouseenter Chromium fires on the row that slides under a still pointer.
-  const selectedIdRef = useRef<string | null>(null);
-  const firstWaitingKeyRef = useRef(true);
-  // A LAYOUT effect: it runs before the reordered list is painted. As a
-  // passive effect it ran after, and for one frame the selection bar and
-  // highlight sat on whichever session had slid into the old index — the
-  // flash on the left of the list (measured over CDP: 8 ms on the wrong
-  // row). Layout effects all run before passive ones, so the effect below
-  // still has not recorded this render's selection when this one reads it.
-  useLayoutEffect(() => {
-    if (firstWaitingKeyRef.current) {
-      firstWaitingKeyRef.current = false;
-      return;
-    }
-    suppressHoverSelection();
-    const id = selectedIdRef.current;
-    if (!id) return;
-    let next = -1;
-    for (let i = displayedSessions.length - 1; i >= 0; i--) {
-      if (displayedSessions[i].sessionId === id) {
-        next = i;
-        break;
-      }
-    }
-    if (next >= 0 && next !== selectedSessionIndex) {
-      // The same session, moved: still the row the arrows picked.
-      if (keyboardIndexRef.current === selectedSessionIndex) keyboardIndexRef.current = next;
-      setSelectedSessionIndex(next);
-    }
-    // Only the waiting set triggers this; the list and index are read as of now.
-  }, [waitingKey]);
-  // Declared after the effect above, so that effect still sees the id the
-  // selection had BEFORE this render's reorder.
-  useEffect(() => {
-    selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
+  useWaitingReanchor({
+    suppressHoverSelection,
+    displayedSessions,
+    selectedSessionIndex,
+    keyboardIndexRef,
+    setSelectedSessionIndex,
+    waitingKey,
   });
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
@@ -898,37 +803,6 @@ function SwitcherApp() {
       ? `(≤2 msgs, untitled · ${hiddenMinorCount} hidden)`
       : '(≤2 msgs, untitled)';
 
-  // Pin/hide moves rows under a STATIONARY cursor; Chromium then re-hit-tests
-  // and fires mouseenter on whatever row slid under the mouse, teleporting the
-  // selection (and overriding the re-anchor below) — the same phenomenon the
-  // window-show code suppresses with ignoreMouseEnterRef. Suppress it around
-  // every marks-driven layout change too.
-  const suppressHoverSelection = (ms = 400) => {
-    ignoreMouseEnterRef.current = true;
-    const token = ++hoverSuppressTokenRef.current;
-    setTimeout(() => {
-      if (hoverSuppressTokenRef.current === token) {
-        ignoreMouseEnterRef.current = false;
-      }
-    }, ms);
-  };
-  // A mouse event over a Sessions row: select it, if the pointer moved.
-  const hoverSelectRow = (e: { clientX: number; clientY: number }, index: number) => {
-    if (
-      !hoverSelects({
-        suppressed: ignoreMouseEnterRef.current,
-        alreadySelected: index === selectedSessionIndex,
-        anchor: pointerAnchorRef.current,
-        now: { x: e.clientX, y: e.clientY },
-      })
-    ) {
-      return;
-    }
-    pointerAnchorRef.current = { x: e.clientX, y: e.clientY };
-    hoverSelectRef.current = index;
-    keyboardIndexRef.current = -1;
-    setSelectedSessionIndex(index);
-  };
 
   const {
     togglePin,
@@ -972,122 +846,6 @@ function SwitcherApp() {
     setConfirmGroupAction,
     confirmGroupAction,
   });
-  // A session whose terminal is gone (#94): one item per such process of
-  // the row's session. The main process asks for confirmation and checks a
-  // fresh report before and after; nothing here stops anything by itself.
-  terminalGoneMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
-    const gone = (liveReport?.live ?? []).filter(
-      (p) => p.terminalGone && p.sessionId === target.sessionId,
-    );
-    if (gone.length === 0) return [];
-    return [
-      { kind: 'separator' },
-      ...gone.map(
-        (p): MenuItem => ({
-          kind: 'action',
-          label: 'Stop process (terminal closed)…',
-          preview: `pid ${p.pid}`,
-          run: async () => {
-            try {
-              const r = await window.electronAPI.stopTerminalGoneSession(
-                p.pid,
-                target.sessionId,
-                customTitles[target.sessionId] || target.fallbackTitle,
-              );
-              if (!('reason' in r)) {
-                flashBanner(`Stopped pid ${p.pid}; the session can be resumed`);
-              } else if (r.reason === 'changed' || r.reason === 'not-terminal-gone') {
-                flashBanner('Not stopped: that process is no longer a session without a terminal');
-              } else if (r.reason === 'failed') {
-                flashBanner(`Not stopped: ${r.error || 'unknown error'}`);
-              }
-            } catch {
-              flashBanner('Not stopped: the request failed');
-            }
-            refreshLiveReport();
-            fetchClaudeSessions();
-          },
-        }),
-      ),
-    ];
-  };
-  // A background session (`claude --bg`) has no tab to switch to: its row
-  // attaches it in a new tab instead (main re-checks the registration).
-  const attachBackground = (sessionId: string, pid: number) => {
-    window.electronAPI
-      .attachBackgroundSession(sessionId, pid)
-      .then((r) =>
-        flashBanner(r.ok === true ? 'Attaching the background session in a new tab' : r.message),
-      )
-      .catch(() => flashBanner('Not attached: the request failed'));
-  };
-  // No reply box for an expired session (its transcript is gone), as in ⌘O.
-  quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
-    target.expired
-      ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => setQuickReply(target) }];
-  backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
-    const bg = (liveReport?.live ?? []).find(
-      (p) => p.background && p.sessionId === target.sessionId,
-    );
-    if (!bg) return [];
-    return [
-      { kind: 'separator' },
-      {
-        kind: 'action',
-        label: 'Attach in a new tab',
-        preview: bg.attachId ? `claude attach ${bg.attachId}` : `pid ${bg.pid}`,
-        run: () => attachBackground(target.sessionId, bg.pid),
-      },
-    ];
-  };
-  showSessionRef.current = (sessionId: string): boolean => {
-    const index = displayedSessions.findIndex(
-      (s: any) => s.sessionId === sessionId && !s.__liveOrphan,
-    );
-    if (index < 0) {
-      flashBanner(
-        `The session it was branched from (${sessionId.slice(0, 8)}) is not in the list now — clear the search or the scope to see it`,
-      );
-      return false;
-    }
-    setSelectedSessionIndex(index);
-    setTimeout(
-      () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
-      0,
-    );
-    return true;
-  };
-  pinGroupMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
-    const pin = sessionMarks.pins[target.sessionId];
-    const items: MenuItem[] = [
-      {
-        kind: 'action',
-        label: pin ? 'Move to group…' : 'Pin to group…',
-        hint: '⌘G',
-        run: () => openGroupPicker(target),
-      },
-    ];
-    if (!pin) return items;
-    const current = groupKeyOf(pin.group);
-    // A few one-click moves; the picker above has every group.
-    for (const g of pinGroupNames.filter((name) => name !== current).slice(0, 5)) {
-      items.push({
-        kind: 'action',
-        label: `Move to ${truncateMiddle(g, 36)}`,
-        run: () => movePinToGroup(target.sessionId, g),
-      });
-    }
-    if (current) {
-      items.push({
-        kind: 'action',
-        label: 'Remove from group',
-        preview: truncateMiddle(current, 30),
-        run: () => movePinToGroup(target.sessionId, null),
-      });
-    }
-    return items;
-  };
   /** A named group's sub-header in the pinned zone: fold, rename, ungroup, unpin. */
   // `by project` (#153): fold / unfold one project's rows. The selection
   // moves to where the group's header sits, so `→` there opens it again.
@@ -1772,293 +1530,97 @@ function SwitcherApp() {
     setSessions(applySearchFilter(allSessions, val));
     setSelectedSessionIndex(selectionAfterReset(val));
   };
-  // Open a row: switch to its terminal, or resume it. Enter in the search
-  // box and the palette's "Open the selected session" both come here.
-  const openSessionRow = (s: any) => {
-    if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
-      flashBanner(EXPIRED_HINT);
-    } else if (s && !s.__liveOrphan) {
-      // Arm before opening, in case the bridge triggers the focus cycle synchronously.
-      clearSessionSearchOnShowRef.current = true;
-      window.electronAPI.openClaudeSession(
-        s.sessionId,
-        s.project,
-        s.isActive,
-        s.activePid,
-        customTitles[s.sessionId],
-        // A list member's captured account, when the row itself has none.
-        s.accountLabel ?? s.__listMember?.accountLabel,
-        switchStamp('enter', displayedSessions.length),
-      );
-    }
-  };
-  // ⌘↩ / ⌘-click (issue #167): a Claude Desktop row resumes in the
-  // terminal instead of opening in Desktop — unless Desktop is running it;
-  // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
-  const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
-    if (!s || s.__liveOrphan) return;
-    // A background session: ⌘↩ attaches it in a new tab (↩ says why it
-    // cannot switch, and copies the same attach command).
-    const bgPid = backgroundPidOf(s);
-    if (bgPid) {
-      clearSessionSearchOnShowRef.current = true;
-      attachBackground(s.sessionId, bgPid);
-      return;
-    }
-    const expired = isExpiredRow(s, expiredSessions);
-    const action = modifiedOpenFor({ entrypoint: s.entrypoint, isActive: s.isActive, expired });
-    if (action.kind === 'open') {
-      if (via === 'enter') openSessionRow(s);
-      else openSessionRowByClick(s);
-      return;
-    }
-    if (action.kind === 'refuse') {
-      flashBanner(action.reason);
-      return;
-    }
-    clearSessionSearchOnShowRef.current = true;
-    window.electronAPI.resumeSessionInTerminal(
-      s.sessionId,
-      s.project,
-      !!s.isActive,
-      customTitles[s.sessionId],
-      s.accountLabel ?? s.__listMember?.accountLabel,
-      switchStamp(via, displayedSessions.length),
-    );
-  };
-  // A row's click (the same as ↩, timed as a click).
-  const openSessionRowByClick = (session: any) => {
-    // A running process with no session id has nothing to resume.
-    if (session.__liveOrphan) return;
-    if (isExpiredRow(session, expiredSessions)) {
-      flashBanner(EXPIRED_HINT);
-      return;
-    }
-    clearSessionSearchOnShowRef.current = true;
-    window.electronAPI.openClaudeSession(
-      session.sessionId,
-      session.project,
-      session.isActive,
-      session.activePid,
-      customTitles[session.sessionId],
-      session.accountLabel ?? session.__listMember?.accountLabel,
-      switchStamp('click', displayedSessions.length),
-    );
-  };
-  const openPalette = (query: string) => {
-    if (modeRef.current === 'terminal') return;
-    paletteOpenRef.current = true;
-    setPalette({ query, key: Date.now() });
-    // State that lives in main, read fresh each time (cheap: no I/O beyond
-    // the settings file and the controllers' own memory).
-    Promise.all([
-      window.electronAPI.getRemoteAccessState().catch((): null => null),
-      window.electronAPI.getTranscriptArchiveStatus().catch((): null => null),
-      window.electronAPI.getSessionTerminalApp().catch((): null => null),
-    ]).then(([remote, archive, terminal]) => {
-      setPaletteInfo({
-        remoteAccess: remote ? (remote.enabled ? 'on' : 'off') : 'unknown',
-        archive: archive ? (archive.running ? 'running' : archive.enabled ? 'on' : 'off') : 'unknown',
-        defaultTerminal: typeof terminal === 'string' && terminal ? terminal : 'iterm2',
-      });
+  const { openSessionRow, openSessionRowModified, openSessionRowByClick } =
+    createRowActions({
+      terminalGoneMenuItemsRef,
+      liveReport,
+      customTitles,
+      flashBanner,
+      refreshLiveReport,
+      fetchClaudeSessions,
+      quickReplyMenuItemsRef,
+      setQuickReply,
+      backgroundMenuItemsRef,
+      showSessionRef,
+      displayedSessions,
+      setSelectedSessionIndex,
+      pinGroupMenuItemsRef,
+      sessionMarks,
+      openGroupPicker,
+      pinGroupNames,
+      movePinToGroup,
+      expiredSessions,
+      clearSessionSearchOnShowRef,
+      backgroundPidOf,
     });
-  };
-  const closePalette = (search?: string) => {
-    paletteOpenRef.current = false;
-    setPalette(null);
-    if (search !== undefined) {
-      if (modeRef.current === 'sessions') setSessionSearchText(search);
-      else setInputValue(search);
-    }
-    setTimeout(forceFocusOnInput, 0);
-  };
-  const recordCommandUse = (id: string) => {
-    setCommandMru((prev) => {
-      const next = pushMru(prev, id);
-      try {
-        localStorage.setItem(MRU_KEY, JSON.stringify(next));
-      } catch {
-        // Best effort, same as the other UI toggles.
-      }
-      return next;
+  const {
+    palette,
+    paletteOpenRef,
+    commandMru,
+    paletteInfo,
+    openPalette,
+    closePalette,
+    recordCommandUse,
+    paletteActionsRef,
+  } = useCommandPalette({
+    modeRef,
+    setSessionSearchText,
+    setInputValue,
+    forceFocusOnInput,
+  });
+  const { layerOwnsKeyboard, focusOpenLayer, refocusRespectingLayers } =
+    useKeyboardLayers({
+      identityUi,
+      groupPrompt,
+      saveListPrompt,
+      launchPicker,
+      settingsOpen,
+      paletteOpenRef,
+      paletteInputRef,
+      forceFocusOnInput,
+      mode,
+      closePalette,
     });
-  };
-  // For the listeners registered once at mount (stale-closure trap).
-  const paletteActionsRef = useRef({ open: openPalette, close: () => closePalette() });
-  paletteActionsRef.current = { open: openPalette, close: () => closePalette() };
-  const identityUiRef = useRef(identityUi);
-  identityUiRef.current = identityUi;
-  // The layers this file owns (the identity hook and the palette report
-  // their own): the ⌘G group picker / rename, the save-list dialog, the
-  // account picker and Settings. Mirrored for the listeners registered once.
-  const hostLayerOpenRef = useRef(false);
-  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen;
-  /**
-   * ONE answer to "does an open layer own the keyboard?" — the right-click
-   * menu, ⌘I details, ⌘O conversation, the palette, the ⌘G picker, the
-   * save-list dialog, the account picker, Settings. While one is open,
-   * nothing aimed at the list under it may act: the window-show refocus, a
-   * click's refocus, the search box's row keys (↑↓ ↩ ⌘D ⌘G …), tab
-   * switching, ⌘K and the global ⌃⌘K. QA found ⌘D unpinning a row behind the
-   * conversation after the window was shown again and the search box had
-   * taken focus back.
-   */
-  const layerOwnsKeyboard = (): boolean =>
-    paletteOpenRef.current ||
-    hostLayerOpenRef.current ||
-    identityUiRef.current.hasOpenLayer();
-  /**
-   * Put focus back INTO the open layer, when it is not there already: the
-   * palette's input, else the topmost dialog or menu — its reply box or
-   * text field first, else its first focusable row, else itself. Settings
-   * keeps focus with its own trap.
-   */
-  const focusOpenLayer = () => {
-    if (paletteOpenRef.current) {
-      paletteInputRef.current?.focus();
-      return;
-    }
-    const layers = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]');
-    const top = layers[layers.length - 1];
-    if (!top || top.contains(document.activeElement)) return;
-    const target =
-      top.querySelector<HTMLElement>('textarea:not([disabled])') ??
-      top.querySelector<HTMLElement>('input:not([disabled])') ??
-      top.querySelector<HTMLElement>('[tabindex="0"]') ??
-      top;
-    target.focus({ preventScroll: true });
-  };
-  /** Window shown again, or a click outside any panel: the search box — unless a layer is open. */
-  const refocusRespectingLayers = () => {
-    if (layerOwnsKeyboard()) focusOpenLayer();
-    else forceFocusOnInput();
-  };
-  // The Term tab has no palette: switching there closes it.
-  useEffect(() => {
-    if (mode === 'terminal' && paletteOpenRef.current) closePalette();
-  }, [mode]);
 
-  const paletteRow =
-    mode === 'sessions' && selectedSessionIndex >= 0 ? displayedSessions[selectedSessionIndex] : undefined;
-  const paletteSession = paletteRow && !paletteRow.__liveOrphan ? paletteRow : null;
-  const commandState: CommandState = {
-    tab: mode === 'projects' ? 'projects' : 'sessions',
-    selected: paletteSession
-      ? {
-          title:
-            customTitles[paletteSession.sessionId] ||
-            paletteSession.__listMember?.title ||
-            paletteSession.firstUserMessage ||
-            paletteSession.projectName ||
-            paletteSession.sessionId,
-          pinned: paletteSession.sessionId in sessionMarks.pins,
-          expired: isExpiredRow(paletteSession, expiredSessions),
-          desktop: isDesktopSession(paletteSession),
-          running: !!paletteSession.isActive,
-          background: !!backgroundPidOf(paletteSession),
-        }
-      : null,
-    pinCount: Object.keys(sessionMarks.pins).length,
-    canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
-    liveOnly: liveOnlyActive,
+  const { paletteSession, commandState } = buildCommandState({
+    mode,
+    selectedSessionIndex,
+    displayedSessions,
+    customTitles,
+    sessionMarks,
+    expiredSessions,
+    backgroundPidOf,
+    liveOnlyActive,
+    pinnedOnlyActive,
+    isSearchingSessions,
+    listViewActive,
     pinnedOnly,
-    remoteAccess: paletteInfo.remoteAccess,
-    archive: paletteInfo.archive,
-    projects: pathArray.map((o) => ({
-      path: o.value,
-      name: (o.value.split('/').filter(Boolean).pop() || o.value).replace(/\.code-workspace$/, ' (Workspace)'),
-    })),
-    defaultTerminal: paletteInfo.defaultTerminal,
-  };
-  const switchTab = (tab: SwitcherMode) => {
-    if (modeRef.current === tab) return;
-    modeRef.current = tab;
-    setMode(tab);
-    if (tab === 'sessions') fetchClaudeSessions();
-  };
-  const paletteTarget = () => identityTargetOf(paletteSession, customTitles, expiredSessions, liveBySession);
-  const commandActions: CommandActions = {
-    switchTab,
-    openSettings: (section) => setSettingsOpenToTab(section),
-    openConversation: () => identityUi.runAction('conversation', paletteTarget()),
-    openDetails: () => identityUi.runAction('details', paletteTarget()),
-    copyReference: () => identityUi.runAction('copyReference', paletteTarget()),
-    resumeSelected: () => openSessionRow(paletteSession),
-    resumeSelectedInTerminal: () => openSessionRowModified(paletteSession, 'enter'),
-    attachSelected: () => openSessionRowModified(paletteSession, 'enter'),
-    newSession: (path, terminal) => {
-      if (terminal === 'codev') window.electronAPI.launchNewClaudeSessionInCodev(path);
-      else window.electronAPI.launchNewClaudeSession(path, undefined, terminal);
-    },
-    togglePin: () => paletteSession && togglePin(paletteSession),
-    moveToGroup: () => paletteSession && openGroupPicker(paletteSession),
+    paletteInfo,
+    pathArray,
+  });
+  const { commandActions } = createCommandActions({
+    modeRef,
+    setMode,
+    fetchClaudeSessions,
+    paletteSession,
+    customTitles,
+    expiredSessions,
+    liveBySession,
+    setSettingsOpenToTab,
+    identityUi,
+    openSessionRow,
+    openSessionRowModified,
+    togglePin,
+    openGroupPicker,
     unpinAll,
-    saveList: openSaveListPrompt,
-    toggleLiveOnly: () => {
-      switchTab('sessions');
-      toggleLiveOnly();
-    },
-    togglePinnedOnly: () => {
-      switchTab('sessions');
-      togglePinnedOnly();
-    },
-    fullTextSearch: () => {
-      switchTab('sessions');
-      const current = sessionSearchRef2.current.trim();
-      // Added, not replacing: the other terms keep filtering (see ?).
-      if (!/(^|\s)text:/.test(current)) setSessionSearchText(current ? `${current} text:` : 'text:');
-    },
-    setRemoteAccess: (on) => {
-      flashBanner(on ? 'Turning remote access on…' : 'Turning remote access off…');
-      (on ? window.electronAPI.enableRemoteAccess({}) : window.electronAPI.disableRemoteAccess())
-        .then((st) => flashBanner(st?.error ? `Remote access: ${st.error}` : `Remote access: ${st?.message || (st?.enabled ? 'on' : 'off')}`))
-        .catch((err: any) => flashBanner(`Remote access: ${err?.message || err}`));
-    },
-    archiveNow: () => {
-      window.electronAPI
-        .runTranscriptArchiveNow()
-        .then((st) =>
-          flashBanner(
-            st?.running
-              ? 'Archiving transcripts in the background — progress in Settings → Sessions'
-              : 'The archive did not start — is it on in Settings → Sessions?',
-          ),
-        )
-        .catch(() => flashBanner('The archive did not start'));
-    },
-    reloadSessions: () => {
-      if (modeRef.current !== 'sessions') switchTab('sessions');
-      else fetchClaudeSessions();
-    },
-    showCheatSheet: () => {
-      switchTab('sessions');
-      setSearchHelpOpen(true);
-    },
-    runInTerm: (text) => {
-      switchTab('terminal');
-      // The Term tab spawns its shell when first shown; give it a moment.
-      const attempt = async (triesLeft: number): Promise<void> => {
-        const r = await window.electronAPI.terminalRunCommand(text);
-        if (r.ok) return;
-        // (No strict null checks here, so the union does not narrow on `ok`.)
-        const reason = 'reason' in r ? r.reason : 'invalid';
-        const program = 'program' in r ? r.program : '';
-        if (reason === 'not-started' && triesLeft > 0) {
-          await new Promise((res) => setTimeout(res, 150));
-          return attempt(triesLeft - 1);
-        }
-        flashBanner(
-          reason === 'busy'
-            ? `Not typed: the Term tab is running ${program || 'a program'} — quit it, or type the command yourself`
-            : reason === 'not-started'
-              ? 'Not typed: the Term tab’s shell is not ready yet — try again'
-              : 'Not typed: the command must be one line',
-        );
-      };
-      // Up to ~6 s: a first show spawns a login shell, which takes a moment.
-      attempt(40).catch(() => flashBanner('Not typed: the Term tab did not answer'));
-    },
-  };
+    openSaveListPrompt,
+    toggleLiveOnly,
+    togglePinnedOnly,
+    sessionSearchRef2,
+    setSessionSearchText,
+    flashBanner,
+    setSearchHelpOpen,
+  });
 
   const rowContext: SessionRowContext = {
     identityUi,

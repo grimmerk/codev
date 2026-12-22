@@ -552,4 +552,93 @@ export type PinsUndo = {
       },
     ],
   },
+
+  commands: {
+    name: 'phase 5d',
+    modules: {
+      [`${S}/use-row-selection.ts`]:
+        'Which row is selected, which one is open, where the quick reply stands, and when the mouse may select.',
+      [`${S}/row-actions.ts`]:
+        'What a Sessions row does: opening it (↩, ⌘↩, a click, a ⌘-click), and the items the list adds to its right-click menu.',
+      [`${S}/use-command-palette.ts`]:
+        'The command palette’s state: open, closed, recently used, and what it shows that lives in main.',
+      [`${S}/use-keyboard-layers.ts`]:
+        'Which open layer owns the keyboard, and where the focus goes back to.',
+      [`${S}/command-context.ts`]:
+        'What the command palette knows about the window, and what its commands do.',
+    },
+    types: TYPES,
+    units: [
+      {
+        kind: 'statements',
+        file: `${S}/use-row-selection.ts`,
+        name: 'useRowSelection',
+        doc: 'The effects run in the order they always had: keyboard mark, quick reply, open row, pointer, search cleared.',
+        ranges: [
+          ['selectedSessionIndex', 'selectedSessionIndex'],
+          ['expandedIndex', 'text:searchingForExpandRef.current = searching'],
+          ['hoverSuppressTokenRef', 'hoverSuppressTokenRef'],
+          ['suppressHoverSelection', 'hoverSelectRow'],
+        ],
+        callAt: 1,
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-row-selection.ts`,
+        name: 'useWaitingReanchor',
+        doc: 'Keeps the selection on the same session when a session starts or stops waiting and the rows move.',
+        ranges: [
+          ['selectedIdRef', 'text:selectedIdRef.current = displayedSessions'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/row-actions.ts`,
+        name: 'createRowActions',
+        doc: 'Called in each render: it hands the menu items to the refs the menu reads, and returns the openers.',
+        ranges: [
+          [
+            'text:terminalGoneMenuItemsRef.current = (target',
+            'text:pinGroupMenuItemsRef.current = (target',
+          ],
+          ['openSessionRow', 'openSessionRowByClick'],
+        ],
+        callAt: 1,
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-command-palette.ts`,
+        name: 'useCommandPalette',
+        doc: '`paletteActionsRef` holds this render’s open and close, for the listeners registered once.',
+        ranges: [
+          ['palette', 'paletteInfo'],
+          ['openPalette', 'text:paletteActionsRef.current = { open'],
+        ],
+        callAt: 1,
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-keyboard-layers.ts`,
+        name: 'useKeyboardLayers',
+        doc: 'The three functions read refs only, so the first render’s copies stay right.',
+        ranges: [
+          ['identityUiRef', 'text:paletteOpenRef.current) closePalette()'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/command-context.ts`,
+        name: 'buildCommandState',
+        doc: 'What decides which commands show, and their labels.',
+        ranges: [['paletteRow', 'commandState']],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/command-context.ts`,
+        name: 'createCommandActions',
+        doc: 'One function per command (src/commands.ts names them).',
+        ranges: [['switchTab', 'commandActions']],
+      },
+    ],
+  },
 };

@@ -19,6 +19,7 @@
  *    component: following the calls into the new hooks must meet the effects
  *    in the original order. `useState` / `useRef` have no order of their own
  *    beyond being called unconditionally, so a hook may gather them.
+ *  - A call stands after the declaration of every name it passes.
  *  - The written source must be exactly the original with each range replaced
  *    by its generated call; `--verify <ref>` re-derives all of it from <ref>.
  */
@@ -918,6 +919,23 @@ const planEffectBody = async (
   };
 };
 
+/**
+ * A call gets its context when it runs, so every name in it must be declared
+ * by then. Inline, a closure could name a `const` declared further down.
+ */
+const checkDeclaredBefore = (c: Ctx, planned: Planned[]) => {
+  const at = new Map<string, number>();
+  for (const s of c.body.statements)
+    for (const n of boundNames(s)) at.set(n, s.pos);
+  for (const p of planned)
+    if (p.callPos >= 0) for (const n of p.returns) at.set(n, p.callPos);
+  for (const p of planned)
+    if (p.callPos >= 0)
+      for (const [n] of p.captured)
+        if ((at.get(n) ?? -1) > p.callPos)
+          fail(`${p.unit.name}: is called before ${n} is declared`);
+};
+
 /** Effects met in the new component, hooks followed, must be in the old order. */
 const checkEffectOrder = (c: Ctx, planned: Planned[]) => {
   const movedPos = new Set(planned.flatMap((p) => p.effects));
@@ -980,6 +998,7 @@ const plan = async (c: Ctx, pass: Pass): Promise<Planned[]> => {
         `${cuts[i].who} overlaps ${cuts[i - 1].who}: put them in two passes`,
       );
   checkEffectOrder(c, out);
+  checkDeclaredBefore(c, out);
   return out;
 };
 
