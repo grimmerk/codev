@@ -216,8 +216,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       accountLabel?: string;
       title?: string;
       background?: boolean;
+      restartLoop?: boolean;
     }[],
   ) => ipcRenderer.invoke('open-session-list-members', members),
+  loadStoppedLoops: (
+    members: { sessionId: string; project: string; accountLabel?: string }[],
+  ) => ipcRenderer.invoke('load-stopped-loops', members),
   launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) =>
     ipcRenderer.send('launch-new-claude-session', projectPath, accountLabel, terminalApp),
   launchNewClaudeSessionInCodev: (projectPath: string) =>
