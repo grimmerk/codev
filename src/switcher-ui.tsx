@@ -187,6 +187,13 @@ import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
 import { liveTitleDupesOf } from './switcher/title-dupes';
+import {
+  useLaunchAccountPicker,
+  LaunchAccountPicker,
+} from './switcher/LaunchAccountPicker';
+import { SaveListDialog } from './switcher/SaveListDialog';
+import { PinGroupDialog } from './switcher/PinGroupDialog';
+import { SearchHelp } from './switcher/SearchHelp';
 
 // Apply global styles
 const styleElement = document.createElement('style');
@@ -232,49 +239,16 @@ function SwitcherApp() {
   const optionPress = useRef(false);
   const launchClaudeRef = useRef<'external' | 'codev' | 'external-pick' | null>(null);
 
-  // 2c-lite: ⌥⌘+Enter — pick the account for a new-session launch.
-  type LaunchAccount = {
-    label: string;
-    email?: string;
-    loggedIn?: boolean;
-    isCurrentDefault: boolean;
-  };
-  const [launchPicker, setLaunchPicker] = useState<{
-    path: string;
-    accounts: LaunchAccount[];
-  } | null>(null);
-  const [launchPickerIndex, setLaunchPickerIndex] = useState(0);
-  // Multi-account? → advertise ⌥⌘+Enter in the search-bar hint (single-account
-  // users see the unchanged short hint — no extra clutter).
-  const [isMultiAccountUI, setIsMultiAccountUI] = useState(false);
-
-  const openAccountPickerForLaunch = async (projectPath: string) => {
-    try {
-      const r = await window.electronAPI.getAccounts();
-      if (!r.ok) {
-        // The user explicitly asked to pick — don't guess an identity when
-        // the account list can't be loaded.
-        console.error('[account-picker] failed to load accounts:', r.error);
-        return;
-      }
-      const accounts = (r.accounts || []) as LaunchAccount[];
-      if (accounts.length <= 1) {
-        // Single account (or no registry): nothing to pick — launch as usual.
-        window.electronAPI.launchNewClaudeSession(projectPath);
-        return;
-      }
-      setLaunchPickerIndex(0);
-      setLaunchPicker({ path: projectPath, accounts });
-    } catch (e) {
-      console.error('[account-picker] failed to load accounts:', e);
-    }
-  };
-
-  const pickLaunchAccount = (account: LaunchAccount) => {
-    if (!launchPicker) return;
-    window.electronAPI.launchNewClaudeSession(launchPicker.path, account.label);
-    setLaunchPicker(null);
-  };
+  const {
+    launchPicker,
+    setLaunchPicker,
+    launchPickerIndex,
+    setLaunchPickerIndex,
+    isMultiAccountUI,
+    setIsMultiAccountUI,
+    openAccountPickerForLaunch,
+    pickLaunchAccount,
+  } = useLaunchAccountPicker();
 
   const ref = useRef(null);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
@@ -4058,99 +4032,7 @@ function SwitcherApp() {
             </span>
           </div>
           {searchHelpOpen && (
-            // A two-column table, "type" and "finds" (review P8): it was
-            // seven lines of monospace that wrapped mid-sentence. What to
-            // type stays monospace; what it does is in the UI font.
-            <div
-              style={{
-                margin: '4px 15px 0',
-                padding: '6px 8px',
-                border: `1px solid ${LINE.default}`,
-                borderRadius: RADIUS.control,
-                color: THEME.text.secondary,
-                fontSize: FONT.sm,
-                lineHeight: '16px',
-                display: 'grid',
-                gridTemplateColumns: 'fit-content(45%) 1fr',
-                columnGap: '14px',
-                rowGap: '1px',
-              }}
-            >
-              {(
-                [
-                  [['title:x', 'branch:x', 'msg:x', 'project:x', 'account:x', 'recap:x', 'group:x'], 'x in that field only'],
-                  [['"two words"'], 'the words together, in that order'],
-                  null,
-                  [['has:pr|title|branch|recap'], 'sessions that have one'],
-                  [['is:live|pinned'], 'running now / pinned'],
-                  [['is:waiting|working|idle'], 'running and waiting for you / mid-turn / at rest'],
-                  [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
-                  null,
-                  [
-                    ['#147', 'pr:147', 'owner/repo#147', '…/pull/147', '…/issues/147'],
-                    'a pull request or issue, also in what Claude said; any spelling finds the others. #N is broad; pr:N and a repo are strict',
-                  ],
-                  null,
-                  [['bare words'], 'everything; every term must hold; a session id by prefix (4+ hex)'],
-                  [
-                    ['text:x', 'text:"two words"'],
-                    'full text: everything you and Claude said, in any language, best match first; other terms still filter',
-                  ],
-                  [
-                    ['link:<pasted link>', 'link:slack', 'link:owner/repo#12'],
-                    'a link anywhere in the transcript, tool calls and results too; a pasted Slack or GitHub link finds its thread or PR exactly',
-                  ],
-                  null,
-                  [['>'], `first character: commands (or ⌘K; ${commandPaletteShortcut || '⌃⌘K'} anywhere). Tab completes, ↩ runs, Esc returns`],
-                  [['>$ git status'], 'runs a shell command in the Term tab'],
-                  [['\\>'], 'searches for a literal >'],
-                ] as ([string[], string] | null)[]
-              ).map((row, i) =>
-                row === null ? (
-                  <div key={i} style={{ gridColumn: '1 / -1', borderTop: `1px solid ${LINE.subtle}`, margin: '3px 0' }} />
-                ) : (
-                  <Fragment key={i}>
-                    <span style={{ color: TEXT.primary, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                      {row[0].map((t, j) => (
-                        <Fragment key={t}>
-                          {j > 0 && ' '}
-                          <span style={{ whiteSpace: 'nowrap' }}>{t}</span>
-                        </Fragment>
-                      ))}
-                    </span>
-                    <span>{row[1]}</span>
-                  </Fragment>
-                ),
-              )}
-              {/* The selected-row keys added after the query language had no
-                  place on screen but a row's tooltip; this sheet is where a
-                  user already looks for "what can I type". Settings →
-                  Shortcuts has the full table. */}
-              <div style={{ gridColumn: '1 / -1', borderTop: `1px solid ${LINE.subtle}`, marginTop: '2px', paddingTop: '4px' }}>
-                keys on the selected row:{' '}
-                {[
-                  ['↩', 'open'],
-                  ['⌘↩', 'Desktop session: resume in a terminal'],
-                  ['⌘O', 'conversation'],
-                  ['r', 'reply here (empty search, row picked with ↑↓)'],
-                  ['⌥R', 'reply here, also while searching or filtering'],
-                  ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
-                  ['⌘→', 'details under the row'],
-                  ['⌥X', 'in a saved list: tick / untick it for ▶ open'],
-                  ['⌘D', 'pin'],
-                  ['⌘G', 'pin to group / move'],
-                  ['⇧⌘D', 'hide'],
-                  ['⇧⌘C', 'copy reference'],
-                  ['right-click', 'copy menu'],
-                ].map(([k, what], i) => (
-                  <Fragment key={k}>
-                    {i > 0 && ' · '}
-                    <span style={{ color: TEXT.primary, whiteSpace: 'nowrap' }}>{k}</span> {what}
-                  </Fragment>
-                ))}
-                {' '}— every key: Settings → Shortcuts
-              </div>
-            </div>
+            <SearchHelp commandPaletteShortcut={commandPaletteShortcut} />
           )}
           {isFullTextSearch && (
             <div style={{ margin: '4px 15px 0', color: TEXT.raisedHint, fontSize: FONT.sm }}>
@@ -5898,87 +5780,13 @@ function SwitcherApp() {
         }}
       />
       {launchPicker && (
-        <div
-          data-settings-panel
-          onClick={() => setLaunchPicker(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.45)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Pick the account"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Escape') {
-                setLaunchPicker(null);
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setLaunchPickerIndex((i) => (i + 1) % launchPicker.accounts.length);
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setLaunchPickerIndex(
-                  (i) => (i - 1 + launchPicker.accounts.length) % launchPicker.accounts.length,
-                );
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                pickLaunchAccount(launchPicker.accounts[launchPickerIndex]);
-              }
-            }}
-            tabIndex={0}
-            ref={(el) => el?.focus()}
-            style={{
-              marginTop: '120px',
-              minWidth: '320px',
-              background: SURFACE.panel,
-              border: `1px solid ${LINE.default}`,
-              borderRadius: RADIUS.window,
-              padding: '8px',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
-              outline: 'none',
-            }}
-          >
-            <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 8px 6px' }}>
-              New Claude in {launchPicker.path.split('/').pop()} as… (↑↓ · Enter · Esc)
-            </div>
-            {launchPicker.accounts.map((a, i) => (
-              <div
-                key={a.label}
-                onClick={() => pickLaunchAccount(a)}
-                onMouseEnter={() => setLaunchPickerIndex(i)}
-                style={{
-                  padding: '6px 8px',
-                  borderRadius: RADIUS.control,
-                  cursor: 'pointer',
-                  backgroundColor: i === launchPickerIndex ? SURFACE.cursor : 'transparent',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                }}
-              >
-                <span style={{ color: TEXT.primary, fontSize: FONT.heading }}>
-                  {a.label}
-                  {a.isCurrentDefault && (
-                    <span style={{ color: ACCENT.base, fontSize: FONT.xs, marginLeft: '6px' }}>
-                      default
-                    </span>
-                  )}
-                </span>
-                <span style={{ color: TEXT.hint, fontSize: FONT.sm }}>
-                  {a.loggedIn ? a.email || '' : 'not logged in'}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+        <LaunchAccountPicker
+          setLaunchPicker={setLaunchPicker}
+          setLaunchPickerIndex={setLaunchPickerIndex}
+          launchPicker={launchPicker}
+          pickLaunchAccount={pickLaunchAccount}
+          launchPickerIndex={launchPickerIndex}
+        />
       )}
       </div>
       ))}
@@ -5988,211 +5796,26 @@ function SwitcherApp() {
           from the Sessions tab, and a modal nested inside the Projects branch
           never renders there (the first live test found exactly that). */}
       {saveListPrompt && (
-        <div
-          data-settings-panel
-          onClick={closeSaveListPrompt}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.45)',
-            zIndex: 1000,
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={saveListPrompt.renameId ? 'Rename the list' : 'Save the list'}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Escape') {
-                closeSaveListPrompt();
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                saveList();
-              }
-            }}
-            style={{
-              marginTop: '120px',
-              minWidth: '360px',
-              background: SURFACE.panel,
-              border: `1px solid ${LINE.default}`,
-              borderRadius: RADIUS.window,
-              padding: '10px',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
-            }}
-          >
-            <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 4px 8px' }}>
-              {saveListPrompt.renameId
-                ? `Rename this list (${saveListPrompt.count} session${saveListPrompt.count === 1 ? '' : 's'}) — Enter · Esc`
-                : `Save ${saveListPrompt.count} session${saveListPrompt.count === 1 ? '' : 's'} as a list (Enter · Esc)`}
-            </div>
-            <input
-              autoFocus
-              value={saveListPrompt.name}
-              onChange={(e) => setSaveListPrompt({ ...saveListPrompt, name: e.target.value })}
-              onFocus={(e) => e.target.select()}
-              placeholder={
-                saveListPrompt.renameId
-                  ? sessionLists.find((l) => l.id === saveListPrompt.renameId)?.name
-                  : nextListName(sessionLists.map((l) => l.name))
-              }
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                backgroundColor: SURFACE.field,
-                border: `1px solid ${LINE.default}`,
-                borderRadius: RADIUS.control,
-                padding: '8px 10px',
-                color: THEME.text.primary,
-                fontSize: FONT.heading,
-                outline: 'none',
-              }}
-            />
-          </div>
-        </div>
+        <SaveListDialog
+          closeSaveListPrompt={closeSaveListPrompt}
+          saveListPrompt={saveListPrompt}
+          saveList={saveList}
+          setSaveListPrompt={setSaveListPrompt}
+          sessionLists={sessionLists}
+        />
       )}
       {/* Pin-group picker (⌘G, the row menu) and group rename (item 18).
           Top level for the same reason as the save-list dialog above. */}
-      {groupPrompt && (() => {
-        const options = groupPromptOptions(groupPrompt);
-        const typedName = cleanGroupName(groupPrompt.name);
-        const title =
-          groupPrompt.mode === 'rename'
-            ? `Rename the group “${groupPrompt.from}” — a name in use merges the two (Enter · Esc)`
-            : groupPrompt.pinned
-              ? 'Move to group — type a new name or pick one (↑↓ Enter · Esc)'
-              : 'Pin to group — type a new name or pick one (↑↓ Enter · Esc)';
-        // What Enter will do, said before it is pressed.
-        const enterSays =
-          groupPrompt.mode === 'rename'
-            ? null
-            : groupPrompt.active >= 0
-              ? null
-              : typedName
-                ? pinGroupNames.some((g) => g.toLowerCase() === typedName.toLowerCase())
-                  ? `Enter: move to “${typedName}”`
-                  : `Enter: new group “${typedName}”`
-                : groupPrompt.pinned
-                  ? groupPrompt.current
-                    ? 'Enter with no name: take it out of its group'
-                    : null
-                  : 'Enter with no name: pin without a group';
-        return (
-          <div
-            data-settings-panel
-            onClick={closeGroupPrompt}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              background: 'rgba(0, 0, 0, 0.45)',
-              zIndex: 1000,
-              display: 'flex',
-              alignItems: 'flex-start',
-              justifyContent: 'center',
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={
-                groupPrompt.mode === 'rename'
-                  ? 'Rename the group'
-                  : groupPrompt.pinned
-                    ? 'Move to group'
-                    : 'Pin to group'
-              }
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Escape') {
-                  closeGroupPrompt();
-                } else if (e.key === 'Enter') {
-                  e.preventDefault();
-                  submitGroupPrompt();
-                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  if (options.length === 0) return;
-                  const step = e.key === 'ArrowDown' ? 1 : -1;
-                  // -1 is the typed name; the options follow it.
-                  const next = Math.max(-1, Math.min(options.length - 1, groupPrompt.active + step));
-                  setGroupPrompt({ ...groupPrompt, active: next });
-                }
-              }}
-              style={{
-                marginTop: '120px',
-                minWidth: '360px',
-                maxWidth: '460px',
-                background: SURFACE.panel,
-                border: `1px solid ${LINE.default}`,
-                borderRadius: RADIUS.window,
-                padding: '10px',
-                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
-              }}
-            >
-              <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '2px 4px 8px' }}>{title}</div>
-              <input
-                autoFocus
-                value={groupPrompt.name}
-                onChange={(e) => setGroupPrompt({ ...groupPrompt, name: e.target.value, active: -1 })}
-                onFocus={(e) => e.target.select()}
-                placeholder={
-                  groupPrompt.mode === 'rename'
-                    ? groupPrompt.from
-                    : groupPrompt.current
-                      ? `in “${groupPrompt.current}”`
-                      : 'group name'
-                }
-                maxLength={120}
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  backgroundColor: SURFACE.field,
-                  border: `1px solid ${groupPrompt.active < 0 ? ACCENT.base : LINE.default}`,
-                  borderRadius: RADIUS.control,
-                  padding: '8px 10px',
-                  color: THEME.text.primary,
-                  fontSize: FONT.heading,
-                  outline: 'none',
-                }}
-              />
-              {enterSays && (
-                <div style={{ fontSize: FONT.sm, color: TEXT.hint, padding: '6px 4px 0' }}>{enterSays}</div>
-              )}
-              {options.length > 0 && (
-                <div role="listbox" style={{ marginTop: '6px', maxHeight: '220px', overflowY: 'auto', overflowX: 'hidden' }}>
-                  {options.map((o, i) => (
-                    <div
-                      key={o.value === null ? 'none' : `group:${o.value}`}
-                      role="option"
-                      aria-selected={i === groupPrompt.active}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onMouseEnter={() => setGroupPrompt({ ...groupPrompt, active: i })}
-                      onClick={() => submitGroupPrompt({ value: o.value })}
-                      style={{
-                        padding: '4px 8px',
-                        borderRadius: RADIUS.control,
-                        cursor: 'pointer',
-                        fontSize: FONT.md,
-                        color: o.value === null ? TEXT.raisedHint : STATE.pin.text,
-                        backgroundColor: i === groupPrompt.active ? SURFACE.cursor : 'transparent',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {o.value === null ? '✕ No group' : `📁 ${o.label}`}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
+      {groupPrompt && (
+        <PinGroupDialog
+          groupPromptOptions={groupPromptOptions}
+          groupPrompt={groupPrompt}
+          pinGroupNames={pinGroupNames}
+          closeGroupPrompt={closeGroupPrompt}
+          submitGroupPrompt={submitGroupPrompt}
+          setGroupPrompt={setGroupPrompt}
+        />
+      )}
     </div>
   );
 }
