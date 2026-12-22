@@ -282,18 +282,32 @@ const inside = (n: ts.Node, nodes: readonly ts.Node[]) =>
       n.end <= m.end,
   );
 
-const isWrite = (id: ts.Identifier): boolean => {
-  const p = id.parent;
-  if (ts.isBinaryExpression(p) && p.left === id)
+/** Is `n` written: `n = …`, `n++`, or a target inside `[n] = …` / `({ n } = …)`? */
+const isWrite = (n: ts.Node): boolean => {
+  const p = n.parent;
+  if (ts.isBinaryExpression(p) && p.left === n)
     return (
       p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
       p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
     );
-  return (
-    (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) &&
-    (p.operator === ts.SyntaxKind.PlusPlusToken ||
-      p.operator === ts.SyntaxKind.MinusMinusToken)
-  );
+  if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p))
+    return (
+      p.operator === ts.SyntaxKind.PlusPlusToken ||
+      p.operator === ts.SyntaxKind.MinusMinusToken
+    );
+  if (ts.isForInStatement(p) || ts.isForOfStatement(p))
+    return p.initializer === n;
+  if (
+    ts.isParenthesizedExpression(p) ||
+    ts.isArrayLiteralExpression(p) ||
+    ts.isObjectLiteralExpression(p) ||
+    ts.isShorthandPropertyAssignment(p) ||
+    ts.isSpreadElement(p) ||
+    ts.isSpreadAssignment(p) ||
+    (ts.isPropertyAssignment(p) && p.initializer === n)
+  )
+    return isWrite(p);
+  return false;
 };
 
 const readsOf = (
