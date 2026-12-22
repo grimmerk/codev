@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { AskedQuestion, mayHavePieces, piecesOfRecord } from './cli/transcript-record';
+import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord } from './cli/transcript-record';
 
 export type TranscriptItem =
   | {
@@ -82,8 +82,8 @@ export interface ToolResultInfo {
   isError: boolean;
   /** AskUserQuestion: the answer by question text. */
   answers?: Record<string, string>;
-  /** Edit / Write: the change as unified-diff hunks, cut like `text`. */
-  patch?: string;
+  /** Edit / Write: the change, its patch cut like `text`. */
+  change?: FileChange;
 }
 
 export interface TranscriptPage {
@@ -249,7 +249,7 @@ export const itemsFromRecord = (
           text: cut(resultText(p.content)),
           isError: p.isError,
           ...(p.answers ? { answers: p.answers } : {}),
-          ...(p.patch ? { patch: cut(p.patch) } : {}),
+          ...(p.change ? { change: { ...p.change, patch: cut(p.change.patch) } } : {}),
         };
         break;
     }

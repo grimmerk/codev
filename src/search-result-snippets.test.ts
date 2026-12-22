@@ -22,6 +22,7 @@ import {
   stepFindFrom,
   trimLink,
 } from './search-result-snippets';
+import { itemText } from './conversation-items-ui';
 import { itemsFromRecord, TranscriptItem } from './transcript-pages';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
@@ -203,10 +204,8 @@ describe('linkFindNeedle', () => {
     expect(linkFindNeedle('  ')).toBeNull();
   });
 
-  // What the conversation view's Find matches (session-conversation-ui's
-  // itemText): a message's text, a tool call's name and summary.
-  const searchable = (items: TranscriptItem[]) =>
-    items.map((i) => (i.kind === 'tool' ? `${i.name} ${i.summary}` : i.text).toLowerCase());
+  // What the conversation view's Find matches.
+  const searchable = (items: TranscriptItem[]) => items.map((i) => itemText(i).toLowerCase());
   const found = (needle: string | null, record: unknown) =>
     !!needle && searchable(itemsFromRecord(record, 0).items).some((t) => t.includes(needle.toLowerCase()));
   const user = (text: string) => ({ type: 'user', timestamp: 't', message: { role: 'user', content: text } });

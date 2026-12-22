@@ -163,7 +163,11 @@ describe('questions and edits', () => {
     const structuredPatch = [{ oldStart: 3, oldLines: 2, newStart: 3, newLines: 2, lines: [' a', '-b', '+c'] }];
     expect(
       piecesOfRecord(user([{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], { toolUseResult: { filePath: '/x', structuredPatch } })),
-    ).toMatchObject([{ patch: '@@ -3,2 +3,2 @@\n a\n-b\n+c' }]);
+    ).toMatchObject([{ change: { added: 1, removed: 1, patch: '@@ -3,2 +3,2 @@\n a\n-b\n+c' } }]);
+    const created = { type: 'create', filePath: '/x', content: 'one\ntwo\n', structuredPatch: [] as unknown[] };
+    expect(piecesOfRecord(user([{ type: 'tool_result', tool_use_id: 't', content: 'ok' }], { toolUseResult: created }))).toMatchObject([
+      { change: { added: 2, removed: 0, patch: '@@ -0,0 +1,2 @@\n+one\n+two' } },
+    ]);
   });
   it('finds what was chosen, labels with commas and typed text included', () => {
     const q = (multiSelect: boolean, ...labels: string[]) => ({

@@ -106,6 +106,37 @@ describe('itemsFromRecord', () => {
     expect(res.results).toEqual({ toolu_1: { text: 'clean', isError: true } });
   });
 
+  it('shows a prompt typed mid-turn once, where it was read, though the queue logs it too', () => {
+    const file = path.join(dir, 'queued.jsonl');
+    const prompt = 'also check the tests';
+    const lines = [
+      userText('run the build', { origin: { kind: 'human' } }),
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(), content: prompt }),
+      toolUse('t1', 'Bash', { command: 'make' }),
+      JSON.stringify({ type: 'queue-operation', operation: 'remove', timestamp: ts(), content: prompt }),
+      JSON.stringify({
+        parentUuid: 'p',
+        isSidechain: false,
+        attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, source_uuid: 'q1' },
+        type: 'attachment',
+        timestamp: ts(),
+      }),
+      assistant([{ type: 'thinking', thinking: 'checking the tests too' }], { thinkingDisplay: 'updates' }),
+      assistant([{ type: 'text', text: 'Both pass.' }]),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const { items } = readTranscriptPage(file);
+    expect(items.map((i) => [i.kind, 'text' in i ? i.text : ''])).toEqual([
+      ['user', 'run the build'],
+      ['tool', ''],
+      ['user', prompt],
+      ['assistant', 'checking the tests too'],
+      ['assistant', 'Both pass.'],
+    ]);
+    expect(items[2]).toMatchObject({ midTurn: true });
+    expect(items[3]).toMatchObject({ interim: true });
+  });
+
   it('marks a compaction instead of showing its summary', () => {
     const c = itemsFromRecord(JSON.parse(userText('long summary', { isCompactSummary: true })), 0);
     expect(c.items).toHaveLength(1);

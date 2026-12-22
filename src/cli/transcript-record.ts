@@ -32,6 +32,12 @@ export interface AskedQuestion {
   options: { label: string; description: string }[];
 }
 
+export interface FileChange {
+  added: number;
+  removed: number;
+  patch: string;
+}
+
 export type RecordPiece =
   | {
       type: 'said';
@@ -58,8 +64,8 @@ export type RecordPiece =
       isError: boolean;
       /** AskUserQuestion: the answer by question text. */
       answers?: Record<string, string>;
-      /** Edit / Write on an existing file: the change, as unified-diff hunks. */
-      patch?: string;
+      /** Edit / Write: the change, as unified-diff hunks, and its size. */
+      change?: FileChange;
     };
 
 /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
@@ -229,15 +235,28 @@ const answersOf = (result: Json): Record<string, string> | undefined => {
   return out;
 };
 
-const patchOf = (result: Json): string | undefined => {
-  if (!Array.isArray(result?.structuredPatch) || !result.structuredPatch.length) return undefined;
-  return result.structuredPatch
+/** What an Edit or Write changed; a new file is all added lines. */
+const changeOf = (result: Json): FileChange | undefined => {
+  const hunks: { head: string; lines: string[] }[] = (
+    Array.isArray(result?.structuredPatch) ? result.structuredPatch : []
+  )
     .filter((h: Json) => Array.isArray(h?.lines))
-    .map(
-      (h: Json) =>
-        `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join('\n')}`,
-    )
-    .join('\n');
+    .map((h: Json) => ({
+      head: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
+      lines: h.lines.map(String),
+    }));
+  if (!hunks.length && result?.type === 'create' && typeof result.content === 'string') {
+    const lines = result.content.replace(/\n$/, '').split('\n');
+    hunks.push({ head: `@@ -0,0 +1,${lines.length} @@`, lines: lines.map((l: string) => `+${l}`) });
+  }
+  if (!hunks.length) return undefined;
+  const count = (sign: string) =>
+    hunks.reduce((n, h) => n + h.lines.filter((l) => l.startsWith(sign)).length, 0);
+  return {
+    added: count('+'),
+    removed: count('-'),
+    patch: hunks.map((h) => [h.head, ...h.lines].join('\n')).join('\n'),
+  };
 };
 
 /** Everything one parsed record says, in order. Pure. */
@@ -275,14 +294,14 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
       .filter((b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string')
       .map((b) => {
         const answers = answersOf(r.toolUseResult);
-        const patch = patchOf(r.toolUseResult);
+        const change = changeOf(r.toolUseResult);
         return {
           type: 'tool-result',
           toolUseId: b.tool_use_id,
           content: b.content,
           isError: b.is_error === true,
           ...(answers ? { answers } : {}),
-          ...(patch ? { patch } : {}),
+          ...(change ? { change } : {}),
         };
       });
     const raw = textOf(content);
