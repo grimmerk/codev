@@ -24,34 +24,26 @@ import {
   hasFullText,
   effectiveStatus,
   highlightNeedles,
-  matchesSessionId,
   parseQuery,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
 import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 import {
-  isQuietPrompt,
   asUserPrompt,
   DEFAULT_SESSION_PREVIEW,
-  matchingReply,
-  offRowPromptMatch,
   SessionPreviewSettings,
-  userPromptLines,
 } from './session-preview';
-import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
+import { EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
 import { describeAge, indexAgeMs } from './cli/full-text-view';
-import { FullTextMatchLines } from './search-result-card';
 import {
   currentFullTextMatches,
   JumpTo,
   jumpOf,
   pickResultSnippets,
-  plainMatchLabel,
   plainSearchJump,
-  promptJump,
 } from './search-result-snippets';
 import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
@@ -59,7 +51,6 @@ import {
   mergeChangedResponses,
   workingSessionsToRefresh,
 } from './live-preview';
-import { blockedLineOf, programStatusTip } from './program-status';
 import { readRowDensity, ROW_DENSITY_EVENT, RowDensity, showsPreviewLines } from './row-density';
 import {
   openScopeChange,
@@ -75,16 +66,13 @@ import {
   startTab,
   toggleTab,
 } from './tab-order';
-import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 import {
-  backgroundViewerBadge,
-  showTerminalBadge,
   terminalBadgeOf,
   terminalsDiffer,
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
-import { branchedJobHint } from './background-session';
 import { quickReplyKeyOpens, selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import {
@@ -92,7 +80,6 @@ import {
   checklistSummary,
   isTickKey,
   LoopToRestart,
-  loopMarkTip,
   loopSwitchLabel,
   openButtonState,
   openResultNotice,
@@ -118,7 +105,6 @@ import {
   BY_PROJECT_KEY,
   OPTION_KEY,
   PIN_GROUPS_COLLAPSED_KEY,
-  TERMINAL_GONE_HINT,
   UNPIN_ALL_UNDO_MS,
 } from './switcher/constants';
 import {
@@ -134,7 +120,6 @@ import {
   acceleratorToSymbols,
   formatMb,
   formatRelativeTime,
-  formatUptime,
   isTranscriptOnlySession,
   nextListName,
   switchStamp,
@@ -153,10 +138,6 @@ import {
   LIST_TICKS_LINE_STYLE,
   LIST_VIEW_HEADER_HEIGHT,
   LIST_VIEW_HEADER_STYLE,
-  ROW_TICK_STYLE,
-  ROW_TICK_WIDTH,
-  LIVE_INFO_STYLE,
-  LIVE_WARN_STYLE,
   MINOR_FOLD_BAR_STYLE,
   MINOR_FOLD_HEADER_STYLE,
   PIN_GROUP_HEADER_STYLE,
@@ -164,13 +145,9 @@ import {
   PINNED_ONLY_CHIP_ACTIVE_STYLE,
   PINNED_ONLY_CHIP_STYLE,
   PROJECT_GROUP_HEADER_STYLE,
-  RECAP_MARKER_STYLE,
   RESERVED_CHIP_HIDDEN,
   SCOPE_CHIP_ACTIVE_STYLE,
   SCOPE_CHIP_STYLE,
-  SEARCH_HIGHLIGHT_STYLE,
-  SNIPPET_LINE_STYLE,
-  SNIPPET_MARKER_STYLE,
   THEME,
   UNPIN_ALL_CONFIRM_STYLE,
 } from './switcher/styles';
@@ -194,6 +171,8 @@ import {
 import { SaveListDialog } from './switcher/SaveListDialog';
 import { PinGroupDialog } from './switcher/PinGroupDialog';
 import { SearchHelp } from './switcher/SearchHelp';
+import { SessionRow } from './switcher/SessionRow';
+import type { SessionRowContext } from './switcher/session-row-context';
 
 // Apply global styles
 const styleElement = document.createElement('style');
@@ -3280,6 +3259,53 @@ function SwitcherApp() {
     },
   };
 
+  const rowContext: SessionRowContext = {
+    identityUi,
+    customTitles,
+    expiredSessions,
+    liveBySession,
+    openSessionRowModified,
+    openSessionRowByClick,
+    selectedSessionIndex,
+    hoverSelectRow,
+    checklist,
+    toggleMemberTick,
+    isFullTextSearch,
+    fullTextMatches,
+    expandedIndex,
+    parsedSearch,
+    jumpableMatches,
+    statusEntries,
+    sessionStatuses,
+    sessionMarks,
+    hiddenSet,
+    searchHighlightWords,
+    fitToRow,
+    liveTitleDupes,
+    branches,
+    togglePin,
+    toggleHide,
+    backgroundPidOf,
+    stoppedLoops,
+    archivedSessions,
+    liveOnlyActive,
+    liveStats,
+    isSearchingSessions,
+    prLinks,
+    terminalApps,
+    terminalBadgesDiffer,
+    searchWordsLower,
+    sessionPreview,
+    previewOpenFor,
+    searchSnippets,
+    hitIndex,
+    expandedHits,
+    setExpandedHits,
+    recaps,
+    assistantResponses,
+    rowDensity,
+  };
+
   return (
     <div
       style={{
@@ -4587,858 +4613,11 @@ function SwitcherApp() {
                     ▾ {minorSessions.length} minor sessions {minorFoldSuffix}
                   </div>
                 )}
-                <div
-                  data-session-index={index}
-                  onContextMenu={(e) => identityUi.openMenu(e, identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
-                  onClick={(e) => {
-                    // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
-                    if (e.metaKey) openSessionRowModified(session, 'click');
-                    else openSessionRowByClick(session);
-                  }}
-                  style={{
-                    display: 'flex',
-                    padding: '6px 10px',
-                    margin: '1px 0',
-                    borderRadius: RADIUS.chip,
-                    backgroundColor: index === selectedSessionIndex ? SURFACE.rowSelected : 'transparent',
-                    borderLeft: index === selectedSessionIndex ? `3px solid ${THEME.primary}` : '3px solid transparent',
-                    cursor: 'pointer',
-                    transition: 'background-color 0.15s',
-                  }}
-                  // Enter and move both select, but only for a pointer that
-                  // moved (src/hover-selection.ts): a row that slid under a
-                  // still pointer, after ↑↓ opened another row, does not.
-                  onMouseEnter={(e) => hoverSelectRow(e, index)}
-                  onMouseMove={(e) => hoverSelectRow(e, index)}
-                >
-                  {/* In a saved list: the reopen box. A running member has
-                      none, only its space, so the titles stay aligned. The
-                      span covers the row's left edge from top to bottom: a
-                      click that just misses the box must tick, not open. It
-                      takes the click itself (not a <label>, whose click
-                      focuses its input): ↑↓ and ⌥X need the focus to stay in
-                      the search box. */}
-                  {checklist && checklist.tickableIds.size > 0 && (
-                    checklist.tickableIds.has(session.sessionId) ? (
-                      <span
-                        data-row-tick
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleMemberTick(session.sessionId);
-                        }}
-                        style={ROW_TICK_STYLE}
-                      >
-                        <input
-                          type="checkbox"
-                          tabIndex={-1}
-                          aria-label={`Reopen ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
-                          checked={checklist.tickedIds.has(session.sessionId)}
-                          readOnly
-                          style={{ margin: 0, pointerEvents: 'none' }}
-                        />
-                      </span>
-                    ) : (
-                      <span style={{ width: ROW_TICK_WIDTH, flexShrink: 0 }} />
-                    )
-                  )}
-                  {/* Fixed-width dot container for alignment. Its tooltip,
-                      only for the Term tab's session while its program
-                      reports over OSC 7501: the state and the program's own
-                      line (the turn summary, the question it waits on). */}
-                  <div
-                    // The dot centres on the title line (20px), whatever the
-                    // row's height below it.
-                    style={{ width: '14px', flexShrink: 0, height: '20px', display: 'flex', alignItems: 'center' }}
-                    data-tip={(session.isActive && programStatusTip(statusEntries[session.sessionId])) || undefined}
-                  >
-                    {session.isActive && (() => {
-                      const status = sessionStatuses[session.sessionId];
-                      // Its terminal is closed (#94): grey and still, whatever
-                      // the hook last said — nothing can type into it.
-                      if ((session.__live || liveBySession[session.sessionId])?.terminalGone) {
-                        return <span
-                          data-tip="Running, but its terminal is closed — right-click to stop the process"
-                          style={{
-                            width: '6px', height: '6px', borderRadius: '50%',
-                            backgroundColor: LINE.strong, display: 'inline-block',
-                          }}
-                        />;
-                      }
-                      const color = status === 'working' ? STATE.working.text
-                        : status === 'idle' ? STATE.live.text
-                        : status === 'needs-attention' ? STATE.attention.text
-                        : TEXT.hint; // no status data yet
-                      const animation = status === 'working' ? 'statusPulse 2.5s ease-in-out infinite'
-                        : status === 'needs-attention' ? 'statusBlink 1s ease-in-out infinite'
-                        : 'none';
-                      // Waiting and working are the two states that change by
-                      // themselves: a larger dot, found by size as well as hue.
-                      // Working is 8px too: it is the other state that moves.
-                      const size = status === 'needs-attention' || status === 'working' ? '8px' : '6px';
-                      return <span style={{
-                        width: size, height: size, borderRadius: '50%',
-                        backgroundColor: color, display: 'inline-block',
-                        animation,
-                      }} />;
-                    })()}
-                  </div>
-                  {/* Content area */}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    {/* Line 1: project name + custom title + metadata */}
-                    <div style={{ display: 'flex', alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                      <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {sessionMarks.pins[session.sessionId] && (
-                          <span style={{ color: STATE.pin.fill, fontSize: FONT.md, marginRight: '3px' }}>★</span>
-                        )}
-                        {hiddenSet.has(session.sessionId) && (
-                          <span data-tip="Hidden session" style={{ color: STATE.danger.text, fontSize: FONT.sm, marginRight: '3px' }}>⊘</span>
-                        )}
-                        {!(customTitles[session.sessionId] || session.__listMember?.title) && (
-                          <span style={{ fontWeight: '500', fontSize: FONT.lg, color: TEXT.primary }}>
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={session.projectName}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        )}
-                        {/* Title and branch fall back to what a saved list
-                            captured, so a member whose transcript is gone
-                            still reads as the session it was. */}
-                        {(customTitles[session.sessionId] || session.__listMember?.title) && (
-                          <span
-                            data-tip={customTitles[session.sessionId] || session.__listMember?.title}
-                            style={{
-                              color: TEXT.primary,
-                              fontSize: FONT.lg,
-                              fontWeight: '500',
-                            }}
-                          >
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(
-                                customTitles[session.sessionId] || session.__listMember?.title || '',
-                                60,
-                              )}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                            {session.isActive &&
-                              liveTitleDupes.has(
-                                customTitles[session.sessionId] || session.__listMember?.title || '',
-                              ) &&
-                              (() => {
-                                const live = session.__live || liveBySession[session.sessionId];
-                                const tag = live?.tty
-                                  ? live.tty
-                                  : live?.pid || session.activePid
-                                    ? `pid ${live?.pid ?? session.activePid}`
-                                    : null;
-                                return tag ? (
-                                  <span
-                                    data-tip="Two or more running sessions share this title; this is the one on this terminal"
-                                    style={{ color: TEXT.hint, fontSize: FONT.xs, fontWeight: 'normal' }}
-                                  >
-                                    {' '}·{tag}
-                                  </span>
-                                ) : null;
-                              })()}
-                          </span>
-                        )}
-                        {/* With a title, the project follows it, quieter: the
-                            title is what a user scans for. */}
-                        {(customTitles[session.sessionId] || session.__listMember?.title) && (
-                          <span style={{ fontSize: FONT.md, color: TEXT.secondary }}>
-                            {'  '}
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={session.projectName}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        )}
-                        {(branches[session.sessionId] || session.__listMember?.branch) && (
-                          <span style={{ color: TEXT.hint, fontSize: FONT.sm, fontStyle: 'italic' }}>
-                            {' '}[<Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(
-                                branches[session.sessionId] || session.__listMember?.branch || '',
-                                40,
-                              )}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />]
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>
-                        {index === selectedSessionIndex && !session.__liveOrphan && (
-                          <>
-                            <span
-                              data-tip={sessionMarks.pins[session.sessionId] ? 'Unpin (⌘D)' : 'Pin (⌘D)'}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={(e) => { e.stopPropagation(); togglePin(session); }}
-                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: sessionMarks.pins[session.sessionId] ? STATE.pin.fill : TEXT.hint }}
-                            >
-                              📌
-                            </span>
-                            <span
-                              data-tip={hiddenSet.has(session.sessionId) ? 'Unhide' : session.__pinnedRow ? 'Unpin & hide into minor sessions (⇧⌘D)' : 'Hide into minor sessions (⇧⌘D)'}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={(e) => { e.stopPropagation(); toggleHide(session); }}
-                              style={{ cursor: 'pointer', fontSize: FONT.sm, color: hiddenSet.has(session.sessionId) ? STATE.danger.text : HINT_TEXT_COLOR }}
-                            >
-                              ⊘
-                            </span>
-                          </>
-                        )}
-                        {session.isActive && (session.__live || liveBySession[session.sessionId])?.terminalGone && (
-                          <span
-                            data-tip={TERMINAL_GONE_HINT}
-                            style={LIVE_WARN_STYLE}
-                          >
-                            terminal closed
-                          </span>
-                        )}
-                        {backgroundPidOf(session) !== undefined && (() => {
-                          const branchedFrom = (session.__live || liveBySession[session.sessionId])?.branchedFrom;
-                          return (
-                            <span
-                              data-tip={
-                                (branchedFrom ? `${branchedJobHint(branchedFrom)}\n` : '') +
-                                'Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab'
-                              }
-                              style={{ color: branchedFrom ? STATE.pin.text : '#9ab', fontSize: FONT.xs, border: `1px solid ${branchedFrom ? STATE.warn.text : '#567'}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase' }}
-                            >
-                              {branchedFrom ? 'bg ⑂' : 'bg'}
-                            </span>
-                          );
-                        })()}
-                        {/* A backup's member that ran in the background and
-                            is not running now: `▶ open` brings it back so. */}
-                        {!session.isActive && session.__listMember?.background && (
-                          <span
-                            data-tip="Was a background session (claude --bg): ▶ open continues it in the background, with no terminal tab"
-                            style={{ color: TEXT.hint, fontSize: FONT.xs, border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
-                          >
-                            bg
-                          </span>
-                        )}
-                        {isExpiredRow(session, expiredSessions) && (
-                          <span
-                            data-tip={EXPIRED_HINT}
-                            style={{ color: TEXT.hint, fontSize: FONT.xs, border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
-                          >
-                            expired
-                          </span>
-                        )}
-                        {/* A member whose /loop stopped. Not on a running
-                            one: whether its loop is alive is its own to say. */}
-                        {checklist?.tickableIds.has(session.sessionId) && stoppedLoops[session.sessionId] && (
-                          <span
-                            data-tip={loopMarkTip(stoppedLoops[session.sessionId], Date.now())}
-                            style={{
-                              color: stoppedLoops[session.sessionId].restart === 'offered' ? STATE.warn.text : TEXT.hint,
-                              fontSize: FONT.xs,
-                              border: `1px solid ${stoppedLoops[session.sessionId].restart === 'offered' ? STATE.warn.text : LINE.strong}`,
-                              borderRadius: RADIUS.chip,
-                              padding: '0 4px',
-                            }}
-                          >
-                            ⟳ loop
-                          </span>
-                        )}
-                        {isExpiredRow(session, archivedSessions) && (
-                          <span
-                            data-tip={ARCHIVED_HINT}
-                            style={{ color: STATE.live.text, fontSize: FONT.xs, border: `1px solid ${STATE.live.dim}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
-                          >
-                            archived
-                          </span>
-                        )}
-                        {/* Process facts, live scope only: memory · uptime · tty,
-                            and a warning when the process is running but not
-                            registered — the case that hides from every other view. */}
-                        {(() => {
-                          if (!liveOnlyActive) return null;
-                          // A synthetic row carries its own process; a real
-                          // row looks its process up by id. Own facts first,
-                          // or two processes on one id would show one set.
-                          const live = session.__live || liveBySession[session.sessionId];
-                          if (!live) return null;
-                          // Figures only behind the `stats` toggle; the
-                          // warning below is not a figure and always shows.
-                          // The tty is for the app (window switching, #142)
-                          // and the tooltip — on the row it was width spent
-                          // on something a person cannot act on.
-                          return (
-                            <>
-                              {liveStats && (
-                                <span
-                                  style={LIVE_INFO_STYLE}
-                                  data-tip={`pid ${live.pid}${live.tty ? ` on ${live.tty}` : ' (no terminal)'} · resident memory · time since the process started`}
-                                >
-                                  {formatMb(live.rssKb)} · {formatUptime(live.uptimeSec)}
-                                </span>
-                              )}
-                              {!live.registered && (
-                                <span
-                                  style={LIVE_WARN_STYLE}
-                                  data-tip="Running, but not registered in ~/.claude/sessions — invisible to the usual active-session detection"
-                                >
-                                  ⚠ unregistered
-                                </span>
-                              )}
-                              {session.__liveExtra && (
-                                <span
-                                  style={LIVE_WARN_STYLE}
-                                  data-tip={`A second process is running this same session (pid ${live.pid}) — a resumed copy, or a /branch parent and child`}
-                                >
-                                  ⚠ 2nd process
-                                </span>
-                              )}
-                            </>
-                          );
-                        })()}
-                        {/* The id is searchable but never otherwise on screen,
-                            so a hit on it gets its own marker (the same rule
-                            as the `match #N` line — show what the row matched
-                            on when the match is not already visible). */}
-                        {isSearchingSessions &&
-                          !session.__liveOrphan &&
-                          parsedSearch.words.some((w) => matchesSessionId(session.sessionId, w)) && (
-                            <span
-                              style={{
-                                fontSize: FONT.xs,
-                                // Amber like the other match markers, but the
-                                // 3px corner of the badges it sits among on
-                                // this line (PR, account, terminal) rather
-                                // than the snippet lines' pill.
-                                color: SNIPPET_MARKER_STYLE.color,
-                                border: SNIPPET_MARKER_STYLE.border,
-                                borderRadius: RADIUS.chip,
-                                padding: '1px 5px',
-                                fontFamily: 'Menlo, monospace',
-                              }}
-                              data-tip={session.sessionId}
-                            >
-                              id {session.sessionId.slice(0, 8)}
-                            </span>
-                          )}
-                        {prLinks[session.sessionId] && (() => {
-                          const prInfo = prLinks[session.sessionId];
-                          const searchWords = searchHighlightWords;
-                          // Highlight badge when search matches PR URL (not just badge text)
-                          // or names this PR by number in any spelling.
-                          const urlMatch =
-                            (searchWords.length > 0 &&
-                              searchWords.some((w: string) =>
-                                prInfo.prUrl.toLowerCase().includes(w.toLowerCase()))) ||
-                            parsedSearch.prRefs.some((r) => r.number === prInfo.prNumber);
-                          return (
-                            <span
-                              style={{
-                                fontSize: FONT.xs,
-                                color: urlMatch ? '#b0e0f0' : '#7ec8e3',
-                                border: `1px solid ${urlMatch ? '#7ec8e3' : '#4a8a9e'}`,
-                                borderRadius: RADIUS.chip,
-                                padding: '1px 5px',
-                                cursor: 'pointer',
-                                backgroundColor: urlMatch ? 'rgba(126, 200, 227, 0.2)' : 'transparent',
-                              }}
-                              data-tip={prInfo.prUrl}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                window.electronAPI.openExternal(prInfo.prUrl);
-                              }}
-                            >
-                              <Highlighter
-                                searchWords={searchWords}
-                                autoEscape
-                                textToHighlight={`PR #${prInfo.prNumber}`}
-                                highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                              />
-                            </span>
-                          );
-                        })()}
-                        {session.accountLabel && !session.accountIsAnchor && (
-                          <span
-                            style={{
-                              fontSize: FONT.xs,
-                              color: STATE.lineage.text,
-                              border: `1px solid ${STATE.lineage.line}`,
-                              borderRadius: RADIUS.chip,
-                              padding: '1px 4px',
-                              textTransform: 'uppercase',
-                            }}
-                            data-tip={`Claude account: ${session.accountLabel}`}
-                          >
-                            {session.accountLabel}
-                          </span>
-                        )}
-                        {(() => {
-                          // A Claude Desktop session always opens in Desktop, so
-                          // its badge names where a click goes, running or not —
-                          // styled apart from the terminal badges, which only
-                          // report where a running session was found.
-                          if (session.entrypoint === 'claude-desktop') {
-                            return (
-                              <span
-                                style={{
-                                  fontSize: FONT.xs,
-                                  color: '#e8a283',
-                                  border: `1px solid ${STATE.danger.line}`,
-                                  borderRadius: RADIUS.chip,
-                                  padding: '1px 4px',
-                                  textTransform: 'uppercase',
-                                }}
-                                data-tip={
-                                  session.isActive
-                                    ? 'Claude Desktop session — opens in Claude Desktop (Desktop is running it, so it cannot be resumed in a terminal now)'
-                                    : 'Claude Desktop session — opens in Claude Desktop · ⌘↩ or ⌘-click resumes it in a terminal instead'
-                                }
-                              >
-                                ✳{' '}
-                                <Highlighter
-                                  searchWords={searchHighlightWords}
-                                  autoEscape
-                                  textToHighlight="desktop"
-                                  highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                                />
-                              </span>
-                            );
-                          }
-                          // A background session: the terminal of its open
-                          // `claude attach` viewer, always (BG alone = none open).
-                          const viewerBadge =
-                            backgroundPidOf(session) !== undefined
-                              ? backgroundViewerBadge(session.__live || liveBySession[session.sessionId])
-                              : null;
-                          // Only show terminal/IDE badge for active sessions,
-                          // and only when it tells this row from another.
-                          const badge = viewerBadge ?? terminalBadgeOf(session, terminalApps[session.sessionId]);
-                          return viewerBadge || showTerminalBadge(badge, terminalBadgesDiffer, searchWordsLower) ? (
-                            <span style={{
-                              fontSize: FONT.xs,
-                              color: TEXT.secondary,
-                              border: `1px solid ${LINE.strong}`,
-                              borderRadius: RADIUS.chip,
-                              padding: '1px 4px',
-                              textTransform: 'uppercase',
-                            }}>
-                              <Highlighter
-                                searchWords={searchHighlightWords}
-                                autoEscape
-                                textToHighlight={badge}
-                                highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                              />
-                            </span>
-                          ) : null;
-                        })()}
-                        <span
-                          data-tip={`${session.messageCount ?? '…'} messages · last active ${formatRelativeTime(session.lastTimestamp)}`}
-                          style={{ color: THEME.text.secondary, fontSize: FONT.sm, minWidth: '56px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
-                        >
-                          {formatRelativeTime(session.lastTimestamp)}
-                        </span>
-                      </div>
-                    </div>
-                    {/* Line 2: first/last user prompt, per Settings → Session
-                        Preview. Rendered only when a prompt will be in it, so
-                        "None" (or a missing prompt) leaves no empty line. */}
-                    {(() => {
-                      const promptLines = userPromptLines(
-                        sessionPreview.userPrompt,
-                        session.firstUserMessage,
-                        session.lastUserMessage,
-                      );
-                      if (!previewOpenFor(session, index)) return null;
-                      // A first prompt that is a slash command (`/effort`,
-                      // `/rename …`) or repeats the title says nothing new.
-                      const rowTitle = (customTitles[session.sessionId] || session.__listMember?.title || '').trim();
-                      // While searching, it stays when it holds a query word.
-                      const firstHoldsWord = isSearchingSessions && searchHighlightWords.some((w: string) =>
-                        (session.firstUserMessage || '').toLowerCase().includes(w.toLowerCase()),
-                      );
-                      if (promptLines.first && !firstHoldsWord && isQuietPrompt(session.firstUserMessage, rowTitle)) {
-                        promptLines.first = false;
-                      }
-                      if (!promptLines.first && !promptLines.last) return null;
-                      const both = sessionPreview.userPrompt === 'both' && promptLines.first;
-                      return (
-                      <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '2px' }}>
-                        {promptLines.first && (
-                          <span style={{ color: TEXT.raisedHint, fontSize: FONT.md }}>
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(
-                                session.firstUserMessage || '',
-                                both ? 50 : 80,
-                              )}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        )}
-                        {promptLines.last && !both && (
-                          <span style={{ color: STATE.warn.text, fontSize: FONT.md }}>
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(
-                                session.lastUserMessage || '',
-                                80,
-                              )}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        )}
-                        {promptLines.last && both && (
-                          <span style={{ color: STATE.warn.text, fontSize: FONT.md }}>
-                            {'  →  '}
-                            <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(
-                                session.lastUserMessage || '',
-                                40,
-                              )}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        )}
-                      </div>
-                      );
-                    })()}
-                    {/* Full-text (`text:` / `link:`) hit: the best snippet, up to
-                        three on the selected row; a click opens the conversation
-                        at that message (search-result-card.tsx). */}
-                    {isFullTextSearch && fullTextMatches[session.sessionId] && (
-                      <FullTextMatchLines
-                        match={fullTextMatches[session.sessionId]}
-                        // The keyboard-selected row, not the hovered one: a
-                        // hover never opens a row (the list must not reflow
-                        // under the pointer), as for the plain-search lines.
-                        selected={index === expandedIndex}
-                        searchedLink={parsedSearch.link[0]}
-                        onJump={
-                          jumpableMatches &&
-                          ((jumpTo) => {
-                            const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
-                            if (t) identityUi.runAction('conversation', { ...t, jumpTo });
-                          })
-                        }
-                        lineStyle={SNIPPET_LINE_STYLE}
-                        markerStyle={SNIPPET_MARKER_STYLE}
-                        highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                      />
-                    )}
-                    {/* Matched-prompt snippet (main-side deep search) — shown when the
-                        match isn't already visible in the first/last lines above */}
-                    {(() => {
-                      if (!isSearchingSessions) return null;
-                      // No main-side entry is not "nothing to explain": a row
-                      // can match on this side alone (the last reply, or a
-                      // session the prompt index does not hold), and a field
-                      // Settings → Session Preview hides still has to be named.
-                      const m = searchSnippets[session.sessionId] as SearchHit | undefined;
-                      const words = searchHighlightWords;
-                      const hasWord = (text: string) => {
-                        const lower = text.toLowerCase();
-                        return words.some((w) => lower.includes(w.toLowerCase()));
-                      };
-                      const id = session.sessionId;
-                      // What the row renders, not what the setting asks for. A
-                      // compact row that is not open renders no prompt or reply
-                      // line, so a match there is named on a line of its own.
-                      const previewOpen = previewOpenFor(session, index);
-                      const onRow = previewOpen
-                        ? userPromptLines(
-                            sessionPreview.userPrompt,
-                            session.firstUserMessage,
-                            session.lastUserMessage,
-                          )
-                        : { first: false, last: false };
-                      let hitLineShown = false;
-                      const hits = m?.hits ?? [];
-                      const k = Math.min(hitIndex[id] ?? 0, Math.max(0, hits.length - 1));
-                      const hit = hits[k];
-                      const lineStyle = { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' } as const;
-                      const stop = (e: React.SyntheticEvent) => e.stopPropagation();
-                      // The small controls inside a row: a click must not open
-                      // the session, and must not pull focus off the search
-                      // box; Enter / Space activate them from the keyboard.
-                      const keepFocus = (e: React.MouseEvent) => { e.stopPropagation(); e.preventDefault(); };
-                      const onKeyActivate = (fn: () => void) => (e: React.KeyboardEvent) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          fn();
-                        }
-                      };
-                      const lines: React.ReactNode[] = [];
-                      // Issue #146: the matched prompt, with the other hits one
-                      // click away and the prompts around it unfoldable. The
-                      // line is still suppressed when the only hit is already
-                      // on screen (first/last prompt) — vertical space rule.
-                      if (m && hit && hasWord(hit.snippet)) {
-                        // Against the prompt index, not messageCount: that
-                        // counts every history line, prompts or not.
-                        const lastIndex = m.promptCount - 1;
-                        // With the prompt line off (None) nothing is on the
-                        // row, so every hit gets its own line.
-                        const dupFirst = hit.promptIndex === 0 && onRow.first;
-                        const dupLast = hit.promptIndex === lastIndex && onRow.last;
-                        const expanded = expandedHits.has(id);
-                        const hasContext = !!(hit.before || hit.after);
-                        // Stepping through the other hits happens in the
-                        // conversation (its Find), not on the row (UX proposal A).
-                        const hitJump = promptJump(hit.at, words);
-                        const toggleContext = () =>
-                          setExpandedHits((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(id)) next.delete(id);
-                            else next.add(id);
-                            return next;
-                          });
-                        if (dupFirst || dupLast) hitLineShown = true;
-                        if (!(dupFirst || dupLast) || hits.length > 1 || expanded) {
-                          hitLineShown = true;
-                          lines.push(
-                            <div
-                              key="hit"
-                              data-search-match-line
-                              style={{ ...lineStyle, cursor: hitJump ? 'pointer' : undefined }}
-                              onMouseDown={hitJump ? keepFocus : undefined}
-                              onClick={
-                                hitJump
-                                  ? (e) => {
-                                      stop(e);
-                                      const t = identityTargetOf(session, customTitles, expiredSessions, liveBySession);
-                                      if (t) identityUi.runAction('conversation', { ...t, jumpTo: hitJump });
-                                    }
-                                  : undefined
-                              }
-                            >
-                              <span style={SNIPPET_LINE_STYLE}>
-                                <span
-                                  style={SNIPPET_MARKER_STYLE}
-                                  data-tip={
-                                    `Prompt #${hit.promptIndex + 1}` +
-                                    (hits.length > 1 ? ` · ${hits.length} of your prompts match` : '') +
-                                    (hitJump
-                                      ? ' · click: open the conversation at this prompt; ⌘O: at the latest matching prompt, or at the end when the title matched; Enter in its Find steps to the next'
-                                      : '')
-                                  }
-                                >
-                                  {plainMatchLabel('prompt')} #{hit.promptIndex + 1}
-                                  {hits.length > 1 ? ` · ${hits.length}` : ''}
-                                </span>
-                                {hasContext && (
-                                  <span
-                                    role="button"
-                                    tabIndex={0}
-                                    aria-expanded={expanded}
-                                    aria-label={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    data-tip={expanded ? 'Hide the prompts around this hit' : 'Show the prompts before and after this hit'}
-                                    style={{ color: HINT_TEXT_COLOR, fontSize: FONT.xs, cursor: 'pointer', padding: '0 3px' }}
-                                    onMouseDown={keepFocus}
-                                    onClick={(e) => {
-                                      stop(e);
-                                      toggleContext();
-                                    }}
-                                    onKeyDown={onKeyActivate(toggleContext)}
-                                  >
-                                    {expanded ? '▾ hide' : '▸ context'}
-                                  </span>
-                                )}{' '}
-                                <Highlighter
-                                  searchWords={words}
-                                  autoEscape
-                                  textToHighlight={fitToRow(hit.snippet, 120)}
-                                  highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                                />
-                              </span>
-                            </div>,
-                          );
-                          if (expanded && hit.before) {
-                            lines.push(
-                              <div key="before" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
-                                  {'  ↑ '}
-                                  <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.before, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
-                                </span>
-                              </div>,
-                            );
-                          }
-                          if (expanded && hit.after) {
-                            lines.push(
-                              <div key="after" style={lineStyle}>
-                                <span style={{ ...SNIPPET_LINE_STYLE, color: HINT_TEXT_COLOR }}>
-                                  {'  ↓ '}
-                                  <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(hit.after, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
-                                </span>
-                              </div>,
-                            );
-                          }
-                        }
-                      }
-                      // Issue #141: name the field that matched when that field is
-                      // not on the row — the path, the assistant's mined
-                      // references, a recap the row is not showing, a reply hidden
-                      // behind a recap or switched off in Settings → Session
-                      // Preview. Fields that render (title, branch, project
-                      // name, badge, first/last prompt) already carry the highlight.
-                      const hasRecapLine = !!session.__listMember?.recap;
-                      const explain: [string, string][] = [];
-                      // A prompt that matched but is on no line: the prompt
-                      // index gave no hit for this row (a session it does not
-                      // hold), and the row is not showing that prompt.
-                      if (!hitLineShown) {
-                        // Per query word: a visible prompt matching one
-                        // word does not explain another found only off the row.
-                        const offRow = offRowPromptMatch(
-                          words,
-                          [
-                            onRow.first ? session.firstUserMessage : undefined,
-                            onRow.last ? session.lastUserMessage : undefined,
-                          ],
-                          [session.firstUserMessage, session.lastUserMessage],
-                        );
-                        if (offRow) explain.push(['prompt', offRow]);
-                      }
-                      for (const r of m?.reasons ?? []) {
-                        if (r === 'path') explain.push(['path', session.project || '']);
-                        else if (r === 'assistant')
-                          explain.push([
-                            'assistant',
-                            parsedSearch.prRefs.length > 0
-                              ? parsedSearch.prRefs.map((p) => (p.repo ? `${p.repo}#${p.number}` : `#${p.number}`)).join(' ')
-                              : parsedSearch.words.join(' '),
-                          ]);
-                        else if (r === 'recap' && !hasRecapLine) explain.push(['recap', recaps[id]?.text || '']);
-                      }
-                      // The reply is matched on this side only — the main-side
-                      // search has no reply text, so it never reports it.
-                      // The filter searches both the current reply and a
-                      // list member's captured one, so either can be the match.
-                      if (hasRecapLine || !sessionPreview.assistantReply || !previewOpen) {
-                        const replyText = matchingReply(words, [
-                          assistantResponses[id],
-                          session.__listMember?.lastAssistantMessage,
-                        ]);
-                        if (replyText) explain.push(['reply', replyText]);
-                      }
-                      for (const [field, text] of explain) {
-                        if (!text) continue;
-                        lines.push(
-                          <div key={`why-${field}`} style={lineStyle}>
-                            <span style={SNIPPET_LINE_STYLE}>
-                              <span style={SNIPPET_MARKER_STYLE}>
-                                {/* One name per idea (review P10): a text:
-                                    search already says "claude said" /
-                                    "you said" for the same thing. */}
-                                {plainMatchLabel(field)}
-                              </span>{' '}
-                              <Highlighter searchWords={words} autoEscape textToHighlight={fitToRow(text, 110)} highlightStyle={SEARCH_HIGHLIGHT_STYLE} />
-                            </span>
-                          </div>,
-                        );
-                      }
-                      // Review P7: a hit could take four lines per row, so
-                      // three rows filled the window. Compact rows show the
-                      // first and a `+N`; the keyboard-selected row shows all
-                      // (a hover does not, so nothing reflows under the
-                      // pointer — what stopped P7 in the review).
-                      if (rowDensity === 'compact' && index !== expandedIndex && lines.length > 1) {
-                        return (
-                          <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-                            <div style={{ flex: 1, minWidth: 0 }}>{lines[0]}</div>
-                            <span
-                              data-tip={`${lines.length - 1} more match line${lines.length > 2 ? 's' : ''} — select the row with ↑↓ to see ${lines.length > 2 ? 'them' : 'it'}`}
-                              style={{ ...chipStyle('pin'), flexShrink: 0 }}
-                            >
-                              +{lines.length - 1}
-                            </span>
-                          </div>
-                        );
-                      }
-                      return lines.length > 0 ? <>{lines}</> : null;
-                    })()}
-                    {/* Line 3: on a saved-list member, the recap captured
-                        with it — Claude Code's own "where we are, what's
-                        next" line, which is what a snapshot is for. Otherwise
-                        the last assistant response, unless Settings → Session
-                        Preview turns it off (the recap is the list's own
-                        content and stays). One line either way. Ahead of
-                        both: while the Term tab's program is blocked and
-                        says on what (OSC 7501 — a question, a permission),
-                        that line, since it is the one waiting on you. */}
-                    {(() => {
-                      const blocked = session.isActive ? blockedLineOf(statusEntries[session.sessionId]) : null;
-                      if (blocked) {
-                        return (
-                          <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                            <span style={{ color: STATE.danger.text, fontSize: FONT.sm }} data-tip={programStatusTip(statusEntries[session.sessionId]) || undefined}>
-                              ⏸ {fitToRow(blocked, 110)}
-                            </span>
-                          </div>
-                        );
-                      }
-                      const captured = session.__listMember;
-                      const recap = captured?.recap;
-                      if (recap) {
-                        // A recap never repeats back-to-back, so it can predate
-                        // the session's last turn by a lot; say so when it does,
-                        // because its last sentence is usually "next: …".
-                        const writtenAt = recap.at ? new Date(recap.at).getTime() : 0;
-                        const lagMs = writtenAt ? (captured.lastTimestamp || 0) - writtenAt : 0;
-                        const stale = lagMs > 30 * 60 * 1000;
-                        return (
-                          <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                            <span style={{ color: STATE.list.text, fontSize: FONT.sm }}>
-                              <span
-                                style={RECAP_MARKER_STYLE}
-                                data-tip={
-                                  writtenAt
-                                    ? `Recap written ${formatRelativeTime(writtenAt)}${stale ? ` — ${formatUptime(lagMs / 1000)} before the session's last activity, so its "next step" may be done` : ''}`
-                                    : 'Recap (time unknown)'
-                                }
-                              >
-                                recap{stale ? ' ⏱' : ''}
-                              </span>{' '}
-                              <Highlighter
-                                searchWords={searchHighlightWords}
-                                autoEscape
-                                textToHighlight={fitToRow(recap.text, 110)}
-                                highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                              />
-                            </span>
-                          </div>
-                        );
-                      }
-                      if (!sessionPreview.assistantReply) return null;
-                      if (!previewOpenFor(session, index)) return null;
-                      const reply = assistantResponses[session.sessionId] || captured?.lastAssistantMessage;
-                      if (!reply) return null;
-                      return (
-                        <div style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', marginTop: '1px' }}>
-                          <span style={{ color: STATE.list.text, fontSize: FONT.sm }}>
-                            ◀ <Highlighter
-                              searchWords={searchHighlightWords}
-                              autoEscape
-                              textToHighlight={fitToRow(reply, 80)}
-                              highlightStyle={SEARCH_HIGHLIGHT_STYLE}
-                            />
-                          </span>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                </div>
+                <SessionRow
+                  index={index}
+                  session={session}
+                  rowContext={rowContext}
+                />
                 {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                 {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
                   <QuickReply
