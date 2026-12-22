@@ -4,7 +4,8 @@
  * steps in `component-steps.ts`.
  *
  *   yarn split:component <step> [--check]        report / write
- *   yarn split:component <step> --verify <ref>   compare with the unsplit commit
+ *   yarn split:component <step> --verify <ref> [<result>]
+ *                                                compare with the unsplit commit
  *
  * A HOOK takes statements of the component (`useState`, `useRef`, effects,
  * handlers) into the body of an exported `useX(ctx)`; the component calls it
@@ -15,8 +16,8 @@
  * What the script guarantees:
  *  - Moved statements are slices of the original text. JSX is the original
  *    text with one constant indentation removed from every line; it refuses
- *    when a line has less, or when a template literal spans lines (its
- *    spaces are part of the value). The one edit inside a slice is the path
+ *    when a line has less, or when a literal spans lines (its spaces are
+ *    part of the value). The one edit inside a slice is the path
  *    of an inline `import('./x')` type, rebased to the new folder.
  *  - What a unit reads from the component is resolved with the type checker,
  *    not by name. A hook's `ctx` and a view's props must be exactly those
@@ -27,7 +28,8 @@
  *  - A slice of a mount-once effect (`useEffect(…, [])`) can move into a
  *    mount-once effect of the hook. The script refuses any other effect.
  *  - `--verify <ref>` runs the step again on <ref> and requires every file
- *    it writes to equal the committed one, character for character.
+ *    it writes to equal the one in the working tree (or in the commit
+ *    <result>, for a step that later steps built on), character for character.
  *
  * Type errors are not checked here: run `npx tsc --noEmit -p .` after it.
  */
@@ -61,6 +63,8 @@ export interface HookSpec {
   as: string;
   /** The call goes before this statement of the component. */
   before: StatementRef;
+  /** A blank line after the call (the statement starts a paragraph of its own). */
+  blankAfter?: boolean;
 }
 
 export interface ViewSpec {
@@ -333,7 +337,14 @@ const generate = async (
     if (d.getSourceFile() !== sf) return false;
     let n: ts.Node = d;
     while (n.parent && n.parent !== body && n.parent !== fn) {
-      if (ts.isBlock(n) || ts.isFunctionLike(n) || ts.isJsxElement(n))
+      if (
+        ts.isBlock(n) ||
+        ts.isFunctionLike(n) ||
+        ts.isJsxElement(n) ||
+        // A member of a local type or object is no binding (`a.label`).
+        ts.isTypeElement(n) ||
+        ts.isObjectLiteralElement(n)
+      )
         return false;
       n = n.parent;
     }
@@ -513,10 +524,10 @@ const generate = async (
     const jsx = u.jsx as ts.Node;
     const check = (n: ts.Node) => {
       if (
-        (ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n)) &&
+        (ts.isTemplateLiteralToken(n) || ts.isStringLiteral(n)) &&
         n.getText().includes('\n')
       )
-        fail(`${u.spec.name}: a template literal spans lines`);
+        fail(`${u.spec.name}: a literal spans lines: ${n.getText()}`);
       ts.forEachChild(n, check);
     };
     check(jsx);
@@ -629,7 +640,10 @@ const generate = async (
             rest.length ? `  const { ${rest.join(', ')} } = ${spec.as};\n` : ''
           }`
         : `  const { ${rest.join(', ')} } = ${call};\n`;
-      edits.push({ range: [at, at], to: await formatBody(lines) });
+      edits.push({
+        range: [at, at],
+        to: `${await formatBody(lines)}${spec.blankAfter ? '\n' : ''}`,
+      });
       report.push(
         `  ${spec.file}: ${spec.name}(${spec.ctx.join(', ')}) ← ${u.statements.length} statements, ${u.slices.length} mount slices; returns ${ret.length}, the component still reads ${rest.join(', ') || 'none'}`,
       );
@@ -812,16 +826,29 @@ const tidyImports = (
 
 const main = async () => {
   const root = path.resolve(__dirname, '../..');
-  const [name, flag, ref] = process.argv.slice(2);
+  const [name, flag, ref, result, ...extra] = process.argv.slice(2);
   const step = STEPS[name];
-  if (!step)
-    fail(`usage: split-component <${Object.keys(STEPS).join('|')}> [--check]`);
+  if (
+    !step ||
+    extra.length ||
+    !(
+      (flag === undefined && !ref) ||
+      (flag === '--check' && !ref) ||
+      (flag === '--verify' && ref)
+    )
+  )
+    fail(
+      `usage: split-component <${Object.keys(STEPS).join('|')}> [--check | --verify <ref> [<result>]]`,
+    );
   const verify = flag === '--verify';
+  const show = (commit: string, file: string): string =>
+    execFileSync('git', ['-C', root, 'show', `${commit}:${file}`], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
   const text = verify
-    ? execFileSync('git', ['-C', root, 'show', `${ref}:${step.source}`], {
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-      })
+    ? show(ref, step.source)
     : fs.readFileSync(path.join(root, step.source), 'utf8');
   const { files, report } = await generate(root, step, text);
   console.log(`${name}: ${step.source}`);
@@ -834,8 +861,13 @@ const main = async () => {
   files.forEach((content, file) => {
     const abs = path.join(root, file);
     if (verify) {
-      const same =
-        fs.existsSync(abs) && fs.readFileSync(abs, 'utf8') === content;
+      let current = '';
+      try {
+        current = result ? show(result, file) : fs.readFileSync(abs, 'utf8');
+      } catch {
+        // A missing file differs.
+      }
+      const same = current === content;
       if (!same) bad++;
       console.log(`  ${same ? 'same   ' : 'DIFFERS'} ${file}`);
     } else if (file !== step.source && fs.existsSync(abs))
