@@ -15,6 +15,7 @@ import type { ReplyResult } from '../session-reply';
 import { buttonStyle, chipStyle, ChipVariant, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { DIVIDER_WIDTH, MIN_PANEL_WIDTH } from './panel-layout';
 import { createSettler, Settler } from './panel-selection';
+import type { SessionPanelState, Undelivered } from './use-session-panel';
 
 /** What the row already knows, shown at once: nothing here is read for the panel. */
 export interface PanelInfo {
@@ -28,12 +29,6 @@ export interface PanelInfo {
   running: boolean;
   background: boolean;
   lastPrompt?: string;
-}
-
-interface Undelivered {
-  sessionId: string;
-  title: string;
-  message: string;
 }
 
 const stateChip = (info: PanelInfo): { label: string; variant: ChipVariant; color?: string } => {
@@ -64,9 +59,11 @@ export const SessionPanel: FC<{
   onOpenSession: () => void;
   onHide: () => void;
   onShowSession: (sessionId: string) => void;
+  undelivered: Undelivered[];
+  setUndelivered: SessionPanelState<unknown>['setUndelivered'];
   scrollerRef: ConversationPanelHost['scrollerRef'];
 }> = (props) => {
-  const { target, info, width } = props;
+  const { target, info, width, undelivered, setUndelivered } = props;
   const id = target?.sessionId ?? null;
 
   // The session whose transcript is read: behind `id` while rows fly past.
@@ -86,7 +83,6 @@ export const SessionPanel: FC<{
   }, [props.replyRequest, id]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
-  const [undelivered, setUndelivered] = useState<Undelivered[]>([]);
   const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
     if (result?.ok) return;
     setUndelivered((list) => [

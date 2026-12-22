@@ -2875,6 +2875,8 @@ function SwitcherApp() {
       // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
         if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
+        // A reply being written in the side panel goes on where it was.
+        if (document.activeElement?.closest('[data-session-panel] textarea')) return;
         refocusRespectingLayers();
       }, 50);
     });
@@ -5695,6 +5697,8 @@ function SwitcherApp() {
                 setSelectedSessionIndex(index);
                 setTimeout(() => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
               }}
+              undelivered={sessionPanel.undelivered}
+              setUndelivered={sessionPanel.setUndelivered}
               scrollerRef={sessionPanel.scrollerRef}
             />
           )}

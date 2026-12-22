@@ -426,6 +426,7 @@ export const SessionConversation: FC<{
   // The panel opens where a finished reply starts (landingScroll), placed
   // before the first paint: a jump after it would show on every step.
   const landPending = useRef(false);
+  const landedAt = useRef(-1);
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!landPending.current || loadState !== 'ready' || !el) return;
@@ -442,6 +443,7 @@ export const SessionConversation: FC<{
       replyTop: topOf(replyId),
       working: !!panelRef.current?.working,
     });
+    landedAt.current = el.scrollTop;
   }, [items, loadState]);
   // Replies that arrived below what is on screen (panel only).
   const [newBelow, setNewBelow] = useState(0);
@@ -934,7 +936,8 @@ export const SessionConversation: FC<{
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
-            if (el.scrollTop < 60) loadEarlier();
+            // Opening near the top is not someone scrolling up for more.
+            if (el.scrollTop < 60 && el.scrollTop !== landedAt.current) loadEarlier();
             if (inPanel && el.scrollHeight - el.scrollTop - el.clientHeight < 40) setNewBelow(0);
           }}
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 10px' }}

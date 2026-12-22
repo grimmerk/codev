@@ -19,6 +19,13 @@ import {
 } from './panel-layout';
 import { followSelection, NOTHING_SHOWN, ShownSession, stepIndex } from './panel-selection';
 
+/** A reply that was refused after the panel had moved on. */
+export interface Undelivered {
+  sessionId: string;
+  title: string;
+  message: string;
+}
+
 export interface PanelRowLike {
   sessionId?: string;
   __liveOrphan?: boolean;
@@ -48,6 +55,9 @@ export interface SessionPanelState<Row> {
   replyRequest: number;
   requestReply: () => void;
   replyFocused: () => void;
+  /** Kept here, not in the panel: a refusal must outlive hiding it. */
+  undelivered: Undelivered[];
+  setUndelivered: React.Dispatch<React.SetStateAction<Undelivered[]>>;
   scrollerRef: React.MutableRefObject<HTMLDivElement | null>;
 }
 
@@ -72,6 +82,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [replyRequest, setReplyRequest] = useState(0);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [undelivered, setUndelivered] = useState<Undelivered[]>([]);
 
   useEffect(() => {
     const onSetting = (e: Event) => {
@@ -127,7 +138,11 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     store(window.localStorage, PANEL_SHOWN_KEY, value ? '1' : '0');
     setShown(value);
   };
-  const toggle = () => setShownStored(!shown);
+  const toggle = () => {
+    // Hiding it while its box has the focus must not leave the keys nowhere.
+    if (visible && document.activeElement?.closest('[data-session-panel]')) opts.searchBoxRef.current?.focus();
+    setShownStored(!shown);
+  };
 
   // One listener, ahead of React's: the keys work from the search box and
   // from the panel, without a branch in the search box's own handler.
@@ -193,6 +208,8 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     replyRequest,
     requestReply: () => setReplyRequest(Date.now()),
     replyFocused: () => setReplyRequest(0),
+    undelivered,
+    setUndelivered,
     scrollerRef,
   };
 };
