@@ -9,6 +9,7 @@ import { generateAccountsSh } from './account-manager';
 import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
 import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
+import { AgentsResult } from './waiting';
 
 // Record shapes follow real files (see session-identity.test.ts); values are invented.
 const ID_A = '11111111-aaaa-4aaa-8aaa-000000000001';
@@ -60,7 +61,7 @@ const addSession = (
   fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
 };
 
-let selfDeps: Pick<CliDeps, 'ancestors' | 'env' | 'processes' | 'memoryChanges' | 'codexHome'> = {};
+let selfDeps: Partial<CliDeps> = {};
 
 const run = (...argv: string[]) => {
   const out: string[] = [];
@@ -1382,5 +1383,165 @@ describe('codev session loops', () => {
     expect(ids(loops('watcher'))).toEqual([ID_A]);
     expect(loops(ID_C, '--pending')).toMatchObject({ code: 0, json: { total: 0, loops: [] } });
     expect(loops('nothing like it').code).toBe(1);
+  });
+});
+
+describe('codev session waiting', () => {
+  const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+  const MIN = 60_000;
+  const START = 'Tue Dec 22 11:00:00 2026';
+  const said = (text: string, at: number, entrypoint = 'cli') =>
+    JSON.stringify({
+      type: 'assistant', isSidechain: false, entrypoint, timestamp: new Date(at).toISOString(),
+      message: { id: `m${at}`, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] },
+    });
+  const register = (account: IdentityAccount, sessionId: string, pid: number, extra: object = {}) => {
+    fs.mkdirSync(path.join(account.dir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(account.dir, 'sessions', `${pid}.json`),
+      JSON.stringify({ pid, sessionId, cwd: app, startedAt: 1, procStart: START, kind: 'interactive', entrypoint: 'cli', status: 'idle', ...extra }),
+    );
+  };
+  let agents: AgentsResult;
+  const waiting = (...argv: string[]) => {
+    selfDeps = {
+      now: () => NOW,
+      agents: () => agents,
+      processes: (pids) => new Map(pids.map((pid) => [pid, { pid, ppid: 1, startUtc: START, command: 'claude' }])),
+    };
+    const r = run('waiting', ...argv);
+    return { ...r, items: r.stdout && !argv.includes('--pretty') ? JSON.parse(r.stdout).items : [] };
+  };
+  const ids = (r: { items: { session: { sessionId: string } }[] }) => r.items.map((i) => i.session.sessionId);
+
+  beforeEach(() => {
+    agents = { agents: [], failed: [] };
+    addSession(main, ID_A, app, { title: 'tax rate', at: 1, extra: [said('改好了。\n\n要我開 PR 嗎？', NOW - 5 * MIN)] });
+    addSession(work, ID_B, app, { title: 'older one', at: 1, extra: [said('Should I delete the old table?', NOW - 90 * MIN)] });
+    addSession(work, ID_C, api, { title: 'reports', at: 1, extra: [said('全部完成。', NOW - MIN)] });
+    register(main, ID_A, 101);
+    register(work, ID_B, 102);
+    register(work, ID_C, 103);
+  });
+
+  it('running sessions of every account, longest wait first', () => {
+    const r = waiting();
+    expect(r.code).toBe(0);
+    expect(ids(r)).toEqual([ID_B, ID_A]);
+    expect(r.items[1]).toEqual({
+      kind: 'question',
+      session: {
+        sessionId: ID_A, title: 'tax rate', titleKind: 'custom', account: 'main', projectPath: app,
+        transcriptPath: expect.stringContaining(ID_A), background: false, attachId: null,
+        live: true, pid: 101, status: 'idle', messagingSocketPath: null, sendTo: null,
+      },
+      text: '要我開 PR 嗎？',
+      context: '改好了。\n\n要我開 PR 嗎？',
+      since: '2026-12-22T11:55:00.000Z',
+      waitedSeconds: 300,
+      detail: { form: 'question' },
+    });
+  });
+
+  it('a busy session is left out, one at a prompt is in with what it waits for', () => {
+    register(main, ID_A, 101, { status: 'busy' });
+    register(work, ID_C, 103, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: NOW - MIN });
+    const r = waiting();
+    expect(ids(r)).toEqual([ID_B, ID_C]);
+    expect(r.items[1]).toMatchObject({ kind: 'prompt', waitedSeconds: 60, detail: { waitingFor: 'permission prompt' } });
+  });
+
+  it('a blocked background session counts without a process; one that ended does only with --ended', () => {
+    fs.rmSync(path.join(main.dir, 'sessions'), { recursive: true });
+    fs.rmSync(path.join(work.dir, 'sessions'), { recursive: true });
+    expect(ids(waiting())).toEqual([]);
+    agents.agents.push({ sessionId: ID_B, id: 'job1', state: 'blocked', cwd: app, accountLabel: 'work' });
+    const r = waiting();
+    expect(ids(r)).toEqual([ID_B]);
+    expect(r.items[0].session).toMatchObject({ background: true, attachId: 'job1', live: false });
+    // A script asked this one: nobody is waiting for the answer.
+    addSession(main, ID_D, app, { at: 1, extra: [said('要我開 PR 嗎？', NOW - MIN, 'sdk-cli')] });
+    fs.utimesSync(path.join(main.dir, 'projects', transcriptSlug(app), `${ID_D}.jsonl`), NOW / 1000, NOW / 1000);
+    fs.utimesSync(path.join(main.dir, 'projects', transcriptSlug(app), `${ID_A}.jsonl`), NOW / 1000, NOW / 1000);
+    expect(ids(waiting('--ended', '1'))).toEqual([ID_B, ID_A]);
+    fs.utimesSync(path.join(main.dir, 'projects', transcriptSlug(app), `${ID_A}.jsonl`), 1000, 1000);
+    expect(ids(waiting('--ended', '1'))).toEqual([ID_B]);
+  });
+
+  it('a time no date can hold costs nobody the list', () => {
+    register(work, ID_C, 103, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: 1e16 });
+    const r = waiting();
+    expect(r.code).toBe(0);
+    expect(r.items.find((i: { kind: string }) => i.kind === 'prompt')).toMatchObject({ since: null });
+    expect(waiting('--pretty').code).toBe(0);
+  });
+
+  it('two processes, one at a prompt: the item has that one', () => {
+    register(main, ID_A, 111, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: NOW - MIN });
+    expect(waiting().items.find((i: { kind: string }) => i.kind === 'prompt').session).toMatchObject({ sessionId: ID_A, pid: 111 });
+  });
+
+  it('one session id in two accounts: each is judged on its own, in any order', () => {
+    addSession(main, ID_B, app, { title: 'copy', at: 1, extra: [said('全部完成。', NOW - MIN)] });
+    const jobs = [
+      { sessionId: ID_B, id: 'a', state: 'working', cwd: app, accountLabel: 'main' },
+      { sessionId: ID_B, id: 'b', state: 'blocked', cwd: app, accountLabel: 'work' },
+    ];
+    for (const order of [jobs, [...jobs].reverse()]) {
+      agents.agents = order;
+      const r = waiting();
+      expect(r.items.filter((i: { session: { sessionId: string } }) => i.session.sessionId === ID_B)).toMatchObject([
+        { kind: 'question', session: { account: 'work' } },
+      ]);
+    }
+  });
+
+  it('says so when Claude Code could not be asked, and still answers', () => {
+    agents.failed.push({ account: 'work', error: 'spawn claude ENOENT' });
+    const r = waiting();
+    expect(ids(r)).toEqual([ID_B, ID_A]);
+    expect(JSON.parse(r.stderr).warning).toContain('"work" (spawn claude ENOENT)');
+  });
+
+  it('--pretty: two lines per item, newest first, older ones folded, counts last', () => {
+    addSession(main, ID_A, app, { title: 'tax rate', at: 1, extra: [said('\u001b[31m改好了。\n\n\u001b[1m要我開 PR 嗎？', NOW - 5 * MIN)] });
+    addSession(work, ID_C, api, { title: 'parked', at: 1, extra: [said('全部完成。', NOW - MIN)] });
+    agents.agents.push({ sessionId: ID_C, id: 'job1', state: 'blocked', cwd: api, accountLabel: 'work' });
+    addSession(main, ID_D, app, { title: 'last week', at: 1, extra: [said('要我刪掉舊檔嗎？', NOW - 5 * 1440 * MIN)] });
+    register(main, ID_D, 104);
+    const lines = waiting('--pretty').out;
+    expect(lines.slice(0, 7)).toEqual([
+      `5 min ago · question · tax rate · main · ${ID_A.slice(0, 8)}`,
+      expect.stringMatching(/^ {2}▸ .*要我開 PR 嗎？$/),
+      `2 h ago · question · older one · work · ${ID_B.slice(0, 8)}`,
+      '  ▸ Should I delete the old table?',
+      // Newer than both, but Claude Code's word alone: after the clear ones.
+      `1 min ago · unsure · parked · work · bg · ${ID_C.slice(0, 8)}`,
+      '  ▸ 全部完成。',
+      '1 older than 2 days or of unknown age, --all to list',
+    ]);
+    expect(lines[7]).toContain('4 waiting: 3 question, 1 unsure');
+    expect(lines).toHaveLength(8);
+    expect(lines.join('')).not.toContain('\u001b');
+
+    const all = waiting('--pretty', '--all').stdout;
+    expect(all).toContain('last week');
+    expect(all).not.toContain('--all to list');
+    expect(all).not.toContain('改好了。');
+    expect(waiting('--pretty', '--context').stdout).toContain('改好了。');
+    // The JSON is complete either way.
+    expect(waiting()).toMatchObject({ items: { length: 4 } });
+    expect(JSON.parse(waiting().stdout).counts).toEqual({ question: 3, unsure: 1 });
+  });
+
+  it('bad usage is an error, an empty list is not', () => {
+    expect(waiting('--ended', '0').code).toBe(2);
+    for (const bad of [['--ended'], ['x'], ['--limit', '1']]) {
+      const r = waiting(...bad);
+      expect(r).toMatchObject({ code: 2, stdout: '' });
+      expect(r.stderr).toContain('Usage:');
+    }
+    for (const a of [main, work]) fs.rmSync(path.join(a.dir, 'sessions'), { recursive: true });
+    expect(waiting('--pretty')).toMatchObject({ code: 0, stdout: 'No session is waiting for you' });
   });
 });
