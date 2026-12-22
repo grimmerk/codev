@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 to 5a are done (§11.3 to §11.7); the names in the rest of phase 5 and in phase 6 are proposals:
+Later phases, one PR each. Phases 2 to 5b are done (§11.3 to §11.8); the names in the rest of phase 5 and in phase 6 are proposals:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -153,7 +153,7 @@ Later phases, one PR each. Phases 2 to 5a are done (§11.3 to §11.7); the names
 | 4 (**done 2026-12-23**, §11.5) | `src/switcher/SessionRow.tsx` and one file per part of the row | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
 | 4b (**done 2026-12-23**, §11.6) | nine files: `SwitcherHeader.tsx`, `SessionSearchBox.tsx`, `SessionScopeChips.tsx`, `SessionNotices.tsx`, `ListViewHeader.tsx`, `SavedListsZone.tsx`, `PinnedHeader.tsx`, `group-headers.tsx`, `ProjectSelect.tsx` (all in `src/switcher/`) | The rest of the JSX: header, search box, chips, list zones, the Projects list | not in the first plan | Two context objects, for the search box and for the Projects list |
 | 5a (**done 2026-12-23**, §11.7) | `src/switcher/use-session-search.ts`, `use-session-enrichment.ts`, `use-session-statuses.ts`, `session-loader.ts` (+ tests) | The search state and the deep search, what transcripts say about a session, the dots, and reading the session list | not in the first plan | Declared before everything that reads them |
-| 5 | `src/switcher/use-session-marks.ts` | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
+| 5b (**done 2026-12-23**, §11.8) | `src/switcher/use-session-marks.ts`, `use-lists-notice.ts` (+ tests) | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
 | 5 | `src/switcher/use-session-lists.ts` | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5 | `src/switcher/use-live-report.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
 | 6 | `src/switcher/use-switcher-ipc.ts` | The mount-once listeners | 2598–2967 | Last: see §5.4 |
@@ -538,6 +538,33 @@ The first plan stopped at the row. After it, `SwitcherApp` still held ~1,700 lin
 | `fetchClaudeSessions` | made in each render; the eight calls inside mount-once effects use the first render's | Rows, query and running state through refs when each answer lands; **`applySearchFilter` of the render it was made in**, so for those callers the first render's titles and branches | The same, on purpose: `ctx.applySearchFilter` is that render's. The refilter effect then filters with current values |
 
 **Hook order.** The state hooks gather `useState` / `useRef` calls that stood in several places, so React's slots are in another order than before. That is safe: the order only has to be the same in every render of one build, and each hook is called once, unconditionally, at a fixed place. Effects are different, because they run in the order they are declared. The engine follows the calls into the hooks and refuses a pass that would change that order.
+
+### 11.8 Phase 5b (2026-12-23): pins, groups and hides
+
+`yarn split:switcher-ui marks`. `src/switcher-ui.tsx`: 3,301 → 2,902 lines.
+
+| Function | File in `src/switcher/` | State · refs · effects | Reads |
+| --- | --- | --- | --- |
+| `useListsNotice` | `use-lists-notice.ts` | 1 · 1 · 0 | nothing |
+| `useSessionMarksState` | `use-session-marks.ts` | 10 · 4 · 0 | nothing |
+| `useSessionMarksActions` | same | 0 · 3 · 4 | 23 names |
+| `useSessionMarksSync` | same | 0 · 0 · 3 | 14 names |
+
+There are three hooks for one concern because effects run in the order they are declared. The state is read by the search filters, so it comes first. The four effects that remember the folds and the three that follow the store have the effects of the live scope and the lists between them, and stay on their side of those.
+
+**Which render's values each callback sees.**
+
+| Callback | Lives | What it reads, before and after |
+| --- | --- | --- |
+| `togglePin`, `toggleHide`, `openGroupPicker`, `unpinAll`, `undoUnpinAll`, `togglePinnedOnly`, … | made in each render; called by that render's rows, keys and palette | `sessionMarks`, `pinnedOnly`, `pinsUndo`, `groupPrompt`, `confirmGroupAction` of that render. After an `await` they use what they read before it, and setters |
+| The timers (unpin all disarms, the undo ends, a group action disarms, the notice goes) | set by a click; hold the render of that click | Refs and setters only |
+| The four remembering effects | after a render in which their value changed | That render's value |
+| The re-anchor effect | after every render | `reanchorSelectionRef`, and the rows of the render that just happened |
+| The load effect and the store's push | first render, for the window's life; unsubscribed at unmount | `marksPushSeenRef`, setters, and `suppressHoverSelection` of the first render, which reads refs only |
+| The fetch of pinned sessions outside the list | after a render that changed the pins or the list | That render's pins and rows; its answer is dropped when `extraPinnedKeyRef` moved on |
+| `showListsNotice` | made in each render; kept by async handlers | One ref, one setter |
+
+Nothing in this list changed: `ctx` is built in the render the callback was made in, from the same bindings.
 
 ## 12. Not covered / follow-ups
 

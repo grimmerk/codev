@@ -10,6 +10,20 @@ import type { Pass } from './component-engine';
 
 const S = 'src/switcher';
 
+/** Names for what SwitcherApp writes inline, used by the passes from 5b on. */
+const TYPES: Record<string, string> = {
+  liveReport: 'LiveReport | null',
+  sessionMarks: 'MarksState',
+  applyEnrichment: '(enrichment: Enrichment) => void',
+  pinsUndo: 'PinsUndo | null',
+  groupPrompt: 'GroupPrompt | null',
+  saveListPrompt: 'SaveListPrompt | null',
+  listsStoreProblem: 'ListsStoreProblem | null',
+  searchSnippets: 'Record<string, SearchHit>',
+  identityUi: 'ReturnType<typeof useSessionIdentityUi>',
+  ref: 'MutableRefObject<any>',
+};
+
 export const PASSES: Record<string, Pass> = {
   dialogs: {
     name: 'phase 3',
@@ -409,6 +423,60 @@ export type PinsUndo = {
         name: 'createSessionLoader',
         doc: 'Made in each render. The listeners registered at mount keep the first render’s copy: it reads the rows and the query through refs, and its search filter is that render’s (the effect of useDeepSearch then filters with current values).',
         ranges: [['fetchClaudeSessions', 'fetchClaudeSessions']],
+      },
+    ],
+  },
+
+  marks: {
+    name: 'phase 5b',
+    modules: {
+      [`${S}/use-lists-notice.ts`]:
+        'The red line under the search box that says why a write was refused; it goes away by itself.',
+      [`${S}/use-session-marks.ts`]:
+        'Pins, pin groups and hidden sessions: their state, what the user does with them, and keeping them in step with the store.',
+    },
+    types: TYPES,
+    units: [
+      {
+        kind: 'statements',
+        file: `${S}/use-lists-notice.ts`,
+        name: 'useListsNotice',
+        doc: 'One notice at a time; a new one restarts its six seconds.',
+        ranges: [
+          ['listsNotice', 'listsNotice'],
+          ['listsNoticeTimerRef', 'showListsNotice'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-marks.ts`,
+        name: 'useSessionMarksState',
+        doc: 'State and refs only, declared before the search filters that read them.',
+        ranges: [
+          ['sessionMarks', 'pinnedOnly'],
+          ['collapsedPinGroups', 'extraPinnedKeyRef'],
+          ['confirmUnpinAll', 'pinsUndo'],
+          ['reanchorSelectionRef', 'reanchorSelectionRef'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-marks.ts`,
+        name: 'useSessionMarksActions',
+        doc: 'What the user does with pins, groups and hides, and the effects that remember the folds.',
+        ranges: [['applyMarksResult', 'runGroupAction']],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-marks.ts`,
+        name: 'useSessionMarksSync',
+        doc: 'Keeps the selection on its session after a change, loads the store and follows its pushes, and fetches pinned sessions outside the list.',
+        ranges: [
+          [
+            'text:const target = reanchorSelectionRef.current',
+            'text:extraPinnedKeyRef.current = key',
+          ],
+        ],
       },
     ],
   },

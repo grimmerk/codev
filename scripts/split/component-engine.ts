@@ -414,7 +414,11 @@ const typeTextOf = (
   name: string,
   at: ts.Node,
 ): string => {
-  const given = u.types?.[name];
+  // `x: T` given also says what `setX` is.
+  const state = /^set([A-Z])(.*)/.exec(name);
+  const held = state && u.types?.[state[1].toLowerCase() + state[2]];
+  const given =
+    u.types?.[name] ?? (held && `Dispatch<SetStateAction<${held}>>`);
   if (given) return given;
   const sym = c.checker
     .getSymbolsInScope(at, ts.SymbolFlags.Value)
