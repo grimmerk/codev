@@ -474,7 +474,19 @@ const generate = async (
         text: `import ${c.isTypeOnly ? 'type ' : ''}${parts.join(', ')} from '${from}';`,
       });
     }
-    return [...lines.map((l) => l.text), ...extra].join('\n');
+    // A type import of a module that is imported for types already joins it.
+    const out = lines.map((l) => l.text);
+    for (const x of extra) {
+      const m = /^import type \{ (.*) \} from (.*);$/.exec(x);
+      const at = m
+        ? out.findIndex(
+            (l) => l.startsWith('import type {') && l.endsWith(`from ${m[2]};`),
+          )
+        : -1;
+      if (m && at >= 0) out[at] = out[at].replace(' }', `, ${m[1]} }`);
+      else out.push(x);
+    }
+    return out.join('\n');
   };
 
   /** The one edit inside a slice: `import('./x')` types point one folder up. */
@@ -634,7 +646,9 @@ const generate = async (
       }
       files.set(
         spec.file,
-        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${ctxParam}) => {\n${joined(u.statements, spec)}${mount}\n  return {\n${list(ret, '  ')}  };\n};\n`,
+        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${ctxParam}) => {\n${joined(u.statements, spec)}${mount}${
+          ret.length ? `\n  return {\n${list(ret, '  ')}  };\n` : ''
+        }};\n`,
       );
       const at = cutRange(text, find(spec.before))[0];
       const rest = readByRest.get(u) as string[];
@@ -646,7 +660,9 @@ const generate = async (
         ? `  const ${spec.as} = ${call};\n${
             rest.length ? `  const { ${rest.join(', ')} } = ${spec.as};\n` : ''
           }`
-        : `  const { ${rest.join(', ')} } = ${call};\n`;
+        : ret.length
+          ? `  const { ${rest.join(', ')} } = ${call};\n`
+          : `  ${call};\n`;
       edits.push({
         range: [at, at],
         to: `${await formatBody(lines)}${spec.blankAfter ? '\n' : ''}`,

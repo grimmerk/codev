@@ -27,7 +27,7 @@ Diagrams:
 | File | Lines at `c8906ad` | What makes it big | First safe step | Last step |
 | --- | --- | --- | --- | --- |
 | `src/switcher-ui.tsx` | 5,331 (6,841 on 2026-12-21) | One component, `SwitcherApp`, is 4,617 lines (64 `useState`, 38 `useRef`, 19 `useEffect`) | Phase 1 codemod: move the pure top-level statements into `src/switcher/*` — **done 2026-12-21**: 64 statements, 6,841 → 6,220 lines | Split `SwitcherApp`'s state core into hooks |
-| `src/ai-assistant-ui.tsx` | 2,392 | One component, `AIAssistantApp`, is 2,050 lines; a 235-line `styles` object | Move `styles`, `getDefaultLanguage`, the two interfaces | The insight / chat state machine |
+| `src/ai-assistant-ui.tsx` | 2,392 (2,143 on 2026-12-23) | One component, `AIAssistantApp`, is 2,050 lines; a 235-line `styles` object | **Done 2026-12-23** (§6): four views and five hooks, 466 lines left | — |
 | `src/popup.tsx` | 1,641 (2,179 on 2026-12-23) | One component with five settings tabs inline | **Done 2026-12-23** (§7): one view and one hook per tab, 254 lines left | — |
 | `src/main.ts` | 3,697 | 126 `ipcMain` handlers at top level, plus an 885-line start-up function | Move groups of IPC handlers into `register…Ipc()` functions | The start-up function and the global shortcuts |
 
@@ -175,6 +175,19 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 (row, done 2026-12-23) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 5 and 6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
+
+**Done 2026-12-23**, in two steps of `scripts/split/split-component.ts` (§7 says what it does). `src/ai-assistant-ui.tsx`: 2,143 → 466 lines. `AIAssistantApp` keeps the mode, the code, the insight, the messages, their refs, and the layout.
+
+| Step | New files under `src/ai-assistant/` |
+| --- | --- |
+| `ai-assistant-views` | `ConversationMenu.tsx`, `NoticeBar.tsx`, `InsightSplitView.tsx`, `ChatView.tsx` (no state), `use-markdown-renderer.tsx`, `use-chat-input.ts` |
+| `ai-assistant-state` | `use-conversations.ts`, `use-insight-stream.ts`, `use-ai-assistant-ipc.ts` |
+
+**The rule to know before editing these hooks.** The window registers its listeners once, with the handlers of the first render. A handler that an event calls must read a value that changes from a ref (`uiModeRef`, `codeRef`, `messagesRef`, `insightContentRef`) or through a functional update. Plain state in it is the first render's for good. Three handlers read plain state today (#297), as they did before the split. The tests in `src/ai-assistant/*.test.ts` call the handlers of the first render for this reason.
+
+**Different from the plan below.** The refs that both hooks need stay in `AIAssistantApp`, next to the state they mirror, and both hooks get the same objects; `use-conversations` owns `isCreatingNewConversationRef`. `renderMarkdown` kept its `useMemo`, so it is a hook and not `Markdown.tsx`. `getDefaultLanguage` has no caller and stayed.
+
+The table below is the plan as it was written, with the lines of `c8906ad`.
 
 | Lines | What | Proposed file |
 | --- | --- | --- |
