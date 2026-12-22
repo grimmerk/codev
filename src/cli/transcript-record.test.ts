@@ -33,6 +33,8 @@ describe('progress messages and thinking', () => {
     expect(piecesOfRecord(thinking('reading the config', { thinkingDisplay: 'updates' }))).toEqual([
       { type: 'said', role: 'assistant', text: 'reading the config', interim: true },
     ]);
+    // `codev session view` prints what was said, not the progress.
+    expect(messageFromRecord(thinking('reading the config', { thinkingDisplay: 'updates' }))).toBeNull();
   });
   it('keeps real thinking hidden: no thinkingDisplay (older versions), omitted, or empty', () => {
     expect(piecesOfRecord(thinking('private reasoning'))).toEqual([]);
@@ -51,6 +53,9 @@ describe('typed while a turn ran', () => {
     expect(
       piecesOfRecord(queued({ prompt: [{ type: 'text', text: 'like [Image #1]' }, { type: 'image', source: {} }] })),
     ).toMatchObject([{ type: 'said', role: 'user', text: 'like [Image #1]' }]);
+  });
+  it('the queue’s own log of the same prompt says nothing: it would show twice', () => {
+    expect(piecesOfRecord({ type: 'queue-operation', operation: 'enqueue', content: 'also check the tests' })).toEqual([]);
   });
   it('other attachments and a sub-agent’s queue say nothing', () => {
     expect(piecesOfRecord({ type: 'attachment', attachment: { type: 'date', content: 'x' } })).toEqual([]);
