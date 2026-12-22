@@ -58,6 +58,7 @@ import {
   sessionTitleOf,
 } from './claude-session-utility';
 import { NotchPill, type PillSession } from './notch-pill-window';
+import { createActivationGuard, pillAddonDeps } from './pill-no-activate';
 import { PermissionBroker } from './permission-approval';
 import {
   installPermissionHook,
@@ -2789,6 +2790,7 @@ const notchPill = new NotchPill({
   preload: SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY,
   title: instanceTitle('CodeV Notch Pill', INSTANCE_NAME),
   liveSessions: notchPillLiveSessions,
+  preventActivation: createActivationGuard(pillAddonDeps(app.isPackaged, app.getAppPath())),
   // The Sessions tab's own switch path, for a running session.
   open: (s, title) =>
     void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),

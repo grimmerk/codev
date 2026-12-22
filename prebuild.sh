@@ -36,3 +36,11 @@ then
 else
     echo "WARNING: cargo not found - building CodeV WITHOUT full-text transcript search (codev-index)"
 fi
+
+# The notch pill's native addon: a click on the pill must not activate CodeV
+# (native/pill-no-activate). forge.config.ts ships it in the notarized build
+# only and refuses to package without it.
+if [ "$(uname)" = Darwin ]
+then
+    sh native/pill-no-activate/build.sh || exit 1
+fi

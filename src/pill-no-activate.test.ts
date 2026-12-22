@@ -1,0 +1,132 @@
+/**
+ * Which build gets the pill's native addon, and that every way it can fail
+ * leaves the pill as it was: `false`, one log line, no throw. What the call
+ * does to a click needs a real window and a real mouse; it is measured by
+ * hand (docs/session-status-hooks-design.md, "Notch pill").
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  createActivationGuard,
+  mayUsePillAddon,
+  PILL_ADDON_BUILT,
+  PILL_ADDON_FILE,
+  pillAddonDeps,
+  type PillAddonDeps,
+  placePillAddon,
+} from './pill-no-activate';
+
+let dir: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-pill-addon-'));
+});
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('packaging', () => {
+  it('puts the addon into the notarized build', () => {
+    const built = path.join(dir, 'built.node');
+    fs.writeFileSync(built, 'binary');
+    expect(placePillAddon('darwin', dir, built)).toBe(true);
+    expect(fs.readFileSync(path.join(dir, PILL_ADDON_FILE), 'utf-8')).toBe('binary');
+  });
+
+  it('never puts it into the Mac App Store build, built or not', () => {
+    const built = path.join(dir, 'built.node');
+    fs.writeFileSync(built, 'binary');
+    expect(placePillAddon('mas', dir, built)).toBe(false);
+    expect(placePillAddon('mas', dir, path.join(dir, 'missing'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, PILL_ADDON_FILE))).toBe(false);
+    expect(mayUsePillAddon('mas')).toBe(false);
+  });
+
+  it('refuses to package the notarized build without it', () => {
+    expect(() => placePillAddon('darwin', dir, path.join(dir, 'missing'))).toThrow(/missing.*build\.sh/);
+  });
+});
+
+describe('createActivationGuard', () => {
+  const HANDLE = Buffer.alloc(8);
+  let logs: string[];
+  let loads: string[];
+  let calls: Buffer[];
+  const guard = (extra: Partial<PillAddonDeps> = {}) =>
+    createActivationGuard({
+      platform: 'darwin',
+      release: '27.0.0',
+      file: '/app/pill-no-activate.node',
+      load: (file) => {
+        loads.push(file);
+        return { preventActivation: (h: Buffer) => calls.push(h) > 0 };
+      },
+      log: (m) => logs.push(m),
+      ...extra,
+    });
+  beforeEach(() => {
+    logs = [];
+    loads = [];
+    calls = [];
+  });
+
+  it('loads the addon once and calls it for every show', () => {
+    const prevent = guard();
+    expect([prevent(HANDLE), prevent(HANDLE)]).toEqual([true, true]);
+    expect(loads).toEqual(['/app/pill-no-activate.node']);
+    expect(calls).toEqual([HANDLE, HANDLE]);
+    expect(logs).toEqual([]);
+  });
+
+  it('is not even loaded in a Mac App Store build, or on a macOS without the bug', () => {
+    for (const extra of [{ platform: 'mas' }, { platform: 'linux' }, { release: '26.6.2' }, { release: '' }]) {
+      expect(guard(extra)(HANDLE)).toBe(false);
+    }
+    expect(loads).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it('works on a later macOS too', () => {
+    expect(guard({ release: '28.1.0' })(HANDLE)).toBe(true);
+  });
+
+  const failures: [string, Partial<PillAddonDeps>, RegExp][] = [
+    ['no such method in this macOS', { load: () => ({ preventActivation: () => false }) }, /_setPreventsActivation/],
+    ['the call throws', { load: () => ({ preventActivation: () => { throw new Error('boom'); } }) }, /boom/],
+    ['a file without the function', { load: () => ({}) }, /no preventActivation/],
+    ['an empty export', { load: (): unknown => null }, /no preventActivation/],
+    ['a load error', { load: () => { throw new Error('incompatible architecture'); } }, /incompatible architecture/],
+  ];
+  it.each(failures)('%s: false, one log line, no second try', (_name, extra, message) => {
+    const prevent = guard(extra);
+    expect([prevent(HANDLE), prevent(HANDLE), prevent(HANDLE)]).toEqual([false, false, false]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(message);
+  });
+
+  it('a missing file and a file that is no library: the real loader’s error is caught', () => {
+    const { load } = pillAddonDeps(false, '/repo');
+    const junk = path.join(dir, 'junk.node');
+    fs.writeFileSync(junk, 'not a library');
+    for (const file of [path.join(dir, 'missing.node'), junk]) {
+      expect(guard({ file, load })(HANDLE)).toBe(false);
+    }
+    expect(logs).toHaveLength(2);
+  });
+
+  // Built by `yarn make` (or native/pill-no-activate/build.sh), macOS only.
+  it.skipIf(process.platform !== 'darwin' || !fs.existsSync(PILL_ADDON_BUILT))(
+    'the built addon loads, and answers false to anything but a window handle',
+    () => {
+      const { load } = pillAddonDeps(false, '/repo');
+      const { preventActivation } = load(path.resolve(PILL_ADDON_BUILT)) as {
+        preventActivation: (...args: unknown[]) => unknown;
+      };
+      for (const args of [[], ['x'], [Buffer.alloc(3)], [null]]) {
+        expect(preventActivation(...args)).toBe(false);
+      }
+    },
+  );
+});

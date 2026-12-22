@@ -80,6 +80,10 @@ jobs:
       - name: Check codev-index is in the bundle
         run: test -x ./out/CodeV-darwin-arm64/CodeV.app/Contents/Resources/codev-index
 
+      # Built by prebuild.sh, placed by forge.config.ts (packageAfterCopy).
+      - name: Check the pill's native addon is in the bundle
+        run: test -f ./out/CodeV-darwin-arm64/CodeV.app/Contents/Resources/pill-no-activate.node
+
       - name: Sign, notarize, and create DMG
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}

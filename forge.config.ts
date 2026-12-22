@@ -6,12 +6,14 @@ import { WebpackPlugin } from '@electron-forge/plugin-webpack';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 
 import { devServerPorts } from './src/instance';
+import { placePillAddon } from './src/pill-no-activate';
 import { mainConfig } from './webpack.main.config';
 import { preloadConfig } from './webpack.preload.config';
 import { rendererConfig } from './webpack.renderer.config';
 
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as path from 'path';
 
 // The full-text search sidecar, built by prebuild.sh (`cargo build --release`
 // for the host architecture). Shipped as Contents/Resources/codev-index when
@@ -27,6 +29,11 @@ if (!hasCodevIndex) {
 // Ensure compatibility with Electron Forge v7
 const config: ForgeConfig = {
   hooks: {
+    // The pill's native addon, for the notarized build only (never `mas`).
+    // buildPath is Contents/Resources/app; signing comes after this hook.
+    packageAfterCopy: async (_config, buildPath, _electronVersion, platform) => {
+      placePillAddon(platform, path.dirname(buildPath));
+    },
     generateAssets: async () => {
       fs.writeFileSync(
         './src/build.json',
