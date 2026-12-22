@@ -50,8 +50,14 @@ const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0,
 
 const FILE_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-const toolLine = (t: Extract<TranscriptItem, { kind: 'tool' }>): string =>
-  line(`${t.name} ${FILE_TOOLS.has(t.name) ? path.basename(t.summary) : t.summary}`);
+/** One line for a call, without the folder a file or search tool worked in. */
+const toolLine = (t: Extract<TranscriptItem, { kind: 'tool' }>): string => {
+  let what = t.summary;
+  if (FILE_TOOLS.has(t.name)) what = path.basename(what);
+  // toolSummary writes a search as "<pattern>  in <folder>".
+  else if (t.name === 'Grep' && what.includes('  in ')) what = what.slice(0, what.lastIndexOf('  in '));
+  return line(`${t.name} ${what}`);
+};
 
 /** "Bash ×4, Read": the tools of a run, most used first. */
 const runSummary = (names: string[]): string => {
@@ -98,7 +104,10 @@ export const phoneItems = (
   const flush = () => {
     if (!run.length) return;
     out.push({
-      id: run[0].id,
+      // By what comes before it, not by its first call: once the byte limit
+      // cuts into a long run, its first call moves with every append, and the
+      // page would close a run the person opened.
+      id: `after:${out.length ? out[out.length - 1].id : 'start'}`,
       kind: 'tools',
       count: run.length,
       summary: runSummary(run.map((t) => t.name)),

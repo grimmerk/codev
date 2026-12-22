@@ -75,7 +75,7 @@ To an authenticated request only:
 | `GET /api/session?id=&limit=&have=` | The last `limit` (60, ≤ 400) items of one session ([Conversation items](#conversation-items)) and a `key` for them; `{unchanged: true}` when `have` is that key |
 | `POST /api/reply` | Hands `{id, text, confirm?, state?}` to the reply adapter; `confirm` is absent, `"busy"` with `state` (the `confirmKey` CodeV answered with) or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
-Not exposed: tool results, tool inputs beyond the one-line summary, file contents, diffs, thinking, project paths (a file tool shows only the file's name; a shell command or a message can still contain a path), transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
+Not exposed: tool results, tool inputs beyond the one-line summary, file contents, diffs, thinking, project paths (a file or search tool shows only the file's name or the pattern; a shell command, another tool's summary or a message can still contain a path), transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
 
 ### Conversation items
 
@@ -84,11 +84,12 @@ What a record means is decided once for every view, in `src/cli/transcript-recor
 | Item | On the phone |
 |---|---|
 | Message (also one typed while Claude was working, marked so) | text, clipped to 8,000 characters |
-| Progress message | one quiet line |
+| Progress message | quiet text, up to 1,000 characters |
 | Tool calls in a row | one line, "7 tool calls · Bash ×4, Edit ×3"; tap for the newest 30, one line each (tool name and the command, file name or pattern, 160 characters) |
 | Question with options | header, question, options with descriptions, and the ✓ once answered. Showing only |
-| Slash command and its output | one line each (the output's first line) |
-| Plugin, other session, background task, schedule, recap | the sender and one line; the whole message stays on the Mac |
+| Slash command and its output | the command (up to 1,000 characters), and the output's first line |
+| Plugin, other session, background task, schedule | the sender and one line of 160 characters; the whole message stays on the Mac |
+| Recap | up to 1,000 characters |
 
 Under the items the page says "Working… <the newest call>" while a turn runs, or that the session waits for you. An open question is in the transcript only when a `PreToolUse` hook runs in that session (measured, same document, "When a question is in the transcript"); without one the page says only that the session waits for a permission prompt or a question.
 

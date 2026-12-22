@@ -171,7 +171,8 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, drawn: {}, open: {} };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, drawn: {}, open: {}, visit: 0 };
+  // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
   // drafts: text typed and not sent, by session id. The box is one element for
@@ -378,12 +379,13 @@ export const PAGE_JS = `
   }
 
   function loadDetail(mode) {
-    var id = state.id;
+    var id = state.id, visit = state.visit, limit = state.limit;
     if (!id) return Promise.resolve();
     return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit +
       (mode === 'poll' && state.detailKey ? '&have=' + state.detailKey : '')).then(function (r) {
-      if (id !== state.id) return;
-      if (r.status === 404) { $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
+      // Also an answer asked for before 'Load older': it would take the older items away.
+      if (visit !== state.visit || limit !== state.limit) return;
+      if (r.status === 404) { state.detailKey = ''; $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
       state.error = ''; state.lastOk = Date.now();
       if (r.data.unchanged) return;
@@ -415,7 +417,7 @@ export const PAGE_JS = `
     var box = $('replyText');
     if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
     if (id && state.drafts[id]) box.value = state.drafts[id];
-    state.id = id; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
+    state.id = id; state.visit += 1; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
     $('listView').hidden = !!id;
     $('detailView').hidden = !id;
     $('replyBar').hidden = !id;

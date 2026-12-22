@@ -36,7 +36,7 @@ describe('what the phone gets', () => {
       result('a', 'x'),
       tool('b', 'Read', { file_path: '/home/dev/acme/build.log' }),
       JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'and the docs', origin: { kind: 'human' } }, timestamp: '' }),
-      tool('c', 'Grep', { pattern: 'error' }),
+      tool('c', 'Grep', { pattern: 'error', path: '/home/dev/acme' }),
     );
     expect(read().items).toMatchObject([
       { kind: 'user', text: 'fix the build' },
@@ -103,6 +103,18 @@ describe('createPhoneReader', () => {
     expect(reader(file, 10).items).toHaveLength(2);
     expect(reader(file, 1).items).toHaveLength(1);
     expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('a run keeps its id while it grows, also when the byte limit cuts off its first calls', () => {
+    const calls = (n: number) => Array.from({ length: n }, (_, i) => tool(`t${i}`, 'Bash', { command: `step ${i}` }));
+    write(rec('user', 'go'), ...calls(100));
+    const reader = createPhoneReader(4000);
+    const [run] = reader(file, 10).items as any[];
+    expect(run.count).toBeLessThan(100);
+    fs.appendFileSync(file, calls(5).join('\n') + '\n');
+    const [grown] = reader(file, 10).items as any[];
+    expect(grown.calls.at(-1)).toBe('Bash step 4');
+    expect(grown.id).toBe(run.id);
   });
 
   it('stops at its byte limit', () => {

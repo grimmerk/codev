@@ -89,6 +89,7 @@ const loadPage = (
       gets.push(path);
       await hold.detail?.(path);
       data = { title: 't', project: 'p', live: true, status: 'working', items: [], key: 'k1', hasMore: false, replyAvailable: true, ...session };
+      if (typeof session.httpStatus === 'number') status = session.httpStatus;
     } else {
       data = { rows: [], replyAvailable: true };
     }
@@ -388,6 +389,34 @@ describe('the conversation', () => {
     await p.poll();
     expect(p.$('msgs').children[0].all).toContain('✓ Plum');
     expect(p.$('now').hidden).toBe(true);
+  });
+
+  it('a late poll does not take back what "Load older" brought; a 404 does not stick', async () => {
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((r) => (release = r));
+    let holdPoll = false;
+    const p = loadPage(() => ({ status: 200, data: {} }), { items: [user] }, { detail: (path) => (holdPoll && path.includes('have=') ? slow : undefined) });
+    await p.settle();
+    holdPoll = true;
+    await p.poll();
+    const older = { id: '-1:0', kind: 'user', timestamp: '', text: 'much earlier' };
+    Object.assign(p.session, { key: 'k2', items: [older, user] });
+    p.$('older').fire('click');
+    await p.settle();
+    expect(p.$('msgs').children).toHaveLength(2);
+    Object.assign(p.session, { key: 'k3', items: [user] });
+    release();
+    await p.settle();
+    expect(p.$('msgs').children.map((c) => c.textContent)).toEqual(['much earlier', 'fix the build']);
+
+    holdPoll = false;
+    p.session.httpStatus = 404;
+    await p.poll();
+    expect(p.$('detailNote').hidden).toBe(false);
+    p.session.httpStatus = 200;
+    await p.poll();
+    expect(p.gets.at(-1)).not.toContain('have=');
+    expect(p.$('detailNote').hidden).toBe(true);
   });
 
   it('a poll names the key it has; unchanged draws nothing, a longer run redraws only itself', async () => {

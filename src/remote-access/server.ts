@@ -29,7 +29,7 @@ export interface RemoteTranscript {
   status: RemoteSessionRow['status'];
   /** Oldest first, already cut for the wire (phone-items.ts). */
   items: PhoneItem[];
-  /** False once the start of the transcript has been reached. */
+  /** False once nothing earlier can be reached: the start, or the reader's byte limit. */
   hasMore: boolean;
   /**
    * Not running, and the transcript is gone from every account and from
