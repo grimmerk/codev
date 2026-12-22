@@ -144,6 +144,28 @@ try {
     );
   });
 
+  check('session waiting answers from the transcripts', () => {
+    const slug = project.replace(/[^a-zA-Z0-9]/g, '-');
+    fs.appendFileSync(
+      path.join(home, '.claude', 'projects', slug, `${ID_MAIN}.jsonl`),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: new Date().toISOString(),
+        message: {
+          id: 'm1',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Done.\n\nShould I delete the old file?' }],
+        },
+      }) + '\n',
+    );
+    assert.strictEqual(json(run(['session', 'waiting'])).total, 0);
+    const { items } = json(run(['session', 'waiting', '--ended', '1']));
+    assert.deepStrictEqual(
+      items.map((i) => [i.kind, i.session.sessionId, i.text]),
+      [['question', ID_MAIN, 'Should I delete the old file?']],
+    );
+  });
+
   check('account list without a registry writes nothing', () => {
     const r = run(['account', 'list']);
     assert.strictEqual(r.code, 0, r.err);
