@@ -333,4 +333,83 @@ export type PinsUndo = {
       },
     ],
   },
+
+  data: {
+    name: 'phase 5a',
+    modules: {
+      [`${S}/use-session-search.ts`]:
+        'The state behind the Sessions search box, and the search main runs over every prompt or transcript.',
+      [`${S}/use-session-enrichment.ts`]:
+        'What the transcripts say about each session: title, branch, pull request, last reply, recap, expired or archived.',
+      [`${S}/use-session-statuses.ts`]:
+        'The dot of each running session, from the status hook’s entries.',
+      [`${S}/session-loader.ts`]:
+        'Reading the session list: history first, then what runs, VS Code and Claude Desktop rows, titles and replies.',
+    },
+    types: {
+      liveReport: 'LiveReport | null',
+      sessionMarks: 'MarksState',
+      applyEnrichment: '(enrichment: Enrichment) => void',
+      searchSnippets: 'Record<string, SearchHit>',
+      setSearchSnippets: 'Dispatch<SetStateAction<Record<string, SearchHit>>>',
+      searchSnippetsRef: 'MutableRefObject<Record<string, SearchHit>>',
+    },
+    units: [
+      {
+        kind: 'statements',
+        file: `${S}/use-session-search.ts`,
+        name: 'useSessionSearchState',
+        doc: 'State and refs only. The refs mirror what a timeout or an IPC answer reads.',
+        ranges: [
+          ['sessionSearchValue', 'sessionSearchValue'],
+          ['searchSnippets', 'searchSnippetsQueryRef'],
+          ['sortByMatch', 'expandedHits'],
+          ['sessionSearchRef2', 'clearSessionSearchOnShowRef'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-search.ts`,
+        name: 'useDeepSearch',
+        doc: 'The debounced search in main, and the effect that filters the rows again when an answer or a late field arrives.',
+        ranges: [
+          [
+            'scheduleDeepSearch',
+            'text:const next = applySearchFilter(allSessionsRef.current, search)',
+          ],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-enrichment.ts`,
+        name: 'useSessionEnrichment',
+        doc: 'Every map is by session id. An answer adds to it; `expired` and `archived` marks can also be taken back. `applyEnrichment` is the one way in.',
+        ranges: [
+          ['customTitles', 'assistantResponses'],
+          ['recaps', 'archivedSessions'],
+          ['applyEnrichment', 'applyEnrichment'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/use-session-statuses.ts`,
+        name: 'useSessionStatuses',
+        doc: 'The colour depends on the clock too, so a timer derives it again each minute.',
+        ranges: [
+          [
+            'sessionStatuses',
+            'text:sessionStatusesRef.current = sessionStatuses',
+          ],
+          ['rawStatusesRef', 'text:const next = deriveDotStatuses'],
+        ],
+      },
+      {
+        kind: 'statements',
+        file: `${S}/session-loader.ts`,
+        name: 'createSessionLoader',
+        doc: 'Made in each render. The listeners registered at mount keep the first render’s copy: it reads the rows and the query through refs, and its search filter is that render’s (the effect of useDeepSearch then filters with current values).',
+        ranges: [['fetchClaudeSessions', 'fetchClaudeSessions']],
+      },
+    ],
+  },
 };

@@ -29,7 +29,7 @@ import {
   DEFAULT_SESSION_PREVIEW,
   SessionPreviewSettings,
 } from './session-preview';
-import { EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
+import { EXPIRED_HINT, isExpiredRow } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
 import {
@@ -39,7 +39,6 @@ import {
   pickResultSnippets,
   plainSearchJump,
 } from './search-result-snippets';
-import { deriveDotStatuses, sameStatuses } from './session-dot-status';
 import {
   LIVE_PREVIEW_INTERVAL_MS,
   mergeChangedResponses,
@@ -107,7 +106,6 @@ import {
 import {
   acceleratorToSymbols,
   formatMb,
-  isTranscriptOnlySession,
   nextListName,
   switchStamp,
 } from './switcher/format';
@@ -121,11 +119,9 @@ import {
 } from './switcher/styles';
 import { TooltipLayer } from './switcher/TooltipLayer';
 import type {
-  FullTextState,
   ListsResponse,
   ListsWriteResult,
   LiveReport,
-  SearchHit,
   SwitcherMode,
 } from './switcher/types';
 import { createSearchFilters } from './switcher/search-filter';
@@ -156,6 +152,13 @@ import {
   ProjectSelect,
   type ProjectSelectContext,
 } from './switcher/ProjectSelect';
+import {
+  useSessionSearchState,
+  useDeepSearch,
+} from './switcher/use-session-search';
+import { useSessionEnrichment } from './switcher/use-session-enrichment';
+import { useSessionStatuses } from './switcher/use-session-statuses';
+import { createSessionLoader } from './switcher/session-loader';
 
 // Apply global styles
 const styleElement = document.createElement('style');
@@ -263,7 +266,30 @@ function SwitcherApp() {
     window.electronAPI.reportSwitcherMode?.(mode);
   }, [mode]);
   const [inputValue, setInputValue] = useState('');
-  const [sessionSearchValue, setSessionSearchValue] = useState('');
+  const {
+    sessionSearchValue,
+    setSessionSearchValue,
+    searchSnippets,
+    setSearchSnippets,
+    searchSnippetsRef,
+    fullText,
+    setFullText,
+    fullTextRef,
+    searchSnippetsQueryRef,
+    sortByMatch,
+    setSortByMatch,
+    sortByMatchRef,
+    hitIndex,
+    expandedHits,
+    setExpandedHits,
+    sessionSearchRef2,
+    deepSearchTimerRef,
+    deepSearchSeqRef,
+    deepSearchRev,
+    setDeepSearchRev,
+    deepMatchesRef,
+    clearSessionSearchOnShowRef,
+  } = useSessionSearchState();
   const [selectedOptions, setSelectedOptions] = useState([]);
   const [pathInfoArray, setPathInfoArray] = useState<VSWindowModel[]>([]);
   const [workingFolderPath, setWorkingFolderPath] = useState('');
@@ -348,46 +374,25 @@ function SwitcherApp() {
     searchingForExpandRef.current = searching;
   }, [sessionSearchValue]);
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
-  const [customTitles, setCustomTitles] = useState<Record<string, string>>({});
-  const [branches, setBranches] = useState<Record<string, string>>({});
-  const [prLinks, setPrLinks] = useState<Record<string, { prNumber: number; prUrl: string }>>({});
-  const [assistantResponses, setAssistantResponses] = useState<Record<string, string>>({});
+  const {
+    customTitles,
+    branches,
+    prLinks,
+    assistantResponses,
+    setAssistantResponses,
+    recaps,
+    expiredSessions,
+    archivedSessions,
+    applyEnrichment,
+  } = useSessionEnrichment();
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
-  const [sessionStatuses, setSessionStatuses] = useState<Record<string, string>>({});
-  // Read by the search matcher (is:waiting / working / idle), which runs from
-  // timeouts: a ref, written in an effect like the other mirrored state.
-  const sessionStatusesRef = useRef<Record<string, string>>({});
-  useEffect(() => {
-    sessionStatusesRef.current = sessionStatuses;
-  }, [sessionStatuses]);
-  const [searchSnippets, setSearchSnippets] = useState<Record<string, SearchHit>>({});
-  // Mirrored for applySearchFilter (stale-closure trap, see sessionSearchRef2).
-  const searchSnippetsRef = useRef<Record<string, SearchHit>>({});
-  // `text:` mode (full-text index): a separate result set, best match first.
-  const [fullText, setFullText] = useState<FullTextState | null>(null);
-  const fullTextRef = useRef<FullTextState | null>(null);
-  // The query those snippets answer: while a new query's search is in
-  // flight they still belong to the previous one.
-  const searchSnippetsQueryRef = useRef('');
-  // The hook statuses as last received. The dot colour is a function of the
-  // clock as well (the stale-working rule, #110), so it is re-derived from
-  // these on a timer — nothing else fires while a session just sits.
-  const rawStatusesRef = useRef<Record<string, any>>({});
-  // The same entries, for what a row shows beyond the colour: the Term tab's
-  // program-reported state and line (OSC 7501, src/program-status.ts).
-  const [statusEntries, setStatusEntries] = useState<Record<string, any>>({});
-  const applyStatuses = (rawStatuses: Record<string, any>) => {
-    rawStatusesRef.current = rawStatuses;
-    setStatusEntries(rawStatuses);
-    setSessionStatuses(deriveDotStatuses(rawStatuses));
-  };
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const next = deriveDotStatuses(rawStatusesRef.current);
-      setSessionStatuses((prev) => (sameStatuses(prev, next) ? prev : next));
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, []);
+  const {
+    sessionStatuses,
+    sessionStatusesRef,
+    rawStatusesRef,
+    statusEntries,
+    applyStatuses,
+  } = useSessionStatuses();
   // The header's ⤢ (normal mode). `invoke` rejects when the main handler
   // throws; neither activation path wants an unhandled rejection for it.
   const resetWindowBounds = async () => {
@@ -397,15 +402,6 @@ function SwitcherApp() {
       console.warn('[switcher] reset window bounds failed:', err);
     }
   };
-  // Issue #146: order results by when the match happened instead of the
-  // session's last activity. Off by default — "what was I just working on"
-  // is the commoner question, and it wants last activity.
-  const [sortByMatch, setSortByMatch] = useState(false);
-  const sortByMatchRef = useRef(false);
-  // Which of a session's hits the row shows, and whether its context
-  // (the prompts before and after) is unfolded.
-  const [hitIndex, setHitIndex] = useState<Record<string, number>>({});
-  const [expandedHits, setExpandedHits] = useState<Set<string>>(new Set());
   const [minorsExpanded, setMinorsExpanded] = useState(false);
   // Folding waits for the first active-session detection so a just-started
   // (≤2 msgs, not-yet-detected) session is never folded away at app start.
@@ -487,13 +483,6 @@ function SwitcherApp() {
   // Overlapping session refreshes (focus, tab switch): only the latest one
   // started applies its answers (latest-gate.ts).
   const detectGateRef = useRef(createLatestGate());
-  // The transcript's recap line per session (enrichment), captured into lists.
-  const [recaps, setRecaps] = useState<Record<string, { text: string; at: string }>>({});
-  // Sessions whose transcript Claude Code cleaned up (#135): marked, and a
-  // resume is refused with a hint instead of a terminal that errors out.
-  const [expiredSessions, setExpiredSessions] = useState<Record<string, true>>({});
-  // Gone from Claude Code but kept in CodeV's transcript archive: resumable.
-  const [archivedSessions, setArchivedSessions] = useState<Record<string, true>>({});
   // Live scope (issue #94): only running sessions, with process facts. Not
   // persisted — it describes this moment, not a preference.
   const [liveOnly, setLiveOnly] = useState(false);
@@ -644,16 +633,6 @@ function SwitcherApp() {
     }, LIVE_PREVIEW_INTERVAL_MS);
     return () => clearInterval(timer);
   }, []);
-  const sessionSearchRef2 = useRef(''); // tracks current search value for use in closures
-  const deepSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const deepSearchSeqRef = useRef(0);
-  // Bumped when a deep-search response lands, so the single filtering site
-  // (the refresh effect) reruns with current state instead of a stale closure.
-  const [deepSearchRev, setDeepSearchRev] = useState(0);
-  const deepMatchesRef = useRef<ListViewSession[]>([]); // latest main-side full-prompt matches
-  // Set true when a session is opened; on the next window show, clear the search so
-  // returning to Sessions shows the full list. Toggling away without selecting keeps it.
-  const clearSessionSearchOnShowRef = useRef(false);
   const [currentAppMode, setCurrentAppMode] = useState('menubar');
   const [modeBanner, setModeBanner] = useState<string | null>(null);
   const [quickSwitcherShortcut, setQuickSwitcherShortcut] = useState('');
@@ -730,135 +709,23 @@ function SwitcherApp() {
       terminalGoneCacheRef,
     });
 
-  // Every enrichment response lands the same way; one function so a field
-  // added to the response (recaps) cannot be picked up at three call sites
-  // and forgotten at the fourth.
-  const applyEnrichment = (enrichment: {
-    titles?: Record<string, string>;
-    branches?: Record<string, string>;
-    prLinks?: Record<string, { prNumber: number; prUrl: string }>;
-    recaps?: Record<string, { text: string; at: string }>;
-    expired?: Record<string, boolean>;
-    archived?: Record<string, boolean>;
-  }) => {
-    if (enrichment.expired) {
-      setExpiredSessions((prev) => mergeExpired(prev, enrichment.expired));
-    }
-    if (enrichment.archived) {
-      setArchivedSessions((prev) => mergeExpired(prev, enrichment.archived));
-    }
-    if (enrichment.titles && Object.keys(enrichment.titles).length > 0) {
-      setCustomTitles((prev: Record<string, string>) => ({ ...prev, ...enrichment.titles }));
-    }
-    if (enrichment.branches && Object.keys(enrichment.branches).length > 0) {
-      setBranches((prev: Record<string, string>) => ({ ...prev, ...enrichment.branches }));
-    }
-    if (enrichment.prLinks && Object.keys(enrichment.prLinks).length > 0) {
-      setPrLinks((prev) => ({ ...prev, ...enrichment.prLinks }));
-    }
-    if (enrichment.recaps && Object.keys(enrichment.recaps).length > 0) {
-      setRecaps((prev) => ({ ...prev, ...enrichment.recaps }));
-    }
-  };
 
-  // Debounced main-side search over ALL sessions × ALL user prompts.
-  const scheduleDeepSearch = (query: string) => {
-    if (deepSearchTimerRef.current) clearTimeout(deepSearchTimerRef.current);
-    deepMatchesRef.current = [];
-    const seq = ++deepSearchSeqRef.current;
-    if (!query.trim()) {
-      setSearchSnippets({});
-      fullTextRef.current = null;
-      setFullText(null);
-      return;
-    }
-    if (hasFullText(parseQuery(query))) {
-      // Full-text mode: one index search per pause in typing. The main side
-      // kills a search still running when the next arrives, and the sequence
-      // check drops any answer that is no longer for the current query.
-      setSearchSnippets({});
-      searchSnippetsRef.current = {};
-      const pending = { query, pending: true, response: fullTextRef.current?.response ?? null };
-      fullTextRef.current = pending;
-      setFullText(pending);
-      deepSearchTimerRef.current = setTimeout(async () => {
-        const res = await window.electronAPI.searchTranscripts(query);
-        if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
-        if (res && res.ok === false && res.reason === 'cancelled') return;
-        const next = { query, pending: false, response: res ?? null };
-        fullTextRef.current = next;
-        setFullText(next);
-        setDeepSearchRev((r) => r + 1);
-        if (res?.ok) {
-          const loaded = new Set(allSessionsRef.current.map((s: any) => s.sessionId));
-          const appended = res.sessions.filter((s: any) => !loaded.has(s.sessionId));
-          if (appended.length > 0) {
-            window.electronAPI.loadSessionEnrichment(appended).then(applyEnrichment);
-          }
-        }
-      }, 250);
-      return;
-    }
-    if (fullTextRef.current) {
-      fullTextRef.current = null;
-      setFullText(null);
-    }
-    deepSearchTimerRef.current = setTimeout(async () => {
-      const res = await window.electronAPI.searchClaudeSessions(query);
-      // Drop stale responses (query changed while this one was in flight)
-      if (seq !== deepSearchSeqRef.current || sessionSearchRef2.current !== query) return;
-      deepMatchesRef.current = res?.sessions || [];
-      searchSnippetsRef.current = res?.snippets || {};
-      searchSnippetsQueryRef.current = query;
-      setSearchSnippets(res?.snippets || {});
-      // Bump a revision instead of filtering here. This callback was created
-      // ~180ms + one IPC round-trip ago and closes over the enrichment maps of
-      // THAT render, so filtering now would overwrite fresher results with a
-      // stale view. The refresh effect below owns the filtering; it runs from
-      // a current render, and this is one of its dependencies.
-      setDeepSearchRev((r) => r + 1);
-      // Lazy-enrich deep matches that aren't in the loaded list. Bounded by
-      // the deep-search result cap (100), same magnitude as the initial load.
-      const loaded = new Set(
-        allSessionsRef.current.map((s: any) => s.sessionId),
-      );
-      const appended = deepMatchesRef.current.filter(
-        (s: any) => !loaded.has(s.sessionId),
-      );
-      if (appended.length > 0) {
-        window.electronAPI.loadSessionEnrichment(appended).then(applyEnrichment);
-        window.electronAPI.loadLastAssistantResponses(appended).then((responses: Record<string, string>) => {
-          if (responses && Object.keys(responses).length > 0) {
-            setAssistantResponses((prev: Record<string, string>) => ({ ...prev, ...responses }));
-          }
-        });
-      }
-    }, 180);
-  };
-
-  // `sessions` is a materialized filter result, so anything that arrives after
-  // the query was typed is invisible to it: the by-id pin fetch, and the
-  // title / branch / PR / last-reply enrichment those rows are matched on.
-  // Without this, a row that matches only on a late-arriving field stays
-  // missing until the next keystroke — and in pinned-only mode that reads as
-  // "no pinned session matches" for a pin you can see while browsing.
-  useEffect(() => {
-    const search = sessionSearchRef2.current;
-    if (!search.trim()) return;
-    setSessions((prev: any[]) => {
-      const next = applySearchFilter(allSessionsRef.current, search);
-      // Identical rows in identical order → keep the old array. Some of the
-      // deps below are refreshed by polling, and a fresh array every tick
-      // would re-render the list for nothing.
-      if (
-        next.length === prev.length &&
-        next.every((s: any, i: number) => s.sessionId === prev[i].sessionId)
-      ) {
-        return prev;
-      }
-      return next;
-    });
-  }, [
+  const { scheduleDeepSearch } = useDeepSearch({
+    deepSearchTimerRef,
+    deepMatchesRef,
+    deepSearchSeqRef,
+    setSearchSnippets,
+    fullTextRef,
+    setFullText,
+    searchSnippetsRef,
+    sessionSearchRef2,
+    setDeepSearchRev,
+    allSessionsRef,
+    applyEnrichment,
+    searchSnippetsQueryRef,
+    setAssistantResponses,
+    setSessions,
+    applySearchFilter,
     deepSearchRev,
     customTitles,
     branches,
@@ -868,16 +735,12 @@ function SwitcherApp() {
     terminalApps,
     extraPinnedSessions,
     extraScopeSessions,
-    // `is:live` and `is:pinned` read these; a row must (dis)appear when
-    // they change, not on the next keystroke. `is:waiting` / `working` /
-    // `idle` read the status hook's state.
     liveReport,
     sessionMarks,
     sessionStatuses,
-    // Sorting by match time reads the snippets and the toggle.
     searchSnippets,
     sortByMatch,
-  ]);
+  });
 
   const isSearchingSessions = sessionSearchValue.trim().length > 0;
   // One parse per render for everything that highlights or annotates a row.
@@ -2105,200 +1968,21 @@ function SwitcherApp() {
     }).catch(() => {});
   }, [sessionMarks.pins, allSessions]);
 
-  const fetchClaudeSessions = async () => {
-    // Overlapping refreshes (focus, tab switch) can answer in either order:
-    // only the latest one started applies its results (latest-gate.ts). The
-    // token is taken before the first await, so it orders refreshes, not
-    // whichever reaches detection first.
-    const isLatestRefresh = detectGateRef.current.next();
-    // Step 1: Show sessions immediately, preserve old active states (SWR via ref)
-    const result = await window.electronAPI.getClaudeSessions(100);
-    if (!isLatestRefresh()) return;
-    const cachedActive = activeStateRef.current;
-    const fromHistory = (result || []).map((s: any) => {
-      if (s.sessionId in cachedActive) {
-        return { ...s, isActive: true, activePid: cachedActive[s.sessionId] };
-      }
-      return s;
-    });
-    // VS Code / Claude Desktop rows are not in history.jsonl; they arrive with
-    // steps 3 and 5. Keep the previous ones meanwhile, or every refetch drops
-    // them and they reappear a moment later, sliding the list under the user.
-    // Same for a running CLI session history does not list yet (#149) — while
-    // it is still running; once it has a prompt, its history row takes over.
-    const historyIds = new Set(fromHistory.map((s: any) => s.sessionId));
-    const carried = allSessionsRef.current
-      .filter(
-        (s: any) =>
-          (isTranscriptOnlySession(s) ||
-            (s.fromRegistration && s.sessionId in cachedActive)) &&
-          !historyIds.has(s.sessionId),
-      )
-      .map((s: any) => ({
-        ...s,
-        isActive: s.sessionId in cachedActive,
-        activePid: cachedActive[s.sessionId],
-      }));
-    const newSessions = carried.length
-      ? [...fromHistory, ...carried]
-          .sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0))
-          .slice(0, 100)
-      : fromHistory;
-    setAllSessions(newSessions);
-    setSessionsLoaded(true);
-    allSessionsRef.current = newSessions;
-    // Read via ref, not state: this runs from persistent callbacks (window
-    // focus, mode toggle) whose closure would hold a stale sessionSearchValue.
-    const search = sessionSearchRef2.current;
-    setSessions(
-      search.trim() ? applySearchFilter(newSessions, search) : newSessions,
-    );
-
-    // Step 2: Load last assistant responses for all sessions (first 100)
-    window.electronAPI.loadLastAssistantResponses((result || []).slice(0, 100)).then((responses: Record<string, string>) => {
-      if (responses && Object.keys(responses).length > 0) {
-        setAssistantResponses((prev: Record<string, string>) => ({ ...prev, ...responses }));
-      }
-    });
-
-    // Step 3: Detect active sessions in background (spawns processes)
-    window.electronAPI.detectActiveSessions().then((result: any) => {
-      // A newer refresh started meanwhile: its answer is the one to keep,
-      // even if this one arrives after it.
-      if (!isLatestRefresh()) return;
-      const activeMap: Record<string, number> = result?.activeMap || {};
-      const vscodeSessions: any[] = result?.vscodeSessions || [];
-      const entrypointMap: Record<string, string> = result?.entrypoints || {};
-
-      // Save to ref for SWR on next refresh
-      activeStateRef.current = activeMap;
-      setActiveDetectionReady(true);
-
-      // A row listed from its registration (#149) exists only while this
-      // detection still lists it: once the process exits or moves to another
-      // id (a /clear, a further /branch) the row goes, not lingers unlit.
-      const fromRegistrationIds = new Set(
-        vscodeSessions
-          .filter((vs: any) => vs.fromRegistration)
-          .map((vs: any) => vs.sessionId),
-      );
-      const updateActive = (list: any[]) => {
-        // Mark existing sessions as active/inactive
-        const updated = list
-          .filter(
-            (s: any) =>
-              !s.fromRegistration || fromRegistrationIds.has(s.sessionId),
-          )
-          .map((s: any) => ({
-            ...s,
-            isActive: s.sessionId in activeMap,
-            activePid: activeMap[s.sessionId],
-            entrypoint: entrypointMap[s.sessionId] || s.entrypoint,
-          }));
-        // Merge VS Code / Claude Desktop sessions and CLI sessions history
-        // does not list yet; a row carried over from the last fetch is
-        // replaced, so its prompts and time are current
-        for (const vs of vscodeSessions) {
-          const fresh = { ...vs, entrypoint: vs.entrypoint || 'claude-vscode' };
-          const at = updated.findIndex((s: any) => s.sessionId === vs.sessionId);
-          if (at === -1) updated.push(fresh);
-          else if (
-            isTranscriptOnlySession(updated[at]) ||
-            updated[at].fromRegistration
-          ) {
-            updated[at] = fresh;
-          }
-        }
-        // Re-sort by lastTimestamp descending
-        updated.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
-        return updated;
-      };
-      setAllSessions((prev: any[]) => { const r = updateActive(prev); allSessionsRef.current = r; return r; });
-      setSessions((prev: any[]) => {
-        const updated = updateActive(prev);
-        const search = sessionSearchRef2.current;
-        return search.trim() ? applySearchFilter(updated, search) : updated;
-      });
-
-      if (Object.keys(activeMap).length > 0) {
-        // Detect terminal apps for active sessions (pass entrypoints to skip process tree walk for VS Code)
-        window.electronAPI.detectTerminalApps(activeMap, entrypointMap).then((apps: Record<string, string>) => {
-          if (!isLatestRefresh()) return;
-          if (apps && Object.keys(apps).length > 0) {
-            setTerminalApps((prev: Record<string, string>) => ({ ...prev, ...apps }));
-          }
-        });
-      }
-
-      // Load enrichment (ai-title, branch, PR) for active VS Code sessions
-      const allVSCode = [...vscodeSessions]; // collect for combined enrichment with closed
-      if (vscodeSessions.length > 0) {
-        // Use pre-loaded assistant responses (already read from tail in detectActiveSessions)
-        const preloaded: Record<string, string> = {};
-        for (const vs of vscodeSessions) {
-          if (vs.lastAssistantMessage) preloaded[vs.sessionId] = vs.lastAssistantMessage;
-        }
-        if (Object.keys(preloaded).length > 0) {
-          setAssistantResponses((prev: Record<string, string>) => ({ ...prev, ...preloaded }));
-        }
-      }
-
-      // Step 5: Scan closed VS Code sessions (reuse activeMap from Step 3, no duplicate call)
-      const activeIds = Object.keys(activeMap);
-      window.electronAPI.scanClosedVSCodeSessions(activeIds).then((closedVS: any[]) => {
-        if (!isLatestRefresh()) return;
-        if (closedVS && closedVS.length > 0) {
-          // Merge closed VS Code sessions, deduplicate, sort, cap at 100
-          const mergeAndCap = (prev: any[]) => {
-            // A closed row carried over from the last fetch is replaced by
-            // the scan's fresh copy; history rows keep priority.
-            const closedById = new Map(closedVS.map((s: any) => [s.sessionId, s]));
-            const kept = prev.map((s: any) =>
-              isTranscriptOnlySession(s) && !s.isActive && closedById.has(s.sessionId)
-                ? closedById.get(s.sessionId)
-                : s,
-            );
-            const existingIds = new Set(kept.map((s: any) => s.sessionId));
-            const newSessions = closedVS.filter((s: any) => !existingIds.has(s.sessionId));
-            const merged = [...kept, ...newSessions];
-            merged.sort((a: any, b: any) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
-            return merged.slice(0, 100);
-          };
-          setAllSessions((prev: any[]) => { const r = mergeAndCap(prev); allSessionsRef.current = r; return r; });
-          setSessions((prev: any[]) => {
-            const merged = mergeAndCap(prev);
-            const search = sessionSearchRef2.current;
-            return search.trim() ? applySearchFilter(merged, search) : merged;
-          });
-          allVSCode.push(...closedVS);
-          // Use pre-loaded assistant responses from closed sessions
-          const preloaded: Record<string, string> = {};
-          for (const vs of closedVS) {
-            if (vs.lastAssistantMessage) preloaded[vs.sessionId] = vs.lastAssistantMessage;
-          }
-          if (Object.keys(preloaded).length > 0) {
-            setAssistantResponses((prev: Record<string, string>) => ({ ...prev, ...preloaded }));
-          }
-        }
-        // Load enrichment for ALL VS Code sessions (active + closed) in one call
-        if (allVSCode.length > 0) {
-          window.electronAPI.loadSessionEnrichment(allVSCode).then(applyEnrichment);
-        }
-      });
-    });
-
-    // Step 4: Load custom titles + branches in background
-    if (result && result.length > 0) {
-      window.electronAPI.loadSessionEnrichment(result.slice(0, 100)).then(applyEnrichment);
-    }
-    // The live report describes processes, which change independently of
-    // history.jsonl. Refresh it with EVERY session refetch, not only in the
-    // live scope: rows resolve their running pid from the report (it beats
-    // the cached detection map), so a report older than the map would hand a
-    // click a dead pid. One `ps` per popup open — as `detectTerminalApps` on
-    // the same trigger now is (it used to spawn a few hundred).
-    refreshLiveReport();
-  };
+  const { fetchClaudeSessions } = createSessionLoader({
+    detectGateRef,
+    activeStateRef,
+    allSessionsRef,
+    setAllSessions,
+    setSessionsLoaded,
+    sessionSearchRef2,
+    setSessions,
+    applySearchFilter,
+    setAssistantResponses,
+    setActiveDetectionReady,
+    setTerminalApps,
+    applyEnrichment,
+    refreshLiveReport,
+  });
 
   const fetchWorkingFolderAndUpdate = async () => {
     const user = await fetchWorkingFolder();
