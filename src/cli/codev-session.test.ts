@@ -1260,6 +1260,7 @@ describe('an archived session', () => {
 });
 
 describe('codev session loops', () => {
+  const ID_NEW = '5555abcd-ffff-4fff-8fff-000000000006';
   const ID_OLD = '4444abcd-eeee-4eee-8eee-000000000005';
   const NOW = Date.parse('2026-12-22T12:00:00.000Z');
   const DAY = 86400000;
@@ -1355,11 +1356,11 @@ describe('codev session loops', () => {
   it('finds a session history does not have, also by its full id', () => {
     const dir = path.join(main.dir, 'projects', transcriptSlug(app));
     fs.writeFileSync(
-      path.join(dir, `${ID_D}.jsonl`),
+      path.join(dir, `${ID_NEW}.jsonl`),
       [JSON.stringify({ type: 'user', cwd: app, message: { content: 'x' } }), armed(NOW - DAY)].join('\n') + '\n',
     );
-    expect(ids(loops('--pending'))).toEqual([ID_D, ID_A, ID_OLD]);
-    expect(loops(ID_D).json.loops).toEqual([expect.objectContaining({ sessionId: ID_D, projectPath: app })]);
+    expect(ids(loops('--pending'))).toEqual([ID_NEW, ID_A, ID_OLD]);
+    expect(loops(ID_NEW).json.loops).toEqual([expect.objectContaining({ sessionId: ID_NEW, projectPath: app })]);
   });
 
   it('one session by title or id; none pending is an answer, no such session is not', () => {
