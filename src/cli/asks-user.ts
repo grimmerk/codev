@@ -40,6 +40,15 @@ const stripBlocks = (text: string): string =>
     .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, (m) => m.replace(/[^\n]+/g, ''))
     .replace(/^[ \t]*[>|].*$/gm, '');
 
+/** Up to a closing list of sources, which hides the message's real last words. */
+const withoutSources = (text: string): string => {
+  const lines = text.split('\n');
+  const at = lines.findIndex(
+    (l, i) => i > 0 && /^\s*(?:Sources|參考資料|來源)\s*[:：]?\s*$/i.test(l),
+  );
+  return at < 0 ? text : lines.slice(0, at).join('\n');
+};
+
 /**
  * Without link targets, and with one character for inline code and for quoted
  * words, whose text goes to `cut` (see `restore`): none of it is the session
@@ -157,12 +166,10 @@ const oneLine = (s: string): string =>
 /** The sentence with which the message asks the reader something, or null. */
 export const findAsk = (message: string): Ask | null => {
   const cut: string[] = [];
-  const blocks = stripBlocks(message);
+  const blocks = withoutSources(stripBlocks(message));
   const head = Math.max(0, blocks.length - RAW_TAIL_CHARS);
   const skipped = blocks.slice(0, head).split('\n').length - 1;
   const lines = stripInline(blocks.slice(head), cut)
-    // A list of sources at the very end hides the real last words.
-    .replace(/\n\s*(?:Sources|參考資料|來源)\s*[:：]?\s*\n[\s\S]*$/i, '\n')
     .split('\n')
     .map((text, i) => ({ text, number: skipped + i }))
     .filter((l) => l.text.trim());

@@ -71,6 +71,7 @@ const oneLine = (s: string, max = 300): string =>
 /** The part of one very long line around `question`, or its end when the words are not found as they are. */
 const partOf = (line: string, question: string): string => {
   if (line.length <= 4 * CONTEXT_BEFORE) return line;
+  line = line.replace(/[*_]{2,}/g, ''); // as in the question
   const at = question ? line.lastIndexOf(question) : -1;
   const start = at < 0 ? line.length : at;
   const from = Math.max(0, start - 2 * CONTEXT_BEFORE);
@@ -231,7 +232,7 @@ export const waitingOf = (
     return {
       kind: end.limit ? 'usage-limit' : 'error',
       text: oneLine(end.text),
-      context: end.text.trim(),
+      context: clipped(end.text.trim(), 4 * CONTEXT_BEFORE),
       since: end.at,
       detail: {},
     };

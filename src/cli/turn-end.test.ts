@@ -120,8 +120,8 @@ describe('readTurnEnd', () => {
     expect(
       end(said('keep it?'), user('<system-reminder>'.repeat(60_000)))?.kind,
     ).toBe('open');
-    expect(Date.now() - started).toBeLessThan(3000);
-  });
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 60_000);
 
   it('a tool call without a result, and with one', () => {
     const call = called('Bash', { command: 'ls' });

@@ -19,8 +19,8 @@ Status: step 1, a CLI. No UI. Written 2026-12-23.
 With many Claude Code sessions open, most of them end a turn by asking something in plain text: "Shall I open the pull request?". CodeV shows such a session as idle, the same as one that has finished, because Claude Code reports it so ([anthropics/claude-code#85192](https://github.com/anthropics/claude-code/issues/85192)). The orange "needs attention" state covers permission prompts and the question tool only.
 
 ```sh
-codev session waiting --pretty            # every account: two lines per item, newest first
-codev session waiting --pretty --context  # with the text around each question
+codev session waiting --pretty            # every account: two lines per item, newest first, unsure ones last
+codev session waiting --pretty --context  # with the text each item comes from
 codev session waiting --pretty --all      # with those older than 2 days
 codev session waiting --ended 3 --pretty  # and the ones that ended with a question in the last 3 days
 codev session waiting                     # JSON: everything, longest wait first

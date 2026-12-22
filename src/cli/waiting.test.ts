@@ -179,6 +179,11 @@ describe('contextAround: one very long line', () => {
     const mid = contextAround(long, 0, '要我開 PR 嗎？');
     expect(mid).toContain('稅率改好了。要我開 PR 嗎？補充說明。');
     expect(mid.startsWith('…') && mid.endsWith('…')).toBe(true);
+    const bold = waitingOf(
+      text(long.replace('要我開 PR 嗎？', '要我**開 PR** 嗎？').slice(0, -300)),
+      idle,
+    );
+    expect(bold?.context).toContain('稅率改好了。要我開 PR 嗎？補充說明。');
   });
 });
 

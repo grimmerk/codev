@@ -1354,7 +1354,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               return;
             }
             // To read: newest first, the unsure ones after the clear ones. The JSON keeps the longest wait first.
-            const isOld = (f: (typeof found)[number]) => f.w.since > 0 && now - f.w.since > OLD_WAIT_MS;
+            const isOld = (f: (typeof found)[number]) => now - f.w.since > OLD_WAIT_MS; // an unknown time (0) is old
             const shown = found
               .filter((f) => flags.has('--all') || !isOld(f))
               .sort(
@@ -1378,7 +1378,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               }
             }
             const older = found.length - shown.length;
-            if (older > 0) out(`${older} older than 2 days, --all to list`);
+            if (older > 0) out(`${older} older than 2 days or of unknown age, --all to list`);
             out(
               `${found.length} waiting: ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')}` +
                 ' · the text around each: --context · read one: codev session view <id> --pretty',

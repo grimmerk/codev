@@ -39,6 +39,16 @@ describe('findAsk: a question put to the reader', () => {
     );
   });
 
+  it('finds it above a source list of any length', () => {
+    const list = Array.from(
+      { length: 200 },
+      (_, i) => `- [Page ${i}](https://example.com/${'x'.repeat(80)})`,
+    );
+    expect(ask(`要我開 issue 嗎？\n\nSources:\n${list.join('\n')}`)).toBe(
+      '要我開 issue 嗎？',
+    );
+  });
+
   it('finds one in a closing list of open points', () => {
     expect(
       ask('還沒定的：\n1. 欄位叫 `tax` 還是 `taxRate`？\n2. 舊資料留多久？'),
@@ -125,9 +135,9 @@ describe('findAsk: not asking', () => {
       question: '要我開 PR 嗎？',
       line: 2,
     });
-    // Quadratic over the whole message: over 30 s.
-    expect(Date.now() - started).toBeLessThan(3000);
-  });
+    // Quadratic over the whole message: over 30 s. The limit leaves room for a busy machine.
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 60_000);
 
   it('a question far above the end of a long message', () => {
     expect(

@@ -1490,7 +1490,7 @@ describe('codev session waiting', () => {
       // Newer than both, but Claude Code's word alone: after the clear ones.
       `1 min ago · unsure · parked · work · bg · ${ID_C.slice(0, 8)}`,
       '  ▸ 全部完成。',
-      '1 older than 2 days, --all to list',
+      '1 older than 2 days or of unknown age, --all to list',
     ]);
     expect(lines[7]).toContain('4 waiting: 3 question, 1 unsure');
     expect(lines).toHaveLength(8);
