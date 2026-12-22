@@ -71,7 +71,18 @@ import {
   runScheduledCli,
   ScheduledSend,
 } from './scheduled-send';
-import { readLastActivity, readLastMessages } from './session-transcript';
+import {
+  describeLoopReason,
+  isOldLoop,
+  LoopState,
+  loopState,
+  PendingLoop,
+  readPendingLoop,
+  RESTART_NOTE,
+  restartPrompt,
+  scheduledResumes,
+} from './pending-loop';
+import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
 import {
   cdAndResume,
   createTranscriptIndex,
@@ -156,6 +167,10 @@ Usage:
                                      no URL, included); anything else is a substring
                                      (--link slack, --link C0123ABCD).
   codev session self                 The session this command is being run from
+  codev session loops [<title | id>] [--pending]
+                                     Sessions whose last /loop wake-up never continued,
+                                     newest first; --pending = only the ones nothing
+                                     will continue — see "Loops" below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -185,7 +200,7 @@ Usage:
                                      to that Codex home's config.toml
   codev session help                 Show this help
 
-Output: list, show, view, search and self print JSON on stdout; add --pretty for the
+Output: list, show, view, search, loops and self print JSON on stdout; add --pretty for the
 human-readable form. Errors go to stderr with a non-zero status. resume is the
 exception: it prints no JSON, only the shell command that the codev() shell
 function then runs — so it takes no --pretty.
@@ -222,6 +237,18 @@ Reaching a session from another one (list, show and self):
   oneTurnCommand (show only) = for a session that is NOT running, the line that
   runs ONE more turn in it and exits: append the prompt as one shell-quoted
   argument. It cd's to the project and uses the session's own account.
+
+Loops (loops): read from each transcript, archived ones left out. command is the
+  /loop line the loop runs, restartPrompt what to submit to start it again (the
+  command, and that the old wake-up is gone: without that a model may answer
+  "already scheduled" and start nothing), reason why it stopped (died-before-wake: the
+  session ended first; wake-failed:<error>: the wake-up hit an API error), dueAt
+  when the missed wake-up was due, old = due over 7 days ago. state:
+  pending           it stopped and nothing will continue it
+  waiting           the running session armed it: the loop is alive
+  resume-scheduled  quiet-guard resumes the session itself (see scheduled)
+  A loop somebody ended, a refused wake-up and a CronCreate loop (Claude Code
+  restores those) are not listed. This only reports: nothing is started.
 
 memoryChanges (show only, when memsaga is set up): how many commits memsaga
   made for the session in its data repository (memory files, CLAUDE.md,
@@ -263,6 +290,9 @@ export interface CliDeps extends CliIo {
    * with (codex-launch.ts). Absent, or undefined: CODEX_HOME is left alone.
    */
   codexHome?: (accountLabel: string | undefined, project: string) => string | undefined;
+  /** `loops`: where scheduled sends are stored. Absent: the store of this environment. */
+  scheduleDir?: () => string;
+  now?: () => number;
 }
 
 export interface FullTextDeps {
@@ -394,6 +424,7 @@ const COMMANDS: Record<
   show: { value: [], bool: [], positional: true, pretty: true },
   view: { value: ['--last'], bool: [], positional: true, pretty: true },
   self: { value: [], bool: [], positional: false, pretty: true },
+  loops: { value: [], bool: ['--pending'], positional: true, pretty: true },
   search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
@@ -921,10 +952,13 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const warn = (message: string): void =>
     err(pretty ? message : JSON.stringify({ warning: message }));
   /** Sessions the query could mean, titles attached; [] when none. */
-  const find = (query: string, accounts: IdentityAccount[]): CliSession[] => {
+  const find = (
+    query: string,
+    accounts: IdentityAccount[],
+    sessions = loadSessions(accounts, warn, index, archive, running(accounts)),
+  ): CliSession[] => {
     // A full id cannot be a title match, so only that one transcript is
     // read; anything else needs every title.
-    const sessions = loadSessions(accounts, warn, index, archive, running(accounts));
     const byId = isFullSessionId(query);
     attachTitles(
       byId
@@ -1069,6 +1103,96 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               "a = gone but in CodeV's transcript archive: view reads it, resume restores it",
           );
         });
+        return 0;
+      }
+
+      case 'loops': {
+        const accounts = deps.accounts();
+        const query = positional.join(' ').trim();
+        const every = loadSessions(accounts, warn, index, archive, running(accounts));
+        // A session started with its prompt on the command line, every
+        // `claude --bg` one included, is not in history: go by its transcript.
+        const have = new Set(every.map((s) => s.sessionId));
+        for (const a of accounts) {
+          for (const id of index.sessionIds(a.dir)) {
+            if (have.has(id)) continue;
+            have.add(id);
+            const loc = locateTranscriptAnywhere([a.dir], '', id, index, null);
+            every.push({
+              ...sessionFromRegistration(
+                { sessionId: id, cwd: '', accountLabel: a.label, accountDir: a.dir },
+                a,
+              ),
+              title: '',
+              titleKind: 'none',
+              ...locatedFields(loc),
+              live: null,
+              lastActivityMs: 0,
+            });
+          }
+        }
+        const sessions = query ? find(query, accounts, every) : every;
+        if (query && sessions.length === 0) {
+          return fail(1, `No session matches "${query}" (see: codev session list)`);
+        }
+        const now = (deps.now ?? Date.now)();
+        const resumes = scheduledResumes(
+          (deps.scheduleDir ?? defaultScheduleDir)(),
+          new Date(now),
+        );
+        // One-shots included: a `claude -p --resume` run is running the session too.
+        const allLive = runningAll(accounts);
+        const found: { s: CliSession; loop: PendingLoop; state: LoopState }[] = [];
+        for (const s of sessions) {
+          const loop = s.transcriptPath ? readPendingLoop(s.transcriptPath) : null;
+          if (!loop) continue;
+          const live = allLive.filter((r) => r.sessionId === s.sessionId);
+          const state = loopState(loop, s.sessionId, live, resumes);
+          if (flags.has('--pending') && state !== 'pending') continue;
+          s.live = s.live ?? live[0] ?? null;
+          s.project = s.project || readStartCwd(s.transcriptPath as string);
+          found.push({ s, loop, state });
+        }
+        found.sort((a, b) => b.loop.dueAt - a.loop.dueAt);
+        attachTitles(found.map((f) => f.s));
+        emit(
+          {
+            total: found.length,
+            loops: found.map(({ s, loop, state }) => ({
+              sessionId: s.sessionId,
+              title: s.title,
+              account: s.accountLabel,
+              projectPath: s.project,
+              live: s.live !== null,
+              state,
+              reason: loop.reason,
+              command: loop.command,
+              restartPrompt: restartPrompt(loop.command),
+              armedAt: isoOrNull(loop.armedAt),
+              dueAt: isoOrNull(loop.dueAt),
+              old: isOldLoop(loop, now),
+            })),
+          },
+          () => {
+            if (found.length === 0) {
+              out(flags.has('--pending') ? 'No pending loops' : 'No loops found');
+              return;
+            }
+            for (const { s, loop, state } of found) {
+              const ago = now - loop.dueAt;
+              const due = ago >= 0 ? `due ${describeAge(ago)}` : `due ${localTime(loop.dueAt)}`;
+              out(`${s.sessionId}  ${s.accountLabel}  ${clip(s.title || '(no title)', 60)}`);
+              out(
+                `  ${state} · ${due}${isOldLoop(loop, now) ? ' (old)' : ''}` +
+                  (state === 'waiting' ? '' : ` · ${describeLoopReason(loop.reason)}`),
+              );
+              out(`  ${clip(loop.command.replace(/\s+/g, ' '), 120)}`);
+            }
+            if (found.some((f) => f.state === 'pending')) {
+              out(`To restart one: resume the session and submit its command (a bare /loop goes alone) followed by: ${RESTART_NOTE}`);
+            }
+          },
+        );
         return 0;
       }
 

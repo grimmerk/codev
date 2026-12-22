@@ -130,6 +130,9 @@ import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
+import { scheduledResumes } from './cli/pending-loop';
+import { defaultScheduleDir } from './cli/scheduled-send';
+import { loopLaunch, MemberLoop, stoppedLoopOf } from './member-loops';
 
 export interface ClaudeSession {
   sessionId: string;
@@ -2904,22 +2907,30 @@ export interface OpenListMember {
   title?: string;
   /** Captured as a background session (`claude --bg`): reopened as one. */
   background?: boolean;
+  /**
+   * The person asked for its stopped `/loop` to start again: the command they
+   * were shown (member-loops.ts).
+   */
+  restartLoop?: string;
 }
 
 /**
  * `cd <project> && claude --bg --resume <id>` under the session's own
- * account (the same account and memory rules as every other resume).
+ * account (the same account and memory rules as every other resume), with
+ * `prompt`, when given, as its first message.
  */
 export const buildBackgroundResumeLine = (
   sessionId: string,
   projectPath: string,
   accountLabel?: string,
+  prompt?: string,
 ): string => {
   const { configDirEnv, account } = resumeAccountFor(sessionId, accountLabel);
-  return cdAndResume(
+  const line = cdAndResume(
     projectPath,
     formatBackgroundResumeCommand(sessionId, configDirEnv, memoryArgFor(account, projectPath)),
   );
+  return prompt ? `${line} ${shellQuote(prompt)}` : line;
 };
 
 /**
@@ -2937,9 +2948,12 @@ const runBackgroundResume = (line: string): Promise<void> =>
       plan.file,
       plan.args,
       { timeout: 30000, env: plan.env },
-      (err: Error | null, _stdout: string, stderr: string) => {
+      (err: (Error & { code?: unknown; killed?: boolean; signal?: unknown }) | null, _stdout: string, stderr: string) => {
         if (err) {
-          reject(new Error(`${err.message}${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
+          // Not err.message: it holds the whole line, the loop's text included,
+          // and this error goes to the log.
+          const why = err.code ?? (err.killed ? 'timed out' : err.signal ?? 'failed');
+          reject(new Error(`claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
           return;
         }
         resolve();
@@ -2948,31 +2962,70 @@ const runBackgroundResume = (line: string): Promise<void> =>
   });
 
 export interface LaunchListMemberDeps {
-  openInTerminal: (m: OpenListMember) => Promise<void>;
+  openInTerminal: (m: OpenListMember, prompt?: string) => Promise<void>;
   runBackground: (line: string) => Promise<void>;
-  backgroundLine: (m: OpenListMember) => string;
+  backgroundLine: (m: OpenListMember, prompt?: string) => string;
 }
 
 /**
  * One member: a background member is continued in the background
  * (`claude --bg --resume`), anything else opens in the terminal as before.
+ * `prompt` is the first message it is resumed with (its `/loop …`).
  */
 export const launchListMember = async (
   m: OpenListMember,
   deps: LaunchListMemberDeps,
+  prompt?: string,
 ): Promise<'background' | 'terminal'> => {
   if (m.background === true) {
-    await deps.runBackground(deps.backgroundLine(m));
+    await deps.runBackground(deps.backgroundLine(m, prompt));
     return 'background';
   }
-  await deps.openInTerminal(m);
+  await deps.openInTerminal(m, prompt);
   return 'terminal';
 };
 
 export interface OpenListMembersResult {
   opened: string[];
   skipped: { sessionId: string; reason: string }[];
+  /** Opened with their `/loop …` running again. */
+  loopsRestarted: string[];
+  /** Opened, but the loop asked for was not started, and why. */
+  loopsLeft: { sessionId: string; reason: string }[];
 }
+
+/** The stopped loop of a member that is not running (member-loops.ts). */
+const stoppedLoopOfMember = (
+  m: Pick<OpenListMember, 'sessionId' | 'project' | 'accountLabel'>,
+  resumes: ReadonlySet<string>,
+): MemberLoop | null =>
+  isSessionId(m.sessionId)
+    ? stoppedLoopOf(
+        m.sessionId,
+        findTranscriptPath(m.sessionId, m.project, m.accountLabel),
+        resumes,
+        Date.now(),
+      )
+    : null;
+
+/**
+ * The ⟳ marks of a list being viewed: the stopped loop of each member that
+ * has one. Whether a member is running is the renderer's to say (it shows no
+ * mark on those). One read of a transcript's end per member, with a pause in
+ * between so that a long list does not hold up the main process.
+ */
+export const loadStoppedLoops = async (
+  members: Pick<OpenListMember, 'sessionId' | 'project' | 'accountLabel'>[],
+): Promise<Record<string, MemberLoop>> => {
+  const resumes = scheduledResumes(defaultScheduleDir(), new Date());
+  const loops: Record<string, MemberLoop> = {};
+  for (const m of members) {
+    const loop = stoppedLoopOfMember(m, resumes);
+    if (loop) loops[m.sessionId] = loop;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return loops;
+};
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -3014,6 +3067,10 @@ const runningSessionIds = async (): Promise<Set<string>> => {
  * osascripts in one tick is rough on the terminal app — and a member whose
  * project folder or transcript is gone is reported, not launched (`cd` would
  * fail and `claude --resume` would then look in the wrong project).
+ *
+ * A member with `restartLoop` is resumed with its stopped `/loop …` as the
+ * first prompt. Its transcript is read for that right before the launch: a
+ * loop that went on or was restarted meanwhile must not run twice.
  */
 export const openSessionListMembers = async (
   members: OpenListMember[],
@@ -3021,7 +3078,12 @@ export const openSessionListMembers = async (
   terminalMode: string,
   staggerMs = 700,
 ): Promise<OpenListMembersResult> => {
-  const result: OpenListMembersResult = { opened: [], skipped: [] };
+  const result: OpenListMembersResult = {
+    opened: [],
+    skipped: [],
+    loopsRestarted: [],
+    loopsLeft: [],
+  };
   for (const m of members) {
     const id = m.sessionId;
     const skip = (reason: string) => result.skipped.push({ sessionId: id, reason });
@@ -3057,23 +3119,68 @@ export const openSessionListMembers = async (
     // the wait must see this session as taken.
     membersInFlight.add(id);
     try {
-      if (result.opened.length > 0) await sleep(staggerMs);
-      await launchListMember(m, {
-        openInTerminal: (x) =>
-          openSession(
-            x.sessionId,
-            x.project,
-            false,
-            undefined,
-            terminalApp,
-            terminalMode,
-            x.title,
-            x.accountLabel,
-          ),
-        runBackground: runBackgroundResume,
-        backgroundLine: (x) => buildBackgroundResumeLine(x.sessionId, x.project, x.accountLabel),
-      });
+      if (result.opened.length > 0) {
+        await sleep(staggerMs);
+        // Asked again: it may have been started elsewhere during the wait.
+        if ((await runningSessionIds()).has(id)) {
+          skip('already running');
+          membersInFlight.delete(id);
+          continue;
+        }
+      }
+      const loop = m.restartLoop
+        ? loopLaunch(
+            stoppedLoopOfMember(m, scheduledResumes(defaultScheduleDir(), new Date())),
+            m.restartLoop,
+            {
+              background: m.background === true,
+              terminalApp,
+              inDesktop: opensInDesktop(
+                cachedEntrypoints?.get(id) ?? knownTranscriptOnlyEntrypoints.get(id),
+                false,
+              ),
+            },
+          )
+        : null;
+      const prompt = loop && 'prompt' in loop ? loop.prompt : undefined;
+      await launchListMember(
+        m,
+        {
+          openInTerminal: async (x, first) => {
+            if (first === undefined) {
+              await openSession(
+                x.sessionId,
+                x.project,
+                false,
+                undefined,
+                terminalApp,
+                terminalMode,
+                x.title,
+                x.accountLabel,
+              );
+              return;
+            }
+            const r = await resumeSessionWithPrompt(
+              x.sessionId,
+              x.project,
+              x.accountLabel,
+              first,
+              terminalApp,
+              terminalMode,
+            );
+            if (!r.ok) throw new Error(r.message);
+          },
+          runBackground: runBackgroundResume,
+          backgroundLine: (x, first) =>
+            buildBackgroundResumeLine(x.sessionId, x.project, x.accountLabel, first),
+        },
+        prompt,
+      );
       result.opened.push(id);
+      if (prompt !== undefined) result.loopsRestarted.push(id);
+      else if (loop && 'left' in loop) {
+        result.loopsLeft.push({ sessionId: id, reason: loop.left });
+      }
       // Long enough for the new process to write its registration.
       setTimeout(() => membersInFlight.delete(id), 10000);
     } catch (err) {

@@ -3,7 +3,10 @@ import {
   buildChecklist,
   checklistSummary,
   isTickKey,
+  loopMarkTip,
+  loopSwitchLabel,
   openButtonState,
+  openResultNotice,
   openSetKey,
   setAllTicks,
   toggleTick,
@@ -15,6 +18,7 @@ const facts = (
     unticked?: string[];
     running?: string[];
     expired?: string[];
+    loops?: string[];
     shown?: string[];
   } = {},
 ) => ({
@@ -24,6 +28,10 @@ const facts = (
     (over.running ?? []).includes(m.sessionId),
   isExpired: (m: { sessionId: string }) =>
     (over.expired ?? []).includes(m.sessionId),
+  loopOf: (m: { sessionId: string }) =>
+    (over.loops ?? []).includes(m.sessionId)
+      ? `/loop ${m.sessionId}`
+      : undefined,
   shownIds: new Set(over.shown ?? members.map((m) => m.sessionId)),
 });
 const ids = (ms: { sessionId: string }[]) => ms.map((m) => m.sessionId);
@@ -31,11 +39,13 @@ const button = (
   over: Parameters<typeof facts>[0],
   armed = false,
   opening = false,
+  loops = 0,
 ) =>
   openButtonState(buildChecklist(facts(over)), {
     armed,
     opening,
     projected: '1GB',
+    loops,
   });
 
 describe('buildChecklist', () => {
@@ -152,7 +162,7 @@ describe('openButtonState', () => {
 
 describe('openSetKey', () => {
   const keyOf = (over: Parameters<typeof facts>[0], list = 'l') =>
-    openSetKey(list, buildChecklist(facts(over)));
+    openSetKey(list, buildChecklist(facts(over)), []);
 
   it('changes with the set that would open, whatever changed it', () => {
     const armed = keyOf({ running: ['c'] });
@@ -164,12 +174,118 @@ describe('openSetKey', () => {
 
   it('keeps two sets apart when an id holds the separator', () => {
     const key = (...ids: string[]) =>
-      openSetKey('l', { toOpen: ids.map((sessionId) => ({ sessionId })) });
+      openSetKey('l', { toOpen: ids.map((sessionId) => ({ sessionId })) }, []);
     expect(key('x,y', 'z')).not.toBe(key('x', 'y,z'));
   });
 
   it('does not change when a search only hides rows', () => {
     expect(keyOf({ shown: ['a'] })).toBe(keyOf({}));
+  });
+});
+
+describe('restarting loops', () => {
+  it('counts the ticked members that can open and have a loop to restart', () => {
+    const c = buildChecklist(
+      facts({
+        loops: ['a', 'b', 'c', 'd'],
+        running: ['a'],
+        expired: ['b'],
+        unticked: ['c'],
+      }),
+    );
+    expect(c.loops).toEqual([{ sessionId: 'd', command: '/loop d' }]);
+    expect(loopSwitchLabel(c)).toBe('⟳ restart 1 loop');
+  });
+
+  it('keeps the switch while a member with a loop is only unticked', () => {
+    const unticked = buildChecklist(facts({ loops: ['a'], unticked: ['a'] }));
+    expect(unticked).toMatchObject({ anyLoop: true, loops: [] });
+    // Neither of these can be reopened with its loop, ticked or not.
+    expect(
+      buildChecklist(facts({ loops: ['a'], running: ['a'] })).anyLoop,
+    ).toBe(false);
+    expect(
+      buildChecklist(facts({ loops: ['a'], expired: ['a'] })).anyLoop,
+    ).toBe(false);
+  });
+
+  it('a first press does not cover loops asked for, or found, after it', () => {
+    const c = buildChecklist(facts({ loops: ['a'] }));
+    const loop = (sessionId: string, command = '/loop x') => ({
+      sessionId,
+      command,
+    });
+    const armed = openSetKey('l', c, []);
+    const one = openSetKey('l', c, [loop('a')]);
+    expect(one).not.toBe(armed);
+    expect(openSetKey('l', c, [loop('a'), loop('b')])).not.toBe(one);
+    // Nor another command in the same session.
+    expect(openSetKey('l', c, [loop('a', '/loop y')])).not.toBe(one);
+    // A loop is not taken for one more member.
+    const a = { toOpen: [{ sessionId: 'a' }] };
+    const ab = { toOpen: [{ sessionId: 'a' }, { sessionId: 'b' }] };
+    expect(openSetKey('l', a, [loop('b')])).not.toBe(openSetKey('l', ab, []));
+  });
+
+  it('says on the button how many loops start with the open', () => {
+    expect(button({}, false, false, 2).label).toBe('▶ open 5 + 2 loops');
+    expect(button({}, true, false, 1).label).toBe('open 5 + 1 loop · ~1GB?');
+  });
+
+  it('says why a mark is not offered, and when the loop was due', () => {
+    const now = Date.now();
+    const loop = {
+      command: '/loop check\n  the build',
+      reason: 'the session ended before its next wake-up',
+      dueAt: now - 3 * 60 * 60 * 1000,
+      restart: 'offered' as const,
+    };
+    expect(loopMarkTip(loop, now)).toContain('(due 3h ago)');
+    expect(loopMarkTip(loop, now)).toMatch(/\n\/loop check the build$/);
+    expect(loopMarkTip({ ...loop, dueAt: now + 20 * 60000 }, now)).toContain(
+      '(due in 20m)',
+    );
+    expect(loopMarkTip({ ...loop, restart: 'old' }, now)).toContain(
+      'not offered',
+    );
+    expect(
+      loopMarkTip({ ...loop, restart: 'resume-scheduled' }, now),
+    ).toContain('quiet-guard');
+  });
+});
+
+describe('openResultNotice', () => {
+  it('is silent when everything asked for happened', () => {
+    expect(
+      openResultNotice({
+        opened: ['a'],
+        skipped: [],
+        loopsRestarted: ['a'],
+        loopsLeft: [],
+      }),
+    ).toBeNull();
+  });
+  it('says that a loop asked for was not started, also when nothing was skipped', () => {
+    expect(
+      openResultNotice({
+        opened: ['a'],
+        skipped: [],
+        loopsRestarted: [],
+        loopsLeft: [{ reason: 'x' }],
+      }),
+    ).toBe('Opened 1, 1 loop not restarted (1 x)');
+  });
+  it('counts skips and loops by reason', () => {
+    expect(
+      openResultNotice({
+        opened: ['a', 'b', 'c'],
+        skipped: [{ reason: 'transcript missing' }],
+        loopsRestarted: ['a'],
+        loopsLeft: [{ reason: 'x' }, { reason: 'x' }],
+      }),
+    ).toBe(
+      'Opened 3, skipped 1 (1 transcript missing), restarted 1 loop, 2 loops not restarted (2 x)',
+    );
   });
 });
 

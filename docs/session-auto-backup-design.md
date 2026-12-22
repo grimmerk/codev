@@ -1,6 +1,6 @@
 # Auto backups of the running sessions
 
-Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`, the checklist in `src/list-checklist.ts`. Tests: `src/session-auto-backup.test.ts`, `src/list-checklist.test.ts`.
+Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`, the checklist in `src/list-checklist.ts`, the loop restart in `src/member-loops.ts` and `src/cli/pending-loop.ts`. Tests: `src/session-auto-backup.test.ts`, `src/list-checklist.test.ts`, `src/member-loops.test.ts`, `src/cli/pending-loop.test.ts`.
 
 ## Contents
 
@@ -8,6 +8,7 @@ Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wi
 - [What is built](#what-is-built)
 - [Diagram: when a backup is written](#diagram)
 - [The checklist](#checklist)
+- [Restarting loops](#restarting-loops)
 - [Decisions](#decisions)
 - [Compatibility with older CodeV builds](#compatibility)
 - [Not done](#not-done)
@@ -81,6 +82,36 @@ One implementation for auto backups and ordinary saved lists. The first version 
 | The set changes after the first press of `▶ open` (a tick, or a member starts or stops running) | The button goes back to its first state | The second press confirms the set the first one showed. |
 | Key | `⌥X` in the search box, read from the physical key like `⌥R` | ⌥ types no letter here, so it never takes one from a search. |
 
+<a id="restarting-loops"></a>
+## Restarting loops
+
+A `/loop` without a fixed interval lives from one `ScheduleWakeup` call to the next, and that wake-up exists only inside the Claude Code process that armed it. After a reboot, `claude --resume` brings the conversation back but not the loop. (A loop with a fixed interval uses `CronCreate`, which Claude Code restores itself; it is never listed here.)
+
+**The rule** (`src/cli/pending-loop.ts`) reads the end of the session's transcript, so it needs no hook and no running CodeV. A loop has stopped when its last wake-up was due after the process ended, or when the wake-up fired and its turn ended in an API error such as the usage limit, with no new one armed. It is not reported when somebody ended it (`stop`, a woken turn that finished without arming another, a prompt after the due time; one while it waited changes nothing), when the `ScheduleWakeup` was refused (it armed nothing, so the call before it counts), or when it was set outside a `/loop`. A `CronCreate` made while the loop waits does not cancel its wake-up (measured on 2.1.355), so such a loop is reported too. A restart by CodeV counts as the wake-up it replaces, so one that hits the usage limit is offered again. It is recognised by the note below, so this does not hold for a bare `/loop`, which is sent without one. `codev session loops` prints the same answer for the sessions of every account.
+
+**What restarts it.** The session is resumed with its own `/loop …` as the first prompt: `claude --resume <id> '/loop …'`, and `claude --bg --resume <id> '/loop …'` for a background member. Measured on Claude Code 2.1.355: both run it as the command it is and arm a new wake-up, with several lines, quotes and `$HOME` unchanged. In a terminal the prompt travels in the self-deleting script file the conversation view's "Resume with this message" uses (`resumeSessionWithPrompt`), so it is never part of an AppleScript.
+
+**The command alone is not enough.** The conversation still says that a wake-up is scheduled, and a model can take the command for a repeat: in the first live check a session answered that the loop was "already scheduled for 21:28" and armed nothing. So the prompt ends with a note that the wake-ups armed before the restart are gone (`restartPrompt`). Measured on Haiku 5.5, on forks of that session:
+
+| Prompt | Armed a new wake-up |
+|---|---|
+| `/loop …` alone | 0 of 9 |
+| `/loop …`, and the note in `--append-system-prompt` | 0 of 9 |
+| `/loop …` with the note after it | 6 of 6 |
+
+On fresh sessions that had not declined before, the command alone worked in 6 of 6 (four on Haiku 5.5, two on Sonnet 5.6). The note is removed again when the command is read from a later wake-up, so it never piles up. A bare `/loop` is sent without it, because any text after it would become its task.
+
+| Question | Rule | Why |
+|---|---|---|
+| When is a loop started? | Only with the header switch `⟳ restart N loops` on and `▶ open` pressed twice. The switch is off each time a list opens and after each open; the button then reads `▶ open 5 + 2 loops` | A loop spends tokens for as long as it runs. |
+| What does the first press cover? | The exact members and the exact loops, by command; a command that is another one by the time of the launch is not started, and the notice says so. Flipping the switch, or a loop found later, puts the button back to its first state | A press never starts a loop it did not announce. |
+| Could one run twice? | The transcript and the running sessions are read again right before each launch, after the pause between two launches, and running members are never launched. A loop that went on or was restarted meanwhile is left out, and the notice says so | The mark on screen can be minutes old. |
+| A session quiet-guard will resume (a scheduled send with the key `quiet-guard:<session id>`) | Marked, not restarted | That message is there to continue the work, so a restart as well could run it twice. How it arrives depends on the session (`docs/session-send-design.md`). One that will no longer be sent (over 24 h late, or a claim older than 5 minutes) does not count. |
+| Due over 7 days ago | Marked in grey, not restarted | A week covers a holiday or a long weekend after a reboot; by then the loop was restarted by hand or is no longer wanted. |
+| Terminal set to VS Code, or a Claude Desktop session | A member that is not a background one is opened without the loop, and the notice says so | Neither takes a command. `claude --bg` does, whatever the terminal setting is. |
+| A running member | No mark | Whether its loop is alive is for its own process to say. |
+
+<a id="decisions"></a>
 ## Decisions
 
 These were agreed with the owner before the build (study 1218 § T3):

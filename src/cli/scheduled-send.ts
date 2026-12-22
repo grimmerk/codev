@@ -424,6 +424,31 @@ export interface DeliveryResult {
   detail: string;
 }
 
+/** A claim older than STALE_CLAIM_MS; null when its file is gone. */
+const isStaleClaim = (dir: string, id: string, now: Date): boolean | null => {
+  try {
+    const { mtimeMs } = fs.statSync(fileOf(dir, 'sending', id));
+    return now.getTime() - mtimeMs > STALE_CLAIM_MS;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Messages that will still go out or are going out now. Left out, although
+ * the runner may not have closed them yet: one too late to be sent, a stale
+ * claim, which is never sent again, and a claim that is finished already
+ * (`finish` writes done/ before it removes sending/).
+ */
+export const listUnsent = (dir: string, now: Date): ScheduledSend[] => [
+  ...listPending(dir).filter((e) => dueState(e.dueAt, now) !== 'expired'),
+  ...listState(dir, 'sending').filter(
+    (e) =>
+      isStaleClaim(dir, e.id, now) === false &&
+      !fs.existsSync(fileOf(dir, 'done', e.id)),
+  ),
+];
+
 /**
  * Close claims older than STALE_CLAIM_MS (by the file time `claim` sets):
  * outcome `unknown`, never resent. Normally that means the process sending
@@ -433,13 +458,7 @@ export interface DeliveryResult {
 export const closeStaleClaims = (dir: string, now: Date): string[] => {
   const out: string[] = [];
   for (const e of listState(dir, 'sending')) {
-    let mtime: number;
-    try {
-      mtime = fs.statSync(fileOf(dir, 'sending', e.id)).mtimeMs;
-    } catch {
-      continue;
-    }
-    if (now.getTime() - mtime > STALE_CLAIM_MS) {
+    if (isStaleClaim(dir, e.id, now)) {
       if (fs.existsSync(fileOf(dir, 'done', e.id))) {
         // Finished, but its sending/ file was not removed: keep the real outcome.
         fs.rmSync(fileOf(dir, 'sending', e.id), { force: true });

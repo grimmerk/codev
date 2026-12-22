@@ -467,13 +467,23 @@ interface IElectronAPI {
       accountLabel?: string;
       title?: string;
       background?: boolean;
+      /** Start its stopped loop again: the `/loop …` that was shown (member-loops.ts). */
+      restartLoop?: string;
     }[],
   ) => Promise<{
     opened: string[];
     skipped: { sessionId: string; reason: string }[];
+    /** Opened with their loop running again. */
+    loopsRestarted: string[];
+    /** Opened without the loop that was asked for, and why. */
+    loopsLeft: { sessionId: string; reason: string }[];
     /** Set when nothing could be attempted at all (e.g. the embedded terminal is selected). */
     error?: string;
   }>;
+  /** By session id: the members whose `/loop` stopped without anybody ending it. */
+  loadStoppedLoops: (
+    members: { sessionId: string; project: string; accountLabel?: string }[],
+  ) => Promise<Record<string, import('./member-loops').MemberLoop>>;
   /** `terminalApp`: one launch in another terminal than the setting (command palette). */
   launchNewClaudeSession: (projectPath: string, accountLabel?: string, terminalApp?: string) => void;
   launchNewClaudeSessionInCodev: (projectPath: string) => void;

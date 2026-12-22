@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
 import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
+import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 
 // Record shapes follow real files (see session-identity.test.ts); values are invented.
@@ -1256,5 +1257,130 @@ describe('an archived session', () => {
     expect(resume.stderr).toContain('Restored the transcript');
     expect(resume.stdout).toContain(`--resume ${ID_E}`);
     expect(fs.readFileSync(transcript).toString('base64') === original.toString('base64')).toBe(true);
+  });
+});
+
+describe('codev session loops', () => {
+  const ID_NEW = '5555abcd-ffff-4fff-8fff-000000000006';
+  const ID_OLD = '4444abcd-eeee-4eee-8eee-000000000005';
+  const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+  const DAY = 86400000;
+  const armed = (armedAt: number, command = '/loop /watch run') =>
+    JSON.stringify({
+      type: 'assistant',
+      isSidechain: false,
+      timestamp: new Date(armedAt).toISOString(),
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 't1', name: 'ScheduleWakeup', input: { delaySeconds: 600, prompt: command } },
+        ],
+      },
+    });
+  let schedule: string;
+  const START = 'Tue Dec 22 11:00:00 2026';
+  const register = (sessionId: string, pid: number, startedAt: number, entrypoint = 'cli') => {
+    fs.mkdirSync(path.join(main.dir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(main.dir, 'sessions', `${pid}.json`),
+      JSON.stringify({ pid, sessionId, cwd: app, startedAt, procStart: START, kind: 'interactive', entrypoint }),
+    );
+  };
+  const loops = (...argv: string[]) => {
+    const deps = selfDeps as Partial<CliDeps>;
+    deps.now = () => NOW;
+    deps.scheduleDir = () => schedule;
+    deps.processes = (pids) =>
+      new Map(pids.map((pid) => [pid, { pid, ppid: 1, startUtc: START, command: 'claude' }]));
+    const r = run('loops', ...argv);
+    return { ...r, json: r.stdout && !argv.includes('--pretty') ? JSON.parse(r.stdout) : null };
+  };
+  const ids = (r: { json: { loops: { sessionId: string }[] } }) => r.json.loops.map((l) => l.sessionId);
+
+  beforeEach(() => {
+    schedule = path.join(tmp, 'sched');
+    addSession(main, ID_A, app, { title: 'watcher', at: NOW - 2 * DAY, extra: [armed(NOW - 2 * DAY)] });
+    addSession(work, ID_OLD, api, { title: 'old one', at: NOW - 9 * DAY, extra: [armed(NOW - 9 * DAY)] });
+    addSession(main, ID_C, app, { title: 'no loop', at: NOW });
+  });
+
+  it('lists every account, newest due first, with the command, the reason and the age', () => {
+    const r = loops('--pending');
+    expect(r.code).toBe(0);
+    expect(r.json).toEqual({
+      total: 2,
+      loops: [
+        {
+          sessionId: ID_A, title: 'watcher', account: 'main', projectPath: app, live: false,
+          state: 'pending', reason: 'died-before-wake', command: '/loop /watch run',
+          restartPrompt: expect.stringMatching(/^\/loop \/watch run\n\n\(/),
+          armedAt: '2026-12-20T12:00:00.000Z', dueAt: '2026-12-20T12:10:00.000Z', old: false,
+        },
+        expect.objectContaining({ sessionId: ID_OLD, account: work.label, old: true }),
+      ],
+    });
+    const text = loops('--pending', '--pretty').stdout;
+    expect(text).toContain('pending · due 2 d ago ·');
+    expect(text).toContain('due 9 d ago (old)');
+    // The command alone may be taken for a repeat, so the note is there to copy.
+    expect(text).toContain(RESTART_NOTE);
+    expect(loops('no loop', '--pretty').stdout).not.toContain(RESTART_NOTE);
+  });
+
+  it('a loop the running process armed is waiting, and left out of --pending', () => {
+    register(ID_A, 71, NOW - 3 * DAY);
+    expect(loops().json.loops[0]).toMatchObject({ sessionId: ID_A, live: true, state: 'waiting' });
+    // … also when a second process has resumed the session since.
+    register(ID_A, 72, NOW - DAY);
+    expect(ids(loops('--pending'))).toEqual([ID_OLD]);
+  });
+
+  it('a session resumed since is running, but its loop is not', () => {
+    register(ID_A, 71, NOW - DAY);
+    expect(loops('--pending').json.loops[0]).toMatchObject({ sessionId: ID_A, live: true, state: 'pending' });
+  });
+
+  it('a one-shot run counts as running the session', () => {
+    register(ID_A, 71, NOW - 3 * DAY, 'sdk-cli');
+    expect(ids(loops('--pending'))).toEqual([ID_OLD]);
+  });
+
+  it('leaves a session to the resume quiet-guard scheduled for it', () => {
+    const id = '00000000-0000-4000-8000-000000000009';
+    fs.mkdirSync(path.join(schedule, 'pending'), { recursive: true });
+    fs.writeFileSync(
+      path.join(schedule, 'pending', `${id}.json`),
+      JSON.stringify({
+        v: 1, id, target: `claude:${ID_A}`, text: 't', dueAt: '2026-12-23T03:33:00.000Z',
+        createdAt: '2026-12-22T00:00:00.000Z', creator: 'quiet-guard', cwd: '/', noReply: true,
+        key: `quiet-guard:${ID_A}`, sender: { kind: 'terminal', name: 'q', replyTo: null },
+      }),
+    );
+    expect(ids(loops('--pending'))).toEqual([ID_OLD]);
+    expect(loops().json.loops[0]).toMatchObject({ sessionId: ID_A, state: 'resume-scheduled' });
+  });
+
+  it('finds a session history does not have, also by its id, the start of it, or its title', () => {
+    const dir = path.join(main.dir, 'projects', transcriptSlug(app));
+    fs.writeFileSync(
+      path.join(dir, `${ID_NEW}.jsonl`),
+      [
+        // A pasted image can push the first record with a folder far down.
+        JSON.stringify({ type: 'attachment', data: 'x'.repeat(400 * 1024) }),
+        JSON.stringify({ type: 'user', cwd: app, message: { content: 'x' } }),
+        armed(NOW - DAY),
+         JSON.stringify({ type: 'custom-title', customTitle: 'bg one', sessionId: ID_NEW }),
+      ].join('\n') + '\n',
+    );
+    expect(ids(loops('--pending'))).toEqual([ID_NEW, ID_A, ID_OLD]);
+    for (const q of [ID_NEW, ID_NEW.slice(0, 8), 'bg one']) {
+      expect(loops(q).json.loops).toEqual([expect.objectContaining({ sessionId: ID_NEW, projectPath: app, title: 'bg one' })]);
+    }
+  });
+
+  it('one session by title or id; none pending is an answer, no such session is not', () => {
+    expect(ids(loops('watcher'))).toEqual([ID_A]);
+    expect(loops(ID_C, '--pending')).toMatchObject({ code: 0, json: { total: 0, loops: [] } });
+    expect(loops('nothing like it').code).toBe(1);
   });
 });

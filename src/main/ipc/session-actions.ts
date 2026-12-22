@@ -13,6 +13,7 @@ import {
   copyResumeCommand,
   getSessionIdentity,
   launchNewClaudeSession,
+  loadStoppedLoops,
   openSessionListMembers,
 } from '../../claude-session-utility';
 import { isLaunchTerminal } from '../../launch-terminals';
@@ -95,6 +96,7 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
         accountLabel?: string;
         title?: string;
         background?: boolean;
+        restartLoop?: string;
       }[],
     ) => {
       const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
@@ -107,6 +109,8 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
         return {
           opened: [],
           skipped: [],
+          loopsRestarted: [],
+          loopsLeft: [],
           error: 'The embedded terminal holds one session — pick a terminal app in Settings first',
         };
       }
@@ -117,6 +121,22 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
         : [];
       return openSessionListMembers(safe, terminalApp, terminalMode);
     },
+  );
+
+  // The ⟳ marks of a list being viewed: which members' `/loop` stopped.
+  ipcMain.handle(
+    'load-stopped-loops',
+    async (
+      _event,
+      members: { sessionId: string; project: string; accountLabel?: string }[],
+    ) =>
+      loadStoppedLoops(
+        Array.isArray(members)
+          ? members.filter(
+              (m) => m && typeof m.sessionId === 'string' && typeof m.project === 'string',
+            )
+          : [],
+      ),
   );
 
   ipcMain.on('launch-new-claude-session', async (_event, projectPath: string, accountLabel?: string, terminalOverride?: unknown) => {

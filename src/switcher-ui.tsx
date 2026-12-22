@@ -91,11 +91,16 @@ import {
   buildChecklist,
   checklistSummary,
   isTickKey,
+  LoopToRestart,
+  loopMarkTip,
+  loopSwitchLabel,
   openButtonState,
+  openResultNotice,
   openSetKey,
   setAllTicks,
   toggleTick,
 } from './list-checklist';
+import type { MemberLoop } from './member-loops';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
@@ -599,6 +604,13 @@ function SwitcherApp() {
   // every member ticked.
   const [untickedMemberIds, setUntickedMemberIds] = useState<Set<string>>(() => new Set());
   const [openingList, setOpeningList] = useState(false);
+  // The stopped `/loop`s of the list's members (member-loops.ts), and the
+  // switch that restarts them with the open. Off again each time a list
+  // opens: a loop starts only when it was asked for in this view.
+  const [stoppedLoops, setStoppedLoops] = useState<Record<string, MemberLoop>>({});
+  const [restartLoops, setRestartLoops] = useState(false);
+  // Counted up to read the stopped loops again: a list opened, the window shown.
+  const [loopsAsked, setLoopsAsked] = useState(0);
   // "Unpin all" in the pinned header: armed by a first click (disarms by
   // itself after a few seconds), fired by the second. Then an Undo line holds
   // the removed pin records for a short while.
@@ -1065,17 +1077,53 @@ function SwitcherApp() {
       unticked: untickedMemberIds,
       isRunning: (m) => isRunning(m, liveIds),
       isExpired: (m) => expiredSessions[m.sessionId] === true,
+      loopOf: (m) => {
+        const loop = stoppedLoops[m.sessionId];
+        return loop?.restart === 'offered' ? loop.command : undefined;
+      },
       shownIds: listShownIds,
     });
   })();
+  /** The loops that start with the open: none while the switch is off. */
+  const loopsToRestart = restartLoops && checklist ? checklist.loops : [];
   // The first press confirms one exact set. Once the set differs the
   // confirmation is gone for good: ticking a member off and on again must not
   // bring it back.
   const openKey =
-    checklist && viewingList ? openSetKey(viewingList.id, checklist) : null;
+    checklist && viewingList
+      ? openSetKey(viewingList.id, checklist, loopsToRestart)
+      : null;
   useEffect(() => {
     setArmedOpenKey((armed) => (armed === openKey ? armed : null));
   }, [openKey]);
+  // Which loops stopped: asked when a list opens, when the window is shown
+  // again, and when a member starts or ends, since a loop dies with its process.
+  const loopsFor =
+    checklist && viewingList
+      ? JSON.stringify([loopsAsked, viewingList.id, [...checklist.tickableIds]])
+      : null;
+  useEffect(() => {
+    if (!loopsFor || !viewingList) return undefined;
+    let stale = false;
+    window.electronAPI
+      .loadStoppedLoops(
+        viewingList.members.map((m) => ({
+          sessionId: m.sessionId,
+          project: m.project,
+          accountLabel: m.accountLabel,
+        })),
+      )
+      .then((loops) => {
+        if (!stale) setStoppedLoops(loops);
+      })
+      .catch(() => {
+        // Unknown: offer none rather than what was true earlier.
+        if (!stale) setStoppedLoops({});
+      });
+    return () => {
+      stale = true;
+    };
+  }, [loopsFor]);
   const toggleMemberTick = (id: string) => {
     if (!checklist?.tickableIds.has(id)) return;
     setUntickedMemberIds((prev) => toggleTick(prev, id));
@@ -1898,6 +1946,9 @@ function SwitcherApp() {
     setConfirmDeleteListId(null);
     setArmedOpenKey(null);
     setUntickedMemberIds(new Set());
+    setRestartLoops(false);
+    setStoppedLoops({});
+    setLoopsAsked((n) => n + 1);
     resetSelection();
     // Members resolve their running state from the ps join as well as the
     // registration map (see activeFrom in session-list-view.ts), so viewing a
@@ -1913,7 +1964,10 @@ function SwitcherApp() {
   // Resume the members of a list that are not running (issue #145). The
   // main process staggers the launches and reports what it skipped; the
   // running set is re-read on return so the rows turn green as they register.
-  const openListMembers = async (members: SessionListMember[]) => {
+  const openListMembers = async (
+    members: SessionListMember[],
+    loops: readonly LoopToRestart[],
+  ) => {
     setArmedOpenKey(null);
     if (members.length === 0 || openingList) return;
     setOpeningList(true);
@@ -1925,19 +1979,16 @@ function SwitcherApp() {
           accountLabel: m.accountLabel,
           title: m.title,
           background: m.background,
+          restartLoop: loops.find((l) => l.sessionId === m.sessionId)?.command,
         })),
       );
-      if (r?.error) {
-        showListsNotice(r.error);
-      } else if (r && r.skipped.length > 0) {
-        const byReason = new Map<string, number>();
-        for (const s of r.skipped) byReason.set(s.reason, (byReason.get(s.reason) ?? 0) + 1);
-        const why = [...byReason].map(([reason, n]) => `${n} ${reason}`).join(', ');
-        showListsNotice(`Opened ${r.opened.length}, skipped ${r.skipped.length} (${why})`);
-      }
+      const notice = r?.error ?? (r ? openResultNotice(r) : null);
+      if (notice) showListsNotice(notice);
     } catch {
       showListsNotice('open failed');
     } finally {
+      // Asked for once: a second open must be asked for again.
+      setRestartLoops(false);
       setOpeningList(false);
       refreshLiveReport();
     }
@@ -2767,6 +2818,7 @@ function SwitcherApp() {
           // it visible, and ✕ / the chip leave it.
         }
         fetchClaudeSessions();
+        setLoopsAsked((n) => n + 1);
       }
       // Refresh session statuses on window focus
       window.electronAPI.getSessionStatuses().then((rawStatuses: Record<string, any>) => {
@@ -4225,14 +4277,19 @@ function SwitcherApp() {
                     opening: openingList,
                     armed,
                     projected,
+                    loops: loopsToRestart.length,
                   });
+                  const loopNote =
+                    loopsToRestart.length > 0
+                      ? ` · starts the stopped /loop of ${loopsToRestart.length} of them again`
+                      : '';
                   const hiddenNote =
                     checklist.hiddenTicked > 0
                       ? ` · includes ${checklist.hiddenTicked} ticked but not shown`
                       : '';
                   const fire = () => {
                     if (idle) return;
-                    if (armed) openListMembers(checklist.toOpen);
+                    if (armed) openListMembers(checklist.toOpen, loopsToRestart);
                     else setArmedOpenKey(openKey);
                   };
                   return (
@@ -4248,8 +4305,8 @@ function SwitcherApp() {
                               ? 'Every ticked member is expired: its transcript is gone, so it cannot be reopened — tick another one'
                               : 'Tick the members to reopen'
                             : armed
-                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)${hiddenNote}`
-                              : `Resume the ${n} ticked member${n === 1 ? '' : 's'} not running · ~${projected} of processes${hiddenNote}`
+                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)${loopNote}${hiddenNote}`
+                              : `Resume the ${n} ticked member${n === 1 ? '' : 's'} not running · ~${projected} of processes${loopNote}${hiddenNote}`
                       }
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {
@@ -4351,6 +4408,34 @@ function SwitcherApp() {
                     );
                   })}
                   <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>⌥X: the selected row</span>
+                  {checklist.anyLoop && (
+                    <span
+                      role="switch"
+                      aria-checked={restartLoops}
+                      tabIndex={0}
+                      data-tip={
+                        restartLoops
+                          ? 'On: ▶ open also starts the stopped /loop of the ticked ⟳ members. Click to open them without it'
+                          : 'Off: ▶ open only resumes the sessions. Click to also start the stopped /loop of the ticked ⟳ members, each with its own command'
+                      }
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setRestartLoops((on) => !on)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setRestartLoops((on) => !on);
+                        }
+                      }}
+                      style={{
+                        ...(restartLoops ? LISTS_CHIP_ACTIVE_STYLE : LISTS_CHIP_STYLE),
+                        marginLeft: 'auto',
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {loopSwitchLabel(checklist)}
+                    </span>
+                  )}
                 </div>
               )}
               </div>
@@ -4866,6 +4951,22 @@ function SwitcherApp() {
                             style={{ color: TEXT.hint, fontSize: FONT.xs, border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
                           >
                             expired
+                          </span>
+                        )}
+                        {/* A member whose /loop stopped. Not on a running
+                            one: whether its loop is alive is its own to say. */}
+                        {checklist?.tickableIds.has(session.sessionId) && stoppedLoops[session.sessionId] && (
+                          <span
+                            data-tip={loopMarkTip(stoppedLoops[session.sessionId], Date.now())}
+                            style={{
+                              color: stoppedLoops[session.sessionId].restart === 'offered' ? STATE.warn.text : TEXT.hint,
+                              fontSize: FONT.xs,
+                              border: `1px solid ${stoppedLoops[session.sessionId].restart === 'offered' ? STATE.warn.text : LINE.strong}`,
+                              borderRadius: RADIUS.chip,
+                              padding: '0 4px',
+                            }}
+                          >
+                            ⟳ loop
                           </span>
                         )}
                         {isExpiredRow(session, archivedSessions) && (
