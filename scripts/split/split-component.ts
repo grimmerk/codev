@@ -16,8 +16,8 @@
  * What the script guarantees:
  *  - Moved statements are slices of the original text. JSX is the original
  *    text with one constant indentation removed from every line; it refuses
- *    when a line has less, or when a template literal spans lines (its
- *    spaces are part of the value). The one edit inside a slice is the path
+ *    when a line has less, or when a literal spans lines (its spaces are
+ *    part of the value). The one edit inside a slice is the path
  *    of an inline `import('./x')` type, rebased to the new folder.
  *  - What a unit reads from the component is resolved with the type checker,
  *    not by name. A hook's `ctx` and a view's props must be exactly those
@@ -524,10 +524,10 @@ const generate = async (
     const jsx = u.jsx as ts.Node;
     const check = (n: ts.Node) => {
       if (
-        (ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n)) &&
+        (ts.isTemplateLiteralToken(n) || ts.isStringLiteral(n)) &&
         n.getText().includes('\n')
       )
-        fail(`${u.spec.name}: a template literal spans lines`);
+        fail(`${u.spec.name}: a literal spans lines: ${n.getText()}`);
       ts.forEachChild(n, check);
     };
     check(jsx);
@@ -826,10 +826,20 @@ const tidyImports = (
 
 const main = async () => {
   const root = path.resolve(__dirname, '../..');
-  const [name, flag, ref, result] = process.argv.slice(2);
+  const [name, flag, ref, result, ...extra] = process.argv.slice(2);
   const step = STEPS[name];
-  if (!step)
-    fail(`usage: split-component <${Object.keys(STEPS).join('|')}> [--check]`);
+  if (
+    !step ||
+    extra.length ||
+    !(
+      (flag === undefined && !ref) ||
+      (flag === '--check' && !ref) ||
+      (flag === '--verify' && ref)
+    )
+  )
+    fail(
+      `usage: split-component <${Object.keys(STEPS).join('|')}> [--check | --verify <ref> [<result>]]`,
+    );
   const verify = flag === '--verify';
   const show = (commit: string, file: string): string =>
     execFileSync('git', ['-C', root, 'show', `${commit}:${file}`], {
