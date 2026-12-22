@@ -162,6 +162,12 @@ describe('openSetKey', () => {
     expect(keyOf({ running: ['c'] }, 'other list')).not.toBe(armed);
   });
 
+  it('keeps two sets apart when an id holds the separator', () => {
+    const key = (...ids: string[]) =>
+      openSetKey('l', { toOpen: ids.map((sessionId) => ({ sessionId })) });
+    expect(key('x,y', 'z')).not.toBe(key('x', 'y,z'));
+  });
+
   it('does not change when a search only hides rows', () => {
     expect(keyOf({ shown: ['a'] })).toBe(keyOf({}));
   });
