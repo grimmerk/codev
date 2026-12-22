@@ -6,6 +6,10 @@
 import type { Step } from './split-component';
 
 const POPUP = { source: 'src/popup.tsx', component: 'PopupDefaultExample' };
+const AI_ASSISTANT = {
+  source: 'src/ai-assistant-ui.tsx',
+  component: 'AIAssistantApp',
+};
 /** A unique piece of the popup's mount-once effect, still there in every step. */
 const MOUNT = 'window.electronAPI.getPillPermissionEnabled()';
 
@@ -250,6 +254,123 @@ export const STEPS: Record<string, Step> = {
         comment: 'Accounts tab',
         from: ['accountSettings'],
         props: {},
+      },
+    ],
+  },
+  'ai-assistant-views': {
+    ...AI_ASSISTANT,
+    units: [
+      {
+        kind: 'hook',
+        file: 'src/ai-assistant/use-markdown-renderer.tsx',
+        name: 'useMarkdownRenderer',
+        purpose:
+          'Renders a message as Markdown, with highlighted code blocks. The function\nis made once and stays the same between renders.',
+        ctx: [],
+        moves: ['renderMarkdown'],
+        as: 'markdown',
+        before: 'getCodeSectionStyle',
+      },
+      {
+        kind: 'hook',
+        file: 'src/ai-assistant/use-chat-input.ts',
+        name: 'useChatInput',
+        purpose:
+          'The chat input of the AI assistant: its text, its height, and sending a\nmessage with the history and context the main process needs.',
+        ctx: [
+          'isLoading',
+          'setIsLoading',
+          'notice',
+          'setNotice',
+          'messages',
+          'setMessages',
+          'currentConversationId',
+          'uiModeRef',
+          'codeRef',
+          'inputRef',
+        ],
+        moves: [
+          'inputValue',
+          'handleInputChange',
+          'sendDisabled',
+          'handleSendMessage',
+          'handleKeyPress',
+        ],
+        as: 'chatInput',
+        before: 'toggleUIMode',
+      },
+      {
+        kind: 'view',
+        file: 'src/ai-assistant/ConversationMenu.tsx',
+        name: 'ConversationMenu',
+        purpose:
+          'The conversation button in the header, and the menu of recent\nconversations it opens.',
+        moves: [],
+        comment: 'Conversation selector dropdown',
+        from: [],
+        props: {
+          currentConversationId: 'string | null',
+          conversations: 'Conversation[]',
+          isConversationMenuOpen: 'boolean',
+          setIsConversationMenuOpen:
+            'React.Dispatch<React.SetStateAction<boolean>>',
+          isLoadingConversations: 'boolean',
+          conversationMenuRef: 'React.RefObject<HTMLDivElement>',
+          loadRecentConversations: '() => Promise<void>',
+          startNewConversation: '() => void',
+          switchToConversation: '(conversationId: string) => Promise<void>',
+        },
+        typeImports: [`import type { Conversation } from './types';`],
+      },
+      {
+        kind: 'view',
+        file: 'src/ai-assistant/NoticeBar.tsx',
+        name: 'NoticeBar',
+        purpose:
+          'The bar under the header: a chat error, or the Accessibility hint.',
+        moves: [],
+        condition: 'notice',
+        from: [],
+        props: {
+          notice: "{ kind: 'error' | 'accessibility-hint'; text: string }",
+          setNotice: '(notice: null) => void',
+        },
+      },
+      {
+        kind: 'view',
+        file: 'src/ai-assistant/InsightSplitView.tsx',
+        name: 'InsightSplitView',
+        purpose: 'The split view: the selected code above, its insight below.',
+        moves: [],
+        condition: 'uiMode === AIAssistantUIMode.INSIGHT_SPLIT',
+        from: ['markdown'],
+        props: {
+          code: 'string',
+          inputLanguage: 'string',
+          insight: 'string',
+          insightRef: 'React.RefObject<HTMLDivElement>',
+          isLoading: 'boolean',
+        },
+      },
+      {
+        kind: 'view',
+        file: 'src/ai-assistant/ChatView.tsx',
+        name: 'ChatView',
+        purpose: 'The chat view: the messages and the input under them.',
+        moves: [],
+        condition: 'uiMode !== AIAssistantUIMode.INSIGHT_SPLIT',
+        from: ['markdown', 'chatInput'],
+        props: {
+          messages: 'Message[]',
+          code: 'string',
+          inputLanguage: 'string',
+          insight: 'string',
+          isLoading: 'boolean',
+          isComplete: 'boolean',
+          chatMessagesRef: 'React.RefObject<HTMLDivElement>',
+          inputRef: 'React.RefObject<HTMLTextAreaElement>',
+        },
+        typeImports: [`import type { Message } from './types';`],
       },
     ],
   },

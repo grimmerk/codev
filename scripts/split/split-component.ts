@@ -57,6 +57,8 @@ export interface HookSpec {
   purpose: string;
   /** Names the moved statements read from the component; empty means no parameter. */
   ctx: string[];
+  /** Import lines the types of `ctx` need. */
+  typeImports?: string[];
   moves: StatementRef[];
   mount?: MountSlice;
   /** The component's variable that holds what the hook returns. */
@@ -609,10 +611,17 @@ const generate = async (
             `/** What the hook reads from ${step.component}, as values of the current render. */\ninterface ${ctxName} {\n${ctxTypes.join('')}}\n`,
           )}\n`
         : '';
+      // One line when it fits Prettier's 80 columns, else one name per line.
+      const ctxLine = `{ ${spec.ctx.join(', ')} }: ${ctxName}`;
+      const ctxParam = !spec.ctx.length
+        ? ''
+        : `export const ${spec.name} = (${ctxLine}) => {`.length <= 80
+          ? ctxLine
+          : `{\n${list(spec.ctx, '')}}: ${ctxName}`;
       const mount = spec.mount
         ? `\n  useEffect(() => {\n${joined(u.slices, spec)}  }, []);\n`
         : '';
-      const imports = importsFor(u, []).split('\n');
+      const imports = importsFor(u, spec.typeImports ?? []).split('\n');
       if (spec.mount && !imports.some((l) => /\buseEffect\b/.test(l))) {
         const i = imports.findIndex((l) => /from 'react';$/.test(l));
         if (i === -1) imports.unshift(`import { useEffect } from 'react';`);
@@ -625,9 +634,7 @@ const generate = async (
       }
       files.set(
         spec.file,
-        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${
-          spec.ctx.length ? `{ ${spec.ctx.join(', ')} }: ${ctxName}` : ''
-        }) => {\n${joined(u.statements, spec)}${mount}\n  return {\n${list(ret, '  ')}  };\n};\n`,
+        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${ctxParam}) => {\n${joined(u.statements, spec)}${mount}\n  return {\n${list(ret, '  ')}  };\n};\n`,
       );
       const at = cutRange(text, find(spec.before))[0];
       const rest = readByRest.get(u) as string[];
@@ -682,7 +689,7 @@ const generate = async (
       files.set(
         spec.file,
         `${header(spec.purpose)}\n${await format(importsFor(u, [...hookImports, ...(spec.typeImports ?? [])]))}\n${
-          type ? `type Props = ${type};\n\n` : ''
+          type ? `${await format(`type Props = ${type};`)}\n` : ''
         }export const ${spec.name} = (${
           params.length ? `{\n${list(params, '')}}: Props` : ''
         }) => {\n${handlers}${handlers ? '\n' : ''}  return (\n${dedented(u, 4)}\n  );\n};\n`,

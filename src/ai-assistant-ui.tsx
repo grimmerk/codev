@@ -10,22 +10,20 @@
 import * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
-import ReactMarkdown from 'react-markdown';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import remarkGfm from 'remark-gfm';
-import {
-  systemMsgForChatFromSelection,
-  systemMsgForConversationContentStart,
-  systemMsgForFollowUpInInsightChatInAIAssistantUI,
-} from './ai-assistant-prompt';
+import { systemMsgForChatFromSelection, systemMsgForFollowUpInInsightChatInAIAssistantUI } from './ai-assistant-prompt';
 import { detectLanguage } from './language-detector';
-import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE } from './ui-tokens';
+import { SCROLLBAR_CSS } from './ui-tokens';
 
 import { AIAssistantUIMode } from './utility';
 import { aiAssistantName, firstAssistantMsg } from './ai-assistant/constants';
 import { styles } from './ai-assistant/styles';
 import type { Conversation, Message } from './ai-assistant/types';
+import { useMarkdownRenderer } from './ai-assistant/use-markdown-renderer';
+import { useChatInput } from './ai-assistant/use-chat-input';
+import { ConversationMenu } from './ai-assistant/ConversationMenu';
+import { NoticeBar } from './ai-assistant/NoticeBar';
+import { InsightSplitView } from './ai-assistant/InsightSplitView';
+import { ChatView } from './ai-assistant/ChatView';
 
 // Use @speed-highlight/core to detect programming language
 // This will provide more accurate language detection for the input code display
@@ -147,8 +145,6 @@ const AIAssistantApp: React.FC = () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
-
-  const [inputValue, setInputValue] = useState<string>('');
 
   // Conversation tracking
   const [currentConversationId, setCurrentConversationId] = useState<
@@ -1537,101 +1533,18 @@ const AIAssistantApp: React.FC = () => {
     window.close();
   };
 
-  const handleInputChange = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
-  ) => {
-    setInputValue(e.target.value);
-
-    // Auto-adjust height for textarea
-    if (e.target instanceof HTMLTextAreaElement) {
-      // Reset height to auto to properly calculate for new content
-      e.target.style.height = 'auto';
-      // Set height to minimum of scrollHeight (content height) and 150px (max)
-      e.target.style.height = `${Math.min(e.target.scrollHeight, 150)}px`;
-    }
-  };
-
-  const sendDisabled = isLoading || !inputValue.trim();
-  const handleSendMessage = () => {
-    if (!inputValue.trim()) return;
-    if (notice?.kind === 'error') setNotice(null);
-
-    // Add user message to chat, including conversation ID if we have one
-    const userMessage: Message = {
-      role: 'user',
-      content: inputValue,
-      conversationId: currentConversationId || undefined,
-      timestamp: new Date(),
-    };
-    setMessages((prev) => [...prev, userMessage]);
-
-    // Send message to main process
-    if (
-      window.electronAPI &&
-      window.electronAPI.sendChatMessage
-    ) {
-      // Prepare full message history with proper metadata
-      let messageHistory = [...messages];
-
-      // If we have a conversation ID, add it to a system message for context
-      if (currentConversationId) {
-        messageHistory = [
-          {
-            role: 'system',
-            content: systemMsgForConversationContentStart,
-            conversationId: currentConversationId,
-          },
-          ...messageHistory,
-        ];
-      }
-
-      // Add current UI mode for proper conversation saving
-      const additionalContext = {
-        uiMode: uiModeRef.current,
-        conversationId: currentConversationId,
-        sourceCode:
-          uiModeRef.current === AIAssistantUIMode.INSIGHT_CHAT ||
-          uiModeRef.current === AIAssistantUIMode.SELECTION_CHAT ||
-          uiModeRef.current === AIAssistantUIMode.INSIGHT_SPLIT
-            ? codeRef.current
-            : undefined,
-      };
-
-      window.electronAPI.sendChatMessage(
-        inputValue,
-        messageHistory,
-        additionalContext,
-      );
-      setIsLoading(true);
-    } else {
-      console.error('sendChatMessage not available');
-    }
-
-    // Clear input field
-    setInputValue('');
-
-    // Focus input after sending
-    if (inputRef.current) {
-      inputRef.current.focus();
-
-      // Reset textarea height if applicable
-      if (inputRef.current instanceof HTMLTextAreaElement) {
-        inputRef.current.style.height = 'auto';
-      }
-    }
-  };
-
-  const handleKeyPress = (
-    e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
-  ) => {
-    // If Enter is pressed without Shift, send the message
-    // Otherwise allow Enter to create a new line (for textarea)
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSendMessage();
-    }
-  };
-
+  const chatInput = useChatInput({
+    isLoading,
+    setIsLoading,
+    notice,
+    setNotice,
+    messages,
+    setMessages,
+    currentConversationId,
+    uiModeRef,
+    codeRef,
+    inputRef,
+  });
   // Toggle between UI modes
   const toggleUIMode = () => {
     // If in split mode, switch to chat with insight
@@ -1658,107 +1571,7 @@ const AIAssistantApp: React.FC = () => {
     setShowChat((prev) => !prev);
   };
 
-  // Optimized markdown rendering with memoization for performance
-  const renderMarkdown = React.useMemo(() => {
-    const renderer = (content: string) => {
-      // Fast path for simple welcome message in SMART_CHAT mode
-      if (content === firstAssistantMsg) {
-        return (
-          <p style={{ marginTop: '0.5em', marginBottom: '0.5em' }}>{content}</p>
-        );
-      }
-
-      // Regular markdown rendering for other content
-      return (
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            code({ node, inline, className, children, ...props }) {
-              const match = /language-(\w+)/.exec(className || '');
-              return !inline && match ? (
-                <SyntaxHighlighter
-                  language={match[1]}
-                  style={vscDarkPlus as any}
-                  PreTag="div"
-                  {...props}
-                >
-                  {String(children).replace(/\n$/, '')}
-                </SyntaxHighlighter>
-              ) : (
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              );
-            },
-            // Style other markdown elements
-            p: ({ children }) => (
-              <p style={{ marginTop: '0.5em', marginBottom: '0.5em' }}>
-                {children}
-              </p>
-            ),
-            ul: ({ children }) => (
-              <ul style={{ paddingLeft: '20px' }}>{children}</ul>
-            ),
-            ol: ({ children }) => (
-              <ol style={{ paddingLeft: '20px' }}>{children}</ol>
-            ),
-            li: ({ children }) => (
-              <li style={{ margin: '0.2em 0' }}>{children}</li>
-            ),
-            h1: ({ children }) => (
-              <h1
-                style={{
-                  fontSize: '1.5em',
-                  marginTop: '0.8em',
-                  marginBottom: '0.5em',
-                }}
-              >
-                {children}
-              </h1>
-            ),
-            h2: ({ children }) => (
-              <h2
-                style={{
-                  fontSize: '1.3em',
-                  marginTop: '0.8em',
-                  marginBottom: '0.5em',
-                }}
-              >
-                {children}
-              </h2>
-            ),
-            h3: ({ children }) => (
-              <h3
-                style={{
-                  fontSize: '1.1em',
-                  marginTop: '0.8em',
-                  marginBottom: '0.5em',
-                }}
-              >
-                {children}
-              </h3>
-            ),
-            blockquote: ({ children }) => (
-              <blockquote
-                style={{
-                  borderLeft: `4px solid ${LINE.default}`,
-                  paddingLeft: '10px',
-                  margin: '0.5em 0',
-                }}
-              >
-                {children}
-              </blockquote>
-            ),
-          }}
-        >
-          {content}
-        </ReactMarkdown>
-      );
-    };
-
-    return renderer;
-  }, []);
-
+  const markdown = useMarkdownRenderer();
   // Calculate content height based on whether chat is visible
   const getCodeSectionStyle = () => {
     return {}; // Remove fixed height to use the one defined in styles.codeSection
@@ -1788,113 +1601,18 @@ const AIAssistantApp: React.FC = () => {
           {(uiMode === AIAssistantUIMode.SMART_CHAT ||
             uiMode === AIAssistantUIMode.INSIGHT_CHAT ||
             uiMode === AIAssistantUIMode.SELECTION_CHAT) && (
-            <div style={styles.conversationSelector}>
-              <button
-                style={styles.conversationButton}
-                onClick={() => {
-                  if (!isConversationMenuOpen) {
-                    loadRecentConversations();
-                  }
-                  setIsConversationMenuOpen(!isConversationMenuOpen);
-                }}
-              >
-                {(() => {
-                  // First check if we're creating a new conversation
-                  if (!currentConversationId) {
-                    return 'New Chat ▾';
-                  }
-
-                  // Find current conversation in our list
-                  const currentConversation = conversations.find(
-                    (c) => c.id === currentConversationId,
-                  );
-
-                  // Debug: check if conversation is in the list
-                  console.log(
-                    `Looking for conversation: ${currentConversationId}`,
-                  );
-                  console.log(
-                    `Found in conversations list: ${!!currentConversation}`,
-                  );
-                  console.log(
-                    `Has title: ${currentConversation?.title || 'No title'}`,
-                  );
-                  console.log(`Conversations in list: ${conversations.length}`);
-
-                  // Log all conversations to verify the problem
-                  console.log('All conversations:');
-                  conversations.forEach((c, i) => {
-                    console.log(
-                      `  [${i}] id: ${c.id}, title: ${c.title || 'Untitled'}`,
-                    );
-                  });
-
-                  if (currentConversation && currentConversation.title) {
-                    // If we have the conversation in our list AND it has a title, use it
-                    const shortTitle =
-                      currentConversation.title.length > 20
-                        ? currentConversation.title.substring(0, 18) + '...'
-                        : currentConversation.title;
-                    return `${shortTitle} ▾`;
-                  } else {
-                    // Either conversation not in list or no title
-                    return 'Current Chat ▾';
-                  }
-                })()}
-              </button>
-
-              {/* Conversation dropdown menu */}
-              {isConversationMenuOpen && (
-                <div style={styles.conversationMenu} ref={conversationMenuRef}>
-                  {/* New conversation option */}
-                  <div
-                    style={styles.conversationMenuCreate}
-                    onClick={startNewConversation}
-                  >
-                    + New Conversation
-                  </div>
-
-                  {/* Loading indicator */}
-                  {isLoadingConversations && (
-                    <div style={styles.conversationLoading}>
-                      Loading conversations...
-                    </div>
-                  )}
-
-                  {/* Conversation list */}
-                  {!isLoadingConversations &&
-                    conversations.map((conversation) => (
-                      <div
-                        key={conversation.id}
-                        style={{
-                          ...styles.conversationMenuItem,
-                          ...(conversation.id === currentConversationId
-                            ? styles.conversationMenuItemHover
-                            : {}),
-                        }}
-                        onClick={() => switchToConversation(conversation.id)}
-                      >
-                        <div style={styles.conversationMenuTitle}>
-                          {conversation.title || 'Untitled Conversation'}
-                          {conversation.id === currentConversationId &&
-                            ' (Current)'}
-                        </div>
-                        <div style={styles.conversationMenuDate}>
-                          {new Date(conversation.updatedAt).toLocaleString()}
-                        </div>
-                      </div>
-                    ))}
-
-                  {/* Empty state */}
-                  {!isLoadingConversations && conversations.length === 0 && (
-                    <div style={styles.conversationLoading}>
-                      No previous conversations
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+              <ConversationMenu
+                currentConversationId={currentConversationId}
+                conversations={conversations}
+                isConversationMenuOpen={isConversationMenuOpen}
+                setIsConversationMenuOpen={setIsConversationMenuOpen}
+                isLoadingConversations={isLoadingConversations}
+                conversationMenuRef={conversationMenuRef}
+                loadRecentConversations={loadRecentConversations}
+                startNewConversation={startNewConversation}
+                switchToConversation={switchToConversation}
+              />
+            )}
 
           {/* Hide Split View toggle button in SMART_CHAT mode */}
           {uiMode !== AIAssistantUIMode.SMART_CHAT && (
@@ -1916,214 +1634,33 @@ const AIAssistantApp: React.FC = () => {
         </div>
       </div>
 
-      {notice && (
-        <div
-          style={{
-            margin: '8px 12px 0',
-            padding: '8px 10px',
-            borderRadius: '4px',
-            fontSize: '13px',
-            lineHeight: '1.4',
-            display: 'flex',
-            gap: '8px',
-            alignItems: 'flex-start',
-            ...(notice.kind === 'error'
-              ? {
-                  backgroundColor: 'rgba(239, 138, 115, 0.1)', // STATE.danger
-                  border: `1px solid ${STATE.danger.line}`,
-                  color: STATE.danger.text,
-                }
-              : {
-                  backgroundColor: ACCENT.wash,
-                  border: `1px solid ${ACCENT.washLine}`,
-                  color: ACCENT.soft,
-                }),
-          }}
-        >
-          <span style={{ flex: 1 }}>{notice.text}</span>
-          {notice.kind === 'accessibility-hint' &&
-            window.electronAPI?.requestAccessibilityAccess && (
-              <button
-                style={{ ...styles.sendButton, padding: '2px 8px', fontSize: '12px' }}
-                onClick={() => window.electronAPI.requestAccessibilityAccess()}
-              >
-                Open settings
-              </button>
-            )}
-          <button
-            style={{ ...styles.closeButton, fontSize: '12px' }}
-            onClick={() => setNotice(null)}
-            title="Dismiss"
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {notice && <NoticeBar notice={notice} setNotice={setNotice} />}
 
       {uiMode === AIAssistantUIMode.INSIGHT_SPLIT && (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            height: 'calc(100vh - 60px)', // Full height minus header
-            overflow: 'hidden',
-          }}
-        >
-          {/* Code section */}
-          <div
-            style={{
-              ...styles.codeSection,
-              height: 'auto',
-              maxHeight: '40%',
-              minHeight: '100px',
-              flexShrink: 0,
-            }}
-          >
-            {/* @ts-ignore */}
-            <SyntaxHighlighter
-              language={inputLanguage}
-              style={vscDarkPlus as any}
-              customStyle={{
-                background: SURFACE.list,
-                marginTop: 0,
-                borderRadius: '4px',
-                fontSize: '14px',
-                lineHeight: '1.5',
-                height: 'auto',
-              }}
-              showLineNumbers={true}
-              wrapLines={true}
-            >
-              {code || '// Waiting for code...'}
-            </SyntaxHighlighter>
-          </div>
-
-          <div style={styles.divider}></div>
-
-          {/* Insight section - Takes all remaining space */}
-          <div
-            style={{
-              ...styles.insightSection,
-              flex: 1, // Take all remaining space
-              overflow: 'auto',
-              display: 'flex', // Use flex layout
-              flexDirection: 'column',
-              minHeight: '60%', // At least 60% of the space
-            }}
-            ref={insightRef}
-          >
-            <div style={styles.insight}>
-              {/* Use the memoized renderer function for INSIGHT_SPLIT mode too */}
-              {renderMarkdown(insight.replace(/^LANGUAGE:\s*\w+\s*\n*/i, ''))}
-
-              {isLoading && (
-                <div style={styles.loading}>
-                  <span>[Generating</span>
-                  <span style={styles.loadingIndicator}>▋</span>
-                  <span>]</span>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <InsightSplitView
+          {...markdown}
+          code={code}
+          inputLanguage={inputLanguage}
+          insight={insight}
+          insightRef={insightRef}
+          isLoading={isLoading}
+        />
       )}
 
       {/* Chat section - completely replaces insight section when in any chat mode */}
       {uiMode !== AIAssistantUIMode.INSIGHT_SPLIT && (
-        <div style={styles.chatContainer}>
-          {/* Messages display */}
-          <div style={styles.chatMessages} ref={chatMessagesRef}>
-            {/* Show all messages including initial code and insight as chat */}
-            {messages
-              .filter((msg) => msg.role !== 'system')
-              .map((msg, index) => (
-                <div key={index} style={styles.messageContainer}>
-                  <div
-                    style={
-                      {
-                        ...styles.messageSender,
-                        textAlign: msg.role === 'user' ? 'right' : 'left',
-                      } as any
-                    }
-                  >
-                    {msg.role === 'user' ? 'You' : aiAssistantName}
-                  </div>
-                  <div
-                    style={
-                      msg.role === 'user'
-                        ? styles.userMessage
-                        : styles.assistantMessage
-                    }
-                  >
-                    {msg.role === 'user' ? (
-                      // For user messages that contain the original code, use syntax highlighting
-                      msg.content === code ? (
-                        <SyntaxHighlighter
-                          language={inputLanguage}
-                          style={vscDarkPlus as any}
-                          customStyle={{
-                            background: 'transparent',
-                            padding: 0,
-                            margin: 0,
-                            fontSize: '14px',
-                            lineHeight: '1.5',
-                          }}
-                          showLineNumbers={true}
-                          wrapLines={true}
-                        >
-                          {msg.content}
-                        </SyntaxHighlighter>
-                      ) : (
-                        <div style={{ whiteSpace: 'pre-wrap' }}>
-                          {msg.content}
-                        </div>
-                      )
-                    ) : (
-                      // Invoke the memoized render function with message content
-                      renderMarkdown(msg.content)
-                    )}
-                  </div>
-                </div>
-              ))}
-
-            {/* only smart chat or chat after 1st insight needs thinking */}
-            {isLoading && !(insight && !isComplete) && (
-              <div
-                style={{ ...styles.messageContainer, alignItems: 'flex-start' }}
-              >
-                <div style={styles.messageSender}>{aiAssistantName}</div>
-                <div style={{ ...styles.assistantMessage, display: 'flex' }}>
-                  <span>Thinking</span>
-                  <span style={styles.loadingIndicator}>▋</span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Input area - now in a sticky container */}
-          <div style={styles.chatInputContainer}>
-            <div style={styles.chatInput}>
-              <textarea
-                ref={inputRef}
-                value={inputValue}
-                onChange={handleInputChange}
-                onKeyPress={handleKeyPress}
-                placeholder="Ask a follow-up question... (Shift+Enter for new line)"
-                style={styles.textInput}
-                disabled={isLoading}
-                rows={1}
-                autoFocus={true}
-              />
-              <button
-                style={sendDisabled ? { ...styles.sendButton, ...styles.sendButtonDisabled } : styles.sendButton}
-                onClick={handleSendMessage}
-                disabled={sendDisabled}
-              >
-                Send
-              </button>
-            </div>
-          </div>
-        </div>
+        <ChatView
+          {...markdown}
+          {...chatInput}
+          messages={messages}
+          code={code}
+          inputLanguage={inputLanguage}
+          insight={insight}
+          isLoading={isLoading}
+          isComplete={isComplete}
+          chatMessagesRef={chatMessagesRef}
+          inputRef={inputRef}
+        />
       )}
     </div>
   );
