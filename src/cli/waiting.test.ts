@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+
+import { TurnEnd } from './turn-end';
+import { contextAround, parseAgents, waitingOf, withItems } from './waiting';
+
+// Every text here is invented.
+const AT = Date.parse('2026-12-22T10:00:00.000Z');
+const base = { at: AT, entrypoint: 'cli' };
+const text = (t: string): TurnEnd => ({ ...base, kind: 'text', text: t });
+const tool = (name: string, input: unknown): TurnEnd => ({ ...base, kind: 'tool', name, input });
+const idle = { statuses: [{ status: 'idle', updatedAt: AT + 5 }] };
+const waitingAt = (waitingFor: string) => ({ statuses: [{ status: 'waiting', waitingFor, updatedAt: AT + 5 }] });
+const parked = (state: string) => ({ statuses: [], state });
+
+describe('waitingOf', () => {
+  it('a question in plain text: since the message, with what leads up to it', () => {
+    expect(waitingOf(text('稅率改好了。\n\n要我開 PR 嗎？'), idle)).toEqual({
+      kind: 'question', text: '要我開 PR 嗎？', context: '稅率改好了。\n\n要我開 PR 嗎？', since: AT, detail: { form: 'question' },
+    });
+  });
+
+  it('nothing while any process of the session works, or the job drives itself', () => {
+    const asks = text('要我開 PR 嗎？');
+    expect(waitingOf(asks, { statuses: [{ status: 'idle', updatedAt: 0 }, { status: 'busy', updatedAt: 0 }] })).toBeNull();
+    expect(waitingOf(asks, parked('working'))).toBeNull();
+    expect(waitingOf(asks, parked('blocked'))?.kind).toBe('question');
+  });
+
+  it('nothing after a prompt, for a report, or without a transcript', () => {
+    expect(waitingOf({ ...base, kind: 'open' }, parked('blocked'))).toBeNull();
+    expect(waitingOf(text('全部完成。'), idle)).toBeNull();
+    expect(waitingOf(null, idle)).toBeNull();
+    // A tool call left behind by a session that is not at a prompt.
+    expect(waitingOf(tool('Bash', { command: 'ls' }), idle)).toBeNull();
+  });
+
+  it('a permission prompt: the call it is about, since the prompt opened', () => {
+    expect(waitingOf(tool('Bash', { command: 'rm  old.txt' }), waitingAt('permission prompt'))).toEqual({
+      kind: 'prompt', text: 'Bash: rm old.txt', context: 'rm  old.txt', since: AT + 5,
+      detail: { waitingFor: 'permission prompt', tool: 'Bash' },
+    });
+    // Raised by a subagent, say: the transcript does not show the call.
+    expect(waitingOf(null, waitingAt('permission prompt'))).toMatchObject({ kind: 'prompt', text: 'permission prompt' });
+    expect(waitingOf(tool('Write', { file_path: '/a/b.ts', content: 'x' }), parked('blocked'))).toMatchObject({
+      kind: 'prompt', text: 'Write: /a/b.ts', since: AT,
+    });
+  });
+
+  it('a question tool: every question with its options', () => {
+    const questions = [
+      { question: 'Which tax rate?', options: [{ label: '5%', description: 'now' }, { label: '8%', description: 'next year' }] },
+      { question: 'Keep the old one?', options: [{ label: 'Yes' }] },
+    ];
+    const w = waitingOf(tool('AskUserQuestion', { questions }), waitingAt('input needed'));
+    expect(w).toMatchObject({
+      kind: 'prompt', text: 'Which tax rate?',
+      detail: { questions: [{ question: 'Which tax rate?', options: ['5%', '8%'] }, { question: 'Keep the old one?', options: ['Yes'] }] },
+    });
+    expect(w?.context).toContain('- 8%: next year');
+    expect(w?.context).toContain('Keep the old one?');
+  });
+
+  it('a usage limit is not another error', () => {
+    const failed = (limit: boolean): TurnEnd => ({ ...base, kind: 'error', text: 'stopped', limit });
+    expect(waitingOf(failed(true), idle)?.kind).toBe('usage-limit');
+    expect(waitingOf(failed(false), idle)?.kind).toBe('error');
+  });
+
+  it('blocked, says Claude Code, but the text does not ask: unsure', () => {
+    expect(waitingOf(text('稅率改好了。\n合併時跟我說一聲。'), parked('blocked'))).toMatchObject({
+      kind: 'unsure', text: '合併時跟我說一聲。',
+    });
+    expect(waitingOf(text('全部完成。'), parked('done'))).toBeNull();
+  });
+});
+
+describe('the text of an item', () => {
+  it('a bare heading takes the items under it, not those of the next section', () => {
+    const m = '## 等你決定\n\n1. 欄位名稱\n2. **上線日**\n\n## 其他\n\n已備份。';
+    expect(waitingOf(text(m), idle)?.text).toBe('等你決定: 1. 欄位名稱 2. 上線日');
+    expect(withItems('等你決定要用哪一種日期格式再繼續。\n\n已備份。', '等你決定要用哪一種日期格式再繼續。', 0)).toBe('等你決定要用哪一種日期格式再繼續。');
+  });
+
+  it('context: marks what was cut, and stays short in a long message', () => {
+    const lines = Array.from({ length: 100 }, (_, i) => `第 ${i} 行，已經處理完成`);
+    const c = contextAround([...lines, '要我開 PR 嗎？', '暫存檔已清掉。'].join('\n'), 100);
+    expect(c.startsWith('…\n')).toBe(true);
+    expect(c.endsWith('要我開 PR 嗎？\n暫存檔已清掉。')).toBe(true);
+    expect(c.length).toBeLessThan(800);
+  });
+});
+
+describe('parseAgents', () => {
+  it('background sessions only; anything but a list throws', () => {
+    const rows = [
+      { kind: 'interactive', sessionId: 'a', pid: 1, status: 'idle', cwd: '/p' },
+      { kind: 'background', sessionId: 'b', id: 'b1', state: 'blocked', cwd: '/p', name: 'x' },
+      { kind: 'background', id: 'c1', state: 'blocked' },
+    ];
+    expect(parseAgents(JSON.stringify(rows), 'main')).toEqual([
+      { sessionId: 'b', id: 'b1', state: 'blocked', cwd: '/p', accountLabel: 'main' },
+    ]);
+    expect(() => parseAgents('{}', 'main')).toThrow();
+    expect(() => parseAgents('command not found', 'main')).toThrow();
+  });
+});

@@ -12,7 +12,12 @@
  */
 import { scanLinesBackward } from './session-transcript';
 
-export type TurnEnd =
+export type TurnEnd = {
+  /** What ran the turn: `cli` (a terminal), `sdk-cli` (`claude -p`), …; '' when not said. */
+  entrypoint: string;
+} & End;
+
+type End =
   /** The assistant finished its turn with this text. */
   | { kind: 'text'; text: string; at: number }
   /** Claude Code ended the turn with an API error; `limit` = a usage limit. */
@@ -56,13 +61,14 @@ const endsTheWait = (r: Json, parts: Json[]): boolean => {
  * returns true once the answer is known. Pure.
  */
 export const createTurnEndVisitor = () => {
-  let answer: TurnEnd | null = null;
+  let answer: End | null = null;
+  let entrypoint = '';
   /** The final message's text blocks, one record each, newest first. */
   const texts: string[] = [];
   let messageId: unknown;
   let at = 0;
 
-  const done = (end: TurnEnd): true => {
+  const done = (end: End): true => {
     answer = end;
     return true;
   };
@@ -76,6 +82,7 @@ export const createTurnEndVisitor = () => {
       return false;
     }
     if (!r || r.isSidechain || (r.type !== 'user' && r.type !== 'assistant')) return false;
+    if (texts.length === 0) entrypoint = typeof r.entrypoint === 'string' ? r.entrypoint : '';
     const content = r.message?.content;
     const parts: Json[] = Array.isArray(content) ? content : [];
     // The final message is known; collect the rest of it.
@@ -111,8 +118,12 @@ export const createTurnEndVisitor = () => {
 
   return {
     visit,
-    result: (): TurnEnd | null =>
-      answer ?? (texts.length ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at } : null),
+    result: (): TurnEnd | null => {
+      const end: End | null =
+        answer ??
+        (texts.length ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at } : null);
+      return end && { entrypoint, ...end };
+    },
   };
 };
 

@@ -120,6 +120,8 @@ import {
   TRANSCRIPT_INDEX_DIR,
   updateArgs,
 } from './transcript-search';
+import { readTurnEnd } from './turn-end';
+import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
   ARCHIVE_MIN_AGE_DAYS,
   ArchivedTranscript,
@@ -171,6 +173,10 @@ Usage:
                                      Sessions whose last /loop wake-up never continued,
                                      newest first; --pending = only the ones nothing
                                      will continue — see "Loops" below
+  codev session waiting [--ended <days>]
+                                     Sessions that wait for you, longest first: a prompt,
+                                     a question in plain text, a usage limit, an error —
+                                     see "Waiting" below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -200,7 +206,7 @@ Usage:
                                      to that Codex home's config.toml
   codev session help                 Show this help
 
-Output: list, show, view, search, loops and self print JSON on stdout; add --pretty for the
+Output: list, show, view, search, loops, waiting and self print JSON on stdout; add --pretty for the
 human-readable form. Errors go to stderr with a non-zero status. resume is the
 exception: it prints no JSON, only the shell command that the codev() shell
 function then runs — so it takes no --pretty.
@@ -250,6 +256,24 @@ Loops (loops): read from each transcript, archived ones left out. command is the
   A loop somebody ended, a refused wake-up and a CronCreate loop (Claude Code
   restores those) are not listed. This only reports: nothing is started.
 
+Waiting (waiting): the running sessions of every account, and the background
+  sessions Claude Code reports as blocked (their process may be gone: a reply
+  starts it again). --ended <days> adds the sessions that ended with a question
+  and did something in the last <days> days. One that is working, or that got a
+  prompt since, is not listed. Read-only; no model and no network.
+  Each item has kind, session, text (what is asked, one line), context (the
+  text around it), since, waitedSeconds, and detail (what only that kind has).
+  kind:
+  prompt       a permission prompt or a question tool is open (detail.waitingFor,
+               detail.tool, detail.questions)
+  question     its last message asks in plain text (a text rule: of 100 it
+               lists about 6 do not ask, and it misses about 1 question in 6)
+  usage-limit  its last turn ended at a usage limit
+  error        its last turn ended in another API error
+  unsure       Claude Code reports it as blocked, its text does not say why
+  Ignore a kind you do not know: more may be added. A question can be out of
+  date (about a pull request merged since): look at since.
+
 memoryChanges (show only, when memsaga is set up): how many commits memsaga
   made for the session in its data repository (memory files, CLAUDE.md,
   skills). null when its history could not be read; absent without memsaga.
@@ -290,6 +314,8 @@ export interface CliDeps extends CliIo {
    * with (codex-launch.ts). Absent, or undefined: CODEX_HOME is left alone.
    */
   codexHome?: (accountLabel: string | undefined, project: string) => string | undefined;
+  /** `waiting`: the background sessions Claude Code reports, asked beforehand (an async call). */
+  agents?: () => AgentsResult;
   /** `loops`: where scheduled sends are stored. Absent: the store of this environment. */
   scheduleDir?: () => string;
   now?: () => number;
@@ -338,6 +364,9 @@ const localTime = (ms: number): string => {
   const two = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 };
+
+/** Text from a transcript, safe to print: no escape sequence or other control character. */
+const printable = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
 /** One line, at most `max` characters — counted and cut by code point, so an emoji is never halved. */
 const clip = (s: string, max: number): string => {
@@ -425,6 +454,7 @@ const COMMANDS: Record<
   view: { value: ['--last'], bool: [], positional: true, pretty: true },
   self: { value: [], bool: [], positional: false, pretty: true },
   loops: { value: [], bool: ['--pending'], positional: true, pretty: true },
+  waiting: { value: ['--ended'], bool: [], positional: false, pretty: true },
   search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
@@ -1191,6 +1221,150 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             if (found.some((f) => f.state === 'pending')) {
               out(`To restart one: resume the session and submit its command (a bare /loop goes alone) followed by: ${RESTART_NOTE}`);
             }
+          },
+        );
+        return 0;
+      }
+
+      case 'waiting': {
+        const days = flags.has('--ended') ? positiveInt('--ended', 0) : 0;
+        if (days === null) {
+          return fail(2, 'waiting: --ended needs a positive whole number of days');
+        }
+        const accounts = deps.accounts();
+        const now = (deps.now ?? Date.now)();
+        const { agents, failed } = deps.agents?.() ?? { agents: [], failed: [] };
+        for (const f of failed) {
+          warn(
+            `waiting: could not ask Claude Code for the background sessions of "${f.account}" (${f.error}); those with no running process are missing`,
+          );
+        }
+        // One-shots included: a session that a `claude -p --resume` runs is working.
+        const allLive = runningAll(accounts);
+        if (processListingFailure()) {
+          return fail(1, `waiting: could not list the running processes: ${processListingFailure()}`);
+        }
+        const found: { s: CliSession; w: Waiting; background: boolean; attachId: string | null }[] = [];
+        const seen = new Set<string>();
+        const check = (
+          sessionId: string,
+          accountLabel: string,
+          cwd: string,
+          opts: { state?: string; attachId?: string; endedSince?: number } = {},
+        ): void => {
+          const account = accounts.find((a) => a.label === accountLabel);
+          if (seen.has(sessionId) || !account) return;
+          seen.add(sessionId);
+          const loc = locatedFields(
+            locateTranscriptAnywhere(
+              [account.dir, ...accounts.map((a) => a.dir)], cwd, sessionId, index, null,
+            ),
+          );
+          const file = loc.transcriptPath;
+          if (opts.endedSince) {
+            try {
+              if (!file || fs.statSync(file).mtimeMs < opts.endedSince) return;
+            } catch {
+              return; // deleted since it was listed
+            }
+          }
+          const end = file ? readTurnEnd(file) : null;
+          // Asked of a script, not of a person.
+          if (opts.endedSince && end?.entrypoint.startsWith('sdk-')) return;
+          if (opts.endedSince && end && end.at < opts.endedSince) return;
+          const mine = allLive.filter((r) => r.sessionId === sessionId);
+          const reported: Reported = { statuses: mine, state: opts.state };
+          const w = waitingOf(end, reported);
+          if (!w || (opts.endedSince && w.kind !== 'question')) return;
+          found.push({
+            s: {
+              ...sessionFromRegistration(
+                { sessionId, cwd, accountLabel, accountDir: account.dir },
+                account,
+              ),
+              project: cwd || (file ? readStartCwd(file) : ''),
+              title: '',
+              titleKind: 'none',
+              ...loc,
+              live: mine.find(isInteractiveRegistration) ?? null,
+              lastActivityMs: 0,
+            },
+            w,
+            background: opts.attachId !== undefined || mine.some((r) => r.kind === 'bg'),
+            attachId: opts.attachId || mine.find((r) => r.jobId)?.jobId || null,
+          });
+        };
+        // Background sessions first: only they have a state, also while they run.
+        for (const a of agents) {
+          check(a.sessionId, a.accountLabel, a.cwd, { state: a.state, attachId: a.id });
+        }
+        for (const r of allLive.filter(isInteractiveRegistration)) {
+          check(r.sessionId, r.accountLabel, r.cwd);
+        }
+        if (days) {
+          const endedSince = now - days * 86_400_000;
+          for (const a of accounts) {
+            for (const id of index.sessionIds(a.dir)) check(id, a.label, '', { endedSince });
+          }
+        }
+        // Longest wait first; one whose time is unknown last.
+        found.sort((a, b) => (a.w.since || Infinity) - (b.w.since || Infinity));
+        attachTitles(found.map((f) => f.s));
+        emit(
+          {
+            total: found.length,
+            items: found.map(({ s, w, background, attachId }) => ({
+              kind: w.kind,
+              session: {
+                sessionId: s.sessionId,
+                title: s.title,
+                titleKind: s.titleKind,
+                account: s.accountLabel,
+                projectPath: s.project,
+                transcriptPath: s.transcriptPath,
+                background,
+                attachId,
+                ...liveFields(s),
+              },
+              text: w.text,
+              context: w.context,
+              since: isoOrNull(w.since),
+              waitedSeconds: w.since ? Math.max(0, Math.round((now - w.since) / 1000)) : null,
+              detail: w.detail,
+            })),
+          },
+          () => {
+            if (found.length === 0) {
+              out('No session is waiting for you');
+              return;
+            }
+            for (const { s, w, background } of found) {
+              const where = background ? (s.live ? 'background' : 'background, asleep') : s.live ? '' : 'ended';
+              out(
+                [
+                  w.since ? describeAge(now - w.since) : 'time unknown',
+                  w.kind,
+                  clip(s.title || '(no title)', 60),
+                  s.accountLabel,
+                  tildify(s.project),
+                  where,
+                  s.sessionId.slice(0, 8),
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              );
+              out(`  ▸ ${printable(w.text)}`);
+              if (w.context.trim() !== w.text) {
+                for (const l of w.context.split('\n').filter((x) => x.trim())) out(`    ${printable(l)}`);
+              }
+              out('');
+            }
+            const count = new Map<string, number>();
+            for (const { w } of found) count.set(w.kind, (count.get(w.kind) ?? 0) + 1);
+            out(
+              `${found.length} waiting: ${[...count].map(([k, n]) => `${n} ${k}`).join(', ')}` +
+                ' · read one: codev session view <id> --pretty',
+            );
           },
         );
         return 0;
@@ -1991,6 +2165,33 @@ export const runSessionMain = (argv: string[]): number => {
         process.exitCode = 1;
       },
     );
+    return 0;
+  }
+  if (sub === 'waiting' && !argv.includes('--help') && !argv.includes('-h')) {
+    // Claude Code is asked first, every account at once; the rest is synchronous.
+    const io = {
+      out: (l: string) => process.stdout.write(l + '\n'),
+      err: (l: string) => process.stderr.write(l + '\n'),
+    };
+    readBackgroundAgents(registryAccounts())
+      .then((agents) =>
+        runSessionCli(argv, {
+          ...io,
+          accounts: registryAccounts,
+          anchorDir: registryAnchorDir,
+          cwd: () => process.cwd(),
+          agents: () => agents,
+        }),
+      )
+      .then(
+        (c) => {
+          process.exitCode = c;
+        },
+        (e) => {
+          process.stderr.write(`✗ ${(e as Error).message}\n`);
+          process.exitCode = 1;
+        },
+      );
     return 0;
   }
   if (sub === 'archive' && !argv.includes('--help') && !argv.includes('-h')) {

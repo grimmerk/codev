@@ -26,19 +26,40 @@ export interface Ask {
 /** Only this much of the message's end is looked at: a question further up was usually answered below it. */
 const TAIL_CHARS = 1500;
 
+/** First of the private-use characters that stand for a cut-out piece of text. */
+const HOLE = 0xe000;
+const HOLES = 0x1000;
+
 /**
  * Without what is not the session talking to the reader: code, quotes, tables,
- * link targets. Line numbers stay the same.
+ * link targets. Line numbers stay the same. Inline code and quoted words leave
+ * one character, whose text goes to `cut` (see `restore`).
  */
-const stripQuoted = (text: string): string =>
-  text
+const stripQuoted = (text: string, cut: string[]): string => {
+  const hole = (piece: string): string => {
+    if (cut.length >= HOLES) return '…';
+    cut.push(piece);
+    return String.fromCharCode(HOLE + cut.length - 1);
+  };
+  return text
+    .replace(/[\ue000-\uefff]/g, '')
     .replace(/```[\s\S]*?(```|$)/g, (m) => m.replace(/[^\n]+/g, ''))
     .replace(/^[ \t]*[>|].*$/gm, '')
     .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/https?:\/\/[^\s)）」]+/g, ' ')
-    .replace(/`[^`\n]*`/g, '`…`')
-    .replace(/「[^」\n]*」|『[^』\n]*』|“[^”\n]*”/g, '「…」')
+    .replace(/`([^`\n]*)`/g, (_, code) => `\`${hole(code)}\``)
+    .replace(/「([^」\n]*)」|『([^』\n]*)』|“([^”\n]*)”/g, (_, a, b, c) => `「${hole(a ?? b ?? c)}」`)
     .replace(/[*_]{2,}/g, '');
+};
+
+/** The cut-out pieces back in place; a quote can hold code, so until none is left. */
+const restore = (text: string, cut: string[]): string => {
+  let out = text;
+  while (/[\ue000-\uefff]/.test(out)) {
+    out = out.replace(/[\ue000-\uefff]/g, (c) => cut[c.charCodeAt(0) - HOLE] ?? '');
+  }
+  return out.replace(/[*_]{2,}/g, '');
+};
 
 /** One line's sentences, each with its end mark; `?` before a letter or digit (`a?b=1`) ends nothing. */
 const sentencesOf = (line: string): string[] =>
@@ -112,7 +133,8 @@ const oneLine = (s: string): string => s.replace(LIST_MARK, '').replace(/^#+\s*/
 
 /** The sentence with which the message asks the reader something, or null. */
 export const findAsk = (message: string): Ask | null => {
-  const lines = stripQuoted(message)
+  const cut: string[] = [];
+  const lines = stripQuoted(message, cut)
     // A list of sources at the very end hides the real last words.
     .replace(/\n\s*(?:Sources|參考資料|來源)\s*[:：]?\s*\n[\s\S]*$/i, '\n')
     .split('\n')
@@ -123,6 +145,12 @@ export const findAsk = (message: string): Ask | null => {
   // Where the last run of list items starts: its questions are the message's last words together.
   let lastList = lines.length;
   while (lastList > 0 && LIST_MARK.test(lines[lastList - 1].text)) lastList--;
+
+  const ask = (sentence: string, form: Ask['form'], line: number): Ask => ({
+    question: restore(oneLine(sentence), cut),
+    form,
+    line,
+  });
 
   let request: Ask | null = null;
   for (let i = lines.length - 1; i >= first; i--) {
@@ -136,14 +164,14 @@ export const findAsk = (message: string): Ask | null => {
         const last = (i === lines.length - 1 && k === sentences.length - 1) || i >= lastList;
         const helped = k + 1 < sentences.length && HELPS_ANSWER.test(sentences[k + 1]);
         if (TO_READER.test(s) || ((last || helped) && OPEN_CHOICE.test(s))) {
-          return { question: oneLine(s), form: 'question', line: number };
+          return ask(s, 'question', number);
         }
       } else if (!request) {
         const m = REQUEST.exec(s);
         // An offer after the request takes nothing back: only what leads up to it counts.
         if (m && !NO_REQUEST.test(s) && !OFFER.test(s.slice(0, m.index + m[0].length))) {
           // Kept while a question is looked for, which says more than "waiting for you".
-          request = { question: oneLine(s), form: 'request', line: number };
+          request = ask(s, 'request', number);
         }
       }
     }
