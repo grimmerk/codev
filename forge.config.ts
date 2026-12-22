@@ -32,7 +32,9 @@ const config: ForgeConfig = {
     // The pill's native addon, for the notarized build only (never `mas`).
     // buildPath is Contents/Resources/app; signing comes after this hook.
     packageAfterCopy: async (_config, buildPath, _electronVersion, platform) => {
-      placePillAddon(platform, path.dirname(buildPath));
+      placePillAddon(platform, path.dirname(buildPath), () => {
+        execFileSync('sh', ['native/pill-no-activate/build.sh'], { stdio: 'inherit' });
+      });
     },
     generateAssets: async () => {
       fs.writeFileSync(

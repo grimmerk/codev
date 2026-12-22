@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compile pill_no_activate.mm (universal) into build/pill-no-activate.node.
-# Run by prebuild.sh for every packaged build; needs only clang (Xcode command
+# Run by forge.config.ts when it packages the notarized build; needs only clang (Xcode command
 # line tools) and the headers that come with node. Exits non-zero on failure.
 set -e
 cd "$(dirname "$0")"

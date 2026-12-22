@@ -31,21 +31,28 @@ describe('packaging', () => {
   it('puts the addon into the notarized build', () => {
     const built = path.join(dir, 'built.node');
     fs.writeFileSync(built, 'binary');
-    expect(placePillAddon('darwin', dir, built)).toBe(true);
-    expect(fs.readFileSync(path.join(dir, PILL_ADDON_FILE), 'utf-8')).toBe('binary');
+    const build = () => fs.writeFileSync(built, 'fresh binary');
+    expect(placePillAddon('darwin', dir, build, built)).toBe(true);
+    expect(fs.readFileSync(path.join(dir, PILL_ADDON_FILE), 'utf-8')).toBe('fresh binary');
   });
 
-  it('never puts it into the Mac App Store build, built or not', () => {
+  it('neither builds nor puts it into the Mac App Store build', () => {
     const built = path.join(dir, 'built.node');
     fs.writeFileSync(built, 'binary');
-    expect(placePillAddon('mas', dir, built)).toBe(false);
-    expect(placePillAddon('mas', dir, path.join(dir, 'missing'))).toBe(false);
+    let builds = 0;
+    expect(placePillAddon('mas', dir, () => builds++, built)).toBe(false);
+    expect(builds).toBe(0);
     expect(fs.existsSync(path.join(dir, PILL_ADDON_FILE))).toBe(false);
     expect(mayUsePillAddon('mas')).toBe(false);
   });
 
   it('refuses to package the notarized build without it', () => {
-    expect(() => placePillAddon('darwin', dir, path.join(dir, 'missing'))).toThrow(/missing.*build\.sh/);
+    const missing = path.join(dir, 'missing');
+    expect(() => placePillAddon('darwin', dir, () => undefined, missing)).toThrow(/is missing/);
+    const failed = () => {
+      throw new Error('clang++ failed');
+    };
+    expect(() => placePillAddon('darwin', dir, failed, missing)).toThrow(/clang/);
   });
 });
 
@@ -116,7 +123,7 @@ describe('createActivationGuard', () => {
     expect(logs).toHaveLength(2);
   });
 
-  // Built by `yarn make` (or native/pill-no-activate/build.sh), macOS only.
+  // Built when CodeV is packaged (or by native/pill-no-activate/build.sh), macOS only.
   it.skipIf(process.platform !== 'darwin' || !fs.existsSync(PILL_ADDON_BUILT))(
     'the built addon loads, and answers false to anything but a window handle',
     () => {

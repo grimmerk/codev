@@ -31,19 +31,21 @@ export const PILL_ADDON_BUILT = path.join('native', 'pill-no-activate', 'build',
 export const mayUsePillAddon = (platform: string): boolean => platform === 'darwin';
 
 /**
- * Packaging (forge's `packageAfterCopy`, before signing): put the addon into
- * Contents/Resources of a build that may have it. Throws when it was not
- * built, so that no release goes out without it by accident.
+ * Packaging (forge's `packageAfterCopy`, before signing): build the addon and
+ * put it into Contents/Resources, for a build that may have it. Throws when
+ * that fails, so that no release goes out without it by accident. `build`
+ * runs here, not in prebuild.sh, because `yarn package`, `make-x86` and
+ * `publish` do not run that script.
  */
 export const placePillAddon = (
   platform: string,
   resourcesDir: string,
+  build: () => void,
   built: string = PILL_ADDON_BUILT,
 ): boolean => {
   if (!mayUsePillAddon(platform)) return false;
-  if (!fs.existsSync(built)) {
-    throw new Error(`${built} is missing: run 'sh native/pill-no-activate/build.sh' (prebuild.sh does) before packaging`);
-  }
+  build();
+  if (!fs.existsSync(built)) throw new Error(`${built} is missing after its build`);
   fs.copyFileSync(built, path.join(resourcesDir, PILL_ADDON_FILE));
   return true;
 };
@@ -63,9 +65,10 @@ export interface PillAddonDeps {
 }
 
 const dlopen = (file: string): unknown => {
-  // Not `require`: webpack would try to bundle it.
+  // Not `require`: webpack would try to bundle it. The installed Node types
+  // do not have `process.dlopen`.
   const mod = { exports: {} };
-  process.dlopen(mod, file);
+  (process as unknown as { dlopen: (mod: object, file: string) => void }).dlopen(mod, file);
   return mod.exports;
 };
 
