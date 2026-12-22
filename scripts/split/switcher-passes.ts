@@ -115,16 +115,17 @@ export type GroupPrompt =
       [`${S}/SessionRowReply.tsx`]:
         'The last line of a Sessions row: what blocks it, a list’s captured recap, or the last reply.',
     },
-    context: {
-      name: 'rowContext',
-      type: 'SessionRowContext',
-      file: `${S}/session-row-context.ts`,
-      types: {
-        identityUi: 'ReturnType<typeof useSessionIdentityUi>',
-        checklist: 'Checklist<SessionListMember> | null',
-        jumpableMatches: 'Record<string, FullTextSessionMatch> | null',
-        backgroundPidOf: '(s: any) => number | undefined',
-        searchSnippets: 'Record<string, SearchHit>',
+    contexts: {
+      rowContext: {
+        type: 'SessionRowContext',
+        file: `${S}/session-row-context.ts`,
+        types: {
+          identityUi: 'ReturnType<typeof useSessionIdentityUi>',
+          checklist: 'Checklist<SessionListMember> | null',
+          jumpableMatches: 'Record<string, FullTextSessionMatch> | null',
+          backgroundPidOf: '(s: any) => number | undefined',
+          searchSnippets: 'Record<string, SearchHit>',
+        },
       },
     },
     units: [
@@ -134,7 +135,7 @@ export type GroupPrompt =
         name: 'SessionRow',
         doc: 'The row itself; `index` is its place in the rows on screen.',
         at: '<div data-session-index={index}',
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -142,7 +143,7 @@ export type GroupPrompt =
         name: 'SessionRowDot',
         doc: 'A fixed-width box, empty for a session that is not running.',
         at: '<div // The dot centres on the title line (20px)',
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -150,7 +151,7 @@ export type GroupPrompt =
         name: 'SessionRowTitle',
         doc: 'The project name stands in when the session has no title.',
         at: "<div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}> {sessionMarks.pins",
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -158,7 +159,7 @@ export type GroupPrompt =
         name: 'SessionRowBadges',
         doc: 'The two buttons are on the selected row only.',
         at: "<div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}> {index === selectedSessionIndex",
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -166,7 +167,7 @@ export type GroupPrompt =
         name: 'SessionRowPrompts',
         doc: 'Null when no prompt is to be shown, so there is no empty line.',
         at: '(() => { const promptLines = userPromptLines(',
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -174,7 +175,7 @@ export type GroupPrompt =
         name: 'SessionRowMatches',
         doc: 'Null outside a search, and when the row already shows its match.',
         at: '(() => { if (!isSearchingSessions) return null; // No main-side',
-        shared: true,
+        context: 'rowContext',
       },
       {
         kind: 'jsx',
@@ -182,7 +183,7 @@ export type GroupPrompt =
         name: 'SessionRowReply',
         doc: 'One line, or null.',
         at: '(() => { const blocked = session.isActive',
-        shared: true,
+        context: 'rowContext',
       },
     ],
   },
