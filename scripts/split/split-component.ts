@@ -634,7 +634,9 @@ const generate = async (
       }
       files.set(
         spec.file,
-        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${ctxParam}) => {\n${joined(u.statements, spec)}${mount}\n  return {\n${list(ret, '  ')}  };\n};\n`,
+        `${header(spec.purpose)}\n${await format(imports.join('\n'))}\n${ctxDecl}export const ${spec.name} = (${ctxParam}) => {\n${joined(u.statements, spec)}${mount}${
+          ret.length ? `\n  return {\n${list(ret, '  ')}  };\n` : ''
+        }};\n`,
       );
       const at = cutRange(text, find(spec.before))[0];
       const rest = readByRest.get(u) as string[];
@@ -646,7 +648,9 @@ const generate = async (
         ? `  const ${spec.as} = ${call};\n${
             rest.length ? `  const { ${rest.join(', ')} } = ${spec.as};\n` : ''
           }`
-        : `  const { ${rest.join(', ')} } = ${call};\n`;
+        : ret.length
+          ? `  const { ${rest.join(', ')} } = ${call};\n`
+          : `  ${call};\n`;
       edits.push({
         range: [at, at],
         to: `${await formatBody(lines)}${spec.blankAfter ? '\n' : ''}`,
