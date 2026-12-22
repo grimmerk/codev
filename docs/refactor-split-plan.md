@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 to 4b are done (§11.3 to §11.6); the names of phases 5 and 6 are proposals and those phases are **future work**:
+Later phases, one PR each. Phases 2 to 5a are done (§11.3 to §11.7); the names in the rest of phase 5 and in phase 6 are proposals:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -152,6 +152,7 @@ Later phases, one PR each. Phases 2 to 4b are done (§11.3 to §11.6); the names
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/SearchHelp.tsx` | The search-syntax help panel | 3573–3621 | Props only |
 | 4 (**done 2026-12-23**, §11.5) | `src/switcher/SessionRow.tsx` and one file per part of the row | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
 | 4b (**done 2026-12-23**, §11.6) | nine files: `SwitcherHeader.tsx`, `SessionSearchBox.tsx`, `SessionScopeChips.tsx`, `SessionNotices.tsx`, `ListViewHeader.tsx`, `SavedListsZone.tsx`, `PinnedHeader.tsx`, `group-headers.tsx`, `ProjectSelect.tsx` (all in `src/switcher/`) | The rest of the JSX: header, search box, chips, list zones, the Projects list | not in the first plan | Two context objects, for the search box and for the Projects list |
+| 5a (**done 2026-12-23**, §11.7) | `src/switcher/use-session-search.ts`, `use-session-enrichment.ts`, `use-session-statuses.ts`, `session-loader.ts` (+ tests) | The search state and the deep search, what transcripts say about a session, the dots, and reading the session list | not in the first plan | Declared before everything that reads them |
 | 5 | `src/switcher/use-session-marks.ts` | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
 | 5 | `src/switcher/use-session-lists.ts` | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5 | `src/switcher/use-live-report.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
@@ -479,6 +480,33 @@ The first plan stopped at the row. After it, `SwitcherApp` still held ~1,700 lin
 - `SessionScopeChips` and `SessionNotices` were several siblings in a row. They are wrapped in a fragment, so the DOM is the same.
 - `ProjectSelect` reads a variable called `ref`. React keeps that prop name for itself and would drop it without an error, so the engine refuses it as a prop; there it travels inside the context object.
 - The search box reads 40 names. That is a lot, but they are what a key press in the list can do, and they are now listed in one interface.
+
+### 11.7 Phase 5a (2026-12-23): search, enrichment, statuses, the loader
+
+`yarn split:switcher-ui data`. This phase is not in the first plan; it holds the state every later hook reads.
+
+| Function | File | What moved | Reads | Effects |
+| --- | --- | --- | --- | --- |
+| `useSessionSearchState` | `src/switcher/use-session-search.ts` | 7 `useState`, 9 `useRef` | nothing | 0 |
+| `useDeepSearch` | same | `scheduleDeepSearch`, the effect that filters the rows again | 29 names | 1 |
+| `useSessionEnrichment` | `src/switcher/use-session-enrichment.ts` | 7 `useState`, `applyEnrichment` | nothing | 0 |
+| `useSessionStatuses` | `src/switcher/use-session-statuses.ts` | 2 `useState`, 2 `useRef`, `applyStatuses` | nothing | 2 |
+| `createSessionLoader` | `src/switcher/session-loader.ts` | `fetchClaudeSessions` | 13 names | 0 |
+
+`src/switcher-ui.tsx`: 3,617 → 3,301 lines.
+
+**Which render's values each callback sees.** “First render” means the copy that the mount-once listeners took and keep for the window's life.
+
+| Callback | Lives | Before | After |
+| --- | --- | --- | --- |
+| `scheduleDeepSearch` | made in each render; the focus listener keeps the first render's | Reads refs and setters; its timeout calls `applyEnrichment`, which only calls setters with updaters | The same, from `ctx`. The refs and setters are the same objects in every render |
+| The refilter effect | runs after a render in which one of its 14 dependencies changed | `applySearchFilter` of that render | The same: `ctx` is built in that render, and the dependency list is unchanged |
+| `applyEnrichment` | made in each render; also called by promises started in earlier renders | Setters with updaters only | The same |
+| `applyStatuses` | made in each render; the two listeners keep the first render's | One ref, two setters | The same |
+| The minute timer | set once at mount, cleared at unmount | `rawStatusesRef` when it fires; a setter with an updater | The same |
+| `fetchClaudeSessions` | made in each render; the eight calls inside mount-once effects use the first render's | Rows, query and running state through refs when each answer lands; **`applySearchFilter` of the render it was made in**, so for those callers the first render's titles and branches | The same, on purpose: `ctx.applySearchFilter` is that render's. The refilter effect then filters with current values |
+
+**Hook order.** The state hooks gather `useState` / `useRef` calls that stood in several places, so React's slots are in another order than before. That is safe: the order only has to be the same in every render of one build, and each hook is called once, unconditionally, at a fixed place. Effects are different, because they run in the order they are declared. The engine follows the calls into the hooks and refuses a pass that would change that order.
 
 ## 12. Not covered / follow-ups
 
