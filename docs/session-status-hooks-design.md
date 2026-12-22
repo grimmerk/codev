@@ -450,13 +450,24 @@ Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environme
 
 | Requirement | How |
 |---|---|
-| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV. **Known issue, macOS 27:** a click on the pill can make CodeV the active app, because Electron's panel is not a real NSPanel (electron/electron#53889, open; its fix PR was closed unmerged). Seen 3 of 3 times on the first click after the pill appeared on 2026-12-22, then 0 of 16. The only known fix is the private `_setPreventsActivation:` called from native code; a JavaScript hand-back of the front app was tried in grimmerk/codev#279 and dropped (its pending state could outlive the click). Not fixed |
+| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV. **Known issue, macOS 27:** a click on the pill can make CodeV the active app, because Electron's panel is not a real NSPanel (electron/electron#53889, open; its fix PR was closed unmerged). Not fixed; what was tried is below the table |
 | Not in the Dock, ⌘-Tab or Mission Control | a panel; `hiddenInMissionControl: true`; `skipTaskbar` |
 | Above other windows, on every Space | `setAlwaysOnTop(true, 'status')` (the menu bar's level); `setVisibleOnAllWorkspaces(true, …)` |
 | Shown over full-screen apps | `visibleOnFullScreen: true`. Decided yes: a full-screen terminal or editor is where a session waiting in another terminal goes unnoticed, which is the pill's whole purpose. It covers a strip at the top centre of a full-screen app only while something waits. `skipTransformProcessType: true`, because without it Electron hides the Dock icon to get there, which would change the normal app mode |
 | Ignores the mouse outside the pill | the window (420 × 210, room for a five-row list) calls `setIgnoreMouseEvents(true, { forward: true })`; the page reports when the pointer enters and leaves the pill or its list, and main turns mouse input on and off accordingly |
 | Follows display changes | repositioned on `display-added`, `display-removed` and `display-metrics-changed` |
 | Text is never markup | the page builds text nodes only (titles and the program's line come from transcripts and terminals) |
+
+**The macOS 27 activation, what was tried.** Measured on macOS 27.0.1 with Electron 41.1.0 on 2026-12-23: a minimal app with the pill window's exact options and real (HID-level) clicks, counting only clicks made while another app was in front.
+
+| Variant | Clicks that activated the app |
+|---|---|
+| As shipped: `hide()`, then `showInactive()` for each appearance | 3 of 3 |
+| Never hidden: the window stays ordered in, at opacity 0 and with the mouse ignored while there is nothing to show | 5 of 5, also the second and third click on a window that had been up all along |
+| The style mask set again after creation (`setClosable` off and on, which goes through Electron's `setStyleMask:`), hidden or never hidden | 2 of 2 |
+| Native: `-[NSWindow _setPreventsActivation:YES]` once after creation | 0 of 4; every click reached the page |
+
+So it is not only the first click after the pill appears. The "0 of 16" noted on 2026-12-22 probably counted clicks made while CodeV was already the active app, when there is nothing left to activate. A JavaScript hand-back of the front app was tried in grimmerk/codev#279 and dropped (its pending state could outlive the click). What works is the native call: private AppKit, so it needs a `respondsToSelector:` guard and may stop working in any macOS release, in which case the pill is back to today's behaviour. Not built.
 
 **Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill always goes on the main display (the one with the menu bar, `screen.getPrimaryDisplay()`), and is drawn notch-style when that display is a built-in one whose menu bar is 30 pt or taller; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Until grimmerk/codev#245 it preferred a notched built-in display even when an external monitor was main, which put it on the screen the user was not looking at; now a notched built-in display gets the pill only while it is the main display. (Measured before that change in a test instance on a 16-inch MacBook Pro, built-in 1710 × 1107 at the left of a 4K main display: the window landed centred on the built-in display at y = 157, right under its 38 pt menu bar — the placement maths is unchanged, only the choice of display.)
 
