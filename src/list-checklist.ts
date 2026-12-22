@@ -152,8 +152,9 @@ export const openButtonState = (
 };
 
 /** The restart switch's text, counting the loops of the ticked members. */
-export const loopSwitchLabel = (c: Pick<Checklist<Member>, 'loopIds'>): string =>
-  `⟳ restart ${loopsWord(c.loopIds.length)}`;
+export const loopSwitchLabel = (
+  c: Pick<Checklist<Member>, 'loopIds'>,
+): string => `⟳ restart ${loopsWord(c.loopIds.length)}`;
 
 /** Tooltip of a row's ⟳ mark. */
 export const loopMarkTip = (loop: MemberLoop, now: number): string => {
@@ -162,9 +163,11 @@ export const loopMarkTip = (loop: MemberLoop, now: number): string => {
       ? `due ${formatRelativeTime(loop.dueAt)}`
       : `due in ${Math.max(1, Math.round((loop.dueAt - now) / 60000))}m`;
   const then = {
-    offered: '⟳ restart loops, above, starts it again when this member is opened.',
+    offered:
+      '⟳ restart loops, above, starts it again when this member is opened.',
     old: 'Due over a week ago, so it is not offered for a restart: open the session and paste the command to run it.',
-    'resume-scheduled': 'quiet-guard resumes this session by itself, so its loop is not restarted here.',
+    'resume-scheduled':
+      'quiet-guard resumes this session by itself, so its loop is not restarted here.',
   }[loop.restart];
   const command = loop.command.replace(/\s+/g, ' ');
   return [
@@ -194,8 +197,12 @@ export const openResultNotice = (r: {
   return [
     `Opened ${r.opened.length}`,
     skipped.length > 0 ? `skipped ${skipped.length} (${why(skipped)})` : '',
-    loopsRestarted.length > 0 ? `restarted ${loopsWord(loopsRestarted.length)}` : '',
-    loopsLeft.length > 0 ? `${loopsWord(loopsLeft.length)} not restarted (${why(loopsLeft)})` : '',
+    loopsRestarted.length > 0
+      ? `restarted ${loopsWord(loopsRestarted.length)}`
+      : '',
+    loopsLeft.length > 0
+      ? `${loopsWord(loopsLeft.length)} not restarted (${why(loopsLeft)})`
+      : '',
   ]
     .filter(Boolean)
     .join(', ');

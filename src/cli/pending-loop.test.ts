@@ -28,12 +28,19 @@ const prompt = (min: number, turnOrigin = 'human', text = 'hi'): Rec => ({
   turnOrigin,
   message: { role: 'user', content: text },
 });
-const fired = (min: number): Rec => ({ ...prompt(min, 'scheduled', '/watch run'), isMeta: true });
+const fired = (min: number): Rec => ({
+  ...prompt(min, 'scheduled', '/watch run'),
+  isMeta: true,
+});
 const reply = (min: number, stop = 'end_turn'): Rec => ({
   type: 'assistant',
   isSidechain: false,
   timestamp: at(min),
-  message: { role: 'assistant', stop_reason: stop, content: [{ type: 'text', text: 'ok' }] },
+  message: {
+    role: 'assistant',
+    stop_reason: stop,
+    content: [{ type: 'text', text: 'ok' }],
+  },
 });
 const apiError = (min: number): Rec => ({
   type: 'assistant',
@@ -41,7 +48,11 @@ const apiError = (min: number): Rec => ({
   timestamp: at(min),
   isApiErrorMessage: true,
   apiError: 'usage_limit_reached',
-  message: { role: 'assistant', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'limit' }] },
+  message: {
+    role: 'assistant',
+    stop_reason: 'stop_sequence',
+    content: [{ type: 'text', text: 'limit' }],
+  },
 });
 let n = 0;
 const call = (min: number, name: string, input: Rec): Rec => ({
@@ -71,8 +82,17 @@ const result = (min: number, detail: unknown, isError?: boolean): Rec => ({
   },
 });
 /** A wake-up armed at `min`, due `delay` minutes later. */
-const wake = (min: number, delay = 10, p = '/loop /watch run', more: Rec = {}): Rec[] => [
-  call(min, 'ScheduleWakeup', { delaySeconds: delay * 60, prompt: p, reason: 'r' }),
+const wake = (
+  min: number,
+  delay = 10,
+  p = '/loop /watch run',
+  more: Rec = {},
+): Rec[] => [
+  call(min, 'ScheduleWakeup', {
+    delaySeconds: delay * 60,
+    prompt: p,
+    reason: 'r',
+  }),
   result(min, {
     scheduledFor: T0 + (min + delay) * 60000,
     clampedDelaySeconds: delay * 60,
@@ -82,9 +102,17 @@ const wake = (min: number, delay = 10, p = '/loop /watch run', more: Rec = {}): 
 ];
 /** A refused one, as a PreToolUse hook's deny is recorded. */
 const refused = (min: number): Rec[] => [
-  call(min, 'ScheduleWakeup', { delaySeconds: 3600, prompt: '/loop /watch run', reason: 'r' }),
+  call(min, 'ScheduleWakeup', {
+    delaySeconds: 3600,
+    prompt: '/loop /watch run',
+    reason: 'r',
+  }),
   {
-    ...result(min, 'Error: PreToolUse:ScheduleWakeup hook error: quiet-guard: quiet hours', true),
+    ...result(
+      min,
+      'Error: PreToolUse:ScheduleWakeup hook error: quiet-guard: quiet hours',
+      true,
+    ),
     toolDenialKind: 'permission-rule',
   },
 ];
@@ -94,7 +122,8 @@ const read = (recs: Rec[]): PendingLoop | null => {
   for (const r of [...recs].reverse()) if (v.visit(JSON.stringify(r))) break;
   return v.result();
 };
-const reasonOf = (...recs: (Rec | Rec[])[]) => read(recs.flat())?.reason ?? null;
+const reasonOf = (...recs: (Rec | Rec[])[]) =>
+  read(recs.flat())?.reason ?? null;
 
 describe('the pending-loop rule', () => {
   it('a wake-up that came due after the last record died with its process', () => {
@@ -107,22 +136,28 @@ describe('the pending-loop rule', () => {
   });
 
   it('follows the loop to its last wake-up', () => {
-    expect(read([...wake(0), fired(10), ...wake(11, 20), reply(11)])?.dueAt).toBe(T0 + 31 * 60000);
+    expect(
+      read([...wake(0), fired(10), ...wake(11, 20), reply(11)])?.dueAt,
+    ).toBe(T0 + 31 * 60000);
   });
 
   it('a woken turn that hit an API error leaves the loop pending', () => {
-    expect(reasonOf(wake(0), reply(0), fired(10), apiError(10))).toBe('wake-failed:usage_limit_reached');
+    expect(reasonOf(wake(0), reply(0), fired(10), apiError(10))).toBe(
+      'wake-failed:usage_limit_reached',
+    );
     // … also halfway through, and when later attempts fail too.
-    expect(reasonOf(wake(0), fired(10), reply(11, 'tool_use'), apiError(12))).toBe(
-      'wake-failed:usage_limit_reached',
-    );
-    expect(reasonOf(wake(0), fired(10), apiError(10), prompt(300), apiError(300))).toBe(
-      'wake-failed:usage_limit_reached',
-    );
+    expect(
+      reasonOf(wake(0), fired(10), reply(11, 'tool_use'), apiError(12)),
+    ).toBe('wake-failed:usage_limit_reached');
+    expect(
+      reasonOf(wake(0), fired(10), apiError(10), prompt(300), apiError(300)),
+    ).toBe('wake-failed:usage_limit_reached');
   });
 
   it('with the shortest delay, the arming turn is not taken for the woken one', () => {
-    expect(reasonOf(wake(0, 1), reply(0.1), fired(1), apiError(1))).toBe('wake-failed:usage_limit_reached');
+    expect(reasonOf(wake(0, 1), reply(0.1), fired(1), apiError(1))).toBe(
+      'wake-failed:usage_limit_reached',
+    );
   });
 
   it('a loop somebody ended is not pending', () => {
@@ -136,7 +171,9 @@ describe('the pending-loop rule', () => {
     // Somebody moved on after it was due.
     expect(reasonOf(wake(0), reply(0), prompt(60), reply(61))).toBeNull();
     // … and only that later prompt ran into the limit: the loop itself had finished.
-    expect(reasonOf(wake(0), fired(10), reply(11), prompt(900), apiError(900))).toBeNull();
+    expect(
+      reasonOf(wake(0), fired(10), reply(11), prompt(900), apiError(900)),
+    ).toBeNull();
   });
 
   it('a prompt while the loop waited does not end it', () => {
@@ -148,14 +185,23 @@ describe('the pending-loop rule', () => {
     // The loop had fired and then was not allowed to go on: it ended there.
     expect(reasonOf(wake(0), fired(10), refused(11), reply(11))).toBeNull();
     // Refused while an earlier wake-up was still waiting: that one died.
-    expect(read([...wake(0, 30), prompt(5), ...refused(6), reply(6)])?.dueAt).toBe(T0 + 30 * 60000);
+    expect(
+      read([...wake(0, 30), prompt(5), ...refused(6), reply(6)])?.dueAt,
+    ).toBe(T0 + 30 * 60000);
   });
 
   it('leaves out what Claude Code restores, subagents, and wake-ups outside a loop', () => {
-    const cron = [call(2, 'CronCreate', { cron: '7,37 * * * *', prompt: 'x' }), result(2, {})];
+    const cron = [
+      call(2, 'CronCreate', { cron: '7,37 * * * *', prompt: 'x' }),
+      result(2, {}),
+    ];
     expect(reasonOf(wake(0), cron)).toBeNull();
-    expect(reasonOf(wake(0).map((r) => ({ ...r, isSidechain: true })))).toBeNull();
-    expect(reasonOf(wake(0, 10, 'look again', { outsideLoop: true }))).toBeNull();
+    expect(
+      reasonOf(wake(0).map((r) => ({ ...r, isSidechain: true }))),
+    ).toBeNull();
+    expect(
+      reasonOf(wake(0, 10, 'look again', { outsideLoop: true })),
+    ).toBeNull();
   });
 
   it('is due when Claude Code said it would be, not after the delay asked for', () => {
@@ -164,28 +210,37 @@ describe('the pending-loop rule', () => {
   });
 
   it('uses the delay asked for when the result does not say when', () => {
-    expect(read([call(0, 'ScheduleWakeup', { delaySeconds: 600, prompt: '/loop x' })])?.dueAt).toBe(
-      T0 + 600000,
-    );
+    expect(
+      read([
+        call(0, 'ScheduleWakeup', { delaySeconds: 600, prompt: '/loop x' }),
+      ])?.dueAt,
+    ).toBe(T0 + 600000);
   });
 
   it('stops reading once an older wake-up could no longer be pending', () => {
     const v = createLoopVisitor();
-    const lines = [reply(301), prompt(300), reply(181), reply(179)].map((r) => JSON.stringify(r));
+    const lines = [reply(301), prompt(300), reply(181), reply(179)].map((r) =>
+      JSON.stringify(r),
+    );
     expect(lines.map((l) => v.visit(l))).toEqual([false, false, false, true]);
     // After a failed reply it must go on: the wake-up that failed can be older.
     const w = createLoopVisitor();
     expect(
-      [apiError(301), prompt(300), reply(181, 'tool_use'), reply(10, 'tool_use')].some((r) =>
-        w.visit(JSON.stringify(r)),
-      ),
+      [
+        apiError(301),
+        prompt(300),
+        reply(181, 'tool_use'),
+        reply(10, 'tool_use'),
+      ].some((r) => w.visit(JSON.stringify(r))),
     ).toBe(false);
   });
 });
 
 describe('loopCommand', () => {
   it('gives the command back as it was typed, line breaks included', () => {
-    expect(loopCommand('/loop 10m a "b"\nit\'s $HOME')).toBe('/loop 10m a "b"\nit\'s $HOME');
+    expect(loopCommand('/loop 10m a "b"\nit\'s $HOME')).toBe(
+      '/loop 10m a "b"\nit\'s $HOME',
+    );
     expect(loopCommand('/watch run')).toBe('/loop /watch run');
     expect(loopCommand('/loopback check')).toBe('/loop /loopback check');
     expect(loopCommand('<<autonomous-loop-dynamic>>')).toBe('/loop');
@@ -199,16 +254,25 @@ describe('restartPrompt', () => {
     expect(first).toMatch(/^\/loop 2 checks\nof "x"\n\n\(Restarted by CodeV /);
     // The model may hand the note on as part of the next wake-up's prompt.
     expect(loopCommand(first)).toBe('/loop 2 checks\nof "x"');
-    expect(loopCommand(first.replace('/loop ', ''))).toBe('/loop 2 checks\nof "x"');
+    expect(loopCommand(first.replace('/loop ', ''))).toBe(
+      '/loop 2 checks\nof "x"',
+    );
   });
 
   it('gives a bare /loop no text, which would become its task', () => {
-    expect(restartPrompt(loopCommand('<<autonomous-loop-dynamic>>'))).toBe('/loop');
+    expect(restartPrompt(loopCommand('<<autonomous-loop-dynamic>>'))).toBe(
+      '/loop',
+    );
   });
 });
 
 describe('loopState', () => {
-  const loop = { reason: 'died-before-wake', command: '/loop x', armedAt: 1000, dueAt: 2000 };
+  const loop = {
+    reason: 'died-before-wake',
+    command: '/loop x',
+    armedAt: 1000,
+    dueAt: 2000,
+  };
   const none = new Set<string>();
   it('is alive only when the running process armed the wake-up', () => {
     expect(loopState(loop, 's', null, none)).toBe('pending');
@@ -217,7 +281,14 @@ describe('loopState', () => {
     expect(loopState(loop, 's', { startedAt: 0 }, none)).toBe('waiting');
   });
   it('a failed wake-up is pending although the process still runs', () => {
-    expect(loopState({ ...loop, reason: 'wake-failed:x' }, 's', { startedAt: 900 }, none)).toBe('pending');
+    expect(
+      loopState(
+        { ...loop, reason: 'wake-failed:x' },
+        's',
+        { startedAt: 900 },
+        none,
+      ),
+    ).toBe('pending');
   });
   it('a session quiet-guard will resume is left to it', () => {
     expect(loopState(loop, 's', null, new Set(['s']))).toBe('resume-scheduled');
@@ -238,7 +309,10 @@ describe('on disk', () => {
 
   it('readPendingLoop reads across chunks, and answers null for no file', () => {
     const f = path.join(tmp, 't.jsonl');
-    fs.writeFileSync(f, [...wake(0), reply(0)].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    fs.writeFileSync(
+      f,
+      [...wake(0), reply(0)].map((r) => JSON.stringify(r)).join('\n') + '\n',
+    );
     expect(readPendingLoop(f, 64)?.reason).toBe('died-before-wake');
     expect(readPendingLoop(path.join(tmp, 'gone.jsonl'))).toBeNull();
   });
@@ -250,8 +324,16 @@ describe('on disk', () => {
       fs.writeFileSync(
         path.join(tmp, state, `${id}.json`),
         JSON.stringify({
-          v: 1, id, target: 'claude:x', text: 't', dueAt: at(1), createdAt: at(0), creator: 'c',
-          cwd: '/', noReply: true, sender: { kind: 'terminal', name: 'n', replyTo: null },
+          v: 1,
+          id,
+          target: 'claude:x',
+          text: 't',
+          dueAt: at(1),
+          createdAt: at(0),
+          creator: 'c',
+          cwd: '/',
+          noReply: true,
+          sender: { kind: 'terminal', name: 'n', replyTo: null },
           ...(key ? { key } : {}),
         }),
       );

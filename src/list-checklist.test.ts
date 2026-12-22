@@ -184,7 +184,12 @@ describe('openSetKey', () => {
 describe('restarting loops', () => {
   it('counts the ticked members that can open and have a loop to restart', () => {
     const c = buildChecklist(
-      facts({ loops: ['a', 'b', 'c', 'd'], running: ['a'], expired: ['b'], unticked: ['c'] }),
+      facts({
+        loops: ['a', 'b', 'c', 'd'],
+        running: ['a'],
+        expired: ['b'],
+        unticked: ['c'],
+      }),
     );
     expect(c.loopIds).toEqual(['d']);
     expect(loopSwitchLabel(c)).toBe('⟳ restart 1 loop');
@@ -194,8 +199,12 @@ describe('restarting loops', () => {
     const unticked = buildChecklist(facts({ loops: ['a'], unticked: ['a'] }));
     expect(unticked).toMatchObject({ anyLoop: true, loopIds: [] });
     // Neither of these can be reopened with its loop, ticked or not.
-    expect(buildChecklist(facts({ loops: ['a'], running: ['a'] })).anyLoop).toBe(false);
-    expect(buildChecklist(facts({ loops: ['a'], expired: ['a'] })).anyLoop).toBe(false);
+    expect(
+      buildChecklist(facts({ loops: ['a'], running: ['a'] })).anyLoop,
+    ).toBe(false);
+    expect(
+      buildChecklist(facts({ loops: ['a'], expired: ['a'] })).anyLoop,
+    ).toBe(false);
   });
 
   it('a first press does not cover loops asked for, or found, after it', () => {
@@ -224,21 +233,37 @@ describe('restarting loops', () => {
     };
     expect(loopMarkTip(loop, now)).toContain('(due 3h ago)');
     expect(loopMarkTip(loop, now)).toMatch(/\n\/loop check the build$/);
-    expect(loopMarkTip({ ...loop, dueAt: now + 20 * 60000 }, now)).toContain('(due in 20m)');
-    expect(loopMarkTip({ ...loop, restart: 'old' }, now)).toContain('not offered');
-    expect(loopMarkTip({ ...loop, restart: 'resume-scheduled' }, now)).toContain('quiet-guard');
+    expect(loopMarkTip({ ...loop, dueAt: now + 20 * 60000 }, now)).toContain(
+      '(due in 20m)',
+    );
+    expect(loopMarkTip({ ...loop, restart: 'old' }, now)).toContain(
+      'not offered',
+    );
+    expect(
+      loopMarkTip({ ...loop, restart: 'resume-scheduled' }, now),
+    ).toContain('quiet-guard');
   });
 });
 
 describe('openResultNotice', () => {
   it('is silent when everything asked for happened', () => {
     expect(
-      openResultNotice({ opened: ['a'], skipped: [], loopsRestarted: ['a'], loopsLeft: [] }),
+      openResultNotice({
+        opened: ['a'],
+        skipped: [],
+        loopsRestarted: ['a'],
+        loopsLeft: [],
+      }),
     ).toBeNull();
   });
   it('says that a loop asked for was not started, also when nothing was skipped', () => {
     expect(
-      openResultNotice({ opened: ['a'], skipped: [], loopsRestarted: [], loopsLeft: [{ reason: 'x' }] }),
+      openResultNotice({
+        opened: ['a'],
+        skipped: [],
+        loopsRestarted: [],
+        loopsLeft: [{ reason: 'x' }],
+      }),
     ).toBe('Opened 1, 1 loop not restarted (1 x)');
   });
   it('counts skips and loops by reason', () => {

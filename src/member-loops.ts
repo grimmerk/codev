@@ -47,12 +47,17 @@ export const stoppedLoopOf = (
 ): MemberLoop | null => {
   const loop = transcript ? readPendingLoop(transcript) : null;
   if (!loop) return null;
-  const scheduled = loopState(loop, sessionId, null, resumeScheduled) === 'resume-scheduled';
+  const scheduled =
+    loopState(loop, sessionId, null, resumeScheduled) === 'resume-scheduled';
   return {
     command: loop.command,
     reason: describeLoopReason(loop.reason),
     dueAt: loop.dueAt,
-    restart: scheduled ? 'resume-scheduled' : isOldLoop(loop, now) ? 'old' : 'offered',
+    restart: scheduled
+      ? 'resume-scheduled'
+      : isOldLoop(loop, now)
+        ? 'old'
+        : 'offered',
   };
 };
 
@@ -68,10 +73,12 @@ export const loopLaunch = (
 ): { prompt: string } | { left: string } => {
   if (!loop) return { left: 'no longer stopped' };
   if (loop.restart === 'old') return { left: 'due over a week ago' };
-  if (loop.restart === 'resume-scheduled') return { left: 'quiet-guard resumes it' };
+  if (loop.restart === 'resume-scheduled')
+    return { left: 'quiet-guard resumes it' };
   if (!route.background) {
     if (route.inDesktop) return { left: 'Claude Desktop takes no command' };
-    if (route.terminalApp === 'vscode') return { left: 'VS Code takes no command' };
+    if (route.terminalApp === 'vscode')
+      return { left: 'VS Code takes no command' };
   }
   return { prompt: restartPrompt(loop.command) };
 };

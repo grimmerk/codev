@@ -69,8 +69,12 @@ const RESTART_NOTE =
 
 /** The command that starts the loop again, from the wake-up's own prompt. Pure. */
 export const loopCommand = (prompt: unknown): string => {
-  const p = (typeof prompt === 'string' ? prompt : '').split(RESTART_NOTE).join('').trim();
-  if (!p || p === '<<autonomous-loop-dynamic>>' || p === '<<autonomous-loop>>') return '/loop';
+  const p = (typeof prompt === 'string' ? prompt : '')
+    .split(RESTART_NOTE)
+    .join('')
+    .trim();
+  if (!p || p === '<<autonomous-loop-dynamic>>' || p === '<<autonomous-loop>>')
+    return '/loop';
   return /^\/loop(\s|$)/.test(p) ? p : `/loop ${p}`;
 };
 
@@ -106,7 +110,8 @@ export const createLoopVisitor = () => {
   const settle = (call: Json, armedAt: number): boolean => {
     const input = call.input ?? {};
     const detail = results.get(call.id)?.detail;
-    if (input.stop || detail?.stopped || detail?.outsideLoop === true) return true;
+    if (input.stop || detail?.stopped || detail?.outsideLoop === true)
+      return true;
     // What Claude Code answered it had scheduled, else the delay asked for.
     const dueAt =
       typeof detail?.scheduledFor === 'number' && detail.scheduledFor > 0
@@ -122,7 +127,8 @@ export const createLoopVisitor = () => {
   };
 
   const visit = (line: string): boolean => {
-    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return false;
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"'))
+      return false;
     let r: Json;
     try {
       r = JSON.parse(line);
@@ -137,7 +143,10 @@ export const createLoopVisitor = () => {
     if (r.type === 'user') {
       const answers = parts.filter((x) => x?.type === 'tool_result');
       for (const x of answers) {
-        results.set(x.tool_use_id, { refused: x.is_error === true, detail: r.toolUseResult });
+        results.set(x.tool_use_id, {
+          refused: x.is_error === true,
+          detail: r.toolUseResult,
+        });
       }
       if (answers.length === 0) {
         newestPrompt = Math.max(newestPrompt, at);
@@ -145,14 +154,24 @@ export const createLoopVisitor = () => {
       }
     } else if (r.type === 'assistant') {
       if (lastError === undefined) {
-        lastError = r.isApiErrorMessage ? String(r.apiError || r.error || 'unknown') : null;
+        lastError = r.isApiErrorMessage
+          ? String(r.apiError || r.error || 'unknown')
+          : null;
       }
-      if (!r.isApiErrorMessage && !sawWakePrompt && r.message?.stop_reason === 'end_turn') {
+      if (
+        !r.isApiErrorMessage &&
+        !sawWakePrompt &&
+        r.message?.stop_reason === 'end_turn'
+      ) {
         completedAt = Math.max(completedAt, at);
       }
       for (let i = parts.length - 1; i >= 0; i--) {
         const x = parts[i];
-        if (x?.type !== 'tool_use' || (x.name !== 'ScheduleWakeup' && x.name !== 'CronCreate')) continue;
+        if (
+          x?.type !== 'tool_use' ||
+          (x.name !== 'ScheduleWakeup' && x.name !== 'CronCreate')
+        )
+          continue;
         if (results.get(x.id)?.refused) continue;
         return x.name === 'CronCreate' ? true : settle(x, at);
       }
@@ -167,7 +186,10 @@ export const createLoopVisitor = () => {
 };
 
 /** The loop this transcript ends with, dead or still waiting; null when there is none. */
-export const readPendingLoop = (file: string, chunkBytes?: number): PendingLoop | null => {
+export const readPendingLoop = (
+  file: string,
+  chunkBytes?: number,
+): PendingLoop | null => {
   const v = createLoopVisitor();
   try {
     scanLinesBackward(file, v.visit, chunkBytes);
@@ -199,7 +221,11 @@ export const loopState = (
   resumeScheduled: ReadonlySet<string>,
 ): LoopState => {
   if (resumeScheduled.has(sessionId)) return 'resume-scheduled';
-  if (live && loop.reason === 'died-before-wake' && loop.armedAt >= live.startedAt) {
+  if (
+    live &&
+    loop.reason === 'died-before-wake' &&
+    loop.armedAt >= live.startedAt
+  ) {
     return 'waiting';
   }
   return 'pending';
@@ -216,8 +242,10 @@ export const scheduledResumes = (scheduleDir: string): Set<string> =>
       .map((k) => k.slice(RESUME_KEY.length)),
   );
 
-export const isOldLoop = (loop: Pick<PendingLoop, 'dueAt'>, now: number): boolean =>
-  now - loop.dueAt > OLD_LOOP_MS;
+export const isOldLoop = (
+  loop: Pick<PendingLoop, 'dueAt'>,
+  now: number,
+): boolean => now - loop.dueAt > OLD_LOOP_MS;
 
 /** `the usage limit was reached`-style wording for a reason. Pure. */
 export const describeLoopReason = (reason: string): string =>
