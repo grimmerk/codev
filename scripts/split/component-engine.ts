@@ -19,6 +19,7 @@
  *    component: following the calls into the new hooks must meet the effects
  *    in the original order. `useState` / `useRef` have no order of their own
  *    beyond being called unconditionally, so a hook may gather them.
+ *  - A call stands after the declaration of every name it passes.
  *  - The written source must be exactly the original with each range replaced
  *    by its generated call; `--verify <ref>` re-derives all of it from <ref>.
  */
@@ -414,7 +415,11 @@ const typeTextOf = (
   name: string,
   at: ts.Node,
 ): string => {
-  const given = u.types?.[name];
+  // `x: T` given also says what `setX` is.
+  const state = /^set([A-Z])(.*)/.exec(name);
+  const held = state && u.types?.[state[1].toLowerCase() + state[2]];
+  const given =
+    u.types?.[name] ?? (held && `Dispatch<SetStateAction<${held}>>`);
   if (given) return given;
   const sym = c.checker
     .getSymbolsInScope(at, ts.SymbolFlags.Value)
@@ -433,7 +438,36 @@ const typeTextOf = (
       ts.TypeFormatFlags.WriteArrowStyleSignature,
   );
   // An optional member may be left out; that says it already.
-  return text.replace(/(\?: [^;{}]*?) \| undefined;/g, '$1;');
+  return withoutOptionalUndefined(text).replace(
+    /\bTimeout\b/g,
+    'ReturnType<typeof setTimeout>',
+  );
+};
+
+/** `a?: X | undefined` → `a?: X`, at any depth. */
+const withoutOptionalUndefined = (text: string): string => {
+  const head = 'type _ = ';
+  const src = `${head}${text};`;
+  const sf = ts.createSourceFile('t.ts', src, ts.ScriptTarget.Latest, true);
+  const cuts: [number, number][] = [];
+  const walk = (n: ts.Node) => {
+    if (
+      (ts.isPropertySignature(n) || ts.isParameter(n)) &&
+      n.questionToken &&
+      n.type &&
+      ts.isUnionTypeNode(n.type)
+    ) {
+      const last = n.type.types[n.type.types.length - 1];
+      if (last.kind === ts.SyntaxKind.UndefinedKeyword)
+        cuts.push([n.type.types[n.type.types.length - 2].end, last.end]);
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  let out = src;
+  for (const [a, b] of cuts.sort((x, y) => y[0] - x[0]))
+    out = out.slice(0, a) + out.slice(b);
+  return out.slice(head.length, -1);
 };
 
 // --- text ------------------------------------------------------------------
@@ -885,6 +919,23 @@ const planEffectBody = async (
   };
 };
 
+/**
+ * A call gets its context when it runs, so every name in it must be declared
+ * by then. Inline, a closure could name a `const` declared further down.
+ */
+const checkDeclaredBefore = (c: Ctx, planned: Planned[]) => {
+  const at = new Map<string, number>();
+  for (const s of c.body.statements)
+    for (const n of boundNames(s)) at.set(n, s.pos);
+  for (const p of planned)
+    if (p.callPos >= 0) for (const n of p.returns) at.set(n, p.callPos);
+  for (const p of planned)
+    if (p.callPos >= 0)
+      for (const [n] of p.captured)
+        if ((at.get(n) ?? -1) > p.callPos)
+          fail(`${p.unit.name}: is called before ${n} is declared`);
+};
+
 /** Effects met in the new component, hooks followed, must be in the old order. */
 const checkEffectOrder = (c: Ctx, planned: Planned[]) => {
   const movedPos = new Set(planned.flatMap((p) => p.effects));
@@ -947,6 +998,7 @@ const plan = async (c: Ctx, pass: Pass): Promise<Planned[]> => {
         `${cuts[i].who} overlaps ${cuts[i - 1].who}: put them in two passes`,
       );
   checkEffectOrder(c, out);
+  checkDeclaredBefore(c, out);
   return out;
 };
 
@@ -991,7 +1043,11 @@ const typeNames = (text: string): Set<string> => {
     if (ts.isTypeParameterDeclaration(n)) own.add(n.name.text);
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName))
       out.add(n.typeName.text);
-    if (ts.isTypeQueryNode(n) && ts.isIdentifier(n.exprName))
+    if (
+      ts.isTypeQueryNode(n) &&
+      ts.isIdentifier(n.exprName) &&
+      n.exprName.text !== 'setTimeout'
+    )
       out.add(n.exprName.text);
     ts.forEachChild(n, walk);
   };

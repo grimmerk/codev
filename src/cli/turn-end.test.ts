@@ -1,0 +1,212 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { readTurnEnd } from './turn-end';
+
+// Record shapes follow real transcripts (Claude Code 2.1.356); values are invented.
+const AT = '2026-12-22T10:00:00.000Z';
+const user = (content: unknown, extra: object = {}) => ({
+  type: 'user',
+  isSidechain: false,
+  timestamp: '2026-12-22T09:00:00.000Z',
+  message: { role: 'user', content },
+  ...extra,
+});
+const typed = (text: string) =>
+  user(text, { turnOrigin: 'human', promptSource: 'typed' });
+const said = (text: string, id = 'm1', extra: object = {}) => ({
+  type: 'assistant',
+  isSidechain: false,
+  timestamp: AT,
+  entrypoint: 'cli',
+  message: {
+    id,
+    role: 'assistant',
+    model: 'claude-x',
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text }],
+  },
+  ...extra,
+});
+const called = (name: string, input: object) => ({
+  type: 'assistant',
+  isSidechain: false,
+  timestamp: AT,
+  entrypoint: 'cli',
+  message: {
+    id: 'm2',
+    role: 'assistant',
+    stop_reason: 'tool_use',
+    content: [{ type: 'tool_use', id: 't1', name, input }],
+  },
+});
+
+let dir: string;
+beforeAll(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-turn-'));
+});
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+const end = (...records: object[]) => {
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(
+    file,
+    records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+  );
+  return readTurnEnd(file);
+};
+
+describe('readTurnEnd', () => {
+  it('the last message, all of it and nothing before it', () => {
+    expect(
+      end(
+        typed('go'),
+        said('looking', 'm0'),
+        user([{ type: 'tool_result', tool_use_id: 't0' }]),
+        said('part one'),
+        said('part two'),
+        {
+          type: 'last-prompt',
+          sessionId: 'x',
+        },
+      ),
+    ).toEqual({
+      kind: 'text',
+      text: 'part one\n\npart two',
+      at: Date.parse(AT),
+      entrypoint: 'cli',
+    });
+  });
+
+  it('a command typed after it, or a reminder, does not answer it', () => {
+    for (const r of [
+      user('<command-name>/effort</command-name>'),
+      user('<local-command-stdout>Set effort to low</local-command-stdout>'),
+      user('<bash-input>ls</bash-input>'),
+      user('<system-reminder>date changed</system-reminder>', { isMeta: true }),
+      user('<system-reminder>date changed</system-reminder>'),
+    ]) {
+      expect(end(said('keep it?'), r)?.kind).toBe('text');
+    }
+  });
+
+  it('a prompt after it does: typed, from another session, or scheduled', () => {
+    for (const r of [
+      typed('yes'),
+      user('hello from a session', {
+        isMeta: true,
+        turnOrigin: 'peer',
+        promptSource: 'system',
+      }),
+      user('<command-message>loop</command-message>', {
+        turnOrigin: 'scheduled',
+      }),
+      user('<command-message>review</command-message>', {
+        turnOrigin: 'human',
+      }),
+      user('[Request interrupted by user]'),
+      user('<system-reminder>date changed</system-reminder>\nyes'),
+      user([{ type: 'image', source: {} }]),
+      user('This session is being continued', { isCompactSummary: true }),
+    ]) {
+      expect(end(said('keep it?'), r)?.kind).toBe('open');
+    }
+  });
+
+  it('many unclosed reminders take no time to speak of', () => {
+    const started = Date.now();
+    expect(
+      end(said('keep it?'), user('<system-reminder>'.repeat(60_000)))?.kind,
+    ).toBe('open');
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 60_000);
+
+  it('a tool call without a result, and with one', () => {
+    const call = called('Bash', { command: 'ls' });
+    expect(end(typed('go'), call)).toMatchObject({
+      kind: 'tool',
+      name: 'Bash',
+      input: { command: 'ls' },
+    });
+    expect(
+      end(typed('go'), call, user([{ type: 'tool_result', tool_use_id: 't1' }]))
+        ?.kind,
+    ).toBe('open');
+  });
+
+  it('calls made at once: the one without a result, whichever finished', () => {
+    const call = (id: string, name: string, message = 'm3') => ({
+      ...called(name, { id }),
+      message: {
+        id: message,
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name, input: { id } }],
+      },
+    });
+    const result = (id: string) =>
+      user([{ type: 'tool_result', tool_use_id: id }]);
+    expect(
+      end(typed('go'), call('a', 'Bash'), call('b', 'Read'), result('b')),
+    ).toMatchObject({ kind: 'tool', name: 'Bash' });
+    expect(
+      end(
+        typed('go'),
+        call('a', 'Bash'),
+        result('a'),
+        call('b', 'Read'),
+        result('b'),
+      )?.kind,
+    ).toBe('open');
+    // One of an earlier message was cut off, not left waiting.
+    expect(
+      end(typed('go'), call('a', 'Bash', 'm2'), call('b', 'Read'), result('b'))
+        ?.kind,
+    ).toBe('open');
+    expect(end(result('b'))?.kind).toBe('open');
+  });
+
+  it('an API error, told apart from a usage limit', () => {
+    const failed = (error: string, text: string) =>
+      said(text, 'e', {
+        isApiErrorMessage: true,
+        error,
+        message: { model: '<synthetic>', content: [{ type: 'text', text }] },
+      });
+    expect(
+      end(typed('go'), failed('rate_limit', 'limit reached')),
+    ).toMatchObject({ kind: 'error', limit: true, text: 'limit reached' });
+    expect(
+      end(typed('go'), failed('authentication_failed', 'Please run /login')),
+    ).toMatchObject({ kind: 'error', limit: false });
+  });
+
+  it("skips a subagent's records, thinking and Claude Code's own filler", () => {
+    expect(
+      end(
+        said('keep it?'),
+        said('sub', 's', { isSidechain: true }),
+        said('', 'm9', {
+          message: {
+            id: 'm9',
+            content: [{ type: 'thinking', thinking: 'hm' }],
+          },
+        }),
+        said('No response requested.', 'f', {
+          message: {
+            model: '<synthetic>',
+            content: [{ type: 'text', text: 'No response requested.' }],
+          },
+        }),
+      ),
+    ).toMatchObject({ kind: 'text', text: 'keep it?' });
+  });
+
+  it('null for no turn, no file, or one further back than it may read', () => {
+    expect(end({ type: 'custom-title' })).toBeNull();
+    expect(readTurnEnd(path.join(dir, 'none.jsonl'))).toBeNull();
+    end(said('keep it?'), { type: 'progress', data: 'x'.repeat(5000) });
+    expect(readTurnEnd(path.join(dir, 't.jsonl'), 1000, 500)).toBeNull();
+  });
+});

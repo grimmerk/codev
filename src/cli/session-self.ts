@@ -44,6 +44,8 @@ export interface Registration {
   /** The session's name as Claude Code itself holds it; '' when unnamed. */
   name: string;
   status: string;
+  /** With `status` `waiting`, for what: `permission prompt`, `input needed`, …; '' otherwise. */
+  waitingFor?: string;
   /** `interactive`, …; '' when the file has none. */
   kind: string;
   /**
@@ -219,6 +221,7 @@ export const registrationFrom = (
     procStart: str(r.procStart),
     name: str(r.name),
     status: str(r.status),
+    waitingFor: str(r.waitingFor),
     kind: str(r.kind),
     entrypoint: str(r.entrypoint),
     startedAt: num(r.startedAt),
