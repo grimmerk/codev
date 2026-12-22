@@ -284,7 +284,11 @@ describe('openSessionListMembers with restartLoop', () => {
     expect(ran.join('\n')).not.toContain(id(2));
   });
 
-  it('keeps the loop out of the log when the background start fails', async () => {
+  it.each([
+    [{ code: 127 }, '(127)'],
+    [{ code: null, killed: true, signal: 'SIGTERM' }, '(timed out)'],
+    [{ code: null, killed: false, signal: 'SIGKILL' }, '(SIGKILL)'],
+  ])('logs why a background start failed, not the loop: %j', async (how, why) => {
     write(id(2), loopTranscript(Date.now() - 5 * HOUR));
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const run = childProcess.execFile.getMockImplementation();
@@ -294,7 +298,7 @@ describe('openSessionListMembers with restartLoop', () => {
         if (!text.includes('--bg')) return run(file, args, ...rest);
         const err = new Error(`Command failed: ${file} ${text}`);
         (rest.pop() as (...a: unknown[]) => void)(
-          Object.assign(err, { code: 127 }),
+          Object.assign(err, how),
           '',
           'no such command',
         );
@@ -303,7 +307,7 @@ describe('openSessionListMembers with restartLoop', () => {
     const r = await open([{ n: 2, restartLoop: COMMAND, background: true }]);
     expect(r.skipped).toEqual([{ sessionId: id(2), reason: 'launch failed' }]);
     const logged = log.mock.calls.flat().map(String).join(' ');
-    expect(logged).toContain('127');
+    expect(logged).toContain(why);
     expect(logged).toContain('no such command');
     expect(logged).not.toContain('check "the build"');
   });

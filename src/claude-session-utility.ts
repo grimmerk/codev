@@ -2948,11 +2948,12 @@ const runBackgroundResume = (line: string): Promise<void> =>
       plan.file,
       plan.args,
       { timeout: 30000, env: plan.env },
-      (err: (Error & { code?: unknown }) | null, _stdout: string, stderr: string) => {
+      (err: (Error & { code?: unknown; killed?: boolean; signal?: unknown }) | null, _stdout: string, stderr: string) => {
         if (err) {
           // Not err.message: it holds the whole line, the loop's text included,
           // and this error goes to the log.
-          reject(new Error(`claude --bg did not start (${err.code ?? 'timed out'})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
+          const why = err.code ?? (err.killed ? 'timed out' : err.signal ?? 'failed');
+          reject(new Error(`claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
           return;
         }
         resolve();
