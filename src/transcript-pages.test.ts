@@ -92,9 +92,9 @@ describe('itemsFromRecord', () => {
     const side = itemsFromRecord(JSON.parse(toolUse('t1', 'Bash', { command: 'ls' }) .replace('"isSidechain":false', '"isSidechain":true')), 0);
     expect(side.items).toEqual([]);
     const wrapper = itemsFromRecord(JSON.parse(userText('<local-command-stdout>hi</local-command-stdout>')), 0);
-    expect(wrapper.items).toEqual([]);
+    expect(wrapper.items).toEqual([{ kind: 'command-output', id: '0:0', timestamp: expect.any(String), text: 'hi' }]);
     const reminder = itemsFromRecord(JSON.parse(userText('hello <system-reminder>noise</system-reminder>')), 7);
-    expect(reminder.items).toEqual([{ kind: 'user', id: '7:t', timestamp: expect.any(String), text: 'hello' }]);
+    expect(reminder.items).toEqual([{ kind: 'user', id: '7:0', timestamp: expect.any(String), text: 'hello' }]);
   });
 
   it('turns a tool call into one collapsed item and its result into a keyed entry', () => {

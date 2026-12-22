@@ -18,17 +18,14 @@
  *    held in memory whole: the scanners keep its first `HEAD_BYTES` and its
  *    length, and the view shows a placeholder.
  *
- * What counts as a message is decided by `messageFromRecord` in
- * `cli/session-transcript.ts` (the rules `codev session view` uses, counted
- * on real transcripts): no sidechain, meta or harness-written records, and
- * no `<system-reminder>`s. This module adds what that one leaves out on
- * purpose — tool calls (shown collapsed) and their results — and hides
- * thinking.
+ * What a record means is decided by `piecesOfRecord` in
+ * `cli/transcript-record.ts`, the one classifier every reader uses; this
+ * module only turns its pieces into items and cuts what is long.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { messageFromRecord } from './cli/session-transcript';
+import { AskedQuestion, mayHavePieces, piecesOfRecord } from './cli/transcript-record';
 
 export type TranscriptItem =
   | {
@@ -37,6 +34,10 @@ export type TranscriptItem =
       id: string;
       timestamp: string;
       text: string;
+      /** The user typed it while a turn was running. */
+      midTurn?: true;
+      /** A progress message between tool calls, not the reply. */
+      interim?: true;
     }
   | {
       kind: 'tool';
@@ -50,16 +51,39 @@ export type TranscriptItem =
       toolUseId: string;
     }
   | {
-      /** A record the view does not render: compaction, an oversized line. */
+      /** AskUserQuestion. Its answer, when there is one, is in its result. */
+      kind: 'question';
+      id: string;
+      timestamp: string;
+      questions: AskedQuestion[];
+      toolUseId: string;
+    }
+  | {
+      /** A slash command, or its output. */
+      kind: 'command' | 'command-output';
+      id: string;
+      timestamp: string;
+      text: string;
+    }
+  | {
+      /** One grey line: a compaction, an oversized record, a message that is not the user's. */
       kind: 'note';
       id: string;
       timestamp: string;
       text: string;
+      /** Who sent it, or what it is ("Recap"). */
+      label?: string;
+      /** The whole message, when `text` is only its first line. */
+      detail?: string;
     };
 
 export interface ToolResultInfo {
   text: string;
   isError: boolean;
+  /** AskUserQuestion: the answer by question text. */
+  answers?: Record<string, string>;
+  /** Edit / Write: the change as unified-diff hunks, cut like `text`. */
+  patch?: string;
 }
 
 export interface TranscriptPage {
@@ -169,57 +193,67 @@ export const itemsFromRecord = (
 ): { items: TranscriptItem[]; results: Record<string, ToolResultInfo> } => {
   const items: TranscriptItem[] = [];
   const results: Record<string, ToolResultInfo> = {};
-  const none = { items, results };
-  if (!record || typeof record !== 'object') return none;
-  const r = record as Record<string, any>;
-  if (r.type !== 'user' && r.type !== 'assistant') return none;
-  if (r.isSidechain) return none;
-  const timestamp = typeof r.timestamp === 'string' ? r.timestamp : '';
-  if (r.isCompactSummary) {
-    items.push({
-      kind: 'note',
-      id: `${offset}:c`,
-      timestamp,
-      text: 'The conversation was compacted here (the summary is not shown).',
-    });
-    return none;
-  }
-  const content = r.message?.content;
-  if (Array.isArray(content)) {
-    content.forEach((b: any, i: number) => {
-      if (!b || typeof b !== 'object') return;
-      if (r.type === 'user' && b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-        results[b.tool_use_id] = {
-          text: cut(resultText(b.content)),
-          isError: b.is_error === true,
-        };
-      } else if (r.type === 'assistant' && b.type === 'tool_use' && typeof b.name === 'string') {
-        let input = '';
-        try {
-          input = JSON.stringify(b.input ?? {}, null, 2);
-        } catch {
-          input = '';
+  if (!record || typeof record !== 'object') return { items, results };
+  const ts = (record as { timestamp?: unknown }).timestamp;
+  const timestamp = typeof ts === 'string' ? ts : '';
+  piecesOfRecord(record).forEach((p, i) => {
+    const at = { id: `${offset}:${i}`, timestamp };
+    switch (p.type) {
+      case 'said':
+        items.push({
+          kind: p.role,
+          ...at,
+          text: p.text,
+          ...(p.midTurn ? { midTurn: true } : {}),
+          ...(p.interim ? { interim: true } : {}),
+        });
+        break;
+      case 'command':
+        items.push({ kind: 'command', ...at, text: p.text });
+        break;
+      case 'command-output':
+        items.push({ kind: 'command-output', ...at, text: cut(p.text) });
+        break;
+      case 'from':
+        items.push({ kind: 'note', ...at, label: p.sender, text: p.text, detail: cut(p.detail) });
+        break;
+      case 'recap':
+        items.push({ kind: 'note', ...at, label: 'Recap', text: p.text });
+        break;
+      case 'interrupted':
+        items.push({ kind: 'note', ...at, text: 'Interrupted by you.' });
+        break;
+      case 'compacted':
+        items.push({
+          kind: 'note',
+          ...at,
+          text: 'The conversation was compacted here (the summary is not shown).',
+        });
+        break;
+      case 'tool':
+        if (p.questions) {
+          items.push({ kind: 'question', ...at, questions: p.questions, toolUseId: p.id });
+          break;
         }
         items.push({
           kind: 'tool',
-          id: `${offset}:${i}`,
-          timestamp,
-          name: b.name,
-          summary: toolSummary(b.name, b.input),
-          input: cut(input),
-          toolUseId: typeof b.id === 'string' ? b.id : '',
+          ...at,
+          name: p.name,
+          summary: toolSummary(p.name, p.input),
+          input: cut(JSON.stringify(p.input ?? {}, null, 2)),
+          toolUseId: p.id,
         });
-      }
-    });
-  }
-  // The spoken text, by the CLI's rules (meta and harness wrappers out).
-  const m = messageFromRecord(record);
-  if (m) {
-    const textItem: TranscriptItem = { kind: m.role, id: `${offset}:t`, timestamp, text: m.text };
-    // Real records hold one kind of block each, so the order between text
-    // and tool calls inside one record does not arise; text goes first.
-    items.unshift(textItem);
-  }
+        break;
+      case 'tool-result':
+        results[p.toolUseId] = {
+          text: cut(resultText(p.content)),
+          isError: p.isError,
+          ...(p.answers ? { answers: p.answers } : {}),
+          ...(p.patch ? { patch: cut(p.patch) } : {}),
+        };
+        break;
+    }
+  });
   return { items, results };
 };
 
@@ -264,8 +298,7 @@ const itemsFromLine = (
 ): { items: TranscriptItem[]; results: Record<string, ToolResultInfo> } => {
   if (clipped) return itemsFromOversizedHead(line.toString('utf-8'), length, offset);
   const text = line.toString('utf-8');
-  // Cheap reject, as in session-transcript.ts: most lines are bookkeeping.
-  if (!text.includes('"type":"user"') && !text.includes('"type":"assistant"')) {
+  if (!mayHavePieces(text)) {
     return { items: [], results: {} };
   }
   try {
