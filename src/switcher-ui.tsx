@@ -2875,8 +2875,10 @@ function SwitcherApp() {
       // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
       setTimeout(() => {
         if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
-        // A reply being written in the side panel goes on where it was.
+        // A reply being written in the side panel goes on where it was, and
+        // text selected there to copy stays selected.
         if (document.activeElement?.closest('[data-session-panel] textarea')) return;
+        if (window.getSelection()?.anchorNode?.parentElement?.closest('[data-session-panel]') && window.getSelection()?.toString()) return;
         refocusRespectingLayers();
       }, 50);
     });

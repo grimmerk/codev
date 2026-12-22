@@ -122,6 +122,22 @@ describe('useSessionPanel', () => {
     expect(m.h.current.visible).toBe(true);
   });
 
+  it('hands ↓ to the list from an empty reply box, and leaves a draft alone', async () => {
+    const m = await mount({ rows: rows('a'), index: 0 });
+    const down = (value: string) => ({
+      key: 'ArrowDown', metaKey: false, shiftKey: false, ctrlKey: false, altKey: false,
+      target: { value, closest: () => ({}) }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    });
+    const empty = down('');
+    const draft = down('half a reply');
+    await m.h.run(() => {
+      fire('keydown', empty);
+      fire('keydown', draft);
+    });
+    expect(empty.preventDefault).toHaveBeenCalled();
+    expect(draft.preventDefault).not.toHaveBeenCalled();
+  });
+
   it('gives way in a narrow window, and comes back', async () => {
     const m = await mount({ rows: rows('a'), index: 0 });
     const resize = (w: number) => m.h.run(() => {

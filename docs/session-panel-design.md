@@ -25,6 +25,7 @@ The Sessions tab can show the selected session's conversation beside the list, w
 | `↩`, double-click | Opens the session, as `↩` and a click do without the panel |
 | `r`, "Reply here" | Focus goes to the panel's reply box (without the panel: the box under the row) |
 | `↩` in the reply box | Sends. After a sent reply the focus is back in the list, so `↓` goes on |
+| `↑` / `↓` in an empty reply box | Goes on in the list, as from the search box |
 | `Esc` in the reply box | Back to the list; the text is kept as a draft |
 | `⌥↑` / `⌥↓` | Scrolls the panel from the list |
 | `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on) |
@@ -58,6 +59,21 @@ The body is `SessionConversation` (`src/session-conversation-ui.tsx`) with its `
 If you send and move on before the answer, a refusal would vanish with the view. It is shown at the top of the panel instead ("Not sent to …"), and the draft is kept.
 
 While `⌘O` is open over the panel, the panel's own view is unmounted, so a draft has one box.
+
+## What other tools do
+
+Read on 2026-12-23, from source. Ideas only; no code was copied.
+
+| Question | Elsewhere | Here |
+| --- | --- | --- |
+| What `↑`/`↓` and `↩` do | claude-control-room: the arrows move the pick and open details follow it; `↩` goes to the terminal | The same |
+| Where a session opens | vibe-kanban: at the end, except a plan, which opens at its first line | Taken further: any finished reply taller than the panel opens at its first line |
+| New output while you read older text | t3code and vibe-kanban follow the end only when you are there, and show a button otherwise | The same, and the button says how many replies are new |
+| Window comes back to the front | t3code leaves the focus alone when a field has it or text is selected | Taken |
+| Focus after a reply | t3code keeps the composer. claude-control-room hands the keyboard to the next session's console when you move | Not taken: back to the list, because here a reply is usually the last thing you do in a session, and a box that changes session under your hands can send to the wrong one |
+| Going on to the next waiting session by itself | None of these does | Not done: the answer to your reply would scroll away unread. `is:waiting` and `↓` do it on request |
+| Drafts | claudecodeui keeps them in a database, per user and session | Per session, in memory, as `⌘O` does. Surviving a restart is a possible next step |
+| `Space` for details, single letters to approve or reject | claude-control-room, whose list has no search box | Not possible: the search box has the focus, and letters go in it |
 
 ## Files
 

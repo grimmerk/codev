@@ -161,9 +161,12 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
       if (!e.repeat) toggle();
       return;
     }
-    // A click in the panel that selected text leaves the focus on the page:
-    // the arrows still walk the list.
-    if (visible && t === document.body && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
+    // The arrows walk the list from an empty reply box (they do nothing in
+    // it), and after a click that selected text in the panel, which leaves
+    // the focus on the page.
+    const nowhere = t === document.body || (inPanel && (t as HTMLTextAreaElement).value === '');
+    const plain = !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.isComposing;
+    if (visible && nowhere && plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       take();
       const box = opts.searchBoxRef.current;
       box?.focus();
