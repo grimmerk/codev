@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "switch-timing": "node scripts/switch-timing-summary.js",
     "split:switcher": "ts-node --transpile-only scripts/split/split-switcher.ts",
+    "split:component": "ts-node --transpile-only scripts/split/split-component.ts",
     "package": "electron-forge package",
     "package_mas": "npm run prebuild && cross-env BUILD_TYPE=prod electron-forge package --platform=mas && npm run postbuild",
     "prebuild": "sh prebuild.sh",
