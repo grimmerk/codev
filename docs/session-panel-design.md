@@ -70,8 +70,8 @@ Read on 2026-12-23, from source. Ideas only; no code was copied.
 | Where a session opens | vibe-kanban: at the end, except a plan, which opens at its first line | Taken further: any finished reply taller than the panel opens at its first line |
 | New output while you read older text | t3code and vibe-kanban follow the end only when you are there, and show a button otherwise | The same, and the button says how many replies are new |
 | Window comes back to the front | t3code leaves the focus alone when a field has it or text is selected | Taken |
-| Focus after a reply | t3code keeps the composer. claude-control-room hands the keyboard to the next session's console when you move | Not taken: back to the list, because here a reply is usually the last thing you do in a session, and a box that changes session under your hands can send to the wrong one |
-| Going on to the next waiting session by itself | None of these does | Not done: the answer to your reply would scroll away unread. `is:waiting` and `↓` do it on request |
+| Focus after a reply | claude-control-room hands the keyboard to the next session's console when you move | Not taken: back to the list, because here a reply is usually the last thing you do in a session, and a box that changes session under your hands can send to the wrong one |
+| Going on to the next waiting session by itself | Not found in the code read | Not done: the answer to your reply would scroll away unread. `is:waiting` and `↓` do it on request |
 | Drafts | claudecodeui keeps them in a database, per user and session | Per session, in memory, as `⌘O` does. Surviving a restart is a possible next step |
 | `Space` for details, single letters to approve or reject | claude-control-room, whose list has no search box | Not possible: the search box has the focus, and letters go in it |
 
