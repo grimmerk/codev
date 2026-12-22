@@ -10,6 +10,20 @@ import type { Pass } from './component-engine';
 
 const S = 'src/switcher';
 
+/** Names for what SwitcherApp writes inline, used by the passes from 5b on. */
+const TYPES: Record<string, string> = {
+  liveReport: 'LiveReport | null',
+  sessionMarks: 'MarksState',
+  applyEnrichment: '(enrichment: Enrichment) => void',
+  pinsUndo: 'PinsUndo | null',
+  groupPrompt: 'GroupPrompt | null',
+  saveListPrompt: 'SaveListPrompt | null',
+  listsStoreProblem: 'ListsStoreProblem | null',
+  searchSnippets: 'Record<string, SearchHit>',
+  identityUi: 'ReturnType<typeof useSessionIdentityUi>',
+  ref: 'MutableRefObject<any>',
+};
+
 export const PASSES: Record<string, Pass> = {
   dialogs: {
     name: 'phase 3',
@@ -421,7 +435,7 @@ export type PinsUndo = {
       [`${S}/use-session-marks.ts`]:
         'Pins, pin groups and hidden sessions: their state, what the user does with them, and keeping them in step with the store.',
     },
-    types: { sessionMarks: 'MarksState' },
+    types: TYPES,
     units: [
       {
         kind: 'statements',
