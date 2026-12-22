@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 to 4 are done (§11.3 to §11.5); the names of phases 5 and 6 are proposals and those phases are **future work**:
+Later phases, one PR each. Phases 2 to 4b are done (§11.3 to §11.6); the names of phases 5 and 6 are proposals and those phases are **future work**:
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -151,6 +151,7 @@ Later phases, one PR each. Phases 2 to 4 are done (§11.3 to §11.5); the names 
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/SaveListDialog.tsx`, `src/switcher/PinGroupDialog.tsx` | The two top-level dialogs | 5117–5185, 5187–5315 | Take state + callbacks as props |
 | 3 (**done 2026-12-23**, §11.4) | `src/switcher/SearchHelp.tsx` | The search-syntax help panel | 3573–3621 | Props only |
 | 4 (**done 2026-12-23**, §11.5) | `src/switcher/SessionRow.tsx` and one file per part of the row | The ~740-line session row | 3996–4735 | ~40 values from the parent; pass a typed `rowContext` object rather than 40 props |
+| 4b (**done 2026-12-23**, §11.6) | nine files: `SwitcherHeader.tsx`, `SessionSearchBox.tsx`, `SessionScopeChips.tsx`, `SessionNotices.tsx`, `ListViewHeader.tsx`, `SavedListsZone.tsx`, `PinnedHeader.tsx`, `group-headers.tsx`, `ProjectSelect.tsx` (all in `src/switcher/`) | The rest of the JSX: header, search box, chips, list zones, the Projects list | not in the first plan | Two context objects, for the search box and for the Projects list |
 | 5 | `src/switcher/use-session-marks.ts` | Pins, pin groups, hide, undo: state 843–907 + 950–956, handlers 1610–2047, effects 1660–1790 and 2334–2410 | as listed | Shares `sessionSearchRef`, `suppressHoverSelection` with search |
 | 5 | `src/switcher/use-session-lists.ts` | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5 | `src/switcher/use-live-report.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
@@ -172,7 +173,7 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 
 ### 5.5 Order
 
-Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 (row, done 2026-12-23) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 5 and 6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 and 4b (row, then the rest of the JSX, done 2026-12-23) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 5 and 6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
 
@@ -456,6 +457,28 @@ Checks:
 The seven components read 44 names of `SwitcherApp`. They arrive in one object, `rowContext`, built once per render right before `SwitcherApp`'s `return` and handed to every row and every part of a row. A new value for the row is added in two places, the interface and that object, and TypeScript names the missing one. The row and its index are separate props.
 
 **What changes for React.** Each part is a component with no state and no effects, rendered at the place its JSX had. `rowContext` is a new object in every render, so every row renders whenever `SwitcherApp` does, exactly as before; nothing is memoized. The key stays on the `Fragment` around the row, in `switcher-ui.tsx`, with the details panel and the quick reply, whose “is my row on screen” flag is still set while that `Fragment` is built.
+
+### 11.6 Phase 4b (2026-12-23): the other JSX zones
+
+The first plan stopped at the row. After it, `SwitcherApp` still held ~1,700 lines of JSX, so `yarn split:switcher-ui zones` moved the rest of it that forms a unit:
+
+| New file | What it draws | Moved lines | Reads |
+| --- | --- | --- | --- |
+| `src/switcher/SwitcherHeader.tsx` | app name, shortcut hint, tab buttons, Settings | 188 | 14 names |
+| `src/switcher/SessionSearchBox.tsx` | the search box with every key of the list, and its two inner chips | 285 | 40 names, in `searchBoxContext` |
+| `src/switcher/SessionScopeChips.tsx` | the chips and the count beside the box | 203 | 29 names |
+| `src/switcher/SessionNotices.tsx` | the lines between the box and the list | 74 | 7 names |
+| `src/switcher/ListViewHeader.tsx` | the header of a viewed list, with the reopen checklist line | 210 | 15 names |
+| `src/switcher/SavedListsZone.tsx` | the saved lists above the rows | 123 | 9 names |
+| `src/switcher/PinnedHeader.tsx` | the header of the pinned zone | 76 | 11 names |
+| `src/switcher/group-headers.tsx` | the pin-group and project sub-headers (two functions, `createGroupHeaders`) | 125 | 7 names |
+| `src/switcher/ProjectSelect.tsx` | the Projects list (react-select) | 278 | 20 names, in `projectSelectContext` |
+
+`src/switcher-ui.tsx`: 5,015 → 3,617 lines; its `return` is now about 360 lines of layout.
+
+- `SessionScopeChips` and `SessionNotices` were several siblings in a row. They are wrapped in a fragment, so the DOM is the same.
+- `ProjectSelect` reads a variable called `ref`. React keeps that prop name for itself and would drop it without an error, so the engine refuses it as a prop; there it travels inside the context object.
+- The search box reads 40 names. That is a lot, but they are what a key press in the list can do, and they are now listed in one interface.
 
 ## 12. Not covered / follow-ups
 
