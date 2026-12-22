@@ -238,6 +238,7 @@ export const STEPS: Record<string, Step> = {
         ],
         as: 'accountSettings',
         before: { text: 'onOpenToTabConsumed?.()' },
+        blankAfter: true,
       },
       {
         kind: 'view',
