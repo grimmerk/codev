@@ -10,7 +10,7 @@
 import { useState } from 'react';
 import { mergeExpired } from '../session-expired';
 
-/** Every map is by session id and only grows; `applyEnrichment` is the one way in. */
+/** Every map is by session id. An answer adds to it; `expired` and `archived` marks can also be taken back. `applyEnrichment` is the one way in. */
 export const useSessionEnrichment = () => {
   const [customTitles, setCustomTitles] = useState<Record<string, string>>({});
   const [branches, setBranches] = useState<Record<string, string>>({});
