@@ -291,6 +291,7 @@ export const PAGE_JS = `
         own.appendChild(el('span', 'label', '\\u2713 ' + q.other));
         b.appendChild(own);
       }
+      if (q.note) b.appendChild(el('div', 'opt', 'Your note: ' + q.note));
     });
     return b;
   }

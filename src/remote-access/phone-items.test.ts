@@ -69,8 +69,8 @@ describe('what the phone gets', () => {
     const ask = tool('q', 'AskUserQuestion', { questions });
     write(ask);
     expect(read().items).toMatchObject([{ kind: 'question', state: 'open', questions: [{ header: 'Jam', options: [{ label: 'Plum', chosen: false }, { label: 'Fig' }] }] }]);
-    write(ask, result('q', 'answered', { questions, answers: { 'Which jam?': 'Fig' } }));
-    expect(read().items).toMatchObject([{ state: 'answered', questions: [{ options: [{ chosen: false }, { chosen: true }] }] }]);
+    write(ask, result('q', 'answered', { questions, answers: { 'Which jam?': 'Fig' }, annotations: { 'Which jam?': { notes: 'small jar' } } }));
+    expect(read().items).toMatchObject([{ state: 'answered', questions: [{ note: 'small jar', options: [{ chosen: false }, { chosen: true }] }] }]);
     write(ask, result('q', 'The user doesn’t want to proceed', 'Error'));
     expect(read().items).toMatchObject([{ state: 'unanswered' }]);
   });

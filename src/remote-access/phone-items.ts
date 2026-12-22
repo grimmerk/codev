@@ -19,6 +19,8 @@ export interface PhoneQuestion {
   options: { label: string; description: string; chosen: boolean }[];
   /** What the person wrote instead of, or beside, the options. */
   other: string;
+  /** What they added to the answer. */
+  note: string;
 }
 
 export type PhoneItem = { id: string } & (
@@ -81,6 +83,7 @@ const questionItem = (
         chosen: picked.labels.includes(o.label),
       })),
       other: clip(picked.other, 2000),
+      note: clip(result?.notes?.[q.question] ?? '', 2000),
     };
   }),
 });
