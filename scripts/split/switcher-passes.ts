@@ -346,6 +346,14 @@ export type PinsUndo = {
       [`${S}/session-loader.ts`]:
         'Reading the session list: history first, then what runs, VS Code and Claude Desktop rows, titles and replies.',
     },
+    types: {
+      liveReport: 'LiveReport | null',
+      sessionMarks: 'MarksState',
+      applyEnrichment: '(enrichment: Enrichment) => void',
+      searchSnippets: 'Record<string, SearchHit>',
+      setSearchSnippets: 'Dispatch<SetStateAction<Record<string, SearchHit>>>',
+      searchSnippetsRef: 'MutableRefObject<Record<string, SearchHit>>',
+    },
     units: [
       {
         kind: 'statements',
@@ -399,7 +407,7 @@ export type PinsUndo = {
         kind: 'statements',
         file: `${S}/session-loader.ts`,
         name: 'createSessionLoader',
-        doc: 'Made in each render. Listeners registered once keep the first render’s copy, so everything that changes is read through a ref.',
+        doc: 'Made in each render. The listeners registered at mount keep the first render’s copy: it reads the rows and the query through refs, and its search filter is that render’s (the effect of useDeepSearch then filters with current values).',
         ranges: [['fetchClaudeSessions', 'fetchClaudeSessions']],
       },
     ],

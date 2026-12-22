@@ -433,9 +433,36 @@ const typeTextOf = (
       ts.TypeFormatFlags.WriteArrowStyleSignature,
   );
   // An optional member may be left out; that says it already.
-  return text
-    .replace(/(\?: [^;{}]*?) \| undefined;/g, '$1;')
-    .replace(/\bTimeout\b/g, 'ReturnType<typeof setTimeout>');
+  return withoutOptionalUndefined(text).replace(
+    /\bTimeout\b/g,
+    'ReturnType<typeof setTimeout>',
+  );
+};
+
+/** `a?: X | undefined` → `a?: X`, at any depth. */
+const withoutOptionalUndefined = (text: string): string => {
+  const head = 'type _ = ';
+  const src = `${head}${text};`;
+  const sf = ts.createSourceFile('t.ts', src, ts.ScriptTarget.Latest, true);
+  const cuts: [number, number][] = [];
+  const walk = (n: ts.Node) => {
+    if (
+      (ts.isPropertySignature(n) || ts.isParameter(n)) &&
+      n.questionToken &&
+      n.type &&
+      ts.isUnionTypeNode(n.type)
+    ) {
+      const last = n.type.types[n.type.types.length - 1];
+      if (last.kind === ts.SyntaxKind.UndefinedKeyword)
+        cuts.push([n.type.types[n.type.types.length - 2].end, last.end]);
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  let out = src;
+  for (const [a, b] of cuts.sort((x, y) => y[0] - x[0]))
+    out = out.slice(0, a) + out.slice(b);
+  return out.slice(head.length, -1);
 };
 
 // --- text ------------------------------------------------------------------
