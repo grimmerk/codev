@@ -5,15 +5,15 @@
  */
 import { isValidElement, ReactElement, ReactNode } from 'react';
 
+import { findElement, findElements } from '../test-utils/find-element';
+
 type AnyElement = ReactElement<Record<string, any>>;
 
+export { findElement as theElement };
+
 /** Every element in `node`, parents before children. */
-export const elementsOf = (node: ReactNode): AnyElement[] => {
-  if (Array.isArray(node)) return node.flatMap(elementsOf);
-  if (!isValidElement(node)) return [];
-  const el = node as AnyElement;
-  return [el, ...elementsOf(el.props.children)];
-};
+export const elementsOf = (node: ReactNode): AnyElement[] =>
+  findElements(node, () => true);
 
 /** The text a node renders: elements' own text, and what a Highlighter shows. */
 export const textOf = (node: ReactNode): string => {
@@ -25,17 +25,6 @@ export const textOf = (node: ReactNode): string => {
   return typeof node === 'string' || typeof node === 'number'
     ? String(node)
     : '';
-};
-
-/** The one element whose props match; throws when there is not exactly one. */
-export const theElement = (
-  node: ReactNode,
-  what: (el: AnyElement) => boolean,
-): AnyElement => {
-  const hits = elementsOf(node).filter(what);
-  if (hits.length !== 1)
-    throw new Error(`${hits.length} elements match, not 1`);
-  return hits[0];
 };
 
 /** An event with spies for what a handler may stop. */
