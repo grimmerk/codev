@@ -614,7 +614,7 @@ There is no state value in the interface. A new name of a fifth kind would be a 
 
 ### 11.12 What is left in `switcher-ui.tsx`
 
-1,701 lines, from 6,213. The target in §5.2 was ~1,000. What is left: the mode, window and banner state; the Projects list's state; the values derived in each render (the filters' and the list view's calls, the chips' numbers); about 700 lines that hand names to the hooks, functions and components; and ~330 lines of layout.
+1,701 lines, from 6,213. The target in §5.2 was ~1,000. What is left: the mode, window and banner state; the Projects list's state; the values derived in each render (the filters' and the list view's calls, the chips' numbers); about 550 lines that hand names to the hooks and functions; and ~350 lines of layout, which hand the rest to the components.
 
 Going further would mean fewer names passed, not more files: one context object per concern instead of single names. That changes how the code is written, so it is a design choice for later and not a move.
 
