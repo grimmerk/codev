@@ -157,6 +157,11 @@ describe('the pending-loop rule', () => {
     expect(reasonOf(wake(0, 10, 'look again', { outsideLoop: true }))).toBeNull();
   });
 
+  it('is due when Claude Code said it would be, not after the delay asked for', () => {
+    const clamped = wake(0, 10, '/loop x', { scheduledFor: T0 + 60 * 60000 });
+    expect(read(clamped)?.dueAt).toBe(T0 + 60 * 60000);
+  });
+
   it('uses the delay asked for when the result does not say when', () => {
     expect(read([call(0, 'ScheduleWakeup', { delaySeconds: 600, prompt: '/loop x' })])?.dueAt).toBe(
       T0 + 600000,

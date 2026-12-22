@@ -169,7 +169,7 @@ export type LoopState = 'pending' | 'waiting' | 'resume-scheduled';
  * `live` is the session's running registration, null when it is not running.
  * Compared with the registration's `startedAt`, not the process's start: a
  * background session can run in a process forked long before (measured
- * 2026-12-22: 1 h 38 min). A file without `startedAt` counts as waiting — a
+ * 2026-12-22: 1 h 38 min). A file without `startedAt` (0) counts as waiting — a
  * wrong "waiting" costs a click, a wrong "pending" a second loop. Pure.
  */
 export const loopState = (
@@ -179,11 +179,7 @@ export const loopState = (
   resumeScheduled: ReadonlySet<string>,
 ): LoopState => {
   if (resumeScheduled.has(sessionId)) return 'resume-scheduled';
-  if (
-    live &&
-    loop.reason === 'died-before-wake' &&
-    (!live.startedAt || loop.armedAt >= live.startedAt)
-  ) {
+  if (live && loop.reason === 'died-before-wake' && loop.armedAt >= live.startedAt) {
     return 'waiting';
   }
   return 'pending';
