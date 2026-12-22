@@ -4,6 +4,7 @@ import {
   checklistSummary,
   isTickKey,
   openButtonState,
+  openSetKey,
   setAllTicks,
   toggleTick,
 } from './list-checklist';
@@ -149,6 +150,23 @@ describe('openButtonState', () => {
   });
 });
 
+describe('openSetKey', () => {
+  const keyOf = (over: Parameters<typeof facts>[0], list = 'l') =>
+    openSetKey(list, buildChecklist(facts(over)));
+
+  it('changes with the set that would open, whatever changed it', () => {
+    const armed = keyOf({ running: ['c'] });
+    expect(keyOf({ running: ['c'], unticked: ['a'] })).not.toBe(armed);
+    // c stopped running after the first press and is ticked by default.
+    expect(keyOf({})).not.toBe(armed);
+    expect(keyOf({ running: ['c'] }, 'other list')).not.toBe(armed);
+  });
+
+  it('does not change when a search only hides rows', () => {
+    expect(keyOf({ shown: ['a'] })).toBe(keyOf({}));
+  });
+});
+
 describe('isTickKey', () => {
   const key = {
     key: '≈',
@@ -164,5 +182,6 @@ describe('isTickKey', () => {
     expect(isTickKey({ ...key, code: 'KeyR' })).toBe(false);
     expect(isTickKey({ ...key, metaKey: true })).toBe(false);
     expect(isTickKey({ ...key, isComposing: true })).toBe(false);
+    expect(isTickKey({ ...key, keyCode: 229 })).toBe(false);
   });
 });

@@ -98,6 +98,15 @@ export const setAllTicks = <M extends Member>(
   return next;
 };
 
+/**
+ * What a first press of the open button arms: this list and exactly these
+ * members. The second press opens only while the key is still the same.
+ */
+export const openSetKey = (
+  listId: string,
+  c: Pick<Checklist<Member>, 'toOpen'>,
+): string => [listId, ...c.toOpen.map((m) => m.sessionId)].join(',');
+
 /** The open button's text; `idle` when a press can open nothing. */
 export const openButtonState = (
   c: Pick<Checklist<Member>, 'tickableIds' | 'toOpen' | 'openCount'>,

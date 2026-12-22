@@ -92,6 +92,7 @@ import {
   checklistSummary,
   isTickKey,
   openButtonState,
+  openSetKey,
   setAllTicks,
   toggleTick,
 } from './list-checklist';
@@ -587,8 +588,10 @@ function SwitcherApp() {
   const [confirmDeleteListId, setConfirmDeleteListId] = useState<string | null>(null);
   // "Open the members not running" (issue #145): armed by a first click,
   // fired by the second, same shape as delete. `openingList` while the main
-  // process is still staggering the launches.
-  const [confirmOpenListId, setConfirmOpenListId] = useState<string | null>(null);
+  // process is still staggering the launches. What is armed is the exact set
+  // (openSetKey), so a tick or a member that stops running in between leaves
+  // the button unarmed: the second press confirms what the first one showed.
+  const [armedOpenKey, setArmedOpenKey] = useState<string | null>(null);
   // Auto backups (session-auto-backup.ts): folded until asked for.
   const [autoBackupsExpanded, setAutoBackupsExpanded] = useState(false);
   // The reopen checklist of the list being viewed (list-checklist.ts): the
@@ -1065,16 +1068,12 @@ function SwitcherApp() {
       shownIds: listShownIds,
     });
   })();
-  // A change of ticks disarms the open button: its second press must confirm
-  // the set the first one showed.
   const toggleMemberTick = (id: string) => {
     if (!checklist?.tickableIds.has(id)) return;
-    setConfirmOpenListId(null);
     setUntickedMemberIds((prev) => toggleTick(prev, id));
   };
   const tickAllMembers = (ticked: boolean) => {
     if (!checklist || !viewingList) return;
-    setConfirmOpenListId(null);
     setUntickedMemberIds((prev) =>
       setAllTicks(
         { members: viewingList.members, unticked: prev, shownIds: listShownIds },
@@ -1889,7 +1888,7 @@ function SwitcherApp() {
     setLiveOnly(false);
     setViewingListId(id);
     setConfirmDeleteListId(null);
-    setConfirmOpenListId(null);
+    setArmedOpenKey(null);
     setUntickedMemberIds(new Set());
     resetSelection();
     // Members resolve their running state from the ps join as well as the
@@ -1900,14 +1899,14 @@ function SwitcherApp() {
   };
   const closeList = () => {
     setViewingListId(null);
-    setConfirmOpenListId(null);
+    setArmedOpenKey(null);
     resetSelection();
   };
   // Resume the members of a list that are not running (issue #145). The
   // main process staggers the launches and reports what it skipped; the
   // running set is re-read on return so the rows turn green as they register.
   const openListMembers = async (members: SessionListMember[]) => {
-    setConfirmOpenListId(null);
+    setArmedOpenKey(null);
     if (members.length === 0 || openingList) return;
     setOpeningList(true);
     try {
@@ -2091,8 +2090,21 @@ function SwitcherApp() {
         const found = result || [];
         extraScopeSessionsRef.current = found;
         setExtraScopeSessions(found);
+        // List members with no history record at all are asked about too:
+        // the enrichment says whether their transcript is gone (`expired`),
+        // which the reopen checklist's count needs.
+        const foundIds = new Set(found.map((s: any) => s.sessionId));
+        const unresolved = (viewingList?.members ?? []).filter(
+          (m) => missing.includes(m.sessionId) && !foundIds.has(m.sessionId),
+        );
+        const toEnrich = [
+          ...found,
+          ...unresolved.map((m) => ({ sessionId: m.sessionId, project: m.project })),
+        ];
+        if (toEnrich.length > 0) {
+          window.electronAPI.loadSessionEnrichment(toEnrich).then(applyEnrichment);
+        }
         if (found.length === 0) return;
-        window.electronAPI.loadSessionEnrichment(found).then(applyEnrichment);
         window.electronAPI
           .loadLastAssistantResponses(found)
           .then((responses: Record<string, string>) => {
@@ -4154,9 +4166,15 @@ function SwitcherApp() {
             {listViewActive && viewingList && checklist && (
               <div style={LIST_VIEW_HEADER_STYLE}>
               <div style={LISTS_HEADER_STYLE}>
-                <span data-tip={`Saved ${new Date(viewingList.createdAt).toLocaleString()}`}>
-                  🗂 {viewingList.name} ({viewingList.members.length}) · saved {formatRelativeTime(viewingList.createdAt)}
-                  {' '}
+                {/* One line whatever the name's length: the header's height is
+                    fixed (LIST_VIEW_HEADER_HEIGHT). */}
+                <span
+                  data-tip={`${viewingList.name} · saved ${new Date(viewingList.createdAt).toLocaleString()}`}
+                  style={{ display: 'flex', gap: '4px', minWidth: 0, whiteSpace: 'nowrap' }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    🗂 {viewingList.name} ({viewingList.members.length}) · saved {formatRelativeTime(viewingList.createdAt)}
+                  </span>
                   <span
                     role="button"
                     tabIndex={0}
@@ -4189,7 +4207,8 @@ function SwitcherApp() {
                       ? liveReport.totalRssKb / liveReport.live.length
                       : 145 * 1024;
                   const projected = formatMb(n * meanKb);
-                  const armed = confirmOpenListId === viewingList.id;
+                  const openKey = openSetKey(viewingList.id, checklist);
+                  const armed = armedOpenKey === openKey;
                   const { label, idle } = openButtonState(checklist, {
                     opening: openingList,
                     armed,
@@ -4202,7 +4221,7 @@ function SwitcherApp() {
                   const fire = () => {
                     if (idle) return;
                     if (armed) openListMembers(checklist.toOpen);
-                    else setConfirmOpenListId(viewingList.id);
+                    else setArmedOpenKey(openKey);
                   };
                   return (
                     <span
@@ -4213,7 +4232,9 @@ function SwitcherApp() {
                         checklist.tickableIds.size === 0
                           ? 'Every member of this list has a running process'
                           : n === 0
-                            ? 'Nothing ticked can be reopened — tick the members to reopen'
+                            ? checklist.expiredCount > 0
+                              ? 'Every ticked member is expired: its transcript is gone, so it cannot be reopened — tick another one'
+                              : 'Tick the members to reopen'
                             : armed
                               ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)${hiddenNote}`
                               : `Resume the ${n} ticked member${n === 1 ? '' : 's'} not running · ~${projected} of processes${hiddenNote}`
@@ -4233,6 +4254,8 @@ function SwitcherApp() {
                         ...LISTS_CHIP_STYLE,
                         marginLeft: 'auto',
                         marginRight: '6px',
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
                         cursor: idle ? 'default' : 'pointer',
                         color: idle ? TEXT.hint : armed ? STATE.pin.text : LISTS_CHIP_STYLE.color,
                         border: `1px solid ${idle ? LINE.default : armed ? STATE.pin.text : STATE.list.line}`,
@@ -4258,7 +4281,7 @@ function SwitcherApp() {
                         keepList(viewingList.id);
                       }
                     }}
-                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px' }}
+                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px', flexShrink: 0 }}
                   >
                     keep
                   </span>
@@ -4275,7 +4298,7 @@ function SwitcherApp() {
                       closeList();
                     }
                   }}
-                  style={LISTS_CHIP_STYLE}
+                  style={{ ...LISTS_CHIP_STYLE, flexShrink: 0, whiteSpace: 'nowrap' }}
                 >
                   ✕ close
                 </span>
