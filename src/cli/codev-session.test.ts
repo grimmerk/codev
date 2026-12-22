@@ -1330,6 +1330,8 @@ describe('codev session loops', () => {
   it('a loop the running process armed is waiting, and left out of --pending', () => {
     register(ID_A, 71, NOW - 3 * DAY);
     expect(loops().json.loops[0]).toMatchObject({ sessionId: ID_A, live: true, state: 'waiting' });
+    // … also when a second process has resumed the session since.
+    register(ID_A, 72, NOW - DAY);
     expect(ids(loops('--pending'))).toEqual([ID_OLD]);
   });
 

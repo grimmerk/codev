@@ -48,7 +48,7 @@ export const stoppedLoopOf = (
   const loop = transcript ? readPendingLoop(transcript) : null;
   if (!loop) return null;
   const scheduled =
-    loopState(loop, sessionId, null, resumeScheduled) === 'resume-scheduled';
+    loopState(loop, sessionId, [], resumeScheduled) === 'resume-scheduled';
   return {
     command: loop.command,
     reason: describeLoopReason(loop.reason),

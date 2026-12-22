@@ -302,23 +302,28 @@ describe('loopState', () => {
   };
   const none = new Set<string>();
   it('is alive only when the running process armed the wake-up', () => {
-    expect(loopState(loop, 's', null, none)).toBe('pending');
-    expect(loopState(loop, 's', { startedAt: 900 }, none)).toBe('waiting');
-    expect(loopState(loop, 's', { startedAt: 1100 }, none)).toBe('pending');
-    expect(loopState(loop, 's', { startedAt: 0 }, none)).toBe('waiting');
+    expect(loopState(loop, 's', [], none)).toBe('pending');
+    expect(loopState(loop, 's', [{ startedAt: 900 }], none)).toBe('waiting');
+    expect(loopState(loop, 's', [{ startedAt: 1100 }], none)).toBe('pending');
+    expect(loopState(loop, 's', [{ startedAt: 0 }], none)).toBe('waiting');
+  });
+  it('is alive when any of two processes on one session armed it', () => {
+    const [a, b] = [{ startedAt: 900 }, { startedAt: 1100 }];
+    expect(loopState(loop, 's', [a, b], none)).toBe('waiting');
+    expect(loopState(loop, 's', [b, a], none)).toBe('waiting');
   });
   it('a failed wake-up is pending although the process still runs', () => {
     expect(
       loopState(
         { ...loop, reason: 'wake-failed:x' },
         's',
-        { startedAt: 900 },
+        [{ startedAt: 900 }],
         none,
       ),
     ).toBe('pending');
   });
   it('a session quiet-guard will resume is left to it', () => {
-    expect(loopState(loop, 's', null, new Set(['s']))).toBe('resume-scheduled');
+    expect(loopState(loop, 's', [], new Set(['s']))).toBe('resume-scheduled');
   });
 });
 

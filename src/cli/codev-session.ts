@@ -1141,15 +1141,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           new Date(now),
         );
         // One-shots included: a `claude -p --resume` run is running the session too.
-        const liveById = new Map(runningAll(accounts).map((r) => [r.sessionId, r]));
+        const allLive = runningAll(accounts);
         const found: { s: CliSession; loop: PendingLoop; state: LoopState }[] = [];
         for (const s of sessions) {
           const loop = s.transcriptPath ? readPendingLoop(s.transcriptPath) : null;
           if (!loop) continue;
-          const live = liveById.get(s.sessionId) ?? null;
+          const live = allLive.filter((r) => r.sessionId === s.sessionId);
           const state = loopState(loop, s.sessionId, live, resumes);
           if (flags.has('--pending') && state !== 'pending') continue;
-          s.live = s.live ?? live;
+          s.live = s.live ?? live[0] ?? null;
           s.project = s.project || readStartCwd(s.transcriptPath as string);
           found.push({ s, loop, state });
         }

@@ -210,7 +210,9 @@ export const readPendingLoop = (
 export type LoopState = 'pending' | 'waiting' | 'resume-scheduled';
 
 /**
- * `live` is the session's running registration, null when it is not running.
+ * `live` is every running registration of the session, none when it is not
+ * running: two processes can have resumed one session, and any of them may
+ * hold the wake-up.
  * Compared with the registration's `startedAt`, not the process's start: a
  * background session can run in a process forked long before (measured
  * 2026-12-22: 1 h 38 min). A file without `startedAt` (0) counts as waiting — a
@@ -219,14 +221,13 @@ export type LoopState = 'pending' | 'waiting' | 'resume-scheduled';
 export const loopState = (
   loop: PendingLoop,
   sessionId: string,
-  live: { startedAt: number } | null,
+  live: { startedAt: number }[],
   resumeScheduled: ReadonlySet<string>,
 ): LoopState => {
   if (resumeScheduled.has(sessionId)) return 'resume-scheduled';
   if (
-    live &&
     loop.reason === 'died-before-wake' &&
-    loop.armedAt >= live.startedAt
+    live.some((r) => loop.armedAt >= r.startedAt)
   ) {
     return 'waiting';
   }
