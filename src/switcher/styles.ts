@@ -197,6 +197,39 @@ export const LISTS_HEADER_STYLE = {
   color: STATE.list.text,
 } as const;
 
+// A list being viewed: its header and counts line stay in place while the
+// rows scroll. The height is the scroll padding that keeps a row reached with
+// ↑ from stopping under them.
+export const LIST_VIEW_HEADER_HEIGHT = 58;
+export const LIST_VIEW_HEADER_STYLE = {
+  position: 'sticky',
+  top: 0,
+  zIndex: 1,
+  paddingBottom: '4px',
+  backgroundColor: SURFACE.list,
+} as const;
+export const LIST_TICKS_LINE_STYLE = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '2px 10px 0 24px',
+  fontSize: FONT.sm,
+  color: TEXT.hint,
+} as const;
+
+// The reopen box at the left of a member's row. The negative margins take in
+// the row's own padding, so the whole left edge ticks.
+export const ROW_TICK_WIDTH = '20px';
+export const ROW_TICK_STYLE = {
+  width: '30px',
+  boxSizing: 'border-box',
+  flexShrink: 0,
+  alignSelf: 'stretch',
+  margin: '-6px 0 -6px -10px',
+  padding: '9px 0 0 10px',
+  cursor: 'pointer',
+} as const;
+
 export const LIST_ROW_STYLE = {
   display: 'flex',
   alignItems: 'center',

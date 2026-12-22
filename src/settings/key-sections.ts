@@ -8,7 +8,7 @@
 
 // Settings → Shortcuts: the in-app keys (not editable), one section per
 // place they work. Keep in step with the handlers: switcher-ui.tsx (tabs,
-// Enter, r, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
+// Enter, r, ⌥X, ⌘D, ⌘G, ⌘K), session-identity-ui.tsx (⌘I ⌘O ⌘→ ⇧⌘C),
 // session-conversation-ui.tsx (the conversation view) and
 // command-palette-ui.tsx (the palette).
 export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string; label: string }[] }[] = [
@@ -32,6 +32,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
       { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
+      { keys: '⌥X', label: 'Tick / Untick It for ▶ Open (in a saved list)' },
       { keys: '⌘D', label: 'Pin / Unpin' },
       { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
       { keys: '⇧⌘D', label: 'Hide / Unhide' },
