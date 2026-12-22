@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **all phases of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **`src/popup.tsx` is done** (2026-12-23, see §7). **The parts of the other two files not split yet are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **the three renderer files are done:** `src/switcher-ui.tsx` (2026-12-21 and 2026-12-23, see §11), `src/ai-assistant-ui.tsx` (2026-12-23, see §6) and `src/popup.tsx` (2026-12-23, see §7). **What is left is `src/main.ts` (§8)**, one pull request per step. The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -26,7 +26,7 @@ Diagrams:
 
 | File | Lines at `c8906ad` | What makes it big | First safe step | Last step |
 | --- | --- | --- | --- | --- |
-| `src/switcher-ui.tsx` | 5,331 (6,841 on 2026-12-21) | One component, `SwitcherApp`, is 4,617 lines (64 `useState`, 38 `useRef`, 19 `useEffect`) | Phase 1 codemod: move the pure top-level statements into `src/switcher/*` — **done 2026-12-21**: 64 statements, 6,841 → 6,220 lines | Split `SwitcherApp`'s state core into hooks |
+| `src/switcher-ui.tsx` | 5,331 (6,841 on 2026-12-21) | One component, `SwitcherApp`, is 4,617 lines (64 `useState`, 38 `useRef`, 19 `useEffect`) | **Done 2026-12-23** (§11): views, hooks and the listeners in `src/switcher/`, 1,701 lines left (§11.12 says what they are) | — |
 | `src/ai-assistant-ui.tsx` | 2,392 (2,143 on 2026-12-23) | One component, `AIAssistantApp`, is 2,050 lines; a 235-line `styles` object | **Done 2026-12-23** (§6): four views and five hooks, 466 lines left | — |
 | `src/popup.tsx` | 1,641 (2,179 on 2026-12-23) | One component with five settings tabs inline | **Done 2026-12-23** (§7): one view and one hook per tab, 254 lines left | — |
 | `src/main.ts` | 3,697 | 126 `ipcMain` handlers at top level, plus an 885-line start-up function | Move groups of IPC handlers into `register…Ipc()` functions | The start-up function and the global shortcuts |
@@ -285,7 +285,7 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
 
 ## 9. Order across the four files
 
-**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done (2026-12-21); boxes ④ (#271) and ⑤ (the switcher dialogs and the session row, §11.4 and §11.5; the popup tabs, §7) have started, and so has box ⑥ (the popup's hooks, §7); box ⑦ is future work, one PR each. Nothing of the popup is left in any box.
+**D2 — the phases in order.** Each box is one or more PRs; a box starts only when the one before it is merged. D1 (§5.2) is box ① in detail. Boxes ①, ② and ③ are done since 2026-12-21, boxes ⑤ and ⑥ since 2026-12-23. Box ④ has started (#271, #273). Of box ⑦, the two renderer parts are done and `main.ts`'s start-up function and shortcuts are future work.
 
 ```
  ① switcher phase 1 (codemod)          — mechanical, re-run on the final base (DONE)
@@ -294,13 +294,13 @@ Each IPC file exports one `registerXIpc(deps)` function, called from `main.ts` a
         │
  ③ switcher phase 2 (pure logic + tests) — search filters, row building (DONE, §11.3)
         │
- ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271)
+ ④ main.ts IPC groups                   — one register function per PR, low coupling first (started, #271, #273)
         │
- ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (started, §7, §11.4, §11.5)
+ ⑤ JSX components                        — switcher dialogs + row, popup tabs, ai-assistant views (DONE, §6, §7, §11.4 to §11.6)
         │
- ⑥ state hooks                           — one concern per PR, verified in the real app (started, §7)
+ ⑥ state hooks                           — one concern per PR, verified in the real app (DONE, §6, §7, §11.7 to §11.10)
         │
- ⑦ listeners and start-up                — switcher / ai-assistant IPC effects, main.ts shortcuts
+ ⑦ listeners and start-up                — switcher / ai-assistant IPC effects (DONE, §6, §11.11), main.ts shortcuts (left)
 ```
 
 | Box in D2 | Sections |
