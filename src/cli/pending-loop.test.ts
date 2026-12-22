@@ -191,6 +191,23 @@ describe('the pending-loop rule', () => {
     expect(reasonOf(wake(0), reply(0), prompt(60), apiError(60))).toBeNull();
   });
 
+  it('a restart that hit the usage limit leaves the loop pending', () => {
+    // How Claude Code records a command that was submitted.
+    const restart = (min: number) =>
+      prompt(
+        min,
+        'human',
+        `<command-name>/loop</command-name>\n<command-args>${restartPrompt('/loop /watch run').slice(6)}</command-args>`,
+      );
+    expect(reasonOf(wake(0), restart(60), apiError(60))).toBe(
+      'wake-failed:usage_limit_reached',
+    );
+    // It ran and armed nothing: the loop had nothing more to do.
+    expect(reasonOf(wake(0), restart(60), reply(61))).toBeNull();
+    // Restarted and closed again before the old wake-up was even due.
+    expect(reasonOf(wake(0), restart(5), apiError(5))).toBe('died-before-wake');
+  });
+
   it('a refused wake-up armed nothing', () => {
     expect(reasonOf(prompt(0), refused(1), reply(1))).toBeNull();
     // The loop had fired and then was not allowed to go on: it ended there.

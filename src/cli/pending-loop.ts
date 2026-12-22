@@ -105,7 +105,11 @@ export const createLoopVisitor = () => {
   let newestPrompt = 0;
   /** Newest prompt that Claude Code did not submit by itself on a schedule. */
   let newestUnscheduled = 0;
-  /** When scheduled prompts came in, newest first: wake-ups, and CronCreate's. */
+  /**
+   * When scheduled prompts came in, newest first: wake-ups, and CronCreate's.
+   * A restart by CodeV stands in for the wake-up that never came, so one that
+   * hits the usage limit leaves the loop to be offered again.
+   */
   const fired: number[] = [];
   /** Newest reply that ended a turn normally. */
   let completedAt = 0;
@@ -159,7 +163,10 @@ export const createLoopVisitor = () => {
       }
       if (answers.length === 0) {
         newestPrompt = Math.max(newestPrompt, at);
-        if (r.turnOrigin === 'scheduled') fired.push(at);
+        const isRestart = (
+          typeof content === 'string' ? [content] : parts.map((x) => x?.text)
+        ).some((t) => typeof t === 'string' && t.includes(RESTART_NOTE));
+        if (r.turnOrigin === 'scheduled' || isRestart) fired.push(at);
         else newestUnscheduled = Math.max(newestUnscheduled, at);
       }
     } else if (r.type === 'assistant') {

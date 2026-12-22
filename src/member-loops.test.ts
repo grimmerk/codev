@@ -284,6 +284,30 @@ describe('openSessionListMembers with restartLoop', () => {
     expect(ran.join('\n')).not.toContain(id(2));
   });
 
+  it('keeps the loop out of the log when the background start fails', async () => {
+    write(id(2), loopTranscript(Date.now() - 5 * HOUR));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const run = childProcess.execFile.getMockImplementation();
+    childProcess.execFile.mockImplementation(
+      (file: string, args: string[], ...rest: unknown[]) => {
+        const text = args.join(' ');
+        if (!text.includes('--bg')) return run(file, args, ...rest);
+        const err = new Error(`Command failed: ${file} ${text}`);
+        (rest.pop() as (...a: unknown[]) => void)(
+          Object.assign(err, { code: 127 }),
+          '',
+          'no such command',
+        );
+      },
+    );
+    const r = await open([{ n: 2, restartLoop: COMMAND, background: true }]);
+    expect(r.skipped).toEqual([{ sessionId: id(2), reason: 'launch failed' }]);
+    const logged = log.mock.calls.flat().map(String).join(' ');
+    expect(logged).toContain('127');
+    expect(logged).toContain('no such command');
+    expect(logged).not.toContain('check "the build"');
+  });
+
   it('opens where no command can be given without the loop, and says so', async () => {
     write(id(8), loopTranscript(Date.now() - 5 * HOUR));
     const r = await open([{ n: 8, restartLoop: COMMAND }], 'vscode');
