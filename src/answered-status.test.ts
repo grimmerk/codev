@@ -1,0 +1,199 @@
+/**
+ * When does an answered permission request stop saying "needs you"? The
+ * times are the ones measured on Claude Code 2.1.356 (docs/
+ * session-status-hooks-design.md, "Answered"); ids are invented.
+ */
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  ANSWER_GRACE_MS,
+  AnsweredStatuses,
+  type AnsweredRegistration,
+  LATE_HOOK_MS,
+} from './answered-status';
+
+const S = 's1';
+const T = 1_800_000_000; // the request's second
+const ms = (sec: number) => Math.round((T + sec) * 1000);
+
+let now: number;
+let regs: AnsweredRegistration[];
+let pending: Set<string>;
+let view: AnsweredStatuses;
+
+const reg = (status: string, sec: number, extra: Partial<AnsweredRegistration> = {}): AnsweredRegistration => ({
+  sessionId: S,
+  status,
+  statusUpdatedAt: ms(sec),
+  entrypoint: 'cli',
+  ...extra,
+});
+const asks = (sec = 0) => ({ [S]: { status: 'needs-attention', timestamp: T + sec } });
+const statusOf = (hook: Record<string, any>) => view.apply(hook)[S].status;
+
+beforeEach(() => {
+  now = ms(2);
+  regs = [reg('waiting', 0.4)];
+  pending = new Set();
+  view = new AnsweredStatuses({
+    now: () => now,
+    registrations: (ids) => regs.filter((r) => ids.includes(r.sessionId)),
+    isPending: (id) => pending.has(id),
+  });
+});
+
+describe('an answer in the pill', () => {
+  it('clears the request at once, before Claude Code has moved on', () => {
+    expect(statusOf(asks())).toBe('needs-attention');
+    view.noteAnswered(S);
+    expect(statusOf(asks())).toBe('working');
+  });
+
+  it('stays cleared while the approved tool runs for minutes', () => {
+    view.noteAnswered(S);
+    view.apply(asks());
+    regs = [reg('busy', 2.1)];
+    now = ms(300);
+    expect(statusOf(asks())).toBe('working');
+  });
+
+  it('comes back when the answer did not land: still waiting after the grace', () => {
+    view.noteAnswered(S);
+    now += ANSWER_GRACE_MS;
+    expect(statusOf(asks())).toBe('working');
+    now += 1;
+    expect(statusOf(asks())).toBe('needs-attention');
+  });
+
+  it('shows the second request of the same batch', () => {
+    // Claude Code asks one at a time: the next one starts a new wait.
+    view.noteAnswered(S);
+    regs = [reg('busy', 2.1)];
+    expect(statusOf(asks())).toBe('working');
+    regs = [reg('waiting', 9.4)];
+    now = ms(10);
+    expect(statusOf(asks(9))).toBe('needs-attention');
+  });
+
+  it('shows a new request that follows within the second, before the registration says so', () => {
+    view.noteAnswered(S);
+    pending.add(S);
+    expect(statusOf(asks(2))).toBe('needs-attention');
+  });
+
+  it('shows a new wait even when its status hook has not written yet', () => {
+    view.noteAnswered(S);
+    regs = [reg('waiting', 2.5)];
+    expect(statusOf(asks())).toBe('needs-attention');
+  });
+
+  it('is not undone by the request’s own status hook landing late', () => {
+    view.noteAnswered(S);
+    expect(statusOf({ [S]: { status: 'idle', timestamp: T - 60 } } as any)).toBe('idle');
+    expect(statusOf(asks(3))).toBe('working');
+  });
+
+  it('without a status in the registration (older Claude Code), only a later request shows again', () => {
+    regs = [];
+    view.noteAnswered(S);
+    now = ms(600);
+    expect(statusOf(asks())).toBe('working');
+    expect(statusOf(asks(2 + LATE_HOOK_MS / 1000 + 1))).toBe('needs-attention');
+  });
+
+  it('touches no other session', () => {
+    view.noteAnswered(S);
+    const other = { status: 'needs-attention', timestamp: T };
+    expect(view.apply({ ...asks(), other } as Record<string, any>).other).toEqual(other);
+  });
+});
+
+describe('an answer in the terminal', () => {
+  it('clears when the registration moves on, long before the tool ends', () => {
+    expect(statusOf(asks())).toBe('needs-attention');
+    regs = [reg('busy', 6.5)];
+    now = ms(7);
+    expect(view.apply(asks())[S]).toMatchObject({ status: 'working', timestamp: T + 6 });
+  });
+
+  it('a deny or Esc that ends the turn shows idle', () => {
+    regs = [reg('idle', 6.5)];
+    expect(statusOf(asks())).toBe('idle');
+  });
+
+  it('needs no memory: CodeV restarted after the answer', () => {
+    regs = [reg('busy', 6.5)];
+    now = ms(500);
+    expect(statusOf(asks())).toBe('working');
+  });
+
+  it('the "busy" from just before the prompt is not an answer', () => {
+    regs = [reg('busy', -1.2)];
+    expect(statusOf(asks())).toBe('needs-attention');
+    regs = [reg('busy', 0.2)]; // the request's own second
+    expect(statusOf(asks())).toBe('needs-attention');
+  });
+});
+
+describe('when in doubt the request stays shown', () => {
+  it('a prompt nobody answered, for hours', () => {
+    now = ms(20_000);
+    expect(statusOf(asks())).toBe('needs-attention');
+  });
+
+  it('an unknown or missing status, or a VS Code / Desktop session', () => {
+    for (const r of [
+      reg('something-new', 9),
+      reg('', 9),
+      reg('busy', 9, { statusUpdatedAt: undefined }),
+      reg('busy', 9, { entrypoint: 'claude-vscode' }),
+    ]) {
+      regs = [r];
+      expect(statusOf(asks())).toBe('needs-attention');
+    }
+  });
+
+  it('two registrations of one session: one that waits decides, in either order', () => {
+    // The hidden `claude --resume` of a reply registers itself for ~3 s.
+    regs = [reg('waiting', 0.4), reg('idle', 9)];
+    expect(statusOf(asks())).toBe('needs-attention');
+    regs.reverse();
+    expect(statusOf(asks())).toBe('needs-attention');
+  });
+});
+
+describe('looking again', () => {
+  it('watches while a running session waits, and says when the answer shows', () => {
+    view.apply(asks());
+    expect(view.watching).toBe(true);
+    expect(view.recheck()).toBe(false);
+    regs = [reg('busy', 6.5)];
+    expect(view.recheck()).toBe(true);
+    expect(view.watching).toBe(false);
+    expect(view.recheck()).toBe(false);
+  });
+
+  it('keeps watching an answer from the pill until Claude Code took it', () => {
+    view.noteAnswered(S);
+    view.apply(asks());
+    expect(view.watching).toBe(true);
+    now += ANSWER_GRACE_MS + 1;
+    expect(view.recheck()).toBe(true); // it did not land: back to waiting
+  });
+
+  it('does not watch a status file whose session is gone, or when nothing waits', () => {
+    regs = [];
+    view.apply(asks());
+    expect(view.watching).toBe(false);
+    regs = [reg('waiting', 0.4)];
+    view.apply({ [S]: { status: 'working', timestamp: T } });
+    expect(view.watching).toBe(false);
+  });
+
+  it('changes nothing in the statuses it was given', () => {
+    const hook = asks();
+    regs = [reg('busy', 6.5)];
+    view.apply(hook);
+    expect(hook).toEqual(asks());
+  });
+});

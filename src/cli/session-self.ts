@@ -55,6 +55,8 @@ export interface Registration {
   startedAt: number;
   /** Epoch ms of the registration's last write; 0 when the file has none. */
   updatedAt: number;
+  /** Epoch ms when `status` last changed; absent when the file has none. */
+  statusUpdatedAt?: number;
   /**
    * The Unix socket other sessions message this one through
    * (`SendMessage` to `uds:<path>`); '' when the file has none.
@@ -221,6 +223,7 @@ export const registrationFrom = (
     entrypoint: str(r.entrypoint),
     startedAt: num(r.startedAt),
     updatedAt: num(r.updatedAt),
+    ...(num(r.statusUpdatedAt) > 0 ? { statusUpdatedAt: num(r.statusUpdatedAt) } : {}),
     messagingSocketPath: str(r.messagingSocketPath),
     jobId: str(r.jobId),
     accountLabel: account.label,
