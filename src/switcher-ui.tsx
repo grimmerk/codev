@@ -1,9 +1,6 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
 import { FC, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as ReactDOM from 'react-dom/client';
-import Highlighter from 'react-highlight-words';
-import Select from 'react-select';
-import PopupDefaultExample from './popup';
 import {
   identityTargetOf,
   IdentityTarget,
@@ -13,7 +10,6 @@ import {
 } from './session-identity-ui';
 import { IdleSeen, sessionsTurnedIdle } from './idle-refresh';
 import type { LiveRowInfo, PinSection } from './session-list-view';
-import { collapsedGroupAbove, groupAtRow, type RowGroup } from './row-groups';
 import type { SessionList, SessionListMember } from './session-lists';
 import {
   buildSessionListView,
@@ -30,14 +26,12 @@ import {
 } from './session-search';
 import { cleanGroupName, groupKeyOf, groupNamesOf } from './pin-groups';
 import {
-  asUserPrompt,
   DEFAULT_SESSION_PREVIEW,
   SessionPreviewSettings,
 } from './session-preview';
 import { EXPIRED_HINT, isExpiredRow, mergeExpired } from './session-expired';
 import { buildProjectOptions, liveCountsByProject, ProjectOption } from './project-rows';
 import TerminalTab from './terminal-tab';
-import { describeAge, indexAgeMs } from './cli/full-text-view';
 import {
   currentFullTextMatches,
   JumpTo,
@@ -66,22 +60,18 @@ import {
   startTab,
   toggleTab,
 } from './tab-order';
-import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, RADIUS, SURFACE } from './ui-tokens';
 import {
   terminalBadgeOf,
   terminalsDiffer,
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
-import { quickReplyKeyOpens, selectionAfterReset } from './reply-sender';
+import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import {
   buildChecklist,
-  checklistSummary,
-  isTickKey,
   LoopToRestart,
-  loopSwitchLabel,
-  openButtonState,
   openResultNotice,
   openSetKey,
   setAllTicks,
@@ -95,7 +85,6 @@ import {
   COMMAND_IDS,
   CommandActions,
   CommandState,
-  interpretSearchBox,
   MRU_KEY,
   parseMru,
   pushMru,
@@ -112,44 +101,23 @@ import {
   fetchVSCodeBasedIDESqlite,
   fetchWorkingFolder,
   hideApp,
-  invokeVSCode,
   saveWorkingFolder,
   searchWorkingFolder,
 } from './switcher/electron-actions';
 import {
   acceleratorToSymbols,
   formatMb,
-  formatRelativeTime,
   isTranscriptOnlySession,
   nextListName,
   switchStamp,
 } from './switcher/format';
 import { getHomeDir, shortenPath } from './switcher/home-dir';
-import { OptionUI } from './switcher/OptionUI';
 import {
   globalStyles,
-  LIST_CONTROL_STYLE,
-  LIST_OPENER_STYLE,
-  LIST_ROW_STYLE,
-  LIST_WRAPPER_STYLE,
-  LISTS_CHIP_ACTIVE_STYLE,
-  LISTS_CHIP_STYLE,
-  LISTS_HEADER_STYLE,
-  LIST_TICKS_LINE_STYLE,
   LIST_VIEW_HEADER_HEIGHT,
-  LIST_VIEW_HEADER_STYLE,
   MINOR_FOLD_BAR_STYLE,
   MINOR_FOLD_HEADER_STYLE,
-  PIN_GROUP_HEADER_STYLE,
-  PINNED_HEADER_STYLE,
-  PINNED_ONLY_CHIP_ACTIVE_STYLE,
-  PINNED_ONLY_CHIP_STYLE,
-  PROJECT_GROUP_HEADER_STYLE,
-  RESERVED_CHIP_HIDDEN,
-  SCOPE_CHIP_ACTIVE_STYLE,
-  SCOPE_CHIP_STYLE,
   THEME,
-  UNPIN_ALL_CONFIRM_STYLE,
 } from './switcher/styles';
 import { TooltipLayer } from './switcher/TooltipLayer';
 import type {
@@ -173,6 +141,21 @@ import { PinGroupDialog } from './switcher/PinGroupDialog';
 import { SearchHelp } from './switcher/SearchHelp';
 import { SessionRow } from './switcher/SessionRow';
 import type { SessionRowContext } from './switcher/session-row-context';
+import { SwitcherHeader } from './switcher/SwitcherHeader';
+import {
+  SessionSearchBox,
+  type SearchBoxContext,
+} from './switcher/SessionSearchBox';
+import { SessionScopeChips } from './switcher/SessionScopeChips';
+import { SessionNotices } from './switcher/SessionNotices';
+import { ListViewHeader } from './switcher/ListViewHeader';
+import { SavedListsZone } from './switcher/SavedListsZone';
+import { PinnedHeader } from './switcher/PinnedHeader';
+import { createGroupHeaders } from './switcher/group-headers';
+import {
+  ProjectSelect,
+  type ProjectSelectContext,
+} from './switcher/ProjectSelect';
 
 // Apply global styles
 const styleElement = document.createElement('style');
@@ -1641,36 +1624,6 @@ function SwitcherApp() {
     }
     return items;
   };
-  // One keyboard-reachable chip: Enter / Space act like a click, and a mouse
-  // press never takes focus from the search box. The click stops at the chip
-  // because `rename` opens a dialog: the document-level click handler would
-  // otherwise pull focus back to the search box (same as `save list…`).
-  const headerChip = (
-    label: string,
-    tip: string,
-    onActivate: () => void,
-    style: Record<string, string | number>,
-  ) => (
-    <span
-      role="button"
-      tabIndex={0}
-      data-tip={tip}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={(e) => {
-        e.stopPropagation();
-        onActivate();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onActivate();
-        }
-      }}
-      style={style}
-    >
-      {label}
-    </span>
-  );
   /** A named group's sub-header in the pinned zone: fold, rename, ungroup, unpin. */
   // `by project` (#153): fold / unfold one project's rows. The selection
   // moves to where the group's header sits, so `→` there opens it again.
@@ -1693,100 +1646,17 @@ function SwitcherApp() {
     }
     resetSelection();
   };
-  const renderProjectGroupHeader = (g: RowGroup) => (
-    <div
-      key={`project-group:${g.key}`}
-      role="button"
-      tabIndex={0}
-      aria-expanded={!g.collapsed}
-      data-project-group={g.key}
-      data-tip={
-        g.collapsed
-          ? `Show ${g.count} session${g.count > 1 ? 's' : ''} of ${g.key} (→ on the row below)`
-          : `Fold ${g.key} (← on one of its rows)`
-      }
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={() => {
-        setProjectCollapsed(g.key, !g.collapsed);
-        setSelectedSessionIndex(Math.min(g.headerIndex, Math.max(displayedSessions.length - 1, 0)));
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          setProjectCollapsed(g.key, !g.collapsed);
-        }
-      }}
-      style={PROJECT_GROUP_HEADER_STYLE}
-    >
-      <span style={{ width: '10px', color: TEXT.hint }}>{g.collapsed ? '▸' : '▾'}</span>
-      <span style={{ color: '#c8d2dc', fontWeight: 500 }}>{g.key}</span>
-      <span style={{ color: HINT_TEXT_COLOR }}>
-        · {g.count}
-        {g.lastTimestamp ? ` · ${formatRelativeTime(g.lastTimestamp)}` : ''}
-      </span>
-      {g.liveCount > 0 && (
-        <span style={{ color: STATE.live.text }} data-tip={`${g.liveCount} running`}>
-          ● {g.liveCount}
-        </span>
-      )}
-    </div>
+  const { renderProjectGroupHeader, renderPinGroupHeader } = createGroupHeaders(
+    {
+      setProjectCollapsed,
+      setSelectedSessionIndex,
+      displayedSessions,
+      confirmGroupAction,
+      togglePinGroupCollapsed,
+      openRenamePinGroup,
+      runGroupAction,
+    },
   );
-  const renderPinGroupHeader = (section: PinSection) => {
-    const group = section.group as string;
-    const n = section.sessionIds.length;
-    const armed = confirmGroupAction?.group === group ? confirmGroupAction.action : null;
-    return (
-      <div key={`pin-group:${group}`} className="codev-pin-group-header" style={PIN_GROUP_HEADER_STYLE}>
-        <span
-          role="button"
-          tabIndex={0}
-          aria-expanded={!section.collapsed}
-          data-tip={`${section.collapsed ? 'Show' : 'Fold'} this group · rename, ungroup and unpin appear on hover`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePinGroupCollapsed(group)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              togglePinGroupCollapsed(group);
-            }
-          }}
-          style={{
-            cursor: 'pointer',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {section.collapsed ? '▸ ' : '▾ '}
-          {group} ({n})
-        </span>
-        <span
-          className="codev-pin-group-actions"
-          data-armed={armed ? '' : undefined}
-          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
-        >
-          {headerChip('rename', 'Rename this group (a name in use merges the two)', () => openRenamePinGroup(group), PINNED_ONLY_CHIP_STYLE)}
-          {headerChip(
-            armed === 'ungroup' ? 'ungroup?' : 'ungroup',
-            armed === 'ungroup'
-              ? `Click again: the ${n} pin${n === 1 ? '' : 's'} stay pinned, without a group`
-              : 'Remove the group — its sessions stay pinned (asks first)',
-            () => runGroupAction(section, 'ungroup'),
-            armed === 'ungroup' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
-          )}
-          {headerChip(
-            armed === 'unpin' ? `unpin ${n}?` : `unpin ${n}`,
-            armed === 'unpin'
-              ? `Click again to unpin the ${n} session${n === 1 ? '' : 's'} in this group — you can undo it for a few seconds`
-              : 'Unpin every session in this group (asks first)',
-            () => runGroupAction(section, 'unpin'),
-            armed === 'unpin' ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE,
-          )}
-        </span>
-      </div>
-    );
-  };
 
   // --- Live scope (issue #94) ---
   useEffect(() => {
@@ -3306,6 +3176,72 @@ function SwitcherApp() {
     rowDensity,
   };
 
+  const projectSelectContext: ProjectSelectContext = {
+    filterOptions,
+    ref,
+    pathArray,
+    inputValue,
+    selectedOptions,
+    modeRef,
+    setMode,
+    fetchClaudeSessions,
+    setInputValue,
+    launchClaudeRef,
+    paletteOpenRef,
+    openPalette,
+    openAccountPickerForLaunch,
+    optionPress,
+    isMultiAccountUI,
+    onDeleteClick,
+    projectBranches,
+    activeIDEFolders,
+    projectLiveCounts,
+    liveReport,
+  };
+
+  const searchBoxContext: SearchBoxContext = {
+    sessionSearchRef,
+    sessionSearchValue,
+    openPalette,
+    setSessionSearchText,
+    identityUi,
+    withSearchJump,
+    displayedSessions,
+    selectedSessionIndex,
+    customTitles,
+    expiredSessions,
+    liveBySession,
+    layerOwnsKeyboard,
+    focusOpenLayer,
+    keyboardIndexRef,
+    setQuickReply,
+    checklist,
+    toggleMemberTick,
+    quickReply,
+    setSessionSearchValue,
+    sessionSearchRef2,
+    setSelectedSessionIndex,
+    scheduleDeepSearch,
+    setSessions,
+    allSessions,
+    projectGroups,
+    setProjectCollapsed,
+    openSessionRowModified,
+    openSessionRow,
+    openGroupPicker,
+    toggleHide,
+    togglePin,
+    searchBoxPadRight,
+    sortByMatch,
+    sortByMatchRef,
+    setSortByMatch,
+    isSearchingSessions,
+    openSaveListPrompt,
+    liveOnlyActive,
+    pinnedOnlyActive,
+    listViewActive,
+  };
+
   return (
     <div
       style={{
@@ -3318,194 +3254,22 @@ function SwitcherApp() {
         height: '100vh',
       }}
     >
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'row',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '6px 15px',
-          borderBottom: `1px solid ${LINE.subtle}`,
-          backgroundColor: SURFACE.panel,
-          // @ts-ignore — Electron-specific CSS property for frameless window dragging
-          WebkitAppRegion: currentAppMode === 'normal' ? 'drag' : undefined,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            color: THEME.text.primary,
-            fontWeight: 'bold',
-            fontSize: FONT.display,
-          }}
-        >
-          <span
-            style={{
-              color: THEME.primary,
-              marginRight: '8px',
-              fontSize: FONT.display,
-            }}
-          >
-            {mode === 'sessions' ? (
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" style={{ verticalAlign: 'middle' }}>
-                {/* Anthropic-style starburst — organic, varied ray lengths */}
-                {[
-                  { angle: 0, len: 10 }, { angle: 30, len: 5.5 }, { angle: 55, len: 7 },
-                  { angle: 90, len: 9.5 }, { angle: 125, len: 6 }, { angle: 155, len: 8 },
-                  { angle: 180, len: 10 }, { angle: 210, len: 5 }, { angle: 240, len: 7.5 },
-                  { angle: 270, len: 9 }, { angle: 305, len: 6.5 }, { angle: 335, len: 7 },
-                ].map(({ angle, len }) => {
-                  const rad = (angle * Math.PI) / 180;
-                  return (
-                    <line
-                      key={angle}
-                      x1="12" y1="12"
-                      x2={12 + Math.cos(rad) * len}
-                      y2={12 + Math.sin(rad) * len}
-                      stroke={STATE.pin.star}
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                    />
-                  );
-                })}
-              </svg>
-            ) : mode === 'terminal' ? '💻' : '📂'}
-          </span>
-          <span
-            data-tip={currentAppMode ? (currentAppMode === 'normal' ? 'CodeV · normal mode (a window)' : 'CodeV · menu bar mode') : undefined}
-          >
-            CodeV
-          </span>
-        </div>
-        {/* @ts-ignore */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', WebkitAppRegion: 'no-drag' }}>
-          {quickSwitcherShortcut && (
-            <span
-              onClick={() => setSettingsOpenToTab('shortcuts')}
-              data-tip="Click to customize shortcuts"
-              style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = TEXT.body; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
-            >
-              {quickSwitcherShortcut}
-            </span>
-          )}
-          {currentAppMode === 'normal' && (
-            <span
-              role="button"
-              tabIndex={0}
-              aria-label="Reset the window to its default size and position"
-              data-tip="Normal mode · reset the window to its default size and position"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void resetWindowBounds()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  void resetWindowBounds();
-                }
-              }}
-              style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, cursor: 'pointer' }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = TEXT.body; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = HINT_TEXT_COLOR; }}
-            >
-              ⤢
-            </span>
-          )}
-          <div
-            role="tablist"
-            aria-label="CodeV tabs"
-            style={{
-              display: 'flex',
-              gap: '2px',
-              padding: '2px',
-              backgroundColor: SURFACE.list,
-              border: `1px solid ${LINE.subtle}`,
-              borderRadius: RADIUS.panel,
-              overflow: 'hidden',
-            }}
-          >
-            {(showProjectsTab || mode === 'projects') && (
-            <button
-              role="tab"
-              aria-selected={mode === 'projects'}
-              onClick={() => { modeRef.current = 'projects'; setMode('projects'); }}
-              style={{
-                padding: '4px 12px',
-                fontSize: FONT.md,
-                fontWeight: mode === 'projects' ? 600 : 'normal',
-                border: 'none',
-                borderRadius: RADIUS.control,
-                cursor: 'pointer',
-                backgroundColor: mode === 'projects' ? ACCENT.base : 'transparent',
-                color: mode === 'projects' ? TEXT.onAccent : TEXT.secondary,
-                transition: 'background-color 0.15s',
-                lineHeight: '16px',
-                WebkitAppearance: 'none',
-              }}
-            >
-              Projects
-            </button>
-            )}
-            <button
-              role="tab"
-              aria-selected={mode === 'sessions'}
-              onClick={() => { modeRef.current = 'sessions'; setMode('sessions'); fetchClaudeSessions(); }}
-              style={{
-                padding: '4px 12px',
-                fontSize: FONT.md,
-                fontWeight: mode === 'sessions' ? 600 : 'normal',
-                border: 'none',
-                borderRadius: RADIUS.control,
-                cursor: 'pointer',
-                backgroundColor: mode === 'sessions' ? ACCENT.base : 'transparent',
-                color: mode === 'sessions' ? TEXT.onAccent : TEXT.secondary,
-                transition: 'background-color 0.15s',
-                lineHeight: '16px',
-                WebkitAppearance: 'none',
-              }}
-            >
-              Sessions
-            </button>
-            <button
-              role="tab"
-              aria-selected={mode === 'terminal'}
-              onClick={() => { modeRef.current = 'terminal'; setMode('terminal'); }}
-              style={{
-                padding: '4px 12px',
-                fontSize: FONT.md,
-                fontWeight: mode === 'terminal' ? 600 : 'normal',
-                border: 'none',
-                borderRadius: RADIUS.control,
-                cursor: 'pointer',
-                backgroundColor: mode === 'terminal' ? ACCENT.base : 'transparent',
-                color: mode === 'terminal' ? TEXT.onAccent : TEXT.secondary,
-                transition: 'background-color 0.15s',
-                lineHeight: '16px',
-                WebkitAppearance: 'none',
-              }}
-            >
-              Term
-            </button>
-          </div>
-          <PopupDefaultExample
-            workingFolderPath={workingFolderPath}
-            switcherMode={mode}
-            openToTab={settingsOpenToTab}
-            onOpenToTabConsumed={() => setSettingsOpenToTab(null)}
-            onClosed={forceFocusOnInput}
-            onOpenChange={setSettingsOpen}
-            saveCallback={(key: string, value: string | boolean) => {
-              if (key === 'sessionPreviewUserPrompt') {
-                const userPrompt = asUserPrompt(value);
-                if (userPrompt) setSessionPreview((p) => ({ ...p, userPrompt }));
-              } else if (key === 'sessionPreviewAssistantReply') {
-                setSessionPreview((p) => ({ ...p, assistantReply: value === true }));
-              }
-            }}
-          />
-        </div>
-      </div>
+      <SwitcherHeader
+        currentAppMode={currentAppMode}
+        mode={mode}
+        quickSwitcherShortcut={quickSwitcherShortcut}
+        setSettingsOpenToTab={setSettingsOpenToTab}
+        resetWindowBounds={resetWindowBounds}
+        showProjectsTab={showProjectsTab}
+        modeRef={modeRef}
+        setMode={setMode}
+        fetchClaudeSessions={fetchClaudeSessions}
+        workingFolderPath={workingFolderPath}
+        settingsOpenToTab={settingsOpenToTab}
+        forceFocusOnInput={forceFocusOnInput}
+        setSettingsOpen={setSettingsOpen}
+        setSessionPreview={setSessionPreview}
+      />
 
       {/* Terminal tab: always mounted, use visibility (not display) to preserve xterm layout and avoid re-fit flash (#99) */}
       <div style={{
@@ -3568,912 +3332,90 @@ function SwitcherApp() {
                 instead of reserving width beside it — which made the
                 empty box ~130px narrower and cut its placeholder at the
                 640px minimum width. */}
-            <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-              <input
-                ref={sessionSearchRef}
-                value={sessionSearchValue}
-              onChange={(e) => {
-                // `>` first = command mode; `\>` = a literal `>` (commands.ts).
-                const change = interpretSearchBox(sessionSearchValue, e.target.value);
-                if (change.kind === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
-                  openPalette(change.query);
-                  return;
-                }
-                setSessionSearchText(change.kind === 'search' ? change.value : e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (
-                  identityUi.handleKey(
-                    e,
-                    withSearchJump(
-                      identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession),
-                    ),
-                  )
-                ) {
-                  return;
-                }
-                // A layer is open but the key landed here: it is the layer's.
-                // Nothing below may act on the list hidden under it.
-                if (layerOwnsKeyboard()) {
-                  e.preventDefault();
-                  focusOpenLayer();
-                  return;
-                }
-                // `r`: reply to the selected row without opening it — only
-                // when the key cannot be typing (reply-sender.ts).
-                if (
-                  quickReplyKeyOpens({
-                    e: {
-                      key: e.key,
-                      metaKey: e.metaKey,
-                      ctrlKey: e.ctrlKey,
-                      altKey: e.altKey,
-                      shiftKey: e.shiftKey,
-                      isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
-                      keyCode: e.keyCode,
-                      code: e.code,
-                    },
-                    searchText: sessionSearchValue,
-                    selectedIndex: selectedSessionIndex,
-                    pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
-                    replyable: (() => {
-                      const s = displayedSessions[selectedSessionIndex];
-                      return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
-                    })(),
-                  })
-                ) {
-                  e.preventDefault();
-                  const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
-                  if (t) setQuickReply(t);
-                  return;
-                }
-                // ⌥X: tick / untick the highlighted member of a saved list
-                // for `▶ open N`. Outside a list the key is left alone.
-                if (checklist && isTickKey({
-                  key: e.key,
-                  metaKey: e.metaKey,
-                  ctrlKey: e.ctrlKey,
-                  altKey: e.altKey,
-                  shiftKey: e.shiftKey,
-                  isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
-                  keyCode: e.keyCode,
-                  code: e.code,
-                })) {
-                  e.preventDefault();
-                  const s = displayedSessions[selectedSessionIndex];
-                  // Holding the key acts once.
-                  if (s && !e.repeat) toggleMemberTick(s.sessionId);
-                  return;
-                }
-                // The quick reply lost focus (the window was hidden, a click):
-                // Esc here closes it before it clears the search or hides.
-                if (e.key === 'Escape' && quickReply) {
-                  e.preventDefault();
-                  setQuickReply(null);
-                  return;
-                }
-                if (e.key === 'Escape') {
-                  if (sessionSearchValue) {
-                    setSessionSearchValue('');
-                    sessionSearchRef2.current = '';
-                    // A different list is underneath: the row at the old
-                    // index is another session (reply-sender.ts).
-                    setSelectedSessionIndex(selectionAfterReset(''));
-                    scheduleDeepSearch('');
-                    setSessions(allSessions);
-                  } else {
-                    hideApp();
-                  }
-                } else if (
-                  // #153: ← folds the selected row's project, → unfolds the
-                  // folded project right above it. Only with an empty box —
-                  // with text, the arrows move the caret.
-                  (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
-                  !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey &&
-                  !sessionSearchValue &&
-                  projectGroups.length > 0
-                ) {
-                  const g =
-                    e.key === 'ArrowLeft'
-                      ? groupAtRow(projectGroups, selectedSessionIndex)
-                      : collapsedGroupAbove(projectGroups, selectedSessionIndex, displayedSessions.length);
-                  if (g) {
-                    e.preventDefault();
-                    setProjectCollapsed(g.key, e.key === 'ArrowLeft');
-                    if (e.key === 'ArrowLeft') {
-                      setSelectedSessionIndex(
-                        Math.max(0, Math.min(g.headerIndex, displayedSessions.length - g.count - 1)),
-                      );
-                    }
-                  }
-                } else if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setSelectedSessionIndex((i) => {
-                    const next = Math.min(i + 1, displayedSessions.length - 1);
-                    keyboardIndexRef.current = next;
-                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                    return next;
-                  });
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSelectedSessionIndex((i) => {
-                    const next = i <= 0 ? -1 : i - 1;
-                    keyboardIndexRef.current = next;
-                    if (next >= 0) {
-                      setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                    }
-                    return next;
-                  });
-                } else if (e.key === 'PageDown') {
-                  e.preventDefault();
-                  setSelectedSessionIndex((i) => {
-                    const next = Math.min(i + 5, displayedSessions.length - 1);
-                    keyboardIndexRef.current = next;
-                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                    return next;
-                  });
-                } else if (e.key === 'PageUp') {
-                  e.preventDefault();
-                  setSelectedSessionIndex((i) => {
-                    const next = Math.max(i - 5, 0);
-                    keyboardIndexRef.current = next;
-                    setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
-                    return next;
-                  });
-                } else if (e.key === 'Enter') {
-                  const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
-                  // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
-                  if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
-                    e.preventDefault();
-                    openSessionRowModified(displayedSessions[idx], 'enter');
-                  } else {
-                    openSessionRow(displayedSessions[idx]);
-                  }
-                } else if (
-                  (e.metaKey || e.ctrlKey) &&
-                  !e.shiftKey &&
-                  !e.altKey &&
-                  (e.key === 'g' || e.key === 'G')
-                ) {
-                  // ⌘G: move the selected pin to a group — or pin an unpinned
-                  // row straight into one. Same explicit-selection rule as ⌘D.
-                  e.preventDefault();
-                  if (selectedSessionIndex < 0) return;
-                  const s = displayedSessions[selectedSessionIndex];
-                  if (s && !s.__liveOrphan) openGroupPicker(s);
-                } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
-                  // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
-                  // Requires an EXPLICIT selection (hover or arrow keys):
-                  // defaulting to row 0 — unlike Enter, which opens the top
-                  // result — made a bare ⌘D after a tab switch silently toggle
-                  // the first pinned-zone row (user-reported footgun).
-                  e.preventDefault();
-                  if (selectedSessionIndex < 0) return;
-                  const s = displayedSessions[selectedSessionIndex];
-                  // A process with no session id has nothing to pin or hide.
-                  if (s && !s.__liveOrphan) {
-                    // ⇧⌘D on a zone row = unpin + fold (pin/hide are exclusive)
-                    if (e.shiftKey) {
-                      toggleHide(s);
-                    } else {
-                      togglePin(s);
-                    }
-                  }
-                }
-              }}
-                // The two prefixes nothing else on screen mentions (review P9).
-                // Fits the box at 800px wide with every chip in the row.
-                placeholder="Search · text: full text · > commands"
-                autoFocus
-                style={{
-                  backgroundColor: SURFACE.field,
-                  border: `1px solid ${LINE.default}`,
-                  borderRadius: RADIUS.control,
-                  // Room on the right for the chips that sit inside the box
-                  // while searching; the text stays left-aligned, so the
-                  // caret never moves when they appear.
-                  padding: `10px ${searchBoxPadRight}px 10px 12px`,
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  color: THEME.text.primary,
-                  fontSize: FONT.lg,
-                  outline: 'none',
-                }}
-              />
-              <span
-                style={{
-                  position: 'absolute',
-                  right: '8px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                {/* Issue #146: order a search by when the match happened. Only
-                    while searching — it has no meaning for the timeline.
-                    It and `save list…` sit inside the box's right end, which
-                    reserves room for the ones shown (searchBoxPadRight), so
-                    the box keeps its width and the caret does not move
-                    (docs/ui-ux-review-2026-12.md, P6). */}
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={sortByMatch}
-                  data-tip={
-                    sortByMatch
-                      ? 'Ordered by when the match happened; click for last activity'
-                      : 'Order by when the match happened instead of the session’s last activity'
-                  }
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    sortByMatchRef.current = !sortByMatch;
-                    setSortByMatch(!sortByMatch);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      sortByMatchRef.current = !sortByMatch;
-                      setSortByMatch(!sortByMatch);
-                    }
-                  }}
-                  style={{
-                    ...(sortByMatch ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE),
-                    ...(isSearchingSessions ? null : RESERVED_CHIP_HIDDEN),
-                  }}
-                >
-                  by match
-                </span>
-                <span
-                  role="button"
-                  tabIndex={0}
-                  data-tip="Save the sessions shown as a named list"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    // The document-level click handler refocuses the search box
-                    // (forceFocusOnInput); let the dialog's input keep focus.
-                    e.stopPropagation();
-                    openSaveListPrompt();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      openSaveListPrompt();
-                    }
-                  }}
-                  style={{
-                    ...LISTS_CHIP_STYLE,
-                    ...((liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive
-                      ? null
-                      : RESERVED_CHIP_HIDDEN),
-                  }}
-                >
-                  save list…
-                </span>
-              </span>
-            </div>
+            <SessionSearchBox searchBoxContext={searchBoxContext} />
             {/* The query language (issue #140) has no discoverability of its
                 own; one chip opens the cheat sheet. */}
-            <span
-              role="button"
-              tabIndex={0}
-              aria-pressed={searchHelpOpen}
-              data-tip={
-                searchHelpOpen
-                  ? 'Hide search syntax and keys'
-                  : 'Search syntax (title: branch: text: #147 …) and the keys for the selected row'
-              }
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setSearchHelpOpen((v) => !v)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setSearchHelpOpen((v) => !v);
-                }
-              }}
-              style={{
-                ...SCOPE_CHIP_STYLE,
-                border: `1px solid ${searchHelpOpen ? LINE.strong : LINE.default}`,
-                color: searchHelpOpen ? TEXT.primary : TEXT.hint,
-                padding: '1px 5px',
-              }}
-            >
-              ?
-            </span>
-            {/* #153: group the list by project, inside whatever scope or
-                search is active. Not a scope: it changes the order, not
-                which sessions show. */}
-            <span
-              role="button"
-              tabIndex={0}
-              aria-pressed={groupByProject}
-              data-tip={
-                groupByProject
-                  ? 'Grouped by project (newest project first); click for one list by time. ← / → on a row folds / unfolds its project'
-                  : 'Group the sessions by project, newest project first; pinned sessions stay on top'
-              }
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleGroupByProject}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toggleGroupByProject();
-                }
-              }}
-              style={groupByProject ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-            >
-              by project
-            </span>
-            {/* Scope chips: live processes (issue #94) and saved lists
-                (issue #145). Here, not in the list, because this row has
-                spare width and the list has no spare height. */}
-            <span
-              role="button"
-              tabIndex={0}
-              aria-pressed={liveOnlyActive}
-              data-tip={
-                liveOnlyActive
-                  ? `Show every session again${liveReport ? ` · measured ${formatRelativeTime(liveReport.measuredAt)}; re-read on each open and on toggling${memorySummary ? ` · ${memorySummary}` : ''}` : ''}`
-                  : `Show only sessions with a running process${staleCount ? ` · ${staleCount} stale registration${staleCount > 1 ? 's' : ''} in ~/.claude/sessions` : ''}${memorySummary ? ` · ${memorySummary}` : ''}`
-              }
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleLiveOnly}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toggleLiveOnly();
-                }
-              }}
-              style={liveOnlyActive ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-            >
-              ● {liveCount} live{staleCount > 0 ? ` ⚠${staleCount}` : ''}
-            </span>
-            {/* Stays while its own filter is on, so the click that turned
-                it on can turn it off even after the last one was answered. */}
-            {(waitingCount > 0 || sessionSearchValue.trim() === 'is:waiting') && (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-pressed={sessionSearchValue.trim() === 'is:waiting'}
-                data-tip={
-                  sessionSearchValue.trim() === 'is:waiting'
-                    ? 'Show every session again'
-                    : `${waitingCount} running session${waitingCount === 1 ? ' is' : 's are'} waiting for you (a permission prompt or a question) — click to list only ${waitingCount === 1 ? 'it' : 'them'} (is:waiting)`
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={toggleWaitingScope}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleWaitingScope();
-                  }
-                }}
-                style={
-                  waitingCount === 0
-                    ? // Its filter is on but nothing waits: a plain chip, not
-                      // the loud orange that means "someone needs you".
-                      { ...SCOPE_CHIP_STYLE, color: TEXT.secondary, border: `1px solid ${LINE.default}` }
-                    : {
-                        ...SCOPE_CHIP_STYLE,
-                        color: sessionSearchValue.trim() === 'is:waiting' ? TEXT.onHighlight : STATE.attention.text,
-                        backgroundColor: sessionSearchValue.trim() === 'is:waiting' ? STATE.attention.text : 'transparent',
-                        border: `1px solid ${STATE.attention.text}`,
-                        fontWeight: 600,
-                      }
-                }
-              >
-                {waitingCount > 0 ? `${waitingCount} waiting` : 'none waiting'}
-              </span>
-            )}
-            {/* Machine-wide memory, shown only when it is a problem: swap is
-                what said "trouble" first the night 42 claude processes
-                pushed a 32GB machine to 18GB of swap. Normal pressure stays
-                in the live chip's tooltip. */}
-            {memoryWarning && (
-              <span
-                data-tip={`${memoryWarning.detail} — close sessions (save a list first) or quit heavy apps; macOS only clears swap on a restart`}
-                style={{
-                  ...SCOPE_CHIP_STYLE,
-                  cursor: 'default',
-                  border: `1px solid ${memoryWarning.critical ? STATE.danger.line : STATE.pin.text}`,
-                  color: memoryWarning.critical ? STATE.danger.text : STATE.pin.text,
-                }}
-              >
-                {memoryWarning.label}
-              </span>
-            )}
-            {liveOnlyActive && (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-pressed={liveStats}
-                data-tip={
-                  liveStats
-                    ? 'Hide per-row memory and uptime'
-                    : 'Show each running session’s memory and uptime (which one to close first)'
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setLiveStats((v) => !v)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setLiveStats((v) => !v);
-                  }
-                }}
-                style={liveStats ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
-              >
-                stats
-              </span>
-            )}
-            <span
-              role="button"
-              tabIndex={0}
-              aria-pressed={listsExpanded}
-              data-tip={
-                sessionLists.length === 0
-                  ? 'No saved lists yet — scope the list (live / only / search) and click "save list…"'
-                  : listsExpanded
-                    ? 'Hide saved lists'
-                    : 'Show saved lists'
-              }
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setListsExpanded((v) => !v);
-                setConfirmDeleteListId(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setListsExpanded((v) => !v);
-                }
-              }}
-              style={listsExpanded && !listViewActive ? LISTS_CHIP_ACTIVE_STYLE : LISTS_CHIP_STYLE}
-            >
-              🗂 {sessionLists.length}
-            </span>
-            {/* Tabular digits: a count that changes while typing does not
-                nudge the search box. */}
-            {/* The count is the one item here that may shrink: at the 640px
-                minimum width it used to push past the window's edge. */}
-            <span style={{ color: TEXT.hint, fontSize: FONT.sm, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {/* Scoped modes must report what is on screen — an unscoped
-                  count next to a filtered list reads as a bug. */}
-              {/* Rows folded under a project header count as listed (#153
-                  folds are a view, not a filter), and the fold is named. */}
-              {listViewActive && viewingList
-                ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
-                : liveOnlyActive
-                  ? // The chip already carries the live count; repeating it
-                    // here read as a second, disagreeing number. Show the
-                    // memory of what is listed, and a count only when a
-                    // search has narrowed the list.
-                    isSearchingSessions
-                    ? `${listedCount} of ${liveCount}${foldedCount ? ` (${foldedCount} folded)` : ''} · ${formatMb(displayedRssKb)}`
-                    : formatMb(displayedRssKb)
-                  : (() => {
-                      const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;
-                      return `${n} session${n === 1 ? '' : 's'}`;
-                    })()}
-            </span>
+            <SessionScopeChips
+              searchHelpOpen={searchHelpOpen}
+              setSearchHelpOpen={setSearchHelpOpen}
+              groupByProject={groupByProject}
+              toggleGroupByProject={toggleGroupByProject}
+              liveOnlyActive={liveOnlyActive}
+              liveReport={liveReport}
+              memorySummary={memorySummary}
+              staleCount={staleCount}
+              toggleLiveOnly={toggleLiveOnly}
+              liveCount={liveCount}
+              waitingCount={waitingCount}
+              sessionSearchValue={sessionSearchValue}
+              toggleWaitingScope={toggleWaitingScope}
+              memoryWarning={memoryWarning}
+              liveStats={liveStats}
+              setLiveStats={setLiveStats}
+              listsExpanded={listsExpanded}
+              sessionLists={sessionLists}
+              setListsExpanded={setListsExpanded}
+              setConfirmDeleteListId={setConfirmDeleteListId}
+              listViewActive={listViewActive}
+              viewingList={viewingList}
+              listedCount={listedCount}
+              foldedCount={foldedCount}
+              isSearchingSessions={isSearchingSessions}
+              displayedRssKb={displayedRssKb}
+              pinnedOnlyActive={pinnedOnlyActive}
+              displayedSessions={displayedSessions}
+              sessions={sessions}
+            />
           </div>
           {searchHelpOpen && (
             <SearchHelp commandPaletteShortcut={commandPaletteShortcut} />
           )}
-          {isFullTextSearch && (
-            <div style={{ margin: '4px 15px 0', color: TEXT.raisedHint, fontSize: FONT.sm }}>
-              {(() => {
-                const res = fullText?.response;
-                if (!res) return 'full text · searching…';
-                if (res.ok === false) {
-                  return res.reason === 'unavailable' ? (
-                    <span style={{ color: STATE.pin.text }}>
-                      ⚠ full-text search is not available in this build (codev-index is missing)
-                    </span>
-                  ) : (
-                    <span style={{ color: STATE.pin.text }}>⚠ full-text search failed: {res.message}</span>
-                  );
-                }
-                const age = describeAge(indexAgeMs(res.indexCheckedAt, Date.now()));
-                return (
-                  <>
-                    full text · {res.sessions.length} session{res.sessions.length === 1 ? '' : 's'}
-                    {res.totalSessions > res.sessions.length && res.sessions.length === 100
-                      ? ` (best 100 of ${res.totalSessions})`
-                      : ''}
-                    {' '}· best match first · index {age}
-                    {res.indexComplete ? '' : ' (still building)'}
-                    {fullText?.pending ? ' · searching…' : ''}
-                  </>
-                );
-              })()}
-            </div>
-          )}
-          {parsedSearch.ignored.length > 0 && (
-            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
-              ⚠ ignored: {parsedSearch.ignored.join(' ')}
-              {' '}— unreadable value (see <span style={{ color: TEXT.primary }}>?</span>)
-            </div>
-          )}
-          {/* The store exists but cannot be trusted as written. Say so, with
-              what it holds — never rewrite it from here (same policy as the
-              marks store; a future format change gets a migration, not a
-              repair button). */}
-          {listsStoreProblem && (
-            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
-              {listsStoreProblem.parseable
-                ? `⚠ ~/.config/codev/session-lists.json cannot be trusted as written (${listsStoreProblem.rawLists} list${listsStoreProblem.rawLists === 1 ? '' : 's'} / ${listsStoreProblem.rawMembers} session${listsStoreProblem.rawMembers === 1 ? '' : 's'} inside) — fix or remove it; saved lists are unavailable until then`
-                : '⚠ ~/.config/codev/session-lists.json is not valid JSON — fix or remove it; saved lists are unavailable until then'}
-            </div>
-          )}
-          {listsNotice && (
-            <div style={{ margin: '4px 15px 0', color: STATE.danger.text, fontSize: FONT.sm }}>
-              ⚠ {listsNotice}
-            </div>
-          )}
-          {pinsUndo && (
-            <div style={{ margin: '4px 15px 0', color: STATE.pin.text, fontSize: FONT.sm }}>
-              📌 Unpinned {pinsUndo.count} session{pinsUndo.count === 1 ? '' : 's'} ·{' '}
-              <span
-                role="button"
-                tabIndex={0}
-                data-tip="Pin them again, as they were"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={undoUnpinAll}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    undoUnpinAll();
-                  }
-                }}
-                style={{ textDecoration: 'underline', cursor: 'pointer' }}
-              >
-                Undo
-              </span>
-            </div>
-          )}
+          <SessionNotices
+            isFullTextSearch={isFullTextSearch}
+            fullText={fullText}
+            parsedSearch={parsedSearch}
+            listsStoreProblem={listsStoreProblem}
+            listsNotice={listsNotice}
+            pinsUndo={pinsUndo}
+            undoUnpinAll={undoUnpinAll}
+          />
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
             {listViewActive && viewingList && checklist && (
-              <div style={LIST_VIEW_HEADER_STYLE}>
-              <div style={LISTS_HEADER_STYLE}>
-                {/* One line whatever the name's length: the header's height is
-                    fixed (LIST_VIEW_HEADER_HEIGHT). */}
-                <span
-                  data-tip={`${viewingList.name} · saved ${new Date(viewingList.createdAt).toLocaleString()}`}
-                  style={{ display: 'flex', gap: '4px', minWidth: 0, whiteSpace: 'nowrap' }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    🗂 {viewingList.name} ({viewingList.members.length}) · saved {formatRelativeTime(viewingList.createdAt)}
-                  </span>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    data-tip="Rename this list"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openRenameListPrompt(viewingList.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openRenameListPrompt(viewingList.id);
-                      }
-                    }}
-                    style={{ cursor: 'pointer', color: HINT_TEXT_COLOR, fontSize: FONT.sm }}
-                  >
-                    ✎
-                  </span>
-                </span>
-                {(() => {
-                  // Only the ticked members NOT running, by the ps join:
-                  // pressing it twice opens nothing the second time. The
-                  // projected cost is on the button because that cost — a
-                  // process per session — is exactly why this is a
-                  // deliberate act.
-                  const n = checklist.openCount;
-                  const meanKb =
-                    liveReport && liveReport.live.length > 0
-                      ? liveReport.totalRssKb / liveReport.live.length
-                      : 145 * 1024;
-                  const projected = formatMb(n * meanKb);
-                  const armed = openKey !== null && armedOpenKey === openKey;
-                  const { label, idle } = openButtonState(checklist, {
-                    opening: openingList,
-                    armed,
-                    projected,
-                    loops: loopsToRestart.length,
-                  });
-                  const loopNote =
-                    loopsToRestart.length > 0
-                      ? ` · starts the stopped /loop of ${loopsToRestart.length} of them again`
-                      : '';
-                  const hiddenNote =
-                    checklist.hiddenTicked > 0
-                      ? ` · includes ${checklist.hiddenTicked} ticked but not shown`
-                      : '';
-                  const fire = () => {
-                    if (idle) return;
-                    if (armed) openListMembers(checklist.toOpen, loopsToRestart);
-                    else setArmedOpenKey(openKey);
-                  };
-                  return (
-                    <span
-                      role="button"
-                      tabIndex={idle ? -1 : 0}
-                      aria-disabled={idle}
-                      data-tip={
-                        checklist.tickableIds.size === 0
-                          ? 'Every member of this list has a running process'
-                          : n === 0
-                            ? checklist.expiredCount > 0
-                              ? 'Every ticked member is expired: its transcript is gone, so it cannot be reopened — tick another one'
-                              : 'Tick the members to reopen'
-                            : armed
-                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)${loopNote}${hiddenNote}`
-                              : `Resume the ${n} ticked member${n === 1 ? '' : 's'} not running · ~${projected} of processes${loopNote}${hiddenNote}`
-                      }
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        fire();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          fire();
-                        }
-                      }}
-                      style={{
-                        ...LISTS_CHIP_STYLE,
-                        marginLeft: 'auto',
-                        marginRight: '6px',
-                        flexShrink: 0,
-                        whiteSpace: 'nowrap',
-                        cursor: idle ? 'default' : 'pointer',
-                        color: idle ? TEXT.hint : armed ? STATE.pin.text : LISTS_CHIP_STYLE.color,
-                        border: `1px solid ${idle ? LINE.default : armed ? STATE.pin.text : STATE.list.line}`,
-                      }}
-                    >
-                      {label}
-                    </span>
-                  );
-                })()}
-                {viewingList.kind === 'auto' && (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    data-tip="Keep this backup: it becomes a saved list, and rotation (newest 10) no longer deletes it"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      keepList(viewingList.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        keepList(viewingList.id);
-                      }
-                    }}
-                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px', flexShrink: 0 }}
-                  >
-                    keep
-                  </span>
-                )}
-                <span
-                  role="button"
-                  tabIndex={0}
-                  data-tip="Back to every session"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={closeList}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      closeList();
-                    }
-                  }}
-                  style={{ ...LISTS_CHIP_STYLE, flexShrink: 0, whiteSpace: 'nowrap' }}
-                >
-                  ✕ close
-                </span>
-              </div>
-              {/* The reopen checklist: a box on every row not running. */}
-              {checklist.tickableIds.size > 0 && (
-                <div style={LIST_TICKS_LINE_STYLE}>
-                  <span
-                    data-tip="▶ open resumes the ticked members, also the ones a search or a folded project hides"
-                    style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
-                    {checklistSummary(checklist)}
-                  </span>
-                  {([true, false] as const).map((ticked) => {
-                    const what = ticked ? 'Tick' : 'Untick';
-                    return (
-                      <span
-                        key={what}
-                        role="button"
-                        tabIndex={0}
-                        data-tip={
-                          checklist.partlyShown
-                            ? `${what} the rows shown; the others keep their ticks`
-                            : `${what} every member`
-                        }
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => tickAllMembers(ticked)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            tickAllMembers(ticked);
-                          }
-                        }}
-                        style={{ ...LISTS_CHIP_STYLE, flexShrink: 0, whiteSpace: 'nowrap' }}
-                      >
-                        {ticked ? 'all' : 'none'}{checklist.partlyShown ? ' shown' : ''}
-                      </span>
-                    );
-                  })}
-                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>⌥X: the selected row</span>
-                  {checklist.anyLoop && (
-                    <span
-                      role="switch"
-                      aria-checked={restartLoops}
-                      tabIndex={0}
-                      data-tip={
-                        restartLoops
-                          ? 'On: ▶ open also starts the stopped /loop of the ticked ⟳ members. Click to open them without it'
-                          : 'Off: ▶ open only resumes the sessions. Click to also start the stopped /loop of the ticked ⟳ members, each with its own command'
-                      }
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => setRestartLoops((on) => !on)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setRestartLoops((on) => !on);
-                        }
-                      }}
-                      style={{
-                        ...(restartLoops ? LISTS_CHIP_ACTIVE_STYLE : LISTS_CHIP_STYLE),
-                        marginLeft: 'auto',
-                        flexShrink: 0,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {loopSwitchLabel(checklist)}
-                    </span>
-                  )}
-                </div>
-              )}
-              </div>
+              <ListViewHeader
+                viewingList={viewingList}
+                openRenameListPrompt={openRenameListPrompt}
+                checklist={checklist}
+                liveReport={liveReport}
+                openKey={openKey}
+                armedOpenKey={armedOpenKey}
+                openingList={openingList}
+                loopsToRestart={loopsToRestart}
+                openListMembers={openListMembers}
+                setArmedOpenKey={setArmedOpenKey}
+                keepList={keepList}
+                closeList={closeList}
+                tickAllMembers={tickAllMembers}
+                restartLoops={restartLoops}
+                setRestartLoops={setRestartLoops}
+              />
             )}
             {/* Saved lists zone: one row per list; click to view it. Opens
                 even when empty — a chip that does nothing reads as broken. */}
             {!listViewActive && listsExpanded && (
-              <>
-                <div style={LISTS_HEADER_STYLE}>
-                  <span>🗂 Lists ({manualLists.length})</span>
-                </div>
-                {manualLists.length === 0 && (
-                  <div style={{ ...LIST_ROW_STYLE, cursor: 'default', color: THEME.text.secondary }}>
-                    No saved lists yet — turn on <span style={SCOPE_CHIP_STYLE}>● live</span>, <span style={PINNED_ONLY_CHIP_STYLE}>only</span> or type a search, then click <span style={LISTS_CHIP_STYLE}>save list…</span>
-                  </div>
-                )}
-                {(() => {
-                  const listRow = (l: SessionList) => (
-                  // See LIST_WRAPPER_STYLE: opener + two controls as siblings.
-                  <div
-                    key={l.id}
-                    className="codev-list-row"
-                    style={LIST_WRAPPER_STYLE}
-                    onClick={(e) => {
-                      // Only a click that landed on the wrapper itself; the
-                      // opener and the controls handle their own.
-                      if (e.target === e.currentTarget) openList(l.id);
-                    }}
-                  >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Open list ${l.name}, ${l.members.length} sessions`}
-                      data-tip={`${l.members.length} sessions · saved ${new Date(l.createdAt).toLocaleString()} · click or Enter to view`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => openList(l.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openList(l.id);
-                        }
-                      }}
-                      style={LIST_OPENER_STYLE}
-                    >
-                      <span style={{ color: STATE.list.text, fontWeight: 500, flexShrink: 0 }}>{l.name}</span>
-                      <span style={{ color: THEME.text.secondary, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {l.members.length} sessions · {formatRelativeTime(l.createdAt)}
-                        {' · '}
-                        {l.members.slice(0, 4).map((m) => m.title || m.projectName).join(' · ')}
-                        {l.members.length > 4 ? ' …' : ''}
-                      </span>
-                    </div>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Rename list ${l.name}`}
-                      data-tip="Rename this list"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openRenameListPrompt(l.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          openRenameListPrompt(l.id);
-                        }
-                      }}
-                      style={{ ...LIST_CONTROL_STYLE, color: HINT_TEXT_COLOR }}
-                    >
-                      ✎
-                    </span>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Delete list ${l.name}`}
-                      data-tip={confirmDeleteListId === l.id ? 'Click again to delete this list' : 'Delete this list'}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (confirmDeleteListId === l.id) deleteList(l.id);
-                        else setConfirmDeleteListId(l.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (confirmDeleteListId === l.id) deleteList(l.id);
-                          else setConfirmDeleteListId(l.id);
-                        }
-                      }}
-                      style={{
-                        ...LIST_CONTROL_STYLE,
-                        paddingRight: '10px',
-                        color: confirmDeleteListId === l.id ? STATE.danger.text : HINT_TEXT_COLOR,
-                      }}
-                    >
-                      {confirmDeleteListId === l.id ? 'delete?' : '✕'}
-                    </span>
-                  </div>
-                  );
-                  return (
-                    <>
-                      {manualLists.map(listRow)}
-                      {autoLists.length > 0 && (
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          aria-expanded={autoBackupsExpanded}
-                          data-tip="Written by CodeV when the running sessions change, every 15 minutes and on quit; the newest 10 are kept (Settings → Sessions)"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => setAutoBackupsExpanded((v) => !v)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setAutoBackupsExpanded((v) => !v);
-                            }
-                          }}
-                          style={{ ...LIST_ROW_STYLE, color: TEXT.hint, fontSize: FONT.sm }}
-                        >
-                          {autoBackupsExpanded ? '▾' : '▸'} Auto backups ({autoLists.length})
-                        </div>
-                      )}
-                      {autoBackupsExpanded && autoLists.map(listRow)}
-                    </>
-                  );
-                })()}
-                <div style={{ borderTop: `1px solid ${SURFACE.raised}`, margin: '4px 2px 3px' }} />
-              </>
+              <SavedListsZone
+                manualLists={manualLists}
+                openList={openList}
+                openRenameListPrompt={openRenameListPrompt}
+                confirmDeleteListId={confirmDeleteListId}
+                deleteList={deleteList}
+                setConfirmDeleteListId={setConfirmDeleteListId}
+                autoLists={autoLists}
+                autoBackupsExpanded={autoBackupsExpanded}
+                setAutoBackupsExpanded={setAutoBackupsExpanded}
+              />
             )}
             {/* The header heads the pinned zone, so it shows where the zone
                 is, plus in the pinned-only scope (its "only" chip is the way
@@ -4483,82 +3425,19 @@ function SwitcherApp() {
                 lost its rows (QA). */}
             {pinnedRows.length > 0 && !liveOnlyActive && !listViewActive &&
               (!isSearchingSessions || pinnedOnlyActive) && (
-              <div className="codev-pinned-header" style={PINNED_HEADER_STYLE}>
-                <span
-                  role="button"
-                  tabIndex={0}
-                  data-tip={
-                    canGroupPins
-                      ? 'Click to group pins at the top / leave them in time order · ⌘D pin/unpin · ⌘G pin to group / move · ⇧⌘D hide'
-                      : 'Grouping applies while browsing every session'
-                  }
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={canGroupPins ? togglePinnedCollapsed : undefined}
-                  onKeyDown={(e) => {
-                    if (
-                      canGroupPins &&
-                      (e.key === 'Enter' || e.key === ' ')
-                    ) {
-                      e.preventDefault();
-                      togglePinnedCollapsed();
-                    }
-                  }}
-                  style={{ cursor: canGroupPins ? 'pointer' : 'default' }}
-                >
-                  {canGroupPins ? (pinnedCollapsed ? '▸ ' : '▾ ') : ''}📌 Pinned (
-                  {isSearchingSessions ? `${displayedSessions.length} of ${pinnedRows.length}` : pinnedRows.length})
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    className="codev-pinned-unpin-all"
-                    data-armed={confirmUnpinAll || undefined}
-                    data-tip={
-                      confirmUnpinAll
-                        ? `Click again to unpin all ${pinnedRows.length} — you can undo it for a few seconds`
-                        : 'Unpin every pinned session (asks first)'
-                    }
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={confirmUnpinAll ? unpinAll : armUnpinAll}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (confirmUnpinAll) unpinAll();
-                        else armUnpinAll();
-                      }
-                    }}
-                    style={confirmUnpinAll ? UNPIN_ALL_CONFIRM_STYLE : PINNED_ONLY_CHIP_STYLE}
-                  >
-                    {confirmUnpinAll ? `unpin all ${pinnedRows.length}?` : 'unpin all'}
-                  </span>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={pinnedOnlyActive}
-                    data-tip={
-                      pinnedOnlyActive
-                        ? 'Show every session again'
-                        : 'Show — and search — pinned sessions only'
-                    }
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={togglePinnedOnly}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        togglePinnedOnly();
-                      }
-                    }}
-                    style={
-                      pinnedOnlyActive
-                        ? PINNED_ONLY_CHIP_ACTIVE_STYLE
-                        : PINNED_ONLY_CHIP_STYLE
-                    }
-                  >
-                    only
-                  </span>
-                </span>
-              </div>
+              <PinnedHeader
+                canGroupPins={canGroupPins}
+                togglePinnedCollapsed={togglePinnedCollapsed}
+                pinnedCollapsed={pinnedCollapsed}
+                isSearchingSessions={isSearchingSessions}
+                displayedSessions={displayedSessions}
+                pinnedRows={pinnedRows}
+                confirmUnpinAll={confirmUnpinAll}
+                unpinAll={unpinAll}
+                armUnpinAll={armUnpinAll}
+                pinnedOnlyActive={pinnedOnlyActive}
+                togglePinnedOnly={togglePinnedOnly}
+              />
             )}
             {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
@@ -4680,284 +3559,7 @@ function SwitcherApp() {
         </div>
       ) : (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-      <Select
-        filterOption={filterOptions}
-        ref={ref}
-        noOptionsMessage={() => {
-          if (pathArray.length > 0) {
-            return 'No project matches — try fewer letters';
-          }
-          return '📂 No projects yet — choose a Working Dir or an IDE in Settings → General';
-        }}
-        menuIsOpen={true}
-        autoFocus={true}
-        maxMenuHeight={500}
-        inputValue={inputValue}
-        value={selectedOptions}
-        openMenuOnFocus={true}
-        placeholder="Search projects..."
-        classNamePrefix="codev-select"
-        onKeyDown={(evt) => {
-          if (evt.key === 'Tab') {
-            evt.preventDefault();
-            evt.stopPropagation();
-            modeRef.current = 'sessions';
-            setMode('sessions');
-            fetchClaudeSessions();
-            return;
-          }
-          // here first, then handleKeyDown
-          if (evt.key == 'Escape') {
-            // this will prevent "handleKeyDown"
-            evt.stopPropagation();
-            // it will prevent esc to empty input but still pass to handleKeyDown
-            evt.preventDefault();
-
-            if (inputValue) {
-              setInputValue('');
-            } else {
-              // hide this app
-              hideApp();
-            }
-          }
-          // Cmd+Enter or Shift+Enter: launch new Claude session
-          // Set flag so onChange knows to launch instead of opening IDE
-          // Clear on every keypress to prevent stale ref if onChange didn't fire
-          launchClaudeRef.current = null;
-          if (evt.key === 'Enter' && (evt.metaKey || evt.shiftKey)) {
-            // ⌥⌘+Enter: choose the account first (multi-account, 2c-lite)
-            launchClaudeRef.current =
-              evt.metaKey && evt.altKey
-                ? 'external-pick'
-                : evt.shiftKey
-                  ? 'codev'
-                  : 'external';
-          }
-        }}
-        onInputChange={(evt, meta) => {
-          // Opening the palette unmounts this box; its blur must not wipe
-          // the text that Esc in the palette comes back to.
-          if (paletteOpenRef.current) return;
-          if (meta?.action === 'input-change') {
-            const change = interpretSearchBox(inputValue, evt);
-            if (change.kind === 'command') {
-              openPalette(change.query);
-              return;
-            }
-            setInputValue(change.value);
-            return;
-          }
-          setInputValue(evt);
-        }}
-        onChange={(evt: any) => {
-          const launchMode = launchClaudeRef.current;
-          launchClaudeRef.current = null;
-          if (launchMode === 'codev') {
-            window.electronAPI.launchNewClaudeSessionInCodev(evt.value);
-          } else if (launchMode === 'external-pick') {
-            openAccountPickerForLaunch(evt.value);
-          } else if (launchMode === 'external') {
-            window.electronAPI.launchNewClaudeSession(evt.value);
-          } else {
-            invokeVSCode(evt.value, optionPress.current);
-          }
-          /** in this case, when invokeVSCode triggers this ui to be hided,
-           * there will no keyup event triggered to reset optionPress.current,
-           * so we reset here */
-          optionPress.current = false;
-        }}
-        // Custom components
-        components={{
-          // Hide react-select's default vertical separator ("|" that looks
-          // like a stray cursor before the hint text).
-          IndicatorSeparator: () => null,
-          DropdownIndicator: () => (
-            <div
-              // A JSX attribute string does not read \u escapes: this tip used
-              // to show a literal "\u2325\u2318". A JS string in braces does.
-              data-tip={isMultiAccountUI ? '\u2325\u2318\u21a9 chooses the account first' : 'Start a new Claude session in this project'}
-              // Inside the #2d2d2d search field: the raised-surface hint grey.
-              style={{ fontSize: FONT.sm, color: RAISED_HINT_TEXT_COLOR, paddingRight: '8px', whiteSpace: 'nowrap' }}
-            >
-              {isMultiAccountUI ? '\u2318\u21a9 new Claude \u00b7 \u2325\u2318\u21a9 pick account' : '\u2318\u21a9 new Claude'}
-            </div>
-          ),
-          Option: (props) => OptionUI(props, onDeleteClick, (path: string) => {
-            window.electronAPI.launchNewClaudeSession(path);
-          }),
-        }}
-        formatOptionLabel={(
-          { value, label, everOpened }: { value: string; label: string; everOpened: boolean },
-          { inputValue: searchInput }: { inputValue: string },
-        ) => {
-          const home = getHomeDir();
-          const homePrefix = home ? home + '/' : '';
-          // Normalize search words: replace home dir prefix with ~/, strip trailing /
-          const searchWords = (searchInput ?? '')
-            .split(' ')
-            .filter((sub: string) => sub)
-            .map((w: string) => home && w === home ? '~' : homePrefix && w.startsWith(homePrefix) ? '~/' + w.slice(homePrefix.length) : w)
-            .map((w: string) => w.endsWith('/') ? w.slice(0, -1) : w)
-            .filter((w: string) => w);
-          // Split path tokens into individual segments for highlighting both name and path columns.
-          // E.g. "~/git/fred-ff-test-token" → ['~', 'git', 'fred-ff-test-token', '~/git/fred-ff-test-token']
-          // Both Highlighters get all segments, so each column highlights whatever matches.
-          const allSegments = searchWords.flatMap((w: string) =>
-            w.includes('/') ? [...w.split('/').filter(Boolean), w] : [w]
-          );
-          // Deduplicate
-          const highlightWords = [...new Set(allSegments)];
-          const pathPart = shortenPath(label?.slice(0, label.lastIndexOf('/')));
-          let name = label?.slice(label.lastIndexOf('/') + 1);
-          name = name?.replace(/\.code-workspace/, ' (Workspace)');
-          const branch = projectBranches[value];
-          const folderName = value?.split('/').pop() || '';
-          const isActiveInIDE = activeIDEFolders.has(folderName);
-          const liveCount = projectLiveCounts[value] ?? 0;
-
-          const nameStyle: any = {
-            fontSize: FONT.lg,
-            paddingRight: '6px',
-            flexShrink: 0,
-            // A folder never opened in the IDE is the quieter grey, not
-            // green: green means "running" everywhere else in the app.
-            color: everOpened ? THEME.text.primary : TEXT.secondary,
-            fontWeight: everOpened ? '500' : 'normal',
-          };
-
-          return (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                padding: '2px 0',
-                width: '100%',
-                height: '30px',
-              }}
-            >
-              <div style={{ width: '14px', marginRight: '4px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                {isActiveInIDE && (
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: STATE.lineage.text, display: 'inline-block' }} />
-                )}
-              </div>
-              <div style={nameStyle}>
-                <Highlighter
-                  searchWords={highlightWords}
-                  autoEscape
-                  textToHighlight={name}
-                  highlightStyle={{
-                    backgroundColor: 'rgba(0, 188, 212, 0.2)',
-                    color: TEXT.bright,
-                    padding: '0 2px',
-                    borderRadius: RADIUS.mark,
-                  }}
-                />
-              </div>
-              {liveCount > 0 && (
-                <span
-                  data-tip={`${liveCount} Claude Code session${liveCount > 1 ? 's' : ''} running in this folder${liveReport ? ` · as of ${formatRelativeTime(liveReport.measuredAt)}, when the Sessions tab last loaded` : ''}`}
-                  style={{ color: STATE.live.text, fontSize: FONT.sm, flexShrink: 0, paddingRight: '8px' }}
-                >
-                  ● {liveCount}
-                </span>
-              )}
-              {branch && (
-                <span style={{ color: TEXT.hint, fontSize: FONT.heading, fontStyle: 'italic', flexShrink: 0, paddingRight: '10px' }}>
-                  [<Highlighter
-                    searchWords={searchWords}
-                    autoEscape
-                    textToHighlight={branch}
-                    highlightStyle={{
-                      backgroundColor: 'rgba(200, 200, 200, 0.15)',
-                      color: TEXT.muted,
-                      padding: '0 2px',
-                      borderRadius: RADIUS.mark,
-                    }}
-                  />]
-                </span>
-              )}
-              <div style={{
-                fontSize: FONT.heading,
-                color: THEME.text.secondary,
-                flex: 1,
-                textOverflow: 'ellipsis',
-                overflow: 'hidden',
-                whiteSpace: 'nowrap',
-                textAlign: 'right',
-              }}>
-                <Highlighter
-                  searchWords={highlightWords}
-                  autoEscape
-                  textToHighlight={pathPart}
-                  highlightStyle={{
-                    backgroundColor: 'rgba(0, 188, 212, 0.1)',
-                    color: TEXT.body,
-                    padding: '0 2px',
-                    borderRadius: RADIUS.mark,
-                  }}
-                />
-              </div>
-            </div>
-          );
-        }}
-        options={pathArray}
-        styles={{
-          control: (base) => ({
-            ...base,
-            backgroundColor: SURFACE.field,
-            borderColor: LINE.default,
-            borderRadius: RADIUS.control,
-            boxShadow: 'none',
-            '&:hover': {
-              borderColor: THEME.primary,
-            },
-            padding: '4px',
-            margin: '10px 15px',
-          }),
-          input: (base) => ({
-            ...base,
-            color: THEME.text.primary,
-            fontSize: FONT.lg,
-          }),
-          // react-select's own grey is 3.5:1 on the field; same as Sessions.
-          placeholder: (base) => ({
-            ...base,
-            color: TEXT.raisedHint,
-          }),
-          menu: (base) => ({
-            ...base,
-            backgroundColor: 'transparent',
-            boxShadow: 'none',
-            margin: '0',
-          }),
-          menuList: (base) => ({
-            ...base,
-            backgroundColor: 'transparent',
-            padding: '0 6px',
-            margin: '0 6px',
-            // Grows with the window now that normal mode is resizable (#148);
-            // the old fixed 480px left a scrollbar floating mid-window.
-            maxHeight: 'calc(100vh - 120px)',
-            overflowX: 'hidden',
-            // The row width does not jump when the list grows a scrollbar.
-            scrollbarGutter: 'stable',
-          }),
-          option: (base) => ({
-            ...base,
-            backgroundColor: 'transparent',
-            cursor: 'pointer',
-            padding: 0,
-            margin: 0,
-            height: '34px', // Increased height for better readability
-          }),
-          noOptionsMessage: (base) => ({
-            ...base,
-            color: THEME.text.secondary,
-            textAlign: 'center',
-            padding: '20px 0',
-          }),
-        }}
-      />
+      <ProjectSelect projectSelectContext={projectSelectContext} />
       {launchPicker && (
         <LaunchAccountPicker
           setLaunchPicker={setLaunchPicker}
