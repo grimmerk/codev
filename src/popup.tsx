@@ -2,7 +2,7 @@
 import Button from '@atlaskit/button';
 import Popup from '@atlaskit/popup';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { closeAppClick, openFolderSelector } from './switcher/electron-actions';
+import { openFolderSelector } from './switcher/electron-actions';
 import {
   DEFAULT_SESSION_PREVIEW,
   SessionPreviewSettings,
@@ -10,14 +10,6 @@ import {
 } from './session-preview';
 import RemoteAccessSettings from './RemoteAccessSettings';
 import CodexAccountsSettings from './CodexAccountsSettings';
-import { formatAccelerator } from './key-labels';
-import {
-  BASE_SHORTCUTS,
-  SHORTCUT_KEYS,
-  SHORTCUT_LABELS,
-  ShortcutSettings,
-  withShortcutDefaults,
-} from './shortcut-defaults';
 import { hookHealthView } from './status-hook-health-view';
 import { readRowDensity, ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from './row-density';
 import {
@@ -27,22 +19,24 @@ import {
   SessionsOpenScope,
 } from './sessions-open-scope';
 import { readShowProjectsTab, SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from './tab-order';
-import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { ACCENT, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import {
   memoryNotAppliedLabels,
   shellFileNotice,
   ShellFileCheck,
 } from './accounts-sh-notice';
-import { KEY_SECTIONS } from './settings/key-sections';
 import {
   labelStyle,
   rowStyle,
   selectStyle,
   smallButtonStyle,
   THEME,
-  UPDATE_ACTION_STYLE,
 } from './settings/styles';
+import { useAppUpdate } from './settings/use-app-update';
+import { useShortcutSettings } from './settings/use-shortcut-settings';
+import { SettingsTopBar } from './settings/SettingsTopBar';
+import { ShortcutsTab } from './settings/ShortcutsTab';
 
 const PopupDefaultExample = ({
   workingFolderPath,
@@ -69,7 +63,6 @@ const PopupDefaultExample = ({
     onOpenChange?.(isOpen);
   }, [isOpen]);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
-  const [appVersion, setAppVersion] = useState('');
   const [sessionTerminalApp, setSessionTerminalApp] = useState('iterm2');
   const [sessionTerminalMode, setSessionTerminalMode] = useState('tab');
   const [sessionPreview, setSessionPreview] = useState<SessionPreviewSettings>(DEFAULT_SESSION_PREVIEW);
@@ -135,12 +128,6 @@ const PopupDefaultExample = ({
     return () => window.removeEventListener('focus', refresh);
   }, [settingsTab]);
   const [ideDataAccessGranted, setIdeDataAccessGranted] = useState(false);
-  const [shortcuts, setShortcuts] = useState<ShortcutSettings>({ ...BASE_SHORTCUTS });
-  const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
-  const [shortcutError, setShortcutError] = useState('');
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'up-to-date' | 'error'>('idle');
-  const [updateReleaseName, setUpdateReleaseName] = useState('');
-  const [updateTimer, setUpdateTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
 
   // --- Accounts tab (codev multi-account, Batch 2b) ---
   type AccountRow = {
@@ -152,6 +139,11 @@ const PopupDefaultExample = ({
     email?: string;
     loggedIn?: boolean;
   };
+  const appUpdate = useAppUpdate();
+  const { updateStatus } = appUpdate;
+  const shortcutSettings = useShortcutSettings();
+  const { editingShortcut, setEditingShortcut, setShortcutError } =
+    shortcutSettings;
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [accountsShellInstalled, setAccountsShellInstalled] = useState(false);
@@ -502,9 +494,6 @@ const PopupDefaultExample = ({
   };
 
   useEffect(() => {
-    window.electronAPI.getAppVersion().then((version: string) => {
-      setAppVersion(version);
-    });
     window.electronAPI.getAppMode().then((mode: string) => {
       setAppModeState(mode || 'normal');
     });
@@ -536,9 +525,6 @@ const PopupDefaultExample = ({
         });
       }
     });
-    window.electronAPI.getShortcuts().then((s: typeof shortcuts) => {
-      if (s) setShortcuts(withShortcutDefaults(s));
-    });
     window.electronAPI.getSessionStatusHooksEnabled().then((enabled: boolean) => {
       setSessionStatusHooks(enabled);
     });
@@ -550,18 +536,6 @@ const PopupDefaultExample = ({
     window.electronAPI.getPillPermissionError().then(setPillPermissionError).catch(() => undefined);
     window.electronAPI.getTranscriptArchiveStatus().then(setTranscriptArchive).catch(() => undefined);
     window.electronAPI.getSessionAutoBackupEnabled().then(setAutoBackup).catch(() => undefined);
-    window.electronAPI.getUpdateStatus().then((data: any) => {
-      if (data) {
-        setUpdateStatus(data.status);
-        if (data.releaseName) setUpdateReleaseName(data.releaseName);
-      }
-    });
-    window.electronAPI.onUpdateStatus((_event: any, data: any) => {
-      setUpdateStatus(data.status);
-      if (data.releaseName) setUpdateReleaseName(data.releaseName);
-      // Clear timeout when we get a real response
-      setUpdateTimer((prev) => { if (prev) clearTimeout(prev); return null; });
-    });
   }, []);
 
   useEffect(() => {
@@ -611,9 +585,6 @@ const PopupDefaultExample = ({
     window.electronAPI.setLoginItemSettings(checked);
   };
 
-  // macOS order and spelling (\u2303\u2325\u21E7\u2318, no "+"), the same as the header's.
-  const acceleratorToDisplay = (acc: string): string => formatAccelerator(acc);
-
   const keyEventToAccelerator = (e: React.KeyboardEvent): string | null => {
     e.preventDefault();
     if (e.key === 'Escape') return null;
@@ -633,73 +604,6 @@ const PopupDefaultExample = ({
     parts.push(key);
     return parts.join('+');
   };
-
-  const handleShortcutKeyDown = async (e: React.KeyboardEvent) => {
-    if (!editingShortcut) return;
-    e.preventDefault();
-
-    if (e.key === 'Escape') {
-      // Resume the paused shortcut
-      window.electronAPI.resumeShortcut(editingShortcut);
-      setEditingShortcut(null);
-      setShortcutError('');
-      // The capture field unmounts: keep focus inside Settings, so the next
-      // Esc reaches the panel and closes it.
-      setTimeout(() => {
-        document
-          .querySelector<HTMLElement>('[data-settings-panel] [data-settings-tab="shortcuts"]')
-          ?.focus({ preventScroll: true });
-      }, 0);
-      return;
-    }
-
-    // Skip if only modifier key pressed
-    if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;
-
-    const parts: string[] = [];
-    if (e.metaKey) parts.push('Command');
-    if (e.ctrlKey) parts.push('Control');
-    if (e.altKey) parts.push('Alt');
-    if (e.shiftKey) parts.push('Shift');
-
-    if (parts.length === 0) {
-      setShortcutError('Need ⌘, ⌃, ⌥, or ⇧');
-      return;
-    }
-
-    let key = e.key;
-    if (key.length === 1) key = key.toUpperCase();
-    parts.push(key);
-    const accelerator = parts.join('+');
-
-    const result = await window.electronAPI.setShortcut(editingShortcut, accelerator);
-    if (result.success) {
-      setShortcuts((prev) => ({ ...prev, [editingShortcut]: accelerator }));
-      setEditingShortcut(null);
-      setShortcutError('');
-    } else {
-      setShortcutError(result.error || 'Failed to set shortcut');
-    }
-  };
-
-  const handleResetShortcuts = async () => {
-    const defaults = await window.electronAPI.resetShortcuts();
-    if (defaults) {
-      setShortcuts(withShortcutDefaults(defaults));
-    }
-    setEditingShortcut(null);
-    setShortcutError('');
-  };
-
-  const triggerUpdateCheck = () => {
-    setUpdateStatus('checking');
-    if (updateTimer) clearTimeout(updateTimer);
-    const timer = setTimeout(() => setUpdateStatus('error'), 30000);
-    setUpdateTimer(timer);
-    window.electronAPI.checkForUpdate();
-  };
-
-  const shortcutRows = SHORTCUT_KEYS.map((key) => ({ key, label: SHORTCUT_LABELS[key] }));
 
   return (
     <Popup
@@ -731,68 +635,7 @@ const PopupDefaultExample = ({
         >
           <style>{`@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }`}</style>
           {/* Version + Update + Quit — compact top bar */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 16px', borderBottom: `1px solid ${LINE.subtle}` }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <a
-                href="https://github.com/grimmerk/codev/releases"
-                target="_blank"
-                rel="noreferrer"
-                style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textDecorationColor: SURFACE.hover }}
-                title="View release notes"
-              >v{appVersion}</a>
-              {updateStatus === 'idle' && (
-                <button
-                  type="button"
-                  onClick={triggerUpdateCheck}
-                  style={{ ...UPDATE_ACTION_STYLE, color: ACCENT.text }}
-                >
-                  Check for update
-                </button>
-              )}
-              {updateStatus === 'checking' && (
-                <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Checking...</span>
-              )}
-              {updateStatus === 'downloading' && (
-                <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>Downloading...</span>
-              )}
-              {updateStatus === 'ready' && (
-                <button
-                  type="button"
-                  onClick={() => window.electronAPI.installUpdate()}
-                  style={{ ...UPDATE_ACTION_STYLE, color: STATE.live.text, fontWeight: 600 }}
-                >
-                  {updateReleaseName ? `${updateReleaseName} ready — ` : ''}Install & Restart
-                </button>
-              )}
-              {updateStatus === 'up-to-date' && (
-                <button
-                  type="button"
-                  onClick={triggerUpdateCheck}
-                  title="Up to date. Click to check again"
-                  style={{ ...UPDATE_ACTION_STYLE, color: HINT_TEXT_COLOR }}
-                >
-                  Latest ↻
-                </button>
-              )}
-              {updateStatus === 'error' && (
-                <button
-                  type="button"
-                  onClick={triggerUpdateCheck}
-                  style={{ ...UPDATE_ACTION_STYLE, color: STATE.danger.text }}
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => closeAppClick()}
-              title="Quit CodeV"
-              style={{ ...buttonStyle('quiet'), color: STATE.danger.text, padding: '1px 6px' }}
-            >
-              Quit CodeV
-            </button>
-          </div>
+          <SettingsTopBar {...appUpdate} />
 
           {/* Settings tabs */}
           <div style={{ display: 'flex', borderBottom: `1px solid ${LINE.subtle}`, padding: '0 16px' }}>
@@ -2019,105 +1862,7 @@ const PopupDefaultExample = ({
           {settingsTab === 'remote' && <RemoteAccessSettings />}
 
           {/* Shortcuts tab */}
-          {settingsTab === 'shortcuts' && (
-          <div style={{ padding: '10px 16px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-              <span style={{ fontSize: FONT.heading, fontWeight: 600, color: THEME.text.secondary }}>Global Shortcuts</span>
-              {/* Review P12: real buttons, so they are in the tab order and
-                  answer Enter / Space. A mouse press keeps focus where it
-                  was, as the plain text did. */}
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleResetShortcuts}
-                title="Reset every global shortcut to its default"
-                style={{ ...buttonStyle('quiet'), padding: '0 4px' }}
-              >
-                Reset
-              </button>
-            </div>
-            {shortcutRows.map((row) => (
-              <div
-                key={row.key}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '3px 0',
-                  gap: '8px',
-                }}
-              >
-                {editingShortcut === row.key ? (
-                  <div
-                    tabIndex={0}
-                    onKeyDown={handleShortcutKeyDown}
-                    ref={(el) => el?.focus()}
-                    style={{
-                      fontSize: FONT.md,
-                      fontFamily: 'monospace',
-                      color: shortcutError ? STATE.danger.text : THEME.primary,
-                      backgroundColor: SURFACE.control,
-                      border: `1px solid ${shortcutError ? STATE.danger.line : THEME.primary}`,
-                      borderRadius: RADIUS.chip,
-                      padding: '2px 6px',
-                      minWidth: '90px',
-                      textAlign: 'center',
-                      outline: 'none',
-                      animation: shortcutError ? 'none' : 'pulse 1.5s infinite',
-                    }}
-                  >
-                    {shortcutError || 'Press keys...'}
-                  </div>
-                ) : (
-                  <span style={{ fontSize: FONT.md, color: THEME.text.secondary, minWidth: '52px' }}>
-                    {acceleratorToDisplay(shortcuts[row.key as keyof typeof shortcuts])}
-                  </span>
-                )}
-                <span style={{ fontSize: FONT.md, color: THEME.text.secondary, flex: 1 }}>{row.label}</span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (editingShortcut === row.key) {
-                      window.electronAPI.resumeShortcut(row.key);
-                      setEditingShortcut(null);
-                      setShortcutError('');
-                    } else {
-                      if (editingShortcut) {
-                        window.electronAPI.resumeShortcut(editingShortcut);
-                      }
-                      window.electronAPI.pauseShortcut(row.key);
-                      setEditingShortcut(row.key);
-                      setShortcutError('');
-                    }
-                  }}
-                  style={{ ...buttonStyle('quiet'), color: editingShortcut === row.key ? STATE.danger.text : ACCENT.text, padding: '0 4px', flexShrink: 0 }}
-                >
-                  {editingShortcut === row.key ? 'Cancel' : 'Edit'}
-                </button>
-              </div>
-            ))}
-            {/* Every in-app key, one table per place it works. Keys are
-                written the macOS way (⌃⌥⇧⌘, no "+"), in the UI font: in the
-                monospace font ⌘+O read as ⌘+0. */}
-            {KEY_SECTIONS.map((section, i) => (
-              <div
-                key={section.title}
-                style={{ borderTop: `1px solid ${LINE.subtle}`, marginTop: i === 0 ? '8px' : '6px', paddingTop: '6px' }}
-              >
-                <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
-                  {section.title} {section.where && <span style={{ color: HINT_TEXT_COLOR }}>({section.where})</span>}
-                </span>
-                {section.rows.map((row) => (
-                  <div key={row.keys} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '1px 0' }}>
-                    <span style={{ fontSize: FONT.sm, color: TEXT.muted, whiteSpace: 'nowrap' }}>{row.keys}</span>
-                    <span style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textAlign: 'right' }}>{row.label}</span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-          )}
+          {settingsTab === 'shortcuts' && <ShortcutsTab {...shortcutSettings} />}
 
         </div>
       )}
