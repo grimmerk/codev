@@ -146,22 +146,28 @@ describe('a new conversation while an insight streams', () => {
     expect(getLatestConversation).not.toHaveBeenCalled();
   });
 
-  it('a chunk before React has rendered it brings the old chat back, for 300 ms', async () => {
-    // As before the split: the refs still hold the old mode and messages.
-    // The repeated greeting in startNewConversation is there for this.
-    const { h, stream, state, wait } = await streaming();
+  it('a conversation that was still loading replaces it, until 300 ms', async () => {
+    // As before the split: the load checks for a new conversation before it
+    // asks, not when the answer comes. startNewConversation greets again
+    // after 300 ms, but the id of the loaded conversation stays.
+    const { h, state, wait } = await streaming();
+    let answer: (v: unknown) => void = () => undefined;
+    getLatestConversation.mockReturnValueOnce(
+      new Promise((r) => {
+        answer = r;
+      }),
+    );
+    const old = [{ role: 'user', content: 'old' }];
     await h.run(() => {
-      h.current.conv.startNewConversation();
-      stream.handleInsightChunk(null, 'declares ');
+      void h.current.conv.loadLatestConversation(true);
     });
-    expect(state().messages).toEqual([
-      { role: 'user', content: 'let a' },
-      { role: 'assistant', content: 'It declares ' },
-    ]);
+    await h.run(() => h.current.conv.startNewConversation());
+    expect(state().messages).toEqual(GREETING);
+    await h.run(() => answer({ ...SAVED, messages: old }));
+    expect(state().messages).toEqual(old);
     await wait(300);
     expect(state().messages).toEqual(GREETING);
-    await wait(2500);
-    expect(state().messages).toEqual(GREETING);
+    expect(h.current.conv.currentConversationId).toBe('c1');
   });
 
   it('the end of the insight leaves the messages of the new chat alone', async () => {

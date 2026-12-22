@@ -60,11 +60,14 @@ describe('useAIAssistantIpc', () => {
     const { listeners, ctx, calls } = setup();
     await renderHook(useAIAssistantIpc, ctx(1));
     for (const [on, handler] of WIRING) {
-      calls.length = 0;
-      listeners.get(on)?.[0]('event', 'data');
       const args =
         handler === 'loadLatestConversation' ? '[false]' : '["event","data"]';
-      expect([on, ...calls]).toEqual([on, `${handler}#1 ${args}`]);
+      // Two events are registered twice, under their old and new use.
+      const twice = ['onCodeToGenerateInsight', 'onSkipInsight'].includes(on);
+      calls.length = 0;
+      listeners.get(on)?.forEach((f) => f('event', 'data'));
+      const call = `${handler}#1 ${args}`;
+      expect([on, ...calls]).toEqual([on, call, ...(twice ? [call] : [])]);
     }
   });
 

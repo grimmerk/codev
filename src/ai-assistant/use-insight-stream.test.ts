@@ -196,6 +196,20 @@ describe('useInsightStream, handlers of the first render', () => {
     expect(notifyUIMode).toHaveBeenCalledWith(AIAssistantUIMode.INSIGHT_SPLIT);
   });
 
+  it('an insight that starts before React has rendered the new mode sees it', async () => {
+    const { h, first, state } = await setup();
+    await h.run(() => h.current.setMessages([{ role: 'user', content: 'q' }]));
+    // React runs a state updater at once only when nothing is pending on the
+    // component or its previous version, hence the extra render.
+    await h.rerender({});
+    await h.run(() => {
+      first.handleSetUIMode(null, AIAssistantUIMode.INSIGHT_SPLIT);
+      first.handleInsightStart();
+    });
+    expect(state().uiMode).toBe(AIAssistantUIMode.INSIGHT_SPLIT);
+    expect(state().messages).toEqual([]);
+  });
+
   it('skipped insight: a chat about the code, nothing asked yet', async () => {
     const { h, first, state } = await setup();
     await h.run(() =>
