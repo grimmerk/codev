@@ -87,6 +87,15 @@ import { CommandPalette } from './command-palette-ui';
 import { branchedJobHint } from './background-session';
 import { quickReplyKeyOpens, selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
+import {
+  buildChecklist,
+  checklistSummary,
+  isTickKey,
+  openButtonState,
+  openSetKey,
+  setAllTicks,
+  toggleTick,
+} from './list-checklist';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import { isDesktopSession, modifiedOpenFor } from './desktop-terminal-resume';
@@ -136,6 +145,11 @@ import {
   LISTS_CHIP_ACTIVE_STYLE,
   LISTS_CHIP_STYLE,
   LISTS_HEADER_STYLE,
+  LIST_TICKS_LINE_STYLE,
+  LIST_VIEW_HEADER_HEIGHT,
+  LIST_VIEW_HEADER_STYLE,
+  ROW_TICK_STYLE,
+  ROW_TICK_WIDTH,
   LIVE_INFO_STYLE,
   LIVE_WARN_STYLE,
   MINOR_FOLD_BAR_STYLE,
@@ -574,12 +588,16 @@ function SwitcherApp() {
   const [confirmDeleteListId, setConfirmDeleteListId] = useState<string | null>(null);
   // "Open the members not running" (issue #145): armed by a first click,
   // fired by the second, same shape as delete. `openingList` while the main
-  // process is still staggering the launches.
-  const [confirmOpenListId, setConfirmOpenListId] = useState<string | null>(null);
-  // Auto backups (session-auto-backup.ts): folded until asked for, and the
-  // members of the one being restored that the person unticked.
+  // process is still staggering the launches. What is armed is the exact set
+  // (openSetKey), so a tick or a member that starts or stops in between leaves
+  // the button unarmed: the second press confirms what the first one showed.
+  const [armedOpenKey, setArmedOpenKey] = useState<string | null>(null);
+  // Auto backups (session-auto-backup.ts): folded until asked for.
   const [autoBackupsExpanded, setAutoBackupsExpanded] = useState(false);
-  const [uncheckedRestoreIds, setUncheckedRestoreIds] = useState<Set<string>>(() => new Set());
+  // The reopen checklist of the list being viewed (list-checklist.ts): the
+  // members the person unticked. Kept through a search; a list opens with
+  // every member ticked.
+  const [untickedMemberIds, setUntickedMemberIds] = useState<Set<string>>(() => new Set());
   const [openingList, setOpeningList] = useState(false);
   // "Unpin all" in the pinned header: armed by a first click (disarms by
   // itself after a few seconds), fired by the second. Then an Undo line holds
@@ -1036,6 +1054,42 @@ function SwitcherApp() {
     groupByProject,
     collapsedProjects,
   });
+  // The reopen checklist of the list being viewed: the box on each row, the
+  // counts line and the open button all read this one value.
+  const listShownIds = new Set(displayedSessions.map((s) => s.sessionId));
+  const checklist = (() => {
+    if (!listViewActive || !viewingList) return null;
+    const liveIds = liveSessionIds();
+    return buildChecklist({
+      members: viewingList.members,
+      unticked: untickedMemberIds,
+      isRunning: (m) => isRunning(m, liveIds),
+      isExpired: (m) => expiredSessions[m.sessionId] === true,
+      shownIds: listShownIds,
+    });
+  })();
+  // The first press confirms one exact set. Once the set differs the
+  // confirmation is gone for good: ticking a member off and on again must not
+  // bring it back.
+  const openKey =
+    checklist && viewingList ? openSetKey(viewingList.id, checklist) : null;
+  useEffect(() => {
+    setArmedOpenKey((armed) => (armed === openKey ? armed : null));
+  }, [openKey]);
+  const toggleMemberTick = (id: string) => {
+    if (!checklist?.tickableIds.has(id)) return;
+    setUntickedMemberIds((prev) => toggleTick(prev, id));
+  };
+  const tickAllMembers = (ticked: boolean) => {
+    if (!checklist || !viewingList) return;
+    setUntickedMemberIds((prev) =>
+      setAllTicks(
+        { members: viewingList.members, unticked: prev, shownIds: listShownIds },
+        checklist.partlyShown,
+        ticked,
+      ),
+    );
+  };
   const liveCount = liveReport
     ? liveReport.live.length
     : Object.keys(activeStateRef.current).length;
@@ -1842,8 +1896,8 @@ function SwitcherApp() {
     setLiveOnly(false);
     setViewingListId(id);
     setConfirmDeleteListId(null);
-    setConfirmOpenListId(null);
-    setUncheckedRestoreIds(new Set());
+    setArmedOpenKey(null);
+    setUntickedMemberIds(new Set());
     resetSelection();
     // Members resolve their running state from the ps join as well as the
     // registration map (see activeFrom in session-list-view.ts), so viewing a
@@ -1853,14 +1907,14 @@ function SwitcherApp() {
   };
   const closeList = () => {
     setViewingListId(null);
-    setConfirmOpenListId(null);
+    setArmedOpenKey(null);
     resetSelection();
   };
   // Resume the members of a list that are not running (issue #145). The
   // main process staggers the launches and reports what it skipped; the
   // running set is re-read on return so the rows turn green as they register.
   const openListMembers = async (members: SessionListMember[]) => {
-    setConfirmOpenListId(null);
+    setArmedOpenKey(null);
     if (members.length === 0 || openingList) return;
     setOpeningList(true);
     try {
@@ -1892,10 +1946,6 @@ function SwitcherApp() {
     try {
       const r = await window.electronAPI.keepSessionList(id);
       applyListsResult(r);
-      // The checklist goes away with the auto kind; what it had unticked
-      // must not keep shaping the open button where nothing shows it. A
-      // failed keep leaves the checklist, and its ticks, as they were.
-      if (r?.ok) setUncheckedRestoreIds(new Set());
     } catch {
       showListsNotice('keep failed');
     }
@@ -2033,7 +2083,12 @@ function SwitcherApp() {
       if (p.sessionId) wanted.add(p.sessionId);
     }
     const missing = [...wanted].filter((id) => !loaded.has(id));
-    const key = missing.sort().join(',');
+    // The list's own missing members are part of the key: they get an extra
+    // question below, also when a live session had already asked for the id.
+    const missingMembers = (viewingList?.members ?? [])
+      .map((m) => m.sessionId)
+      .filter((id) => !loaded.has(id));
+    const key = JSON.stringify([missing.sort(), missingMembers.sort()]);
     if (key === extraScopeKeyRef.current) return;
     extraScopeKeyRef.current = key;
     if (missing.length === 0) {
@@ -2048,8 +2103,21 @@ function SwitcherApp() {
         const found = result || [];
         extraScopeSessionsRef.current = found;
         setExtraScopeSessions(found);
+        // List members with no history record at all are asked about too:
+        // the enrichment says whether their transcript is gone (`expired`),
+        // which the reopen checklist's count needs.
+        const foundIds = new Set(found.map((s: any) => s.sessionId));
+        const unresolved = (viewingList?.members ?? []).filter(
+          (m) => missing.includes(m.sessionId) && !foundIds.has(m.sessionId),
+        );
+        const toEnrich = [
+          ...found,
+          ...unresolved.map((m) => ({ sessionId: m.sessionId, project: m.project })),
+        ];
+        if (toEnrich.length > 0) {
+          window.electronAPI.loadSessionEnrichment(toEnrich).then(applyEnrichment);
+        }
         if (found.length === 0) return;
-        window.electronAPI.loadSessionEnrichment(found).then(applyEnrichment);
         window.electronAPI
           .loadLastAssistantResponses(found)
           .then((responses: Record<string, string>) => {
@@ -3507,6 +3575,24 @@ function SwitcherApp() {
                   if (t) setQuickReply(t);
                   return;
                 }
+                // ⌥X: tick / untick the highlighted member of a saved list
+                // for `▶ open N`. Outside a list the key is left alone.
+                if (checklist && isTickKey({
+                  key: e.key,
+                  metaKey: e.metaKey,
+                  ctrlKey: e.ctrlKey,
+                  altKey: e.altKey,
+                  shiftKey: e.shiftKey,
+                  isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+                  keyCode: e.keyCode,
+                  code: e.code,
+                })) {
+                  e.preventDefault();
+                  const s = displayedSessions[selectedSessionIndex];
+                  // Holding the key acts once.
+                  if (s && !e.repeat) toggleMemberTick(s.sessionId);
+                  return;
+                }
                 // The quick reply lost focus (the window was hidden, a click):
                 // Esc here closes it before it clears the search or hides.
                 if (e.key === 'Escape' && quickReply) {
@@ -3998,6 +4084,7 @@ function SwitcherApp() {
                   ['⌥R', 'reply here, also while searching or filtering'],
                   ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
                   ['⌘→', 'details under the row'],
+                  ['⌥X', 'in a saved list: tick / untick it for ▶ open'],
                   ['⌘D', 'pin'],
                   ['⌘G', 'pin to group / move'],
                   ['⇧⌘D', 'hide'],
@@ -4085,13 +4172,22 @@ function SwitcherApp() {
               </span>
             </div>
           )}
-          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px' }}>
-            {/* A list being viewed: its header replaces every other zone. */}
-            {listViewActive && viewingList && (
+          <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
+            {/* A list being viewed: its header replaces every other zone. It
+                stays in place while the rows scroll, so ticking a row far
+                down a long list keeps the open button and its count in view. */}
+            {listViewActive && viewingList && checklist && (
+              <div style={LIST_VIEW_HEADER_STYLE}>
               <div style={LISTS_HEADER_STYLE}>
-                <span data-tip={`Saved ${new Date(viewingList.createdAt).toLocaleString()}`}>
-                  🗂 {viewingList.name} ({viewingList.members.length}) · saved {formatRelativeTime(viewingList.createdAt)}
-                  {' '}
+                {/* One line whatever the name's length: the header's height is
+                    fixed (LIST_VIEW_HEADER_HEIGHT). */}
+                <span
+                  data-tip={`${viewingList.name} · saved ${new Date(viewingList.createdAt).toLocaleString()}`}
+                  style={{ display: 'flex', gap: '4px', minWidth: 0, whiteSpace: 'nowrap' }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    🗂 {viewingList.name} ({viewingList.members.length}) · saved {formatRelativeTime(viewingList.createdAt)}
+                  </span>
                   <span
                     role="button"
                     tabIndex={0}
@@ -4113,45 +4209,31 @@ function SwitcherApp() {
                   </span>
                 </span>
                 {(() => {
-                  // Only the members NOT running, by the ps join: pressing
-                  // it twice opens nothing the second time. The projected
-                  // cost is on the button because that cost — a process per
-                  // session — is exactly why this is a deliberate act.
-                  const liveIds = liveSessionIds();
-                  // An auto backup restores what is still ticked in its
-                  // checklist (below the header); a saved list, every member.
-                  const notRunning = viewingList.members.filter(
-                    (m) =>
-                      !isRunning(m, liveIds) &&
-                      !(viewingList.kind === 'auto' && uncheckedRestoreIds.has(m.sessionId)),
-                  );
-                  const n = notRunning.length;
-                  // Unticked members are not running: "all running" would
-                  // be false for them.
-                  const noneTicked =
-                    n === 0 &&
-                    viewingList.kind === 'auto' &&
-                    viewingList.members.some((m) => !isRunning(m, liveIds));
+                  // Only the ticked members NOT running, by the ps join:
+                  // pressing it twice opens nothing the second time. The
+                  // projected cost is on the button because that cost — a
+                  // process per session — is exactly why this is a
+                  // deliberate act.
+                  const n = checklist.openCount;
                   const meanKb =
                     liveReport && liveReport.live.length > 0
                       ? liveReport.totalRssKb / liveReport.live.length
                       : 145 * 1024;
                   const projected = formatMb(n * meanKb);
-                  const armed = confirmOpenListId === viewingList.id;
-                  const idle = n === 0 || openingList;
-                  const label = openingList
-                    ? 'opening…'
-                    : noneTicked
-                      ? 'none ticked'
-                      : n === 0
-                        ? 'all running'
-                        : armed
-                          ? `open ${n} · ~${projected}?`
-                          : `▶ open ${n}`;
+                  const armed = openKey !== null && armedOpenKey === openKey;
+                  const { label, idle } = openButtonState(checklist, {
+                    opening: openingList,
+                    armed,
+                    projected,
+                  });
+                  const hiddenNote =
+                    checklist.hiddenTicked > 0
+                      ? ` · includes ${checklist.hiddenTicked} ticked but not shown`
+                      : '';
                   const fire = () => {
                     if (idle) return;
-                    if (armed) openListMembers(notRunning);
-                    else setConfirmOpenListId(viewingList.id);
+                    if (armed) openListMembers(checklist.toOpen);
+                    else setArmedOpenKey(openKey);
                   };
                   return (
                     <span
@@ -4159,13 +4241,15 @@ function SwitcherApp() {
                       tabIndex={idle ? -1 : 0}
                       aria-disabled={idle}
                       data-tip={
-                        noneTicked
-                          ? 'Every member not running is unticked in the checklist below — tick the ones to reopen'
+                        checklist.tickableIds.size === 0
+                          ? 'Every member of this list has a running process'
                           : n === 0
-                            ? 'Every member of this list has a running process'
+                            ? checklist.expiredCount > 0
+                              ? 'Every ticked member is expired: its transcript is gone, so it cannot be reopened — tick another one'
+                              : 'Tick the members to reopen'
                             : armed
-                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)`
-                              : `Resume the ${n} member${n === 1 ? '' : 's'} not running · ~${projected} of processes`
+                              ? `Click again to resume ${n} session${n === 1 ? '' : 's'} in the configured terminal (~${projected} of processes, one every 0.7s)${hiddenNote}`
+                              : `Resume the ${n} ticked member${n === 1 ? '' : 's'} not running · ~${projected} of processes${hiddenNote}`
                       }
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={(e) => {
@@ -4182,6 +4266,8 @@ function SwitcherApp() {
                         ...LISTS_CHIP_STYLE,
                         marginLeft: 'auto',
                         marginRight: '6px',
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
                         cursor: idle ? 'default' : 'pointer',
                         color: idle ? TEXT.hint : armed ? STATE.pin.text : LISTS_CHIP_STYLE.color,
                         border: `1px solid ${idle ? LINE.default : armed ? STATE.pin.text : STATE.list.line}`,
@@ -4207,7 +4293,7 @@ function SwitcherApp() {
                         keepList(viewingList.id);
                       }
                     }}
-                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px' }}
+                    style={{ ...LISTS_CHIP_STYLE, marginRight: '6px', flexShrink: 0 }}
                   >
                     keep
                   </span>
@@ -4224,54 +4310,51 @@ function SwitcherApp() {
                       closeList();
                     }
                   }}
-                  style={LISTS_CHIP_STYLE}
+                  style={{ ...LISTS_CHIP_STYLE, flexShrink: 0, whiteSpace: 'nowrap' }}
                 >
                   ✕ close
                 </span>
               </div>
-            )}
-            {/* Restore checklist of an auto backup: every member not running,
-                ticked by default; the open button takes what stays ticked. */}
-            {listViewActive && viewingList && viewingList.kind === 'auto' && (() => {
-              const liveIds = liveSessionIds();
-              const candidates = viewingList.members.filter((m) => !isRunning(m, liveIds));
-              if (candidates.length === 0) return null;
-              const toggle = (id: string) =>
-                setUncheckedRestoreIds((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                });
-              return (
-                <div
-                  aria-label="Members to reopen"
-                  style={{ margin: '2px 2px 6px', padding: '4px 8px', border: `1px solid ${LINE.default}`, borderRadius: '6px', fontSize: FONT.sm }}
-                >
-                  <div style={{ color: TEXT.hint, marginBottom: '2px' }}>
-                    Reopen — untick what should stay closed:
-                  </div>
-                  {candidates.map((m) => (
-                    <label
-                      key={m.sessionId}
-                      style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: THEME.text.secondary, whiteSpace: 'nowrap', overflow: 'hidden' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={!uncheckedRestoreIds.has(m.sessionId)}
-                        onChange={() => toggle(m.sessionId)}
-                      />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {m.title || m.projectName}
-                        {m.title ? ` · ${m.projectName}` : ''}
-                        {m.accountLabel ? ` · ${m.accountLabel}` : ''}
-                        {m.background ? ' · bg' : ''}
+              {/* The reopen checklist: a box on every row not running. */}
+              {checklist.tickableIds.size > 0 && (
+                <div style={LIST_TICKS_LINE_STYLE}>
+                  <span
+                    data-tip="▶ open resumes the ticked members, also the ones a search or a folded project hides"
+                    style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
+                    {checklistSummary(checklist)}
+                  </span>
+                  {([true, false] as const).map((ticked) => {
+                    const what = ticked ? 'Tick' : 'Untick';
+                    return (
+                      <span
+                        key={what}
+                        role="button"
+                        tabIndex={0}
+                        data-tip={
+                          checklist.partlyShown
+                            ? `${what} the rows shown; the others keep their ticks`
+                            : `${what} every member`
+                        }
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => tickAllMembers(ticked)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            tickAllMembers(ticked);
+                          }
+                        }}
+                        style={{ ...LISTS_CHIP_STYLE, flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        {ticked ? 'all' : 'none'}{checklist.partlyShown ? ' shown' : ''}
                       </span>
-                    </label>
-                  ))}
+                    );
+                  })}
+                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>⌥X: the selected row</span>
                 </div>
-              );
-            })()}
+              )}
+              </div>
+            )}
             {/* Saved lists zone: one row per list; click to view it. Opens
                 even when empty — a chip that does nothing reads as broken. */}
             {!listViewActive && listsExpanded && (
@@ -4561,6 +4644,37 @@ function SwitcherApp() {
                   onMouseEnter={(e) => hoverSelectRow(e, index)}
                   onMouseMove={(e) => hoverSelectRow(e, index)}
                 >
+                  {/* In a saved list: the reopen box. A running member has
+                      none, only its space, so the titles stay aligned. The
+                      span covers the row's left edge from top to bottom: a
+                      click that just misses the box must tick, not open. It
+                      takes the click itself (not a <label>, whose click
+                      focuses its input): ↑↓ and ⌥X need the focus to stay in
+                      the search box. */}
+                  {checklist && checklist.tickableIds.size > 0 && (
+                    checklist.tickableIds.has(session.sessionId) ? (
+                      <span
+                        data-row-tick
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMemberTick(session.sessionId);
+                        }}
+                        style={ROW_TICK_STYLE}
+                      >
+                        <input
+                          type="checkbox"
+                          tabIndex={-1}
+                          aria-label={`Reopen ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
+                          checked={checklist.tickedIds.has(session.sessionId)}
+                          readOnly
+                          style={{ margin: 0, pointerEvents: 'none' }}
+                        />
+                      </span>
+                    ) : (
+                      <span style={{ width: ROW_TICK_WIDTH, flexShrink: 0 }} />
+                    )
+                  )}
                   {/* Fixed-width dot container for alignment. Its tooltip,
                       only for the Term tab's session while its program
                       reports over OSC 7501: the state and the program's own
@@ -4736,6 +4850,16 @@ function SwitcherApp() {
                             </span>
                           );
                         })()}
+                        {/* A backup's member that ran in the background and
+                            is not running now: `▶ open` brings it back so. */}
+                        {!session.isActive && session.__listMember?.background && (
+                          <span
+                            data-tip="Was a background session (claude --bg): ▶ open continues it in the background, with no terminal tab"
+                            style={{ color: TEXT.hint, fontSize: FONT.xs, border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, padding: '0 4px' }}
+                          >
+                            bg
+                          </span>
+                        )}
                         {isExpiredRow(session, expiredSessions) && (
                           <span
                             data-tip={EXPIRED_HINT}

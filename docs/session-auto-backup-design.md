@@ -1,12 +1,13 @@
 # Auto backups of the running sessions
 
-Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`. Tests: `src/session-auto-backup.test.ts`.
+Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`, the checklist in `src/list-checklist.ts`. Tests: `src/session-auto-backup.test.ts`, `src/list-checklist.test.ts`.
 
 ## Contents
 
 - [The problem](#the-problem)
 - [What is built](#what-is-built)
 - [Diagram: when a backup is written](#diagram)
+- [The checklist](#checklist)
 - [Decisions](#decisions)
 - [Compatibility with older CodeV builds](#compatibility)
 - [Not done](#not-done)
@@ -30,7 +31,7 @@ Claude Code itself reconnects background sessions after a daemon restart, and af
 - **Rotation:** the newest **10** auto backups are kept. Writing an 11th deletes the oldest auto backup. Manual lists are never rotated.
 - **Keep:** the `keep` button in an auto backup's header moves the backup into `session-lists.json` as an ordinary saved list, placed among the saved lists by its time, through that store's own normalizer, so it carries only the fields older builds know (no `kind`, no `background`). `session-lists.json` is written first, then the backup is removed from the auto store; if that second write fails the list shows once, as the saved list. Trade-off: a background member of a kept list reopens in the terminal, like any saved-list member, because `background` is one of the fields older builds do not know.
 - **UI:** under `🗂 N` the manual lists come first, then a folded **Auto backups (N)** row. Each backup is named `auto · YYYY-MM-DD HH:MM · N sessions` in local time. It can be renamed like any list, because rotation uses `kind`, never the name.
-- **Restore:** opening an auto backup shows a checklist of the members that are not running, all ticked. `▶ open N` sends the ticked ones to `openSessionListMembers`, which keeps its stagger, its "already running" re-check and its skip reasons; with every one unticked the button reads `none ticked`. A background member is continued with `cd <project> && claude --bg --resume <id>`, under the session's own account, run with no terminal (`--bg` returns at once and keeps the session id). The line runs in a non-interactive login shell — the person's `$SHELL` when it parses POSIX syntax (zsh, bash, sh, dash, ksh, mksh), else zsh, always with `-l` — because a Finder or login-item launch has only launchd's PATH (`buildHeadlessCommandSpawn`). Such a shell reads `.zprofile` but not `.zshrc`, so `claude`'s usual install directories (`~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`) are appended to PATH; a `claude` reachable only through a `.zshrc` line elsewhere (nvm) is not found. Other members open in the configured terminal as before. With the embedded terminal selected, a restore of background members only is allowed, because they need no terminal.
+- **Restore:** opening an auto backup shows a checkbox on the row of every member that is not running, all ticked ([The checklist](#checklist), shared with ordinary saved lists). `▶ open N` sends the ticked ones to `openSessionListMembers`, which keeps its stagger, its "already running" re-check and its skip reasons; with every one unticked the button reads `none ticked`. A background member is continued with `cd <project> && claude --bg --resume <id>`, under the session's own account, run with no terminal (`--bg` returns at once and keeps the session id). The line runs in a non-interactive login shell — the person's `$SHELL` when it parses POSIX syntax (zsh, bash, sh, dash, ksh, mksh), else zsh, always with `-l` — because a Finder or login-item launch has only launchd's PATH (`buildHeadlessCommandSpawn`). Such a shell reads `.zprofile` but not `.zshrc`, so `claude`'s usual install directories (`~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`) are appended to PATH; a `claude` reachable only through a `.zshrc` line elsewhere (nvm) is not found. Other members open in the configured terminal as before. With the embedded terminal selected, a restore of background members only is allowed, because they need no terminal.
 - **Setting:** `session-auto-backup` in the settings store, on unless set to `false`. The switch is in Settings → Sessions. Turning it off stops the timers; existing backups stay.
 
 <a id="diagram"></a>
@@ -63,6 +64,22 @@ This diagram shows the three triggers and the checks every write passes. The nam
 | write() | the empty-set guard | `AutoBackupScheduler.write` |
 | same set as newest auto? | dedupe against the store | `withAutoBackup` |
 | drop auto lists past 10 | rotation | `withAutoBackup` |
+
+<a id="checklist"></a>
+## The checklist
+
+One implementation for auto backups and ordinary saved lists. The first version was a separate box above the rows, for auto backups only; it repeated every member, did not follow a search, and for a 30-member list would have pushed the rows off the screen. Now the checkbox is on the member's own row. `src/list-checklist.ts` holds the rules; the renderer keeps only the set of **unticked** ids, for as long as the list stays open.
+
+| Question | Rule | Why |
+|---|---|---|
+| What is ticked when a list opens? | Every member not running, in both kinds of list | Opening the whole list stays two presses, as before. Picking 3 of 30 is `none` and three ticks. |
+| `none`, then a running member ends | It stays unticked | `none` covers running members too; otherwise the member would join the next open unasked. (`none shown`, below, reaches only the rows on screen.) |
+| Search active, or a project folded | Ticks are kept, and hidden ticked members **are** opened; the line under the header says how many | A set can be collected over several searches. |
+| `all` / `none` while some **checkboxes** are hidden | They change only the rows shown, and read `all shown` / `none shown`. When only running rows are hidden every checkbox is on screen, so they keep their plain meaning: every member, running ones included | Lets a search tick one group without touching the rest. |
+| Running member | No checkbox; main checks again before each launch | Never opened twice. |
+| Expired member (transcript gone) | Can be ticked and is still sent, so main reports the skip; the button's number leaves it out. With nothing else ticked the button is off and reads `only expired ticked` | The number says what will open. A missing project folder is known only to main and is reported after the press. |
+| The set changes after the first press of `▶ open` (a tick, or a member starts or stops running) | The button goes back to its first state | The second press confirms the set the first one showed. |
+| Key | `⌥X` in the search box, read from the physical key like `⌥R` | ⌥ types no letter here, so it never takes one from a search. |
 
 ## Decisions
 
