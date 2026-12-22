@@ -236,6 +236,11 @@ describe('openResultNotice', () => {
       openResultNotice({ opened: ['a'], skipped: [], loopsRestarted: ['a'], loopsLeft: [] }),
     ).toBeNull();
   });
+  it('says that a loop asked for was not started, also when nothing was skipped', () => {
+    expect(
+      openResultNotice({ opened: ['a'], skipped: [], loopsRestarted: [], loopsLeft: [{ reason: 'x' }] }),
+    ).toBe('Opened 1, 1 loop not restarted (1 x)');
+  });
   it('counts skips and loops by reason', () => {
     expect(
       openResultNotice({

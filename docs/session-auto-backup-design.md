@@ -1,6 +1,6 @@
 # Auto backups of the running sessions
 
-Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`, the checklist in `src/list-checklist.ts`. Tests: `src/session-auto-backup.test.ts`, `src/list-checklist.test.ts`.
+Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wiring in `src/main.ts`, UI in `src/switcher-ui.tsx` and `src/popup.tsx`, the checklist in `src/list-checklist.ts`, the loop restart in `src/member-loops.ts` and `src/cli/pending-loop.ts`. Tests: `src/session-auto-backup.test.ts`, `src/list-checklist.test.ts`, `src/member-loops.test.ts`, `src/cli/pending-loop.test.ts`.
 
 ## Contents
 
@@ -8,6 +8,7 @@ Status: built (feat-session-auto-backup). Code: `src/session-auto-backup.ts`, wi
 - [What is built](#what-is-built)
 - [Diagram: when a backup is written](#diagram)
 - [The checklist](#checklist)
+- [Restarting loops](#restarting-loops)
 - [Decisions](#decisions)
 - [Compatibility with older CodeV builds](#compatibility)
 - [Not done](#not-done)
@@ -81,6 +82,26 @@ One implementation for auto backups and ordinary saved lists. The first version 
 | The set changes after the first press of `▶ open` (a tick, or a member starts or stops running) | The button goes back to its first state | The second press confirms the set the first one showed. |
 | Key | `⌥X` in the search box, read from the physical key like `⌥R` | ⌥ types no letter here, so it never takes one from a search. |
 
+<a id="restarting-loops"></a>
+## Restarting loops
+
+A `/loop` without a fixed interval lives from one `ScheduleWakeup` call to the next, and that wake-up exists only inside the Claude Code process that armed it. After a reboot, `claude --resume` brings the conversation back but not the loop. (A loop with a fixed interval uses `CronCreate`, which Claude Code restores itself; it is never listed here.)
+
+**The rule** (`src/cli/pending-loop.ts`) reads the end of the session's transcript, so it needs no hook and no running CodeV. A loop has stopped when its last wake-up was due after the process ended, or when the wake-up fired and its turn ended in an API error such as the usage limit, with no new one armed. It is not reported when somebody ended it (`stop`, a woken turn that finished without arming another, a prompt after the due time), when the `ScheduleWakeup` was refused (it armed nothing, so the call before it counts), or when it was set outside a `/loop`. `codev session loops` prints the same answer for the sessions of every account.
+
+**What restarts it.** The session is resumed with its own `/loop …` as the first prompt: `claude --resume <id> '/loop …'`, and `claude --bg --resume <id> '/loop …'` for a background member. Measured on Claude Code 2.1.355: both run it as the command it is and arm a new wake-up, with several lines, quotes and `$HOME` unchanged. In a terminal the prompt travels in the self-deleting script file the conversation view's "Resume with this message" uses (`resumeSessionWithPrompt`), so it is never part of an AppleScript.
+
+| Question | Rule | Why |
+|---|---|---|
+| When is a loop started? | Only with the header switch `⟳ restart N loops` on and `▶ open` pressed twice. The switch is off each time a list opens and after each open; the button then reads `▶ open 5 + 2 loops` | A loop spends tokens for as long as it runs. |
+| What does the first press cover? | The exact members and the exact loops. Flipping the switch, or a loop found later, puts the button back to its first state | A press never starts a loop it did not announce. |
+| Could one run twice? | The transcript is read again right before each launch, and running members are never launched. A loop that went on or was restarted meanwhile is left out, and the notice says so | The mark on screen can be minutes old. |
+| A session quiet-guard will resume (a scheduled send with the key `quiet-guard:<session id>`) | Marked, not restarted | That resume continues the work itself. |
+| Due over 7 days ago | Marked in grey, not restarted | A week covers a holiday or a long weekend after a reboot; by then the loop was restarted by hand or is no longer wanted. |
+| Terminal set to VS Code, or a Claude Desktop session | Opened without the loop, and the notice says so | Neither takes a command. |
+| A running member | No mark | Whether its loop is alive is for its own process to say. |
+
+<a id="decisions"></a>
 ## Decisions
 
 These were agreed with the owner before the build (study 1218 § T3):
