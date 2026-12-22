@@ -267,7 +267,7 @@ describe('registerSwitcherListeners', () => {
       expect(ctx.sessionSearchRef2.current).toBe('');
       expect(cells.selected.value).toBe(-1);
       expect(cells.shown.value).toBe(rows);
-      expect(ctx.scheduleDeepSearch.mock.calls).toEqual([['']]);
+      expect(vi.mocked(ctx.scheduleDeepSearch).mock.calls).toEqual([['']]);
       expect(ctx.clearSessionSearchOnShowRef.current).toBe(false);
     });
   });
