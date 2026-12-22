@@ -53,8 +53,17 @@ describe('useSessionSettings', () => {
       transcriptArchive: { enabled: true },
       autoBackup: false,
     });
+    const counts = () =>
+      Object.entries(api)
+        .filter(([, f]) => f.mock.calls.length)
+        .map(([name, f]) => [name, f.mock.calls.length]);
+    const reads = Object.keys(api).filter((k) => k !== 'reinstallStatusHooks');
+    expect(counts()).toEqual(reads.map((k) => [k, 1]));
     await h.rerender({ settingsTab: 'sessions' });
-    expect(api.getSessionPreview).toHaveBeenCalledTimes(1);
+    // The permission error is read again here (below); nothing else is.
+    expect(counts()).toEqual(
+      reads.map((k) => [k, k === 'getPillPermissionError' ? 2 : 1]),
+    );
   });
 
   it('one failing read does not stop the others', async () => {
