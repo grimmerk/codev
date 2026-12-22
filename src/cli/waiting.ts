@@ -158,25 +158,25 @@ const promptOf = (
     ? input.questions
     : [];
   if (end.name === 'AskUserQuestion' && questions.length) {
-    detail.questions = questions.map((q) => ({
-      question: q?.question,
-      options: (Array.isArray(q?.options) ? q.options : []).map(
-        (o: Json) => o?.label,
-      ),
+    const asked = questions.map((q) => ({
+      question: String(q?.question ?? ''),
+      options: (Array.isArray(q?.options) ? q.options : []) as Json[],
     }));
-    const context = questions
+    detail.questions = asked.map((q) => ({
+      question: q.question,
+      options: q.options.map((o) => o?.label),
+    }));
+    const context = asked
       .map((q) =>
         [
-          q?.question,
-          ...(q?.options ?? []).map(
-            (o: Json) => `- ${o?.label}: ${o?.description ?? ''}`,
-          ),
+          q.question,
+          ...q.options.map((o) => `- ${o?.label}: ${o?.description ?? ''}`),
         ].join('\n'),
       )
       .join('\n\n');
     return {
       kind: 'prompt',
-      text: oneLine(String(questions[0]?.question ?? '')),
+      text: oneLine(asked[0].question),
       context,
       since,
       detail,
@@ -206,7 +206,7 @@ export const waitingOf = (
   reported: Reported,
 ): Waiting | null => {
   const { statuses, state } = reported;
-  if (statuses.some((s) => s.status === 'busy')) return null;
+  // Two processes can run one session: a prompt open in one is there whatever the other does.
   const open = statuses.find((s) => s.status === 'waiting');
   if (open)
     return promptOf(
@@ -214,6 +214,7 @@ export const waitingOf = (
       open.waitingFor || 'prompt',
       open.updatedAt || end?.at || 0,
     );
+  if (statuses.some((s) => s.status === 'busy')) return null;
   // Between two steps of work it drives by itself (a /loop, a wait on CI).
   if (state === 'working') return null;
   if (!end) {

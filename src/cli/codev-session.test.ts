@@ -1468,6 +1468,34 @@ describe('codev session waiting', () => {
     expect(ids(waiting('--ended', '1'))).toEqual([ID_B]);
   });
 
+  it('a time no date can hold costs nobody the list', () => {
+    register(work, ID_C, 103, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: 1e16 });
+    const r = waiting();
+    expect(r.code).toBe(0);
+    expect(r.items.find((i: { kind: string }) => i.kind === 'prompt')).toMatchObject({ since: null });
+    expect(waiting('--pretty').code).toBe(0);
+  });
+
+  it('two processes, one at a prompt: the item has that one', () => {
+    register(main, ID_A, 111, { status: 'waiting', waitingFor: 'permission prompt', updatedAt: NOW - MIN });
+    expect(waiting().items.find((i: { kind: string }) => i.kind === 'prompt').session).toMatchObject({ sessionId: ID_A, pid: 111 });
+  });
+
+  it('one session id in two accounts: each is judged on its own, in any order', () => {
+    addSession(main, ID_B, app, { title: 'copy', at: 1, extra: [said('全部完成。', NOW - MIN)] });
+    const jobs = [
+      { sessionId: ID_B, id: 'a', state: 'working', cwd: app, accountLabel: 'main' },
+      { sessionId: ID_B, id: 'b', state: 'blocked', cwd: app, accountLabel: 'work' },
+    ];
+    for (const order of [jobs, [...jobs].reverse()]) {
+      agents.agents = order;
+      const r = waiting();
+      expect(r.items.filter((i: { session: { sessionId: string } }) => i.session.sessionId === ID_B)).toMatchObject([
+        { kind: 'question', session: { account: 'work' } },
+      ]);
+    }
+  });
+
   it('says so when Claude Code could not be asked, and still answers', () => {
     agents.failed.push({ account: 'work', error: 'spawn claude ENOENT' });
     const r = waiting();

@@ -75,6 +75,13 @@ const endsTheWait = (r: Json, parts: Json[]): boolean => {
   return !LOCAL_COMMAND.test(own);
 };
 
+const toolOf = (call: Json, r: Json): End => ({
+  kind: 'tool',
+  name: String(call.name ?? ''),
+  input: call.input,
+  at: msOf(r),
+});
+
 /**
  * The rule as a visitor for lines handed over from the LAST one back; `visit`
  * returns true once the answer is known. Pure.
@@ -86,6 +93,14 @@ export const createTurnEndVisitor = () => {
   const texts: string[] = [];
   let messageId: unknown;
   let at = 0;
+  /**
+   * The calls of the last message that have a result, when the transcript ends
+   * in results: calls made at once finish one by one, and the one without a
+   * result may be waiting at a prompt.
+   */
+  const finished = new Set<unknown>();
+  let resultsAt = 0;
+  let batchId: unknown;
 
   const done = (end: End): true => {
     answer = end;
@@ -114,9 +129,22 @@ export const createTurnEndVisitor = () => {
       if (more.length) texts.push(more.join('\n'));
       return false;
     }
+    const results = parts.filter((x) => x?.type === 'tool_result');
+    if (r.type === 'user' && results.length > 0) {
+      resultsAt ||= msOf(r);
+      for (const x of results) finished.add(x.tool_use_id);
+      return false;
+    }
+    if (finished.size > 0) {
+      const id = r.type === 'assistant' ? r.message?.id : undefined;
+      const calls = parts.filter((x) => x?.type === 'tool_use');
+      if (id === undefined || (batchId !== undefined && id !== batchId))
+        return done({ kind: 'open', at: resultsAt });
+      batchId = id;
+      const pending = calls.find((x) => !finished.has(x.id));
+      return pending ? done(toolOf(pending, r)) : false;
+    }
     if (r.type === 'user') {
-      if (parts.some((x) => x?.type === 'tool_result'))
-        return done({ kind: 'open', at: msOf(r) });
       return endsTheWait(r, parts)
         ? done({ kind: 'open', at: msOf(r) })
         : false;
@@ -135,12 +163,7 @@ export const createTurnEndVisitor = () => {
     }
     const tool = parts.find((x) => x?.type === 'tool_use');
     if (tool) {
-      return done({
-        kind: 'tool',
-        name: String(tool.name ?? ''),
-        input: tool.input,
-        at: msOf(r),
-      });
+      return done(toolOf(tool, r));
     }
     // Written by Claude Code, not said by the model ("No response requested.").
     if (r.message?.model === '<synthetic>') return false;
@@ -156,6 +179,7 @@ export const createTurnEndVisitor = () => {
     result: (): TurnEnd | null => {
       const end: End | null =
         answer ??
+        (finished.size ? { kind: 'open', at: resultsAt } : null) ??
         (texts.length
           ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at }
           : null);

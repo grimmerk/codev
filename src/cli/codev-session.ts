@@ -823,8 +823,9 @@ const printRows = (
   for (const s of rows) line(listRow(s, pad, fullId));
 };
 
+/** Null for no time, and for a number no date can hold (`toISOString` would throw). */
 const isoOrNull = (ms: number): string | null =>
-  ms ? new Date(ms).toISOString() : null;
+  ms && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : null;
 
 /**
  * How another session messages this running one: its registration's
@@ -1257,7 +1258,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           return fail(1, `waiting: could not list the running processes: ${processListingFailure()}`);
         }
         const found: { s: CliSession; w: Waiting; background: boolean; attachId: string | null }[] = [];
+        /** By account: two accounts can each have a job with one session id. */
         const seen = new Set<string>();
+        const handled = new Set<string>();
         const check = (
           sessionId: string,
           accountLabel: string,
@@ -1265,8 +1268,10 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           opts: { state?: string; attachId?: string; endedSince?: number } = {},
         ): void => {
           const account = accounts.find((a) => a.label === accountLabel);
-          if (seen.has(sessionId) || !account) return;
-          seen.add(sessionId);
+          const key = `${accountLabel}\0${sessionId}`;
+          if (seen.has(key) || !account || (opts.endedSince && handled.has(sessionId))) return;
+          seen.add(key);
+          handled.add(sessionId);
           const loc = locatedFields(
             locateTranscriptAnywhere(
               [account.dir, ...accounts.map((a) => a.dir)], cwd, sessionId, index, null,
@@ -1284,7 +1289,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           // Asked of a script, not of a person.
           if (opts.endedSince && end?.entrypoint.startsWith('sdk-')) return;
           if (opts.endedSince && end && end.at < opts.endedSince) return;
-          const mine = allLive.filter((r) => r.sessionId === sessionId);
+          const mine = allLive.filter((r) => r.sessionId === sessionId && r.accountLabel === accountLabel);
           const reported: Reported = { statuses: mine, state: opts.state };
           const w = waitingOf(end, reported);
           if (!w || (opts.endedSince && w.kind !== 'question')) return;
@@ -1298,7 +1303,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               title: '',
               titleKind: 'none',
               ...loc,
-              live: mine.find(isInteractiveRegistration) ?? null,
+              // The process with the prompt, when there is one: its address is the one to use.
+              live:
+                mine.find((r) => r.status === 'waiting') ?? mine.find(isInteractiveRegistration) ?? null,
               lastActivityMs: 0,
             },
             w,
@@ -1306,17 +1313,25 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             attachId: opts.attachId || mine.find((r) => r.jobId)?.jobId || null,
           });
         };
+        /** What one session's files hold must not cost the others their place in the list. */
+        const tryCheck: typeof check = (sessionId, ...rest) => {
+          try {
+            check(sessionId, ...rest);
+          } catch (e) {
+            warn(`waiting: could not judge session ${sessionId}: ${(e as Error).message}`);
+          }
+        };
         // Background sessions first: only they have a state, also while they run.
         for (const a of agents) {
-          check(a.sessionId, a.accountLabel, a.cwd, { state: a.state, attachId: a.id });
+          tryCheck(a.sessionId, a.accountLabel, a.cwd, { state: a.state, attachId: a.id });
         }
         for (const r of allLive.filter(isInteractiveRegistration)) {
-          check(r.sessionId, r.accountLabel, r.cwd);
+          tryCheck(r.sessionId, r.accountLabel, r.cwd);
         }
         if (days) {
           const endedSince = now - days * 86_400_000;
           for (const a of accounts) {
-            for (const id of index.sessionIds(a.dir)) check(id, a.label, '', { endedSince });
+            for (const id of index.sessionIds(a.dir)) tryCheck(id, a.label, '', { endedSince });
           }
         }
         // Longest wait first; one whose time is unknown last.

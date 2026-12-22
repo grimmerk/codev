@@ -136,6 +136,37 @@ describe('readTurnEnd', () => {
     ).toBe('open');
   });
 
+  it('calls made at once: the one without a result, whichever finished', () => {
+    const call = (id: string, name: string, message = 'm3') => ({
+      ...called(name, { id }),
+      message: {
+        id: message,
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name, input: { id } }],
+      },
+    });
+    const result = (id: string) =>
+      user([{ type: 'tool_result', tool_use_id: id }]);
+    expect(
+      end(typed('go'), call('a', 'Bash'), call('b', 'Read'), result('b')),
+    ).toMatchObject({ kind: 'tool', name: 'Bash' });
+    expect(
+      end(
+        typed('go'),
+        call('a', 'Bash'),
+        result('a'),
+        call('b', 'Read'),
+        result('b'),
+      )?.kind,
+    ).toBe('open');
+    // One of an earlier message was cut off, not left waiting.
+    expect(
+      end(typed('go'), call('a', 'Bash', 'm2'), call('b', 'Read'), result('b'))
+        ?.kind,
+    ).toBe('open');
+    expect(end(result('b'))?.kind).toBe('open');
+  });
+
   it('an API error, told apart from a usage limit', () => {
     const failed = (error: string, text: string) =>
       said(text, 'e', {

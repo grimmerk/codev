@@ -44,7 +44,9 @@ const stripBlocks = (text: string): string =>
 const withoutSources = (text: string): string => {
   const lines = text.split('\n');
   const at = lines.findIndex(
-    (l, i) => i > 0 && /^\s*(?:Sources|參考資料|來源)\s*[:：]?\s*$/i.test(l),
+    (l, i) =>
+      i > 0 &&
+      /^\s*(?:Sources|參考資料|來源)(?:\s*[:：])?\s*$/i.test(l.trimEnd()),
   );
   return at < 0 ? text : lines.slice(0, at).join('\n');
 };

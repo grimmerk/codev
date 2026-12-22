@@ -117,6 +117,27 @@ describe('waitingOf', () => {
     expect(w?.context).toContain('Keep the old one?');
   });
 
+  it('a question tool with input of another shape is still an open prompt', () => {
+    for (const questions of [
+      [{ question: 'Go?', options: {} }],
+      [null],
+      [{ options: [null] }],
+    ]) {
+      expect(
+        waitingOf(tool('AskUserQuestion', { questions }), parked('blocked'))
+          ?.kind,
+      ).toBe('prompt');
+    }
+  });
+
+  it('a prompt in one process counts, also while another process of the session works', () => {
+    const statuses = [
+      { status: 'busy', updatedAt: 1 },
+      ...waitingAt('permission prompt').statuses,
+    ];
+    expect(waitingOf(null, { statuses })?.kind).toBe('prompt');
+  });
+
   it('a usage limit is not another error', () => {
     const failed = (limit: boolean): TurnEnd => ({
       ...base,

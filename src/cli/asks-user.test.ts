@@ -139,6 +139,14 @@ describe('findAsk: not asking', () => {
     expect(Date.now() - started).toBeLessThan(15_000);
   }, 60_000);
 
+  it('neither does a line that only starts like a source list', () => {
+    const started = Date.now();
+    expect(
+      findAsk(`Done.\nSources${' '.repeat(200_000)}x\n要我開 PR 嗎？`),
+    ).not.toBeNull();
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 60_000);
+
   it('a question far above the end of a long message', () => {
     expect(
       findAsk(
