@@ -588,7 +588,7 @@ Nothing in this list changed: `ctx` is built in the render the callback was made
 | The mouse-move listener | first render, removed at unmount | Refs |
 | The quick-reply effect | after every render | `quickReplyShownRef`, set to false when the hook runs and to true while the rows are built, later in the same render |
 | The waiting layout effect | after a render in which `waitingKey` changed | That render's rows and index; the id comes from `selectedIdRef`, which the passive effect after it has not updated yet |
-| The menu item functions | assigned to refs in each render, so the menu reads the latest | That render's report, pins and titles |
+| The menu item functions | assigned to refs in each render, now a little later in it. The identity hook reads them while it renders an open menu, which is before both the old and the new place, so it gets the previous render's | The report, pins and titles of the render that assigned them |
 | `openPalette`, `closePalette` | the listeners reach them through `paletteActionsRef`, assigned in each render | The latest render's `setSessionSearchText` |
 | `layerOwnsKeyboard`, `focusOpenLayer`, `refocusRespectingLayers` | made in each render; kept by the mount-once listeners | Refs only; `hostLayerOpenRef` and `identityUiRef` are assigned in each render |
 | The command actions | made in each render, for that render's palette | That render's values |
