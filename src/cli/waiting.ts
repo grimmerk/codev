@@ -68,9 +68,31 @@ const clipped = (s: string, max: number): string => {
 const oneLine = (s: string, max = 300): string =>
   clipped(s.replace(/\s+/g, ' ').trim(), max);
 
-/** The message's lines around `line`: what leads up to it first, then a little of what follows. Pure. */
-export const contextAround = (message: string, line: number): string => {
+/** The part of one very long line around `question`, or its end when the words are not found as they are. */
+const partOf = (line: string, question: string): string => {
+  if (line.length <= 4 * CONTEXT_BEFORE) return line;
+  const at = question ? line.lastIndexOf(question) : -1;
+  const start = at < 0 ? line.length : at;
+  const from = Math.max(0, start - 2 * CONTEXT_BEFORE);
+  const to = Math.min(line.length, start + question.length + CONTEXT_AFTER);
+  // Never half of a character that takes two units.
+  const part = line
+    .slice(from, to)
+    .replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, '');
+  return `${from > 0 ? '…' : ''}${part}${to < line.length ? '…' : ''}`;
+};
+
+/**
+ * The message's lines around `line`, where `question` is: what leads up to it
+ * first, then a little of what follows. Pure.
+ */
+export const contextAround = (
+  message: string,
+  line: number,
+  question = '',
+): string => {
   const lines = message.split('\n');
+  lines[line] = partOf(lines[line], question);
   let from = line;
   let to = line;
   for (let n = 0; from > 0 && n + lines[from - 1].length <= CONTEXT_BEFORE; )
@@ -192,7 +214,14 @@ export const waitingOf = (
       open.updatedAt || end?.at || 0,
     );
   // Between two steps of work it drives by itself (a /loop, a wait on CI).
-  if (state === 'working' || !end) return null;
+  if (state === 'working') return null;
+  if (!end) {
+    // No transcript, or no turn in the part that is read: that is no sign that it waits no longer.
+    if (state !== 'blocked') return null;
+    const text =
+      'Claude Code reports it as blocked; its last turn could not be read';
+    return { kind: 'unsure', text, context: '', since: 0, detail: {} };
+  }
   if (end.kind === 'tool') {
     // The process went away with the prompt still open.
     return state === 'blocked' ? promptOf(end, 'prompt', end.at) : null;
@@ -216,7 +245,7 @@ export const waitingOf = (
           ? withItems(end.text, ask.question, ask.line)
           : ask.question,
       ),
-      context: contextAround(end.text, ask.line),
+      context: contextAround(end.text, ask.line, ask.question),
       since: end.at,
       detail: { form: ask.form },
     };

@@ -41,6 +41,20 @@ const msOf = (r: Json): number => {
 /** What Claude Code writes as a user record for a command typed in the session (`/effort`, `!ls`) or its output. */
 const LOCAL_COMMAND = /^\s*<(local-command-|command-name>|bash-)/;
 
+/** The text outside `<system-reminder>…</system-reminder>`, in one pass over it. */
+const withoutReminders = (text: string): string => {
+  const close = '</system-reminder>';
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf('<system-reminder>', from);
+    const end = start < 0 ? -1 : text.indexOf(close, start);
+    if (end < 0) return out + text.slice(from);
+    out += text.slice(from, start);
+    from = end + close.length;
+  }
+};
+
 /**
  * A user record that starts a turn, or ends the wait in another way. A
  * command such as `/model` typed after a question does not answer it, and
@@ -56,7 +70,7 @@ const endsTheWait = (r: Json, parts: Json[]): boolean => {
           .map((x) => (typeof x?.text === 'string' ? x.text : ''))
           .join('\n');
   // Only a reminder, marked `isMeta` or not, answers nothing; typed text after one does.
-  const own = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
+  const own = withoutReminders(text);
   if (text.trim() && !own.trim()) return false;
   return !LOCAL_COMMAND.test(own);
 };

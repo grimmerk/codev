@@ -26,25 +26,33 @@ export interface Ask {
 /** Only this much of the message's end is looked at: a question further up was usually answered below it. */
 const TAIL_CHARS = 1500;
 
+/** What is read to find those `TAIL_CHARS`: links and markup count here, and not there. */
+const RAW_TAIL_CHARS = 8000;
+
 /** First of the private-use characters that stand for a cut-out piece of text. */
 const HOLE = 0xe000;
 const HOLES = 0x1000;
 
+/** Without code blocks, block quotes and tables; line numbers stay the same. */
+const stripBlocks = (text: string): string =>
+  text
+    .replace(/[\ue000-\uefff]/g, '')
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, (m) => m.replace(/[^\n]+/g, ''))
+    .replace(/^[ \t]*[>|].*$/gm, '');
+
 /**
- * Without what is not the session talking to the reader: code, quotes, tables,
- * link targets. Line numbers stay the same. Inline code and quoted words leave
- * one character, whose text goes to `cut` (see `restore`).
+ * Without link targets, and with one character for inline code and for quoted
+ * words, whose text goes to `cut` (see `restore`): none of it is the session
+ * talking to the reader. Takes quadratic time on a text full of unclosed
+ * quotes, so it gets the message's end only (`RAW_TAIL_CHARS`).
  */
-const stripQuoted = (text: string, cut: string[]): string => {
+const stripInline = (text: string, cut: string[]): string => {
   const hole = (piece: string): string => {
     if (cut.length >= HOLES) return '…';
     cut.push(piece);
     return String.fromCharCode(HOLE + cut.length - 1);
   };
   return text
-    .replace(/[\ue000-\uefff]/g, '')
-    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, (m) => m.replace(/[^\n]+/g, ''))
-    .replace(/^[ \t]*[>|].*$/gm, '')
     .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/https?:\/\/[^\s)）」]+/g, ' ')
     .replace(/`([^`\n]*)`/g, (_, code) => `\`${hole(code)}\``)
@@ -149,11 +157,14 @@ const oneLine = (s: string): string =>
 /** The sentence with which the message asks the reader something, or null. */
 export const findAsk = (message: string): Ask | null => {
   const cut: string[] = [];
-  const lines = stripQuoted(message, cut)
+  const blocks = stripBlocks(message);
+  const head = Math.max(0, blocks.length - RAW_TAIL_CHARS);
+  const skipped = blocks.slice(0, head).split('\n').length - 1;
+  const lines = stripInline(blocks.slice(head), cut)
     // A list of sources at the very end hides the real last words.
     .replace(/\n\s*(?:Sources|參考資料|來源)\s*[:：]?\s*\n[\s\S]*$/i, '\n')
     .split('\n')
-    .map((text, number) => ({ text, number }))
+    .map((text, i) => ({ text, number: skipped + i }))
     .filter((l) => l.text.trim());
   let first = lines.length;
   for (let left = TAIL_CHARS; first > 0 && left > 0; first--) {

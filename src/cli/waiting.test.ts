@@ -48,6 +48,12 @@ describe('waitingOf', () => {
     expect(waitingOf({ ...base, kind: 'open' }, parked('blocked'))).toBeNull();
     expect(waitingOf(text('全部完成。'), idle)).toBeNull();
     expect(waitingOf(null, idle)).toBeNull();
+    // Blocked without a readable turn is no "nothing": it is not known.
+    expect(waitingOf(null, parked('blocked'))).toMatchObject({
+      kind: 'unsure',
+      since: 0,
+    });
+    expect(waitingOf(null, parked('done'))).toBeNull();
     // A tool call left behind by a session that is not at a prompt.
     expect(waitingOf(tool('Bash', { command: 'ls' }), idle)).toBeNull();
   });
@@ -161,6 +167,18 @@ describe('the text of an item', () => {
     expect(c.startsWith('…\n')).toBe(true);
     expect(c.endsWith('要我開 PR 嗎？\n暫存檔已清掉。')).toBe(true);
     expect(c.length).toBeLessThan(800);
+  });
+});
+
+describe('contextAround: one very long line', () => {
+  it('keeps the words before the question, and the question', () => {
+    const long = `${'已經處理完成，'.repeat(500)}稅率改好了。要我開 PR 嗎？${'補充說明。'.repeat(200)}`;
+    const c = waitingOf(text(long.slice(0, -1000)), idle)?.context ?? '';
+    expect(c).toMatch(/稅率改好了。要我開 PR 嗎？$/);
+    expect(c.length).toBeLessThan(1500);
+    const mid = contextAround(long, 0, '要我開 PR 嗎？');
+    expect(mid).toContain('稅率改好了。要我開 PR 嗎？補充說明。');
+    expect(mid.startsWith('…') && mid.endsWith('…')).toBe(true);
   });
 });
 

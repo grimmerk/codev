@@ -2191,27 +2191,28 @@ export const runSessionMain = (argv: string[]): number => {
       out: (l: string) => process.stdout.write(l + '\n'),
       err: (l: string) => process.stderr.write(l + '\n'),
     };
-    // Inside the chain, so that a registry that cannot be read is reported like any other failure.
-    Promise.resolve()
-      .then(() => readBackgroundAgents(registryAccounts()))
-      .then((agents) =>
-        runSessionCli(argv, {
-          ...io,
-          accounts: registryAccounts,
-          anchorDir: registryAnchorDir,
-          cwd: () => process.cwd(),
-          agents: () => agents,
-        }),
-      )
-      .then(
-        (c) => {
-          process.exitCode = c;
-        },
-        (e) => {
-          process.stderr.write(`✗ ${(e as Error).message}\n`);
-          process.exitCode = 1;
-        },
-      );
+    // A registry that cannot be read rejects here, and is reported like any other failure.
+    // It is read once: the reports name their account by its label.
+    const answer = async (): Promise<number> => {
+      const accounts = registryAccounts();
+      const agents = await readBackgroundAgents(accounts);
+      return runSessionCli(argv, {
+        ...io,
+        accounts: () => accounts,
+        anchorDir: registryAnchorDir,
+        cwd: () => process.cwd(),
+        agents: () => agents,
+      });
+    };
+    answer().then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
     return 0;
   }
   if (sub === 'archive' && !argv.includes('--help') && !argv.includes('-h')) {

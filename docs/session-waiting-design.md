@@ -101,7 +101,7 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 | `question` | The last message asks in plain text | `form`: `question` or `request` (no question mark) |
 | `usage-limit` | The last turn ended at a usage limit | — |
 | `error` | The last turn ended in another API error: login expired, no connection | — |
-| `unsure` | Claude Code reports it blocked, the text does not say why | — |
+| `unsure` | Claude Code reports it blocked, the text does not say why, or no last turn could be read | — |
 
 A new kind adds its name and its own `detail`; a field that makes sense for one kind only does not go beside `text`.
 
@@ -119,7 +119,7 @@ As a list you open: yes, after some days of use. As a badge, a notification or a
 
 ## 9. How other tools decide, and whether it would help here
 
-Seven open-source tools that manage agent sessions, their source read on 2026-12-23 (nothing installed or run). HAPI is AGPL and claude-control-room has no license: ideas only. No code was copied from any of them.
+Seven tools that manage agent sessions, their source read on 2026-12-23 (nothing installed or run). HAPI is AGPL and claude-control-room has no license: ideas only. No code was copied from any of them.
 
 | Tool | Reads the text? | Signals beyond the text |
 |---|---|---|

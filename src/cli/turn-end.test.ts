@@ -115,6 +115,14 @@ describe('readTurnEnd', () => {
     }
   });
 
+  it('many unclosed reminders take no time to speak of', () => {
+    const started = Date.now();
+    expect(
+      end(said('keep it?'), user('<system-reminder>'.repeat(60_000)))?.kind,
+    ).toBe('open');
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it('a tool call without a result, and with one', () => {
     const call = called('Bash', { command: 'ls' });
     expect(end(typed('go'), call)).toMatchObject({

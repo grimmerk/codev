@@ -119,6 +119,16 @@ describe('findAsk: not asking', () => {
     expect(ask(last)).toBeNull();
   });
 
+  it('a message full of unclosed quotes takes no time to speak of', () => {
+    const started = Date.now();
+    expect(findAsk(`${'「'.repeat(200_000)}\n\n要我開 PR 嗎？`)).toMatchObject({
+      question: '要我開 PR 嗎？',
+      line: 2,
+    });
+    // Quadratic over the whole message: over 30 s.
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it('a question far above the end of a long message', () => {
     expect(
       findAsk(
