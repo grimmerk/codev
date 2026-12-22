@@ -1,6 +1,6 @@
 # Splitting CodeV's large renderer and main files — plan and codemod
 
-Status: **phases 1 to 4 of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **Phases 5 and 6 of the switcher, and the parts of the other three files not split yet, are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
+Status: **all phases of `src/switcher-ui.tsx` are done** (2026-12-21 and 2026-12-23, see §11). **The parts of the other three files not split yet are future work, one pull request each.** The plan was written 2026-12-10 against `nightly-20261210` at commit `c8906ad`, and every line range below §5.1 still refers to that commit; they move as feature work lands, which is why the first phase was a script and not a hand edit.
 
 ## Contents
 
@@ -141,7 +141,7 @@ graph TD
 | `switcher/*.ts(x)` | the phase-1 table above |
 | `popup.tsx` | §7 |
 
-Later phases, one PR each. Phases 2 to 5d are done (§11.3 to §11.10); phase 6 is next:
+Later phases, one PR each. All of them are done (§11.3 to §11.11):
 
 | Phase | New file | What moves | Line ranges at `c8906ad` | Needs |
 | --- | --- | --- | --- | --- |
@@ -157,7 +157,7 @@ Later phases, one PR each. Phases 2 to 5d are done (§11.3 to §11.10); phase 6 
 | 5c (**done 2026-12-23**, §11.9) | `src/switcher/use-session-lists.ts`, `use-list-checklist.ts` (+ tests) | Saved lists: state 930–991, handlers 2081–2225, effects 2226–2333 | as listed | Reads `displayedSessions` to capture a list |
 | 5c (**done 2026-12-23**, §11.9) | `src/switcher/use-live-scope.ts` | `liveReport`, `liveOnly`, refresh, polling | 914–929, 2047–2080 | — |
 | 5d (**done 2026-12-23**, §11.10) | `src/switcher/use-row-selection.ts`, `row-actions.ts`, `use-command-palette.ts`, `use-keyboard-layers.ts`, `command-context.ts` (+ tests) | Selection and the open row, what a row does, the palette, who owns the keyboard | not in the first plan | After the hooks whose values they read |
-| 6 | `src/switcher/use-switcher-ipc.ts` | The mount-once listeners | 2598–2967 | Last: see §5.4 |
+| 6 (**done 2026-12-23**, §11.11) | `src/switcher/register-listeners.ts` (+ test) | The mount-once listeners | 2598–2967 | Last: see §5.4 |
 | 6 | stays in `switcher-ui.tsx` | `SwitcherApp` as composition: mode, window, hooks wired together, layout | — | Target: under ~1,000 lines |
 
 ### 5.3 What stays in `switcher-ui.tsx`
@@ -175,7 +175,7 @@ The `globalStyles` injection (three statements with a side effect at load), `loa
 
 ### 5.5 Order
 
-Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 and 4b (row, then the rest of the JSX, done 2026-12-23) → 5 (state hooks, one per PR) → 6 (IPC listeners). Phases 5 and 6 are future work. Phases 1–3 are low risk; 4 and later should each be verified in the real app.
+Phase 1 (codemod, done 2026-12-21) → 2 (pure logic, with tests, done 2026-12-21) → 3 (dialogs, done 2026-12-23) → 4 and 4b (row, then the rest of the JSX, done 2026-12-23) → 5 (state hooks, one per PR, done 2026-12-23) → 6 (IPC listeners, done 2026-12-23). Phases 1–3 are low risk; 4 and later should each be verified in the real app.
 
 ## 6. `src/ai-assistant-ui.tsx`
 
@@ -595,10 +595,33 @@ Nothing in this list changed: `ctx` is built in the render the callback was made
 
 **What the type checker caught.** The row menu's code named two functions declared further down. As a closure that is fine; as a call it is not, because the call builds its context at once. `tsc` refused it, the menu moved into one function with the row openers, and the engine now checks that a call stands after everything it passes.
 
+### 11.11 Phase 6 (2026-12-23): the mount-once listeners
+
+`yarn split:switcher-ui listeners` moved the body of the mount effect into `registerSwitcherListeners` (`src/switcher/register-listeners.ts`). `src/switcher-ui.tsx`: 2,110 → 1,701 lines.
+
+What stays in the component is the effect itself, with its empty dependency list and the `loadTimes` guard. `loadTimes` stays at module level (§5.4). The effect calls `registerSwitcherListeners({ … })` once and returns the cleanup it gives back.
+
+**Which render's values the listeners see:** the first render's, as before, because the object is built inside that render's effect. The new interface makes this easy to check, because it lists all 43 names. They fall into four kinds:
+
+| Kind | Names | Why the first render's copy is right |
+| --- | --- | --- |
+| Refs | `modeRef`, `showProjectsTabRef`, `sessionSearchRef2`, `allSessionsRef`, `paletteActionsRef`, … | The same object in every render, read when the listener runs |
+| Setters | `setMode`, `setSessions`, `setAllSessions`, … | React keeps them the same |
+| Functions that read refs and setters only | `layerOwnsKeyboard`, `focusOpenLayer`, `refocusRespectingLayers`, `applyStatuses`, `scheduleDeepSearch`, `fetchRecentProjectRecord`, `fetchWorkingFolderAndUpdate`, `updateWorkingPathUIAndList` | Any render's copy does the same |
+| Values of the first render | `initialMode`; `applySearchFilter`, also inside `fetchClaudeSessions` | `initialMode` is meant to be the first. `applySearchFilter` holds the first render's titles and branches: that was so before, and the refilter effect (§11.7) filters again with current values |
+
+There is no state value in the interface. A new name of a fifth kind would be a stale value for the window's life, so look at this list when adding one.
+
+### 11.12 What is left in `switcher-ui.tsx`
+
+1,701 lines, from 6,213. The target in §5.2 was ~1,000. What is left: the mode, window and banner state; the Projects list's state; the values derived in each render (the filters' and the list view's calls, the chips' numbers); about 700 lines that hand names to the hooks, functions and components; and ~330 lines of layout.
+
+Going further would mean fewer names passed, not more files: one context object per concern instead of single names. That changes how the code is written, so it is a design choice for later and not a move.
+
 ## 12. Not covered / follow-ups
 
 - The phase-1 engine also split the pure parts of `ai-assistant-ui.tsx` and `popup.tsx` (box ②, `--target`, #270). Phase 2 has its own script, `scripts/split/split-switcher-phase2.ts` (§11.3).
-- Phases 5 and 6 of the switcher are future work, one PR each, as listed above; they use the engine of §11.4.
+- The switcher's phases are done; §11.12 says what is left in `switcher-ui.tsx` and what a next step would be.
 - The `is:` / `group:` check that `applySearchFilter` and `filterSessionsByQuery` both run on a match from the main side is written out twice in `src/switcher/search-filter.ts` (it was twice in `switcher-ui.tsx` too). One shared helper would keep the two from drifting; it is left out of phase 2, which moves statements unchanged.
 - Cleanups deliberately left out of the move commit, each its own small change later:
   - the commented-out retry function, still in `switcher-ui.tsx` above `loadTimes`;
