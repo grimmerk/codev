@@ -129,6 +129,18 @@ describe('useConversations', () => {
     expect(conv().currentConversationId).toBeNull();
   });
 
+  it('a window without code opens on the latest code conversation', async () => {
+    api.getLatestConversation.mockResolvedValue(CODE);
+    const { conv, state } = await setup();
+    expect(state()).toMatchObject({
+      code: 'let a',
+      insight: 'It declares a.',
+      isComplete: true,
+      uiMode: AIAssistantUIMode.INSIGHT_CHAT,
+    });
+    expect(conv().currentConversationId).toBe('code');
+  });
+
   it('smart chat after another view opens the latest chat, and lists it', async () => {
     const { h, conv, state } = await setup();
     await h.run(() => conv().switchToConversation('code'));
