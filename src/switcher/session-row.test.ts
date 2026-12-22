@@ -113,7 +113,11 @@ describe('SessionRow', () => {
         tickedIds: new Set(),
       } as any,
     });
-    const tree = SessionRow({ session: row(), index: 0, rowContext });
+    const tree = SessionRow({
+      session: row({ isActive: true }),
+      index: 0,
+      rowContext,
+    });
     expect(elementsOf(tree).some((e) => e.type === 'input')).toBe(false);
   });
 
