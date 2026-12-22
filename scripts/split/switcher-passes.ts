@@ -22,6 +22,7 @@ const TYPES: Record<string, string> = {
   searchSnippets: 'Record<string, SearchHit>',
   identityUi: 'ReturnType<typeof useSessionIdentityUi>',
   ref: 'MutableRefObject<any>',
+  pathInfoArray: 'VSWindowModel[]',
 };
 
 export const PASSES: Record<string, Pass> = {
@@ -638,6 +639,25 @@ export type PinsUndo = {
         name: 'createCommandActions',
         doc: 'One function per command (src/commands.ts names them).',
         ranges: [['switchTab', 'commandActions']],
+      },
+    ],
+  },
+
+  listeners: {
+    name: 'phase 6',
+    modules: {
+      [`${S}/register-listeners.ts`]:
+        'Every listener the switcher registers once, at mount: the window’s keys and clicks, the pushes from main, and the first reads.',
+    },
+    types: TYPES,
+    units: [
+      {
+        kind: 'effect-body',
+        file: `${S}/register-listeners.ts`,
+        name: 'registerSwitcherListeners',
+        doc: 'Called by the first render’s mount effect only: every value in `ctx` is that render’s, for as long as the window lives. Read what changes through a ref, and set state with an updater.',
+        effect: 'loadTimes += 1',
+        keepFirst: 2,
       },
     ],
   },
