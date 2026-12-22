@@ -397,7 +397,7 @@ export type PinsUndo = {
         kind: 'statements',
         file: `${S}/use-session-enrichment.ts`,
         name: 'useSessionEnrichment',
-        doc: 'Every map is by session id and only grows; `applyEnrichment` is the one way in.',
+        doc: 'Every map is by session id. An answer adds to it; `expired` and `archived` marks can also be taken back. `applyEnrichment` is the one way in.',
         ranges: [
           ['customTitles', 'assistantResponses'],
           ['recaps', 'archivedSessions'],
