@@ -436,13 +436,16 @@ const isStaleClaim = (dir: string, id: string, now: Date): boolean | null => {
 
 /**
  * Messages that will still go out or are going out now. Left out, although
- * the runner may not have closed them yet: one too late to be sent, and a
- * stale claim, which is never sent again.
+ * the runner may not have closed them yet: one too late to be sent, a stale
+ * claim, which is never sent again, and a claim that is finished already
+ * (`finish` writes done/ before it removes sending/).
  */
 export const listUnsent = (dir: string, now: Date): ScheduledSend[] => [
   ...listPending(dir).filter((e) => dueState(e.dueAt, now) !== 'expired'),
   ...listState(dir, 'sending').filter(
-    (e) => isStaleClaim(dir, e.id, now) === false,
+    (e) =>
+      isStaleClaim(dir, e.id, now) === false &&
+      !fs.existsSync(fileOf(dir, 'done', e.id)),
   ),
 ];
 

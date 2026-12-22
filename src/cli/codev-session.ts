@@ -1189,7 +1189,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               out(`  ${clip(loop.command.replace(/\s+/g, ' '), 120)}`);
             }
             if (found.some((f) => f.state === 'pending')) {
-              out(`To restart one: resume the session and submit its command with this after it (a bare /loop: alone): ${RESTART_NOTE}`);
+              out(`To restart one: resume the session and submit its command (a bare /loop goes alone) followed by: ${RESTART_NOTE}`);
             }
           },
         );

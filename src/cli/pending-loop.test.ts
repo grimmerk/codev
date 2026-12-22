@@ -378,6 +378,9 @@ describe('on disk', () => {
     // claimed it is gone, and CodeV was not running for over a day.
     put('sending', 6, 'quiet-guard:ff', 1, 6);
     put('pending', 7, 'quiet-guard:gg', -25 * 60);
+    // Sent, and stopped before its sending/ file was removed.
+    put('sending', 8, 'quiet-guard:hh');
+    put('done', 8, 'quiet-guard:hh');
     expect([...scheduledResumes(tmp, now)].sort()).toEqual(['aa', 'bb']);
     expect(scheduledResumes(path.join(tmp, 'none'), now).size).toBe(0);
   });
