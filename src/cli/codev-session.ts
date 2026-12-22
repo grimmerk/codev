@@ -78,6 +78,7 @@ import {
   loopState,
   PendingLoop,
   readPendingLoop,
+  RESTART_NOTE,
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
@@ -951,10 +952,13 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   const warn = (message: string): void =>
     err(pretty ? message : JSON.stringify({ warning: message }));
   /** Sessions the query could mean, titles attached; [] when none. */
-  const find = (query: string, accounts: IdentityAccount[]): CliSession[] => {
+  const find = (
+    query: string,
+    accounts: IdentityAccount[],
+    sessions = loadSessions(accounts, warn, index, archive, running(accounts)),
+  ): CliSession[] => {
     // A full id cannot be a title match, so only that one transcript is
     // read; anything else needs every title.
-    const sessions = loadSessions(accounts, warn, index, archive, running(accounts));
     const byId = isFullSessionId(query);
     attachTitles(
       byId
@@ -1105,21 +1109,16 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
       case 'loops': {
         const accounts = deps.accounts();
         const query = positional.join(' ').trim();
-        const known = query
-          ? find(query, accounts)
-          : loadSessions(accounts, warn, index, archive, running(accounts));
+        const every = loadSessions(accounts, warn, index, archive, running(accounts));
         // A session started with its prompt on the command line, every
         // `claude --bg` one included, is not in history: go by its transcript.
-        const have = new Set(known.map((s) => s.sessionId));
-        const wanted = query.toLowerCase();
-        const sessions = [...known];
+        const have = new Set(every.map((s) => s.sessionId));
         for (const a of accounts) {
-          if (query && (!isFullSessionId(query) || known.length > 0)) break;
           for (const id of index.sessionIds(a.dir)) {
-            if (have.has(id) || (query && id.toLowerCase() !== wanted)) continue;
+            if (have.has(id)) continue;
             have.add(id);
             const loc = locateTranscriptAnywhere([a.dir], '', id, index, null);
-            sessions.push({
+            every.push({
               ...sessionFromRegistration(
                 { sessionId: id, cwd: '', accountLabel: a.label, accountDir: a.dir },
                 a,
@@ -1132,11 +1131,15 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             });
           }
         }
+        const sessions = query ? find(query, accounts, every) : every;
         if (query && sessions.length === 0) {
           return fail(1, `No session matches "${query}" (see: codev session list)`);
         }
         const now = (deps.now ?? Date.now)();
-        const resumes = scheduledResumes((deps.scheduleDir ?? defaultScheduleDir)());
+        const resumes = scheduledResumes(
+          (deps.scheduleDir ?? defaultScheduleDir)(),
+          new Date(now),
+        );
         // One-shots included: a `claude -p --resume` run is running the session too.
         const liveById = new Map(runningAll(accounts).map((r) => [r.sessionId, r]));
         const found: { s: CliSession; loop: PendingLoop; state: LoopState }[] = [];
@@ -1184,6 +1187,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                   (state === 'waiting' ? '' : ` · ${describeLoopReason(loop.reason)}`),
               );
               out(`  ${clip(loop.command.replace(/\s+/g, ' '), 120)}`);
+            }
+            if (found.some((f) => f.state === 'pending')) {
+              out(`To restart one: resume the session and submit its command with this after it (a bare /loop: alone): ${RESTART_NOTE}`);
             }
           },
         );

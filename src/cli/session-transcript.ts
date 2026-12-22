@@ -182,7 +182,7 @@ export const readLastMessages = (
  * that has one ('' when none does in the first `maxBytes`). For a session
  * history does not have.
  */
-export const readStartCwd = (file: string, maxBytes = 256 * 1024): string => {
+export const readStartCwd = (file: string, maxBytes = 1024 * 1024): string => {
   let head: string;
   try {
     const fd = fs.openSync(file, 'r');

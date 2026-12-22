@@ -25,10 +25,16 @@ export interface ChecklistFacts<M extends Member> {
   isRunning: (m: M) => boolean;
   /** Its transcript is gone (session-expired.ts): sent, but skipped by main. */
   isExpired: (m: M) => boolean;
-  /** Its `/loop` stopped and a reopen may start it again (member-loops.ts). */
-  hasLoop: (m: M) => boolean;
+  /** The stopped `/loop …` a reopen may start again (member-loops.ts), if any. */
+  loopOf: (m: M) => string | undefined;
   /** Session ids of the rows on screen: a search or a folded project hides the rest. */
   shownIds: ReadonlySet<string>;
+}
+
+/** A loop that a reopen starts again, by the command the person sees. */
+export interface LoopToRestart {
+  sessionId: string;
+  command: string;
 }
 
 export interface Checklist<M extends Member> {
@@ -46,7 +52,7 @@ export interface Checklist<M extends Member> {
   /** Some box is off screen: all / none then act on the rows shown. */
   partlyShown: boolean;
   /** Ticked members that can open and whose loop can be restarted with them. */
-  loopIds: string[];
+  loops: LoopToRestart[];
   /** Some box, ticked or not, has such a loop: the restart switch is shown. */
   anyLoop: boolean;
 }
@@ -56,13 +62,17 @@ export const buildChecklist = <M extends Member>({
   unticked,
   isRunning,
   isExpired,
-  hasLoop,
+  loopOf,
   shownIds,
 }: ChecklistFacts<M>): Checklist<M> => {
   const tickable = members.filter((m) => !isRunning(m));
   const toOpen = tickable.filter((m) => !unticked.has(m.sessionId));
   const expiredCount = toOpen.filter(isExpired).length;
-  const canLoop = (m: M) => !isExpired(m) && hasLoop(m);
+  const loopsOf = (ms: M[]): LoopToRestart[] =>
+    ms.flatMap((m) => {
+      const command = isExpired(m) ? undefined : loopOf(m);
+      return command ? [{ sessionId: m.sessionId, command }] : [];
+    });
   return {
     tickableIds: new Set(tickable.map((m) => m.sessionId)),
     tickedIds: new Set(toOpen.map((m) => m.sessionId)),
@@ -71,8 +81,8 @@ export const buildChecklist = <M extends Member>({
     expiredCount,
     hiddenTicked: toOpen.filter((m) => !shownIds.has(m.sessionId)).length,
     partlyShown: tickable.some((m) => !shownIds.has(m.sessionId)),
-    loopIds: toOpen.filter(canLoop).map((m) => m.sessionId),
-    anyLoop: tickable.some(canLoop),
+    loops: loopsOf(toOpen),
+    anyLoop: loopsOf(tickable).length > 0,
   };
 };
 
@@ -112,15 +122,20 @@ export const setAllTicks = <M extends Member>(
 
 /**
  * What a first press of the open button arms: this list, exactly these
- * members, and exactly the loops that start with them (`loops`: none while
- * the switch is off). The second press opens only while the key is still the
+ * members, and exactly the loops, by command, that start with them (`loops`:
+ * none while the switch is off). The second press opens only while the key is still the
  * same, so a loop is never started by a press that did not announce it.
  */
 export const openSetKey = (
   listId: string,
   c: Pick<Checklist<Member>, 'toOpen'>,
-  loops: readonly string[],
-): string => JSON.stringify([listId, c.toOpen.map((m) => m.sessionId), loops]);
+  loops: readonly LoopToRestart[],
+): string =>
+  JSON.stringify([
+    listId,
+    c.toOpen.map((m) => m.sessionId),
+    loops.map((l) => [l.sessionId, l.command]),
+  ]);
 
 const loopsWord = (n: number): string => `${n} loop${n === 1 ? '' : 's'}`;
 
@@ -153,8 +168,8 @@ export const openButtonState = (
 
 /** The restart switch's text, counting the loops of the ticked members. */
 export const loopSwitchLabel = (
-  c: Pick<Checklist<Member>, 'loopIds'>,
-): string => `⟳ restart ${loopsWord(c.loopIds.length)}`;
+  c: Pick<Checklist<Member>, 'loops'>,
+): string => `⟳ restart ${loopsWord(c.loops.length)}`;
 
 /** Tooltip of a row's ⟳ mark. */
 export const loopMarkTip = (loop: MemberLoop, now: number): string => {

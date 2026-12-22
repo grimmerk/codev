@@ -2907,8 +2907,11 @@ export interface OpenListMember {
   title?: string;
   /** Captured as a background session (`claude --bg`): reopened as one. */
   background?: boolean;
-  /** The person asked for its stopped `/loop` to start again (member-loops.ts). */
-  restartLoop?: boolean;
+  /**
+   * The person asked for its stopped `/loop` to start again: the command they
+   * were shown (member-loops.ts).
+   */
+  restartLoop?: string;
 }
 
 /**
@@ -3011,7 +3014,7 @@ const stoppedLoopOfMember = (
 export const loadStoppedLoops = async (
   members: Pick<OpenListMember, 'sessionId' | 'project' | 'accountLabel'>[],
 ): Promise<Record<string, MemberLoop>> => {
-  const resumes = scheduledResumes(defaultScheduleDir());
+  const resumes = scheduledResumes(defaultScheduleDir(), new Date());
   const loops: Record<string, MemberLoop> = {};
   for (const m of members) {
     const loop = stoppedLoopOfMember(m, resumes);
@@ -3113,16 +3116,28 @@ export const openSessionListMembers = async (
     // the wait must see this session as taken.
     membersInFlight.add(id);
     try {
-      if (result.opened.length > 0) await sleep(staggerMs);
+      if (result.opened.length > 0) {
+        await sleep(staggerMs);
+        // Asked again: it may have been started elsewhere during the wait.
+        if ((await runningSessionIds()).has(id)) {
+          skip('already running');
+          membersInFlight.delete(id);
+          continue;
+        }
+      }
       const loop = m.restartLoop
-        ? loopLaunch(stoppedLoopOfMember(m, scheduledResumes(defaultScheduleDir())), {
-            background: m.background === true,
-            terminalApp,
-            inDesktop: opensInDesktop(
-              cachedEntrypoints?.get(id) ?? knownTranscriptOnlyEntrypoints.get(id),
-              false,
-            ),
-          })
+        ? loopLaunch(
+            stoppedLoopOfMember(m, scheduledResumes(defaultScheduleDir(), new Date())),
+            m.restartLoop,
+            {
+              background: m.background === true,
+              terminalApp,
+              inDesktop: opensInDesktop(
+                cachedEntrypoints?.get(id) ?? knownTranscriptOnlyEntrypoints.get(id),
+                false,
+              ),
+            },
+          )
         : null;
       const prompt = loop && 'prompt' in loop ? loop.prompt : undefined;
       await launchListMember(

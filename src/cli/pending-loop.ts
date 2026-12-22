@@ -13,7 +13,8 @@
  *
  * Never reported:
  *   - CronCreate loops: Claude Code restores those itself on `--resume`, so a
- *     restart would run them twice;
+ *     restart would run them twice. A CronCreate does not cancel a waiting
+ *     wake-up (measured 2026-12-22 on 2.1.355), so it hides no loop either;
  *   - a loop somebody ended: ScheduleWakeup `stop`, a woken turn that
  *     finished without arming another, or a prompt after the wake-up was due;
  *   - a ScheduleWakeup that was refused (a hook, a permission rule, the
@@ -27,7 +28,7 @@
  * (claude-session-utility.ts). Imports nothing outside src/cli.
  */
 
-import { listPending, listState } from './scheduled-send';
+import { listUnsent } from './scheduled-send';
 import { scanLinesBackward } from './session-transcript';
 
 export interface PendingLoop {
@@ -40,7 +41,7 @@ export interface PendingLoop {
   dueAt: number;
 }
 
-/** A prompt this close before the due time counts as the wake-up. */
+/** A scheduled prompt this close before the due time counts as the wake-up. */
 const SLACK_MS = 60 * 1000;
 /**
  * No wake-up is due later than this after it was armed. Claude Code clamps
@@ -63,7 +64,7 @@ export const OLD_LOOP_MS = 7 * 24 * 60 * 60 * 1000;
  * `--append-system-prompt`, 6 of 6 with this. Worded to stay true later: the
  * model may carry it into the loop's next prompts (1 of 12 did).
  */
-const RESTART_NOTE =
+export const RESTART_NOTE =
   "(Restarted by CodeV after the session's process ended. Wake-ups armed before" +
   ' the restart are gone; only one armed after it counts.)';
 
@@ -102,9 +103,12 @@ export const createLoopVisitor = () => {
   /** Error of the newest reply: null when it was a normal one, undefined before any. */
   let lastError: string | null | undefined;
   let newestPrompt = 0;
-  /** Newest reply that ended a turn normally after the last wake-up fired. */
+  /** Newest prompt that Claude Code did not submit by itself on a schedule. */
+  let newestUnscheduled = 0;
+  /** When scheduled prompts came in, newest first: wake-ups, and CronCreate's. */
+  const fired: number[] = [];
+  /** Newest reply that ended a turn normally. */
   let completedAt = 0;
-  let sawWakePrompt = false;
   const results = new Map<string, { refused: boolean; detail: Json }>();
 
   const settle = (call: Json, armedAt: number): boolean => {
@@ -118,9 +122,14 @@ export const createLoopVisitor = () => {
         ? detail.scheduledFor
         : armedAt + (Number(input.delaySeconds) || 0) * 1000;
     const loop = { command: loopCommand(input.prompt), armedAt, dueAt };
-    if (newestPrompt < dueAt - SLACK_MS) {
-      answer = { reason: 'died-before-wake', ...loop };
-    } else if (lastError && completedAt < dueAt - SLACK_MS) {
+    // The oldest one: a later one is a CronCreate job's, not this wake-up.
+    const wokeAt = fired.filter((t) => t >= dueAt - SLACK_MS).pop();
+    if (wokeAt === undefined) {
+      // A prompt while it waited changes nothing; one after it was due does.
+      if (newestUnscheduled < dueAt) {
+        answer = { reason: 'died-before-wake', ...loop };
+      }
+    } else if (lastError && completedAt < wokeAt) {
       answer = { reason: `wake-failed:${lastError}`, ...loop };
     }
     return true;
@@ -150,7 +159,8 @@ export const createLoopVisitor = () => {
       }
       if (answers.length === 0) {
         newestPrompt = Math.max(newestPrompt, at);
-        if (r.turnOrigin === 'scheduled') sawWakePrompt = true;
+        if (r.turnOrigin === 'scheduled') fired.push(at);
+        else newestUnscheduled = Math.max(newestUnscheduled, at);
       }
     } else if (r.type === 'assistant') {
       if (lastError === undefined) {
@@ -158,22 +168,14 @@ export const createLoopVisitor = () => {
           ? String(r.apiError || r.error || 'unknown')
           : null;
       }
-      if (
-        !r.isApiErrorMessage &&
-        !sawWakePrompt &&
-        r.message?.stop_reason === 'end_turn'
-      ) {
+      if (!r.isApiErrorMessage && r.message?.stop_reason === 'end_turn') {
         completedAt = Math.max(completedAt, at);
       }
       for (let i = parts.length - 1; i >= 0; i--) {
         const x = parts[i];
-        if (
-          x?.type !== 'tool_use' ||
-          (x.name !== 'ScheduleWakeup' && x.name !== 'CronCreate')
-        )
-          continue;
+        if (x?.type !== 'tool_use' || x.name !== 'ScheduleWakeup') continue;
         if (results.get(x.id)?.refused) continue;
-        return x.name === 'CronCreate' ? true : settle(x, at);
+        return settle(x, at);
       }
     }
     // Any wake-up armed before this was due before the newest prompt, so its
@@ -233,10 +235,10 @@ export const loopState = (
 
 const RESUME_KEY = 'quiet-guard:';
 
-/** Sessions whose resume quiet-guard has scheduled and that has not been sent yet. */
-export const scheduledResumes = (scheduleDir: string): Set<string> =>
+/** Sessions whose resume quiet-guard has scheduled and that is still to be sent. */
+export const scheduledResumes = (scheduleDir: string, now: Date): Set<string> =>
   new Set(
-    [...listPending(scheduleDir), ...listState(scheduleDir, 'sending')]
+    listUnsent(scheduleDir, now)
       .map((e) => e.key ?? '')
       .filter((k) => k.startsWith(RESUME_KEY))
       .map((k) => k.slice(RESUME_KEY.length)),

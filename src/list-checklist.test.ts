@@ -28,8 +28,10 @@ const facts = (
     (over.running ?? []).includes(m.sessionId),
   isExpired: (m: { sessionId: string }) =>
     (over.expired ?? []).includes(m.sessionId),
-  hasLoop: (m: { sessionId: string }) =>
-    (over.loops ?? []).includes(m.sessionId),
+  loopOf: (m: { sessionId: string }) =>
+    (over.loops ?? []).includes(m.sessionId)
+      ? `/loop ${m.sessionId}`
+      : undefined,
   shownIds: new Set(over.shown ?? members.map((m) => m.sessionId)),
 });
 const ids = (ms: { sessionId: string }[]) => ms.map((m) => m.sessionId);
@@ -191,13 +193,13 @@ describe('restarting loops', () => {
         unticked: ['c'],
       }),
     );
-    expect(c.loopIds).toEqual(['d']);
+    expect(c.loops).toEqual([{ sessionId: 'd', command: '/loop d' }]);
     expect(loopSwitchLabel(c)).toBe('⟳ restart 1 loop');
   });
 
   it('keeps the switch while a member with a loop is only unticked', () => {
     const unticked = buildChecklist(facts({ loops: ['a'], unticked: ['a'] }));
-    expect(unticked).toMatchObject({ anyLoop: true, loopIds: [] });
+    expect(unticked).toMatchObject({ anyLoop: true, loops: [] });
     // Neither of these can be reopened with its loop, ticked or not.
     expect(
       buildChecklist(facts({ loops: ['a'], running: ['a'] })).anyLoop,
@@ -209,13 +211,20 @@ describe('restarting loops', () => {
 
   it('a first press does not cover loops asked for, or found, after it', () => {
     const c = buildChecklist(facts({ loops: ['a'] }));
+    const loop = (sessionId: string, command = '/loop x') => ({
+      sessionId,
+      command,
+    });
     const armed = openSetKey('l', c, []);
-    expect(openSetKey('l', c, ['a'])).not.toBe(armed);
-    expect(openSetKey('l', c, ['a', 'b'])).not.toBe(openSetKey('l', c, ['a']));
+    const one = openSetKey('l', c, [loop('a')]);
+    expect(one).not.toBe(armed);
+    expect(openSetKey('l', c, [loop('a'), loop('b')])).not.toBe(one);
+    // Nor another command in the same session.
+    expect(openSetKey('l', c, [loop('a', '/loop y')])).not.toBe(one);
     // A loop is not taken for one more member.
-    const one = { toOpen: [{ sessionId: 'a' }] };
-    const two = { toOpen: [{ sessionId: 'a' }, { sessionId: 'b' }] };
-    expect(openSetKey('l', one, ['b'])).not.toBe(openSetKey('l', two, []));
+    const a = { toOpen: [{ sessionId: 'a' }] };
+    const ab = { toOpen: [{ sessionId: 'a' }, { sessionId: 'b' }] };
+    expect(openSetKey('l', a, [loop('b')])).not.toBe(openSetKey('l', ab, []));
   });
 
   it('says on the button how many loops start with the open', () => {

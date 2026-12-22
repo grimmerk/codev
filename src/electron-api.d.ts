@@ -467,8 +467,8 @@ interface IElectronAPI {
       accountLabel?: string;
       title?: string;
       background?: boolean;
-      /** Resume it with its stopped `/loop …` as the first prompt (member-loops.ts). */
-      restartLoop?: boolean;
+      /** Start its stopped loop again: the `/loop …` that was shown (member-loops.ts). */
+      restartLoop?: string;
     }[],
   ) => Promise<{
     opened: string[];

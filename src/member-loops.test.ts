@@ -125,15 +125,16 @@ afterEach(() => {
 });
 
 const open = async (
-  members: { n: number; restartLoop?: boolean; background?: boolean }[],
+  members: { n: number; restartLoop?: string; background?: boolean }[],
   terminalApp = 'ghostty',
+  staggerMs = 0,
 ) => {
   const { openSessionListMembers } = await import('./claude-session-utility');
   return openSessionListMembers(
     members.map(({ n, ...m }) => ({ sessionId: id(n), project, ...m })),
     terminalApp,
     'tab',
-    0,
+    staggerMs,
   );
 };
 const quoted = `'${restartPrompt(COMMAND).replace(/'/g, `'\\''`)}'`;
@@ -143,8 +144,8 @@ describe('openSessionListMembers with restartLoop', () => {
     write(id(1), loopTranscript(Date.now() - 5 * HOUR));
     write(id(2), loopTranscript(Date.now() - 5 * HOUR));
     const r = await open([
-      { n: 1, restartLoop: true },
-      { n: 2, restartLoop: true, background: true },
+      { n: 1, restartLoop: COMMAND },
+      { n: 2, restartLoop: COMMAND, background: true },
     ]);
     expect(r).toEqual({
       opened: [id(1), id(2)],
@@ -188,7 +189,7 @@ describe('openSessionListMembers with restartLoop', () => {
       }),
     );
     expect(await loadStoppedLoops(members)).toEqual({});
-    const r = await open([{ n: 5, restartLoop: true }]);
+    const r = await open([{ n: 5, restartLoop: COMMAND }]);
     expect(r).toMatchObject({
       opened: [id(5)],
       loopsRestarted: [],
@@ -217,8 +218,8 @@ describe('openSessionListMembers with restartLoop', () => {
       key: `quiet-guard:${id(6)}`,
     });
     const r = await open([
-      { n: 6, restartLoop: true },
-      { n: 7, restartLoop: true },
+      { n: 6, restartLoop: COMMAND },
+      { n: 7, restartLoop: COMMAND },
     ]);
     expect(r).toMatchObject({
       opened: [id(6), id(7)],
@@ -231,9 +232,61 @@ describe('openSessionListMembers with restartLoop', () => {
     expect(ran.join('\n')).not.toContain('/loop');
   });
 
+  it('does not start another command than the one shown', async () => {
+    write(id(5), loopTranscript(Date.now() - 5 * HOUR, '/loop something else'));
+    expect(await open([{ n: 5, restartLoop: COMMAND }])).toMatchObject({
+      opened: [id(5)],
+      loopsRestarted: [],
+      loopsLeft: [{ sessionId: id(5), reason: 'its command changed' }],
+    });
+    expect(ran.join('\n')).not.toContain('/loop');
+  });
+
+  it('does not launch a member that started during the pause before it', async () => {
+    write(id(1), loopTranscript(Date.now() - 5 * HOUR));
+    write(id(2), loopTranscript(Date.now() - 5 * HOUR));
+    const pause = 777;
+    const later = global.setTimeout;
+    vi.spyOn(global, 'setTimeout').mockImplementation(((
+      fn: () => void,
+      ms?: number,
+    ) => {
+      if (ms !== pause) return later(fn, ms);
+      const dir = path.join(home, '.claude', 'sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${process.pid}.json`),
+        JSON.stringify({
+          pid: process.pid,
+          sessionId: id(2),
+          cwd: project,
+          startedAt: Date.now(),
+          kind: 'interactive',
+          entrypoint: 'cli',
+        }),
+      );
+      return later(fn, 0);
+    }) as never);
+    const r = await open(
+      [
+        { n: 1, restartLoop: COMMAND },
+        { n: 2, restartLoop: COMMAND },
+      ],
+      'ghostty',
+      pause,
+    );
+    expect(r).toEqual({
+      opened: [id(1)],
+      skipped: [{ sessionId: id(2), reason: 'already running' }],
+      loopsRestarted: [id(1)],
+      loopsLeft: [],
+    });
+    expect(ran.join('\n')).not.toContain(id(2));
+  });
+
   it('opens where no command can be given without the loop, and says so', async () => {
     write(id(8), loopTranscript(Date.now() - 5 * HOUR));
-    const r = await open([{ n: 8, restartLoop: true }], 'vscode');
+    const r = await open([{ n: 8, restartLoop: COMMAND }], 'vscode');
     expect(r).toMatchObject({
       opened: [id(8)],
       loopsRestarted: [],
@@ -252,15 +305,17 @@ describe('loopLaunch', () => {
   };
   it('never moves a Claude Desktop conversation into a terminal for its loop', () => {
     const route = { background: false, terminalApp: 'iterm2', inDesktop: true };
-    expect(loopLaunch(loop, route)).toEqual({
+    expect(loopLaunch(loop, '/loop x', route)).toEqual({
       left: 'Claude Desktop takes no command',
     });
-    expect(loopLaunch(loop, { ...route, inDesktop: false })).toEqual({
+    expect(
+      loopLaunch(loop, '/loop x', { ...route, inDesktop: false }),
+    ).toEqual({
       prompt: restartPrompt('/loop x'),
     });
     // The background launcher takes one whatever the terminal setting is.
     expect(
-      loopLaunch(loop, {
+      loopLaunch(loop, '/loop x', {
         ...route,
         terminalApp: 'vscode',
         background: true,

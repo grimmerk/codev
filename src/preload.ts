@@ -216,7 +216,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       accountLabel?: string;
       title?: string;
       background?: boolean;
-      restartLoop?: boolean;
+      restartLoop?: string;
     }[],
   ) => ipcRenderer.invoke('open-session-list-members', members),
   loadStoppedLoops: (

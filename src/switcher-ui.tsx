@@ -91,6 +91,7 @@ import {
   buildChecklist,
   checklistSummary,
   isTickKey,
+  LoopToRestart,
   loopMarkTip,
   loopSwitchLabel,
   openButtonState,
@@ -608,6 +609,8 @@ function SwitcherApp() {
   // opens: a loop starts only when it was asked for in this view.
   const [stoppedLoops, setStoppedLoops] = useState<Record<string, MemberLoop>>({});
   const [restartLoops, setRestartLoops] = useState(false);
+  // Counted up to read the stopped loops again: a list opened, the window shown.
+  const [loopsAsked, setLoopsAsked] = useState(0);
   // "Unpin all" in the pinned header: armed by a first click (disarms by
   // itself after a few seconds), fired by the second. Then an Undo line holds
   // the removed pin records for a short while.
@@ -1074,12 +1077,15 @@ function SwitcherApp() {
       unticked: untickedMemberIds,
       isRunning: (m) => isRunning(m, liveIds),
       isExpired: (m) => expiredSessions[m.sessionId] === true,
-      hasLoop: (m) => stoppedLoops[m.sessionId]?.restart === 'offered',
+      loopOf: (m) => {
+        const loop = stoppedLoops[m.sessionId];
+        return loop?.restart === 'offered' ? loop.command : undefined;
+      },
       shownIds: listShownIds,
     });
   })();
   /** The loops that start with the open: none while the switch is off. */
-  const loopsToRestart = restartLoops && checklist ? checklist.loopIds : [];
+  const loopsToRestart = restartLoops && checklist ? checklist.loops : [];
   // The first press confirms one exact set. Once the set differs the
   // confirmation is gone for good: ticking a member off and on again must not
   // bring it back.
@@ -1090,11 +1096,11 @@ function SwitcherApp() {
   useEffect(() => {
     setArmedOpenKey((armed) => (armed === openKey ? armed : null));
   }, [openKey]);
-  // Which loops stopped: asked when a list opens, and again when a member
-  // starts or ends, since a loop dies with its process.
+  // Which loops stopped: asked when a list opens, when the window is shown
+  // again, and when a member starts or ends, since a loop dies with its process.
   const loopsFor =
     checklist && viewingList
-      ? JSON.stringify([viewingList.id, [...checklist.tickableIds]])
+      ? JSON.stringify([loopsAsked, viewingList.id, [...checklist.tickableIds]])
       : null;
   useEffect(() => {
     if (!loopsFor || !viewingList) return undefined;
@@ -1110,7 +1116,10 @@ function SwitcherApp() {
       .then((loops) => {
         if (!stale) setStoppedLoops(loops);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unknown: offer none rather than what was true earlier.
+        if (!stale) setStoppedLoops({});
+      });
     return () => {
       stale = true;
     };
@@ -1938,6 +1947,8 @@ function SwitcherApp() {
     setArmedOpenKey(null);
     setUntickedMemberIds(new Set());
     setRestartLoops(false);
+    setStoppedLoops({});
+    setLoopsAsked((n) => n + 1);
     resetSelection();
     // Members resolve their running state from the ps join as well as the
     // registration map (see activeFrom in session-list-view.ts), so viewing a
@@ -1955,7 +1966,7 @@ function SwitcherApp() {
   // running set is re-read on return so the rows turn green as they register.
   const openListMembers = async (
     members: SessionListMember[],
-    loops: readonly string[],
+    loops: readonly LoopToRestart[],
   ) => {
     setArmedOpenKey(null);
     if (members.length === 0 || openingList) return;
@@ -1968,16 +1979,16 @@ function SwitcherApp() {
           accountLabel: m.accountLabel,
           title: m.title,
           background: m.background,
-          restartLoop: loops.includes(m.sessionId),
+          restartLoop: loops.find((l) => l.sessionId === m.sessionId)?.command,
         })),
       );
       const notice = r?.error ?? (r ? openResultNotice(r) : null);
       if (notice) showListsNotice(notice);
-      // Asked for once: a second open must be asked for again.
-      setRestartLoops(false);
     } catch {
       showListsNotice('open failed');
     } finally {
+      // Asked for once: a second open must be asked for again.
+      setRestartLoops(false);
       setOpeningList(false);
       refreshLiveReport();
     }
@@ -2807,6 +2818,7 @@ function SwitcherApp() {
           // it visible, and ✕ / the chip leave it.
         }
         fetchClaudeSessions();
+        setLoopsAsked((n) => n + 1);
       }
       // Refresh session statuses on window focus
       window.electronAPI.getSessionStatuses().then((rawStatuses: Record<string, any>) => {

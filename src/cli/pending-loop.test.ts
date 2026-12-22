@@ -178,6 +178,17 @@ describe('the pending-loop rule', () => {
 
   it('a prompt while the loop waited does not end it', () => {
     expect(reasonOf(wake(0, 30), prompt(5), reply(6))).toBe('died-before-wake');
+    // … not even in the last minute, where a scheduled prompt is the wake-up.
+    expect(reasonOf(wake(0), prompt(9.5), reply(9.6))).toBe('died-before-wake');
+    expect(reasonOf(wake(0), fired(9.5), reply(9.6))).toBeNull();
+    // Its turn failing is not the wake-up failing: that one still waits.
+    expect(reasonOf(wake(0), prompt(9.5), apiError(9.6))).toBe(
+      'died-before-wake',
+    );
+  });
+
+  it('an error in a turn somebody started after the due time is not the loop failing', () => {
+    expect(reasonOf(wake(0), reply(0), prompt(60), apiError(60))).toBeNull();
   });
 
   it('a refused wake-up armed nothing', () => {
@@ -195,13 +206,29 @@ describe('the pending-loop rule', () => {
       call(2, 'CronCreate', { cron: '7,37 * * * *', prompt: 'x' }),
       result(2, {}),
     ];
-    expect(reasonOf(wake(0), cron)).toBeNull();
+    expect(reasonOf(prompt(0), cron, reply(2))).toBeNull();
     expect(
       reasonOf(wake(0).map((r) => ({ ...r, isSidechain: true }))),
     ).toBeNull();
     expect(
       reasonOf(wake(0, 10, 'look again', { outsideLoop: true })),
     ).toBeNull();
+  });
+
+  it('a CronCreate does not cancel the wake-up that waits', () => {
+    const cron = [
+      call(2, 'CronCreate', { cron: '7 3 25 12 *', prompt: 'x' }),
+      result(2, {}),
+    ];
+    expect(reasonOf(wake(0), cron, reply(2))).toBe('died-before-wake');
+    // The loop woke and finished; much later the cron job's own turn failed.
+    expect(
+      reasonOf(wake(0), cron, fired(10), reply(11), fired(90), apiError(90)),
+    ).toBeNull();
+    // It fired before the wake-up was due: the loop still waits.
+    expect(reasonOf(wake(0, 30), cron, fired(5), reply(5))).toBe(
+      'died-before-wake',
+    );
   });
 
   it('is due when Claude Code said it would be, not after the delay asked for', () => {
@@ -318,17 +345,19 @@ describe('on disk', () => {
   });
 
   it('scheduledResumes: quiet-guard keys that are waiting or being sent, nothing else', () => {
-    const put = (state: string, i: number, key?: string) => {
+    const now = new Date(T0);
+    const put = (state: string, i: number, key?: string, due = 1, age = 0) => {
       const id = `00000000-0000-4000-8000-00000000000${i}`;
+      const file = path.join(tmp, state, `${id}.json`);
       fs.mkdirSync(path.join(tmp, state), { recursive: true });
       fs.writeFileSync(
-        path.join(tmp, state, `${id}.json`),
+        file,
         JSON.stringify({
           v: 1,
           id,
           target: 'claude:x',
           text: 't',
-          dueAt: at(1),
+          dueAt: at(due),
           createdAt: at(0),
           creator: 'c',
           cwd: '/',
@@ -337,13 +366,19 @@ describe('on disk', () => {
           ...(key ? { key } : {}),
         }),
       );
+      const claimed = new Date(T0 - age * 60000);
+      fs.utimesSync(file, claimed, claimed);
     };
     put('pending', 1, 'quiet-guard:aa');
     put('sending', 2, 'quiet-guard:bb');
     put('done', 3, 'quiet-guard:cc');
     put('pending', 4, 'other:dd');
     put('pending', 5);
-    expect([...scheduledResumes(tmp)].sort()).toEqual(['aa', 'bb']);
-    expect(scheduledResumes(path.join(tmp, 'none')).size).toBe(0);
+    // Never to be sent, though nothing has closed them yet: the process that
+    // claimed it is gone, and CodeV was not running for over a day.
+    put('sending', 6, 'quiet-guard:ff', 1, 6);
+    put('pending', 7, 'quiet-guard:gg', -25 * 60);
+    expect([...scheduledResumes(tmp, now)].sort()).toEqual(['aa', 'bb']);
+    expect(scheduledResumes(path.join(tmp, 'none'), now).size).toBe(0);
   });
 });

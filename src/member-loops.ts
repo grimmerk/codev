@@ -65,13 +65,16 @@ export const stoppedLoopOf = (
  * What to do with the loop of a member about to be launched: the prompt to
  * resume it with, or why it is opened without one. Asked again right before
  * each launch, since the mark on screen can be minutes old: the loop may have
- * been restarted and closed again since. Pure.
+ * been restarted and closed again since. `confirmed` is the command the person
+ * was shown; another one is not started in its place. Pure.
  */
 export const loopLaunch = (
   loop: MemberLoop | null,
+  confirmed: string,
   route: { background: boolean; terminalApp: string; inDesktop: boolean },
 ): { prompt: string } | { left: string } => {
   if (!loop) return { left: 'no longer stopped' };
+  if (loop.command !== confirmed) return { left: 'its command changed' };
   if (loop.restart === 'old') return { left: 'due over a week ago' };
   if (loop.restart === 'resume-scheduled')
     return { left: 'quiet-guard resumes it' };

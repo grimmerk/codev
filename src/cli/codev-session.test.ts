@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
 import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
+import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 
 // Record shapes follow real files (see session-identity.test.ts); values are invented.
@@ -1321,6 +1322,9 @@ describe('codev session loops', () => {
     const text = loops('--pending', '--pretty').stdout;
     expect(text).toContain('pending · due 2 d ago ·');
     expect(text).toContain('due 9 d ago (old)');
+    // The command alone may be taken for a repeat, so the note is there to copy.
+    expect(text).toContain(RESTART_NOTE);
+    expect(loops('no loop', '--pretty').stdout).not.toContain(RESTART_NOTE);
   });
 
   it('a loop the running process armed is waiting, and left out of --pending', () => {
@@ -1354,14 +1358,22 @@ describe('codev session loops', () => {
     expect(loops().json.loops[0]).toMatchObject({ sessionId: ID_A, state: 'resume-scheduled' });
   });
 
-  it('finds a session history does not have, also by its full id', () => {
+  it('finds a session history does not have, also by its id, the start of it, or its title', () => {
     const dir = path.join(main.dir, 'projects', transcriptSlug(app));
     fs.writeFileSync(
       path.join(dir, `${ID_NEW}.jsonl`),
-      [JSON.stringify({ type: 'user', cwd: app, message: { content: 'x' } }), armed(NOW - DAY)].join('\n') + '\n',
+      [
+        // A pasted image can push the first record with a folder far down.
+        JSON.stringify({ type: 'attachment', data: 'x'.repeat(400 * 1024) }),
+        JSON.stringify({ type: 'user', cwd: app, message: { content: 'x' } }),
+        armed(NOW - DAY),
+         JSON.stringify({ type: 'custom-title', customTitle: 'bg one', sessionId: ID_NEW }),
+      ].join('\n') + '\n',
     );
     expect(ids(loops('--pending'))).toEqual([ID_NEW, ID_A, ID_OLD]);
-    expect(loops(ID_NEW).json.loops).toEqual([expect.objectContaining({ sessionId: ID_NEW, projectPath: app })]);
+    for (const q of [ID_NEW, ID_NEW.slice(0, 8), 'bg one']) {
+      expect(loops(q).json.loops).toEqual([expect.objectContaining({ sessionId: ID_NEW, projectPath: app, title: 'bg one' })]);
+    }
   });
 
   it('one session by title or id; none pending is an answer, no such session is not', () => {

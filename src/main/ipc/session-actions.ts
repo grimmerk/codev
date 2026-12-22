@@ -96,7 +96,7 @@ export const registerSessionActionsIpc = (deps: SessionActionsIpcDeps): void => 
         accountLabel?: string;
         title?: string;
         background?: boolean;
-        restartLoop?: boolean;
+        restartLoop?: string;
       }[],
     ) => {
       const terminalApp = ((await settings.get('session-terminal-app')) || 'iterm2') as string;
