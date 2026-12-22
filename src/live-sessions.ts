@@ -321,8 +321,7 @@ export const attachTargetOf = (args: string): string | null => {
  * resolves within its own account while this sees every account's sessions,
  * and a name changes with /rename — and the viewer's tab is where a switch
  * goes and where a reply is typed, so a wrong tie is worse than none. A
- * viewer attached by name is simply not tied (the row's ↩ copies the attach
- * command instead).
+ * viewer attached by name is simply not tied (the row's ↩ opens another).
  */
 export const backgroundForAttachTarget = <T extends { sessionId: string; attachId?: string }>(
   target: string,
