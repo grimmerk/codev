@@ -879,7 +879,12 @@ const deliverNow = async (
         try {
           await input.enter();
         } catch (err) {
-          return pastedNotSent((err as Error)?.message ?? String(err));
+          // No answer is not a no: the session may have it. The next reply asks first.
+          return {
+            ok: false,
+            via: 'pasted-not-sent',
+            message: `The text was pasted, but ${label} did not confirm Enter (${(err as Error)?.message ?? String(err)}), so it may have been sent — check the tab before sending again.`,
+          };
         }
         return sentNow();
       }

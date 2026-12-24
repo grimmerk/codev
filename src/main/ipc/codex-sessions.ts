@@ -20,7 +20,7 @@ export const registerCodexSessionsIpc = (): void => {
     read: (homes) => readCodexSessions(homes),
     running: readRunningCodexThreads,
     tuis: readCodexTuis,
-    switchTo: async (pid, project) => (await switchToTabOf(pid, project)) === 'switched',
+    switchTo: switchToTabOf,
     launch: async (command, cwd) => {
       const app = String((await settings.get('session-terminal-app')) || 'iterm2');
       const mode = String((await settings.get('session-terminal-mode')) || 'tab');
@@ -56,7 +56,10 @@ export const registerCodexSessionsIpc = (): void => {
     }
     const problem = await openCodexThread(sessionId, home, deps).catch((err) => `Not opened: ${(err as Error).message}`);
     // A new tab needs time to show up as running, and one may be opening.
-    if (problem === 'opened' || problem === 'maybe') return;
+    if (problem === 'opened' || problem === 'maybe') {
+      opens.launched(key);
+      return;
+    }
     opens.release(key);
     if (problem !== 'switched') noteSwitchNotice(problem, { late: true });
   });

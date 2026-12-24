@@ -558,6 +558,22 @@ describe('deliverReply', () => {
     expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
   });
 
+  it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {
+    const deps = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({
+        write: async () => undefined,
+        enter: async () => {
+          throw new Error('no answer');
+        },
+      }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/did not confirm Enter \(no answer\), so it may have been sent/) });
+    expect(r.message).not.toMatch(/was not pressed/);
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
   it('iTerm2 and Ghostty: no Enter when the terminal changes hands after the paste', async () => {
     const shell = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
     for (const terminal of ['iterm2', 'ghostty']) {

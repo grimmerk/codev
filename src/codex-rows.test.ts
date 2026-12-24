@@ -140,7 +140,7 @@ describe('opening', () => {
       read: async () => ({ sessions: [s], warnings: [] }),
       running: async () => new Map([[home.home, run]]),
       tuis: async () => [{ pid: 5, tty: 'ttys001', command: 'codex', home: '/h/.codex', cwd: '/w' }],
-      switchTo: async (pid) => { calls.push(`switch ${pid}`); return true; },
+      switchTo: async (pid) => { calls.push(`switch ${pid}`); return 'switched'; },
       launch: async (command, cwd) => void calls.push(`launch ${cwd} ${command}`),
       safePath: (p) => !/["\\$`]/.test(p), exists: () => true, ...over,
     };
@@ -158,11 +158,14 @@ describe('opening', () => {
     const there = make({}, session(), run);
     expect(await there.open()).toBe('switched');
     expect(there.calls).toEqual(['switch 5']);
-    for (const over of [{ switchTo: async () => false }, { tuis: async (): Promise<CodexTui[]> => [] }]) {
+    for (const over of [{ switchTo: async () => 'unreachable' as const }, { tuis: async (): Promise<CodexTui[]> => [] }]) {
       const lost = make(over, session(), run);
       expect(await lost.open()).toMatch(/nothing was opened/);
       expect(lost.calls).toEqual([]);
     }
+    const later = make({ switchTo: async () => ({ message: 'Open Rex and try again.' }) }, session(), run);
+    expect(await later.open()).toBe('Open Rex and try again.');
+    expect(later.calls).toEqual([]);
     const app = make({}, session(), { asked: true, threads: [], held: [id(1)], unread: [] });
     expect(await app.open()).toMatch(/cannot tell in which tab/);
     expect(app.calls).toEqual([]);

@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import type { ViewerNotShown } from './background-session';
 import { CodexRowData, dotStatusOf } from './codex-rows';
 import { codexResumeCommand, CodexSession, readCodexSessions, RunningThreads, runningStateOf } from './cli/codex-sessions';
 import type { CodexHome } from './cli/session-send';
@@ -126,8 +127,8 @@ export interface CodexTabDeps {
   read: (homes: CodexHome[]) => ReturnType<typeof readCodexSessions>;
   running: (homes: CodexHome[]) => Promise<Map<string, RunningThreads>>;
   tuis: () => Promise<CodexTui[]>;
-  /** Bring the terminal tab of this process forward. */
-  switchTo: (pid: number, project: string) => Promise<boolean>;
+  /** Bring the terminal tab of this process forward; `message`: not now, and what to do about it. */
+  switchTo: (pid: number, project: string) => Promise<'switched' | 'unreachable' | ViewerNotShown>;
   /** Run the command in a new tab of the launch terminal. Rejects when it could not. */
   launch: (command: string, cwd: string) => Promise<void>;
   safePath: (p: string) => boolean;
@@ -188,7 +189,9 @@ export const openCodexThread = async (
         unread: running.get(h.home)?.unread ?? [],
       },
     );
-    if (tui && (await deps.switchTo(tui.pid, s.project))) return 'switched';
+    const switched = tui && (await deps.switchTo(tui.pid, s.project));
+    if (switched === 'switched') return 'switched';
+    if (typeof switched === 'object' && switched) return switched.message;
     return `That Codex session is open ${tui ? `on ${tui.tty}, but its tab could not be reached` : 'somewhere, and CodeV cannot tell in which tab'}; nothing was opened, because Codex allows it only once.`;
   }
   if (!s.rolloutPath) return "That Codex session's transcript is gone, so it cannot be resumed.";

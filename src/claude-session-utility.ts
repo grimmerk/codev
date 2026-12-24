@@ -1340,13 +1340,14 @@ const switchToAttachViewer = async (
 export const switchToTabOf = async (
   pid: number,
   projectPath: string,
-): Promise<'switched' | 'unreachable'> => {
+): Promise<Exclude<ViewerSwitch, 'none'>> => {
   const { terminal } = await resolveSwitchTerminal(pid);
   const driven = drivenTerminal(terminal);
   if (driven) {
-    const { kind } = await driven.switchTo(pid);
-    console.log(`[switch] pid ${pid} in ${terminal}: ${kind}`);
-    return kind === 'switched' ? 'switched' : 'unreachable';
+    const result = await driven.switchTo(pid);
+    console.log(`[switch] pid ${pid} in ${terminal}: ${result.kind}`);
+    if (result.kind === 'switched') return 'switched';
+    return result.late ? { message: result.message } : 'unreachable';
   }
   const script =
     terminal === 'ghostty'
@@ -1487,12 +1488,14 @@ export const attachBackgroundSession = async (
   }
   try {
     await backgroundSwitchDeps.launch(command, cwd, app, terminalMode);
+    viewerOpens.launched(sessionId);
     return { ok: true, command };
   } catch (err) {
     // A script killed by its timeout may still have opened the tab
     // (switchKilledMessage): keep the claim, so a second click cannot
     // open another. Any other failure opened nothing.
-    if ((err as { killed?: unknown } | null)?.killed !== true) viewerOpens.release(sessionId);
+    if ((err as { killed?: unknown } | null)?.killed === true) viewerOpens.launched(sessionId);
+    else viewerOpens.release(sessionId);
     return { ok: false, reason: 'launch-failed', message: `Could not open a tab: ${String(err)}` };
   }
 };
@@ -1535,6 +1538,10 @@ export const openSession = async (
       const viewer = await backgroundSwitchDeps.switchToViewer(sessionId, projectPath);
       if (viewer === 'switched') {
         viewerOpens.release(sessionId); // it is up: closing it may be followed by a new one
+        return;
+      }
+      if (typeof viewer === 'object') {
+        noteSwitchNotice(viewer.message, { late: true });
         return;
       }
       // None is open: open one in the launch terminal. A launch terminal
@@ -1824,7 +1831,9 @@ export const runCommandInTerminal = (
   const driven = drivenTerminal(terminalApp);
   if (driven) {
     // With the `cd`, so that a folder that is gone stops the command.
-    return driven.launch(projectPath, fullCommand).catch((err: Error & { killed?: boolean }) => {
+    return driven.launch(projectPath, fullCommand).then(({ notShown }) => {
+      if (notShown) noteSwitchNotice(notShown, { late: true });
+    }, (err: Error & { killed?: boolean }) => {
       console.error(`[runCommandInTerminal] ${terminalApp} error:`, err.message);
       noteSwitchNotice(
         err.killed
@@ -3573,7 +3582,9 @@ const openSessionInDriven = async (
     if (!isActive) {
       return await runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, terminal.id);
     }
-    const result = activePid
+    // A guessed process may be another session's, and the terminal can only
+    // confirm the pane of the process, not whose session it is.
+    const result = activePid && !isGuessedPid(activePid)
       ? await terminal.switchTo(activePid)
       : { kind: 'missed' as const, message: switchMissedMessage(terminal.label, null), late: undefined };
     console.log(`[${terminal.id}] switch: pid=${activePid ?? 'none'} ${result.kind}`);
