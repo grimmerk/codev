@@ -86,9 +86,9 @@ describe('rowKeyActs: `d` in "Waiting for you" follows the rule of `r`', () => {
     for (const mods of [{ metaKey: true }, { shiftKey: true }, { ctrlKey: true }, { isComposing: true }, { keyCode: 229 }]) expect(d({ e: key('d', { code: 'KeyD', ...mods }) })).toBe(false);
   });
 
-  it('⌥D acts on any highlighted row, also while searching', () => {
-    expect(d({ e: key('∂', { altKey: true, code: 'KeyD' }), searchText: 'x', pickedByKeyboard: false })).toBe(true);
-    expect(d({ e: key('®', { altKey: true, code: 'KeyR' }) })).toBe(false);
+  it('has no ⌥ form: other apps take ⌥D for themselves', () => {
+    expect(d({ e: key('∂', { altKey: true, code: 'KeyD' }) })).toBe(false);
+    expect(d({ e: key('d', { altKey: true, code: 'KeyD' }) })).toBe(false);
   });
 });
 

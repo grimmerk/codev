@@ -238,9 +238,9 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           setQuickReply(null);
           return;
         }
-        // `d`, by the rule of `r`, or ⌥D: put the highlighted question away, or
-        // take it back. Not ⌥D alone: another app's global shortcut may own it
-        // (Bob's "translate selection"), and then the key never gets here.
+        // `d`, by the rule of plain `r`: put the highlighted question away, or
+        // take it back. No ⌥D: it is another app's global shortcut (Bob's
+        // "translate selection"), and such a key never gets here.
         const waitingItem = held ? undefined : (displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined);
         if (
           waiting &&
