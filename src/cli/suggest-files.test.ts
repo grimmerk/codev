@@ -98,7 +98,7 @@ describe('listFiles', () => {
     const files = listFiles(dir, true);
     expect(files).toContain('sub/inside.ts');
     expect([...files, ...foldersOf(files)].filter((f) => f === 'nested/')).toHaveLength(1);
-  });
+  }, 30_000); // seven runs of git: more than 5 s on a busy Mac
 
   it('walks a folder that is not a repository, without hidden and installed files', () => {
     const dir = tree(['a.txt', 'x/y/b.txt', '.secret/c', 'node_modules/m/index.js']);
