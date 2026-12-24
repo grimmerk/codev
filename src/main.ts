@@ -1,5 +1,6 @@
 import './epipe-fix'; // Must be first — wraps stdout/stderr before any module writes
-import './instance-setup'; // Second — test-instance userData before anything reads it
+import './cli-launch-guard'; // Second — a CLI command line that arrived as the app stops here
+import './instance-setup'; // Third — test-instance userData before anything reads it
 
 import {
   app,
@@ -121,6 +122,8 @@ import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import { startSwitchTiming } from './switch-timing-log';
+import { onSecondLaunch } from './cli-launch';
+import { createFrontLog, type FrontEvent } from './window-front-log';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
@@ -200,6 +203,8 @@ const INSTANCE_NAME = currentInstanceName();
 // lock on the userData directory, which instance-setup.ts already made
 // per-instance — so the installed app and each CODEV_INSTANCE name hold
 // separate locks, and a second launch of the same one shows the first.
+// (A CLI command line that arrived as the app never gets here:
+// cli-launch-guard.ts. The handler ignores one from a build without it.)
 const gotInstanceLock = app.requestSingleInstanceLock();
 if (!gotInstanceLock) {
   console.log(
@@ -208,15 +213,19 @@ if (!gotInstanceLock) {
   );
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     // The tray is made last in startup, after the local server is up. The
     // window exists before that, but its first API calls would fail, so a
     // relaunch during startup shows nothing (normal mode shows the window
     // once startup is done anyway).
-    if (!tray) return;
+    const launch = onSecondLaunch(argv, Boolean(tray));
+    if (launch.show === false) {
+      noteFront(launch.reason, 'script' in launch ? { script: launch.script } : {});
+      return;
+    }
     const window = getSwitcherWindow();
     if (window && window.isVisible() && !window.isFocused()) tellSwitcherOpened(window);
-    showSwitcherWindow();
+    showSwitcherWindow(launch.reason);
   });
 }
 let lastUpdateStatus: Record<string, string> | null = null;
@@ -362,9 +371,23 @@ const saveSwitcherBounds = (window: BrowserWindow) => {
 const tellSwitcherOpened = (window: BrowserWindow) =>
   window.webContents.send('switcher-opened');
 
+/** Why the window comes forward, for the log (window-front-log.ts). Call it before showing. */
+const frontLog = createFrontLog();
+const switcherState = () => {
+  const window = getSwitcherWindow();
+  return window && !window.isDestroyed()
+    ? { visible: window.isVisible() && !window.isMinimized(), focused: window.isFocused() }
+    : null;
+};
+const noteFront = (reason: string, more: Omit<FrontEvent, 'reason' | 'window'> = {}) =>
+  frontLog.note({ reason, window: switcherState(), ...more });
+app.on('did-become-active', () => frontLog.becameActive(switcherState()));
+
 // ref: https://blog.logrocket.com/building-a-menu-bar-application-with-electron-and-react/
 // NOTE: setVisibleOnAllWorkspaces is needed ?
-const showSwitcherWindow = () => {
+const showSwitcherWindow = (reason: string) => {
+  // A drag ends here at every step, with the window in front already.
+  if (reason !== 'window-moved') noteFront(reason);
   let window = getSwitcherWindow();
 
   if (!window) {
@@ -830,7 +853,10 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
       y: bounds.y,
     });
 
-    showSwitcherWindow();
+    // A drag has the window in front already. When it is not, something else
+    // moved it (a display was unplugged, a window manager): stay behind.
+    if (!window.isFocused()) return;
+    showSwitcherWindow('window-moved');
   });
 
   tagInstanceTitle(window);
@@ -874,7 +900,10 @@ const readDefaultTab = async (): Promise<DefaultTab> => {
 };
 
 /** not triggered yet */
-app.on('activate', async () => {
+app.on('activate', async (_event, hasVisibleWindows) => {
+  // Before the await: how long CodeV has been active tells a Dock click from
+  // a program that asks a running app to reopen.
+  noteFront('activate', { hasVisibleWindows });
   if (isDebug) {
     console.log('activate');
   }
@@ -890,7 +919,7 @@ app.on('activate', async () => {
   // Normal mode: clicking Dock icon shows hidden window
   const window = getSwitcherWindow();
   if (window && !window.isVisible()) {
-    showSwitcherWindow();
+    showSwitcherWindow('activate-show');
   } else if (
     window &&
     // A Dock click focuses the window first and reports itself after.
@@ -1510,7 +1539,7 @@ const trayToggleEvtHandler = async () => {
         console.log('no window, create one');
       }
       switcherWindow = createSwitcherWindow();
-      showSwitcherWindow();
+      showSwitcherWindow('tray');
     } else {
       const window = getSwitcherWindow();
 
@@ -1526,6 +1555,7 @@ const trayToggleEvtHandler = async () => {
             console.log('is visible but unfocused, bringing to front');
           }
           tellSwitcherOpened(window);
+          noteFront('tray');
           if (appMode === 'normal') {
             app.focus({ steal: true });
           }
@@ -1536,13 +1566,13 @@ const trayToggleEvtHandler = async () => {
         if (isDebug) {
           console.log('is not visible, to show');
         }
-        showSwitcherWindow();
+        showSwitcherWindow('tray');
       } else {
         if (isDebug) {
           console.log('window was destroyed, creating new one');
         }
         switcherWindow = createSwitcherWindow();
-        showSwitcherWindow();
+        showSwitcherWindow('tray');
       }
     }
   }
@@ -1674,7 +1704,7 @@ const trayToggleEvtHandler = async () => {
 
   // Set callback for CodeV embedded terminal sessions
   setCodevTerminalCallback((_sessionId: string) => {
-    showSwitcherWindow();
+    showSwitcherWindow('switch-to-terminal-tab');
     // Send after show to ensure window exists and is ready
     setTimeout(() => {
       switcherWindow?.webContents.send('switch-to-terminal');
@@ -1683,7 +1713,7 @@ const trayToggleEvtHandler = async () => {
 
   // Set callback for launching new claude session in CodeV terminal
   setLaunchInCodevTerminalCallback((projectPath: string) => {
-    showSwitcherWindow();
+    showSwitcherWindow('launch-in-terminal-tab');
     setTimeout(() => {
       switcherWindow?.webContents.send('switch-to-terminal');
       setTimeout(async () => {
@@ -1882,7 +1912,7 @@ const trayToggleEvtHandler = async () => {
 
   // Normal mode: show window after bootstrap + settings loaded (server ready for API calls)
   if (appMode === 'normal') {
-    showSwitcherWindow();
+    showSwitcherWindow('startup');
   }
 
   let title = '';
@@ -1939,7 +1969,7 @@ const trayToggleEvtHandler = async () => {
         console.log('No window, creating main window');
       }
       switcherWindow = createSwitcherWindow(defaultTab);
-      showSwitcherWindow();
+      showSwitcherWindow('shortcut:quickSwitcher');
     } else {
       const window = getSwitcherWindow();
       
@@ -1954,6 +1984,7 @@ const trayToggleEvtHandler = async () => {
           if (isDebug) {
             console.log('Switcher window visible but unfocused, bringing to front');
           }
+          noteFront('shortcut:quickSwitcher');
           if (appMode === 'normal') {
             app.focus({ steal: true });
           }
@@ -1967,19 +1998,20 @@ const trayToggleEvtHandler = async () => {
           console.log('Switcher window exists but hidden, showing it');
         }
         leaveTerminalTab(window);
-        showSwitcherWindow();
+        showSwitcherWindow('shortcut:quickSwitcher');
       } else {
         if (isDebug) {
           console.log('Switcher window was destroyed, creating a new one');
         }
         switcherWindow = createSwitcherWindow(defaultTab);
-        showSwitcherWindow();
+        showSwitcherWindow('shortcut:quickSwitcher');
       }
     }
   };
 
   // Shortcut callback: Smart Chat (Ctrl+Cmd+C)
   const aiChatCallback = () => {
+    noteFront('shortcut:aiChat');
     // Check if AI Assistant window already exists
     if (aiAssistantWindow && !aiAssistantWindow.isDestroyed()) {
       // If window is visible, check its current mode
@@ -2112,6 +2144,7 @@ const trayToggleEvtHandler = async () => {
 
   // Shortcut callback: AI Insight (Ctrl+Cmd+E)
   const aiInsightCallback = async () => {
+    noteFront('shortcut:aiInsight');
     // A second press while a capture is running would snapshot the clipboard
     // mid-copy and restore the wrong contents; ignore it.
     if (captureInFlight) return;
@@ -2326,6 +2359,7 @@ const trayToggleEvtHandler = async () => {
         window.webContents.send('check-terminal-and-hide');
       } else {
         // Visible but covered — bring to front and switch to Terminal tab
+        noteFront('shortcut:terminal');
         if (appMode === 'normal') {
           app.focus({ steal: true });
         }
@@ -2335,7 +2369,7 @@ const trayToggleEvtHandler = async () => {
       }
     } else if (window) {
       window.webContents.send('switch-to-terminal');
-      showSwitcherWindow();
+      showSwitcherWindow('shortcut:terminal');
     }
   };
 
@@ -2400,7 +2434,7 @@ const trayToggleEvtHandler = async () => {
       window = switcherWindow;
       // A new page has no listener yet: send once it has loaded.
       window.webContents.once('did-finish-load', () => openPalette(window, false));
-      showSwitcherWindow();
+      showSwitcherWindow('shortcut:commandPalette');
       return;
     }
     if (window.isVisible() && !window.isMinimized()) {
@@ -2408,6 +2442,7 @@ const trayToggleEvtHandler = async () => {
         openPalette(window, true);
         return;
       }
+      noteFront('shortcut:commandPalette');
       if (appMode === 'normal') {
         app.focus({ steal: true });
       }
@@ -2418,7 +2453,7 @@ const trayToggleEvtHandler = async () => {
       return;
     }
     openPalette(window, false);
-    showSwitcherWindow();
+    showSwitcherWindow('shortcut:commandPalette');
   };
 
   // Map shortcut keys to their callbacks
@@ -3191,7 +3226,7 @@ ipcMain.on('set-app-mode', async (_event, mode: string) => {
     // the one path that enforces the menu-bar geometry (default size,
     // centred, not resizable) on a window that may have been resized.
     if (getSwitcherWindow()) {
-      setTimeout(() => showSwitcherWindow(), 100);
+      setTimeout(() => showSwitcherWindow('app-mode'), 100);
     }
   } else {
     app.setActivationPolicy('regular');
@@ -3696,7 +3731,7 @@ setReplyDeps(
         // Respawned during the check: what was checked is not what is there.
         if (ptyProcess && ptyProcess !== looked) return false;
       }
-      showSwitcherWindow();
+      showSwitcherWindow('run-in-terminal-tab');
       switcherWindow?.webContents.send('switch-to-terminal');
       if (!ptyProcess) {
         await spawnTerminal();

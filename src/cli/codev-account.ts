@@ -316,6 +316,12 @@ export function runCodexMcpCli(args: string[]): number {
             : `installed — ${st.command} ${st.args.join(' ')}; ` +
               (st.approvedTools.length ? `pre-approved: ${st.approvedTools.join(', ')}` : 'Codex asks before send');
       console.log(`  ${t.label}  ${tildify(t.home)}  ${state}`);
+      if (st.oldForm && !st.foreign) {
+        console.log(
+          '    ! an old table: started by the ChatGPT app, it opens CodeV instead of the tools. Renew it:' +
+            `  codev account codex mcp install ${o.values['--home'] ? '--home ' : ''}${t.label}${st.approvedTools.length ? '' : ' --no-approve'}`,
+        );
+      }
     }
     return 0;
   }
