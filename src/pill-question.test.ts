@@ -83,6 +83,7 @@ describe('buildAnswers', () => {
 describe('several requests waiting', () => {
   it('a new request does not take the place of the one being read', () => {
     expect(currentRequest(['a'], 'a', ['a', 'b'])).toBe('a');
+    expect(currentRequest(['a', 'b'], 'a', ['a', 'b'])).toBe('a');
     expect(currentRequest([], null, ['a', 'b'])).toBe('a');
   });
 
