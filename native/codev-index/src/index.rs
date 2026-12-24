@@ -37,7 +37,7 @@ use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -651,9 +651,7 @@ fn index_file(
         // Links come from the WHOLE line of a conversation record — tool
         // inputs and results too (links.rs) — and from a prompt queued while
         // Claude was busy; a message only from what was said (extract.rs).
-        let holds_message = may_hold_message(line);
-        let queued = memchr::memmem::find(line, b"\"queued_command\"").is_some();
-        if !holds_message && !queued {
+        if !may_hold_message(line) {
             continue;
         }
         let e = parse_line(&String::from_utf8_lossy(line));
@@ -699,7 +697,16 @@ fn index_file(
             added += 1;
         }
         if !links.is_empty() {
-            let timestamp = e.timestamp.clone().or_else(|| timestamp_of_line(line)).unwrap_or_default();
+            // The message's own time where there is one: a queued prompt was
+            // typed earlier than its line was written.
+            let timestamp = e
+                .message
+                .as_ref()
+                .map(|m| m.timestamp.clone())
+                .filter(|t| !t.is_empty())
+                .or_else(|| e.timestamp.clone())
+                .or_else(|| timestamp_of_line(line))
+                .unwrap_or_default();
             let role = link_role(line, &e);
             let mut doc = base(role, &timestamp);
             for l in &links {
@@ -738,8 +745,7 @@ fn index_file(
 
 /// Which records may hold links: the conversation — user and assistant
 /// records, their tool calls and tool results included — and a prompt queued
-/// while Claude was busy (an `attachment` of type `queued_command`; the
-/// conversation view does not show it, but you wrote it). Everything else
+/// while Claude was busy (an `attachment` of type `queued_command`). Everything else
 /// is left out on purpose: the loaded CLAUDE.md and memory (`instructions`,
 /// `nested_memory`), skill and tool listings, MCP instructions, the API
 /// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
@@ -757,22 +763,28 @@ fn links_allowed(e: &Extracted) -> bool {
         Some("user") => !e.is_meta || e.origin_kind.as_deref() == Some("peer"),
         Some("assistant") => !e.is_meta,
         Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
+        // A slash command you typed, stored by Claude Code as its own record.
+        Some("system") => e.message.is_some(),
         _ => false,
     }
 }
 
 /// Where a link line came from (`links_allowed` lines only): `peer` for a
-/// message another session sent (directly, or queued), `other` for a queued
-/// task notification, and a prompt you queued is yours (`user`). Pure.
+/// message another session sent (directly, or queued), `user` for what you
+/// said (extract.rs decides), typed, queued or a command, and `other` for what
+/// anyone else put there: a task notification, a plugin, a schedule. Pure.
 fn link_role(line: &[u8], e: &Extracted) -> &'static str {
     let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
     match e.record_type.as_deref() {
         Some("user") if e.origin_kind.as_deref() == Some("peer") => "peer",
         Some("user") if has(b"\"type\":\"tool_result\"") => "tool_result",
-        Some("user") => "user",
-        Some("attachment") if e.attachment_mode.as_deref() == Some("task-notification") => "other",
-        Some("attachment") if e.attachment_origin_kind.as_deref() == Some("peer") => "peer",
-        Some("attachment") => "user",
+        Some("attachment")
+            if e.attachment_origin_kind.as_deref() == Some("peer")
+                && e.attachment_mode.as_deref() != Some("task-notification") =>
+        {
+            "peer"
+        }
+        Some("user" | "attachment" | "system") if e.message.is_some() => "user",
         Some("assistant") if has(b"\"type\":\"tool_use\"") => "tool_use",
         Some("assistant") => "assistant",
         _ => "other",
@@ -1909,6 +1921,63 @@ mod tests {
         let h = &sn["highlights"][0];
         let (a, b) = (h[0].as_u64().unwrap() as usize, h[1].as_u64().unwrap() as usize);
         assert_eq!(String::from_utf16(&text[a..b]).unwrap(), "上限");
+    }
+
+    #[test]
+    fn finds_what_was_typed_while_a_turn_ran_and_commands_as_typed() {
+        let e = Env::new("midturn");
+        let q = |text: &str, origin: &str| {
+            json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z",
+                "attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt","origin":{"kind":origin}}})
+            .to_string()
+        };
+        e.write("s1", &lines(&[user("start"), q("also rename the flamingo", "human")]));
+        e.write("s2", &lines(&[user("start"), q("a peer says flamingo", "peer")]));
+        e.write("s3", &lines(&[user("<command-name>/review</command-name><command-args>flamingo</command-args>")]));
+        e.update();
+        let mut found = e.sessions("flamingo");
+        found.sort();
+        assert_eq!(found, ["s1", "s3"]);
+        assert_eq!(e.sessions("\"review flamingo\""), ["s3"]);
+        assert!(e.sessions("command").is_empty());
+    }
+
+    #[test]
+    fn a_links_role_is_yours_only_for_what_you_said() {
+        let e = Env::new("link-roles");
+        let at = "2026-11-05T10:00:00.000Z";
+        let url = "https://example.com/role";
+        let rec = |v: Value| lines(&[v.to_string()]);
+        e.write("command", &rec(json!({"type":"system","subtype":"local_command","timestamp":at,
+            "content":format!("<command-name>/review</command-name><command-args>{url}</command-args>")})));
+        e.write("typed", &rec(json!({"type":"user","timestamp":at,"message":{"content":format!("see {url}")}})));
+        e.write("queued", &rec(json!({"type":"attachment","timestamp":at,"attachment":{"type":"queued_command",
+            "prompt":format!("see {url}"),"timestamp":"2026-11-05T09:00:00.000Z"}})));
+        e.write("plugin", &rec(json!({"type":"user","timestamp":at,"origin":{"kind":"plugin"},"message":{"content":format!("see {url}")}})));
+        e.write("schedule", &rec(json!({"type":"user","timestamp":at,"turnOrigin":"scheduled","message":{"content":format!("see {url}")}})));
+        e.write("output", &rec(json!({"type":"user","timestamp":at,"message":{"content":format!("<local-command-stdout>{url}</local-command-stdout>")}})));
+        e.update();
+        let found = e.link_search("", &["example.com/role"]);
+        let mut roles: Vec<(String, String, String)> = found["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let sn = &s["snippets"][0];
+                let text = |k: &str| sn[k].as_str().unwrap_or("").to_string();
+                (s["sessionId"].as_str().unwrap().to_string(), text("role"), text("timestamp"))
+            })
+            .collect();
+        roles.sort();
+        let want = [
+            ("command", "user", at),
+            ("output", "other", at),
+            ("plugin", "other", at),
+            ("queued", "user", "2026-11-05T09:00:00.000Z"),
+            ("schedule", "other", at),
+            ("typed", "user", at),
+        ];
+        assert_eq!(roles, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
     }
 
     #[test]

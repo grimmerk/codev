@@ -1,12 +1,15 @@
-//! What a transcript line SAYS: the Rust port of `src/cli/session-transcript.ts`
-//! (`messageFromLine` / `messageFromRecord`). The two must agree on every
-//! line, so both are tested against the same fixture file,
-//! `fixtures/extraction-cases.json` — add a case there, not to one side only.
+//! What a transcript line SAYS: the Rust port of `messageFromLine`
+//! (`src/cli/session-transcript.ts`), whose rules are in
+//! `src/cli/transcript-record.ts`. The two must agree on every line, so both
+//! are tested against the same fixture file, `fixtures/extraction-cases.json`
+//! — add a case there, not to one side only.
 //!
 //! The rule, as the TypeScript states it: string content and `text` blocks
-//! only; nothing from tool calls, tool results, thinking or images; no meta,
-//! sidechain or compaction-summary records; no harness-written wrappers; and
-//! `<system-reminder>` blocks removed.
+//! only, `<system-reminder>` blocks removed; what the user typed while a turn
+//! ran (an `attachment`, `queued_command`) as well; a slash or `!` command as
+//! one line; nothing from tool calls, tool results, thinking, progress
+//! messages or images; nothing another sender wrote; no meta, sidechain or
+//! compaction-summary records.
 //!
 //! Records are decoded with hand-written serde visitors rather than
 //! `serde_json::Value`: most of a transcript's bytes are tool results inside
@@ -67,8 +70,6 @@ pub struct Extracted {
 }
 
 /// ECMAScript WhiteSpace + LineTerminator — what JS `\s` and `trim()` mean.
-const JS_WS: &str = "\\t\\n\\x0B\\x0C\\r \\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}\\u{FEFF}";
-
 fn is_js_ws(c: char) -> bool {
     matches!(
         c,
@@ -93,20 +94,125 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(is_js_ws)
 }
 
-fn harness_wrappers() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(&format!(
-            "^[{ws}]*<(local-command-caveat|local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|task-notification)[{ws}>]",
-            ws = JS_WS
-        ))
-        .expect("harness regex")
-    })
+/// `findTag`: the first `<name …>…</name>` at or after `from`, as its start,
+/// its end and its inner text.
+fn find_tag<'a>(text: &'a str, name: &str, from: usize) -> Option<(usize, usize, &'a str)> {
+    let open_mark = format!("<{name}");
+    let close_mark = format!("</{name}>");
+    let mut at = from;
+    loop {
+        let start = at + text[at..].find(&open_mark)?;
+        let after = start + open_mark.len();
+        match text[after..].chars().next() {
+            Some(c) if c == '>' || is_js_ws(c) => {
+                let open = after + text[after..].find('>')?;
+                let close = open + text[open..].find(&close_mark)?;
+                return Some((start, close + close_mark.len(), &text[open + 1..close]));
+            }
+            _ => at = start + 1,
+        }
+    }
 }
 
-fn system_reminder() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new("(?s)<system-reminder>.*?</system-reminder>").expect("reminder regex"))
+/// `withoutTags`: the text without any `<name>…</name>` of these names.
+fn without_tags(text: &str, names: &[&str]) -> String {
+    let mut out = text.to_owned();
+    for name in names {
+        let mut kept = String::new();
+        let mut from = 0;
+        while let Some((start, end, _)) = find_tag(&out, name, from) {
+            kept.push_str(&out[from..start]);
+            from = end;
+        }
+        if from > 0 {
+            kept.push_str(&out[from..]);
+            out = kept;
+        }
+    }
+    out
+}
+
+fn strip_reminders(text: &str) -> String {
+    js_trim(&without_tags(text, &["system-reminder"])).to_owned()
+}
+
+fn tagged<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    find_tag(text, name, 0).map(|(_, _, inner)| js_trim(inner))
+}
+
+/// `HARNESS_TAGS`: what Claude Code writes as if the user had.
+const HARNESS_TAGS: &[&str] = &[
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "bash-stdout",
+    "bash-stderr",
+    "bash-input",
+    "local-command-caveat",
+    "system-reminder",
+];
+
+/// The tag a text opens with, after white space (`/^\s*<([a-z-]+)[\s>]/`).
+fn opening_tag(text: &str) -> Option<&str> {
+    let t = text.trim_start_matches(is_js_ws).strip_prefix('<')?;
+    let end = t.find(|c: char| !(c.is_ascii_lowercase() || c == '-'))?;
+    let next = t[end..].chars().next()?;
+    (end > 0 && (next == '>' || is_js_ws(next))).then(|| &t[..end])
+}
+
+/// `harnessPieces`, as far as a message goes: `None` when the text is not the
+/// harness's, else the command it stands for, if any. The tags must be the
+/// WHOLE text: a prompt that quotes one and goes on is the user speaking.
+fn harness_command(text: &str) -> Option<Option<String>> {
+    let open = opening_tag(text)?;
+    if !HARNESS_TAGS.contains(&open) || !js_trim(&without_tags(text, HARNESS_TAGS)).is_empty() {
+        return None;
+    }
+    match open {
+        "command-name" | "command-message" => {
+            let name = tagged(text, "command-name").filter(|n| !n.is_empty())?;
+            let line = format!("{name} {}", tagged(text, "command-args").unwrap_or(""));
+            Some(Some(js_trim(&line).to_owned()))
+        }
+        "bash-input" => {
+            let line = format!("! {}", tagged(text, "bash-input").unwrap_or(""));
+            Some(Some(js_trim(&line).to_owned()))
+        }
+        "local-command-stdout" | "local-command-stderr" | "bash-stdout" | "bash-stderr" | "local-command-caveat" => {
+            Some(None)
+        }
+        _ => None,
+    }
+}
+
+/// `/^\[Request interrupted by user[^\]]*\]$/`
+fn is_interruption(text: &str) -> bool {
+    text.strip_prefix("[Request interrupted by user")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|rest| !rest.contains(']'))
+}
+
+/// `inputPieces`, as far as a message goes: what a `user` record's or a queued
+/// prompt's text says in the user's name, or nothing.
+fn input_text(raw: &str, origin_kind: &str, meta: bool, turn_origin: &str, mode: &str) -> Option<String> {
+    let notification = || opening_tag(raw) == Some("task-notification");
+    if mode == "task-notification" || (origin_kind != "human" && notification()) {
+        return None;
+    }
+    // Never the user unless the record says so, or says nothing (older versions).
+    if (!origin_kind.is_empty() && origin_kind != "human") || meta {
+        return None;
+    }
+    if let Some(command) = harness_command(raw) {
+        return command.filter(|c| !c.is_empty());
+    }
+    if origin_kind.is_empty() && (turn_origin == "system" || turn_origin == "scheduled") {
+        return None;
+    }
+    let text = strip_reminders(raw);
+    (!text.is_empty() && !is_interruption(&text)).then_some(text)
 }
 
 fn lone_surrogate() -> &'static Regex {
@@ -135,8 +241,10 @@ fn truthy(v: &Value) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The text a `message.content` holds, as `textOf` reads it.
+#[derive(Default, Clone)]
 enum Content {
     /// Not a string or an array — `textOf` gives ''.
+    #[default]
     Other,
     Text(String),
     /// The `text` of every `{type:'text', text:<string>}` block, in order.
@@ -318,26 +426,77 @@ struct Record {
     cwd: Option<Value>,
     forked_from: Option<Value>,
     origin_kind: Option<String>,
-    attachment: Option<AttachmentHead>,
+    turn_origin: Option<Value>,
+    /// A `system` record's own.
+    subtype: Option<Value>,
+    content: Option<Box<serde_json::value::RawValue>>,
+    attachment: Option<Attachment>,
 }
 
-/// An `attachment` record's head: its type, command mode and origin.
-#[derive(serde::Deserialize, Default, Clone)]
-struct AttachmentHead {
-    #[serde(rename = "type")]
+/// What an `attachment` record's payload is, and says.
+#[derive(Default, Clone)]
+struct Attachment {
     ty: Option<Value>,
-    #[serde(rename = "commandMode")]
     command_mode: Option<Value>,
     origin: Option<Value>,
+    timestamp: Option<Value>,
+    meta: bool,
+    prompt: Content,
 }
 
-/// `origin.kind` of a raw `origin` value, when it is a string.
+struct AttachmentVisitor;
+
+impl<'de> Visitor<'de> for AttachmentVisitor {
+    type Value = Attachment;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an attachment")
+    }
+    accept_scalars!(Attachment::default());
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(Attachment::default())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Attachment::default())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut a = Attachment::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "type" => a.ty = lenient(map.next_value()?),
+                "commandMode" => a.command_mode = lenient(map.next_value()?),
+                "origin" => a.origin = lenient(map.next_value()?),
+                "timestamp" => a.timestamp = lenient(map.next_value()?),
+                // A value that will not decode (`1e400`) is a number to JS, and not zero.
+                "isMeta" => a.meta = lenient(map.next_value()?).map_or(true, |v| truthy(&v)),
+                "prompt" => a.prompt = map.next_value_seed(ContentSeed)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(a)
+    }
+}
+
+/// `origin.kind` of a raw `origin` value, when it is a string; older records
+/// have the kind itself.
 fn origin_kind(v: Option<&Value>) -> Option<String> {
-    v?.get("kind")?.as_str().map(str::to_owned)
+    let v = v?;
+    v.as_str().or_else(|| v.get("kind")?.as_str()).map(str::to_owned)
 }
 
 fn as_string(v: Option<&Value>) -> Option<String> {
     v?.as_str().map(str::to_owned)
+}
+
+struct AttachmentSeed;
+
+impl<'de> DeserializeSeed<'de> for AttachmentSeed {
+    type Value = Attachment;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(AttachmentVisitor)
+    }
 }
 
 struct RecordVisitor;
@@ -367,10 +526,10 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 "timestamp" => r.timestamp = lenient(map.next_value()?),
                 "cwd" => r.cwd = lenient(map.next_value()?),
                 "forkedFrom" => r.forked_from = lenient(map.next_value()?),
-                "attachment" => {
-                    let raw: Box<serde_json::value::RawValue> = map.next_value()?;
-                    r.attachment = serde_json::from_str::<AttachmentHead>(raw.get()).ok();
-                }
+                "turnOrigin" => r.turn_origin = lenient(map.next_value()?),
+                "subtype" => r.subtype = lenient(map.next_value()?),
+                "content" => r.content = Some(map.next_value()?),
+                "attachment" => r.attachment = Some(map.next_value_seed(AttachmentSeed)?),
                 "origin" => r.origin_kind = origin_kind(lenient(map.next_value()?).as_ref()),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
@@ -388,7 +547,8 @@ impl<'de> Visitor<'de> for RecordVisitor {
 /// taken and decoded separately; a value that will not decode counts as
 /// "not a string / not an object", as in the TypeScript.
 fn lenient(raw: Box<serde_json::value::RawValue>) -> Option<Value> {
-    serde_json::from_str(raw.get()).ok()
+    // The raw text was only scanned: a lone surrogate in it shows here.
+    serde_json::from_str(raw.get()).ok().or_else(|| serde_json::from_str(&sanitize_lone_surrogates(raw.get())).ok())
 }
 
 fn parse_record(line: &str) -> Option<Record> {
@@ -446,39 +606,55 @@ fn message_of(r: Record) -> Extracted {
         attachment_mode: attachment_mode.clone(),
         attachment_origin_kind: attachment_origin_kind.clone(),
     };
-    let role: &'static str = match r.ty.as_ref().and_then(|v| v.as_str()) {
-        Some("user") => "user",
-        Some("assistant") => "assistant",
-        _ => return base(None),
+    let str_of = |v: &Option<Value>| as_string(v.as_ref()).unwrap_or_default();
+    let turn_origin = str_of(&r.turn_origin);
+    let said = if r.sidechain {
+        None
+    } else {
+        match record_type.as_deref() {
+            Some("attachment") if attachment_type.as_deref() == Some("queued_command") => input_text(
+                &att.prompt.clone().text(),
+                attachment_origin_kind.as_deref().unwrap_or(""),
+                att.meta,
+                "",
+                attachment_mode.as_deref().unwrap_or(""),
+            )
+            .map(|t| ("user", t)),
+            Some("system") if str_of(&r.subtype) == "local_command" => r
+                .content
+                .and_then(lenient)
+                .and_then(|v| harness_command(v.as_str().unwrap_or("")))
+                .flatten()
+                .map(|t| ("user", t)),
+            Some("user") if !r.compact => r
+                .message
+                .flatten()
+                .and_then(|c| input_text(&c.text(), origin.as_deref().unwrap_or(""), r.meta, &turn_origin, ""))
+                .map(|t| ("user", t)),
+            Some("assistant") if !r.compact && !r.meta => r
+                .message
+                .flatten()
+                .map(|c| strip_reminders(&c.text()))
+                .filter(|t| !t.is_empty())
+                .map(|t| ("assistant", t)),
+            _ => None,
+        }
     };
-    let message = (|| {
-        if r.sidechain || r.meta || r.compact {
-            return None;
-        }
-        let content = r.message??;
-        let raw = content.text();
-        if role == "user" && harness_wrappers().is_match(&raw) {
-            return None;
-        }
-        let stripped = system_reminder().replace_all(&raw, "");
-        let text = js_trim(&stripped);
-        if text.is_empty() {
-            return None;
-        }
-        let timestamp = match r.timestamp {
-            Some(Value::String(s)) => s,
-            _ => String::new(),
-        };
-        Some(Message { role, timestamp, text: text.to_owned() })
-    })();
+    // When it was typed, not when the turn took it (`timeOfRecord`).
+    let typed_at = as_string(att.timestamp.as_ref()).filter(|t| !t.is_empty());
+    let message = said.map(|(role, text)| Message {
+        role,
+        timestamp: typed_at.or_else(|| timestamp.clone()).unwrap_or_default(),
+        text,
+    });
     base(message)
 }
 
-/// The same cheap reject the TypeScript does before parsing: neither kind of
-/// record we want can be on a line without one of these.
+/// The same cheap reject the TypeScript does before parsing: no record we
+/// want can be on a line without one of these.
 pub fn may_hold_message(line: &[u8]) -> bool {
-    memchr::memmem::find(line, b"\"type\":\"user\"").is_some()
-        || memchr::memmem::find(line, b"\"type\":\"assistant\"").is_some()
+    let has = |mark: &[u8]| memchr::memmem::find(line, mark).is_some();
+    has(b"\"type\":\"user\"") || has(b"\"type\":\"assistant\"") || has(b"\"queued_command\"") || has(b"\"local_command\"")
 }
 
 /// One line → what it says (plus `cwd` / `forkedFrom`). Pure.
@@ -489,8 +665,7 @@ pub fn extract_line(line: &str) -> Extracted {
     parse_line(line)
 }
 
-/// `extract_line` without its cheap reject: any record, for the facts a
-/// link document needs (an `attachment` record holds no message). Pure.
+/// `extract_line` without its cheap reject: any record. Pure.
 pub fn parse_line(line: &str) -> Extracted {
     match parse_record(line) {
         Some(r) => message_of(r),
