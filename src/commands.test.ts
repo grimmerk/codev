@@ -60,6 +60,7 @@ const fakeActions = (): CommandActions => ({
   reloadSessions: vi.fn(),
   toggleSidePanel: vi.fn(),
   replyToSeveral: vi.fn(),
+  showWaiting: vi.fn(),
   showCheatSheet: vi.fn(),
   runInTerm: vi.fn(),
 });

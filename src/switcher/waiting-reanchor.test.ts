@@ -7,6 +7,8 @@ describe('useWaitingReanchor', () => {
   beforeEach(() => void vi.stubGlobal('window', {}));
   afterEach(() => void vi.unstubAllGlobals());
 
+  /** `work:a` is a row of "Waiting for you" of that account. */
+  const row = (r: string) => (r.includes(':') ? { sessionId: r.split(':')[1], accountLabel: r.split(':')[0], __waiting: {} } : { sessionId: r });
   const mount = async (rows: string[], index: number) => {
     const keyboardIndexRef = { current: index };
     const stepOnRef = { current: false };
@@ -16,7 +18,7 @@ describe('useWaitingReanchor', () => {
       (p: typeof props) =>
         useWaitingReanchor({
           suppressHoverSelection: () => undefined,
-          displayedSessions: p.rows.map((sessionId) => ({ sessionId })),
+          displayedSessions: p.rows.map(row),
           selectedSessionIndex: p.index,
           keyboardIndexRef,
           setSelectedSessionIndex: (i) => moves.push(i as number),
@@ -53,5 +55,24 @@ describe('useWaitingReanchor', () => {
     n.stepOnRef.current = true;
     await n.set(['b']);
     expect([n.keyboardIndexRef.current, n.stepOnRef.current]).toEqual([0, false]);
+    // The last one: there is no next row.
+    const o = await mount(['a'], 0);
+    o.stepOnRef.current = true;
+    await o.set([]);
+    expect(o.keyboardIndexRef.current).toBe(-1);
+  });
+
+  it('a put-away that moved no row leaves no permission behind', async () => {
+    const m = await mount(['b', 'a', 'c'], 1);
+    m.stepOnRef.current = true;
+    await m.set(['b', 'a', 'c']);
+    await m.set(['b', 'c']); // later, and for another reason
+    expect(m.keyboardIndexRef.current).toBe(-1);
+  });
+
+  it('two accounts with one session id are two rows', async () => {
+    const m = await mount(['main:a', 'work:a'], 0);
+    await m.set(['new', 'main:a', 'work:a']);
+    expect(m.moves).toEqual([1]);
   });
 });

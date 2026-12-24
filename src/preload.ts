@@ -175,6 +175,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Codex threads as rows (src/codex-rows.ts)
   codexSessions: () => ipcRenderer.invoke('codex-sessions'),
   openCodexSession: (sessionId: string, home: string) => ipcRenderer.send('open-codex-session', sessionId, home),
+  // "Waiting for you" (src/waiting-view)
+  waitingList: () => ipcRenderer.invoke('waiting-list'),
+  setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),

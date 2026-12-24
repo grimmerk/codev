@@ -8,6 +8,7 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { ListViewSession } from '../session-list-view';
+import type { WaitingViewState } from '../waiting-view/use-waiting-view';
 import type { SessionList } from '../session-lists';
 import { FONT, LINE, STATE, TEXT } from '../ui-tokens';
 import { formatMb, formatRelativeTime } from './format';
@@ -34,6 +35,7 @@ export interface SessionScopeChipsProps {
   toggleLiveOnly: () => void;
   liveCount: number;
   waitingCount: number;
+  waitingView: WaitingViewState;
   sessionSearchValue: string;
   toggleWaitingScope: () => void;
   memoryWarning: { critical: boolean; label: string; detail: string } | null;
@@ -74,6 +76,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     toggleLiveOnly,
     liveCount,
     waitingCount,
+    waitingView,
     sessionSearchValue,
     toggleWaitingScope,
     memoryWarning,
@@ -172,6 +175,25 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
       >
         ● {liveCount} live{staleCount > 0 ? ` ⚠${staleCount}` : ''}
       </span>
+      {waitingView.showChip && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={waitingView.active}
+          data-tip={waitingView.active ? 'Show every session again' : 'Which sessions wait for you, and what they ask — also the questions in plain text, of every account'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={waitingView.toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              waitingView.toggle();
+            }
+          }}
+          style={waitingView.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+        >
+          for you
+        </span>
+      )}
       {/* Stays while its own filter is on, so the click that turned
           it on can turn it off even after the last one was answered. */}
       {(waitingCount > 0 || sessionSearchValue.trim() === 'is:waiting') && (
@@ -291,7 +313,9 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
             count next to a filtered list reads as a bug. */}
         {/* Rows folded under a project header count as listed (#153
             folds are a view, not a filter), and the fold is named. */}
-        {listViewActive && viewingList
+        {waitingView.active
+          ? `${displayedSessions.length} listed`
+          : listViewActive && viewingList
           ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
           : liveOnlyActive
             ? // The chip already carries the live count; repeating it

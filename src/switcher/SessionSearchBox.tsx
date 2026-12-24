@@ -17,7 +17,7 @@ import { interpretSearchBox } from '../commands';
 import { isTickKey } from '../list-checklist';
 import type { Checklist } from '../list-checklist';
 import { tickAction } from '../multi-reply/multi-reply';
-import { isImeKey, quickReplyKeyOpens, selectionAfterReset } from '../reply-sender';
+import { isImeKey, quickReplyKeyOpens, rowKeyActs, selectionAfterReset } from '../reply-sender';
 import { collapsedGroupAbove, groupAtRow } from '../row-groups';
 import type { RowGroup } from '../row-groups';
 import { isExpiredRow } from '../session-expired';
@@ -31,6 +31,7 @@ import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPanelState } from '../session-panel/use-session-panel';
 import { FONT, LINE, RADIUS, SURFACE } from '../ui-tokens';
+import type { WaitingItem } from '../waiting-view/waiting-view';
 import { hideApp } from './electron-actions';
 import {
   LISTS_CHIP_STYLE,
@@ -96,6 +97,8 @@ export interface SearchBoxContext {
   liveOnlyActive: boolean;
   pinnedOnlyActive: boolean;
   listViewActive: boolean;
+  /** "Waiting for you" is open (src/waiting-view). */
+  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; leave: () => void };
 }
 
 /** Everything SessionSearchBox reads, in one object. */
@@ -151,6 +154,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     liveOnlyActive,
     pinnedOnlyActive,
     listViewActive,
+    waiting,
   } = searchBoxContext;
 
   return (
@@ -190,18 +194,19 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         // side panel holds has no row, and is replied to like one.
         const held = sessionPanel.held ? sessionPanel.row : null;
         const replyRow = held ?? displayedSessions[selectedSessionIndex];
+        const keyLike = {
+          key: e.key,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+          keyCode: e.keyCode,
+          code: e.code,
+        };
         if (
           quickReplyKeyOpens({
-            e: {
-              key: e.key,
-              metaKey: e.metaKey,
-              ctrlKey: e.ctrlKey,
-              altKey: e.altKey,
-              shiftKey: e.shiftKey,
-              isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
-              keyCode: e.keyCode,
-              code: e.code,
-            },
+            e: keyLike,
             searchText: sessionSearchValue,
             selectedIndex: held ? 0 : selectedSessionIndex,
             pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
@@ -257,6 +262,29 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         if (e.key === 'Escape' && multiReply?.leave && !sessionSearchValue) {
           e.preventDefault();
           multiReply.leave();
+          return;
+        }
+        // `d`, by the rule of plain `r`: put the highlighted question away, or
+        // take it back. No ⌥D: it is another app's global shortcut (Bob's
+        // "translate selection"), and such a key never gets here.
+        const waitingItem = held ? undefined : (displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined);
+        if (
+          waiting &&
+          rowKeyActs('d', {
+            e: keyLike,
+            searchText: sessionSearchValue,
+            selectedIndex: selectedSessionIndex,
+            pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
+            actsOn: !!waitingItem,
+          })
+        ) {
+          e.preventDefault();
+          if (!e.repeat) waiting.setAway(waitingItem, !waitingItem.putAway);
+          return;
+        }
+        if (e.key === 'Escape' && waiting && !sessionSearchValue) {
+          e.preventDefault();
+          waiting.leave();
           return;
         }
         if (e.key === 'Escape') {

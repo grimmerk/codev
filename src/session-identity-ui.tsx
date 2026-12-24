@@ -70,7 +70,7 @@ export interface IdentityTarget {
  * panel both use this, so they cannot disagree about which row is which.
  */
 export const sessionRowKey = (session: any): string =>
-  `${session.__pinnedRow ? 'pin:' : ''}${session.__live ? `live:${session.__live.pid}:` : ''}${session.sessionId}`;
+  `${session.__pinnedRow ? 'pin:' : ''}${session.__waiting ? `wait:${session.__waiting.session.account}:` : ''}${session.__live ? `live:${session.__live.pid}:` : ''}${session.sessionId}`;
 
 /**
  * Build the target from a Sessions-tab row; null for a row with no session

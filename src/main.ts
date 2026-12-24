@@ -3290,6 +3290,9 @@ registerSessionListingIpc();
 import { registerCodexSessionsIpc } from './main/ipc/codex-sessions';
 registerCodexSessionsIpc();
 
+import { registerWaitingIpc } from './main/ipc/waiting';
+registerWaitingIpc();
+
 // A user-level store watched on disk and pushed to the renderer. One factory
 // for the marks store and the saved-lists store: the recreate-with-backoff
 // logic must behave identically for both, and two hand-written copies of it

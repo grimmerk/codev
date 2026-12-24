@@ -44,6 +44,21 @@ describe('waitingOf', () => {
     expect(waitingOf(asks, parked('blocked'))?.kind).toBe('question');
   });
 
+  it('a question that only automatic turns came after is still asked', () => {
+    const earlier = () => [
+      { text: '還在等 CI。', at: AT - 1000 },
+      { text: '改好了。\n\n要我開 PR 嗎？', at: AT - 2000 },
+      { text: '要我改名嗎？', at: AT - 3000 },
+    ];
+    expect(waitingOf(text('CI 過了。'), idle, earlier)).toMatchObject({
+      kind: 'question', text: '要我開 PR 嗎？', since: AT - 2000, detail: { laterTurns: 2 },
+    });
+    // The last message's own question comes first; a prompt after it ends all of them.
+    expect(waitingOf(text('要我合併嗎？'), idle, earlier)?.detail).toEqual({ form: 'question' });
+    expect(waitingOf({ ...base, kind: 'open' }, idle, earlier)).toBeNull();
+    expect(waitingOf(text('CI 過了。'), { statuses: [{ status: 'busy', updatedAt: 0 }] }, earlier)).toBeNull();
+  });
+
   it('nothing after a prompt, for a report, or without a transcript', () => {
     expect(waitingOf({ ...base, kind: 'open' }, parked('blocked'))).toBeNull();
     expect(waitingOf(text('全部完成。'), idle)).toBeNull();

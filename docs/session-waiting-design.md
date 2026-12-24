@@ -1,6 +1,6 @@
 # `codev session waiting` — which sessions wait for you
 
-Status: step 1, a CLI. No UI. Written 2026-12-23.
+Status: a CLI, and a list in the Sessions tab (§ 10, experimental). Written 2026-12-23, § 10 on 2026-12-24.
 
 ## Contents
 
@@ -13,6 +13,7 @@ Status: step 1, a CLI. No UI. Written 2026-12-23.
 - [7. Cost](#7-cost)
 - [8. Is it good enough for the UI?](#8-is-it-good-enough-for-the-ui)
 - [9. How other tools decide, and whether it would help here](#9-how-other-tools-decide-and-whether-it-would-help-here)
+- [10. In the Sessions tab](#10-in-the-sessions-tab)
 
 ## 1. Summary
 
@@ -76,7 +77,7 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 ## 5. What it misses, and what can be out of date
 
 - **About one question in six.** Seen in C: open points in a table; a request to a third party that is really yours; "awaiting your merge"; "only two things left for you"; a request to run something, or to look at something, in the middle of a report.
-- **A question that later turns buried.** Only the last message is read. A session that asked, then woke for a CI result and reported it, still waits, and is not listed. Of 268 sessions active in the last 14 days, the last message of 59 asked, and in another 24 an earlier message since the last typed prompt did. How many of those 24 were still open was not checked.
+- **A question that later turns buried** is found since 2026-12-24 when every turn after it started by itself: a background task's notification, a scheduled wake-up, a plugin. `readEarlierTexts` (`src/cli/turn-end.ts`) goes back over those turns' closing texts to the last thing anybody wrote or answered in a question tool; the newest one that asks counts, and `detail.laterTurns` says how many turns ago. Few questions are found this way; those read by hand were all still open. **A message from another session ends the search**, because it may be the answer, so a question covered by such a message is still missed.
 - **A question that is no longer open**, such as one about a pull request merged since. It is listed until somebody writes to the session. `since` shows the age; nothing tries to decide it.
 - **`unsure` is weak.** Claude Code says `blocked`, the text does not ask. Of 4 on the first real run, 2 needed the user. It can also be an old state: a background session continued in a terminal keeps its last one.
 - **A permission prompt raised by a subagent** has no call to show in the session's own transcript; the item then says only `permission prompt`.
@@ -84,7 +85,7 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 
 ## 6. The JSON, and adding kinds to it
 
-`{ "total": n, "counts": { "<kind>": n, … }, "items": [ … ] }`, the longest wait first, nothing folded. Every item has:
+`{ "total": n, "counts": { "<kind>": n, … }, "warnings": [ … ], "items": [ … ] }`, the longest wait first, nothing folded. Every item has:
 
 | Field | Meaning |
 |---|---|
@@ -98,7 +99,7 @@ Of the 6 wrong ones in C, 2 were greetings and 4 repeated or mentioned a questio
 | `kind` | When | `detail` |
 |---|---|---|
 | `prompt` | A permission prompt or a question tool is open | `waitingFor`; `tool` when the transcript shows the call; `questions` with their options for the question tool |
-| `question` | The last message asks in plain text | `form`: `question` or `request` (no question mark) |
+| `question` | The last message asks in plain text, or an earlier one that only automatic turns came after | `form`: `question` or `request` (no question mark); `laterTurns`: how many such turns came after it |
 | `usage-limit` | The last turn ended at a usage limit | — |
 | `error` | The last turn ended in another API error: login expired, no connection | — |
 | `unsure` | Claude Code reports it blocked, the text does not say why, or no last turn could be read | — |
@@ -111,10 +112,10 @@ Only the end of each transcript is read, in 256 KB steps, at most 8 MB. Measured
 
 ## 8. Is it good enough for the UI?
 
-As a list you open: yes, after some days of use. As a badge, a notification or a count: not yet.
+As a list you open: yes (§ 10). As a badge, a notification or a count: not yet.
 
 - What it lists is right about 94% of the time, and it shows the question itself, so a wrong item costs one glance. On the first real run, all 11 running sessions listed did ask something. Of the running sessions it left out, about 3 were waiting: one asked for something to be deleted, one for a small edit, one had asked before a later automatic turn.
-- Three things would come first. **A way to put an item away**: without it, a question that is no longer open stays in the list until it is 2 days old, and counts for ever. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
+- Three things came first, and are done in § 10. **A way to put an item away**: without it, a question that is no longer open stays in the list until it is 2 days old, and counts for ever. **The buried question** (§ 5), the largest known gap. **The usage-limit items folded into one line per account**: one limit stops many sessions at once.
 - In the app, the `Stop` hook could hand over the last message and spare reading the transcript.
 
 ## 9. How other tools decide, and whether it would help here
@@ -152,3 +153,21 @@ So the rule stays as measured. Four ideas are worth having for a later step:
 2. **What started the turn**, for the buried question (§ 5): a turn started by a wake-up or another session does not answer what an earlier one asked, so the search could go past it. It needs its own measurement: the later turn may have settled the question.
 3. **A fixed line the session writes when it asks** (Agent Deck's `NEED:`). It would remove the guessing for sessions told to write it, but it is an instruction to every session, not something CodeV can decide.
 4. **The permission hook's record**, for a prompt raised by a subagent. CodeV already has such a hook for the notch pill (`docs/pill-permission-approval-design.md`). For the session's own prompts it is not needed: on Claude Code 2.1.356 the transcript already held the call while the prompt was open.
+
+## 10. In the Sessions tab
+
+The **for you** chip beside the search box opens it (Settings → Sessions → **Waiting for you** can hide the chip), or `>` *Who waits for me*. However it is opened, it begins folded.
+
+It is a scope of the list, like a saved list, so that everything a row can do works in it: `↩`, `r`, `⌘O`, the side panel, the search. `src/waiting-view/`: `waiting-view.ts` (pure: folds, order, rows), `use-waiting-view.ts` (state, when to look), `WaitingHeader.tsx`.
+
+**Where the items come from.** The app runs `codev session waiting` as a process of its own (`src/waiting-service.ts`) and reads its JSON. In the app's main process the scan would block every window for up to a second.
+
+**When it looks.** Only while the list is open in a window on screen: when it opens, 1.5 s after a session's status changes or the window comes back, and on *Look again*. At least 10 s apart, never two at once, no timer. A look that fails keeps the last list and says so. When an account did not answer, the list says that it is not whole (`warnings` in the JSON).
+
+**Put away.** `✓`, or `d` on a row picked with `↑` `↓` (the rule of `r`: only with an empty search box). Not `⌥D`: it is the default global shortcut of the translation app Bob, and a global shortcut never reaches the window. Stored by account and session, with the kind and the time of what it asked (`waiting-away.json` beside the other stores), so it comes back by itself when the session asks something else. An item whose time is not known cannot be put away: nothing would tell the next one from it. The command does not know about it: its JSON lists everything.
+
+**The highlight stays on its session** when a look changes the rows. When that session is answered and leaves, the row that takes its place is highlighted but not picked, so a stray `r` does not write to it; after `d` it is, since that was asked for. Another scope (live, pinned, a saved list) leaves this one.
+
+**Order.** Newest first, `unsure` after the clear ones. Older than two days: folded, with the count. Usage limits: one line per account, since one limit stops many sessions at once, with the reset time first. Only while the limit holds: `usage-limit.ts` reads the reset time out of Claude Code's sentence, and takes it only when the zone, the hour and the date are certain; otherwise the age decides. A limit that is over folds with the older ones. A search looks at everything, folded or not; the header says so, and hides the fold links meanwhile.
+
+**Not done.** No count on the chip and no notification (§ 8).

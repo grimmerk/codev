@@ -205,3 +205,115 @@ export const readTurnEnd = (
   }
   return v.result();
 };
+
+/**
+ * What started a turn that nobody started: a background task's notification,
+ * a scheduled wake-up, a plugin, Claude Code itself. A message from another
+ * session is not one of them: it may be the answer.
+ */
+const AUTOMATIC = new Set(['task_notification', 'task-notification', 'scheduled', 'system', 'plugin', 'auto_continuation', 'auto-continuation']);
+
+const originOf = (r: Json): string => (typeof r.origin === 'string' ? r.origin : r.origin?.kind);
+
+/** Another session wrote it, however Claude Code files it (as meta, with a system prompt source). */
+const fromPeer = (r: Json): boolean => originOf(r) === 'peer' || r.turnOrigin === 'peer';
+
+const startedByItself = (r: Json): boolean => {
+  const kind = originOf(r);
+  if (fromPeer(r)) return false;
+  if (kind === 'human' || r.turnOrigin === 'human' || r.isCompactSummary) return false;
+  return AUTOMATIC.has(kind) || AUTOMATIC.has(r.turnOrigin) || r.commandMode === 'task-notification' || r.promptSource === 'system';
+};
+
+/** Tools a person answers: their result is something the person said. */
+const ANSWERED_BY_HAND = new Set(['AskUserQuestion', 'ExitPlanMode']);
+
+/** How a turn before the last one ended. */
+export interface EarlierText {
+  text: string;
+  at: number;
+}
+
+/**
+ * The closing texts of the turns before the last one, newest first, back to
+ * the last thing a person (or another session) wrote: a question in one of
+ * them was not answered, only covered by turns that started by themselves.
+ * Lines are handed over from the last one back; `visit` returns true when
+ * there is no more to find. Pure.
+ */
+export const createEarlierTextsVisitor = () => {
+  const found: EarlierText[] = [];
+  /** Ends seen so far; the first is the last turn's own. */
+  let ends = 0;
+  let open: { id: unknown; texts: string[]; at: number } | null = null;
+  /** Calls that went through; read back, a result comes before its call. */
+  const through = new Set<unknown>();
+  const close = (): void => {
+    if (!open) return;
+    if (ends > 1) found.push({ text: [...open.texts].reverse().join('\n\n'), at: open.at });
+    open = null;
+  };
+  const visit = (line: string): boolean => {
+    const queued = line.includes('"queued_command"');
+    if (!queued && !line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return false;
+    let r: Json;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!r || r.isSidechain) return false;
+    if (r.type === 'attachment') {
+      // Typed while a turn ran: the person has been there since.
+      const a = r.attachment;
+      if (a?.type !== 'queued_command' || startedByItself(a)) return false;
+      close();
+      return true;
+    }
+    const content = r.message?.content;
+    const parts: Json[] = Array.isArray(content) ? content : [];
+    if (r.type === 'user') {
+      const results = parts.filter((x) => x?.type === 'tool_result');
+      for (const x of results) if (!x.is_error) through.add(x.tool_use_id);
+      if (results.length > 0 || !(fromPeer(r) || endsTheWait(r, parts))) return false;
+      close();
+      return !startedByItself(r);
+    }
+    if (r.type !== 'assistant') return false;
+    if (parts.some((x) => x?.type === 'tool_use' && ANSWERED_BY_HAND.has(x.name) && through.has(x.id))) {
+      close();
+      return true;
+    }
+    const text = parts
+      .filter((x) => x?.type === 'text' && typeof x.text === 'string')
+      .map((x) => x.text)
+      .join('\n');
+    if (open && r.message?.id !== open.id) close();
+    if (open) {
+      if (text) open.texts.push(text);
+      return false;
+    }
+    if (r.message?.stop_reason !== 'end_turn' || r.message?.model === '<synthetic>' || !text.trim()) return false;
+    ends++;
+    open = { id: r.message?.id, texts: [text], at: msOf(r) };
+    return false;
+  };
+  return {
+    visit,
+    result: (): EarlierText[] => {
+      close();
+      return found;
+    },
+  };
+};
+
+/** `createEarlierTextsVisitor` over the end of a transcript; [] when it cannot be read. */
+export const readEarlierTexts = (file: string, maxBytes = 8 * 1024 * 1024): EarlierText[] => {
+  const v = createEarlierTextsVisitor();
+  try {
+    scanLinesBackward(file, v.visit, 256 * 1024, maxBytes);
+  } catch {
+    return [];
+  }
+  return v.result();
+};

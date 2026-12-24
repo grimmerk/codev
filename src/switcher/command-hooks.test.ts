@@ -405,6 +405,7 @@ describe('command-context', () => {
       setSearchHelpOpen: vi.fn(),
       toggleSidePanel: vi.fn(),
       replyToSeveral: vi.fn(),
+      showWaiting: vi.fn(),
       ...over,
     } as unknown as CreateCommandActionsContext;
     return { c, ...createCommandActions(c) };

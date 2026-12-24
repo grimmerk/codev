@@ -73,6 +73,8 @@ export interface CreateCommandActionsContext {
   toggleSidePanel: () => void;
   /** "Reply to several" (src/multi-reply), with the selected row when there is one. */
   replyToSeveral: () => void;
+  /** Opens "Waiting for you" (src/waiting-view). */
+  showWaiting: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -155,6 +157,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     setSearchHelpOpen,
     toggleSidePanel,
     replyToSeveral,
+    showWaiting,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -220,6 +223,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     replyToSeveral: () => {
       switchTab('sessions');
       replyToSeveral();
+    },
+    showWaiting: () => {
+      switchTab('sessions');
+      showWaiting();
     },
     toggleSidePanel: () => {
       switchTab('sessions');

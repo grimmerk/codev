@@ -66,6 +66,8 @@ export interface ListViewSession {
   __liveOrphan?: boolean;
   /** A Codex thread (codex-rows.ts), not a Claude Code session. */
   __codex?: unknown;
+  /** In "Waiting for you": what this session asks (waiting-view/waiting-view.ts). */
+  __waiting?: unknown;
   /** Process facts carried by a synthetic live row (its own process, not a lookup by id). */
   __live?: LiveRowInfo;
   /** A second process on a session the list already shows (a resumed copy, a /branch pair). */
@@ -169,6 +171,12 @@ export interface BuildListViewArgs {
   collapsedPinGroups?: ReadonlySet<string>;
   /** Saved-list scope (issue #145). */
   viewingList?: SessionList | null;
+  /**
+   * "Waiting for you" is open: its rows, already in order and filtered by the
+   * search. It stands above every other scope and is composed like a saved
+   * list: these rows and nothing else.
+   */
+  waitingRows?: ListViewSession[] | null;
   /** List members resolved by id because they fall outside `allSessions`. */
   extraListSessions?: ListViewSession[];
   /**
@@ -408,13 +416,14 @@ export const buildSessionListView = ({
   liveOrphans = [],
   collapsedPinGroups,
   viewingList = null,
+  waitingRows = null,
   extraListSessions = [],
   groupByProject = false,
   collapsedProjects,
 }: BuildListViewArgs): ListView => {
   const hiddenSet = new Set(hidden);
   const hasPins = Object.keys(pins).length > 0;
-  const listViewActive = !!viewingList;
+  const listViewActive = !!viewingList || !!waitingRows;
   const liveOnlyActive = !listViewActive && liveOnly;
   const pinnedOnlyActive =
     !listViewActive && !liveOnlyActive && pinnedOnly && hasPins;
@@ -532,7 +541,9 @@ export const buildSessionListView = ({
   };
 
   let displayedSessions: ListViewSession[];
-  if (listViewActive && viewingList) {
+  if (waitingRows) {
+    displayedSessions = waitingRows;
+  } else if (listViewActive && viewingList) {
     // Captured order, not recency: a list is a snapshot, and reshuffling it
     // by activity would hide what it was a snapshot OF. Searching narrows to
     // the members the query matched (the renderer widens its candidates with

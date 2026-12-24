@@ -87,6 +87,7 @@ export interface CommandActions {
   reloadSessions: () => void;
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
+  showWaiting: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -285,6 +286,13 @@ export const COMMANDS: CommandDef[] = [
     keywords: ['broadcast', 'send', 'all', 'many', 'multiple', 'message'],
     shortcut: '⌥X',
     run: ({ actions }) => actions.replyToSeveral(),
+  },
+  {
+    id: 'sessions.waiting',
+    title: 'Who waits for me',
+    description: 'The sessions that ask you something, with the question, of every account',
+    keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
+    run: ({ actions }) => actions.showWaiting(),
   },
   {
     id: 'session.details',

@@ -130,7 +130,7 @@ import {
   updateArgs,
 } from './transcript-search';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
-import { readTurnEnd } from './turn-end';
+import { readEarlierTexts, readTurnEnd } from './turn-end';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
   ARCHIVE_MIN_AGE_DAYS,
@@ -308,7 +308,9 @@ Waiting (waiting): the running sessions of every account, and the background
   prompt       a permission prompt or a question tool is open (detail.waitingFor,
                detail.tool, detail.questions)
   question     its last message asks in plain text (a text rule: of 100 it
-               lists about 6 do not ask, and it misses about 1 question in 6)
+               lists about 6 do not ask, and it misses about 1 question in 6).
+               detail.laterTurns: it asked that many turns ago, and only turns
+               nobody started (a finished task, a wake-up) came after it
   usage-limit  its last turn ended at a usage limit
   error        its last turn ended in another API error
   unsure       Claude Code reports it as blocked, its text does not say why
@@ -1310,8 +1312,14 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
         const accounts = deps.accounts();
         const now = (deps.now ?? Date.now)();
         const { agents, failed } = deps.agents?.() ?? { agents: [], failed: [] };
+        /** In the JSON too: a reader that shows the list must be able to say that it is not whole. */
+        const warnings: string[] = [];
+        const partly = (m: string): void => {
+          warnings.push(m.replace(/^waiting: /, ''));
+          warn(m);
+        };
         for (const f of failed) {
-          warn(
+          partly(
             `waiting: could not ask Claude Code for the background sessions of "${f.account}" (${f.error}); those with no running process are missing`,
           );
         }
@@ -1354,7 +1362,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           if (opts.endedSince && end && end.at < opts.endedSince) return;
           const mine = allLive.filter((r) => r.sessionId === sessionId && r.accountLabel === accountLabel);
           const reported: Reported = { statuses: mine, state: opts.state };
-          const w = waitingOf(end, reported);
+          const w = waitingOf(end, reported, () => (file ? readEarlierTexts(file) : []));
           if (!w || (opts.endedSince && w.kind !== 'question')) return;
           found.push({
             s: {
@@ -1381,7 +1389,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           try {
             check(sessionId, ...rest);
           } catch (e) {
-            warn(`waiting: could not judge session ${sessionId}: ${(e as Error).message}`);
+            partly(`waiting: could not judge session ${sessionId}: ${(e as Error).message}`);
           }
         };
         // Background sessions first: only they have a state, also while they run.
@@ -1406,6 +1414,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
           {
             total: found.length,
             counts,
+            warnings,
             items: found.map(({ s, w, background, attachId }) => ({
               kind: w.kind,
               session: {

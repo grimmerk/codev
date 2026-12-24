@@ -19,7 +19,7 @@ import * as path from 'path';
 
 import { findAsk } from './asks-user';
 import { IdentityAccount } from './session-identity';
-import { TurnEnd } from './turn-end';
+import { EarlierText, TurnEnd } from './turn-end';
 
 /**
  * - `prompt`: a permission prompt or a question tool is open in the session;
@@ -197,6 +197,24 @@ const promptOf = (
   };
 };
 
+/** The question one closing text asks, or null. Pure. */
+const questionIn = (said: EarlierText): Waiting | null => {
+  const ask = findAsk(said.text);
+  return (
+    ask && {
+      kind: 'question',
+      text: oneLine(
+        ask.form === 'request'
+          ? withItems(said.text, ask.question, ask.line)
+          : ask.question,
+      ),
+      context: contextAround(said.text, ask.line, ask.question),
+      since: said.at,
+      detail: { form: ask.form },
+    }
+  );
+};
+
 /**
  * What the session waits for, or null: it is working, somebody has written to
  * it since, or its last message only reports. Pure.
@@ -204,6 +222,8 @@ const promptOf = (
 export const waitingOf = (
   end: TurnEnd | null,
   reported: Reported,
+  /** The closing texts before the last one that only turns nobody started came after (turn-end.ts). Read only when needed. */
+  earlier: () => readonly EarlierText[] = () => [],
 ): Waiting | null => {
   const { statuses, state } = reported;
   // Two processes can run one session: a prompt open in one is there whatever the other does.
@@ -238,19 +258,14 @@ export const waitingOf = (
       detail: {},
     };
   }
-  const ask = findAsk(end.text);
-  if (ask) {
-    return {
-      kind: 'question',
-      text: oneLine(
-        ask.form === 'request'
-          ? withItems(end.text, ask.question, ask.line)
-          : ask.question,
-      ),
-      context: contextAround(end.text, ask.line, ask.question),
-      since: end.at,
-      detail: { form: ask.form },
-    };
+  const asked = questionIn(end);
+  if (asked) return asked;
+  // Its last words only report, but a background task or a wake-up started
+  // that turn: the question before it is as open as it was.
+  const before = earlier();
+  for (let i = 0; i < before.length; i++) {
+    const q = questionIn(before[i]);
+    if (q) return { ...q, detail: { ...q.detail, laterTurns: i + 1 } };
   }
   if (state !== 'blocked') return null;
   const lines = end.text.trimEnd().split('\n');
