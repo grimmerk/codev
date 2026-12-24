@@ -56,6 +56,36 @@ this view and `codev session view` both use it and choose what to draw.
   move to the next / previous match. It searches only what is loaded — scroll up or
   press **Load earlier** to search further back.
 
+### While a turn runs, and after it
+
+Two quiet lines, the same words in this view, the side panel, the phone page and
+`codev session view` (`src/turn-lines.ts`):
+
+- **`Working · 1m 20s · Bash yarn test`** above the reply box: how long the turn has run,
+  and its newest tool call or progress message. (The terminal's own word, "Infusing…", is
+  made up on screen and is in no file.)
+- **`Worked for 6 s · done 18:40`** at the end of each turn, with the date when it was not
+  today. From the transcript's `turn_duration` record. One prompt can have several,
+  because a background task or another session that reports back starts a turn of its own;
+  each line then stands under its own reply. Two with nothing shown between them are one
+  line, the later (seen once in 10,042 turns). Older Claude Code versions, and an
+  interrupted turn, write no such record: no line.
+
+**Is a turn running?** (`src/cli/session-turn.ts`) First Claude Code's own `status` in the
+session's registration (`busy`). Only when there is none, the status hook's file, by the
+dot's rule. So with CodeV's hook off, or its file missing, a terminal or background session
+still has the line, although its dot is empty. A VS Code or Claude Desktop session needs the hook,
+because nobody has checked that they keep that field right; with neither, there is no line
+and nothing is guessed. The dot can disagree: it calls a turn of more than ten minutes
+idle, and the panel's own chip follows the line instead.
+
+**Since when?** The transcript's last input that started a turn (`turnClock`), not the
+registration's `statusUpdatedAt`, which starts again after every permission prompt; that
+time is used only when no input is found in the last 32 MB. Checked against the
+`durationMs` of 1,467 finished turns in 100 real transcripts on 2026-12-24: within 3 s
+for 1,377 (94%), no start found for 18, off by more for 72. Only what was added to the
+file is read each time; the first read took 4 ms at most.
+
 ### When a question is in the transcript
 
 Measured on 2026-12-23 with throwaway sessions (Claude Code 2.1.356): Claude Code writes

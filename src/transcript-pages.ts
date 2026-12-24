@@ -66,6 +66,13 @@ export type TranscriptItem =
       text: string;
     }
   | {
+      /** A turn finished; `timestamp` is when. */
+      kind: 'turn';
+      id: string;
+      timestamp: string;
+      durationMs: number;
+    }
+  | {
       /** One grey line: a compaction, an oversized record, a message that is not the user's. */
       kind: 'note';
       id: string;
@@ -244,6 +251,9 @@ export const itemsFromRecord = (
         break;
       case 'recap':
         items.push({ kind: 'note', ...at, label: 'Recap', text: p.text });
+        break;
+      case 'turn-end':
+        items.push({ kind: 'turn', ...at, durationMs: p.durationMs });
         break;
       case 'interrupted':
         items.push({ kind: 'note', ...at, text: 'Interrupted by you.' });

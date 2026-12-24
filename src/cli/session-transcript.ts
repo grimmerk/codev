@@ -29,6 +29,8 @@ export interface TranscriptMessage {
   /** ISO time from the record, '' when it has none. */
   timestamp: string;
   text: string;
+  /** On the last message of a finished turn: how long it took, and when it was done. */
+  turnEnd?: { durationMs: number; at: string };
 }
 
 /** The spoken text of one parsed record, or null when it carries none. Pure. */
@@ -54,14 +56,38 @@ export const messageFromLine = (line: string): TranscriptMessage | null => {
   }
 };
 
+/**
+ * Collects messages from the LAST line back. A turn's end comes first then,
+ * and belongs to the reply before it: the newest one, when a turn ended twice
+ * with nothing said between, and none when the turn said nothing.
+ */
+const collector = () => {
+  const messages: TranscriptMessage[] = [];
+  let ended: TranscriptMessage['turnEnd'];
+  const take = (line: string): void => {
+    if (line.includes('"turn_duration"')) {
+      try {
+        const record = JSON.parse(line);
+        const end = piecesOfRecord(record).find((p) => p.type === 'turn-end');
+        if (end?.type === 'turn-end') ended ??= { durationMs: end.durationMs, at: timeOfRecord(record) };
+        if (end) return;
+      } catch {
+        return;
+      }
+    }
+    const m = messageFromLine(line);
+    if (!m) return;
+    messages.unshift(ended && m.role === 'assistant' ? { ...m, turnEnd: ended } : m);
+    ended = undefined;
+  };
+  return { messages, take };
+};
+
 /** The last `n` messages among `lines`, oldest first. Pure. */
 export const lastMessages = (lines: string[], n: number): TranscriptMessage[] => {
-  const out: TranscriptMessage[] = [];
-  for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
-    const m = messageFromLine(lines[i]);
-    if (m) out.unshift(m);
-  }
-  return out;
+  const { messages, take } = collector();
+  for (let i = lines.length - 1; i >= 0 && messages.length < n; i--) take(lines[i]);
+  return messages;
 };
 
 const TAIL_CHUNK = 1024 * 1024;
@@ -136,19 +162,18 @@ export const readLastMessages = (
   chunkBytes = TAIL_CHUNK,
   maxBytes = 0,
 ): TranscriptMessage[] => {
-  const out: TranscriptMessage[] = [];
-  if (n <= 0) return out;
+  const { messages, take } = collector();
+  if (n <= 0) return messages;
   scanLinesBackward(
     file,
     (line) => {
-      const m = messageFromLine(line);
-      if (m) out.unshift(m);
-      return out.length >= n;
+      take(line);
+      return messages.length >= n;
     },
     chunkBytes,
     maxBytes,
   );
-  return out;
+  return messages;
 };
 
 /**

@@ -49,6 +49,7 @@ import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from 
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
+import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 
 export interface ConversationTarget {
@@ -86,6 +87,8 @@ export interface ConversationPanelHost {
   /** Esc, or a reply that was sent: focus goes back to the list. */
   onLeave: () => void;
   onModel: (model: string) => void;
+  /** A turn runs, by Claude Code's own word: truer than the dot on a long turn. */
+  onTurn: (running: boolean) => void;
   /** A send answered after the panel had moved on (null: it failed). */
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
   /** The scrolling element, for the keys that scroll it from the list. */
@@ -113,16 +116,6 @@ const DIM = HINT_TEXT_COLOR;
 const POLL_MS = 1500;
 /** While new messages arrive, the memory list is asked for again at most this often. */
 const MEMORY_REFRESH_MS = 20_000;
-
-const formatTime = (iso: string): string => {
-  const d = new Date(iso);
-  if (!iso || Number.isNaN(d.getTime())) return '';
-  const now = new Date();
-  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === now.toDateString()
-    ? hm
-    : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`;
-};
 
 const markdownComponents = {
   code({ inline, children }: any) {
@@ -178,7 +171,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
     return (
       <div
         data-conv-item={item.id}
-        title={formatTime(item.timestamp)}
+        title={clockTime(item.timestamp)}
         style={{
           display: 'flex',
           gap: '6px',
@@ -218,7 +211,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
     >
       <div style={{ fontSize: FONT.xs, color: DIM, marginBottom: '2px' }}>
         {isUser ? 'You' : 'Claude'}
-        {item.timestamp && <span style={{ marginLeft: '8px' }}>{formatTime(item.timestamp)}</span>}
+        {item.timestamp && <span style={{ marginLeft: '8px' }}>{clockTime(item.timestamp)}</span>}
         {item.midTurn && <span style={{ marginLeft: '8px' }}>sent while Claude was working</span>}
       </div>
       {isUser ? (
@@ -291,6 +284,25 @@ const ToolRow: FC<{
   </div>
 );
 
+/** Above the reply box while a turn runs. It counts by itself: the view renders only for new items. */
+const WorkingLine: FC<{ startedAt: number; step: string }> = memo(({ startedAt, step }) => {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div
+      data-working-line
+      title={`Since ${clockTime(new Date(startedAt).toISOString())}`}
+      style={{ padding: '2px 20px 4px', fontSize: FONT.sm, color: STATE.working.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+    >
+      {workingLine(Math.max(now, startedAt) - startedAt, step)}
+    </div>
+  );
+});
+WorkingLine.displayName = 'WorkingLine';
+
 const STATUS_COLOR: Record<string, string> = { A: STATE.live.text, M: STATE.warn.text, D: STATE.danger.text };
 
 const diffLineColor = (line: string): string => {
@@ -350,7 +362,7 @@ const MemoryCommit: FC<{
         style={{ display: 'flex', gap: '8px', cursor: 'pointer', fontSize: FONT.sm, color: TEXT.body }}
       >
         <span style={{ width: '10px', flexShrink: 0 }}>{open ? '▾' : '▸'}</span>
-        <span>{formatTime(change.at)}</span>
+        <span>{clockTime(change.at)}</span>
         <span style={{ color: DIM }}>
           {count} file{count === 1 ? '' : 's'}
           {change.event && change.event !== 'Stop' ? ` · ${change.event}` : ''}
@@ -678,6 +690,37 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, load, loadMemory]);
 
+  // Is a turn running, and since when. Its own question, not part of the tail:
+  // a turn starts and ends without a new line in the file.
+  const [turnStart, setTurnStart] = useState<number | null>(null);
+  useEffect(() => {
+    if (!path || fromArchive) return;
+    let asking = false;
+    const ask = async () => {
+      if (asking || document.hidden) return;
+      asking = true;
+      try {
+        const turn = await window.electronAPI.sessionTurn(target.sessionId, path);
+        if (!alive.current) return;
+        setTurnStart(turn?.startedAt ?? null);
+      } catch {
+        // the next tick asks again
+      } finally {
+        asking = false;
+      }
+    };
+    void ask();
+    const timer = setInterval(() => void ask(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [path, fromArchive, target.sessionId]);
+  const running = turnStart !== null;
+  useEffect(() => panelRef.current?.onTurn(running), [running]);
+  // The line takes its height from the list: whoever follows the end stays there.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el && !landPending.current && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
+  }, [running]);
+
   // The panel keeps a bounded number of turns. Only while it follows the
   // end: cutting above someone reading further up would move the text.
   useLayoutEffect(() => {
@@ -866,8 +909,9 @@ export const SessionConversation: FC<{
     }
     return <Message key={item.id} item={item} current={current} cutLong={inPanel} />;
   };
+  const drawn = withoutRepeatedEnds(items);
   const rows = inPanel
-    ? foldToolRuns(items).map((row) => {
+    ? foldToolRuns(drawn).map((row) => {
         if (row.kind === 'item') return rowOf(row.item);
         const failed = row.items.filter((i) => results[i.toolUseId]?.isError).length;
         return (
@@ -887,7 +931,7 @@ export const SessionConversation: FC<{
           </Fragment>
         );
       })
-    : items.map(rowOf);
+    : drawn.map(rowOf);
 
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -1111,6 +1155,8 @@ export const SessionConversation: FC<{
           </button>
         )}
       </div>
+
+      {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={newestStep(items)} />}
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>

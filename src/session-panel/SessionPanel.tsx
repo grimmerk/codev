@@ -31,10 +31,11 @@ export interface PanelInfo {
   lastPrompt?: string;
 }
 
-const stateChip = (info: PanelInfo): { label: string; variant: ChipVariant; color?: string } => {
+const stateChip = (info: PanelInfo, turnRuns: boolean): { label: string; variant: ChipVariant; color?: string } => {
   if (!info.running) return { label: 'not running', variant: 'neutral' };
   if (info.status === 'needs-attention') return { label: 'waiting for you', variant: 'neutral', color: STATE.attention.text };
-  if (info.status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
+  // The dot calls a turn of more than ten minutes idle; Claude Code itself does not.
+  if (turnRuns || info.status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
   return { label: 'idle', variant: 'live' };
 };
 
@@ -84,6 +85,8 @@ export const SessionPanel: FC<{
   }, [props.replyRequest, id]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
+  // The session whose view says that a turn runs.
+  const [runningId, setRunningId] = useState<string | null>(null);
   const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
     if (result?.ok) return;
     setUndelivered((list) => [
@@ -120,7 +123,7 @@ export const SessionPanel: FC<{
     bar.addEventListener('lostpointercapture', onUp, { once: true });
   };
 
-  const chip = info && stateChip(info);
+  const chip = info && stateChip(info, runningId === id);
   const small = { ...buttonStyle('quiet'), padding: '0 5px' };
   return (
     <>
@@ -233,6 +236,7 @@ export const SessionPanel: FC<{
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
                   onModel: (name) => setModel({ id: target.sessionId, name }),
+                  onTurn: (running) => setRunningId(running ? target.sessionId : null),
                   onAnsweredAway,
                   scrollerRef: props.scrollerRef,
                   placeRef: props.placeRef,

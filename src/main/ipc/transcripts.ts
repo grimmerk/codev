@@ -17,6 +17,7 @@ import {
 } from '../../cli/memsaga-changes';
 import { isLiveTranscript } from '../../cli/session-identity';
 import { materializeForView, viewCacheDir } from '../../cli/transcript-archive';
+import { readRunningTurn } from '../../session-turn-service';
 import {
   isReadableTranscriptFile,
   PANEL_PAGE,
@@ -94,6 +95,18 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
       return readTranscriptTail(file, after);
     } catch (error) {
       console.error('[transcript-tail]', error);
+      return null;
+    }
+  });
+
+  // Is a turn running, and since when: asked with each tail poll.
+  ipcMain.handle('session-turn', (_event, sessionId: unknown, file: unknown) => {
+    if (typeof sessionId !== 'string') return null;
+    if (!isReadableTranscriptFile(file, transcriptAccountDirs())) return null;
+    try {
+      return readRunningTurn(sessionId, file);
+    } catch (error) {
+      console.error('[session-turn]', error);
       return null;
     }
   });

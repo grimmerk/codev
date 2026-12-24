@@ -376,7 +376,25 @@ describe('the conversation', () => {
     // A run at the end is what it is doing now: the newest call is named.
     Object.assign(p.session, { key: 'k2', items: [user, run(3)] });
     await p.poll();
-    expect(p.$('now').textContent).toBe('Working… Bash step 3');
+    expect(p.$('now').textContent).toBe('Working · Bash step 3');
+  });
+
+  it('says how long the turn has run and what it does, and when a finished one was done', async () => {
+    const user = { id: '1', kind: 'user', timestamp: '', text: 'go' };
+    const call = { id: '2', kind: 'tools', count: 1, summary: 'Bash', calls: ['Bash yarn test'] };
+    const p = loadPage(() => ({ status: 200, data: {} }), { status: 'working', workingSince: Date.now() - 80_000, items: [user, call] });
+    await p.settle();
+    expect(p.$('now').textContent).toBe('Working · 1m 20s · Bash yarn test');
+    const now = new Date();
+    const hm = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const end = (id: string, at: Date) => ({ id, kind: 'turn', duration: '6 s', timestamp: at.toISOString() });
+    const old = new Date(now.getTime() - 5 * 86_400_000);
+    Object.assign(p.session, { key: 'k2', status: 'idle', workingSince: null, items: [user, end('3', old), { ...user, id: '5' }, end('4', now)] });
+    await p.poll();
+    const drawn = p.$('msgs').children.map((c) => c.all);
+    expect(drawn[3]).toBe(`Worked for 6 s · done ${hm}`);
+    expect(drawn[1]).toBe(`Worked for 6 s · done ${old.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`);
+    expect(p.$('now').hidden).toBe(true);
   });
 
   it('an open question shows its options; an answered one shows the choice', async () => {

@@ -520,6 +520,11 @@ interface IElectronAPI {
     file: string,
     before: number,
   ) => Promise<import('./transcript-pages').TranscriptPage | null>;
+  /** The turn the session is in the middle of; null between turns, or when nothing says. */
+  sessionTurn: (
+    sessionId: string,
+    file: string,
+  ) => Promise<import('./cli/session-turn').RunningTurn | null>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,
