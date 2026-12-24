@@ -6,27 +6,20 @@
  * The case it serves: half a prompt is typed in session A, you go to session
  * B to look something up, and then have to find A's tab again.
  *
- * What says where you were: the **read time of a session's terminal** (the
- * access time of `/dev/ttysNNN`, what `w` prints as idle time). A program
- * reads its terminal when you type into it, and also when its tab gains or
- * loses the focus, since Claude Code asks the terminal to report that. So the
- * newest read time is the tab you were in last, however you got there: a
- * click, the terminal's own keys, or CodeV. Output does not count (it moves
- * the write time), so a session that works in the background never looks
- * visited. Nothing is recorded and nothing polls: the times are read when the
- * key is pressed.
- *
  * ```
  *  ① the front tab's session   as ⌃⌘I finds it (foreground-session.ts)
- *  ② the running sessions with a terminal tab, minus ①, newest read first
- *  ③ skip a tab you only passed through on the way (`PASSED_MS`)
+ *  ② the tabs you were in      session-visits.ts, newest first, minus ①
+ *  ③ the first of them where a session still runs
  *  ④ switch there, as a click on its row does
  * ```
  *
- * With another app in front (a browser, an editor), ① is empty and the key
- * goes to the session you were in last. When the front tab is a terminal tab
- * whose session cannot be told, it does nothing and says why: "previous"
- * means nothing without knowing the current one.
+ * With another app in front (a browser, an editor), or a tab without a
+ * session, there is no ① and the key goes to the session you were in last.
+ * When the front tab's session cannot be told, it does nothing and says why:
+ * "previous" means nothing without knowing the current one.
+ *
+ * The visits are recorded only once the key has been used, and only while
+ * CodeV runs, so the first press can only say that it starts now.
  */
 
 import {
@@ -37,15 +30,9 @@ import {
   resolveFrontSession,
 } from './foreground-session';
 import type { LiveSession } from './live-sessions';
+import type { Visit } from './session-visits';
 
 export type IdentifiedSession = LiveSession & { sessionId: string };
-
-/**
- * A tab left less than this after the tab before it was only passed on the
- * way (⌘⇧] across several tabs): the read times are the moments each was
- * left. Longer than stepping over a tab takes, shorter than reading one.
- */
-export const PASSED_MS = 1000;
 
 /**
  * The terminal a session is typed into: its own, or for a background session
@@ -55,37 +42,49 @@ export const PASSED_MS = 1000;
 export const tabTtyOf = (s: LiveSession): string | null =>
   s.viewer ? s.viewer.tty : s.background ? null : s.tty;
 
-export interface Visited {
-  session: IdentifiedSession;
-  /** When its terminal was last read, epoch ms. */
-  readAt: number;
-}
+/** A process start is known to the second. */
+const START_SLACK_MS = 2000;
 
 /**
- * The session to go back to, or null. `visited` is every candidate but the
- * front one, in any order.
+ * The newest visit to a tab whose session still runs, other than `current`.
+ * ttys are used again: a session that started after the visit is another one.
  */
-export const pickPrevious = (visited: readonly Visited[]): Visited | null => {
-  const sorted = [...visited].sort((a, b) => b.readAt - a.readAt);
-  let i = 0;
-  while (i + 1 < sorted.length && sorted[i].readAt - sorted[i + 1].readAt < PASSED_MS) i++;
-  return sorted[i] ?? null;
+export const pickPrevious = (
+  visits: readonly Visit[],
+  live: readonly LiveSession[],
+  current: string | null,
+  now: number,
+): IdentifiedSession | null => {
+  for (const v of [...visits].sort((a, b) => b.at - a.at)) {
+    const s = live.find(
+      (l): l is IdentifiedSession =>
+        !!l.sessionId &&
+        l.sessionId !== current &&
+        tabTtyOf(l) === v.tty &&
+        // A viewer may have been opened later than its session started.
+        (!!l.viewer || now - l.uptimeSec * 1000 <= v.at + START_SLACK_MS),
+    );
+    if (s) return s;
+  }
+  return null;
 };
 
 export type PreviousOutcome =
   | { kind: 'go'; session: IdentifiedSession }
-  /** No other running session has a tab with a read time. */
+  /** No other tab with a running session was visited since CodeV looks. */
   | { kind: 'none' }
   | { kind: 'front-unknown'; front: Exclude<FrontSession, { kind: 'front' }> };
 
 export interface PreviousDeps extends Omit<ForegroundDeps, 'referenceOf'> {
-  /** The access time of `/dev/<tty>`, epoch ms; null when it cannot be read. */
-  ttyReadAt: (tty: string) => Promise<number | null>;
+  visits: () => readonly Visit[];
+  /** The tab the key was pressed in, when it shows a session. */
+  onFront?: (tty: string) => void;
+  now?: () => number;
 }
 
 /**
- * Fronts that hold no session, so the newest visited one is the answer. The
- * rest leave open which session is in front.
+ * Fronts that hold no session, so the newest visit is the answer. The rest
+ * leave open which session is in front.
  */
 const holdsNoSession = (front: Exclude<FrontSession, { kind: 'front' }>): boolean =>
   front.kind === 'not-a-terminal' ||
@@ -93,15 +92,10 @@ const holdsNoSession = (front: Exclude<FrontSession, { kind: 'front' }>): boolea
   (front.kind === 'unresolved' && front.resolution.kind === 'none' && front.resolution.tty !== null);
 
 export const resolvePreviousSession = async (deps: PreviousDeps): Promise<PreviousOutcome> => {
-  // The listing is the slow half: started beside the front-tab read, once.
+  // The slow half, started beside the front-tab read, once.
   const listing = deps.liveSessions();
   listing.catch(() => undefined); // awaited below; not every path gets there
-  const frontPid = deps.frontmostPid?.().catch(() => null) ?? Promise.resolve(null);
-  const front = await resolveFrontSession({
-    ...deps,
-    liveSessions: () => listing,
-    frontmostPid: deps.frontmostPid ? () => frontPid : undefined,
-  });
+  const front = await resolveFrontSession({ ...deps, liveSessions: () => listing });
   if (front.kind !== 'front' && !holdsNoSession(front)) return { kind: 'front-unknown', front };
 
   let live: LiveSession[];
@@ -111,44 +105,33 @@ export const resolvePreviousSession = async (deps: PreviousDeps): Promise<Previo
     const error = e instanceof Error ? e.message.split('\n')[0] : String(e);
     return { kind: 'front-unknown', front: { kind: 'no-live', terminal: 'codev', error } };
   }
-  const currentId = front.kind === 'front' ? front.session.sessionId : null;
-  // By id: one session open in two tabs is one session here.
-  const others = live.filter(
-    (s): s is IdentifiedSession => !!s.sessionId && s.sessionId !== currentId && !!tabTtyOf(s),
+  const current = front.kind === 'front' ? front.session : null;
+  const session = pickPrevious(
+    deps.visits(),
+    live,
+    current?.sessionId ?? null,
+    (deps.now ?? Date.now)(),
   );
-  const read = await Promise.all(
-    others.map(async (session) => ({
-      session,
-      readAt: await deps.ttyReadAt(tabTtyOf(session) as string).catch((): null => null),
-    })),
-  );
-  const visited = read.filter((v): v is Visited => v.readAt !== null);
-  const pick = pickPrevious(visited);
-  if (!pick) return { kind: 'none' };
-
-  // An app whose tabs CodeV cannot read (VS Code, cmux) may itself hold the
-  // session you are in: when the pick runs inside the app in front, that is
-  // the current one, and the key goes to the one before it.
-  if (front.kind === 'not-a-terminal' && deps.appPidOf) {
-    const [app, inFront] = await Promise.all([
-      deps.appPidOf(pick.session.viewer?.pid ?? pick.session.pid).catch((): null => null),
-      frontPid,
-    ]);
-    if (app && inFront && app === inFront) {
-      const before = pickPrevious(
-        visited.filter((v) => v.session.sessionId !== pick.session.sessionId),
-      );
-      return before ? { kind: 'go', session: before.session } : { kind: 'none' };
-    }
-  }
-  return { kind: 'go', session: pick.session };
+  const tty = current && tabTtyOf(current);
+  if (tty) deps.onFront?.(tty);
+  return session ? { kind: 'go', session } : { kind: 'none' };
 };
 
 /** The notification when the key goes nowhere. */
-export const previousNoticeFor = (outcome: Exclude<PreviousOutcome, { kind: 'go' }>): Notice =>
-  outcome.kind === 'none'
+export const previousNoticeFor = (
+  outcome: Exclude<PreviousOutcome, { kind: 'go' }>,
+  firstUse = false,
+): Notice => {
+  if (outcome.kind === 'front-unknown') {
+    return { title: 'No previous session', body: noticeFor(outcome.front).body };
+  }
+  return firstUse
     ? {
-        title: 'No previous session',
-        body: 'No other Claude Code session is running in a terminal tab.',
+        title: 'Ready to go back',
+        body: 'CodeV now notices which session tab you are in. Go to another session, then press this key again to come back here.',
       }
-    : { title: 'No previous session', body: noticeFor(outcome.front).body };
+    : {
+        title: 'No previous session',
+        body: 'You were in no other tab with a running session since CodeV started.',
+      };
+};

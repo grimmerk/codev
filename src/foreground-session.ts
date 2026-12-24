@@ -368,6 +368,16 @@ export interface ForegroundDeps {
 const errText = (e: unknown): string =>
   e instanceof Error ? e.message.split('\n')[0] : String(e);
 
+/** The tty of the front tab, or null: no terminal in front, or it gives none. */
+export const readFrontTty = async (deps: Omit<ForegroundDeps, 'referenceOf'>): Promise<string | null> => {
+  if (deps.codevFocused()) {
+    const pid = deps.codevOnTermTab() ? deps.codevShellPid() : null;
+    return pid ? normalizeTty(await deps.ttyOfPid(pid)) : null;
+  }
+  const known = TERMINAL_BUNDLE_IDS[(await deps.frontmostBundleId()) ?? ''];
+  return known ? (parseFocusedTabOutput(await deps.runScript(buildFocusedTabScript(known)))?.tty ?? null) : null;
+};
+
 /** The session in front, or why there is none: every `Outcome` but the copy. */
 export type FrontSession =
   | {

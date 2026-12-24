@@ -115,9 +115,11 @@ import {
   ForegroundDeps,
   Notice,
   noticeFor,
+  readFrontTty,
   resolveForegroundOutcome,
 } from './foreground-session';
-import { previousNoticeFor, resolvePreviousSession } from './previous-session';
+import { previousNoticeFor, resolvePreviousSession, tabTtyOf } from './previous-session';
+import { createVisitRecorder, LOOK_EVERY_MS } from './session-visits';
 import { appAncestorPid, parseProcessTable } from './process-tree';
 import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
@@ -2403,6 +2405,21 @@ const trayToggleEvtHandler = async () => {
   // Shortcut callback: back to the session you were in before the one in
   // front (Ctrl+Cmd+B), and again to return. Shows no window; a notification
   // only when it goes nowhere. Design: src/previous-session.ts.
+  //
+  // The tabs you are in are noted only once the key was used: nobody else
+  // pays for the looks (session-visits.ts).
+  const visits = createVisitRecorder({
+    sessionTtys: async () =>
+      (await collectLiveSessions()).live.map(tabTtyOf).filter((t): t is string => !!t),
+    ttyReadAt: async (tty) => (await stat(`/dev/${tty}`)).atimeMs,
+    frontTty: () => readFrontTty(frontTabDeps),
+  });
+  const PREVIOUS_SESSION_USED = 'previous-session-used';
+  let visitTimer: ReturnType<typeof setInterval> | null = null;
+  const startVisits = () => {
+    visitTimer ??= setInterval(() => void visits.look(), LOOK_EVERY_MS);
+  };
+  if ((await settings.get(PREVIOUS_SESSION_USED)) === true) startVisits();
   let previousSessionRunning = false;
   const previousSessionCallback = async () => {
     if (previousSessionRunning) return;
@@ -2410,10 +2427,16 @@ const trayToggleEvtHandler = async () => {
     try {
       const outcome = await resolvePreviousSession({
         ...frontTabDeps,
-        ttyReadAt: async (tty) => (await stat(`/dev/${tty}`)).atimeMs,
+        visits: visits.visits,
+        onFront: visits.note,
       });
+      const firstUse = !visitTimer;
+      if (firstUse) {
+        startVisits();
+        await settings.set(PREVIOUS_SESSION_USED, true);
+      }
       if (outcome.kind !== 'go') {
-        notify(previousNoticeFor(outcome));
+        notify(previousNoticeFor(outcome, firstUse));
         return;
       }
       const { session } = outcome;
