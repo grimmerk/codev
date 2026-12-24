@@ -46,6 +46,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
 <main id="detailView" hidden>
   <button id="older" class="older" hidden>Load older messages</button>
   <div id="msgs"></div>
+  <div id="now" class="now" hidden></div>
   <p id="detailNote" class="note" hidden></p>
 </main>
 <footer id="replyBar" hidden>
@@ -130,6 +131,24 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
 .msg .when { display:block; font-size:11px; color:var(--dim); margin-top:4px; }
 .msg .cut { color:var(--dim); font-style:italic; }
+.line { font-size:13px; color:var(--dim); word-break:break-word; padding:0 4px; }
+.line.progress { font-size:14px; color:var(--text); white-space:pre-wrap; }
+.line.command, .line.output { font-family:ui-monospace, Menlo, monospace; font-size:12px; white-space:pre-wrap; }
+.line.command { color:var(--text); }
+.line .who { color:var(--working); }
+.tools summary { cursor:pointer; padding:4px 0; }
+.tools .call { font-family:ui-monospace, Menlo, monospace; font-size:12px; margin:2px 0 2px 12px; }
+.ask { border:1px solid var(--line); border-radius:12px; padding:8px 11px; font-size:14px; background:var(--panel); word-break:break-word; }
+.ask.open { border-color:var(--attn); }
+.ask .state { font-size:12px; color:var(--dim); }
+.ask.open .state { color:var(--attn); font-weight:600; }
+.ask .q { margin-top:8px; white-space:pre-wrap; }
+.ask .opt { margin:6px 0 0 6px; }
+.ask .opt .desc { display:block; font-size:12px; color:var(--dim); }
+.ask .opt.chosen .label { color:var(--idle); font-weight:600; }
+.now { padding:0 14px 12px; font-size:13px; }
+.now.working { color:var(--working); animation:pulse 1.4s infinite; }
+.now.needs-attention { color:var(--attn); font-weight:600; }
 #replyBar { flex:0 0 auto; border-top:1px solid var(--line); background:var(--panel);
   padding:8px 10px; padding-bottom:max(8px, env(safe-area-inset-bottom)); }
 #replyForm { display:flex; gap:8px; align-items:flex-end; }
@@ -149,10 +168,12 @@ export const PAGE_JS = `
 (function () {
   'use strict';
   var POLL_MS = 4000;
-  var PAGE = 30;
+  var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {} };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, drawn: {}, open: {}, visit: 0 };
+  // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
+  // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
   // drafts: text typed and not sent, by session id. The box is one element for
   // every session, so leaving a session takes its text out of the box.
@@ -254,6 +275,79 @@ export const PAGE_JS = `
 
   function nearBottom(m) { return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
 
+  function questionEl(i) {
+    var b = el('div', 'ask ' + i.state);
+    b.appendChild(el('div', 'state', i.state === 'open' ? 'Claude asks \\u2014 answer it in the session'
+      : i.state === 'answered' ? 'Claude asked \\u00b7 you answered' : 'Claude asked \\u00b7 not answered'));
+    i.questions.forEach(function (q) {
+      b.appendChild(el('div', 'q', (q.header ? q.header + ' \\u00b7 ' : '') + q.question + (q.multiSelect ? ' (choose any)' : '')));
+      q.options.forEach(function (o, n) {
+        var row = el('div', 'opt' + (o.chosen ? ' chosen' : ''));
+        row.appendChild(el('span', 'label', (o.chosen ? '\\u2713 ' : (n + 1) + '. ') + o.label));
+        if (o.description) row.appendChild(el('span', 'desc', o.description));
+        b.appendChild(row);
+      });
+      if (q.other) {
+        var own = el('div', 'opt chosen');
+        own.appendChild(el('span', 'label', '\\u2713 ' + q.other));
+        b.appendChild(own);
+      }
+      if (q.note) b.appendChild(el('div', 'opt', 'Your note: ' + q.note));
+    });
+    return b;
+  }
+
+  function toolsEl(i) {
+    if (i.count === 1) return el('div', 'line', i.calls[0]);
+    var b = el('details', 'line tools');
+    b.open = !!state.open[i.id];
+    b.addEventListener('toggle', function () { state.open[i.id] = b.open; });
+    b.appendChild(el('summary', '', i.count + ' tool calls \\u00b7 ' + i.summary));
+    if (i.count > i.calls.length) b.appendChild(el('div', 'call', '\\u2026 ' + (i.count - i.calls.length) + ' earlier'));
+    i.calls.forEach(function (c) { b.appendChild(el('div', 'call', c)); });
+    return b;
+  }
+
+  function itemEl(i) {
+    if (i.kind === 'question') return questionEl(i);
+    if (i.kind === 'tools') return toolsEl(i);
+    if (i.kind === 'user' || i.kind === 'assistant') {
+      var m = el('div', 'msg ' + i.kind, i.text);
+      if (i.truncated) m.appendChild(el('span', 'cut', '\\n[\\u2026 truncated]'));
+      var when = i.timestamp ? new Date(i.timestamp).toLocaleString() : '';
+      if (i.midTurn) when += (when ? ' \\u00b7 ' : '') + 'sent while Claude was working';
+      if (when) m.appendChild(el('span', 'when', when));
+      return m;
+    }
+    if (i.kind === 'note') {
+      var n = el('div', 'line note-line');
+      if (i.label) n.appendChild(el('span', 'who', i.label + ' '));
+      n.appendChild(el('span', '', i.text));
+      return n;
+    }
+    var mark = i.kind === 'progress' ? '\\u2022 ' : i.kind === 'command' ? '\\u276f ' : '';
+    return el('div', 'line ' + i.kind, mark + i.text);
+  }
+
+  // Only what changed is drawn again: a running turn answers every poll, and
+  // redrawing it all would drop a text selection and close an opened run.
+  function drawItems(items) {
+    var box = $('msgs'), drawn = state.drawn, next = {};
+    var els = items.map(function (i) {
+      var sig = JSON.stringify(i);
+      var had = drawn[i.id];
+      next[i.id] = had && had.sig === sig ? had : { sig: sig, el: itemEl(i) };
+      return next[i.id].el;
+    });
+    Object.keys(drawn).forEach(function (id) {
+      if (!next[id] || next[id].el !== drawn[id].el) box.removeChild(drawn[id].el);
+    });
+    els.forEach(function (e, n) {
+      if (box.children[n] !== e) box.insertBefore(e, box.children[n] || null);
+    });
+    state.drawn = next;
+  }
+
   function renderDetail(d, mode) {
     var main = $('detailView');
     var stick = mode === 'first' || nearBottom(main);
@@ -264,16 +358,20 @@ export const PAGE_JS = `
     if (d.project) bits.push(d.project);
     if (d.account) bits.push(d.account);
     $('sub').textContent = bits.join(' \\u00b7 ');
-    var box = $('msgs'); box.textContent = '';
-    (d.messages || []).forEach(function (m) {
-      var b = el('div', 'msg ' + m.role, m.text);
-      if (m.truncated) b.appendChild(el('span', 'cut', '\\n[\\u2026 truncated]'));
-      if (m.timestamp) b.appendChild(el('span', 'when', new Date(m.timestamp).toLocaleString()));
-      box.appendChild(b);
-    });
+    drawItems(d.items || []);
+    var asks = (d.items || []).some(function (i) { return i.kind === 'question' && i.state === 'open'; });
+    var now = $('now');
+    now.hidden = d.status !== 'working' && d.status !== 'needs-attention';
+    now.className = 'now ' + (d.status || '');
+    // A question is only in the transcript while open when a hook makes
+    // Claude Code write it early; without the text, say what is known.
+    var last = (d.items || [])[(d.items || []).length - 1];
+    now.textContent = d.status === 'working'
+      ? 'Working\\u2026' + (last && last.kind === 'tools' && last.count > 1 ? ' ' + last.calls[last.calls.length - 1] : '')
+      : asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
-    note.hidden = (d.messages || []).length > 0;
+    note.hidden = (d.items || []).length > 0;
     note.textContent = 'No conversation text yet.';
     if (mode === 'older') main.scrollTop = prevTop + (main.scrollHeight - prevHeight);
     else if (stick) main.scrollTop = main.scrollHeight;
@@ -281,21 +379,20 @@ export const PAGE_JS = `
   }
 
   function loadDetail(mode) {
-    var id = state.id;
+    var id = state.id, visit = state.visit, limit = state.limit;
     if (!id) return Promise.resolve();
-    return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit).then(function (r) {
-      if (id !== state.id) return;
-      if (r.status === 404) { $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
+    return api('/api/session?id=' + encodeURIComponent(id) + '&limit=' + state.limit +
+      (mode === 'poll' && state.detailKey ? '&have=' + state.detailKey : '')).then(function (r) {
+      // Also an answer asked for before 'Load older': it would take the older items away.
+      if (visit !== state.visit || limit !== state.limit) return;
+      if (r.status === 404) { state.detailKey = ''; $('detailNote').hidden = false; $('detailNote').textContent = 'Session not found.'; return; }
       if (r.status !== 200) throw new Error(r.data.error || ('HTTP ' + r.status));
+      state.error = ''; state.lastOk = Date.now();
+      if (r.data.unchanged) return;
       state.replyAvailable = !!r.data.replyAvailable;
       state.expired = r.data.expired === true;
       state.loaded = true;
-      state.error = ''; state.lastOk = Date.now();
-      var msgs = r.data.messages || [];
-      var last = msgs[msgs.length - 1];
-      var key = [msgs.length, last ? last.timestamp + last.text.length : '', r.data.status, r.data.live, r.data.hasMore, state.expired].join('|');
-      if (mode === 'poll' && key === state.detailKey) return;
-      state.detailKey = key;
+      state.detailKey = r.data.key || '';
       renderDetail(r.data, mode);
     }).catch(function (e) { state.error = String(e && e.message || e); }).then(setConn);
   }
@@ -320,7 +417,7 @@ export const PAGE_JS = `
     var box = $('replyText');
     if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
     if (id && state.drafts[id]) box.value = state.drafts[id];
-    state.id = id; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
+    state.id = id; state.visit += 1; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
     $('listView').hidden = !!id;
     $('detailView').hidden = !id;
     $('replyBar').hidden = !id;
@@ -330,7 +427,7 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
-      $('msgs').textContent = ''; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {
       $('title').textContent = 'CodeV sessions';

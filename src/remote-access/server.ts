@@ -7,24 +7,19 @@
  * No Electron imports: the data comes in through `RemoteServerDeps`, which
  * main.ts fills with the same producers the Sessions tab's IPC handlers use.
  */
+import * as crypto from 'crypto';
 import * as http from 'http';
 
 import { isSessionId } from '../cli/session-identity';
 import { isConfirmKey } from '../session-reply';
 import { AuthConfig, authorize } from './auth';
 import { PAGE_CSS, PAGE_HTML, PAGE_JS, UNPAIRED_HTML } from './page';
+import type { PhoneItem } from './phone-items';
 import type { RemoteReplyConfirm, RemoteReplyResult } from './reply-adapter';
 import type { RemoteSessionRow } from './session-rows';
 
 /** The only address this server ever binds. */
 export const LISTEN_HOST = '127.0.0.1';
-
-export interface RemoteMessage {
-  role: 'user' | 'assistant';
-  timestamp: string;
-  text: string;
-  truncated?: boolean;
-}
 
 export interface RemoteTranscript {
   title: string;
@@ -32,8 +27,9 @@ export interface RemoteTranscript {
   account: string;
   live: boolean | null;
   status: RemoteSessionRow['status'];
-  messages: RemoteMessage[];
-  /** False once the start of the transcript has been reached. */
+  /** Oldest first, already cut for the wire (phone-items.ts). */
+  items: PhoneItem[];
+  /** False once nothing earlier can be reached: the start, or the reader's byte limit. */
   hasMore: boolean;
   /**
    * Not running, and the transcript is gone from every account and from
@@ -45,7 +41,7 @@ export interface RemoteTranscript {
 export interface RemoteServerDeps {
   getAuthConfig: () => AuthConfig;
   listSessions: (query: string) => Promise<RemoteSessionRow[]>;
-  /** The last `limit` messages, oldest first; null when the session is unknown. */
+  /** The last `limit` items, oldest first; null when the session is unknown. */
   readSession: (id: string, limit: number) => Promise<RemoteTranscript | null>;
   /**
    * Deliver a reply. `confirm` is what the person confirmed with the page's
@@ -59,8 +55,7 @@ export interface RemoteServerDeps {
 
 export const MAX_BODY_BYTES = 16 * 1024;
 export const MAX_REPLY_CHARS = 8000;
-export const MAX_MESSAGE_CHARS = 8000;
-export const DEFAULT_PAGE = 30;
+export const DEFAULT_PAGE = 60;
 export const MAX_PAGE = 400;
 export const REPLY_LIMIT = { count: 10, windowMs: 60_000 };
 
@@ -99,10 +94,6 @@ export const createRateLimiter = (count: number, windowMs: number) => {
     return true;
   };
 };
-
-/** Clip one message for the wire; transcripts hold multi-megabyte turns. */
-export const clipMessage = (m: RemoteMessage, max = MAX_MESSAGE_CHARS): RemoteMessage =>
-  m.text.length > max ? { ...m, text: m.text.slice(0, max), truncated: true } : m;
 
 const send = (
   res: http.ServerResponse,
@@ -190,11 +181,12 @@ export const createRemoteHandler = (deps: RemoteServerDeps) => {
         : DEFAULT_PAGE;
       const t = await deps.readSession(id, limit);
       if (!t) return sendJson(res, 404, { error: 'session not found' });
-      return sendJson(res, 200, {
-        ...t,
-        messages: t.messages.map((m) => clipMessage(m)),
-        replyAvailable: deps.replyAvailable(),
-      });
+      const answer = { ...t, replyAvailable: deps.replyAvailable() };
+      // The key covers everything the page draws, so a poll that names the
+      // key it already has costs a few bytes until something really changed.
+      const key = crypto.createHash('sha256').update(JSON.stringify(answer)).digest('hex').slice(0, 32);
+      if (url.searchParams.get('have') === key) return sendJson(res, 200, { unchanged: true, key });
+      return sendJson(res, 200, { ...answer, key });
     }
     if (method === 'POST' && p === '/api/reply') {
       const ct = (req.headers['content-type'] || '').toString();
