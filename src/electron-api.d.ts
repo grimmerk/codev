@@ -576,6 +576,8 @@ interface IElectronAPI {
   onFolderSelected: (callback: IpcCallback) => void;
   onWorkingFolderIterated: (callback: IpcCallback) => void;
   onFocusWindow: (callback: IpcCallback) => void;
+  /** The person asked for the window (a shortcut, the Dock, the tray), hidden or behind others. */
+  onSwitcherOpened: (callback: IpcCallback) => void;
   onSwitchToTerminal: (callback: IpcCallback) => void;
   /** A switch or launch script was killed by its timeout: text for the banner. */
   onSwitchNotice: (callback: IpcCallback) => void;

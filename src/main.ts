@@ -58,6 +58,7 @@ import {
   sessionTitleOf,
 } from './claude-session-utility';
 import { NotchPill, type PillSession } from './notch-pill-window';
+import { createActivationGuard, pillAddonDeps } from './pill-no-activate';
 import { PermissionBroker } from './permission-approval';
 import {
   installPermissionHook,
@@ -103,6 +104,8 @@ import {
 } from './session-auto-backup';
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
+import { createRegistrationReader } from './answered-registrations';
+import { AnsweredStatuses } from './answered-status';
 import { mergeTermStatus } from './program-status';
 import { pidAlive, TermProgramStatus } from './term-program-status';
 import {
@@ -210,7 +213,10 @@ if (!gotInstanceLock) {
     // window exists before that, but its first API calls would fail, so a
     // relaunch during startup shows nothing (normal mode shows the window
     // once startup is done anyway).
-    if (tray) showSwitcherWindow();
+    if (!tray) return;
+    const window = getSwitcherWindow();
+    if (window && window.isVisible() && !window.isFocused()) tellSwitcherOpened(window);
+    showSwitcherWindow();
   });
 }
 let lastUpdateStatus: Record<string, string> | null = null;
@@ -344,6 +350,18 @@ const saveSwitcherBounds = (window: BrowserWindow) => {
   }, 400);
 };
 
+/**
+ * The person asked for the window: a shortcut, the Dock icon, the tray, a
+ * second launch. The Sessions tab then starts in the scope Settings names
+ * (sessions-open-scope.ts). The page cannot see this by itself: in Normal
+ * mode the window mostly waits behind others, still visible, and bringing it
+ * forward looks there like a click on it or ⌘-Tab, which must keep the scope.
+ * Sent before the window shows, so the right rows are there at once. A page
+ * still loading misses it and needs none: it starts in that scope.
+ */
+const tellSwitcherOpened = (window: BrowserWindow) =>
+  window.webContents.send('switcher-opened');
+
 // ref: https://blog.logrocket.com/building-a-menu-bar-application-with-electron-and-react/
 // NOTE: setVisibleOnAllWorkspaces is needed ?
 const showSwitcherWindow = () => {
@@ -360,6 +378,8 @@ const showSwitcherWindow = () => {
   } else {
     window.setResizable(true);
   }
+  // Not when it is on screen already: a drag ends here too ('move').
+  if (!window.isVisible() || window.isMinimized()) tellSwitcherOpened(window);
   const target = window;
   const reveal = () => {
     if (target.isDestroyed()) return;
@@ -559,7 +579,12 @@ setSwitchKilledListener((message, opts) => {
   }
 });
 
+/** When the switcher last got the focus, and how long after it a Dock click may report itself. */
+let switcherFocusedAt = 0;
+const DOCK_FOCUS_MS = 500;
+
 const onFocus = (event: any) => {
+  switcherFocusedAt = Date.now();
   // Don't invalidate session cache on every focus - cache has 5s TTL
   const window = getSwitcherWindow();
   if (window) {
@@ -785,6 +810,8 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
 
   window.on('blur', onBlur);
   window.on('focus', onFocus);
+  // Back from the Dock, minimized until now.
+  window.on('restore', () => tellSwitcherOpened(window));
 
   // mainWindow.on('close', function (event) {
   //   console.log("mainWindow close");
@@ -864,6 +891,12 @@ app.on('activate', async () => {
   const window = getSwitcherWindow();
   if (window && !window.isVisible()) {
     showSwitcherWindow();
+  } else if (
+    window &&
+    // A Dock click focuses the window first and reports itself after.
+    (!window.isFocused() || Date.now() - switcherFocusedAt < DOCK_FOCUS_MS)
+  ) {
+    tellSwitcherOpened(window);
   }
 });
 
@@ -1492,6 +1525,7 @@ const trayToggleEvtHandler = async () => {
           if (isDebug) {
             console.log('is visible but unfocused, bringing to front');
           }
+          tellSwitcherOpened(window);
           if (appMode === 'normal') {
             app.focus({ steal: true });
           }
@@ -1924,6 +1958,7 @@ const trayToggleEvtHandler = async () => {
             app.focus({ steal: true });
           }
           leaveTerminalTab(window);
+          tellSwitcherOpened(window);
           window.show();
           window.focus();
         }
@@ -2377,6 +2412,7 @@ const trayToggleEvtHandler = async () => {
         app.focus({ steal: true });
       }
       openPalette(window, false);
+      tellSwitcherOpened(window);
       window.show();
       window.focus();
       return;
@@ -2719,8 +2755,39 @@ const termProgramStatus = new TermProgramStatus({
   now: () => Date.now(),
 });
 
-const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> =>
-  mergeTermStatus(hookStatuses, termProgramStatus.current());
+// A permission request that was answered, in the pill or in the terminal,
+// stops counting as "needs you" then, not when the approved tool finishes
+// (src/answered-status.ts). A view: the status files are never written.
+const answeredStatuses = new AnsweredStatuses({
+  now: () => Date.now(),
+  registrations: createRegistrationReader({
+    accounts: getScannableAccounts,
+    isAlive: pidAlive,
+    now: () => Date.now(),
+  }),
+  isPending: (id) => permissionBroker.list().some((p) => p.request.sessionId === id),
+});
+
+/** While a running session waits, how often to look whether it was answered. */
+const ANSWERED_CHECK_MS = 1000;
+let answeredTimer: ReturnType<typeof setTimeout> | null = null;
+const watchForAnswer = () => {
+  if (answeredTimer || !answeredStatuses.watching) return;
+  answeredTimer = setTimeout(() => {
+    answeredTimer = null;
+    if (answeredStatuses.recheck()) {
+      pushTermStatusChange().catch((err) => console.error('[session-status]', err));
+    }
+    watchForAnswer();
+  }, ANSWERED_CHECK_MS);
+};
+
+/** The hook statuses as shown everywhere: answered requests and the Term tab's record laid over them. */
+const withTermStatus = (hookStatuses: Record<string, any>): Record<string, any> => {
+  const settled = answeredStatuses.apply(hookStatuses);
+  watchForAnswer();
+  return mergeTermStatus(settled, termProgramStatus.current());
+};
 
 // Notch pill (issue #118, Settings → Sessions, off by default): a small pill
 // at the top of the screen while a running session needs the user. It reads
@@ -2756,12 +2823,17 @@ const notchPill = new NotchPill({
   preload: SWITCHER_WINDOW_PRELOAD_WEBPACK_ENTRY,
   title: instanceTitle('CodeV Notch Pill', INSTANCE_NAME),
   liveSessions: notchPillLiveSessions,
+  preventActivation: createActivationGuard(pillAddonDeps(app.isPackaged, app.getAppPath())),
   // The Sessions tab's own switch path, for a running session.
   open: (s, title) =>
     void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
   decide: (id, sessionId, nonce, behavior) => {
     const result = permissionBroker.decide(id, sessionId, nonce, behavior);
     console.log(`[permission] ${behavior} from the pill: ${result}`);
+    if (result !== 'applied') return;
+    // Answered: the pill, the dot and is:waiting let go of it now.
+    answeredStatuses.noteAnswered(sessionId as string);
+    pushTermStatusChange().catch((err) => console.error('[session-status]', err));
   },
 });
 
@@ -2861,6 +2933,7 @@ ipcMain.on('notch-pill-open-request', (_event, sessionId: unknown) =>
 
 /** The statuses the dots are drawn from: to the Sessions tab and the pill. */
 const publishStatuses = (statuses: Record<string, any>) => {
+  answeredStatuses.notePublished();
   switcherWindow?.webContents.send('session-statuses-updated', statuses);
   notchPill.update(statuses);
   // A session that moved past its prompt was answered in the terminal.
@@ -2902,8 +2975,9 @@ ipcMain.on('notch-pill-open', (_event, sessionId: unknown) => notchPill.open(ses
 ipcMain.on('notch-pill-interactive', (_event, on: unknown) => notchPill.setInteractive(on));
 
 /**
- * Push the statuses after a Term-tab report. With Session Status off there
- * are no dots at all, the program-reported one included.
+ * Push the statuses after a Term-tab report or an answered request. With
+ * Session Status off there are no dots at all, the program-reported one
+ * included.
  */
 const pushTermStatusChange = async () => {
   if ((await settings.get('session-status-hooks')) === false) return;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TranscriptItem } from '../transcript-pages';
-import { cutPrompt, foldToolRuns, landingScroll, lastTurn, toolRunSummary, trimOldest } from './panel-view';
+import { cutPrompt, foldToolRuns, isReply, landingScroll, lastTurn, toolRunSummary, trimOldest } from './panel-view';
 
 const text = (kind: 'user' | 'assistant', id: string): TranscriptItem => ({ kind, id, timestamp: '', text: id });
 const tool = (id: string, name = 'Bash'): TranscriptItem => ({
@@ -14,7 +14,15 @@ const tool = (id: string, name = 'Bash'): TranscriptItem => ({
   toolUseId: `use-${id}`,
 });
 
+const interim = (id: string): TranscriptItem => ({ ...text('assistant', id), interim: true }) as TranscriptItem;
+const question = (id: string): TranscriptItem => ({ kind: 'question', id, timestamp: '', questions: [], toolUseId: `use-${id}` });
+
 describe('foldToolRuns', () => {
+  it('a progress message ends a run, so each run stands under what was said about it', () => {
+    const items = [tool('1:0'), tool('2:0'), interim('3:0'), tool('4:0'), tool('5:0'), question('6:0')];
+    expect(foldToolRuns(items).map((r) => r.kind)).toEqual(['tools', 'item', 'tools', 'item']);
+  });
+
   it('folds two or more calls in a row, keeps a lone one, and loses nothing', () => {
     const items = [text('user', '0:t'), tool('1:0'), tool('2:0'), text('assistant', '3:t'), tool('4:0'), text('assistant', '5:t')];
     const rows = foldToolRuns(items);
@@ -56,6 +64,14 @@ describe('trimOldest', () => {
   });
 });
 
+describe('a question', () => {
+  it('keeps its answer when older turns are dropped: without it, it would ask again', () => {
+    const answered = { text: '', isError: false, answers: { q: 'a' } };
+    const cut = trimOldest([text('user', '0:t'), question('5:0'), text('assistant', '9:t')], { 'use-5:0': answered }, 2)!;
+    expect(cut.results).toEqual({ 'use-5:0': answered });
+  });
+});
+
 describe('landingScroll', () => {
   const base = { viewport: 300, content: 2000, promptTop: 900, replyTop: 950, working: false };
 
@@ -79,6 +95,12 @@ describe('lastTurn', () => {
     expect(lastTurn(turn)).toEqual({ promptId: '0:t', replyId: '3:t' });
     expect(lastTurn([...turn, text('user', '4:t')])).toEqual({ promptId: '4:t', replyId: null });
     expect(lastTurn([tool('2:0'), text('assistant', '3:t')])).toEqual({ promptId: null, replyId: '3:t' });
+  });
+
+  it('a progress message is not the reply, here and for "New reply"', () => {
+    expect(lastTurn([text('user', '0:t'), text('assistant', '1:t'), tool('2:0'), interim('3:0')]).replyId).toBe('1:t');
+    expect(lastTurn([text('user', '0:t'), interim('1:0'), tool('2:0')])).toEqual({ promptId: '0:t', replyId: null });
+    expect([text('assistant', '1:t'), interim('2:0'), text('user', '3:t'), tool('4:0')].map(isReply)).toEqual([true, false, false, false]);
   });
 });
 

@@ -3,12 +3,15 @@
 // chip and `is:live`).
 //
 // All is the default and changes nothing. With Running only, the live
-// scope is applied each time the window shows on the Sessions tab and each
-// time the Sessions tab is entered; the chip still widens it to every
-// session until the next open. The last scope used is NOT remembered: the
-// setting alone says what an open shows, so there is one rule to learn.
-// A saved list being viewed is left as it is — it is a scope too, and one
-// someone is working through (switcher-ui.tsx, the focus handler).
+// scope is applied each time the window is asked for on the Sessions tab (a
+// shortcut, the Dock icon, the tray: hidden or only behind other windows),
+// each time the tab is entered, when a saved list is left, and at once when
+// the setting is chosen. The chip still widens it to every session until the
+// next of these; a click on the window and ⌘-Tab are not among them. The
+// last scope used is NOT remembered: the setting alone says what an open
+// shows, so there is one rule to learn. A saved list being viewed is left as
+// it is — it is a scope too, and one someone is working through
+// (register-listeners.ts, the focus handler).
 //
 // With All, an open undoes only a live scope this setting put there (it
 // was switched from Running only meanwhile); a live scope turned on with

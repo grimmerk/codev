@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { COOKIE_NAME, cookieValueFor } from './auth';
 import {
-  clipMessage,
   createRateLimiter,
   MAX_BODY_BYTES,
   REPLY_LIMIT,
   RemoteServerDeps,
+  RemoteTranscript,
   startRemoteServer,
 } from './server';
 
@@ -40,7 +40,7 @@ const setup = async (over: Partial<RemoteServerDeps> = {}) => {
       account: '',
       live: true,
       status: null,
-      messages: [{ role: 'user' as const, timestamp: '', text: 'x'.repeat(9000) }].slice(0, limit),
+      items: [{ id: '0:0', kind: 'progress' as const, text: 'reading' }].slice(0, limit),
       hasMore: false,
     })),
     reply: vi.fn(async () => ({ ok: true, via: 'test', message: 'delivered' })),
@@ -157,15 +157,28 @@ describe('remote server', () => {
     expect(js.body).not.toContain('innerHTML');
   });
 
-  it('validates the session id and clips long messages', async () => {
-    const { deps, port } = await setup();
+  it('validates the session id, and answers a known key with a few bytes', async () => {
+    const base: RemoteTranscript = {
+      title: 't', project: 'p', account: '', live: true, status: null, hasMore: false,
+      items: [{ id: '0:0', kind: 'progress', text: 'reading' }],
+    };
+    let answer = base;
+    const { deps, port } = await setup({ readSession: vi.fn(async () => answer) });
     expect((await call(port, '/api/session?id=../../etc')).status).toBe(400);
     expect(deps.readSession).not.toHaveBeenCalled();
     const r = await call(port, `/api/session?id=${ID}&limit=99999`);
     expect(deps.readSession).toHaveBeenCalledWith(ID, 400);
-    const m = JSON.parse(r.body).messages[0];
-    expect(m.text.length).toBe(8000);
-    expect(m.truncated).toBe(true);
+    const first = JSON.parse(r.body);
+    expect(first.items[0].text).toBe('reading');
+    const again = await call(port, `/api/session?id=${ID}&have=${first.key}`);
+    expect(JSON.parse(again.body)).toEqual({ unchanged: true, key: first.key });
+    // One more item, or only another status, is a change.
+    for (const next of [{ ...base, items: [...base.items, { id: '9:0', kind: 'progress', text: 'x' }] }, { ...base, status: 'working' }]) {
+      answer = next as RemoteTranscript;
+      const changed = JSON.parse((await call(port, `/api/session?id=${ID}&have=${first.key}`)).body);
+      expect(changed.unchanged).toBeUndefined();
+      expect(changed.key).not.toBe(first.key);
+    }
   });
 
   it('404s an unknown session', async () => {
@@ -272,13 +285,6 @@ describe('createRateLimiter', () => {
     const allow = createRateLimiter(2, 1000);
     expect([allow(0), allow(10), allow(20)]).toEqual([true, true, false]);
     expect(allow(1001)).toBe(true);
-  });
-});
-
-describe('clipMessage', () => {
-  it('leaves short messages alone', () => {
-    const m = { role: 'user' as const, timestamp: '', text: 'hi' };
-    expect(clipMessage(m)).toBe(m);
   });
 });
 

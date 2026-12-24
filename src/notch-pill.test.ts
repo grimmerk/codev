@@ -4,6 +4,7 @@ import {
   attentionEntries,
   BUILT_IN_SAFE_TOP,
   clampText,
+  createHoverReport,
   type DisplayLike,
   looksNotched,
   MAX_PILL_ITEMS,
@@ -228,5 +229,27 @@ describe('display choice and position', () => {
   it('never makes the window wider than the display', () => {
     const tiny = { ...external, bounds: { ...external.bounds, width: 300 } };
     expect(pillBounds(tiny, { width: 380, height: 200 }).width).toBe(300);
+  });
+});
+
+describe('createHoverReport', () => {
+  it('reports once when the pointer comes and once when it leaves', () => {
+    const seen: boolean[] = [];
+    const hover = createHoverReport((over) => seen.push(over));
+    hover.move();
+    hover.move();
+    hover.leave();
+    hover.leave();
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('reports the next card too when the window was hidden under the pointer', () => {
+    // Allow hides the window: no `mouseleave`, then the next card's first move.
+    const seen: boolean[] = [];
+    const hover = createHoverReport((over) => seen.push(over));
+    hover.move();
+    hover.hidden();
+    hover.move();
+    expect(seen).toEqual([true, true]);
   });
 });

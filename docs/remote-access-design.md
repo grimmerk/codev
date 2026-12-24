@@ -6,7 +6,7 @@ Status: shipped behind a Settings toggle, **off by default**. Code: `src/remote-
 
 1. [What it is](#1-what-it-is)
 2. [Architecture](#2-architecture) — diagram D1
-3. [What is exposed](#3-what-is-exposed) — and [replying](#replying), diagram D3
+3. [What is exposed](#3-what-is-exposed) — with [conversation items](#conversation-items) and [replying](#replying), diagram D3
 4. [Threat model](#4-threat-model)
 5. [Authentication](#5-authentication) — diagram D2
 6. [Tailscale Serve handling](#6-tailscale-serve-handling)
@@ -53,6 +53,7 @@ Files:
 | `src/remote-access/server.ts` | `http` server, binds `127.0.0.1` only; routes; security headers; body limit; reply rate limit |
 | `src/remote-access/auth.ts` | `authorize()` — runs before every route ([§5](#5-authentication)) |
 | `src/remote-access/page.ts` | The page: HTML shell, CSS, script (plain DOM, no framework) |
+| `src/remote-access/phone-items.ts` | One session's conversation as small items, and the reader that polls use |
 | `src/remote-access/session-rows.ts` | Shapes the list rows (pure) |
 | `src/remote-access/main-wiring.ts` | Fills the server with the Sessions tab's own producers; registers the Settings IPC |
 | `src/remote-access/controller.ts` | Turns it on/off: server, Serve entry, config |
@@ -61,7 +62,7 @@ Files:
 | `src/remote-access/reply-adapter.ts` | The one place the reply box calls: maps the request to `deliverReply` ([Replying](#replying)) |
 | `src/RemoteAccessSettings.tsx` | Settings → Remote |
 
-Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), `readAllStatuses` (the status hooks), `getSessionIdentity` and `readLastMessages` (the transcript reader of `codev session view`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
+Data comes from the same functions the Sessions tab's IPC handlers call — `readClaudeSessions`, `searchClaudeSessions`, `loadSessionEnrichment` (titles), `collectLiveSessions` (the `ps` join), `readAllStatuses` (the status hooks), `getSessionIdentity` and `readTranscriptPage` (the reader of the `⌘O` conversation view, made small by `src/remote-access/phone-items.ts`) — so the remote list and the app agree. Two costs are throttled because a phone polls: the `ps` join is reused for 8 s and never waited for once a report exists (measured 1.3–2.3 s per join with 50 running sessions), and the enrichment scan (which greps changed transcripts) runs at most every 30 s; the first request waits for it at most 1.5 s (a cold scan measured 18 s), so the first list may show first prompts instead of titles for one refresh.
 
 ## 3. What is exposed
 
@@ -71,10 +72,28 @@ To an authenticated request only:
 |---|---|
 | `GET /`, `/app.js`, `/app.css` | The page |
 | `GET /api/sessions?q=` | Up to 60 rows (plus every running session): title, last prompt (300 chars), project folder name, account label, running or not, hook status, last activity time |
-| `GET /api/session?id=&limit=` | The last `limit` (≤ 400) spoken messages of one session — user and assistant text only, no tool calls, tool results or thinking (the rules of `src/cli/session-transcript.ts`); each message clipped to 8,000 characters |
+| `GET /api/session?id=&limit=&have=` | The last `limit` (60, ≤ 400) items of one session ([Conversation items](#conversation-items)) and a `key` for them; `{unchanged: true}` when `have` is that key |
 | `POST /api/reply` | Hands `{id, text, confirm?, state?}` to the reply adapter; `confirm` is absent, `"busy"` with `state` (the `confirmKey` CodeV answered with) or `"resume"` (anything else is a 400); JSON only, 16 KB body, 8,000 characters, 10 per minute, a confirming request included |
 
-Not exposed: project paths, transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
+Not exposed: tool results, tool inputs beyond the one-line summary, file contents, diffs, thinking, project paths (a file or search tool shows only the file's name or the pattern; a shell command, another tool's summary or a message can still contain a path), transcript paths, resume commands, process ids, settings, anything outside Claude Code sessions. There is no way to switch terminals or change files. The one action is a reply (below): it types into the terminal a running session is in, or — after a second, explicit tap — resumes a stopped session in the terminal set in Settings → Sessions.
+
+### Conversation items
+
+What a record means is decided once for every view, in `src/cli/transcript-record.ts` ([session-detail-view-design.md](session-detail-view-design.md) § What the view shows). `phone-items.ts` turns the same items into a small form:
+
+| Item | On the phone |
+|---|---|
+| Message (also one typed while Claude was working, marked so) | text, clipped to 8,000 characters |
+| Progress message | quiet text, up to 1,000 characters |
+| Tool calls in a row | one line, "7 tool calls · Bash ×4, Edit ×3"; tap for the newest 30, one line each (tool name and the command, file name or pattern, 160 characters) |
+| Question with options | header, question, options with descriptions, and the ✓ once answered. Showing only |
+| Slash command and its output | the command (up to 1,000 characters), and the output's first line |
+| Plugin, other session, background task, schedule | the sender and one line of 160 characters; the whole message stays on the Mac |
+| Recap | up to 1,000 characters |
+
+Under the items the page says "Working… <the newest call>" while a turn runs, or that the session waits for you. An open question is in the transcript only when a `PreToolUse` hook runs in that session (measured, same document, "When a question is in the transcript"); without one the page says only that the session waits for a permission prompt or a question.
+
+**The poll.** Every 4 s the page asks with the `key` it has. The key is a hash of the whole answer, so any new item, a status change or a grown tool run changes it, and an unchanged session answers 59 bytes. The file is not read when its size and time have not changed. Measured on 2026-12-23 on the ten largest real transcripts (152 to 276 MB), 60 items: 5 to 34 ms per read when the file grew (7 to 48 ms with a build running beside it), under 0.1 ms when it did not, 5 to 38 KB sent. At most the last 16 MB is read. The page redraws only the items that changed, so a text selection and an opened tool run survive a poll.
 
 ### Replying
 

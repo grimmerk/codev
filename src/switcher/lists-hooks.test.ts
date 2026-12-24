@@ -50,9 +50,14 @@ const answers = <T>() => {
 const store = new Map<string, string>();
 const windowEvents = new EventTarget();
 const documentEvents = new EventTarget();
+/** The window was asked for, as main says it. */
+let opened: (event: unknown) => void;
+const choose = (detail: string) =>
+  windowEvents.dispatchEvent(Object.assign(new Event(SESSIONS_OPEN_SCOPE_EVENT), { detail }));
 let pushLists: (event: unknown, r: any) => void;
 const unsubscribe = vi.fn();
 const api = {
+  onSwitcherOpened: (cb: any) => void (opened = cb),
   getLiveSessions: vi.fn(),
   getSessionLists: vi.fn(),
   onSessionListsUpdated: vi.fn((cb: typeof pushLists) => {
@@ -190,31 +195,62 @@ describe('useLiveScope', () => {
   it('the listeners set at mount follow a setting changed later', async () => {
     const h = await mount();
     expect(h.current.liveOnly).toBe(false);
-    windowEvents.dispatchEvent(
-      Object.assign(new Event(SESSIONS_OPEN_SCOPE_EVENT), { detail: 'live' }),
-    );
-    // Shown again, on another tab first: the scope is for Sessions only.
+    // Chosen on another tab, and opened there: the scope is for Sessions only.
     modeRef.current = 'projects';
-    await h.run(() =>
-      documentEvents.dispatchEvent(new Event('visibilitychange')),
-    );
+    await h.run(() => choose('live'));
+    await h.run(() => opened(null));
     expect(h.current.liveOnly).toBe(false);
     modeRef.current = 'sessions';
-    await h.run(() =>
-      documentEvents.dispatchEvent(new Event('visibilitychange')),
-    );
+    await h.run(() => opened(null));
+    expect(h.current.liveOnly).toBe(true);
+  });
+
+  it('choosing the setting shows it at once, both ways', async () => {
+    const h = await mount();
+    await h.run(() => choose('live'));
+    expect(h.current.liveOnly).toBe(true);
+    await h.run(() => choose('all'));
+    expect(h.current.liveOnly).toBe(false);
+  });
+
+  it('the chip holds until the window is asked for: a click on it or ⌘-Tab is not that', async () => {
+    const h = await mount();
+    await h.run(() => choose('live'));
+    await h.run(() => h.current.toggleLiveOnly());
+    expect(h.current.liveOnly).toBe(false);
+    // What those two look like in the page.
+    await h.run(() => {
+      windowEvents.dispatchEvent(new Event('focus'));
+      documentEvents.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(h.current.liveOnly).toBe(false);
+    await h.run(() => opened(null));
+    expect(h.current.liveOnly).toBe(true);
+  });
+
+  it('leaving a list goes back to the running sessions, or to all of them', async () => {
+    const h = await mount();
+    await h.run(() => h.current.openList('L'));
+    await h.run(() => h.current.closeList());
+    expect(h.current.liveOnly).toBe(false);
+    await h.run(() => choose('live'));
+    await h.run(() => h.current.openList('L'));
+    expect(h.current.liveOnly).toBe(false);
+    await h.run(() => h.current.closeList());
+    expect(h.current.liveOnly).toBe(true);
+    // Deleted elsewhere while on screen.
+    await h.run(() => h.current.openList('L'));
+    await h.run(() => pushLists(null, { lists: [] }));
+    expect(h.current.viewingListId).toBeNull();
     expect(h.current.liveOnly).toBe(true);
   });
 
   it('a list on screen now stays, though the listener is from the first render', async () => {
     const h = await mount();
-    windowEvents.dispatchEvent(
-      Object.assign(new Event(SESSIONS_OPEN_SCOPE_EVENT), { detail: 'live' }),
-    );
+    await h.run(() => choose('live'));
     await h.run(() => h.current.openList('L'));
-    await h.run(() =>
-      documentEvents.dispatchEvent(new Event('visibilitychange')),
-    );
+    await h.run(() => opened(null));
+    await h.run(() => choose('live'));
     expect(h.current.viewingListId).toBe('L');
     expect(h.current.liveOnly).toBe(false);
   });

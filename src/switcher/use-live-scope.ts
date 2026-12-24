@@ -6,7 +6,7 @@
  * (docs/refactor-split-plan.md, phase 5c). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import {
   openScopeChange,
@@ -25,6 +25,7 @@ export interface UseLiveScopeContext {
   setLiveOnly: Dispatch<SetStateAction<boolean>>;
   setViewingListId: Dispatch<SetStateAction<string | null>>;
   resetSelection: () => void;
+  viewingListId: string | null;
   viewingListIdRef: MutableRefObject<string | null>;
   mode: SwitcherMode;
   modeRef: MutableRefObject<SwitcherMode>;
@@ -70,6 +71,7 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
     setLiveOnly,
     setViewingListId,
     resetSelection,
+    viewingListId,
     viewingListIdRef,
     mode,
     modeRef,
@@ -133,20 +135,28 @@ export const useLiveScope = (ctx: UseLiveScopeContext) => {
   useEffect(() => {
     if (mode === 'sessions') applyOpenScope();
   }, [mode]);
+  // Leaving a saved list (✕, or the list was deleted) goes back to what an
+  // open shows, not to every session. Layout: no frame with the other rows.
+  const wasViewingRef = useRef(false);
+  useLayoutEffect(() => {
+    const left = wasViewingRef.current && viewingListId === null;
+    wasViewingRef.current = viewingListId !== null;
+    if (left) applyOpenScope();
+  }, [viewingListId]);
   useEffect(() => {
-    // The window showing again (⌃⌘R, the tray): hidden → visible.
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && modeRef.current === 'sessions') applyOpenScope();
+    const applyOnSessions = () => {
+      if (modeRef.current === 'sessions') applyOpenScope();
     };
+    // Main says when the window was asked for (`tellSwitcherOpened`). Not
+    // `visibilitychange`: a window behind others is visible all along, and one
+    // that was fully covered turns visible on a plain click or ⌘-Tab.
+    window.electronAPI.onSwitcherOpened(applyOnSessions);
     const onSetting = (e: Event) => {
       sessionsOpenScopeRef.current = (e as CustomEvent<SessionsOpenScope>).detail === 'live' ? 'live' : 'all';
+      applyOnSessions();
     };
-    document.addEventListener('visibilitychange', onVisible);
     window.addEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
-    };
+    return () => window.removeEventListener(SESSIONS_OPEN_SCOPE_EVENT, onSetting);
   }, []);
   return { refreshLiveReport, toggleLiveOnly, liveFromSettingRef };
 };

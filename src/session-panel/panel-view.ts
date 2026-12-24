@@ -69,7 +69,7 @@ export const trimOldest = (
   const kept = items.slice(cut);
   const keptResults: Record<string, ToolResultInfo> = {};
   for (const i of kept) {
-    if (i.kind === 'tool' && results[i.toolUseId]) keptResults[i.toolUseId] = results[i.toolUseId];
+    if ((i.kind === 'tool' || i.kind === 'question') && results[i.toolUseId]) keptResults[i.toolUseId] = results[i.toolUseId];
   }
   return { items: kept, results: keptResults, start: lineOffset(kept[0]) };
 };
@@ -95,6 +95,9 @@ export const landingScroll = (m: {
   return Math.max(0, (withPrompt ? m.promptTop! : m.replyTop) - 4);
 };
 
+/** Claude's answer, not a progress message between tool calls. */
+export const isReply = (item: TranscriptItem): boolean => item.kind === 'assistant' && !item.interim;
+
 /** The last reply, and the prompt it answers: what `landingScroll` measures. */
 export const lastTurn = (
   items: readonly TranscriptItem[],
@@ -102,7 +105,7 @@ export const lastTurn = (
   let replyId: string | null = null;
   for (let i = items.length - 1; i >= 0; i--) {
     const { kind, id } = items[i];
-    if (kind === 'assistant' && !replyId) replyId = id;
+    if (isReply(items[i]) && !replyId) replyId = id;
     if (kind === 'user') return { promptId: id, replyId };
   }
   return { promptId: null, replyId };
