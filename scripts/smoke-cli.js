@@ -166,6 +166,32 @@ try {
     );
   });
 
+  check('session suggest offers files and sessions, and names itself', () => {
+    fs.writeFileSync(path.join(project, 'hello.ts'), '');
+    const env = { CODEV_SUGGEST_DIR: path.join(home, 'suggest') };
+    const r = spawnSync(process.execPath, [bundle, 'session', 'suggest'], {
+      input: JSON.stringify({ query: '', cwd: project }),
+      encoding: 'utf-8',
+      env: { PATH: process.env.PATH, HOME: home, ...env },
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    const rows = r.stdout.trim().split('\n');
+    assert.strictEqual(rows[0], 'hello.ts');
+    // Built by the refresh, a process of the same bundle.
+    const ref = rows.find((l) => l.includes(ID_MAIN.slice(0, 8)));
+    assert.ok(ref, r.stdout);
+    assert.ok(fs.readFileSync(ref.replace(/^~/, home), 'utf-8').includes(ID_MAIN));
+    // The query may arrive after the program has started.
+    const late = spawnSync(
+      '/bin/sh',
+      ['-c', `(sleep 0.3; printf '%s' "$1") | "$2" "$3" session suggest`, 'sh', JSON.stringify({ query: 'hello', cwd: project }), process.execPath, bundle],
+      { encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: home, ...env } },
+    );
+    assert.strictEqual(late.stdout.trim(), 'hello.ts', late.stderr);
+    const { fileSuggestion } = json(run(['session', 'suggest', '--setting']));
+    assert.ok(fileSuggestion.command.includes(`'${bundle}' 'session' 'suggest'`), fileSuggestion.command);
+  });
+
   check('account list without a registry writes nothing', () => {
     const r = run(['account', 'list']);
     assert.strictEqual(r.code, 0, r.err);
