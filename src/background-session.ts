@@ -23,6 +23,7 @@
  */
 import { shellQuote } from './cli/shell-quote';
 import { matchesSessionId } from './cli/session-identity-fields';
+import { isLaunchTerminal } from './launch-terminals';
 
 /** The registration `kind` of a `claude --bg` session. */
 export const BACKGROUND_KIND = 'bg';
@@ -95,9 +96,9 @@ export const formatAttachCommand = (
     ? `CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude attach ${attachId}`
     : `env -u CLAUDE_CONFIG_DIR claude attach ${attachId}`;
 
-/** The launch terminals a new tab with a command can be opened in. */
+/** The launch terminals a new tab with a command can be opened in: all but VS Code and CodeV's own Term tab. */
 export const takesAttachCommand = (terminalApp: string): boolean =>
-  ['ghostty', 'terminal', 'iterm2', 'cmux'].includes(terminalApp);
+  isLaunchTerminal(terminalApp) && terminalApp !== 'vscode' && terminalApp !== 'codev';
 
 /**
  * Looking for a background session's viewer: its tab was brought forward,

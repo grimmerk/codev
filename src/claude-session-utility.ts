@@ -113,6 +113,7 @@ import {
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
   noteSwitchNotice,
+  switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
 
@@ -132,6 +133,8 @@ const reportSwitchMiss = (terminal: string): void => {
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
+import { drivenTerminal } from './terminals';
+import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
@@ -1328,6 +1331,12 @@ const switchToAttachViewer = async (
   if (viewer === 'unknown') return 'unreachable';
   if (viewer === 'none') return 'none';
   const { terminal } = await resolveSwitchTerminal(viewer.pid);
+  const driven = drivenTerminal(terminal);
+  if (driven) {
+    const { kind } = await driven.switchTo(viewer.pid);
+    console.log(`[openSession] attach viewer ${viewer.pid} in ${terminal}: ${kind}`);
+    return kind === 'switched' ? 'switched' : 'unreachable';
+  }
   const script =
     terminal === 'ghostty'
       ? buildGhosttySwitchScript(viewer.pid, undefined, 'tty-first', projectPath, false)
@@ -1609,6 +1618,11 @@ export const openSession = async (
     return;
   }
 
+  const driven = drivenTerminal(effectiveTerminal);
+  if (driven) {
+    return openSessionInDriven(driven, sessionId, projectPath, isActive, activePid, accountLabel, timing);
+  }
+
   switch (effectiveTerminal) {
     case 'vscode':
       // User selected VS Code as launch terminal — open project first, then resume
@@ -1795,6 +1809,21 @@ export const runCommandInTerminal = (
       );
     });
   };
+
+  const driven = drivenTerminal(terminalApp);
+  if (driven) {
+    // With the `cd`, so that a folder that is gone stops the command.
+    return driven.launch(projectPath, fullCommand).catch((err: Error & { killed?: boolean }) => {
+      console.error(`[runCommandInTerminal] ${terminalApp} error:`, err.message);
+      noteSwitchNotice(
+        err.killed
+          ? `${driven.label} did not confirm the new tab (${err.message}). The session may still be opening — check before trying again.`
+          : `${driven.label} could not open a tab: ${err.message}`,
+        { late: true },
+      );
+      throw err;
+    });
+  }
 
   switch (terminalApp) {
     case 'ghostty': {
@@ -3507,6 +3536,39 @@ export const openSessionInCmux = async (
     return runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, 'cmux').finally(
       () => timing?.exited(),
     );
+  }
+};
+
+/**
+ * Open a Claude Code session in a terminal CodeV drives through its CLI
+ * (terminals/driven-terminal.ts). A switch that did not reach the tab says
+ * so in a banner; like the other terminals it never offers a resume command
+ * for a running session (that would be a second writer of its transcript).
+ */
+const openSessionInDriven = async (
+  terminal: DrivenTerminal,
+  sessionId: string,
+  projectPath: string,
+  isActive: boolean,
+  activePid?: number,
+  accountLabel?: string,
+  timing?: SwitchTiming,
+): Promise<void> => {
+  const resumeCmd = isActive ? '' : buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+  timing?.mark('script');
+  timing?.set({ tool: 'driven-cli', branch: isActive ? null : 'new-tab' });
+  timing?.spawned();
+  try {
+    if (!isActive) {
+      return await runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, terminal.id);
+    }
+    const result = activePid
+      ? await terminal.switchTo(activePid)
+      : { kind: 'missed' as const, message: switchMissedMessage(terminal.label, null), late: undefined };
+    console.log(`[${terminal.id}] switch: pid=${activePid ?? 'none'} ${result.kind}`);
+    if (result.kind === 'missed') noteSwitchNotice(result.message, result.late && { late: true });
+  } finally {
+    timing?.exited();
   }
 };
 

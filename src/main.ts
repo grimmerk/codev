@@ -597,7 +597,7 @@ setSwitchKilledListener((message, opts) => {
     // stays as the fallback — `isSupported()` does not mean macOS lets the
     // notification through (an unsigned build, Focus, notifications off).
     if (opts?.late && Notification.isSupported()) {
-      new Notification({ title: 'Terminal script timed out', body: message, silent: true }).show();
+      new Notification({ title: 'Terminal: check the session', body: message, silent: true }).show();
     }
   }
 });
