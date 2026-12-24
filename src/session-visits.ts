@@ -21,7 +21,7 @@
  *  every 500 ms  stat the ttys of the running sessions
  *                  read, and not the tab known to be in front?
  *                      │ 700 ms later (a tab only passed is then behind you)
- *                      ▼
+ *                      ▼        ◄── also after CodeV itself switched
  *                ask the terminal for its front tab ──► a session's? note it
  * ```
  *
@@ -60,6 +60,12 @@ export interface VisitRecorder {
   look: () => Promise<void>;
   /** This tab is in front now (the key was pressed there). */
   note: (tty: string) => void;
+  /**
+   * CodeV itself has just switched to a tab: ask which one is in front, in a
+   * moment. Coming from CodeV's window, no tab loses the focus, and the new
+   * one may not read its terminal until you type or leave (seen under load).
+   */
+  switched: () => void;
 }
 
 export const createVisitRecorder = (deps: VisitDeps): VisitRecorder => {
@@ -124,5 +130,9 @@ export const createVisitRecorder = (deps: VisitDeps): VisitRecorder => {
     }
   };
 
-  return { visits: () => visits, look, note };
+  const switched = (): void => {
+    askAt = now() + SETTLE_MS;
+  };
+
+  return { visits: () => visits, look, note, switched };
 };

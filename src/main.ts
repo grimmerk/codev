@@ -569,6 +569,8 @@ const onBlur = (event: any) => {
 const pendingSwitchNotice = createPendingNotice();
 /** When ⌃⌘B last started a switch: it has no window, so a notice of that switch is a notification. */
 let windowlessSwitchAt = 0;
+/** Set once ⌃⌘B is in use: tells its record of visited tabs that CodeV switched. */
+let afterSwitch: (() => void) | null = null;
 const WINDOWLESS_SWITCH_MS = 15_000;
 setSwitchKilledListener((message, opts) => {
   const window = getSwitcherWindow();
@@ -2418,6 +2420,7 @@ const trayToggleEvtHandler = async () => {
   let visitTimer: ReturnType<typeof setInterval> | null = null;
   const startVisits = () => {
     visitTimer ??= setInterval(() => void visits.look(), LOOK_EVERY_MS);
+    afterSwitch = visits.switched;
   };
   if ((await settings.get(PREVIOUS_SESSION_USED)) === true) startVisits();
   let previousSessionRunning = false;
@@ -3712,7 +3715,10 @@ const handleOpenClaudeSession = async (
       timing,
       inTerminal,
     )
-      .then(() => timing?.settle(true))
+      .then(() => {
+        timing?.settle(true);
+        afterSwitch?.();
+      })
       .catch((err) => {
         timing?.settle(false);
         console.error('[open-claude-session] launch failed:', err);

@@ -33,6 +33,10 @@ const desk = () => {
       front = to;
       if (to) touch(to);
     },
+    /** Comes to the front without a read. */
+    jump: (to: string) => {
+      front = to;
+    },
     order: () => rec.visits().map((v) => v.tty),
   };
 };
@@ -67,6 +71,20 @@ describe('createVisitRecorder', () => {
     d.go('c');
     await d.run(500);
     d.go('b');
+    await d.run(3000);
+    expect(d.order()).toEqual(['a', 'b']);
+  });
+
+  it('sees a tab CodeV switched to, though nothing in it reads', async () => {
+    const d = desk();
+    await d.run(500);
+    await d.type('a', 3000);
+    d.go(null); // CodeV's window
+    await d.run(3000);
+    d.jump('b');
+    await d.run(3000);
+    expect(d.order()).toEqual(['a']);
+    d.rec.switched();
     await d.run(3000);
     expect(d.order()).toEqual(['a', 'b']);
   });
