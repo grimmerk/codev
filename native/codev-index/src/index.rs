@@ -697,7 +697,16 @@ fn index_file(
             added += 1;
         }
         if !links.is_empty() {
-            let timestamp = e.timestamp.clone().or_else(|| timestamp_of_line(line)).unwrap_or_default();
+            // The message's own time where there is one: a queued prompt was
+            // typed earlier than its line was written.
+            let timestamp = e
+                .message
+                .as_ref()
+                .map(|m| m.timestamp.clone())
+                .filter(|t| !t.is_empty())
+                .or_else(|| e.timestamp.clone())
+                .or_else(|| timestamp_of_line(line))
+                .unwrap_or_default();
             let role = link_role(line, &e);
             let mut doc = base(role, &timestamp);
             for l in &links {
@@ -754,22 +763,28 @@ fn links_allowed(e: &Extracted) -> bool {
         Some("user") => !e.is_meta || e.origin_kind.as_deref() == Some("peer"),
         Some("assistant") => !e.is_meta,
         Some("attachment") => e.attachment_type.as_deref() == Some("queued_command"),
+        // A slash command you typed, stored by Claude Code as its own record.
+        Some("system") => e.message.is_some(),
         _ => false,
     }
 }
 
 /// Where a link line came from (`links_allowed` lines only): `peer` for a
-/// message another session sent (directly, or queued), `other` for a queued
-/// task notification, and a prompt you queued is yours (`user`). Pure.
+/// message another session sent (directly, or queued), `user` for what you
+/// said (extract.rs decides), typed, queued or a command, and `other` for what
+/// anyone else put there: a task notification, a plugin, a schedule. Pure.
 fn link_role(line: &[u8], e: &Extracted) -> &'static str {
     let has = |n: &[u8]| memchr::memmem::find(line, n).is_some();
     match e.record_type.as_deref() {
         Some("user") if e.origin_kind.as_deref() == Some("peer") => "peer",
         Some("user") if has(b"\"type\":\"tool_result\"") => "tool_result",
-        Some("user") => "user",
-        Some("attachment") if e.attachment_mode.as_deref() == Some("task-notification") => "other",
-        Some("attachment") if e.attachment_origin_kind.as_deref() == Some("peer") => "peer",
-        Some("attachment") => "user",
+        Some("attachment")
+            if e.attachment_origin_kind.as_deref() == Some("peer")
+                && e.attachment_mode.as_deref() != Some("task-notification") =>
+        {
+            "peer"
+        }
+        Some("user" | "attachment" | "system") if e.message.is_some() => "user",
         Some("assistant") if has(b"\"type\":\"tool_use\"") => "tool_use",
         Some("assistant") => "assistant",
         _ => "other",
@@ -1925,6 +1940,44 @@ mod tests {
         assert_eq!(found, ["s1", "s3"]);
         assert_eq!(e.sessions("\"review flamingo\""), ["s3"]);
         assert!(e.sessions("command").is_empty());
+    }
+
+    #[test]
+    fn a_links_role_is_yours_only_for_what_you_said() {
+        let e = Env::new("link-roles");
+        let at = "2026-11-05T10:00:00.000Z";
+        let url = "https://example.com/role";
+        let rec = |v: Value| lines(&[v.to_string()]);
+        e.write("command", &rec(json!({"type":"system","subtype":"local_command","timestamp":at,
+            "content":format!("<command-name>/review</command-name><command-args>{url}</command-args>")})));
+        e.write("typed", &rec(json!({"type":"user","timestamp":at,"message":{"content":format!("see {url}")}})));
+        e.write("queued", &rec(json!({"type":"attachment","timestamp":at,"attachment":{"type":"queued_command",
+            "prompt":format!("see {url}"),"timestamp":"2026-11-05T09:00:00.000Z"}})));
+        e.write("plugin", &rec(json!({"type":"user","timestamp":at,"origin":{"kind":"plugin"},"message":{"content":format!("see {url}")}})));
+        e.write("schedule", &rec(json!({"type":"user","timestamp":at,"turnOrigin":"scheduled","message":{"content":format!("see {url}")}})));
+        e.write("output", &rec(json!({"type":"user","timestamp":at,"message":{"content":format!("<local-command-stdout>{url}</local-command-stdout>")}})));
+        e.update();
+        let found = e.link_search("", &["example.com/role"]);
+        let mut roles: Vec<(String, String, String)> = found["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let sn = &s["snippets"][0];
+                let text = |k: &str| sn[k].as_str().unwrap_or("").to_string();
+                (s["sessionId"].as_str().unwrap().to_string(), text("role"), text("timestamp"))
+            })
+            .collect();
+        roles.sort();
+        let want = [
+            ("command", "user", at),
+            ("output", "other", at),
+            ("plugin", "other", at),
+            ("queued", "user", "2026-11-05T09:00:00.000Z"),
+            ("schedule", "other", at),
+            ("typed", "user", at),
+        ];
+        assert_eq!(roles, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
     }
 
     #[test]

@@ -97,8 +97,8 @@ the line's byte offset (for a later "jump to the match") and the text (for snipp
 **The Rust port cannot drift from the TypeScript rule** because both run one fixture file,
 `native/codev-index/fixtures/extraction-cases.json` (94 cases: JS truthiness of the flags,
 duplicate keys, JavaScript's whitespace set for `trim`, a lone UTF-16 surrogate, CRLF, junk
-blocks…), in `cargo test` and in `vitest`. On the real corpus both produced the same 80,568
-messages and the same 65,594,557 bytes of text (§9).
+blocks…), in `cargo test` and in `vitest`. On the real corpus of 2026-12-10 both produced the
+same 80,568 messages and 65,594,557 bytes of text (§9); under the present rules see below.
 
 **The index and the views read the same messages (schema 8, 2026-12-24).** The views had learned
 to read more in `src/cli/transcript-record.ts`, and the index had not followed. Now it has:
@@ -397,7 +397,8 @@ indexes 2,348 / 31,764; spoken text it excludes (meta, harness wrappers, system 
 
 **What is indexed.** The conversation's lines are scanned for links — user and assistant records,
 their tool calls and tool results included — plus a prompt queued while Claude was busy (an
-`attachment` of type `queued_command`, which is what you typed), and a message another session
+`attachment` of type `queued_command`, which is what you typed), a slash command that Claude Code
+stored as a `system` record, and a message another session
 sent in: an `isMeta` user record, or a queued one, whose `origin.kind` is `peer` (a session is
 often handed its link that way). Every other record is left out: the loaded CLAUDE.md and memory
 (`instructions`, `nested_memory`), skill and tool listings, MCP instructions, the API request copy
@@ -430,8 +431,9 @@ matches the one session whose tool result returned it, the link documents fall f
    └─④─ any terms from ②, ③ or ③a ──▶ link document (links field; all ③a keys,
             ≤ 64 other keys, ≤ 64 written links), same session, path, offset and
             timestamp as the line, plus links_key (role + terms + message text);
-            role = user (a queued prompt too) / assistant / tool_use / tool_result /
-            peer (another session's message) / other (a queued task notification)
+            role = user (what you typed, queued or a command too) / assistant / tool_use /
+            tool_result / peer (another session's message) / other (a plugin's, a schedule's,
+            a task notification, command output)
 ```
 
 | Step | What it does | Where |

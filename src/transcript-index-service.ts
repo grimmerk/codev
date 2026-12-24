@@ -210,11 +210,15 @@ export const searchTranscriptIndex = (
           } catch {
             // keep the raw text
           }
-          if (/no index yet/.test(message)) {
+          const first = /no index yet/.test(message);
+          if (first || /index was built by schema/.test(message)) {
             // Searched before the first background build (it starts 20 s
-            // after launch): start it now rather than leave the user waiting.
+            // after launch), or before the first one after an update that
+            // changed the index: start it now rather than leave the user waiting.
             if (accountsForUpdate) void runTranscriptIndexUpdate(accountsForUpdate());
-            message = 'the index is being built for the first time — try again in a few seconds';
+            message = first
+              ? 'the index is being built for the first time — try again in a few seconds'
+              : 'the index is being built anew after an update — try again in a minute';
           }
           resolve({ ok: false, reason: 'error', message });
           return;

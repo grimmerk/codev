@@ -467,7 +467,8 @@ impl<'de> Visitor<'de> for AttachmentVisitor {
                 "commandMode" => a.command_mode = lenient(map.next_value()?),
                 "origin" => a.origin = lenient(map.next_value()?),
                 "timestamp" => a.timestamp = lenient(map.next_value()?),
-                "isMeta" => a.meta = lenient(map.next_value()?).is_some_and(|v| truthy(&v)),
+                // A value that will not decode (`1e400`) is a number to JS, and not zero.
+                "isMeta" => a.meta = lenient(map.next_value()?).map_or(true, |v| truthy(&v)),
                 "prompt" => a.prompt = map.next_value_seed(ContentSeed)?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
