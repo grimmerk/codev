@@ -7,6 +7,8 @@ import {
   branchedJobOriginalId,
   formatAttachCommand,
   isBackgroundKind,
+  VIEWER_OPEN_MS,
+  ViewerOpenGuard,
 } from './background-session';
 
 describe('isBackgroundKind', () => {
@@ -74,5 +76,20 @@ describe('backgroundSwitchMessage', () => {
     expect(backgroundSwitchMessage(true)).toMatch(/clipboard/);
     expect(backgroundSwitchMessage(false)).not.toMatch(/clipboard/);
     expect(backgroundSwitchMessage(false)).toMatch(/⌘↩/);
+  });
+});
+
+describe('ViewerOpenGuard', () => {
+  it('refuses a second open of one session until VIEWER_OPEN_MS passed or it was released', () => {
+    let now = 0;
+    const guard = new ViewerOpenGuard(() => now);
+    expect(guard.claim('a')).toBe(true);
+    now = VIEWER_OPEN_MS - 1;
+    expect(guard.claim('a')).toBe(false);
+    expect(guard.claim('b')).toBe(true);
+    now = VIEWER_OPEN_MS;
+    expect(guard.claim('a')).toBe(true);
+    guard.release('a');
+    expect(guard.claim('a')).toBe(true);
   });
 });

@@ -15,11 +15,14 @@
  *   `<local-command-stdout>`, `<local-command-caveat>`, `<bash-stdout>`,
  *   `<task-notification>`, or a whole `<system-reminder>`.
  *
- * So "text only" here means: string content and `text` blocks; nothing from
- * tool calls, tool results, thinking or images; no meta, sidechain or
- * compaction-summary records; no harness-written wrappers.
+ * What each record means is decided in `transcript-record.ts`, shared with the
+ * conversation view and the phone page. "Text only" here keeps what the user
+ * said (also while a turn ran), slash commands as one line, and the replies;
+ * not progress messages, other senders, tool traffic, thinking or images.
  */
 import * as fs from 'fs';
+
+import { mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export interface TranscriptMessage {
   role: 'user' | 'assistant';
@@ -28,51 +31,22 @@ export interface TranscriptMessage {
   text: string;
 }
 
-// A user "message" that is entirely one of these was written by the harness.
-const HARNESS_WRAPPERS =
-  /^\s*<(local-command-caveat|local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|task-notification)[\s>]/;
-
-const stripReminders = (text: string): string =>
-  text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
-
-const textOf = (content: unknown): string => {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter(
-      (b): b is { type: string; text: string } =>
-        !!b && b.type === 'text' && typeof b.text === 'string',
-    )
-    .map((b) => b.text)
-    .join('\n');
-};
-
 /** The spoken text of one parsed record, or null when it carries none. Pure. */
 export const messageFromRecord = (record: unknown): TranscriptMessage | null => {
-  if (!record || typeof record !== 'object') return null;
-  const r = record as Record<string, unknown>;
-  if (r.type !== 'user' && r.type !== 'assistant') return null;
-  if (r.isSidechain || r.isMeta || r.isCompactSummary) return null;
-  const message = r.message as { content?: unknown } | undefined;
-  if (!message || typeof message !== 'object') return null;
-  const raw = textOf(message.content);
-  if (r.type === 'user' && HARNESS_WRAPPERS.test(raw)) return null;
-  const text = stripReminders(raw);
-  if (!text) return null;
-  return {
-    role: r.type,
-    timestamp: typeof r.timestamp === 'string' ? r.timestamp : '',
-    text,
-  };
+  for (const p of piecesOfRecord(record)) {
+    if (p.type !== 'command' && (p.type !== 'said' || p.interim)) continue;
+    return {
+      role: p.type === 'said' ? p.role : 'user',
+      timestamp: timeOfRecord(record),
+      text: p.text,
+    };
+  }
+  return null;
 };
 
 /** One transcript line → a message, or null (malformed lines included). */
 export const messageFromLine = (line: string): TranscriptMessage | null => {
-  // Cheap reject before parsing: most lines are tool traffic, some of them
-  // megabytes long, and neither kind of block we want is in them.
-  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) {
-    return null;
-  }
+  if (!mayHavePieces(line)) return null;
   try {
     return messageFromRecord(JSON.parse(line));
   } catch {

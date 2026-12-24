@@ -222,8 +222,8 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
   const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
     if (!s || s.__liveOrphan) return;
-    // A background session: ⌘↩ attaches it in a new tab (↩ says why it
-    // cannot switch, and copies the same attach command).
+    // A background session: ⌘↩ always attaches it in a new tab (↩ goes to
+    // an open viewer first).
     const bgPid = backgroundPidOf(s);
     if (bgPid) {
       clearSessionSearchOnShowRef.current = true;

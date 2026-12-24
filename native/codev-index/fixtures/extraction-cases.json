@@ -170,7 +170,52 @@
       "role": "user",
       "timestamp": "2026-11-01T10:00:00.000Z",
       "text": "<command-name>/rename</command-name>"
+    },
+    "view": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "/rename"
     }
+  },
+  {
+    "name": "an interruption (indexed as the user's words)",
+    "line": "{\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]},\"type\":\"user\",\"isSidechain\":false,\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "[Request interrupted by user]"
+    },
+    "view": null
+  },
+  {
+    "name": "a slash command in a system record (not indexed yet)",
+    "line": "{\"type\":\"system\",\"subtype\":\"local_command\",\"content\":\"<command-name>/model</command-name>\",\"isSidechain\":false,\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null,
+    "view": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "/model"
+    }
+  },
+  {
+    "name": "typed while a turn ran (not indexed yet)",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"also check the tests\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null,
+    "view": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "also check the tests"
+    }
+  },
+  {
+    "name": "a plugin's message (indexed as the user's)",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"The notes plugin sent a message:\\nre-read the plan\"},\"origin\":{\"kind\":\"plugin\",\"name\":\"notes\"},\"turnOrigin\":\"system\",\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "The notes plugin sent a message:\nre-read the plan"
+    },
+    "view": null
   },
   {
     "name": "other record types",

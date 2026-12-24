@@ -99,7 +99,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           <span
             data-tip={
               (branchedFrom ? `${branchedJobHint(branchedFrom)}\n` : '') +
-              'Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer, ↩ copies the attach command · ⌘↩ attaches it in a new tab'
+              'Runs in the background (claude --bg). With a terminal badge beside it, a claude attach viewer is open there and ↩ switches to it; BG alone: no viewer is open, and ↩ opens one in a new tab · ⌘↩ always opens a new one'
             }
             style={{ color: branchedFrom ? STATE.pin.text : '#9ab', fontSize: FONT.xs, border: `1px solid ${branchedFrom ? STATE.warn.text : '#567'}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase' }}
           >

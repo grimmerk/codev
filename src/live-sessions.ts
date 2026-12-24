@@ -321,8 +321,7 @@ export const attachTargetOf = (args: string): string | null => {
  * resolves within its own account while this sees every account's sessions,
  * and a name changes with /rename — and the viewer's tab is where a switch
  * goes and where a reply is typed, so a wrong tie is worse than none. A
- * viewer attached by name is simply not tied (the row's ↩ copies the attach
- * command instead).
+ * viewer attached by name is simply not tied (the row's ↩ opens another).
  */
 export const backgroundForAttachTarget = <T extends { sessionId: string; attachId?: string }>(
   target: string,
@@ -330,6 +329,21 @@ export const backgroundForAttachTarget = <T extends { sessionId: string; attachI
 ): T | null => {
   const byId = candidates.filter((c) => c.attachId === target || c.sessionId === target);
   return byId.length === 1 ? byId[0] : null;
+};
+
+/**
+ * The open viewer of a background session: `none` only when the report holds
+ * the session and no viewer of it; `unknown` when the session itself is not
+ * in the report (its registration was unreadable at that moment), since then
+ * a viewer could not have been tied to it either.
+ */
+export const viewerOf = (
+  live: readonly LiveSession[],
+  sessionId: string,
+): NonNullable<LiveSession['viewer']> | 'none' | 'unknown' => {
+  const rows = live.filter((s) => s.sessionId === sessionId && s.background);
+  if (rows.length === 0) return 'unknown';
+  return rows.find((s) => s.viewer)?.viewer ?? 'none';
 };
 
 /**
