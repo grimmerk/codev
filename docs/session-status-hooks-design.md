@@ -180,9 +180,26 @@ The rules, for a session whose file says `needs-attention`:
 | The registration has no status (an older Claude Code), or the session runs in VS Code or Claude Desktop | the file decides, as before, plus the pill's own click |
 | Two registrations name the session (a reply's hidden `claude --resume` registers itself for about 3 s) | one that says `waiting` decides |
 
-In doubt the request stays shown: a pill that stays too long is a nuisance, a pill that hides an open prompt is a failure. While a running session waits, its registration is read once a second (`src/answered-registrations.ts`): only that session's file, with a scan of all of them every 10 s, because a full scan took 19 ms at the median on a loaded machine (34 files). Nothing is read when nothing waits.
+In doubt the request stays shown: a pill that stays too long is a nuisance, a pill that hides an open prompt is a failure. While a running session waits, its registration is read once a second (`src/answered-registrations.ts`): only that session's file, with a scan of all of them every 10 s, because a full scan took 19 ms at the median on a loaded machine (34 files). Nothing is read while every session is idle; a working session is read too ("Dialogs that no hook reports", below).
 
 Known limits: the remote page (phone) and `codev session` still read the files as they are. A main-thread `Stop` while a background subagent's request is open writes `idle` over its `needs-attention`, so that request leaves the pill although the registration still says `waiting`; this is older than the view, which only ever clears.
+
+
+### Dialogs that no hook reports
+
+A tool can draw its own dialog, with no `PermissionRequest`: computer use asks for access or for full control that way. The hook file then says `working` for as long as the dialog is open, so there was no orange dot and no pill.
+
+The registration (`sessions/<pid>.json`) knows it. Measured on Claude Code 2.1.358, it says `status: "waiting"` with one of these `waitingFor` values (the first two seen live, the others only read in the program): `input needed` (a permission prompt, a question, a mod's `$.ui.ask`), `dialog open`, `sandbox request`, `goal proposal`.
+
+**The rule** (`AnsweredStatuses`, the same view as "Answered"): a session whose hook file says `working` while its registration has said `waiting` for 2 seconds is shown as waiting, with the line "Asks something in the terminal". It stops at the answer, when the registration says `busy` again.
+
+- **An idle session that says `waiting` is not shown.** The registration says `dialog open` also when you open `/config`, `/permissions` or `/help` in an idle session yourself (measured), so `waitingFor` cannot tell the two apart; whether a turn is running can. If you open such a dialog while a turn runs, the session is shown until you close it.
+- **An ordinary idle prompt is not `waiting`.** Its registration says `idle` or `shell`.
+- **2 seconds** so that a dialog answered at once does not flash.
+- **Cost.** While at least one session works, CodeV reads the registrations of the working and waiting sessions once a second, and looks for new pids every 10 seconds. Measured on a machine with 21 registrations in two accounts at a load of 25: 0.3 ms for 3 sessions, 1.1 ms for 8, 4.5 ms for all 21; a scan for new pids 1.2 to 4.2 ms (medians). Nothing is read while every session is idle.
+- **There is no Allow or Deny**, because no request reaches CodeV: click the pill to go to the session.
+
+**Still not seen:** a session without a status file (hooks off, or no event since it started); VS Code and Claude Desktop sessions, whose registration is not known to be right; the dialogs of a Claude Code version that does not write the field. That computer use's own dialogs say `waiting` is what the program's code suggests (`dialog open` is its word for a dialog a tool draws); it was not tried, because that would have asked for control of the user's Mac.
 
 ### Deny and Esc (`Interrupt`)
 
@@ -423,7 +440,7 @@ CodeV's shell has no OSC 133 prompt marks, so the spec's "next shell prompt" rul
 
 **While the Term tab's program has a live, bound record, the record wins for that one session, whatever the hook file says and however fresh it is.** Every other session, and this one once the record is gone, is decided by the hooks exactly as before.
 
-Why the program and not the fresher of the two: the program states what it is doing. A hook is an inference from the events Claude Code happens to fire a hook for. No hook fires when a turn is interrupted, when `AskUserQuestion` waits for an answer, or at the context-limit prompt (#110), and those are exactly the moments where the hook file goes stale. Two consequences:
+Why the program and not the fresher of the two: the program states what it is doing. A hook is an inference from the events Claude Code happens to fire a hook for. No hook fires when a tool opens a dialog of its own or at the context-limit prompt (#110) (this text once also named `AskUserQuestion` and an interrupted turn; both fire one now: `PermissionRequest` on 2.1.357, `Interrupt` since 2.1.335), and those are exactly the moments where the hook file goes stale. Two consequences:
 
 - A program-reported `working` is never turned green by the 10-minute stale-working rule. The protocol has no heartbeat, and the spec says a terminal must not require one.
 - States map to dots as follows: `working` → working; `idle` and `done` → idle; `blocked` and `error` → needs attention.
@@ -477,7 +494,16 @@ So it is not only the first click after the pill appears. The "0 of 16" noted on
 
 **Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill always goes on the main display (the one with the menu bar, `screen.getPrimaryDisplay()`), and is drawn notch-style when that display is a built-in one whose menu bar is 30 pt or taller; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Until grimmerk/codev#245 it preferred a notched built-in display even when an external monitor was main, which put it on the screen the user was not looking at; now a notched built-in display gets the pill only while it is the main display. (Measured before that change in a test instance on a 16-inch MacBook Pro, built-in 1710 × 1107 at the left of a 4K main display: the window landed centred on the built-in display at y = 157, right under its 38 pt menu bar — the placement maths is unchanged, only the choice of display.)
 
-**When an answered session leaves the pill.** At the answer, not when the approved tool has finished: see "Answered". **Known limit (inherited from the hooks).** A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+**When an answered session leaves the pill.** At the answer, not when the approved tool has finished: see "Answered". **Known limit until 2026-12-24, no longer true.** This text said that a session blocked on an `AskUserQuestion` in another terminal fires no hook. Measured on Claude Code 2.1.357 and 2.1.358, in terminal and background sessions: it fires `PermissionRequest`, and so does a dialog that a mod opens with `$.ui.ask` (it reaches the hooks as an `AskUserQuestion`). What still fires no hook is a dialog that a tool draws itself: see "Dialogs that no hook reports". Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+
+**While CodeV is hidden.** Computer use hides every other app while it works (its code has `hideBeforeAction`, `onAppsHidden` and an auto-unhide at the end), and CodeV's windows go with CodeV. Measured on macOS 27 with the real window class in a small test app, `app.hide()` standing in for computer use:
+
+| | Before | With `canHide = NO` |
+|---|---|---|
+| The pill is up, then the app is hidden | the pill disappears, and stays away for as long as the app is hidden: main believes that it is still shown | the pill stays |
+| The app is hidden, then a session asks | the pill appears, and **every other CodeV window comes back on screen with it** | only the pill appears; the app stays hidden |
+
+`NSWindow.canHide` is public AppKit API that Electron does not offer, so the pill's native addon sets it (`keepWhenHidden`, on every macOS version; the private call for clicks stays limited to macOS 27 and later). The Mac App Store build has no addon and keeps the old behaviour.
 
 **Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/pill-no-activate.ts` + `native/pill-no-activate/` (clicks that do not activate CodeV on macOS 27), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
 

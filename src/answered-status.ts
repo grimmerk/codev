@@ -19,6 +19,15 @@
  * over the statuses once, so the pill, the Sessions dots, `is:waiting` and
  * the request cards read the same answer.
  *
+ * The second signal also works the other way round: a dialog that no hook
+ * reports. A tool can draw its own (computer use asks for access or full
+ * control that way), and Claude Code opens some itself (a sandbox request);
+ * then the hook file still says `working` while the registration says
+ * `waiting`. Such a session is shown as waiting too, after ASK_DELAY_MS. An
+ * idle session that says `waiting` is not: there the user has just opened
+ * /config or /model in the terminal (measured on 2.1.358: `waitingFor` is
+ * `dialog open` for those as well, so the field cannot tell the two apart).
+ *
  * When in doubt the request stays shown: a pill that stays too long is a
  * nuisance, a pill that leaves an open prompt unnoticed is a failure.
  *
@@ -50,6 +59,12 @@ export const LATE_HOOK_MS = 5_000;
 
 /** An answer is forgotten this long after it, once no hook entry waits: no late one can still come. */
 const ANSWER_KEPT_MS = 2 * LATE_HOOK_MS;
+
+/** A dialog no hook reported is shown after this long: one answered at once must not flash. */
+export const ASK_DELAY_MS = 2_000;
+
+/** The line under such a session in the pill's list: CodeV knows no more. */
+export const ASKS_IN_TERMINAL = 'Asks something in the terminal';
 
 interface HookEntry {
   status?: unknown;
@@ -111,9 +126,9 @@ export class AnsweredStatuses {
 
   /**
    * After the last `apply`: is there a reason to `recheck` soon? A running
-   * session still waits, or a read (`get-session-statuses`) saw an answer
-   * that was not published yet. False when nothing waits, and for a status
-   * file whose session is gone.
+   * session still waits, or works and may open a dialog, or a read (`get-session-statuses`) saw an answer
+   * that was not published yet. False when every session is idle, and for a
+   * status file whose session is gone.
    */
   get watching(): boolean {
     return this.unsettled || this.unpublished();
@@ -125,7 +140,8 @@ export class AnsweredStatuses {
   }
 
   private unpublished(): boolean {
-    return [...this.shown].some(([id, status]) => this.published.get(id) !== status);
+    // A working session seen for the first time is no news.
+    return [...this.shown].some(([id, status]) => (this.published.get(id) ?? 'working') !== status);
   }
 
   /**
@@ -140,21 +156,27 @@ export class AnsweredStatuses {
     return changed;
   }
 
-  /** The hook statuses, with every answered request shown as what follows it. */
+  /**
+   * The hook statuses, with every answered request shown as what follows it,
+   * and a working session whose dialog no hook reported as waiting.
+   */
   apply<T>(statuses: Record<string, T>): Record<string, T> {
     this.unsettled = false;
     const waiting = Object.keys(statuses).filter(
       (id) => (statuses[id] as HookEntry | null)?.status === 'needs-attention',
+    );
+    const working = Object.keys(statuses).filter(
+      (id) => (statuses[id] as HookEntry | null)?.status === 'working',
     );
     for (const [id, at] of [...this.answers]) {
       if (!waiting.includes(id) && this.deps.now() - at > ANSWER_KEPT_MS) this.answers.delete(id);
     }
     this.last = {};
     this.shown = new Map();
-    if (waiting.length === 0) return statuses;
+    if (waiting.length + working.length === 0) return statuses;
 
     const bySession = new Map<string, AnsweredRegistration[]>();
-    for (const r of this.deps.registrations(waiting)) {
+    for (const r of this.deps.registrations([...waiting, ...working])) {
       const list = bySession.get(r.sessionId);
       if (list) list.push(r);
       else bySession.set(r.sessionId, [r]);
@@ -169,6 +191,22 @@ export class AnsweredStatuses {
       if (next) out[id] = { ...statuses[id], ...next };
       // An answer from the pill is looked at again too: it may not have landed.
       if (regs.length > 0 && (!next || this.answers.has(id))) this.unsettled = true;
+    }
+    for (const id of working) {
+      const activity = activityOf(bySession.get(id) ?? []);
+      if (!activity) continue; // not running, or not known
+      const asks = activity.kind === 'waiting' && this.deps.now() - activity.atMs >= ASK_DELAY_MS;
+      this.last[id] = statuses[id] as HookEntry;
+      this.shown.set(id, asks ? 'needs-attention' : 'working');
+      this.unsettled = true;
+      if (asks) {
+        out[id] = {
+          ...statuses[id],
+          status: 'needs-attention',
+          timestamp: Math.floor(activity.atMs / 1000),
+          msg: ASKS_IN_TERMINAL,
+        };
+      }
     }
     return out;
   }
