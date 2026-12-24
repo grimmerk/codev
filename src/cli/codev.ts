@@ -21,6 +21,7 @@
 
 import { runAccountCli } from './codev-account';
 import { runSessionMain } from './codev-session';
+import { isCodexCommand } from './codex-session-cli';
 
 declare const CODEV_CLI_VERSION: string | undefined;
 
@@ -46,7 +47,8 @@ export const RESUME_HINT =
   '  eval "$(codev session resume <title | id>)"';
 
 export interface CodevDeps {
-  session: (argv: string[]) => number;
+  /** `done`: the status of a command that goes on after this returns (codex: targets). */
+  session: (argv: string[], done?: (code: number) => void) => number;
   account: (argv: string[]) => number;
   out: (line: string) => void;
   err: (line: string) => void;
@@ -71,12 +73,18 @@ export const runCodev = (argv: string[], deps: CodevDeps): number => {
     return 0;
   }
   if (first === 'session') {
-    const code = deps.session(rest);
     // `resume --help` prints usage, not a command: no hint about "the line above".
     // After `--` the session parser reads `--help` as a name, so only look before it.
     const end = rest.indexOf('--');
     const options = end === -1 ? rest : rest.slice(0, end);
     const help = options.includes('--help') || options.includes('-h');
+    // A codex: resume prints its command later: the hint waits for it.
+    if (rest[0] === 'resume' && isCodexCommand(rest)) {
+      return deps.session(rest, (c) => {
+        if (c === 0 && deps.stdoutIsTTY && !help) deps.err(RESUME_HINT);
+      });
+    }
+    const code = deps.session(rest);
     if (rest[0] === 'resume' && code === 0 && deps.stdoutIsTTY && !help) {
       deps.err(RESUME_HINT);
     }
