@@ -249,7 +249,14 @@ interface IElectronAPI {
     open: (sessionId: string) => void;
     setInteractive: (on: boolean) => void;
     onRequests: (callback: (cards: import('./notch-pill-window').RequestCard[]) => void) => void;
-    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') => void;
+    decide: (
+      id: string,
+      sessionId: string,
+      nonce: string,
+      behavior: 'allow' | 'deny' | 'answer',
+      choices?: import('./pill-question').Choice[],
+    ) => void;
+    setKeyboard: (on: boolean, id?: string) => void;
     openRequest: (sessionId: string) => void;
   };
   // Answer permission prompts from the pill (T2)

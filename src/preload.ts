@@ -114,8 +114,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Permission requests (T2): the cards, a card's Allow / Deny, its Open
     onRequests: (callback: (cards: unknown) => void) =>
       ipcRenderer.on('notch-pill-requests', (_e: unknown, cards: unknown) => callback(cards)),
-    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') =>
-      ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior }),
+    decide: (
+      id: string,
+      sessionId: string,
+      nonce: string,
+      behavior: 'allow' | 'deny' | 'answer',
+      choices?: unknown,
+    ) => ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior, choices }),
+    // The own-text field of a question was clicked (true), or is done with
+    setKeyboard: (on: boolean, id?: string) => ipcRenderer.send('notch-pill-keyboard', on, id),
     openRequest: (sessionId: string) => ipcRenderer.send('notch-pill-open-request', sessionId),
   },
   // Answer permission prompts from the pill (T2, Settings → Sessions, off by default)

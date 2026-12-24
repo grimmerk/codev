@@ -2862,8 +2862,8 @@ const notchPill = new NotchPill({
   // The Sessions tab's own switch path, for a running session.
   open: (s, title) =>
     void handleOpenClaudeSession(s.sessionId, s.project, true, s.pid, title, s.accountLabel),
-  decide: (id, sessionId, nonce, behavior) => {
-    const result = permissionBroker.decide(id, sessionId, nonce, behavior);
+  decide: (id, sessionId, nonce, behavior, choices) => {
+    const result = permissionBroker.decide(id, sessionId, nonce, behavior, choices);
     console.log(`[permission] ${behavior} from the pill: ${result}`);
     if (result !== 'applied') return;
     // Answered: the pill, the dot and is:waiting let go of it now.
@@ -2875,7 +2875,7 @@ const notchPill = new NotchPill({
 // Answer permission prompts from the pill (T2; Settings → Sessions, off by
 // default, needs the pill). A PermissionRequest hook hands each prompt to
 // this socket and waits; the pill shows it with Allow / Deny. No answer
-// within 110 s, an answer in the terminal, or the feature off: the hook
+// within 110 s (a question: 10 min), an answer in the terminal, or the feature off: the hook
 // prints nothing and the terminal prompt decides. Nothing is ever approved
 // without a click. docs/pill-permission-approval-design.md.
 const permissionBroker = new PermissionBroker({
@@ -2960,8 +2960,9 @@ ipcMain.handle('set-pill-permission-enabled', async (_event, enabled: unknown) =
 });
 
 ipcMain.on('notch-pill-decide', (_event, msg: any) =>
-  notchPill.decide(msg?.id, msg?.sessionId, msg?.nonce, msg?.behavior),
+  notchPill.decide(msg?.id, msg?.sessionId, msg?.nonce, msg?.behavior, msg?.choices),
 );
+ipcMain.on('notch-pill-keyboard', (_event, on: unknown, id: unknown) => notchPill.setKeyboard(on, id));
 ipcMain.on('notch-pill-open-request', (_event, sessionId: unknown) =>
   void notchPill.openRequest(sessionId),
 );
