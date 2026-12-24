@@ -10,10 +10,12 @@ import {
   decisionOutput,
   DENY_MESSAGE,
   HOLD_MS,
+  HOOK_TIMEOUT_SEC,
   inputPreview,
   MAX_INPUT_LINES,
   parseHookRequest,
   PermissionBroker,
+  QUESTION_HOLD_MS,
   statusMovedOn,
   TranscriptWatch,
   type HookRequest,
@@ -372,5 +374,104 @@ describe('inputPreview: what is approved is shown, and shortening is always said
     const p = inputPreview('mcp__x__y', { a: 1 });
     expect(p.summary).toBe('mcp__x__y');
     expect(p.lines.join('\n')).toBe('{\n  "a": 1\n}');
+  });
+});
+
+describe('a question with options (AskUserQuestion)', () => {
+  const COLOR = {
+    question: 'Which color?',
+    header: 'Color',
+    options: [{ label: 'Red', description: 'warm' }, { label: 'Blue', description: 'cool' }],
+    multiSelect: false,
+  };
+  const FRUIT = { question: 'Which fruits?', header: 'Fruits', options: [{ label: 'Apple' }, { label: 'Pear' }], multiSelect: true };
+  const ask = (questions: unknown, more = {}) =>
+    req({ toolName: 'AskUserQuestion', toolInput: { questions, ...more } as Record<string, unknown> });
+
+  it('Send answers with the request\'s own option texts, in the shape Claude Code reads', () => {
+    const t = setup();
+    // Answers the model put into its own call are not the user's.
+    const { p, out } = t.open(ask([COLOR, FRUIT], { metadata: { source: 'x' }, answers: { 'Which color?': 'Blue' }, annotations: { a: 1 } }));
+    const choices = [{ picked: [0], text: '' }, { picked: [1, 0], text: ' figs "fresh"\n' }];
+    expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', choices)).toBe('applied');
+    expect(JSON.parse(out[0] as string)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PermissionRequest',
+        decision: {
+          behavior: 'allow',
+          updatedInput: {
+            questions: [COLOR, FRUIT],
+            metadata: { source: 'x' },
+            answers: { 'Which color?': 'Red', 'Which fruits?': 'Apple, Pear, figs "fresh"' },
+          },
+        },
+      },
+    });
+    expect(out[0]).not.toContain('\n');
+    expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', choices)).toBe('no-such-request');
+  });
+
+  it('an answer needs the same id, session and nonce as a click on Allow', () => {
+    const t = setup();
+    const { p, out } = t.open(ask([COLOR]));
+    const choices = [{ picked: [0], text: '' }];
+    expect(t.broker.decide(p.id, 's-2', p.nonce, 'answer', choices)).toBe('wrong-session');
+    expect(t.broker.decide(p.id, 's-1', '0'.repeat(32), 'answer', choices)).toBe('wrong-nonce');
+    // A question waits longer than a permission prompt, and Claude Code must not kill its hook before.
+    t.advance(HOLD_MS);
+    expect(t.broker.views()).toHaveLength(1);
+    t.advance(QUESTION_HOLD_MS - HOLD_MS);
+    expect(HOOK_TIMEOUT_SEC * 1000).toBeGreaterThan(QUESTION_HOLD_MS);
+    expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', choices)).toBe('no-such-request');
+    expect(out).toEqual([null]);
+  });
+
+  it('an incomplete or invented answer is refused and the question stays', () => {
+    const t = setup();
+    const { p, out } = t.open(ask([COLOR, FRUIT]));
+    for (const bad of [undefined, 'Red', [{ picked: [0], text: '' }], [{ picked: [0], text: '' }, { picked: [7], text: '' }]]) {
+      expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', bad)).toBe('bad-answer');
+    }
+    expect(out).toEqual([]);
+    expect(t.broker.views()).toHaveLength(1);
+  });
+
+  it('nothing but a question can be answered: no other tool gets its input changed', () => {
+    const t = setup();
+    const { p, out } = t.open(req({ toolInput: { command: 'x', questions: [COLOR] } }));
+    expect(t.broker.views()[0].questions).toBeNull();
+    expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', [{ picked: [0], text: '' }])).toBe('bad-answer');
+    expect(out).toEqual([]);
+  });
+
+  it('a plain Allow is refused where it would answer nothing, and the card offers none', () => {
+    const t = setup();
+    for (const r of [ask([COLOR]), req({ toolName: 'ExitPlanMode', toolInput: { plan: 'x' } })]) {
+      const { p, out } = t.open(r);
+      expect(t.broker.views().find((v) => v.id === p.id)?.canAllow).toBe(false);
+      expect(t.broker.decide(p.id, 's-1', p.nonce, 'allow')).toBe('cannot-allow');
+      expect(out).toEqual([]);
+    }
+    t.open();
+    expect(t.broker.views().find((v) => v.toolName === 'Bash')?.canAllow).toBe(true);
+  });
+
+  it('Stop on a question ends the turn, like Esc; Deny on anything else does not', () => {
+    const t = setup();
+    const q = t.open(ask([COLOR]));
+    t.broker.decide(q.p.id, 's-1', q.p.nonce, 'deny');
+    expect(JSON.parse(q.out[0] as string).hookSpecificOutput.decision).toEqual({ behavior: 'deny', message: DENY_MESSAGE, interrupt: true });
+    const b = t.open();
+    t.broker.decide(b.p.id, 's-1', b.p.nonce, 'deny');
+    expect(JSON.parse(b.out[0] as string).hookSpecificOutput.decision).toEqual({ behavior: 'deny', message: DENY_MESSAGE });
+  });
+
+  it('a question the card cannot read gets no answer form, only its input', () => {
+    const t = setup();
+    t.open(ask([{ ...COLOR, options: [] }]));
+    const [v] = t.broker.views();
+    expect(v.questions).toBeNull();
+    expect(v.canAllow).toBe(false);
+    expect(v.preview.lines.join('')).toContain('Which color?');
   });
 });

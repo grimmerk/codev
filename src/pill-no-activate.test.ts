@@ -61,6 +61,7 @@ describe('createActivationGuard', () => {
   let logs: string[];
   let loads: string[];
   let calls: Buffer[];
+  let kept: Buffer[];
   const guard = (extra: Partial<PillAddonDeps> = {}) =>
     createActivationGuard({
       platform: 'darwin',
@@ -68,7 +69,7 @@ describe('createActivationGuard', () => {
       file: '/app/pill-no-activate.node',
       load: (file) => {
         loads.push(file);
-        return { preventActivation: (h: Buffer) => calls.push(h) > 0 };
+        return { preventActivation: (h: Buffer) => calls.push(h) > 0, keepWhenHidden: (h: Buffer) => kept.push(h) };
       },
       log: (m) => logs.push(m),
       ...extra,
@@ -77,6 +78,7 @@ describe('createActivationGuard', () => {
     logs = [];
     loads = [];
     calls = [];
+    kept = [];
   });
 
   it('loads the addon once and calls it for every show', () => {
@@ -87,12 +89,28 @@ describe('createActivationGuard', () => {
     expect(logs).toEqual([]);
   });
 
-  it('is not even loaded in a Mac App Store build, or on a macOS without the bug', () => {
-    for (const extra of [{ platform: 'mas' }, { platform: 'linux' }, { release: '26.6.2' }, { release: '' }]) {
+  it('is not even loaded in a Mac App Store build', () => {
+    for (const extra of [{ platform: 'mas' }, { platform: 'linux' }]) {
       expect(guard(extra)(HANDLE)).toBe(false);
     }
     expect(loads).toEqual([]);
+    expect(kept).toEqual([]);
     expect(logs).toEqual([]);
+  });
+
+  it('a macOS without the click bug gets no private call, but its pill stays while CodeV is hidden', () => {
+    for (const release of ['26.6.2', '']) expect(guard({ release })(HANDLE)).toBe(false);
+    expect(calls).toEqual([]);
+    expect(kept).toEqual([HANDLE, HANDLE]);
+    expect(logs).toEqual([]);
+  });
+
+  it('keeping it on screen can fail without costing the click fix', () => {
+    const prevent = guard({
+      load: () => ({ preventActivation: () => true, keepWhenHidden: () => { throw new Error('boom'); } }),
+    });
+    expect([prevent(HANDLE), prevent(HANDLE)]).toEqual([true, true]);
+    expect(logs).toHaveLength(1);
   });
 
   it('works on a later macOS too', () => {
@@ -128,11 +146,13 @@ describe('createActivationGuard', () => {
     'the built addon loads, and answers false to anything but a window handle',
     () => {
       const { load } = pillAddonDeps(false, '/repo');
-      const { preventActivation } = load(path.resolve(PILL_ADDON_BUILT)) as {
-        preventActivation: (...args: unknown[]) => unknown;
-      };
+      const { preventActivation, keepWhenHidden } = load(path.resolve(PILL_ADDON_BUILT)) as Record<
+        string,
+        (...args: unknown[]) => unknown
+      >;
       for (const args of [[], ['x'], [Buffer.alloc(3)], [null]]) {
         expect(preventActivation(...args)).toBe(false);
+        expect(keepWhenHidden(...args)).toBe(false);
       }
     },
   );
