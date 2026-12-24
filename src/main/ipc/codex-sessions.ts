@@ -15,7 +15,7 @@ import { noteSwitchNotice } from '../../switch-notice';
 export const registerCodexSessionsIpc = (): void => {
   /** A double click must not start a thread twice. */
   const opens = new ViewerOpenGuard(() => Date.now());
-  const deps: CodexTabDeps = {
+  const deps: Omit<CodexTabDeps, 'mayLaunch'> = {
     homes: () => reachableCodexHomes((m) => console.warn('[codex-sessions]', m)),
     read: (homes) => readCodexSessions(homes),
     running: readRunningCodexThreads,
@@ -49,18 +49,18 @@ export const registerCodexSessionsIpc = (): void => {
 
   // What went wrong is a banner, or a notification when the window is hidden by then.
   ipcMain.on('open-codex-session', async (_event, sessionId: unknown, home: unknown) => {
+    // The guard is for a second START only, so it is claimed right before one:
+    // a session that is open by now is gone to, however short ago that was.
+    let mine = false;
+    const mayLaunch = (id: string) => (mine = opens.claim(id));
+    const problem = await openCodexThread(sessionId, home, { ...deps, mayLaunch }).catch((err) => `Not opened: ${(err as Error).message}`);
     const key = String(sessionId);
-    if (!opens.claim(key)) {
-      noteSwitchNotice('That Codex session was opened a moment ago; its tab may still be starting.');
-      return;
-    }
-    const problem = await openCodexThread(sessionId, home, deps).catch((err) => `Not opened: ${(err as Error).message}`);
     // A new tab needs time to show up as running, and one may be opening.
     if (problem === 'opened' || problem === 'maybe') {
       opens.launched(key);
       return;
     }
-    opens.release(key);
+    if (mine || problem === 'switched') opens.release(key);
     if (problem !== 'switched') noteSwitchNotice(problem, { late: true });
   });
 };

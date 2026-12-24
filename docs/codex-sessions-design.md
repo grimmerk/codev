@@ -88,4 +88,10 @@ Off by default (Settings → Sessions → **Codex sessions**). `is:codex` shows 
 
 **Which tab.** The `codex` process in a tab is only a client of the daemon and holds nothing that names its thread (looked at with `lsof`). So the tab is taken only when the numbers leave no other: the daemon has described every thread it has loaded; it has as many threads of a Codex TUI as there are Codex processes of that home in terminals (a TUI that changed its thread leaves the old one loaded for a while, and then the numbers differ); this is the only one of them in its folder; and one such process runs in that folder, or was started as `codex resume <this id>`. Two Codex tabs in one folder are not told apart. The switch itself goes by that process, as for a `claude attach` viewer, in Rex, Ghostty, iTerm2 and Terminal.app.
 
+**Just closed.** After its tab was closed, Codex keeps a thread loaded for about a minute, and it counts as open meanwhile. When no Codex process in a terminal could be showing it, `↩` says that, instead of "open somewhere".
+
+**Started once.** A second `↩` never starts a thread twice: the guard is asked right before a launch, so a thread that is open by then is gone to.
+
+**What it costs.** Nothing is read while the setting is off and the search has no `is:codex`. One read of 29 threads, measured on a busy Mac (load 51): 12 to 15 ms of processor time in CodeV, its longest block 6.5 ms, and 0.3 to 0.47 s of waiting, beside the Claude rows, which do not wait for it.
+
 **Kept current.** Read again with the Claude rows (window in front, tab opened, reload), and every 10 seconds while one of the threads is open and the window is on screen, since nothing tells CodeV when a Codex thread starts to wait. While Codex rows are shown (the setting, or `is:codex` in the box), open threads count in `N live`, those that wait for an approval or an answer in `N waiting`, and all of them in the number of sessions. The highlight stays on its session when Codex rows arrive. The side panel says that it does not show Codex conversations.

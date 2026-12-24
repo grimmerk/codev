@@ -68,8 +68,38 @@ const parse = (json: string): any => {
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
-/** `rex block inspect <block> --json` → the session that holds it. */
-export const sessionOfInspect = (json: string): string | null => str(parse(json)?.session_id);
+/** What a script of rex-scripts.ts answered, or `rex client ls --json`; a field of another shape is as if missing. */
+export interface Answer {
+  session: string | null;
+  window: string | null;
+  block: string | null;
+  /** Tabs in the session. */
+  tabs: number;
+  /** The program Rex started in the pane. */
+  root: number | null;
+  clients: unknown;
+  /** What stopped the script. */
+  error: string | null;
+  /** The app would not go there. */
+  refused: string | null;
+}
+
+export const UNREADABLE = 'an answer CodeV cannot read';
+
+export const parseAnswer = (json: string): Answer => {
+  const o = parse(json);
+  const block = str(o?.block);
+  return {
+    session: str(o?.session),
+    window: str(o?.window),
+    block: block && BLOCK_ID.test(block) ? block : null,
+    tabs: Number.isInteger(o?.tabs) ? o.tabs : 0,
+    root: Number.isInteger(o?.root) && o.root > 1 ? o.root : null,
+    clients: o?.clients,
+    error: o && typeof o === 'object' ? str(o.error) : UNREADABLE,
+    refused: str(o?.refused),
+  };
+};
 
 /** A connected Rex app: its id, the process that connected, and the sessions it is attached to. */
 export interface RexApp {
@@ -79,39 +109,18 @@ export interface RexApp {
 }
 
 /**
- * The macOS apps in `rex client ls --json`. An iPhone or a CLI is another
+ * The macOS apps among the connected clients. An iPhone or a CLI is another
  * platform or kind; whether the app runs on THIS Mac is the caller's check
  * (its pid must be a Rex process here).
  */
-export const appsOfClients = (json: string): RexApp[] =>
-  list(parse(json)?.clients).flatMap((c) => {
+export const appsOfClients = (clients: unknown): RexApp[] =>
+  list(clients).flatMap((c) => {
     const clientId = str(c?.client_id);
     const pid = c?.principal?.pid;
     return clientId && c?.info?.kind === 'app' && c?.info?.platform === 'macos' && Number.isInteger(pid) && pid > 1
       ? [{ clientId, pid, sessions: list(c.session_ids).flatMap((s) => str(s) ?? []) }]
       : [];
   });
-
-/** `rex session ls --json` → the session ids, in Rex's order. */
-export const sessionsOfList = (json: string): string[] =>
-  list(parse(json)?.sessions).flatMap((s) => str(s?.session_id) ?? []);
-
-/** Whether `clientId` is attached to the session `rex session inspect --json` describes. */
-export const isAttached = (json: string, clientId: string): boolean =>
-  list(parse(json)?.clients).some((c) => c?.client_id === clientId);
-
-/** The new pane: of `rex window new --json`, or of `rex new --json`. */
-export const newBlockOf = (json: string): string | null => {
-  const o = parse(json);
-  const id = str(list(o?.block_ids)[0]) ?? str(list(list(o?.initial_windows)[0]?.block_ids)[0]);
-  return id && BLOCK_ID.test(id) ? id : null;
-};
-
-/** The program Rex started in a pane: `rex block call -b <block> process` → its pid. */
-export const paneRootOf = (json: string): number | null => {
-  const pid = parse(json)?.child?.pid;
-  return Number.isInteger(pid) && pid > 1 ? pid : null;
-};
 
 /** Whether `pid` is `root` or runs below it, from `ps -axo pid=,ppid=`. */
 export const runsBelow = (psPairs: string, pid: number, root: number): boolean => {

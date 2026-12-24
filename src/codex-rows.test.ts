@@ -142,7 +142,7 @@ describe('opening', () => {
       tuis: async () => [{ pid: 5, tty: 'ttys001', command: 'codex', home: '/h/.codex', cwd: '/w' }],
       switchTo: async (pid) => { calls.push(`switch ${pid}`); return 'switched'; },
       launch: async (command, cwd) => void calls.push(`launch ${cwd} ${command}`),
-      safePath: (p) => !/["\\$`]/.test(p), isFolder: () => true, ...over,
+      safePath: (p) => !/["\\$`]/.test(p), isFolder: () => true, mayLaunch: () => true, ...over,
     };
     return { deps, calls, open: () => openCodexThread(id(1), home.home, deps) };
   };
@@ -153,12 +153,29 @@ describe('opening', () => {
     expect(m.calls).toEqual([`launch /w CODEX_HOME='/h/.codex' command codex resume ${id(1)}`]);
   });
 
+  it('is started once: the guard is asked only when it would start', async () => {
+    const asked: string[] = [];
+    const no = { mayLaunch: (x: string) => { asked.push(x); return false; } };
+    const again = make(no);
+    expect(await again.open()).toMatch(/opened a moment ago/);
+    expect([again.calls, asked]).toEqual([[], [id(1)]]);
+    // Open by now: gone to, whatever the guard would say.
+    const open = make(no, session(), { asked: true, threads: [loaded], held: [id(1)], unread: [] });
+    expect(await open.open()).toBe('switched');
+    expect(asked).toHaveLength(1);
+  });
+
   it('goes to the tab of a running one, and never starts a second', async () => {
     const run = { asked: true, threads: [loaded], held: [id(1)], unread: [] };
     const there = make({}, session(), run);
     expect(await there.open()).toBe('switched');
     expect(there.calls).toEqual(['switch 5']);
-    for (const over of [{ switchTo: async () => 'unreachable' as const }, { tuis: async (): Promise<CodexTui[]> => [] }]) {
+    // Its tab was closed: Codex keeps the thread loaded for a while.
+    const closed = make({ tuis: async (): Promise<CodexTui[]> => [{ pid: 6, tty: 'ttys002', command: `codex resume ${id(4)}`, home: '/h/.codex', cwd: '/other' }] }, session(), run);
+    expect(await closed.open()).toMatch(/has not let go of it yet.*Try again/);
+    expect(closed.calls).toEqual([]);
+    const two = [5, 6].map((pid) => ({ pid, tty: `ttys00${pid}`, command: 'codex', home: '/h/.codex', cwd: '/w' }));
+    for (const over of [{ switchTo: async () => 'unreachable' as const }, { tuis: async (): Promise<CodexTui[]> => two }]) {
       const lost = make(over, session(), run);
       expect(await lost.open()).toMatch(/nothing was opened/);
       expect(lost.calls).toEqual([]);
