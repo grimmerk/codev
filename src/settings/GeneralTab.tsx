@@ -201,7 +201,7 @@ export const GeneralTab = ({
       )}
       {sessionTerminalApp === 'rex' && (
         <div data-rex-note style={{ padding: '0 16px 6px 28px', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
-          Opens a new tab in the session Rex shows. To bring the right tab forward when Rex shows several sessions, turn on Remote Control in Rex: Settings → General.
+          Opens a new tab in the session Rex shows. To go to the right tab, CodeV needs Remote Control turned on in Rex: Settings → General.
         </div>
       )}
       <div style={{ ...rowStyle, gap: '6px' }}>
