@@ -399,6 +399,10 @@ interface IElectronAPI {
   ) => Promise<import('./claude-session-utility').AttachBackgroundResult>;
 
   // Claude Code sessions
+  /** The threads of every Codex account; exec, subagent and archived ones left out. */
+  codexSessions: () => Promise<import('./codex-rows').CodexRowData[]>;
+  /** Goes to its tab, or resumes it in a new one; a notice says why not. */
+  openCodexSession: (sessionId: string, home: string) => void;
   /** What `codev session waiting` finds, with what the user put away marked. */
   waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
   setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
@@ -543,6 +547,11 @@ interface IElectronAPI {
   ) => Promise<import('./cli/transcript-pages').TranscriptTail | null>;
   /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
   deliverReply: (
+    target: import('./session-reply').ReplyTarget,
+    text: string,
+  ) => Promise<import('./session-reply').ReplyResult>;
+  /** What `deliverReply` would answer now; nothing is typed, sent or started. */
+  previewReply: (
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;

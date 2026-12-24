@@ -7,6 +7,7 @@
  * (docs/refactor-split-plan.md, phase 5d). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import type { CodexRowData } from '../codex-rows';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { modifiedOpenFor } from '../desktop-terminal-resume';
 import { groupKeyOf } from '../pin-groups';
@@ -32,6 +33,8 @@ export interface CreateRowActionsContext {
   >;
   /** Opens a reply box for the row: under it, or the side panel's. */
   replyHere: (target: IdentityTarget) => void;
+  /** Begins "Reply to several" with this session, or adds it. */
+  replyToSeveral: (target: IdentityTarget) => void;
   backgroundMenuItemsRef: MutableRefObject<
     (target: IdentityTarget) => MenuItem[]
   >;
@@ -69,6 +72,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
     fetchClaudeSessions,
     quickReplyMenuItemsRef,
     replyHere,
+    replyToSeveral,
     backgroundMenuItemsRef,
     showSessionRef,
     displayedSessions,
@@ -137,7 +141,10 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
     target.expired
       ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) }];
+      : [
+          { kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) },
+          { kind: 'action', label: 'Reply to several…', hint: '⌥X', run: () => replyToSeveral(target) },
+        ];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,
@@ -203,7 +210,12 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
 
   // Open a row: switch to its terminal, or resume it. Enter in the search
   // box and the palette's "Open the selected session" both come here.
+  const openCodexRow = (s: any) => {
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.openCodexSession(s.sessionId, (s.__codex as CodexRowData).home);
+  };
   const openSessionRow = (s: any) => {
+    if (s?.__codex) return openCodexRow(s);
     if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
       flashBanner(EXPIRED_HINT);
     } else if (s && !s.__liveOrphan) {
@@ -225,6 +237,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   // terminal instead of opening in Desktop — unless Desktop is running it;
   // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
   const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
+    if (s?.__codex) return openCodexRow(s);
     if (!s || s.__liveOrphan) return;
     // A background session: ⌘↩ always attaches it in a new tab (↩ goes to
     // an open viewer first).
@@ -257,6 +270,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   };
   // A row's click (the same as ↩, timed as a click).
   const openSessionRowByClick = (session: any) => {
+    if (session.__codex) return openCodexRow(session);
     // A running process with no session id has nothing to resume.
     if (session.__liveOrphan) return;
     if (isExpiredRow(session, expiredSessions)) {

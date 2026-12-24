@@ -35,6 +35,14 @@ const LISTING = [
   ' 1200     1 Tue Nov  3 11:00:00 2026     /Applications/cmux.app/Contents/MacOS/cmux',
   ' 1201  1200 Tue Nov  3 11:00:01 2026     /bin/zsh',
   ' 1202  1201 Tue Nov  3 11:00:05 2026     claude',
+  // Rex: its server owns the terminals; the app is another process
+  ' 1300     1 Tue Nov  3 11:30:00 2026     /Users/someone/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex',
+  ' 1301  1300 Tue Nov  3 11:30:01 2026     /usr/bin/login',
+  ' 1302  1301 Tue Nov  3 11:30:02 2026     -zsh',
+  ' 1303  1302 Tue Nov  3 11:30:05 2026     claude',
+  // Not Rex: a program that is only named like it
+  ' 1400     1 Tue Nov  3 11:40:00 2026     /opt/tools/rex',
+  ' 1401  1400 Tue Nov  3 11:40:05 2026     claude',
   // The packaged app: its helper is named after it
   ' 2000     1 Tue Nov  3 12:00:00 2026     /Applications/CodeV.app/Contents/MacOS/CodeV',
   ' 2001  2000 Tue Nov  3 12:00:01 2026     /bin/zsh',
@@ -59,7 +67,7 @@ describe('parseProcessTable', () => {
   const table = parseProcessTable(LISTING);
 
   it('reads pid, parent, start and the executable of every line', () => {
-    expect(table.size).toBe(29);
+    expect(table.size).toBe(35);
     expect(table.get(10251)).toEqual({
       pid: 10251,
       ppid: 7547,
@@ -100,6 +108,8 @@ describe('walkToTerminal', () => {
     expect(terminalOf(86720)).toBe('iterm2');
     expect(terminalOf(903)).toBe('terminal');
     expect(terminalOf(1202)).toBe('cmux');
+    expect(terminalOf(1303)).toBe('rex');
+    expect(terminalOf(1401)).toBe('unknown');
     expect(terminalOf(2002)).toBe('codev');
   });
 

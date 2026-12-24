@@ -67,6 +67,7 @@ import {
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
+  readAllRegistrations,
   readProcessesAsync,
   readRegistrations,
   Registration,
@@ -113,6 +114,7 @@ import {
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
   noteSwitchNotice,
+  switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
 
@@ -132,6 +134,9 @@ const reportSwitchMiss = (terminal: string): void => {
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
+import { launchTerminalLabel } from './launch-terminals';
+import { drivenTerminal } from './terminals';
+import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
@@ -1117,6 +1122,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   }
 
   cachedActiveMap = activeMap;
+  // A resumed session that runs needs no guard any more: closed again, it can
+  // be opened again.
+  for (const [id, pid] of activeMap) if (exactPids.has(pid)) resumeGuard.seen(id);
   // Whatever the legacy cwd scan attached is a guess by construction; a
   // registration (in history or not), or a `--resume <id>` on the command
   // line, is exact.
@@ -1327,17 +1335,35 @@ const switchToAttachViewer = async (
   }
   if (viewer === 'unknown') return 'unreachable';
   if (viewer === 'none') return 'none';
-  const { terminal } = await resolveSwitchTerminal(viewer.pid);
+  return switchToTabOf(viewer.pid, projectPath);
+};
+
+/**
+ * Bring forward the terminal tab a program runs in, by its process and tty
+ * and nothing else: an attach viewer, a Codex TUI.
+ */
+export const switchToTabOf = async (
+  pid: number,
+  projectPath: string,
+): Promise<Exclude<ViewerSwitch, 'none'>> => {
+  const { terminal } = await resolveSwitchTerminal(pid);
+  const driven = drivenTerminal(terminal);
+  if (driven) {
+    const result = await driven.switchTo(pid);
+    console.log(`[switch] pid ${pid} in ${terminal}: ${result.kind}`);
+    if (result.kind === 'switched') return 'switched';
+    return result.found ? { message: result.message } : 'unreachable';
+  }
   const script =
     terminal === 'ghostty'
-      ? buildGhosttySwitchScript(viewer.pid, undefined, 'tty-first', projectPath, false)
+      ? buildGhosttySwitchScript(pid, undefined, 'tty-first', projectPath, false)
       : terminal === 'iterm2'
-        ? buildITerm2SwitchScript(viewer.pid, undefined, 'tty-first')
+        ? buildITerm2SwitchScript(pid, undefined, 'tty-first')
         : terminal === 'terminal'
-          ? buildTerminalAppSwitchScript(viewer.pid, undefined, 'tty-first')
+          ? buildTerminalAppSwitchScript(pid, undefined, 'tty-first')
           : null;
   if (!script) {
-    console.log(`[openSession] attach viewer ${viewer.pid} runs in ${terminal}, which this cannot switch to`);
+    console.log(`[switch] pid ${pid} runs in ${terminal}, which this cannot switch to`);
     return 'unreachable';
   }
   const { execFile } = require('child_process');
@@ -1354,7 +1380,7 @@ const switchToAttachViewer = async (
     );
   });
   const found = splitSwitchOutput(out).result === 'found-by-tty';
-  console.log(`[openSession] attach viewer ${viewer.pid} (${viewer.tty}) in ${terminal}: ${found ? 'switched' : 'not found'}`);
+  console.log(`[switch] pid ${pid} in ${terminal}: ${found ? 'switched' : 'not found'}`);
   return found ? 'switched' : 'unreachable';
 };
 
@@ -1467,20 +1493,122 @@ export const attachBackgroundSession = async (
   }
   try {
     await backgroundSwitchDeps.launch(command, cwd, app, terminalMode);
+    viewerOpens.launched(sessionId);
     return { ok: true, command };
   } catch (err) {
     // A script killed by its timeout may still have opened the tab
     // (switchKilledMessage): keep the claim, so a second click cannot
     // open another. Any other failure opened nothing.
-    if ((err as { killed?: unknown } | null)?.killed !== true) viewerOpens.release(sessionId);
+    if ((err as { killed?: unknown } | null)?.killed === true) viewerOpens.launched(sessionId);
+    else viewerOpens.release(sessionId);
     return { ok: false, reason: 'launch-failed', message: `Could not open a tab: ${String(err)}` };
   }
 };
 
 /**
- * Open a Claude Code session in the configured terminal.
+ * One resume of a stopped session at a time, whichever way it is asked for
+ * (a row, a saved list, a reply): each starts a process that writes the
+ * transcript. Measured on a busy Mac: three `claude --resume` of one session
+ * within 7 s, because each launch took 5 to 9 s and nothing was on screen.
+ * The guard is claimed before the first `await`, and holds while the launch
+ * runs and until the new process has had time to register.
  */
-export const openSession = async (
+/**
+ * `claude --resume` alone took up to about 30 s to start at a load of 40 to 60
+ * (background-reply.ts), and until it registers nothing shows that it runs.
+ */
+const RESUME_START_MS = 60_000;
+const resumeGuard = new ViewerOpenGuard(() => Date.now(), RESUME_START_MS);
+
+export const RESUME_OPENING_MESSAGE =
+  'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
+
+/** The registered process that runs this session now, whatever the list on screen says. */
+const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
+  const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
+  if (!regs.length) return undefined;
+  // From a listing run now, as in `runningSessionIds`.
+  const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
+    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+  );
+  return regs.find((r) => {
+    if (check) return check(r);
+    try {
+      process.kill(r.pid, 0); // `ps` did not answer
+      return true;
+    } catch {
+      return false;
+    }
+  })?.pid;
+};
+
+/**
+ * Open a Claude Code session in the configured terminal: switch to it when it
+ * runs, else resume it, once.
+ */
+export const openSession = async (...args: Parameters<typeof openSessionUnguarded>): Promise<void> => {
+  const [sessionId, projectPath, isActive, activePid, terminalApp = 'iterm2', terminalMode, customTitle, accountLabel, timing, inTerminal = false] = args;
+  const entrypoint = cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
+  // Claude Desktop, a running VS Code session and CodeV's own Term tab show a
+  // session by its id and start no second process for it.
+  if (
+    (isActive && (activePid || entrypoint === 'claude-vscode')) ||
+    opensInDesktop(entrypoint, inTerminal) ||
+    terminalApp === 'codev'
+  ) {
+    return openSessionUnguarded(...args);
+  }
+  const goTo = (pid: number) =>
+    openSessionUnguarded(sessionId, projectPath, true, pid, terminalApp, terminalMode, customTitle, accountLabel, timing);
+  if (isActive || terminalApp === 'vscode') {
+    // Said to run, with no process known: never a resume. And VS Code's
+    // extension would resume a session that runs in a terminal; it opens one
+    // tab for a session however often it is asked, so no guard is needed.
+    const pid = await runningPidOf(sessionId);
+    if (pid !== undefined) return goTo(pid);
+    if (!isActive) return openSessionUnguarded(...args);
+    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp), null));
+    return undefined;
+  }
+  const mine = resumeGuard.claim(sessionId);
+  try {
+    // The row can be older than the process: then go there.
+    const pid = await runningPidOf(sessionId);
+    if (pid !== undefined) {
+      if (mine) resumeGuard.launched(sessionId); // there will be no launch
+      resumeGuard.seen(sessionId);
+      return await goTo(pid);
+    }
+    if (!mine) {
+      timing?.set({ branch: null });
+      noteSwitchNotice(RESUME_OPENING_MESSAGE);
+      return undefined;
+    }
+    noteSwitchNotice(`Opening in ${launchTerminalLabel(terminalApp)}…`, { progress: true });
+    await openSessionUnguarded(...args);
+    resumeGuard.launched(sessionId);
+  } catch (err) {
+    if (mine) endResume(sessionId, err);
+    noteLaunchFailed(terminalApp, err);
+    throw err;
+  }
+  return undefined;
+};
+
+/** The terminals driven by scripts say nothing of a failure but a timeout; the others have said it. */
+const noteLaunchFailed = (terminalApp: string, err: unknown): void => {
+  if (drivenTerminal(terminalApp)) return;
+  const { killed, message } = (err ?? {}) as { killed?: unknown; message?: string };
+  if (killed !== true) noteSwitchNotice(`Could not open a tab in ${launchTerminalLabel(terminalApp)}: ${(message ?? String(err)).split('\n')[0].slice(0, 200)}`, { late: true });
+};
+
+/** After a launch that failed: free at once, unless the tab may be there all the same. */
+const endResume = (sessionId: string, err: unknown): void => {
+  if ((err as { killed?: unknown } | null)?.killed === true) resumeGuard.launched(sessionId);
+  else resumeGuard.release(sessionId);
+};
+
+const openSessionUnguarded = async (
   sessionId: string,
   projectPath: string,
   isActive: boolean,
@@ -1515,6 +1643,10 @@ export const openSession = async (
       const viewer = await backgroundSwitchDeps.switchToViewer(sessionId, projectPath);
       if (viewer === 'switched') {
         viewerOpens.release(sessionId); // it is up: closing it may be followed by a new one
+        return;
+      }
+      if (typeof viewer === 'object') {
+        noteSwitchNotice(viewer.message, { late: true });
         return;
       }
       // None is open: open one in the launch terminal. A launch terminal
@@ -1571,6 +1703,7 @@ export const openSession = async (
     const restoreError = archivedRestoreError(sessionId, projectPath, accountLabel);
     if (restoreError !== null) {
       noteSwitchNotice(archiveRestoreFailedMessage(restoreError));
+      resumeGuard.release(sessionId); // nothing was launched
       return;
     }
   }
@@ -1607,6 +1740,11 @@ export const openSession = async (
     timing?.set({ terminal: 'claude-desktop', tool: 'open', branch: 'deep-link' });
     openSessionInClaudeDesktop(sessionId);
     return;
+  }
+
+  const driven = drivenTerminal(effectiveTerminal);
+  if (driven) {
+    return openSessionInDriven(driven, sessionId, projectPath, isActive, activePid, accountLabel, timing);
   }
 
   switch (effectiveTerminal) {
@@ -1795,6 +1933,23 @@ export const runCommandInTerminal = (
       );
     });
   };
+
+  const driven = drivenTerminal(terminalApp);
+  if (driven) {
+    // With the `cd`, so that a folder that is gone stops the command.
+    return driven.launch(projectPath, fullCommand).then(({ notShown }) => {
+      if (notShown) noteSwitchNotice(notShown, { late: true });
+    }, (err: Error & { killed?: boolean }) => {
+      console.error(`[runCommandInTerminal] ${terminalApp} error:`, err.message);
+      noteSwitchNotice(
+        err.killed
+          ? `${driven.label} did not confirm the new tab (${err.message}). The session may still be opening — check before trying again.`
+          : `${driven.label} could not open a tab: ${err.message}`,
+        { late: true },
+      );
+      throw err;
+    });
+  }
 
   switch (terminalApp) {
     case 'ghostty': {
@@ -2997,7 +3152,9 @@ const runBackgroundResume = (line: string): Promise<void> =>
           // Not err.message: it holds the whole line, the loop's text included,
           // and this error goes to the log.
           const why = err.code ?? (err.killed ? 'timed out' : err.signal ?? 'failed');
-          reject(new Error(`claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
+          const message = `claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`;
+          // After a timeout the job may have been handed over all the same.
+          reject(Object.assign(new Error(message), { killed: err.killed === true }));
           return;
         }
         resolve();
@@ -3076,7 +3233,6 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // Sessions a list-open is launching right now. A second invocation that
 // overlaps the first (the renderer disables the button, but the IPC does not
 // know that) must not launch the same session again before it registers.
-const membersInFlight = new Set<string>();
 
 const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
@@ -3132,8 +3288,9 @@ export const openSessionListMembers = async (
     const id = m.sessionId;
     const skip = (reason: string) => result.skipped.push({ sessionId: id, reason });
     // Re-read per launch: the previous launch may have registered by now.
-    if ((await runningSessionIds()).has(id) || membersInFlight.has(id)) {
-      skip('already running');
+    const isRunning = (await runningSessionIds()).has(id);
+    if (isRunning || resumeGuard.opening(id)) {
+      skip(isRunning ? 'already running' : 'already being opened');
       continue;
     }
     if (!m.project || !fs.existsSync(m.project)) {
@@ -3161,14 +3318,14 @@ export const openSessionListMembers = async (
     }
     // Claimed BEFORE the stagger wait: an overlapping call arriving during
     // the wait must see this session as taken.
-    membersInFlight.add(id);
+    resumeGuard.claim(id);
     try {
       if (result.opened.length > 0) {
         await sleep(staggerMs);
         // Asked again: it may have been started elsewhere during the wait.
         if ((await runningSessionIds()).has(id)) {
           skip('already running');
-          membersInFlight.delete(id);
+          resumeGuard.release(id);
           continue;
         }
       }
@@ -3192,7 +3349,7 @@ export const openSessionListMembers = async (
         {
           openInTerminal: async (x, first) => {
             if (first === undefined) {
-              await openSession(
+              await openSessionUnguarded(
                 x.sessionId,
                 x.project,
                 false,
@@ -3204,7 +3361,7 @@ export const openSessionListMembers = async (
               );
               return;
             }
-            const r = await resumeSessionWithPrompt(
+            const r = await resumeWithPromptUnguarded(
               x.sessionId,
               x.project,
               x.accountLabel,
@@ -3212,7 +3369,7 @@ export const openSessionListMembers = async (
               terminalApp,
               terminalMode,
             );
-            if (!r.ok) throw new Error(r.message);
+            if (!r.ok) throw Object.assign(new Error(r.message), { killed: r.killed });
           },
           runBackground: runBackgroundResume,
           backgroundLine: (x, first) =>
@@ -3225,15 +3382,14 @@ export const openSessionListMembers = async (
       else if (loop && 'left' in loop) {
         result.loopsLeft.push({ sessionId: id, reason: loop.left });
       }
-      // Long enough for the new process to write its registration.
-      setTimeout(() => membersInFlight.delete(id), 10000);
+      resumeGuard.launched(id);
     } catch (err) {
       // Reported, not swallowed: "opened 5" must not hide a sixth that threw
       // — and the claim is released at once, so a retry is not told "already
       // running" for a session that never started.
       console.error('[open-session-list-members] launch failed:', id, err);
       skip('launch failed');
-      membersInFlight.delete(id);
+      endResume(id, err);
     }
   }
   return result;
@@ -3511,6 +3667,41 @@ export const openSessionInCmux = async (
 };
 
 /**
+ * Open a Claude Code session in a terminal CodeV drives through its CLI
+ * (terminals/driven-terminal.ts). A switch that did not reach the tab says
+ * so in a banner; like the other terminals it never offers a resume command
+ * for a running session (that would be a second writer of its transcript).
+ */
+const openSessionInDriven = async (
+  terminal: DrivenTerminal,
+  sessionId: string,
+  projectPath: string,
+  isActive: boolean,
+  activePid?: number,
+  accountLabel?: string,
+  timing?: SwitchTiming,
+): Promise<void> => {
+  const resumeCmd = isActive ? '' : buildResumeCommand(sessionId, accountLabel, projectPath, timing);
+  timing?.mark('script');
+  timing?.set({ tool: 'driven-cli', branch: isActive ? null : 'new-tab' });
+  timing?.spawned();
+  try {
+    if (!isActive) {
+      return await runCommandInTerminal(`cd "${projectPath}" && ${resumeCmd}`, resumeCmd, projectPath, terminal.id);
+    }
+    // A guessed process may be another session's, and the terminal can only
+    // confirm the pane of the process, not whose session it is.
+    const result = activePid && !isGuessedPid(activePid)
+      ? await terminal.switchTo(activePid)
+      : { kind: 'missed' as const, message: switchMissedMessage(terminal.label, null), late: undefined };
+    console.log(`[${terminal.id}] switch: pid=${activePid ?? 'none'} ${result.kind}`);
+    if (result.kind === 'missed') noteSwitchNotice(result.message, result.late && { late: true });
+  } finally {
+    timing?.exited();
+  }
+};
+
+/**
  * The command line that hands `prompt` to a running background session as
  * its next turn: `cd <project> && <account's claude --resume <id>> '<prompt>'`
  * (background-reply.ts runs it in a hidden pty). Null when the directory
@@ -3543,7 +3734,7 @@ export const hiddenResumeLine = (
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
-export const resumeSessionWithPrompt = async (
+const resumeWithPromptUnguarded = async (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
@@ -3551,7 +3742,7 @@ export const resumeSessionWithPrompt = async (
   terminalApp: string,
   terminalMode: string,
   runInCodev?: (command: string) => Promise<boolean>,
-): Promise<{ ok: boolean; via: string; message: string }> => {
+): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true; killed?: boolean }> => {
   const via = `resume:${terminalApp}`;
   if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
     return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
@@ -3605,10 +3796,31 @@ export const resumeSessionWithPrompt = async (
       await runCommandInTerminal(command, command, projectPath, terminalApp, terminalMode);
     }
   } catch (err) {
-    cleanup();
-    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+    const killed = (err as { killed?: unknown } | null)?.killed === true;
+    // A tab that opened late still has to find the script; it removes itself.
+    if (!killed) cleanup();
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed, ...(killed ? { maybeDelivered: true as const } : {}) };
   }
   return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
+};
+
+/** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */
+export const resumeSessionWithPrompt = async (
+  ...args: Parameters<typeof resumeWithPromptUnguarded>
+): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true }> => {
+  const [sessionId] = args;
+  if (!resumeGuard.claim(sessionId)) {
+    return { ok: false, via: 'error', message: `${RESUME_OPENING_MESSAGE} Nothing was sent: send again when it runs.` };
+  }
+  try {
+    const { killed, ...result } = await resumeWithPromptUnguarded(...args);
+    if (result.ok || killed) resumeGuard.launched(sessionId);
+    else resumeGuard.release(sessionId);
+    return result;
+  } catch (err) {
+    resumeGuard.release(sessionId);
+    throw err;
+  }
 };
 
 /**

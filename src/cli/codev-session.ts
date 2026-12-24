@@ -41,6 +41,9 @@ import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
+import { isCodexCommand, runCodexSessionCli } from './codex-session-cli';
+import { readRunningCodexThreads } from './codex-running';
+import { readCodexMessages, readCodexSessions } from './codex-sessions';
 import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { runSuggestMain } from './codev-suggest';
 import { countSessionChangesSync } from './memsaga-changes';
@@ -155,6 +158,10 @@ Usage:
                                      --limit N.
                                      --path . = sessions whose project is this directory
                                      --live = only running sessions; --not-live = the rest
+  codev session list --codex [--path <dir>] [--account <label>]
+                     [--live | --not-live] [--every-kind] [--all | --limit N]
+                                     Codex threads instead, of every Codex account,
+                                     newest first — see "Codex threads" below
   codev session show <title | id>    Title, full id, account, project path, transcript
                                      path and resume command of EVERY matching session
   codev session view <title | id> [--last N]
@@ -270,6 +277,20 @@ Loops (loops): read from each transcript, archived ones left out. command is the
                     is closed, the message waits until somebody opens it
   A loop somebody ended, a refused wake-up and a CronCreate loop (Claude Code
   restores those) are not listed. This only reports: nothing is started.
+
+Codex threads (list --codex, and show, view, resume of a codex: target):
+  codex:<title | id>            a thread of any Codex account
+  codex:<label>/<title | id>    of that Codex account
+  codex:<folder>                the threads in that folder
+  Shown are the threads of a Codex window or app. Runs of codex exec and of
+  the Codex plugin for Claude Code, threads that another thread started and
+  archived ones are left out: --every-kind lists them. resume runs codex resume under the thread's own
+  account (its CODEX_HOME); a thread that is open somewhere is refused, not
+  opened twice. live is null when that could not be found out. view shows what
+  you wrote and Codex's answer to it, without the steps in between; when no
+  Codex daemon runs for that account it starts a Codex server for a moment.
+  The plain list and search are about Claude Code sessions only; a Claude
+  session whose own title starts with codex: is reached with -- before it.
 
 Waiting (waiting): the running sessions of every account, and the background
   sessions Claude Code reports as blocked (their process may be gone: a reply
@@ -2256,8 +2277,12 @@ export const MCP_USAGE = `codev session mcp — a stdio MCP server (tools: send,
 Codex starts it after: codev account codex mcp install <label>
 It reads JSON-RPC from stdin and writes it to stdout; it takes no options.`;
 
-/** Run `codev session …` as this process: real I/O and accounts. */
-export const runSessionMain = (argv: string[]): number => {
+/**
+ * Run `codev session …` as this process: real I/O and accounts. A command
+ * that is not finished on return gives 0 and sets `process.exitCode` later;
+ * for the Codex ones `done` then gets the real status.
+ */
+export const runSessionMain = (argv: string[], done?: (code: number) => void): number => {
   // A closed pipe (`codev session list | head`) is not an error.
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EPIPE') process.exit(0);
@@ -2294,6 +2319,22 @@ export const runSessionMain = (argv: string[]): number => {
       () => ({ accounts: accounts.length, sessions: sessionsForSuggest(accounts) }),
       Date.now(),
     );
+    return 0;
+  }
+  if (isCodexCommand(argv)) {
+    const err = (l: string) => process.stderr.write(l + '\n');
+    void runCodexSessionCli(argv, {
+      out: (l) => process.stdout.write(l + '\n'),
+      err,
+      cwd: () => process.cwd(),
+      homes: () => reachableCodexHomes((m) => err(m)),
+      read: (homes, opts) => readCodexSessions(homes, opts),
+      messages: (t, count) => readCodexMessages(t, count),
+      running: readRunningCodexThreads,
+    }).then((c) => {
+      process.exitCode = c;
+      done?.(c);
+    });
     return 0;
   }
   if (sub === 'send' || sub === 'threads' || sub === 'scheduled') {

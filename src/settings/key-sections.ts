@@ -33,7 +33,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
       { keys: 'd', label: 'In “Waiting for You”: Put the Question Away (row picked with ↑↓)' },
       { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
-      { keys: '⌥X', label: 'Tick / Untick It for ▶ Open (in a saved list)' },
+      { keys: '⌥X', label: 'Reply to Several: Tick It (in a Saved List: Tick It for ▶ Open)' },
       { keys: '⌘D', label: 'Pin / Unpin' },
       { keys: '⌘G', label: 'Pin to Group (or Move to Another)' },
       { keys: '⇧⌘D', label: 'Hide / Unhide' },

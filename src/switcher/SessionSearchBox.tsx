@@ -16,7 +16,8 @@ import type {
 import { interpretSearchBox } from '../commands';
 import { isTickKey } from '../list-checklist';
 import type { Checklist } from '../list-checklist';
-import { quickReplyKeyOpens, rowKeyActs, selectionAfterReset } from '../reply-sender';
+import { tickAction } from '../multi-reply/multi-reply';
+import { isImeKey, quickReplyKeyOpens, rowKeyActs, selectionAfterReset } from '../reply-sender';
 import { collapsedGroupAbove, groupAtRow } from '../row-groups';
 import type { RowGroup } from '../row-groups';
 import { isExpiredRow } from '../session-expired';
@@ -25,6 +26,7 @@ import type {
   IdentityTarget,
   useSessionIdentityUi,
 } from '../session-identity-ui';
+import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPanelState } from '../session-panel/use-session-panel';
@@ -62,6 +64,10 @@ export interface SearchBoxContext {
   sessionPanel: Pick<SessionPanelState<ListViewSession>, 'row' | 'held' | 'step'>;
   checklist: Checklist<SessionListMember> | null;
   toggleMemberTick: (id: string) => void;
+  /** Set while "Reply to several" is on (src/multi-reply). */
+  multiReply?: { toggle: (session: ListViewSession) => void; /** Absent while texts go out: Esc then hides the window as usual. */ leave?: () => void };
+  /** ⌥X outside a saved list: begin "Reply to several" with this row. */
+  startMultiReply: (session: ListViewSession) => void;
   quickReply: IdentityTarget | null;
   setSessionSearchValue: Dispatch<SetStateAction<string>>;
   sessionSearchRef2: MutableRefObject<string>;
@@ -123,6 +129,8 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     sessionPanel,
     checklist,
     toggleMemberTick,
+    multiReply,
+    startMultiReply,
     quickReply,
     setSessionSearchValue,
     sessionSearchRef2,
@@ -204,7 +212,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
             pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
             replyable: (() => {
               const s = replyRow;
-              return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
+              return isClaudeRow(s) && !!s.sessionId && !isExpiredRow(s, expiredSessions);
             })(),
           })
         ) {
@@ -213,9 +221,10 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           if (t) replyHere(t);
           return;
         }
-        // ⌥X: tick / untick the highlighted member of a saved list
-        // for `▶ open N`. Outside a list the key is left alone.
-        if (checklist && isTickKey({
+        // ⌥X ticks the highlighted row: for "Reply to several" while that is
+        // on, else a member of a saved list for `▶ open N`, else it begins
+        // "Reply to several" with this row.
+        if (isTickKey({
           key: e.key,
           metaKey: e.metaKey,
           ctrlKey: e.ctrlKey,
@@ -228,7 +237,18 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           e.preventDefault();
           const s = displayedSessions[selectedSessionIndex];
           // Holding the key acts once.
-          if (s && !e.repeat) toggleMemberTick(s.sessionId);
+          if (!s || e.repeat) return;
+          const act = tickAction({ multiReply: !!multiReply, checklist: !!checklist });
+          if (act === 'receiver') multiReply.toggle(s);
+          else if (act === 'member') toggleMemberTick(s.sessionId);
+          else startMultiReply(s);
+          return;
+        }
+        // "Reply to several" is on: Tab goes to its text (else it would switch the tab).
+        if (multiReply && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          document.querySelector<HTMLTextAreaElement>('[data-multi-reply] textarea')?.focus();
           return;
         }
         // The quick reply lost focus (the window was hidden, a click):
@@ -236,6 +256,12 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         if (e.key === 'Escape' && quickReply) {
           e.preventDefault();
           setQuickReply(null);
+          return;
+        }
+        // With an empty box, Esc leaves "Reply to several" before it hides the window.
+        if (e.key === 'Escape' && multiReply?.leave && !sessionSearchValue) {
+          e.preventDefault();
+          multiReply.leave();
           return;
         }
         // `d`, by the rule of plain `r`: put the highlighted question away, or
@@ -336,6 +362,11 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
             e.preventDefault();
             openSessionRowModified(row, 'enter');
+          } else if (multiReply) {
+            // It chooses who gets a message: only a row that is highlighted,
+            // and never the Enter that ends an input method's composition.
+            const composing = isImeKey({ ...e, isComposing: (e.nativeEvent as KeyboardEvent).isComposing });
+            if (selectedSessionIndex >= 0 && row && !e.repeat && !composing) multiReply.toggle(row);
           } else {
             openSessionRow(row);
           }
@@ -350,7 +381,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           e.preventDefault();
           if (selectedSessionIndex < 0) return;
           const s = displayedSessions[selectedSessionIndex];
-          if (s && !s.__liveOrphan) openGroupPicker(s);
+          if (isClaudeRow(s)) openGroupPicker(s);
         } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
           // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
           // Requires an EXPLICIT selection (hover or arrow keys):
@@ -361,7 +392,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           if (selectedSessionIndex < 0) return;
           const s = displayedSessions[selectedSessionIndex];
           // A process with no session id has nothing to pin or hide.
-          if (s && !s.__liveOrphan) {
+          if (isClaudeRow(s)) {
             // ⇧⌘D on a zone row = unpin + fold (pin/hide are exclusive)
             if (e.shiftKey) {
               toggleHide(s);

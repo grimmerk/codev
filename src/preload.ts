@@ -172,6 +172,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   attachBackgroundSession: (sessionId: string, pid: number) =>
     ipcRenderer.invoke('attach-background-session', sessionId, pid),
 
+  // Codex threads as rows (src/codex-rows.ts)
+  codexSessions: () => ipcRenderer.invoke('codex-sessions'),
+  openCodexSession: (sessionId: string, home: string) => ipcRenderer.send('open-codex-session', sessionId, home),
   // "Waiting for you" (src/waiting-view)
   waitingList: () => ipcRenderer.invoke('waiting-list'),
   setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
@@ -263,6 +266,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
+  previewReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('preview-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),
   memsagaDiff: (sessionId: string, sha: string) =>
     ipcRenderer.invoke('memsaga-diff', sessionId, sha),

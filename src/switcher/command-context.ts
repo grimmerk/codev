@@ -6,6 +6,7 @@
  * (docs/refactor-split-plan.md, phase 5d). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { isClaudeRow } from '../session-list-view';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { CommandActions, CommandState } from '../commands';
 import type { SettingsSection } from '../commands';
@@ -70,6 +71,8 @@ export interface CreateCommandActionsContext {
   setSearchHelpOpen: Dispatch<SetStateAction<boolean>>;
   /** The side panel (src/session-panel): on and shown, or hidden. */
   toggleSidePanel: () => void;
+  /** "Reply to several" (src/multi-reply), with the selected row when there is one. */
+  replyToSeveral: () => void;
   /** Opens "Waiting for you" (src/waiting-view). */
   showWaiting: () => void;
 }
@@ -95,7 +98,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
 
   const paletteRow =
     mode === 'sessions' && selectedSessionIndex >= 0 ? displayedSessions[selectedSessionIndex] : undefined;
-  const paletteSession = paletteRow && !paletteRow.__liveOrphan ? paletteRow : null;
+  const paletteSession = isClaudeRow(paletteRow) ? paletteRow : null;
   const commandState: CommandState = {
     tab: mode === 'projects' ? 'projects' : 'sessions',
     selected: paletteSession
@@ -153,6 +156,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     flashBanner,
     setSearchHelpOpen,
     toggleSidePanel,
+    replyToSeveral,
     showWaiting,
   } = ctx;
 
@@ -215,6 +219,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     reloadSessions: () => {
       if (modeRef.current !== 'sessions') switchTab('sessions');
       else fetchClaudeSessions();
+    },
+    replyToSeveral: () => {
+      switchTab('sessions');
+      replyToSeveral();
     },
     showWaiting: () => {
       switchTab('sessions');

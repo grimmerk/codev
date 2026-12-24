@@ -19,6 +19,7 @@ import {
   deliverReply,
   isIdleBacked,
   planLiveReply,
+  previewReply,
   ReplyDeps,
 } from './session-reply';
 
@@ -350,6 +351,13 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       calls.push(`osa:${kind}`);
       return kind === 'paste' ? 'pasted' : 'sent';
     },
+    drivenInput: async (terminal, pid) => {
+      if (terminal !== 'rex' || pid !== 4242) throw new Error(`asked for ${terminal} ${pid}`);
+      return {
+        write: async (data) => void calls.push(`rex:${JSON.stringify(data)}`),
+        enter: async () => void calls.push('rex:enter'),
+      };
+    },
     cmux: async (args) => {
       calls.push(`cmux:${args.join(' ')}`);
       return args[0] === 'tree' ? '├── workspace workspace:7\n│   └── surface surface:9 [terminal] "t" tty=ttys012' : '';
@@ -509,6 +517,65 @@ describe('deliverReply', () => {
     expect(order).toEqual(['look', 'osa:script']);
   });
 
+  it('Rex: a bracketed paste, then Enter apart from it, in the pane Rex confirmed', async () => {
+    const deps = fakeDeps({ terminalOf: async () => 'rex' });
+    expect(await deliverReply({ sessionId: SID }, 'one\ntwo', deps)).toMatchObject({
+      ok: true,
+      via: 'rex',
+      message: 'Sent to Rex (ttys012).',
+    });
+    expect(deps.calls).toEqual([
+      `rex:${JSON.stringify('\x1b[200~one\ntwo\x1b[201~')}`,
+      'sleep:150',
+      'rex:enter',
+    ]);
+    const other = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({ message: 'another program has the pane' }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', other)).toEqual({
+      ok: false,
+      via: 'not-found',
+      message: 'another program has the pane',
+    });
+    expect(other.calls).toEqual([]);
+    // A paste that was not confirmed may be in the input box: no Enter, and the next reply asks.
+    const late = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({
+        write: async () => {
+          throw new Error('no answer');
+        },
+        enter: async () => {
+          throw new Error('Enter was pressed');
+        },
+      }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({
+      ok: false,
+      via: 'pasted-not-sent',
+      message: expect.stringMatching(/Rex did not confirm the paste \(no answer\)/),
+      maybeDelivered: true,
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
+  it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {
+    const deps = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({
+        write: async () => undefined,
+        enter: async () => {
+          throw new Error('no answer');
+        },
+      }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true, message: expect.stringMatching(/did not confirm Enter \(no answer\), so it may have been sent/) });
+    expect(r.message).not.toMatch(/was not pressed/);
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
   it('iTerm2 and Ghostty: no Enter when the terminal changes hands after the paste', async () => {
     const shell = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
     for (const terminal of ['iterm2', 'ghostty']) {
@@ -563,6 +630,7 @@ describe('deliverReply', () => {
     { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
     { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
     { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
+    { name: 'rex', over: { terminalOf: async () => 'rex' }, paste: /^rex:.*200~/, split: true },
     { name: 'terminal', over: { terminalOf: async () => 'terminal' }, paste: /^osa:script$/, split: false },
   ];
   const writes = (calls: string[]) => calls.filter((c) => !/^(sleep|cmux:tree)/.test(c));
@@ -577,6 +645,103 @@ describe('deliverReply', () => {
       },
     };
   };
+
+  it('previewReply says what deliverReply would, and does nothing', async () => {
+    for (const { name, over } of ways) {
+      const deps = fakeDeps(over);
+      const ready = await previewReply({ sessionId: SID }, 'hi', deps);
+      expect(ready).toMatchObject({ ok: true, via: 'ready', typed: true });
+      expect(ready.message).toMatch({ 'codev-pty': /Idle in CodeV's Term tab/, iterm2: /Idle in iTerm2/, ghostty: /Idle in Ghostty/, terminal: /Idle in Terminal\.app/, cmux: /Idle in cmux/, rex: /Idle in Rex\./ }[name]!);
+      expect(deps.calls).toEqual([]);
+      for (const status of ['working', 'needs-attention', 'unknown']) {
+        const busy = fakeDeps({ ...over, ...statuses(status) });
+        const preview = await previewReply({ sessionId: SID }, 'hi', busy);
+        expect(preview).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: status });
+        expect(busy.calls).toEqual([]);
+        expect(await deliverReply({ sessionId: SID }, 'hi', busy)).toEqual(preview);
+      }
+      const shell = fakeDeps({ ...over, ttyProcs: async () => [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }] });
+      expect(await previewReply({ sessionId: SID }, 'hi', shell)).toMatchObject({ ok: false, via: 'not-foreground' });
+      expect(shell.calls).toEqual([]);
+    }
+    // Not running: the question, never a resume, whatever the caller says.
+    const stopped = fakeDeps({ liveProcesses: async () => [] });
+    expect(
+      await previewReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'hi', stopped),
+    ).toMatchObject({ ok: false, via: 'confirm-resume' });
+    expect(stopped.calls).toEqual([]);
+    expect(await previewReply({ sessionId: SID }, 'hi', stopped)).toMatchObject({ via: 'error', message: expect.stringMatching(/no project path/) });
+    // What cmux cannot take is known before, not after, the person says yes.
+    const cmux = fakeDeps({ terminalOf: async () => 'cmux' });
+    expect(await previewReply({ sessionId: SID }, 'one\ntwo', cmux)).toMatchObject({ ok: false, via: 'unsupported' });
+    // A background session: said, not handed over.
+    let handed = 0;
+    const bg = fakeDeps({
+      liveProcesses: async () => [proc({ background: true })],
+      sendToBackground: async () => {
+        handed++;
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    const handover = await previewReply({ sessionId: SID }, 'hi', bg);
+    expect(handover).toMatchObject({ ok: true, via: 'ready' });
+    expect(handover.typed).toBeUndefined(); // no input box, so no draft in it
+    expect(handed).toBe(0);
+  });
+
+  it('one session id in two accounts: the account decides, and without one nothing is sent', async () => {
+    const handed: string[] = [];
+    const jobs = ['main', 'work'].map((accountLabel, i) => proc({ pid: 5000 + i, background: true, accountLabel }));
+    const deps = fakeDeps({
+      liveProcesses: async () => jobs,
+      sendToBackground: async (x: any) => {
+        handed.push(x.proc.accountLabel);
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, accountLabel: 'work' }, 'hi', deps)).toMatchObject({ ok: true });
+    expect(handed).toEqual(['work']);
+    for (const accountLabel of [undefined, 'gone']) {
+      expect(await deliverReply({ sessionId: SID, accountLabel }, 'hi', deps)).toMatchObject({ ok: false, via: 'ambiguous' });
+      expect(await previewReply({ sessionId: SID, accountLabel }, 'hi', deps)).toMatchObject({ ok: false, via: 'ambiguous' });
+    }
+    expect(handed).toEqual(['work']);
+    // One account only: a row with another label still means that session.
+    const one = fakeDeps({ liveProcesses: async () => [proc({ accountLabel: 'work' })] });
+    expect(await deliverReply({ sessionId: SID, accountLabel: 'old' }, 'hi', one)).toMatchObject({ ok: true });
+  });
+
+  it('a look that fails before the hand-over to a background session delivered nothing', async () => {
+    let looks = 0;
+    const deps = fakeDeps({
+      liveProcesses: async () => [proc({ background: true })],
+      statusOf: async () => {
+        if (looks++) throw new Error('EACCES');
+        return { status: 'idle', timestamp: 1_000_000 };
+      },
+      sendToBackground: async () => ({ kind: 'sent', afterMs: 1 }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect([r.ok, r.maybeDelivered]).toEqual([false, undefined]);
+  });
+
+  it('marks a failure after which the text may be there, and only that', async () => {
+    const isPaste = (s: string) => s.includes('input text') || s.includes('newline no');
+    const cases: [Partial<ReplyDeps>, true | undefined][] = [
+      [{ osascript: async (s) => (isPaste(s) ? 'pasted' : 'not found') }, true],
+      [{ osascript: async () => Promise.reject(new Error('timed out')) }, true],
+      [{ osascript: async () => 'not found' }, undefined],
+      [{ liveProcesses: async () => Promise.reject(new Error('ps')) }, undefined],
+      [statuses('idle', 'needs-attention'), undefined],
+      [statuses('idle', 'idle', 'working'), true],
+      [{ liveProcesses: async () => [proc({ background: true })], sendToBackground: async () => Promise.reject(new Error('x')) }, true],
+    ];
+    for (const [over, maybe] of cases) {
+      const r = await deliverReply({ sessionId: SID }, 'hi', fakeDeps(over));
+      expect(r.ok).toBe(false);
+      expect(r.maybeDelivered).toBe(maybe);
+    }
+  });
 
   it('types nothing when a permission prompt opens between the checks and the paste', async () => {
     for (const { over } of ways) {
@@ -870,7 +1035,7 @@ describe('deliverReply', () => {
       { pid: 4242, stat: 'S', tpgid: 4300, pgid: 4242, comm: 'claude' },
       { pid: 4300, stat: 'S+', tpgid: 4300, pgid: 4300, comm: 'vim' },
     ];
-    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'pty']) {
+    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'rex', 'pty']) {
       for (const [procs, msg] of [
         [suspended, /suspended/],
         [exited, /exited/],

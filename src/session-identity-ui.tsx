@@ -18,6 +18,7 @@
  * menu-bar mode the window hides itself on blur, and a native menu may take
  * focus away from it.
  */
+import { isClaudeRow } from './session-list-view';
 import { FC, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -86,7 +87,7 @@ export const identityTargetOf = (
    */
   liveBySession: Record<string, { background?: boolean; hasViewer?: boolean }> = {},
 ): IdentityTarget | null => {
-  if (!session || session.__liveOrphan || !session.sessionId) return null;
+  if (!isClaudeRow(session) || !session.sessionId) return null;
   const live = session.__live ?? liveBySession[session.sessionId];
   return {
     sessionId: session.sessionId,

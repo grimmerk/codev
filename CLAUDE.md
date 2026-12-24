@@ -89,6 +89,7 @@ CodeV is an Electron menu bar app with three main features:
 - `src/terminal-tab.tsx` — Embedded terminal component
 - `src/electron-api.d.ts` — IPC type definitions (replaces `(window as any).electronAPI`)
 - `src/epipe-fix.ts` — EPIPE crash prevention for Node 24 dev mode
+- `src/terminals/` — Terminals driven through their own CLI (Rex) behind one interface; the AppleScript ones are in `src/terminal-switch.ts`
 - `src/cli-launch.ts` — A CLI command line that arrives as the app (no `ELECTRON_RUN_AS_NODE`): it exits, and a running CodeV ignores it; `src/window-front-log.ts` logs why the window came forward (pass a reason to `showSwitcherWindow`)
 - `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
 - `src/shortcut-defaults.ts` — Every global shortcut and its default
@@ -98,6 +99,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/claude-session-integration-design.md` — Session detection, switching, data sources
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
 - `docs/codex-accounts-design.md` — Codex accounts (one `CODEX_HOME` each), `codex <label>`, which Codex account a Claude session uses
+- `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)

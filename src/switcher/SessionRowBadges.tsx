@@ -9,8 +9,10 @@
  */
 import Highlighter from 'react-highlight-words';
 import { branchedJobHint } from '../background-session';
+import type { CodexRowData } from '../codex-rows';
 import { loopMarkTip } from '../list-checklist';
 import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow } from '../session-expired';
+import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
 import { matchesSessionId } from '../session-search';
 import {
@@ -86,7 +88,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           </>
         );
       })()}
-      {index === selectedSessionIndex && !session.__liveOrphan && (
+      {index === selectedSessionIndex && isClaudeRow(session) && (
         <>
           <span
             data-tip={sessionMarks.pins[session.sessionId] ? 'Unpin (⌘D)' : 'Pin (⌘D)'}
@@ -275,6 +277,22 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           </span>
         );
       })()}
+      {!!session.__codex && (
+        <span
+          style={{ fontSize: FONT.xs, color: STATE.live.text, border: `1px solid ${STATE.live.dim}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}
+          data-tip={
+            `Codex session of the Codex account “${(session.__codex as CodexRowData).account}”` +
+            (session.isActive ? ' — open now: ↩ goes to its tab when CodeV can tell which one it is' : ' — ↩ resumes it there, in a new tab')
+          }
+        >
+          <Highlighter
+            searchWords={searchHighlightWords}
+            autoEscape
+            textToHighlight={`codex · ${(session.__codex as CodexRowData).account}`}
+            highlightStyle={SEARCH_HIGHLIGHT_STYLE}
+          />
+        </span>
+      )}
       {session.accountLabel && !session.accountIsAnchor && (
         <span
           style={{

@@ -64,6 +64,8 @@ export interface ListViewSession {
   __listMember?: SessionListMember;
   /** A running `claude` process that no session row explains (live scope only). */
   __liveOrphan?: boolean;
+  /** A Codex thread (codex-rows.ts), not a Claude Code session. */
+  __codex?: unknown;
   /** In "Waiting for you": what this session asks (waiting-view/waiting-view.ts). */
   __waiting?: unknown;
   /** Process facts carried by a synthetic live row (its own process, not a lookup by id). */
@@ -72,6 +74,14 @@ export interface ListViewSession {
   __liveExtra?: boolean;
   [key: string]: unknown;
 }
+
+/**
+ * Whether a row is a Claude Code session with an id: what pins, saved lists,
+ * replies, the conversation and the copy menu work on. A process without an
+ * id and a Codex thread are rows too, but none of that applies to them.
+ */
+export const isClaudeRow = <T extends { __liveOrphan?: boolean; __codex?: unknown }>(s: T | null | undefined): s is T =>
+  !!s && !s.__liveOrphan && !s.__codex;
 
 export interface PinRecord {
   pinnedAt?: string;
