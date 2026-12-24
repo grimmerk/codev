@@ -54,6 +54,8 @@ export interface CreateRowActionsContext {
   expiredSessions: Record<string, true>;
   clearSessionSearchOnShowRef: MutableRefObject<boolean>;
   backgroundPidOf: (s: any) => number | undefined;
+  /** With the side panel: selects a row as the person's choice, so the panel stays on it. */
+  selectRowForPanel?: (index: number) => void;
 }
 
 /** Called in each render: it hands the menu items to the refs the menu reads, and returns the openers. */
@@ -79,6 +81,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
     expiredSessions,
     clearSessionSearchOnShowRef,
     backgroundPidOf,
+    selectRowForPanel,
   } = ctx;
 
   // A session whose terminal is gone (#94): one item per such process of
@@ -160,7 +163,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
       );
       return false;
     }
-    setSelectedSessionIndex(index);
+    (selectRowForPanel ?? setSelectedSessionIndex)(index);
     setTimeout(
       () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
       0,

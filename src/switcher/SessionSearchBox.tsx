@@ -178,7 +178,10 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           return;
         }
         // `r`: reply to the selected row without opening it — only
-        // when the key cannot be typing (reply-sender.ts).
+        // when the key cannot be typing (reply-sender.ts). A session the
+        // side panel holds has no row, and is replied to like one.
+        const held = sessionPanel.held ? sessionPanel.row : null;
+        const replyRow = held ?? displayedSessions[selectedSessionIndex];
         if (
           quickReplyKeyOpens({
             e: {
@@ -192,16 +195,16 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
               code: e.code,
             },
             searchText: sessionSearchValue,
-            selectedIndex: selectedSessionIndex,
-            pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
+            selectedIndex: held ? 0 : selectedSessionIndex,
+            pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
             replyable: (() => {
-              const s = displayedSessions[selectedSessionIndex];
+              const s = replyRow;
               return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
             })(),
           })
         ) {
           e.preventDefault();
-          const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
+          const t = identityTargetOf(replyRow, customTitles, expiredSessions, liveBySession);
           if (t) replyHere(t);
           return;
         }

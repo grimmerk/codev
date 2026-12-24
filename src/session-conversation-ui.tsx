@@ -37,6 +37,7 @@ import {
   landingScroll,
   lastTurn,
   offsetOf,
+  PANEL_MAX_GAP,
   PANEL_MAX_ITEMS,
   readingPlace,
   ReadingPlace,
@@ -91,6 +92,8 @@ export interface ConversationPanelHost {
   onTurn: (running: boolean) => void;
   /** A send answered after the panel had moved on (null: it failed). */
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
+  /** The reply was edited or sent again: what was said about the last one is over. */
+  onReplyEdited: () => void;
   /** The scrolling element, for the keys that scroll it from the list. */
   scrollerRef: MutableRefObject<HTMLDivElement | null>;
   /** Where ⌘O was read when it handed over to the panel; taken once. */
@@ -101,7 +104,6 @@ export interface ConversationPanelHost {
 export interface ConversationHandle {
   target: ConversationTarget;
   place: () => ReadingPlace | null;
-  sending: () => boolean;
   hasDraft: () => boolean;
   /** Say something in the view itself: it covers the switcher's own notices. */
   notify: (message: string) => void;
@@ -469,7 +471,7 @@ export const SessionConversation: FC<{
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
-  const sender = useReplySender(target);
+  const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
   const { sending, pending, outcome } = sender;
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
@@ -548,17 +550,26 @@ export const SessionConversation: FC<{
     if (placeRef) placeRef.current = null;
     landedAt.current = el.scrollTop;
   }, [items, loadState, jumpTick]);
+  // The panel stopped following a session that went on far below: its newest
+  // page is read again on request, instead of growing for hours.
+  const [behind, setBehind] = useState(false);
+  const loadedCount = useRef(0);
+  loadedCount.current = items.length;
   // Replies that arrived below what is on screen (panel only).
   const [newBelow, setNewBelow] = useState(0);
 
+  // As they were when the view opened. The panel's row can come back with
+  // another folder or a late account label: the file is the same, and reading
+  // it again would lose the place.
+  const [openedAs] = useState({ project: target.project, accountLabel: target.accountLabel });
   const load = useCallback(async () => {
     setLoadState('loading');
     busy.current = true;
     try {
       const got = await window.electronAPI.transcriptOpen(
         target.sessionId,
-        target.project,
-        target.accountLabel,
+        openedAs.project,
+        openedAs.accountLabel,
         ...(inPanel ? (['panel'] as const) : []),
       );
       if (!alive.current) return;
@@ -573,6 +584,7 @@ export const SessionConversation: FC<{
       stickToBottom.current = true;
       if (got.page.model) panelRef.current?.onModel(got.page.model);
       setNewBelow(0);
+      setBehind(false);
       landPending.current = inPanel;
       setLoadState('ready');
       if (!inPanel) setTimeout(scrollToBottom, 0);
@@ -581,7 +593,7 @@ export const SessionConversation: FC<{
     } finally {
       busy.current = false;
     }
-  }, [target.sessionId, target.project, target.accountLabel]);
+  }, [target.sessionId, openedAs]);
 
   useEffect(() => {
     load();
@@ -617,6 +629,8 @@ export const SessionConversation: FC<{
   }, [loadMemory]);
 
   const atCap = inPanel && items.length >= PANEL_MAX_ITEMS;
+  const behindRef = useRef(false);
+  behindRef.current = behind;
   const loadEarlier = useCallback(async () => {
     if (!path || atStart || atCap || busy.current) return;
     busy.current = true;
@@ -651,11 +665,19 @@ export const SessionConversation: FC<{
     const timer = setInterval(async () => {
       if (busy.current) return;
       // The panel can stay open for hours behind a hidden window.
-      if (inPanel && document.hidden) return;
+      if (inPanel && (document.hidden || behindRef.current)) return;
+      const box = listRef.current;
+      const atEnd = !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      if (inPanel && !atEnd && loadedCount.current >= 2 * PANEL_MAX_ITEMS) return setBehind(true);
       busy.current = true;
       try {
-        const tail = await window.electronAPI.transcriptTail(path, cursor.current.end);
+        const tail = await window.electronAPI.transcriptTail(
+          path,
+          cursor.current.end,
+          ...(inPanel ? ([PANEL_MAX_GAP] as const) : []),
+        );
         if (!alive.current || !tail) return;
+        if (tail.gap && !atEnd) return setBehind(true);
         if (tail.reset) {
           busy.current = false;
           load();
@@ -862,7 +884,7 @@ export const SessionConversation: FC<{
   // What was typed while the reply was on its way stays (textAfterSent).
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
-    if (!alive.current) return panelRef.current?.onAnsweredAway(target, result);
+    if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     if (result?.ok) {
       setReply((cur) => textAfterSent(cur, sent));
       stickToBottom.current = true;
@@ -872,11 +894,15 @@ export const SessionConversation: FC<{
         if (!textAfterSent(replyDrafts.get(target.sessionId), sent).trim()) return panelRef.current.onLeave();
       }
     }
+    // Not out of a dialog or the search box the person went on to meanwhile.
+    const at = document.activeElement;
+    if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
     replyRef.current?.focus();
   };
   const send = () => {
     // In the panel a blank or repeated Enter must not read as an answer.
     if (target.expired || !reply.trim() || sending) return;
+    panelRef.current?.onReplyEdited();
     void sender.send(reply).then(afterSend(reply));
   };
   const confirmPending = () => {
@@ -957,7 +983,6 @@ export const SessionConversation: FC<{
           belowEnd: el.scrollHeight - el.scrollTop - el.clientHeight,
         });
       },
-      sending: () => sending,
       hasDraft: () => !!reply.trim(),
       notify: setNotice,
       close: onClose,
@@ -1143,15 +1168,16 @@ export const SessionConversation: FC<{
             </Fragment>
           )}
         </div>
-        {newBelow > 0 && (
+        {(newBelow > 0 || behind) && (
           <button
             onClick={() => {
+              if (behind) return void load();
               setNewBelow(0);
               scrollToBottom();
             }}
             style={{ ...navButton, position: 'absolute', bottom: '8px', left: '50%', transform: 'translateX(-50%)', borderRadius: RADIUS.round, padding: '3px 12px', color: TEXT.primary, borderColor: LINE.strong }}
           >
-            ↓ {newBelow === 1 ? 'New reply' : `${newBelow} new replies`}
+            ↓ {behind ? 'Newest messages' : newBelow === 1 ? 'New reply' : `${newBelow} new replies`}
           </button>
         )}
       </div>
@@ -1180,7 +1206,7 @@ export const SessionConversation: FC<{
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
             placeholder={
               inPanel && !target.expired
-                ? 'Reply (r)… ↩ sends · ⇧↩ new line'
+                ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line'
                 : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
                 : 'Reply to this session… (Enter sends, ⇧Enter new line)'
@@ -1188,6 +1214,7 @@ export const SessionConversation: FC<{
             onChange={(e) => {
               setReply(e.target.value);
               replyDrafts.set(target.sessionId, e.target.value);
+              panelRef.current?.onReplyEdited();
               // A confirmation was for the text as it was.
               if (pending) sender.cancelPending();
             }}

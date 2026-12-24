@@ -179,6 +179,13 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     return lines;
   };
 
+  it('leaves a gap over the limit unread and says so; the next read is of the last page', () => {
+    const file = write('gap.jsonl', conversation());
+    const size = fs.statSync(file).size;
+    expect(readTranscriptTail(file, 0, undefined, size - 1)).toEqual({ items: [], results: {}, end: 0, reset: true, gap: true });
+    expect(readTranscriptTail(file, 0, undefined, size).items.length).toBeGreaterThan(0);
+  });
+
   it('pages backwards to exactly what one forward read gives, across chunk boundaries', () => {
     const file = write('c.jsonl', conversation());
     // Tiny chunks: lines straddle every boundary.

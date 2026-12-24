@@ -95,15 +95,12 @@ export const SessionPanel: FC<{
         sessionId: to.sessionId,
         title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8),
         message: result?.message ?? 'the request failed',
+        unsure: result?.via === 'background-unconfirmed',
       },
     ]);
   };
   const dismiss = (sessionId: string) =>
-    setUndelivered((list) => list.filter((u) => u.sessionId !== sessionId));
-  // Back on that session: its box has the text again.
-  useEffect(() => {
-    if (id) dismiss(id);
-  }, [id]);
+    setUndelivered((list) => (list.some((u) => u.sessionId === sessionId) ? list.filter((u) => u.sessionId !== sessionId) : list));
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -157,14 +154,13 @@ export const SessionPanel: FC<{
         {undelivered.map((u) => (
           <div key={u.sessionId} role="alert" style={{ display: 'flex', gap: '6px', alignItems: 'center', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
             <span style={{ flex: 1, minWidth: 0 }}>
-              Not sent to “{u.title}”: {u.message}
+              {u.unsure ? 'Your reply to' : 'Not sent to'} “{u.title}”: {u.message}
             </span>
-            <button
-              style={buttonStyle('secondary')}
-              onClick={() => props.onShowSession(u.sessionId)}
-            >
-              Show
-            </button>
+            {u.sessionId !== id && (
+              <button style={buttonStyle('secondary')} onClick={() => props.onShowSession(u.sessionId)}>
+                Show
+              </button>
+            )}
             <button style={small} aria-label="Dismiss" onClick={() => dismiss(u.sessionId)}>✕</button>
           </div>
         ))}
@@ -238,6 +234,7 @@ export const SessionPanel: FC<{
                   onModel: (name) => setModel({ id: target.sessionId, name }),
                   onTurn: (running) => setRunningId(running ? target.sessionId : null),
                   onAnsweredAway,
+                  onReplyEdited: () => dismiss(target.sessionId),
                   scrollerRef: props.scrollerRef,
                   placeRef: props.placeRef,
                 }}

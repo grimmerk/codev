@@ -117,6 +117,8 @@ export interface TranscriptTail {
   end: number;
   /** The file is now shorter than `after`: it was replaced; reload from the end. */
   reset: boolean;
+  /** More than `maxGap` was appended: nothing was read; ask for the last page. */
+  gap?: true;
   /** The model of the newest reply read, when one was. */
   model?: string;
 }
@@ -575,11 +577,13 @@ export const readTranscriptTail = (
   file: string,
   after: number,
   chunkBytes = CHUNK,
+  maxGap = Infinity,
 ): TranscriptTail => {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
     if (size < after) return { items: [], results: {}, end: after, reset: true };
+    if (size - after > maxGap) return { items: [], results: {}, end: after, reset: true, gap: true };
     const items: TranscriptItem[] = [];
     const results: Record<string, ToolResultInfo> = {};
     let model: string | undefined;
