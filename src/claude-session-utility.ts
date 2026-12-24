@@ -1122,6 +1122,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   }
 
   cachedActiveMap = activeMap;
+  // A resumed session that runs needs no guard any more: closed again, it can
+  // be opened again.
+  for (const [id, pid] of activeMap) if (exactPids.has(pid)) resumeGuard.seen(id);
   // Whatever the legacy cwd scan attached is a guess by construction; a
   // registration (in history or not), or a `--resume <id>` on the command
   // line, is exact.
@@ -1349,7 +1352,7 @@ export const switchToTabOf = async (
     const result = await driven.switchTo(pid);
     console.log(`[switch] pid ${pid} in ${terminal}: ${result.kind}`);
     if (result.kind === 'switched') return 'switched';
-    return result.late ? { message: result.message } : 'unreachable';
+    return result.found ? { message: result.message } : 'unreachable';
   }
   const script =
     terminal === 'ghostty'

@@ -128,6 +128,8 @@ export const SEEN_MS = 5_000;
 export class ViewerOpenGuard {
   /** When its launch ended; null while it runs. */
   private readonly at = new Map<string, number | null>();
+  /** Seen running while their launch had not answered yet. */
+  private readonly early = new Set<string>();
 
   constructor(
     private readonly now: () => number,
@@ -143,24 +145,29 @@ export class ViewerOpenGuard {
   claim(sessionId: string): boolean {
     if (this.opening(sessionId)) return false;
     this.at.set(sessionId, null);
+    this.early.delete(sessionId);
     return true;
   }
 
   /** The launch ended and its tab is there, or may be: the wait for its viewer begins. */
   launched(sessionId: string): void {
-    if (this.at.get(sessionId) === null) this.at.set(sessionId, this.now());
+    if (this.at.get(sessionId) !== null) return;
+    this.at.set(sessionId, this.now());
+    if (this.early.delete(sessionId)) this.seen(sessionId);
   }
 
   /**
    * Its process was seen: a claim is needed only by a caller that looked
-   * before that, so it ends soon and not at once.
+   * before that, so it ends soon and not at once. Never before its launch does.
    */
   seen(sessionId: string): void {
-    if (this.at.has(sessionId)) this.at.set(sessionId, this.now() - this.holdMs + SEEN_MS);
+    if (this.at.get(sessionId) === null) this.early.add(sessionId);
+    else if (this.at.has(sessionId)) this.at.set(sessionId, this.now() - this.holdMs + SEEN_MS);
   }
 
   release(sessionId: string): void {
     this.at.delete(sessionId);
+    this.early.delete(sessionId);
   }
 }
 

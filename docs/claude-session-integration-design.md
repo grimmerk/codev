@@ -617,7 +617,7 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 | Ghostty ✅ | `ps` + parent tree | Tip build: TTY and title in pid-provenance order → cwd fallback. Stable 1.3.x: title → cwd | AppleScript: `new tab`/`new window` with `surface configuration` | No restriction |
 | cmux ✅ | `ps` + `lsof` | Title match → surface TTY → cwd fallback → project name fallback (surface-level) | `cmux new-workspace --cwd --command` | Requires socket `automation`/`allowAll` |
 | Terminal.app ✅ | `ps` + tty | Same order rule as iTerm2 | AppleScript: new tab/window + execute | No restriction |
-| Rex ✅ | `ps` + parent tree (its server owns the terminals) | The pane in the process's `REX_BLOCK`, nothing else | `rex window new`, then `rex send` | No restriction |
+| Rex ✅ | `ps` + parent tree (its server owns the terminals) | The pane in the process's `REX_BLOCK`, nothing else | Rex's CLI: new tab, then the command typed into it | Going to a tab needs Rex's *Remote Control* setting, unless Rex shows one session with one tab |
 | Custom | — | — | User command template / clipboard | — |
 
 ### Same-CWD Session Matching

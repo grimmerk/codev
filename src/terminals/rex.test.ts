@@ -117,7 +117,9 @@ const fake = (
       return '{}';
     },
     ps: async (args) =>
-      args.includes('pid=,ppid=')
+      args.includes('pid=,comm=')
+        ? `  1 /sbin/launchd\n700 ${APP_COMM}\n`
+        : args.includes('pid=,ppid=')
         ? opts.pairs ?? '    9     1\n  100     9\n 4242   100\n'
         : args.includes('comm=')
         ? `${opts.comm ?? APP_COMM}\n`
@@ -181,7 +183,7 @@ describe('switchTo', () => {
     expect(await go([SESSION], 1)).toEqual({ r: { kind: 'switched' }, opened: true });
     // Several tabs or sessions, another one, or not known: it could show the wrong one, so the banner.
     for (const [shows, tabs] of [[[SESSION], 2], [[SESSION, SESSION_2], 1], [[SESSION_2], 1], [[], 1], [[SESSION], 0]] as [string[], number][]) {
-      expect(await go(shows, tabs)).toEqual({ r: { kind: 'missed', message: "Rex could not show this session's pane: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General." }, opened: false });
+      expect(await go(shows, tabs)).toEqual({ r: { kind: 'missed', message: "Rex could not show this session's pane: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.", found: true }, opened: false });
     }
   });
 
@@ -224,7 +226,7 @@ describe('launch', () => {
   it('opens a tab in the folder, types the command into its shell, shows it', async () => {
     const { deps, w } = fake();
     await createRexTerminal(deps).launch('/tmp/my project', "command claude --resume 'x'");
-    expect(w.calls).toEqual([`LAUNCH ${JSON.stringify({ cwd: '/tmp/my project', command: "command claude --resume 'x'" })}`, SELECT, 'OPEN']);
+    expect(w.calls).toEqual([`LAUNCH ${JSON.stringify({ cwd: '/tmp/my project', command: "command claude --resume 'x'", local: [700] })}`, SELECT, 'OPEN']);
   });
 
   it('a failure says whether the tab may be there all the same', async () => {
