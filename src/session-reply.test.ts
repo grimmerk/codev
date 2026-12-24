@@ -350,6 +350,13 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       calls.push(`osa:${kind}`);
       return kind === 'paste' ? 'pasted' : 'sent';
     },
+    drivenInput: async (terminal, pid) => {
+      if (terminal !== 'rex' || pid !== 4242) throw new Error(`asked for ${terminal} ${pid}`);
+      return {
+        write: async (data) => void calls.push(`rex:${JSON.stringify(data)}`),
+        enter: async () => void calls.push('rex:enter'),
+      };
+    },
     cmux: async (args) => {
       calls.push(`cmux:${args.join(' ')}`);
       return args[0] === 'tree' ? '├── workspace workspace:7\n│   └── surface surface:9 [terminal] "t" tty=ttys012' : '';
@@ -509,6 +516,64 @@ describe('deliverReply', () => {
     expect(order).toEqual(['look', 'osa:script']);
   });
 
+  it('Rex: a bracketed paste, then Enter apart from it, in the pane Rex confirmed', async () => {
+    const deps = fakeDeps({ terminalOf: async () => 'rex' });
+    expect(await deliverReply({ sessionId: SID }, 'one\ntwo', deps)).toMatchObject({
+      ok: true,
+      via: 'rex',
+      message: 'Sent to Rex (ttys012).',
+    });
+    expect(deps.calls).toEqual([
+      `rex:${JSON.stringify('\x1b[200~one\ntwo\x1b[201~')}`,
+      'sleep:150',
+      'rex:enter',
+    ]);
+    const other = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({ message: 'another program has the pane' }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', other)).toEqual({
+      ok: false,
+      via: 'not-found',
+      message: 'another program has the pane',
+    });
+    expect(other.calls).toEqual([]);
+    // A paste that was not confirmed may be in the input box: no Enter, and the next reply asks.
+    const late = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({
+        write: async () => {
+          throw new Error('no answer');
+        },
+        enter: async () => {
+          throw new Error('Enter was pressed');
+        },
+      }),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({
+      ok: false,
+      via: 'pasted-not-sent',
+      message: expect.stringMatching(/Rex did not confirm the paste \(no answer\)/),
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
+  it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {
+    const deps = fakeDeps({
+      terminalOf: async () => 'rex',
+      drivenInput: async () => ({
+        write: async () => undefined,
+        enter: async () => {
+          throw new Error('no answer');
+        },
+      }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/did not confirm Enter \(no answer\), so it may have been sent/) });
+    expect(r.message).not.toMatch(/was not pressed/);
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
   it('iTerm2 and Ghostty: no Enter when the terminal changes hands after the paste', async () => {
     const shell = [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }];
     for (const terminal of ['iterm2', 'ghostty']) {
@@ -563,6 +628,7 @@ describe('deliverReply', () => {
     { name: 'iterm2', over: {}, paste: /^osa:paste$/, split: true },
     { name: 'ghostty', over: { terminalOf: async () => 'ghostty' }, paste: /^osa:paste$/, split: true },
     { name: 'cmux', over: { terminalOf: async () => 'cmux' }, paste: /^cmux:send /, split: true },
+    { name: 'rex', over: { terminalOf: async () => 'rex' }, paste: /^rex:.*200~/, split: true },
     { name: 'terminal', over: { terminalOf: async () => 'terminal' }, paste: /^osa:script$/, split: false },
   ];
   const writes = (calls: string[]) => calls.filter((c) => !/^(sleep|cmux:tree)/.test(c));
@@ -870,7 +936,7 @@ describe('deliverReply', () => {
       { pid: 4242, stat: 'S', tpgid: 4300, pgid: 4242, comm: 'claude' },
       { pid: 4300, stat: 'S+', tpgid: 4300, pgid: 4300, comm: 'vim' },
     ];
-    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'pty']) {
+    for (const terminal of ['iterm2', 'ghostty', 'terminal', 'cmux', 'rex', 'pty']) {
       for (const [procs, msg] of [
         [suspended, /suspended/],
         [exited, /exited/],

@@ -84,11 +84,17 @@ vi.mock('./terminal-detect', async (importOriginal) => {
 });
 
 import {
+  detectActiveSessions,
+  invalidateSessionCache,
   openSession,
   openSessionInCmux,
   openSessionInGhostty,
+  openSessionListMembers,
+  RESUME_OPENING_MESSAGE,
+  resumeSessionWithPrompt,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
+import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
   setSwitchKilledListener,
@@ -184,6 +190,240 @@ describe('a switch script that finds no tab for a running session', () => {
     expect(pbcopies).toEqual([]);
     expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
     expect(notices[0]).toMatch(/cmux is running.*socket mode/);
+  });
+});
+
+/** A stopped session's id; each its own, since the guard on resumes keeps the ones it saw. */
+let serial = 0;
+const stopped = () => `0d0d0d0d-6666-4666-8666-${String(++serial).padStart(12, '0')}`;
+
+describe('one resume of a stopped session at a time', () => {
+  const resume = (id: string, app = 'rex') => openSession(id, hoisted.home, false, undefined, app, 'tab', undefined, 'work');
+
+  it('two quick calls launch once, and the second says that it is opening', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockImplementation(async () => ({}));
+    let done: (v: object) => void = () => undefined;
+    launch.mockImplementationOnce(() => new Promise((res) => (done = res)));
+    const id = stopped();
+    const first = resume(id);
+    await resume(id); // while the launch runs
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    done({});
+    await first;
+    await resume(id); // the tab is there, its process not yet registered
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(notices.filter((n) => n === RESUME_OPENING_MESSAGE)).toHaveLength(2);
+    await resume(stopped()); // another session is not held up
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds for the terminals driven by scripts too', { timeout: 15_000 }, async () => {
+    const id = stopped();
+    await Promise.all([resume(id, 'ghostty'), resume(id, 'ghostty'), resume(id, 'iterm2')]);
+    expect(execs.filter((c) => c.startsWith('osascript'))).toHaveLength(1);
+  });
+
+  it('a launch that surely failed frees it; one that may have opened a tab does not', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockRejectedValueOnce(new Error('no')).mockResolvedValue({});
+    const id = stopped();
+    await expect(resume(id)).rejects.toThrow('no');
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(2);
+    launch.mockRejectedValueOnce(Object.assign(new Error('late'), { killed: true }));
+    const other = stopped();
+    await expect(resume(other)).rejects.toThrow('late');
+    await resume(other);
+    expect(launch).toHaveBeenCalledTimes(3);
+  });
+
+  it('a row that is older than the process: goes there, starts nothing', async () => {
+    ttyAnswer = 'ttys004\n';
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    await resume(SID);
+    expect(switchTo).toHaveBeenCalledWith(PID);
+    // Also when it came up while the guard still holds: the click after the launch.
+    const id = stopped();
+    await resume(id);
+    register(PID + 7, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    await resume(id);
+    expect(switchTo).toHaveBeenLastCalledWith(PID + 7);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds as long as a slow start-up takes, and ends soon once the process was seen', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    const clock = vi.spyOn(Date, 'now');
+    let now = 50_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    await resume(id);
+    now += 45_000; // measured: up to 30 s for `claude --resume` alone
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(1);
+    register(PID + 8, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    await resume(id); // goes there
+    hoisted.starts.delete(PID + 8); // and it is quit
+    await resume(id); // at once: a look that began before may still be on its way
+    expect(launch).toHaveBeenCalledTimes(1);
+    now += 5_000;
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('a session that turned out to run already is not locked out when it ends', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    const clock = vi.spyOn(Date, 'now');
+    let now = 70_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    register(PID + 10, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    await resume(id); // an old row: goes there, launches nothing
+    hoisted.starts.delete(PID + 10);
+    now += 6_000;
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('closed again soon after it was seen running in the list: can be opened again', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const clock = vi.spyOn(Date, 'now');
+    let now = 60_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    await resume(id);
+    register(PID + 9, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    now += 8_000;
+    invalidateSessionCache();
+    await detectActiveSessions(); // the list is read, nobody pressed Return
+    hoisted.starts.delete(PID + 9);
+    now += 6_000;
+    await resume(id);
+    invalidateSessionCache();
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('VS Code as launch terminal: a session that runs in a tab is gone to there', async () => {
+    ttyAnswer = 'ttys004\n';
+    // By its process, as any running session: its terminal is looked up.
+    await openSession(SID, hoisted.home, false, undefined, 'vscode', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+  });
+
+  it('a launch that failed is said, also for the terminals driven by scripts', { timeout: 15_000 }, async () => {
+    vi.spyOn(childProcess, 'exec').mockImplementation(((_cmd: string, ...rest: unknown[]) => {
+      const cb = rest.find((a) => typeof a === 'function') as (e: unknown, out: string) => void;
+      setImmediate(() => cb(new Error('Not authorized to send Apple events to iTerm2.\nmore'), ''));
+      return {} as never;
+    }) as never);
+    await expect(resume(stopped(), 'iterm2')).rejects.toThrow();
+    expect(notices).toEqual(['Opening in iTerm2…', 'Could not open a tab in iTerm2: Not authorized to send Apple events to iTerm2.']);
+  });
+
+  it('a message whose tab may open late keeps its script; after a sure failure it goes', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch');
+    const scriptOf = () => /'([^']*resume\.sh)'/.exec(launch.mock.calls.slice(-1)[0][1])![1];
+    launch.mockRejectedValueOnce(Object.assign(new Error('late'), { killed: true }));
+    await resumeSessionWithPrompt(stopped(), hoisted.home, 'work', 'hi', 'rex', 'tab');
+    expect(fs.existsSync(scriptOf())).toBe(true);
+    fs.rmSync(path.dirname(scriptOf()), { recursive: true });
+    launch.mockRejectedValueOnce(new Error('no'));
+    await resumeSessionWithPrompt(stopped(), hoisted.home, 'work', 'hi', 'rex', 'tab');
+    expect(fs.existsSync(scriptOf())).toBe(false);
+  });
+
+  it('a reply that resumes, and a saved list, use the same guard', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const id = stopped();
+    await resume(id);
+    expect(await resumeSessionWithPrompt(id, hoisted.home, 'work', 'hi', 'rex', 'tab')).toMatchObject({
+      ok: false, message: expect.stringMatching(/being opened already.*Nothing was sent/),
+    });
+    const r = await openSessionListMembers([{ sessionId: id, project: hoisted.home, accountLabel: 'work' } as any], 'rex', 'tab', 0);
+    expect(r.skipped).toEqual([{ sessionId: id, reason: 'already being opened' }]);
+    expect(launch).toHaveBeenCalledTimes(1);
+    // And the other way round.
+    const byReply = stopped();
+    expect(await resumeSessionWithPrompt(byReply, hoisted.home, 'work', 'hi', 'rex', 'tab')).toMatchObject({ ok: true });
+    await resume(byReply);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('openSession in a terminal driven through its CLI (Rex)', () => {
+  beforeEach(() => {
+    ttyAnswer = 'ttys004\n';
+  });
+
+  it('switches by the pid; a miss copies nothing and starts nothing', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    await openSession(SID, hoisted.home, true, PID, 'rex', 'tab', 'some title', 'work');
+    expect(switchTo).toHaveBeenCalledWith(PID);
+    expect(notices).toEqual([]);
+
+    switchTo.mockResolvedValue({ kind: 'missed', message: 'not there' });
+    await openSession(SID, hoisted.home, true, PID, 'rex', 'tab', 'some title', 'work');
+    expect(notices).toEqual(['not there']);
+    expect(launch).not.toHaveBeenCalled();
+    expect(pbcopies).toEqual([]);
+    expect(execs).toEqual([]);
+  });
+
+  it('a running session with no known process is not guessed at', async () => {
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo');
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    // Every terminal: said to run, so it is never resumed.
+    for (const app of ['rex', 'iterm2', 'terminal', 'ghostty', 'cmux', 'vscode']) {
+      notices = [];
+      await openSession(stopped(), hoisted.home, true, undefined, app, 'tab', 'some title', 'work');
+      expect(notices).toEqual([expect.stringMatching(/so nothing was switched/)]);
+    }
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(execs).toEqual([]);
+  });
+
+  it('a process that was only guessed to be this session (old Claude Code) is not switched to', async () => {
+    // No `sessions/` folder: the older detection pairs processes and sessions by their folder.
+    fs.rmSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(hoisted.accountDir, 'history.jsonl'),
+      JSON.stringify({ display: 'hello', pastedContents: {}, timestamp: Date.now(), project: hoisted.home, sessionId: SID }) + '\n',
+    );
+    execAnswer = (cmd) =>
+      cmd.startsWith('ps aux') ? `me ${PID} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude` : cmd.startsWith('lsof') ? `n${hoisted.home}` : '';
+    invalidateSessionCache();
+    expect((await detectActiveSessions()).activeMap.get(SID)).toBe(PID);
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    await openSession(SID, hoisted.home, true, PID, 'rex', 'tab', 'some title', 'work');
+    invalidateSessionCache();
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(notices).toEqual([expect.stringMatching(/tab in Rex, so nothing was switched/)]);
+  });
+
+  it('a new tab that could not be shown is said, and is no failure', async () => {
+    vi.spyOn(rexTerminal, 'launch').mockResolvedValue({ notShown: 'Open Rex to see it.' });
+    await openSession(stopped(), hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work');
+    expect(notices).toEqual(['Opening in Rex…', 'Open Rex to see it.']);
+  });
+
+  it('resumes a stopped session with the same command as elsewhere', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const id = stopped();
+    await openSession(id, hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work');
+    expect(launch).toHaveBeenCalledWith(hoisted.home, expect.stringContaining(`--resume ${id}`));
+    expect(launch.mock.calls[0][1]).toContain(hoisted.accountDir);
+    expect(launch.mock.calls[0][1]).toMatch(/^cd "/);
+    // A failure is on screen, and does not pass for a success.
+    launch.mockRejectedValue(new Error('Rex is not installed'));
+    notices = [];
+    await expect(openSession(stopped(), hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work')).rejects.toThrow();
+    expect(notices).toEqual(['Opening in Rex…', expect.stringMatching(/Rex could not open a tab: Rex is not installed/)]);
   });
 });
 
