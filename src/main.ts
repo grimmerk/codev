@@ -387,7 +387,7 @@ app.on('did-become-active', () => frontLog.becameActive(switcherState()));
 // NOTE: setVisibleOnAllWorkspaces is needed ?
 const showSwitcherWindow = (reason: string) => {
   // A drag ends here at every step, with the window in front already.
-  if (reason !== 'window-moved' || !switcherState()?.focused) noteFront(reason);
+  if (reason !== 'window-moved') noteFront(reason);
   let window = getSwitcherWindow();
 
   if (!window) {
@@ -853,6 +853,9 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
       y: bounds.y,
     });
 
+    // A drag has the window in front already. When it is not, something else
+    // moved it (a display was unplugged, a window manager): stay behind.
+    if (!window.isFocused()) return;
     showSwitcherWindow('window-moved');
   });
 

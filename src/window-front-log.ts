@@ -30,6 +30,9 @@ export const FRONT_LOG_MAX_BYTES = 256 * 1024;
 /** A reason older than this did not cause an activation. */
 export const FRONT_REASON_MS = 2000;
 
+/** Second launches that show nothing (cli-launch.ts). */
+const NOT_SHOWN = ['second-launch-ignored', 'second-launch-early'];
+
 export interface WindowState {
   visible: boolean;
   focused: boolean;
@@ -71,7 +74,8 @@ export const createFrontLog = (deps: FrontLogDeps = {}) => {
       // A Dock click makes the app active just before it reports itself; a
       // reopen from another program may not.
       const record = { ...e, sinceActiveMs: activeAt === null ? null : at - activeAt };
-      last = { reason: e.reason, at };
+      // Decided not to show: an activation just after it has another cause.
+      if (!NOT_SHOWN.includes(e.reason)) last = { reason: e.reason, at };
       write(record, at);
     },
     /** macOS made CodeV the active app. */

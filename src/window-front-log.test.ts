@@ -42,6 +42,15 @@ describe('window-front log', () => {
     expect(lines.filter((l) => l.reason === 'became-active').map((l) => l.after)).toEqual([null, null]);
   });
 
+  it('a second launch that was ignored is not the reason of what comes after it', async () => {
+    const { log, lines, pass } = harness();
+    log.note({ reason: 'second-launch-ignored', window: BEHIND, script: 'codev-session.js' });
+    pass(40);
+    log.becameActive(BEHIND);
+    await log.settled();
+    expect(lines[1]).toMatchObject({ reason: 'became-active', after: null });
+  });
+
   it('a Dock click (active first, then activate) and a reopen from elsewhere differ in sinceActiveMs', async () => {
     const { log, lines, pass } = harness();
     log.becameActive(null);
