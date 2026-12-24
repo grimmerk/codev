@@ -365,6 +365,8 @@ for (const end of ['pointerup', 'pointercancel']) {
   window.addEventListener(end, () => { pressed = false; settleKeyboard(); }, true);
 }
 document.addEventListener('focusout', settleKeyboard);
+// The window can leave the screen between press and release.
+window.addEventListener('blur', () => { pressed = false; });
 
 // The window ignores the mouse except over the pill and its list; main
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
