@@ -92,6 +92,6 @@ Off by default (Settings → Sessions → **Codex sessions**). `is:codex` shows 
 
 **Started once.** A second `↩` never starts a thread twice: the guard is asked right before a launch, so a thread that is open by then is gone to.
 
-**What it costs.** Nothing is read while the setting is off and the search has no `is:codex`. One read of 29 threads, measured on a busy Mac (load 51): 12 to 15 ms of processor time in CodeV, its longest block 6.5 ms, and 0.3 to 0.47 s of waiting, beside the Claude rows, which do not wait for it.
+**What it costs.** Nothing is read while the setting is off and the search has no `is:codex`. One read of a few dozen threads, measured on a busy Mac (load 51): 12 to 15 ms of processor time in CodeV, its longest block 6.5 ms, and 0.3 to 0.47 s of waiting, beside the Claude rows, which do not wait for it.
 
 **Kept current.** Read again with the Claude rows (window in front, tab opened, reload), and every 10 seconds while one of the threads is open and the window is on screen, since nothing tells CodeV when a Codex thread starts to wait. While Codex rows are shown (the setting, or `is:codex` in the box), open threads count in `N live`, those that wait for an approval or an answer in `N waiting`, and all of them in the number of sessions. The highlight stays on its session when Codex rows arrive. The side panel says that it does not show Codex conversations.
