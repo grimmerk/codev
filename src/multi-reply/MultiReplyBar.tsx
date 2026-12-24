@@ -18,10 +18,11 @@ const lines = { maxHeight: '180px', overflowY: 'auto', margin: '4px 0' } as cons
 
 const SEND_GUARD_MS = 500;
 
-export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focusList: () => void }> = ({
+export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focusList: () => void; hide: () => void }> = ({
   multi,
   showAccounts,
   focusList,
+  hide,
 }) => {
   const { receivers, text, phase, outcome } = multi;
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -42,8 +43,11 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
     showAccounts && label ? <span style={{ color: HINT_TEXT_COLOR }}>{label}</span> : null;
 
   const leave = () => {
+    // Texts are going out: that goes on, and Esc hides the window as anywhere else.
+    if (multi.sending) return hide();
     multi.close();
     focusList();
+    return undefined;
   };
 
   return (
@@ -68,7 +72,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
         <span>
           {receivers.length
             ? `Reply to ${receivers.length} session${receivers.length === 1 ? '' : 's'}:`
-            : 'Reply to several sessions: tick them in the list (⌥X, ↩ or their box)'}
+            : 'Reply to several sessions: tick them in the list (⌥X, ↩ or their box), then Tab to write'}
         </span>
         {receivers.map((r) => (
           <span
@@ -155,7 +159,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
           readOnly={phase.name === 'sending'}
           aria-label="Reply to the ticked sessions"
           rows={Math.min(5, Math.max(1, text.split('\n').length))}
-          placeholder="The same text for each of them… (↩ reviews · then ⌘↩ sends · ⇧↩ new line · Esc leaves)"
+          placeholder="The same text for each of them… (Tab from the search box · ↩ reviews · then ⌘↩ sends · ⇧↩ new line · Esc leaves)"
           onChange={(e) => multi.setText(e.target.value)}
           onKeyDown={(e) => {
             if (phase.name === 'review' && e.key === 'Enter' && !isImeKey({ ...e, isComposing: (e.nativeEvent as KeyboardEvent).isComposing })) {

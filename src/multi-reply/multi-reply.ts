@@ -108,6 +108,10 @@ export const planLine = (receiver: Receiver, answer: ReplyResult): PlanLine => {
     // first, minutes may pass, and the text could answer another prompt.
     return { receiver, kind: 'no', message: 'It waits for an answer, maybe at a permission prompt: answer it there first.', ticked: false };
   }
+  if (answer.via === 'confirm-busy' && answer.confirmKey?.split('+').includes('unknown')) {
+    // Not known: it may be at a prompt all the same.
+    return { receiver, kind: 'no', message: 'CodeV does not know its state, so it may be at a permission prompt: reply to it alone, where you see it.', ticked: false };
+  }
   if (answer.via === 'confirm-busy' || answer.via === 'confirm-resume') {
     return { receiver, kind: 'ask', message: answer.message, extra: confirmExtra(answer), ticked: false };
   }

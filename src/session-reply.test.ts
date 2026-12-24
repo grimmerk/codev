@@ -620,6 +620,42 @@ describe('deliverReply', () => {
     expect(handed).toBe(0);
   });
 
+  it('one session id in two accounts: the account decides, and without one nothing is sent', async () => {
+    const handed: string[] = [];
+    const jobs = ['main', 'work'].map((accountLabel, i) => proc({ pid: 5000 + i, background: true, accountLabel }));
+    const deps = fakeDeps({
+      liveProcesses: async () => jobs,
+      sendToBackground: async (x: any) => {
+        handed.push(x.proc.accountLabel);
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID, accountLabel: 'work' }, 'hi', deps)).toMatchObject({ ok: true });
+    expect(handed).toEqual(['work']);
+    for (const accountLabel of [undefined, 'gone']) {
+      expect(await deliverReply({ sessionId: SID, accountLabel }, 'hi', deps)).toMatchObject({ ok: false, via: 'ambiguous' });
+      expect(await previewReply({ sessionId: SID, accountLabel }, 'hi', deps)).toMatchObject({ ok: false, via: 'ambiguous' });
+    }
+    expect(handed).toEqual(['work']);
+    // One account only: a row with another label still means that session.
+    const one = fakeDeps({ liveProcesses: async () => [proc({ accountLabel: 'work' })] });
+    expect(await deliverReply({ sessionId: SID, accountLabel: 'old' }, 'hi', one)).toMatchObject({ ok: true });
+  });
+
+  it('a look that fails before the hand-over to a background session delivered nothing', async () => {
+    let looks = 0;
+    const deps = fakeDeps({
+      liveProcesses: async () => [proc({ background: true })],
+      statusOf: async () => {
+        if (looks++) throw new Error('EACCES');
+        return { status: 'idle', timestamp: 1_000_000 };
+      },
+      sendToBackground: async () => ({ kind: 'sent', afterMs: 1 }),
+    });
+    const r = await deliverReply({ sessionId: SID }, 'hi', deps);
+    expect([r.ok, r.maybeDelivered]).toEqual([false, undefined]);
+  });
+
   it('marks a failure after which the text may be there, and only that', async () => {
     const isPaste = (s: string) => s.includes('input text') || s.includes('newline no');
     const cases: [Partial<ReplyDeps>, true | undefined][] = [

@@ -590,6 +590,18 @@ export const EXPIRED_REPLY_MESSAGE =
  * right before starting the hidden viewer, then report what the transcript
  * showed. Never retried — a retry could deliver the text twice.
  */
+/**
+ * The processes of the session that is meant. Two accounts can each run a
+ * (background) job with one session id; then the account decides. With one
+ * account only, a label that differs is an old row's, not another session.
+ */
+export const procsOfTarget = (procs: LiveSession[], accountLabel: string | undefined): LiveSession[] | 'ambiguous' => {
+  const accounts = new Set(procs.map((p) => p.accountLabel).filter(Boolean));
+  if (accounts.size < 2) return procs;
+  const mine = procs.filter((p) => p.accountLabel === accountLabel);
+  return accountLabel && mine.length ? mine : 'ambiguous';
+};
+
 const sendBackground = async (
   deps: ReplyDeps,
   target: ReplyTarget,
@@ -598,6 +610,8 @@ const sendBackground = async (
   pid: number,
   readState: () => Promise<{ status: string | undefined; idleBacked: boolean }>,
   command: boolean,
+  /** Called right before the text is handed over. */
+  onHandOver: () => void,
 ): Promise<ReplyResult> => {
   const proc = procs.find((p) => p.pid === pid);
   if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
@@ -609,6 +623,7 @@ const sendBackground = async (
   if (need && need.key !== target.confirmBusy) {
     return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
   }
+  onHandOver();
   const out = await deps.sendToBackground({ sessionId: target.sessionId, proc, text: body });
   if (out.kind === 'sent') {
     return {
@@ -722,6 +737,11 @@ const deliverNow = async (
     } catch {
       return { ok: false, via: 'error', message: 'Could not list running sessions; nothing was sent.' };
     }
+    const mine = procsOfTarget(procs, target.accountLabel);
+    if (mine === 'ambiguous') {
+      return { ok: false, via: 'ambiguous', message: 'Two accounts run a session with this id, and it is not clear which one is meant; nothing was sent.' };
+    }
+    procs = mine;
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
@@ -787,8 +807,9 @@ const deliverNow = async (
       return { ok: true, via: READY, message: 'Handed over as its next turn; takes several seconds.' };
     }
     if (plan.kind === 'send-background') {
-      writing = true;
-      return await sendBackground(deps, target, body, procs, plan.pid, readState, command);
+      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
+        writing = true;
+      });
     }
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
 

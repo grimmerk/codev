@@ -42,6 +42,8 @@ export const useMultiReply = (api: MultiReplyApi) => {
   // Which review or send is the current one: an answer for an older one is dropped.
   const run = useRef(0);
   const stop = useRef(false);
+  /** Somebody may not have got the text as it is now: it stays, also when a later try reaches the rest. */
+  const unsettled = useRef(false);
 
   /** The review was for this text and these sessions; any change ends it. */
   const backToWriting = () => {
@@ -73,6 +75,7 @@ export const useMultiReply = (api: MultiReplyApi) => {
   const setText = (t: string) => {
     if (sending) return;
     setTextState(t);
+    unsettled.current = false;
     if (phase.name !== 'write') backToWriting();
   };
 
@@ -124,7 +127,8 @@ export const useMultiReply = (api: MultiReplyApi) => {
     );
     setReceivers(leftAfter(receivers, results));
     // Everybody has it. In every other case it may be needed again.
-    if (results.length === receivers.length && results.every((r) => r.kind === 'sent')) setTextState('');
+    if (results.some((r) => r.kind === 'unsure' || r.kind === 'resuming')) unsettled.current = true;
+    if (!unsettled.current && results.length === receivers.length && results.every((r) => r.kind === 'sent')) setTextState('');
     setPhase({ name: 'write' });
   };
 

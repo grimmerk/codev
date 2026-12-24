@@ -1785,7 +1785,7 @@ function SwitcherApp() {
           )}
           </div>
           {multiReply.active && (
-            <MultiReplyBar multi={multiReply} showAccounts={isMultiAccountUI} focusList={refocusRespectingLayers} />
+            <MultiReplyBar multi={multiReply} showAccounts={isMultiAccountUI} focusList={refocusRespectingLayers} hide={() => window.electronAPI.hideApp()} />
           )}
           {/* Always-visible fold bar (outside the scroll area) while minors
               are expanded — collapsing never depends on scroll position. */}

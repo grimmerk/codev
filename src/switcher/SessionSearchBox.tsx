@@ -238,6 +238,13 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           else startMultiReply(s);
           return;
         }
+        // "Reply to several" is on: Tab goes to its text (else it would switch the tab).
+        if (multiReply && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          document.querySelector<HTMLTextAreaElement>('[data-multi-reply] textarea')?.focus();
+          return;
+        }
         // The quick reply lost focus (the window was hidden, a click):
         // Esc here closes it before it clears the search or hides.
         if (e.key === 'Escape' && quickReply) {

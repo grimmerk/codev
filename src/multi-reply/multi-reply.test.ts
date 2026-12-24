@@ -16,7 +16,8 @@ describe('the review', () => {
       kind: 'ask', ticked: false, extra: { confirmBusy: 'working' },
     });
     // At a prompt: by the time its turn comes, the text could answer another one.
-    for (const confirmKey of ['needs-attention', 'needs-attention+command', 'needs-attention+leftover']) {
+    // Not known (the status hooks are off): it may be at one.
+    for (const confirmKey of ['needs-attention', 'needs-attention+command', 'needs-attention+leftover', 'unknown', 'unknown+leftover']) {
       expect(planLine(rec(1), no('confirm-busy', { confirmKey }))).toMatchObject({ kind: 'no', ticked: false });
     }
     expect(planLine(rec(1), no('confirm-resume'))).toMatchObject({ kind: 'ask', ticked: false, extra: { resumeIfNotRunning: true } });
@@ -200,6 +201,31 @@ describe('useMultiReply', () => {
       expect(now().receivers).toEqual([]);
     }
     expect(leftAfter([bare], [resultLine(rec(1), ok())])).toEqual([]);
+  });
+
+  it('the text stays while anybody may not have got it, also over a second try', async () => {
+    const answers: Record<string, ReplyResult[]> = {
+      s1: [no('error', { maybeDelivered: true })],
+      s2: [no('not-found'), ok()],
+    };
+    const { h, now } = await mount({ deliver: async (t) => answers[t.sessionId].shift()! });
+    const go = async () => {
+      await h.run(() => now().review());
+      await h.run(() => now().send());
+    };
+    await h.run(() => now().toggle(rec(1)));
+    await h.run(() => now().toggle(rec(2)));
+    await h.run(() => now().setText('a'));
+    await go();
+    expect(now().receivers.map((x) => x.sessionId)).toEqual(['s2']);
+    await go(); // reaches the second one; the first is still unclear
+    expect([now().text, now().receivers]).toEqual(['a', []]);
+    // Another text is another matter.
+    answers.s2.push(ok());
+    await h.run(() => now().setText('b'));
+    await h.run(() => now().toggle(rec(2)));
+    await go();
+    expect(now().text).toBe('');
   });
 
   it('while texts go out, neither the text nor the sessions can change', async () => {
