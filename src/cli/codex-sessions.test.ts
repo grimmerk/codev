@@ -518,6 +518,9 @@ describe('codev session … for Codex', () => {
     expect((await run(['resume', `codex:${id(2)}`], part)).code).toBe(0);
     expect((await run(['resume', 'codex:main/Billing'], part)).code).toBe(0);
     expect((await run(['view', 'codex:Billing'], part)).code).toBe(0); // it reads only, and warns
+    const cmd = async (t: string) => (await run(['show', t], part)).json().sessions[0].resumeCommand;
+    expect(await cmd('codex:Billing')).toBeNull();
+    expect(await cmd('codex:main/Billing')).toMatch(/codex resume/);
   });
 
   it('finds an account-qualified title', async () => {
