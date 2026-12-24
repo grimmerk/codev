@@ -117,6 +117,8 @@ export interface ViewerNotShown {
  * a second on a quiet machine, over ten on one short of memory.
  */
 export const VIEWER_OPEN_MS = 30_000;
+/** Longer than any look at the running processes takes. */
+export const SEEN_MS = 5_000;
 
 /**
  * Never two viewers from a double click: the first open of a session claims
@@ -127,11 +129,14 @@ export class ViewerOpenGuard {
   /** When its launch ended; null while it runs. */
   private readonly at = new Map<string, number | null>();
 
-  constructor(private readonly now: () => number) {}
+  constructor(
+    private readonly now: () => number,
+    private readonly holdMs = VIEWER_OPEN_MS,
+  ) {}
 
   opening(sessionId: string): boolean {
     const t = this.at.get(sessionId);
-    return t === null || (t !== undefined && this.now() - t < VIEWER_OPEN_MS);
+    return t === null || (t !== undefined && this.now() - t < this.holdMs);
   }
 
   /** True: go ahead, and say `launched` or `release` at the end. False: one is being opened, or was just now. */
@@ -144,6 +149,14 @@ export class ViewerOpenGuard {
   /** The launch ended and its tab is there, or may be: the wait for its viewer begins. */
   launched(sessionId: string): void {
     if (this.at.get(sessionId) === null) this.at.set(sessionId, this.now());
+  }
+
+  /**
+   * Its process was seen: a claim is needed only by a caller that looked
+   * before that, so it ends soon and not at once.
+   */
+  seen(sessionId: string): void {
+    if (this.at.has(sessionId)) this.at.set(sessionId, this.now() - this.holdMs + SEEN_MS);
   }
 
   release(sessionId: string): void {

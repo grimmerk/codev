@@ -233,8 +233,9 @@ describe('launch', () => {
     // Surely nothing opened.
     expect(await go({ LAUNCH: new Error('Rex is not installed, or was never started') })).toEqual(['Rex is not installed, or was never started', false]);
     expect(await go({ LAUNCH: { error: 'no such session' } })).toEqual(['no such session', false]);
-    expect(await go({ LAUNCH: {} })).toEqual(['Rex opened no tab', false]);
     // There is a tab, or there may be one.
+    expect(await go({ LAUNCH: {} })).toEqual([UNREADABLE, true]);
+    expect(await go({ LAUNCH: { session: SESSION, block: 'a new form of id' } })).toEqual([UNREADABLE, true]);
     expect(await go({ LAUNCH: { session: SESSION, block: BLOCK, error: 'the terminal did not answer' } })).toEqual(['the terminal did not answer', true]);
     expect(await go({ LAUNCH: new Error('no answer') })).toEqual(['no answer', true]);
   });

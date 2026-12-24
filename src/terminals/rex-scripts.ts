@@ -13,17 +13,17 @@ export const PEEK = `
 local block = rex.args.block
 local found, e = rex.call("target.resolve", { queries = { block }, kinds = { "session" } })
 local hit = found and found.results and found.results[1]
-if not hit then return { error = e or "no answer" } end
-if hit.status ~= "resolved" then return { error = hit.reason or "the pane is gone" } end
+if not hit then return { error = tostring(e or "no answer") } end
+if hit.status ~= "resolved" then return { error = tostring(hit.reason or "the pane is gone") } end
 local session = hit.target.session_id
 local at, e1 = rex.call("session.attach", { session_id = session })
-if not at then return { error = e1 } end
+if not at then return { error = tostring(e1 or "no answer") } end
 local view, e2 = rex.call("session.view", { session_id = session })
-if not view then return { error = e2 } end
+if not view then return { error = tostring(e2 or "no answer") } end
 local about, e3 = rex.call("session.describe_block", { session_id = session, block_id = block })
-if not about then return { error = e3 } end
+if not about then return { error = tostring(e3 or "no answer") } end
 local runs, e4 = rex.call("block.method", { session_id = session, block_id = block, method = "process" })
-if not runs then return { error = e4 } end
+if not runs then return { error = tostring(e4 or "no answer") } end
 local apps = rex.call("client.list", { kinds = { "app" } })
 return {
   session = session, window = about.block.window_id, tabs = #(view.windows or {}),
@@ -38,15 +38,15 @@ return {
 export const SHOW = `
 local a = rex.args
 local at, e1 = rex.call("session.attach", { session_id = a.session })
-if not at then return { error = e1 } end
+if not at then return { error = tostring(e1 or "no answer") } end
 local ok, e2 = rex.call("session.focus_block", { session_id = a.session, block_id = a.block })
-if not ok then return { error = e2 } end
+if not ok then return { error = tostring(e2 or "no answer") } end
 if not a.client then return {} end
 local done, e3 = rex.call("client.perform", {
   client_id = a.client, action = "session.select", timeout_ms = 5000, origin = "cli",
   args = { session_id = a.session, window_id = a.window },
 })
-if not done then return { refused = e3 or "no answer" } end
+if not done then return { refused = tostring(e3 or "no answer") } end
 return {}`;
 
 /**
@@ -57,7 +57,7 @@ return {}`;
 export const LAUNCH = `
 local a = rex.args
 local list, e = rex.call("session.list")
-if not list then return { error = e } end
+if not list then return { error = tostring(e or "no answer") } end
 local sessions = list.sessions or {}
 local apps = rex.call("client.list", { kinds = { "app" } })
 local clients = apps and apps.clients or {}
@@ -75,7 +75,7 @@ local tab = { block = { flavor = "com.superlogical.terminal.shell", options = { 
 local made, e1
 if session then
   local at, e0 = rex.call("session.attach", { session_id = session })
-  if not at then return { error = e0 } end
+  if not at then return { error = tostring(e0 or "no answer") } end
   made, e1 = rex.call("session.new_window", { session_id = session, layout = tab })
 else
   local new
@@ -86,12 +86,12 @@ else
     rex.call("session.attach", { session_id = session })
   end
 end
-if not made then return { error = e1 or "Rex opened no tab" } end
+if not made then return { error = tostring(e1 or "Rex opened no tab") } end
 local block = made.block_ids and made.block_ids[1]
-if not block then return { error = "Rex opened no tab" } end
+if not block then return { error = "the new tab has no terminal" } end
 local out = { session = session, window = made.window_id, block = block, clients = clients }
 local typed, e2 = rex.call("block.method", { session_id = session, block_id = block, method = "write", args = { data = a.command } })
-if not typed then out.error = e2 return out end
+if not typed then out.error = tostring(e2 or "no answer") return out end
 local entered, e3 = rex.call("block.event", { session_id = session, block_id = block, event = { type = "key", payload = { key = "enter" } } })
-if not entered then out.error = e3 end
+if not entered then out.error = tostring(e3 or "no answer") end
 return out`;
