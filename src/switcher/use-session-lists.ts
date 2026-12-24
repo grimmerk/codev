@@ -7,6 +7,7 @@
  * (docs/refactor-split-plan.md, phase 5c). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { isClaudeRow } from '../session-list-view';
 import { useEffect, useRef, useState } from 'react';
 import type {
   Dispatch,
@@ -317,7 +318,7 @@ export const useSessionLists = (ctx: UseSessionListsContext) => {
   // renderer already holds for the row; nothing is re-read from disk.
   const captureDisplayedSessions = (): SessionListMember[] =>
     displayedSessions
-      .filter((s) => !s.__liveOrphan)
+      .filter(isClaudeRow)
       .map((s) => ({
         sessionId: s.sessionId,
         project: s.project || '',
@@ -333,7 +334,7 @@ export const useSessionLists = (ctx: UseSessionListsContext) => {
           assistantResponses[s.sessionId] || s.__listMember?.lastAssistantMessage,
       }));
   const openSaveListPrompt = () => {
-    const count = displayedSessions.filter((s) => !s.__liveOrphan).length;
+    const count = displayedSessions.filter(isClaudeRow).length;
     if (count === 0) return;
     setSaveListPrompt({ name: nextListName(sessionLists.map((l) => l.name)), count });
   };

@@ -168,7 +168,7 @@ export const SessionPanel: FC<{
         ))}
         {!target || !info || !chip ? (
           <div style={{ margin: 'auto', padding: '0 24px', textAlign: 'center', color: HINT_TEXT_COLOR, fontSize: FONT.md, lineHeight: 1.7 }}>
-            ↑ ↓ or click a session to read it here
+            {info && !target ? 'This one is not a Claude Code session: CodeV does not show its conversation yet, ↩ opens it' : '↑ ↓ or click a session to read it here'}
             <br />
             r replies · ⌥↑ ⌥↓ scroll · ↩ or double-click opens it
             <br />

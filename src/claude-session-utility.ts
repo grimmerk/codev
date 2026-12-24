@@ -1330,23 +1330,34 @@ const switchToAttachViewer = async (
   }
   if (viewer === 'unknown') return 'unreachable';
   if (viewer === 'none') return 'none';
-  const { terminal } = await resolveSwitchTerminal(viewer.pid);
+  return switchToTabOf(viewer.pid, projectPath);
+};
+
+/**
+ * Bring forward the terminal tab a program runs in, by its process and tty
+ * and nothing else: an attach viewer, a Codex TUI.
+ */
+export const switchToTabOf = async (
+  pid: number,
+  projectPath: string,
+): Promise<'switched' | 'unreachable'> => {
+  const { terminal } = await resolveSwitchTerminal(pid);
   const driven = drivenTerminal(terminal);
   if (driven) {
-    const { kind } = await driven.switchTo(viewer.pid);
-    console.log(`[openSession] attach viewer ${viewer.pid} in ${terminal}: ${kind}`);
+    const { kind } = await driven.switchTo(pid);
+    console.log(`[switch] pid ${pid} in ${terminal}: ${kind}`);
     return kind === 'switched' ? 'switched' : 'unreachable';
   }
   const script =
     terminal === 'ghostty'
-      ? buildGhosttySwitchScript(viewer.pid, undefined, 'tty-first', projectPath, false)
+      ? buildGhosttySwitchScript(pid, undefined, 'tty-first', projectPath, false)
       : terminal === 'iterm2'
-        ? buildITerm2SwitchScript(viewer.pid, undefined, 'tty-first')
+        ? buildITerm2SwitchScript(pid, undefined, 'tty-first')
         : terminal === 'terminal'
-          ? buildTerminalAppSwitchScript(viewer.pid, undefined, 'tty-first')
+          ? buildTerminalAppSwitchScript(pid, undefined, 'tty-first')
           : null;
   if (!script) {
-    console.log(`[openSession] attach viewer ${viewer.pid} runs in ${terminal}, which this cannot switch to`);
+    console.log(`[switch] pid ${pid} runs in ${terminal}, which this cannot switch to`);
     return 'unreachable';
   }
   const { execFile } = require('child_process');
@@ -1363,7 +1374,7 @@ const switchToAttachViewer = async (
     );
   });
   const found = splitSwitchOutput(out).result === 'found-by-tty';
-  console.log(`[openSession] attach viewer ${viewer.pid} (${viewer.tty}) in ${terminal}: ${found ? 'switched' : 'not found'}`);
+  console.log(`[switch] pid ${pid} in ${terminal}: ${found ? 'switched' : 'not found'}`);
   return found ? 'switched' : 'unreachable';
 };
 

@@ -7,6 +7,7 @@
  * (docs/refactor-split-plan.md, phase 5b). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { isClaudeRow } from '../session-list-view';
 import { useEffect, useRef, useState } from 'react';
 import type {
   Dispatch,
@@ -384,7 +385,7 @@ export const useSessionMarksActions = (ctx: UseSessionMarksActionsContext) => {
     __liveOrphan?: boolean;
     __listMember?: { accountLabel?: string };
   }) => {
-    if (!session?.sessionId || session.__liveOrphan) return;
+    if (!session?.sessionId || !isClaudeRow(session)) return;
     const pin = sessionMarks.pins[session.sessionId];
     setGroupPrompt({
       mode: 'assign',

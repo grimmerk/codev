@@ -19,7 +19,9 @@ import {
   hasFullText,
   effectiveStatus,
   highlightNeedles,
+  matchedInTitle,
   parseQuery,
+  sessionRepos,
   truncateMiddle,
   windowAroundMatch,
 } from './session-search';
@@ -54,6 +56,8 @@ import {
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { CodexRowData, mergeCodexRows } from './codex-rows';
+import { useCodexRows } from './switcher/use-codex-rows';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
@@ -457,6 +461,8 @@ function SwitcherApp() {
     return () => ro.disconnect();
   });
   const { listsNotice, showListsNotice } = useListsNotice();
+  /** Counts the refetches of the list, for what is read beside it (Codex threads). */
+  const [sessionFetches, setSessionFetches] = useState(0);
   const modeRef = useRef<SwitcherMode>(initialMode);
   const activeStateRef = useRef<Record<string, number>>({});
   const allSessionsRef = useRef<ListViewSession[]>([]);
@@ -541,7 +547,7 @@ function SwitcherApp() {
   // Sessions whose every running process has lost its terminal (the grey
   // dot). Cached per live report: the search filter asks once per row.
   const terminalGoneCacheRef = useRef<{ report: unknown; ids: Set<string> }>({ report: null, ids: new Set() });
-  const { liveSessionIds, terminalGoneIds, isRunning, applySearchFilter } =
+  const { liveSessionIds, terminalGoneIds, isRunning, searchTitleOf, applySearchFilter } =
     createSearchFilters({
       customTitles,
       branches,
@@ -652,12 +658,14 @@ function SwitcherApp() {
   useEffect(() => {
     viewingListRef.current = viewingList;
   }, [viewingList]);
+  /** The dots of the open Codex threads, by id; filled below, read when the rows are composed. */
+  const codexStatusRef = useRef<Record<string, string>>({});
   // Waiting for you: the status hook says needs-attention and the session's
   // terminal is still there (a terminal-gone session's dot is grey, and
   // nobody can answer it). One rule for the chip, the live-scope order and
   // compact rows.
   const isWaitingId = (id: string) =>
-    effectiveStatus(sessionStatuses[id], terminalGoneIds().has(id)) === 'needs-attention';
+    effectiveStatus(sessionStatuses[id] ?? codexStatusRef.current[id], terminalGoneIds().has(id)) === 'needs-attention';
   const { liveBySession, liveOrphans } = buildLiveRows({
     allSessions,
     extraScopeSessions,
@@ -678,6 +686,29 @@ function SwitcherApp() {
     liveOnly && !viewingList && !isSearchingSessions
       ? mergeSessionsById(sessions, extraScopeSessions)
       : sessions;
+  // Codex threads join here, as the last step before the list is composed
+  // (src/codex-rows.ts): nothing that works on Claude Code sessions sees them.
+  const { rows: codexRows, counted: codexCounted } = useCodexRows({
+    onSessionsTab: mode === 'sessions',
+    query: sessionSearchValue,
+    refreshKey: sessionFetches,
+  });
+  codexStatusRef.current = Object.fromEntries(
+    [...codexCounted, ...codexRows].flatMap((s) => {
+      const { sessionId, status } = s.__codex as CodexRowData;
+      return status ? [[sessionId, status]] : [];
+    }),
+  );
+  const codexById = new Map(codexRows.map((s) => [s.sessionId, s.__codex as CodexRowData]));
+  const rowTitles = codexById.size
+    ? { ...customTitles, ...Object.fromEntries([...codexById].map(([id, c]) => [id, c.title])) }
+    : customTitles;
+  const rowBranches = codexById.size
+    ? { ...branches, ...Object.fromEntries([...codexById].flatMap(([id, c]) => (c.branch ? [[id, c.branch]] : []))) }
+    : branches;
+  const rowStatuses = codexById.size
+    ? { ...sessionStatuses, ...Object.fromEntries([...codexById].flatMap(([id, c]) => (c.status ? [[id, c.status]] : []))) }
+    : sessionStatuses;
   // Which rows appear, in which group, in which order — one pure function so
   // the browse-state matrix (search x scopes x grouped) is testable without
   // running the app. See src/session-list-view.ts.
@@ -697,13 +728,23 @@ function SwitcherApp() {
     listedCount,
     foldedCount,
   } = buildSessionListView({
-    sessions: scopedSessions,
+    sessions: mergeCodexRows(
+      scopedSessions,
+      codexRows,
+      isSearchingSessions
+        ? {
+            query: sessionSearchValue,
+            isTitleHit: (s) =>
+              matchedInTitle(searchTitleOf(s), parsedSearch, sessionRepos(prLinks[s.sessionId]?.prUrl)),
+          }
+        : undefined,
+    ),
     allSessions,
     extraPinnedSessions,
     pins: sessionMarks.pins,
     hidden: sessionMarks.hidden,
     activePids: activeStateRef.current,
-    hasCustomTitle: (id: string) => !!customTitles[id],
+    hasCustomTitle: (id: string) => !!rowTitles[id],
     hasPrLink: (id: string) => !!prLinks[id],
     isSearching: isSearchingSessions,
     pinnedOnly,
@@ -741,13 +782,13 @@ function SwitcherApp() {
     setStoppedLoops,
     setUntickedMemberIds,
   });
-  const liveCount = liveReport
-    ? liveReport.live.length
-    : Object.keys(activeStateRef.current).length;
+  const codexOpen = codexCounted.filter((s) => s.isActive).map((s) => s.sessionId);
+  const liveCount =
+    (liveReport ? liveReport.live.length : Object.keys(activeStateRef.current).length) + codexOpen.length;
   // Running sessions waiting for you (a permission prompt, a question): the
   // one state that asks for action, so it gets its own chip in the search
   // row whenever it is not zero. Clicking it searches `is:waiting`.
-  const waitingIds = [...liveSessionIds()].filter(isWaitingId).sort();
+  const waitingIds = [...liveSessionIds(), ...codexOpen].filter(isWaitingId).sort();
   const waitingCount = waitingIds.length;
   const waitingKey = waitingIds.join(',');
   // The chip's own set: a compact row opens for exactly the sessions the
@@ -759,7 +800,8 @@ function SwitcherApp() {
     selectedSessionIndex,
     keyboardIndexRef,
     setSelectedSessionIndex,
-    waitingKey,
+    // Codex rows come and move apart from the others.
+    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}`,
   });
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
@@ -1031,7 +1073,7 @@ function SwitcherApp() {
     setAssistantResponses,
   });
 
-  const { fetchClaudeSessions } = createSessionLoader({
+  const { fetchClaudeSessions: loadClaudeSessions } = createSessionLoader({
     detectGateRef,
     activeStateRef,
     allSessionsRef,
@@ -1046,6 +1088,10 @@ function SwitcherApp() {
     applyEnrichment,
     refreshLiveReport,
   });
+  const fetchClaudeSessions = () => {
+    setSessionFetches((n) => n + 1);
+    return loadClaudeSessions();
+  };
 
   const fetchWorkingFolderAndUpdate = async () => {
     const user = await fetchWorkingFolder();
@@ -1287,7 +1333,7 @@ function SwitcherApp() {
 
   const rowContext: SessionRowContext = {
     identityUi,
-    customTitles,
+    customTitles: rowTitles,
     expiredSessions,
     liveBySession,
     openSessionRowModified,
@@ -1304,13 +1350,13 @@ function SwitcherApp() {
     parsedSearch,
     jumpableMatches,
     statusEntries,
-    sessionStatuses,
+    sessionStatuses: rowStatuses,
     sessionMarks,
     hiddenSet,
     searchHighlightWords,
     fitToRow,
     liveTitleDupes,
-    branches,
+    branches: rowBranches,
     togglePin,
     toggleHide,
     backgroundPidOf,

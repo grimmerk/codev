@@ -172,6 +172,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   attachBackgroundSession: (sessionId: string, pid: number) =>
     ipcRenderer.invoke('attach-background-session', sessionId, pid),
 
+  // Codex threads as rows (src/codex-rows.ts)
+  codexSessions: () => ipcRenderer.invoke('codex-sessions'),
+  openCodexSession: (sessionId: string, home: string) => ipcRenderer.send('open-codex-session', sessionId, home),
+
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),
