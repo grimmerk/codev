@@ -8,6 +8,7 @@
  *
  * No child processes, no fs, no Electron: everything here runs under vitest.
  */
+import { isRexProcess } from './terminals/rex-cli';
 
 /** One row of `ps -axo pid=,ppid=,lstart=,comm=` (run with TZ=UTC, LC_ALL=C). */
 export interface ProcessRow {
@@ -59,7 +60,7 @@ export const parseCommandLines = (out: string | null | undefined): Map<number, s
 export const MAX_WALK_HOPS = 64;
 
 export interface WalkResult {
-  /** 'codev' | 'iterm2' | 'cmux' | 'ghostty' | 'terminal' | 'unknown' */
+  /** 'codev' | 'iterm2' | 'cmux' | 'ghostty' | 'terminal' | 'rex' | 'unknown' */
   terminal: string;
   /** Processes looked at, the starting one included. */
   hops: number;
@@ -76,7 +77,7 @@ export interface WalkResult {
  * Walk from `pid` up its parents and name the first terminal app met. The
  * rules, and their order, are those of the per-level `ps` walk this
  * replaces: codev, an Electron whose command line names codev, iTerm,
- * cmux, Ghostty, Terminal.app. It stops, with 'unknown', at a process that
+ * cmux, Ghostty, Terminal.app, Rex. It stops, with 'unknown', at a process that
  * is not in the table (it exited, or its parent did), at a parent of 0 or
  * 1, and at a pid it has already visited.
  */
@@ -112,6 +113,7 @@ export const walkToTerminal = (
     if (comm.includes('terminal.app') || comm === 'terminal') {
       return { terminal: 'terminal', hops };
     }
+    if (isRexProcess(row.comm)) return { terminal: 'rex', hops };
 
     if (!row.ppid || row.ppid <= 1) break;
     current = row.ppid;

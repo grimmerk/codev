@@ -283,6 +283,7 @@ flowchart TB
   TA["Terminal.app<br/>AppleScript: do script"]
   GH["Ghostty<br/>AppleScript: new tab or window, initial input"]
   CM["cmux<br/>CLI: new workspace"]
+  RX["Rex<br/>CLI: new tab, then the command typed into its shell"]
   VS["VS Code<br/>open -b IDE, then the URI handler once the extension is ready"]
   CV["CodeV<br/>the embedded Term tab"]
   CMD["cd PROJECT, then one of:<br/>anchor account: env -u CLAUDE_CONFIG_DIR claude --resume SESSION-ID<br/>another account: CLAUDE_CONFIG_DIR=DIR command claude --resume SESSION-ID"]
@@ -291,12 +292,14 @@ flowchart TB
   OS --> TA
   OS --> GH
   OS --> CM
+  OS --> RX
   OS --> CV
   OS --> VS
   IT --> CMD
   TA --> CMD
   GH --> CMD
   CM --> CMD
+  RX --> CMD
   CV --> CMD
 ```
 
@@ -317,6 +320,7 @@ flowchart TB
   KEYS["terminal-switch.ts builds the AppleScript<br/>tty: ps -o tty= vs tty of session / tab<br/>title: the /rename title vs name of session / custom title of tab<br/>no title → tty only"]
   GH["Ghostty<br/>tty and title in pid order → cwd → not found: banner, nothing copied<br/>tty needs a Ghostty tip build (ghostty 11922, issue 63)"]
   CM["cmux<br/>cmux tree --all: title → surface tty → cwd → project name"]
+  RX["Rex<br/>REX_BLOCK of the process: that pane, or a banner"]
   VS["VS Code — registration says claude-vscode<br/>focus the window, then the URI handler"]
   CV["CodeV<br/>switch to the Term tab"]
   CLICK --> OS
@@ -327,6 +331,7 @@ flowchart TB
   TITLE1 --> KEYS
   OS --> GH
   OS --> CM
+  OS --> RX
   OS --> VS
   OS --> CV
 ```
@@ -596,7 +601,7 @@ In the Settings popup:
 | Setting | Options | Default | Storage |
 |---------|---------|---------|---------|
 | Default Tab | Projects / Sessions / Terminal | Sessions (was Projects; a stored choice is kept) | `electron-settings` |
-| Launch Terminal | iTerm2 / Ghostty / cmux | iTerm2 | `electron-settings` |
+| Launch Terminal | iTerm2 / Terminal.app / Ghostty / cmux / Rex / VS Code | iTerm2 | `electron-settings` |
 | Launch Mode | New Tab / New Window | New Tab | `electron-settings` |
 | Session Preview: User prompt | None / First / Last / First + Last | First | `electron-settings` |
 | Session Preview: Last assistant reply | On / Off | On | `electron-settings` |
@@ -612,6 +617,7 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 | Ghostty ✅ | `ps` + parent tree | Tip build: TTY and title in pid-provenance order → cwd fallback. Stable 1.3.x: title → cwd | AppleScript: `new tab`/`new window` with `surface configuration` | No restriction |
 | cmux ✅ | `ps` + `lsof` | Title match → surface TTY → cwd fallback → project name fallback (surface-level) | `cmux new-workspace --cwd --command` | Requires socket `automation`/`allowAll` |
 | Terminal.app ✅ | `ps` + tty | Same order rule as iTerm2 | AppleScript: new tab/window + execute | No restriction |
+| Rex ✅ | `ps` + parent tree (its server owns the terminals) | The pane in the process's `REX_BLOCK`, nothing else | `rex window new`, then `rex send` | No restriction |
 | Custom | — | — | User command template / clipboard | — |
 
 ### Same-CWD Session Matching
@@ -755,6 +761,23 @@ Ghostty has full AppleScript support via `Ghostty.sdef`:
 **Note:** Ghostty CLI `+new-window` is not supported on macOS, but AppleScript `new window` works. The `.sdef` is similar to cmux's, but Ghostty's AppleScript actually works (cmux's `count windows` returns 0 — fix submitted as cmux PR #1826).
 
 **Same-cwd limitation (stable Ghostty only):** Ghostty tip builds expose per-terminal `tty` and `pid` on the AppleScript `terminal` class (PR [#11922](https://github.com/ghostty-org/ghostty/pull/11922), merged; closes [#11592](https://github.com/ghostty-org/ghostty/issues/11592) and [#10756](https://github.com/ghostty-org/ghostty/issues/10756)), and CodeV switches by tty there (measured on tip build 18371, 2026-10-22: 16 terminals sharing one cwd, each reached its own tab). As of 2026-10-22 no release carries it yet (latest v1.3.1), so on stable Ghostty a same-cwd session without `/rename` may still switch to the wrong tab.
+
+### Terminals driven through their own CLI (Rex)
+
+Ghostty, iTerm2 and Terminal.app are driven by AppleScript texts that look a tab up by tty or title. A terminal that has its own command-line tool goes behind one interface instead, `DrivenTerminal` in `src/terminals/driven-terminal.ts`: `switchTo(pid)`, `launch(cwd, command)`, `inputFor(pid)`. The three dispatchers (`openSession`, `runCommandInTerminal`, `deliverReply`) ask `drivenTerminal(id)` once, before their own list, and know nothing about the app behind it. Adding one: a module, an entry in `src/terminals/index.ts`, a line in `src/launch-terminals.ts` (the choices in Settings and the palette) and one in `src/process-tree.ts` (which processes are this terminal). cmux fits the interface but has not been moved.
+
+**Rex** (`com.superlogical.rex`; `src/terminals/rex-cli.ts` is the pure half, `src/terminals/rex.ts` runs it). A server owns every terminal and the app is a client of it, so sessions live on while the app is closed. In Rex's words a session holds windows (tabs) and a window holds blocks (panes). Measured with server 1.0.1 and app 1.0.2 (API revision 31). There is no published API document, so CodeV uses the CLI with `--json` and not the server's socket.
+
+| Step | How |
+|---|---|
+| Detect | an ancestor process ends in `Rex Server.app/Contents/MacOS/rex` |
+| Which pane | `REX_BLOCK` and `REX_SERVER` in the session's process (`ps eww`; only these two are read). A command line that contains the same words does not win: the last occurrence counts, and the environment comes after the arguments |
+| Is it really that pane | the program Rex started in the pane (`block call <block> process`) must be an ancestor of the session's process. A tmux server started in one pane keeps that pane's id for good; it is not followed |
+| Switch | `focus <block>`, then `session.select` on the Rex app connected from this Mac, then `open -b`. App closed: it is opened first, and given 10 s to connect |
+| Launch | `window new -c <folder>` in the session the app shows (or `new` when there is none), then the command is typed into the new shell, so the shell stays when `claude` ends. A failure shows in a banner; after an answer that came too late it says that the session may still be opening |
+| Reply | a bracketed paste, the usual second look, and Enter as a separate key. A paste Rex did not confirm gets no Enter |
+
+A server is never started for a switch or a reply (`--autostart=false`). Not done: `⌃⌘I` for Rex, Rex's remote hosts, a live terminal in the side panel.
 
 ### Branch Name: Why Not `git branch --show-current`
 

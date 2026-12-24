@@ -60,7 +60,7 @@ export type SwitchBranch =
 export type SwitchScan = 'bulk' | 'loop';
 
 /** What ran the switch: the thing whose exit ends the measurement. */
-export type SwitchTool = 'osascript' | 'cmux-cli' | 'open' | 'pty';
+export type SwitchTool = 'osascript' | 'cmux-cli' | 'driven-cli' | 'open' | 'pty';
 
 /** Facts a step learns about the switch. All optional: a path sets what it knows. */
 export interface SwitchFacts {

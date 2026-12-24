@@ -89,6 +89,7 @@ import {
   openSessionInGhostty,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
+import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
   setSwitchKilledListener,
@@ -184,6 +185,48 @@ describe('a switch script that finds no tab for a running session', () => {
     expect(pbcopies).toEqual([]);
     expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
     expect(notices[0]).toMatch(/cmux is running.*socket mode/);
+  });
+});
+
+describe('openSession in a terminal driven through its CLI (Rex)', () => {
+  beforeEach(() => {
+    ttyAnswer = 'ttys004\n';
+  });
+
+  it('switches by the pid; a miss copies nothing and starts nothing', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue();
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    await openSession(SID, hoisted.home, true, PID, 'rex', 'tab', 'some title', 'work');
+    expect(switchTo).toHaveBeenCalledWith(PID);
+    expect(notices).toEqual([]);
+
+    switchTo.mockResolvedValue({ kind: 'missed', message: 'not there' });
+    await openSession(SID, hoisted.home, true, PID, 'rex', 'tab', 'some title', 'work');
+    expect(notices).toEqual(['not there']);
+    expect(launch).not.toHaveBeenCalled();
+    expect(pbcopies).toEqual([]);
+    expect(execs).toEqual([]);
+  });
+
+  it('a running session with no known process is not guessed at', async () => {
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo');
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue();
+    await openSession(SID, hoisted.home, true, undefined, 'rex', 'tab', 'some title', 'work');
+    expect(notices).toEqual([expect.stringMatching(/tab in Rex, so nothing was switched/)]);
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('resumes a stopped session with the same command as elsewhere', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue();
+    await openSession(SID, hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work');
+    expect(launch).toHaveBeenCalledWith(hoisted.home, expect.stringContaining(`--resume ${SID}`));
+    expect(launch.mock.calls[0][1]).toContain(hoisted.accountDir);
+    expect(launch.mock.calls[0][1]).toMatch(/^cd "/);
+    // A failure is on screen, and does not pass for a success.
+    launch.mockRejectedValue(new Error('Rex is not installed'));
+    await expect(openSession(SID, hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work')).rejects.toThrow();
+    expect(notices).toEqual([expect.stringMatching(/Rex could not open a tab: Rex is not installed/)]);
   });
 });
 

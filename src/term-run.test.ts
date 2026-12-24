@@ -88,6 +88,7 @@ describe('Run in Term tab', () => {
   it('accepts only a known terminal for a one-off launch', () => {
     expect(isLaunchTerminal('ghostty')).toBe(true);
     expect(isLaunchTerminal('codev')).toBe(true);
+    expect(isLaunchTerminal('rex')).toBe(true);
     expect(isLaunchTerminal('Ghostty')).toBe(false);
     expect(isLaunchTerminal('rm -rf')).toBe(false);
     expect(isLaunchTerminal(undefined)).toBe(false);
