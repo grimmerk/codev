@@ -50,7 +50,8 @@ if not done then return { refused = tostring(e3 or "no answer") } end
 return {}`;
 
 /**
- * Open a tab in `cwd`, in the session an app shows (else the first; a new one
+ * Open a tab in `cwd`, in the session an app of this Mac shows (`local`: the
+ * pids of its Rex processes; else the first; a new one
  * when there is none), type `command` into its shell and press Enter.
  * `block` in the answer: the tab is there, whatever `error` says.
  */
@@ -61,9 +62,10 @@ if not list then return { error = tostring(e or "no answer") } end
 local sessions = list.sessions or {}
 local apps = rex.call("client.list", { kinds = { "app" } })
 local clients = apps and apps.clients or {}
-local shown = {}
+local here, shown = {}, {}
+for _, pid in ipairs(a["local"] or {}) do here[pid] = true end
 for _, c in ipairs(clients) do
-  if c.info and c.info.platform == "macos" then
+  if c.principal and here[c.principal.pid] then
     for _, s in ipairs(c.session_ids or {}) do shown[s] = true end
   end
 end

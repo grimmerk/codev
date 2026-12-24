@@ -20,6 +20,8 @@ export type DrivenSwitch =
   | {
       kind: 'missed';
       message: string;
+      /** The tab is there and could not be shown just now: `message` says what to do. */
+      found?: true;
       /** It comes seconds after the click, when the window may be hidden again. */
       late?: true;
     };

@@ -105,6 +105,12 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     }
     return null;
   };
+  /** Rex's processes on this Mac: a client with another pid is an app elsewhere. */
+  const localRexPids = async (): Promise<number[]> =>
+    (await deps.ps(['-axo', 'pid=,comm='])).split('\n').flatMap((line) => {
+      const m = /^\s*(\d+)\s+(.*?)\s*$/.exec(line);
+      return m && isRexProcess(m[2]) ? [Number(m[1])] : [];
+    });
   const connectedApp = async (server: string | undefined): Promise<RexApp | null> =>
     localApp(parseAnswer(await call(server, ['client', 'ls', '--json'])).clients);
 
@@ -180,10 +186,11 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
         return {
           kind: 'missed',
           message: 'The Rex app did not connect to its server, so the tab was not shown. Open Rex and try again.',
+          found: true,
           late: true,
         };
       } catch (err) {
-        return { kind: 'missed', message: `Rex could not show this session's pane: ${reasonOf(err)}` };
+        return { kind: 'missed', message: `Rex could not show this session's pane: ${reasonOf(err)}`, found: true };
       }
     },
 
@@ -192,7 +199,7 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
       try {
         // Typed into the shell, as in the other terminals: the user's own
         // startup files apply, and the shell stays when the command ends.
-        made = await script(undefined, LAUNCH, { cwd, command }, true);
+        made = await script(undefined, LAUNCH, { cwd, command, local: await localRexPids() }, true);
       } catch (err) {
         // An answer that came too late looks like a failure although the tab is there.
         const message = reasonOf(err);

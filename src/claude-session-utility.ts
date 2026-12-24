@@ -1341,7 +1341,7 @@ const switchToAttachViewer = async (
     const result = await driven.switchTo(viewer.pid);
     console.log(`[openSession] attach viewer ${viewer.pid} in ${terminal}: ${result.kind}`);
     if (result.kind === 'switched') return 'switched';
-    return result.late ? { message: result.message } : 'unreachable';
+    return result.found ? { message: result.message } : 'unreachable';
   }
   const script =
     terminal === 'ghostty'
