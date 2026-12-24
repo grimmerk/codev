@@ -272,6 +272,21 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
+  it('a session that turned out to run already is not locked out when it ends', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    const clock = vi.spyOn(Date, 'now');
+    let now = 70_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    register(PID + 10, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    await resume(id); // an old row: goes there, launches nothing
+    hoisted.starts.delete(PID + 10);
+    now += 6_000;
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
   it('closed again soon after it was seen running in the list: can be opened again', async () => {
     const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
     const clock = vi.spyOn(Date, 'now');

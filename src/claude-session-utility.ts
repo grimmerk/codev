@@ -1564,6 +1564,7 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
     // The row can be older than the process: then go there.
     const pid = await runningPidOf(sessionId);
     if (pid !== undefined) {
+      if (mine) resumeGuard.launched(sessionId); // there will be no launch
       resumeGuard.seen(sessionId);
       return await goTo(pid);
     }

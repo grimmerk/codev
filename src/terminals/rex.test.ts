@@ -183,8 +183,15 @@ describe('switchTo', () => {
     expect(await go([SESSION], 1)).toEqual({ r: { kind: 'switched' }, opened: true });
     // Several tabs or sessions, another one, or not known: it could show the wrong one, so the banner.
     for (const [shows, tabs] of [[[SESSION], 2], [[SESSION, SESSION_2], 1], [[SESSION_2], 1], [[], 1], [[SESSION], 0]] as [string[], number][]) {
-      expect(await go(shows, tabs)).toEqual({ r: { kind: 'missed', message: "Rex could not show this session's pane: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.", found: true }, opened: false });
+      expect(await go(shows, tabs)).toEqual({ r: { kind: 'missed', message: "Rex could not show this session's pane: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.", found: true, late: true }, opened: false });
     }
+    // One tab when it was looked up, two when Rex refused.
+    let peeks = 0;
+    const { deps } = fake({ [SELECT]: { refused } }, { shows: [SESSION] });
+    const inner = deps.rex;
+    deps.rex = async (args) => (args.includes(PEEK) ? JSON.stringify({ session: SESSION, window: WINDOW, tabs: ++peeks, root: 9, clients: [{ ...client(APP), session_ids: [SESSION] }] }) : inner(args));
+    expect((await createRexTerminal(deps).switchTo(4242)).kind).toBe('missed');
+    expect(peeks).toBe(2);
   });
 
   it('says so when the app never connects', async () => {
