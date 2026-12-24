@@ -98,6 +98,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/claude-session-integration-design.md` — Session detection, switching, data sources
 - `docs/session-status-hooks-design.md` — Hook architecture, status flow, complexity analysis
 - `docs/codex-accounts-design.md` — Codex accounts (one `CODEX_HOME` each), `codex <label>`, which Codex account a Claude session uses
+- `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)

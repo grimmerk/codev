@@ -56,7 +56,7 @@ export type SendTarget =
     };
 
 const LABEL_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
-const looksLikePath = (s: string): boolean =>
+export const looksLikePath = (s: string): boolean =>
   s.startsWith('/') || s.startsWith('~') || s.startsWith('.');
 
 /**
@@ -501,7 +501,12 @@ const asRecord = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 
 /** Every loaded thread of one home, read from its daemon. */
-export const listHomeThreads = async (rpc: CodexRpc, home: CodexHome): Promise<CodexThread[]> => {
+export const listHomeThreads = async (
+  rpc: CodexRpc,
+  home: CodexHome,
+  /** Told the id of a loaded thread whose details could not be read. */
+  onUnread?: (id: string) => void,
+): Promise<CodexThread[]> => {
   const ids: string[] = [];
   let cursor: string | null = null;
   do {
@@ -532,7 +537,8 @@ export const listHomeThreads = async (rpc: CodexRpc, home: CodexHome): Promise<C
         originator: typeof t.originator === 'string' ? t.originator : null,
       });
     } catch {
-      // A thread unloaded between the two calls: not running any more.
+      // Unloaded between the two calls, or the daemon was too slow: no telling which.
+      onUnread?.(id);
     }
   }
   return out;

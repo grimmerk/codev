@@ -73,6 +73,27 @@ describe('runCodev — session resume', () => {
     expect(route(['session', 'resume', 'abcd']).err).toEqual([]);
   });
 
+  it('a codex: resume prints its command later: the hint waits for it, and for success', () => {
+    for (const [status, hints] of [[0, [RESUME_HINT]], [1, []]] as const) {
+      let finish: (c: number) => void = () => undefined;
+      const err: string[] = [];
+      const code = runCodev(['session', 'resume', 'codex:x'], {
+        session: (_a, done) => {
+          finish = done as typeof finish;
+          return 0;
+        },
+        account: () => 0,
+        out: () => undefined,
+        err: (l) => err.push(l),
+        stdoutIsTTY: true,
+        version: '',
+      });
+      expect([code, err]).toEqual([0, []]);
+      finish(status);
+      expect(err).toEqual(hints);
+    }
+  });
+
   it('gives no hint when resume failed: there is no command to run', () => {
     const r = route(['session', 'resume', 'abcd'], {
       stdoutIsTTY: true,
