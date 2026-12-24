@@ -1571,6 +1571,7 @@ function SwitcherApp() {
               pinnedOnlyActive={pinnedOnlyActive}
               displayedSessions={displayedSessions}
               sessions={sessions}
+              codexListed={codexRows.length}
               sessionPanel={sessionPanel}
             />
           </div>

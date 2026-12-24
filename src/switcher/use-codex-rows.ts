@@ -20,8 +20,6 @@ const readSetting = (): boolean => {
   }
 };
 
-const NONE: ListViewSession[] = [];
-
 export const useCodexRows = (facts: {
   onSessionsTab: boolean;
   query: string;
@@ -68,7 +66,7 @@ export const useCodexRows = (facts: {
   return {
     /** What the list shows: the search applied. */
     rows: listed,
-    /** Every row while the setting is on, for the counts beside the search box; none for a one-off `is:codex`. */
-    counted: on ? rows : NONE,
+    /** All of them, before the search, for the counts beside the search box. Empty when no Codex row is shown. */
+    counted: rows,
   };
 };

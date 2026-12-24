@@ -52,6 +52,8 @@ export interface SessionScopeChipsProps {
   pinnedOnlyActive: boolean;
   displayedSessions: ListViewSession[];
   sessions: ListViewSession[];
+  /** Codex rows in the list; `sessions` has none of them. */
+  codexListed: number;
   sessionPanel: Pick<
     SessionPanelState<ListViewSession>,
     'enabled' | 'visible' | 'tooNarrow' | 'toggle'
@@ -90,6 +92,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     pinnedOnlyActive,
     displayedSessions,
     sessions,
+    codexListed,
     sessionPanel,
   } = props;
 
@@ -299,7 +302,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
               ? `${listedCount} of ${liveCount}${foldedCount ? ` (${foldedCount} folded)` : ''} · ${formatMb(displayedRssKb)}`
               : formatMb(displayedRssKb)
             : (() => {
-                const n = pinnedOnlyActive ? displayedSessions.length : sessions.length;
+                const n = pinnedOnlyActive ? displayedSessions.length : sessions.length + codexListed;
                 return `${n} session${n === 1 ? '' : 's'}`;
               })()}
       </span>

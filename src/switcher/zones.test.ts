@@ -246,6 +246,7 @@ describe('SessionScopeChips', () => {
       pinnedOnlyActive: false,
       displayedSessions: [session('a')],
       sessions: [session('a'), session('b')],
+      codexListed: 0,
       sessionPanel: panel(),
       ...over,
     };
@@ -262,6 +263,9 @@ describe('SessionScopeChips', () => {
   it('counts what is on screen in each scope', () => {
     expect(setup().text).toContain('2 sessions');
     expect(setup({ pinnedOnlyActive: true }).text).toContain('1 session');
+    // Codex rows are on screen too, also when the search (is:codex) leaves no other.
+    expect(setup({ codexListed: 3 }).text).toContain('5 sessions');
+    expect(setup({ sessions: [], codexListed: 1 }).text).toContain('1 session');
     expect(setup({ liveOnlyActive: true }).text).toContain('2MB');
     expect(setup({ liveOnlyActive: true }).text).not.toContain('sessions');
     const viewingList = { members: [1, 2, 3] };

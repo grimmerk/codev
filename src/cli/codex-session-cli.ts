@@ -210,7 +210,7 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
       const more = all.length - rows.length;
       out(
         `${rows.length} Codex thread${rows.length === 1 ? '' : 's'}${more ? `, ${more} older not shown (--all)` : ''}` +
-          `${flags.has('--every-kind') ? '' : ' · codex exec runs, subagents and archived ones: --every-kind'}` +
+          `${flags.has('--every-kind') ? '' : ' · codex exec and plugin runs, subagents and archived ones: --every-kind'}` +
           ' · details: codev session show codex:<id>',
       );
       return 0;

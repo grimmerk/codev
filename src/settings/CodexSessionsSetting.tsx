@@ -13,7 +13,7 @@ export const CodexSessionsSetting: FC<{
     <div style={rowStyle}>
       <span
         style={labelStyle}
-        title="Shows the threads of the Codex CLI and app among the Claude Code sessions, with a CODEX badge, for every Codex account. ↩ resumes one under its own account, or goes to its tab. Without this, is:codex in the search box shows them. Runs of codex exec are left out."
+        title="Shows the threads of the Codex CLI and app among the Claude Code sessions, with a CODEX badge, for every Codex account. ↩ resumes one under its own account, or goes to its tab. Without this, is:codex in the search box shows them. Runs of codex exec and of the Codex plugin for Claude Code are left out."
       >
         Codex sessions
       </span>

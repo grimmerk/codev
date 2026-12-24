@@ -50,10 +50,12 @@ describe('useCodexRows', () => {
     expect(h.current).toEqual({ rows: [], counted: [] });
     await set({ query: 'is:codex' });
     expect(h.current.rows.map((r) => r.sessionId)).toEqual(['c1']);
-    // Not in the counts beside the search box: the setting is off.
-    expect(h.current.counted).toEqual([]);
+    // They are on screen, so the counts beside the search box have them too.
+    expect(h.current.counted.map((r) => r.sessionId)).toEqual(['c1']);
+    await set({ query: 'is:codex nothing-has-this' });
+    expect(h.current).toMatchObject({ rows: [], counted: [{ sessionId: 'c1' }] });
     await set({ query: '' });
-    expect(h.current.rows).toEqual([]);
+    expect(h.current).toEqual({ rows: [], counted: [] });
   });
 
   it('on: read with the Claude rows, and again only while one is open and the window is seen', async () => {

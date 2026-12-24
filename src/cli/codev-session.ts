@@ -282,9 +282,9 @@ Codex threads (list --codex, and show, view, resume of a codex: target):
   codex:<title | id>            a thread of any Codex account
   codex:<label>/<title | id>    of that Codex account
   codex:<folder>                the threads in that folder
-  Shown are the threads of a Codex window or app. Runs of codex exec, threads
-  that another thread started and archived ones are left out: --every-kind
-  lists them. resume runs codex resume under the thread's own
+  Shown are the threads of a Codex window or app. Runs of codex exec and of
+  the Codex plugin for Claude Code, threads that another thread started and
+  archived ones are left out: --every-kind lists them. resume runs codex resume under the thread's own
   account (its CODEX_HOME); a thread that is open somewhere is refused, not
   opened twice. live is null when that could not be found out. view shows what
   you wrote and Codex's answer to it, without the steps in between; when no
