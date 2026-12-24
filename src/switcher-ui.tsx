@@ -54,6 +54,9 @@ import {
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
+import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
+import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
@@ -678,6 +681,50 @@ function SwitcherApp() {
     liveOnly && !viewingList && !isSearchingSessions
       ? mergeSessionsById(sessions, extraScopeSessions)
       : sessions;
+  // "Waiting for you" (src/waiting-view): a scope of its own while it is open.
+  const waitingView = useWaitingView(
+    {
+      scan: () => window.electronAPI.waitingList(),
+      setAway: (item, on) => window.electronAPI.setWaitingAway(item, on),
+    },
+    {
+      onSessionsTab: mode === 'sessions',
+      changeKey: JSON.stringify([loopsAsked, sessionStatuses]),
+      scopeKey: JSON.stringify([liveOnly, pinnedOnly, viewingListId, listsExpanded]),
+      searching: isSearchingSessions,
+    },
+  );
+  const steppedOnRef = useRef(false);
+  const putWaitingAway = (item: WaitingItem, on: boolean) => {
+    steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
+    suppressHoverSelection();
+    waitingView.setAway(item, on);
+  };
+  /** Another list is under the selection, as with every scope. */
+  const switchWaiting = (act: () => void) => () => {
+    act();
+    resetSelection();
+  };
+  const waitingAll = waitingView.active
+    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], (id) => ({
+        isActive: id in liveBySession || id in activeStateRef.current,
+        activePid: liveBySession[id]?.pid ?? activeStateRef.current[id],
+      }))
+    : null;
+  const foundIds = waitingAll && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
+  const waitingShown =
+    waitingAll && foundIds
+      ? waitingAll.filter((s) => {
+          return foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, !!s.isActive);
+        })
+      : waitingAll;
+  /** Titles of waiting sessions the loaded list does not have. */
+  const waitingTitles = Object.fromEntries(
+    (waitingShown ?? []).flatMap((s) => {
+      const { title } = (s.__waiting as WaitingItem).session;
+      return title && !customTitles[s.sessionId] ? [[s.sessionId, title]] : [];
+    }),
+  );
   // Which rows appear, in which group, in which order — one pure function so
   // the browse-state matrix (search x scopes x grouped) is testable without
   // running the app. See src/session-list-view.ts.
@@ -715,7 +762,8 @@ function SwitcherApp() {
     liveBySession,
     liveOrphans,
     collapsedPinGroups,
-    viewingList,
+    viewingList: waitingShown ? null : viewingList,
+    waitingRows: waitingShown,
     extraListSessions: extraScopeSessions,
     groupByProject,
     collapsedProjects,
@@ -729,7 +777,7 @@ function SwitcherApp() {
   } = useListChecklist({
     displayedSessions,
     listViewActive,
-    viewingList,
+    viewingList: waitingView.active ? null : viewingList,
     liveSessionIds,
     untickedMemberIds,
     isRunning,
@@ -759,7 +807,8 @@ function SwitcherApp() {
     selectedSessionIndex,
     keyboardIndexRef,
     setSelectedSessionIndex,
-    waitingKey,
+    waitingKey: `${waitingKey}|${waitingShown?.map((s) => s.sessionId).join(',') ?? ''}`,
+    stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
@@ -769,7 +818,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
@@ -1283,11 +1332,12 @@ function SwitcherApp() {
     flashBanner,
     setSearchHelpOpen,
     toggleSidePanel: sessionPanel.toggleFromPalette,
+    showWaiting: switchWaiting(waitingView.show),
   });
 
   const rowContext: SessionRowContext = {
     identityUi,
-    customTitles,
+    customTitles: { ...waitingTitles, ...customTitles },
     expiredSessions,
     liveBySession,
     openSessionRowModified,
@@ -1332,6 +1382,7 @@ function SwitcherApp() {
     recaps,
     assistantResponses,
     rowDensity,
+    setWaitingAway: putWaitingAway,
   };
 
   const projectSelectContext: ProjectSelectContext = {
@@ -1400,6 +1451,7 @@ function SwitcherApp() {
     liveOnlyActive,
     pinnedOnlyActive,
     listViewActive,
+    waiting: waitingView.active ? { setAway: putWaitingAway, leave: switchWaiting(waitingView.leave) } : undefined,
   };
 
   return (
@@ -1507,6 +1559,7 @@ function SwitcherApp() {
               toggleLiveOnly={toggleLiveOnly}
               liveCount={liveCount}
               waitingCount={waitingCount}
+              waitingView={{ ...waitingView, toggle: switchWaiting(waitingView.toggle) }}
               sessionSearchValue={sessionSearchValue}
               toggleWaitingScope={toggleWaitingScope}
               memoryWarning={memoryWarning}
@@ -1548,6 +1601,7 @@ function SwitcherApp() {
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
+            {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
             {listViewActive && viewingList && checklist && (
               <ListViewHeader
                 viewingList={viewingList}
@@ -1606,7 +1660,7 @@ function SwitcherApp() {
             )}
             {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
-                {sessionsEmptyMessage({
+                {waitingView.active ? waitingEmptyMessage(waitingView, isSearchingSessions) : sessionsEmptyMessage({
                   loaded: sessionsLoaded,
                   query: sessionSearchValue,
                   viewingList: listViewActive,

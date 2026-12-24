@@ -15,6 +15,7 @@ import {
   SessionsOpenScope,
 } from '../sessions-open-scope';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { WaitingSetting } from '../waiting-view/WaitingSetting';
 import {
   labelStyle,
   rowStyle,
@@ -109,6 +110,7 @@ export const SessionsTab = ({
         </select>
       </div>
       <SessionPanelSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <WaitingSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
         Session Preview — the lines under each row's title
       </div>

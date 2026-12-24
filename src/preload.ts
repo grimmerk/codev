@@ -172,6 +172,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   attachBackgroundSession: (sessionId: string, pid: number) =>
     ipcRenderer.invoke('attach-background-session', sessionId, pid),
 
+  // "Waiting for you" (src/waiting-view)
+  waitingList: () => ipcRenderer.invoke('waiting-list'),
+  setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
+
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),
   searchClaudeSessions: (query: string) => ipcRenderer.invoke('search-claude-sessions', query),

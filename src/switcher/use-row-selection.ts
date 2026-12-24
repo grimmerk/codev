@@ -32,7 +32,10 @@ export interface UseWaitingReanchorContext {
   selectedSessionIndex: number;
   keyboardIndexRef: MutableRefObject<number>;
   setSelectedSessionIndex: Dispatch<SetStateAction<number>>;
+  /** Changes when rows may have moved by themselves: who waits, and the rows of "Waiting for you". */
   waitingKey: string;
+  /** The selected row was taken off the list on purpose: the one that takes its place counts as picked. */
+  stepOnRef?: MutableRefObject<boolean>;
 }
 
 /** The effects run in the order they always had: keyboard mark, quick reply, open row, pointer, search cleared. */
@@ -161,6 +164,7 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
     keyboardIndexRef,
     setSelectedSessionIndex,
     waitingKey,
+    stepOnRef,
   } = ctx;
 
   // A session starting or stopping to wait moves rows: in the live scope it
@@ -169,6 +173,8 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
   // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
   // mouseenter Chromium fires on the row that slides under a still pointer.
   const selectedIdRef = useRef<string | null>(null);
+  /** The index that id was read at: another one now is a choice, not a move. */
+  const selectedAtRef = useRef(-1);
   const firstWaitingKeyRef = useRef(true);
   // A LAYOUT effect: it runs before the reordered list is painted. As a
   // passive effect it ran after, and for one frame the selection bar and
@@ -183,7 +189,9 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
     }
     suppressHoverSelection();
     const id = selectedIdRef.current;
-    if (!id) return;
+    const stepOn = !!stepOnRef?.current;
+    if (stepOnRef) stepOnRef.current = false;
+    if (!id || selectedAtRef.current !== selectedSessionIndex) return;
     let next = -1;
     for (let i = displayedSessions.length - 1; i >= 0; i--) {
       if (displayedSessions[i].sessionId === id) {
@@ -196,11 +204,14 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
       if (keyboardIndexRef.current === selectedSessionIndex) keyboardIndexRef.current = next;
       setSelectedSessionIndex(next);
     }
+    // It left the list: another session has its place, and nobody picked that one.
+    if (next < 0 && !stepOn) keyboardIndexRef.current = -1;
     // Only the waiting set triggers this; the list and index are read as of now.
   }, [waitingKey]);
   // Declared after the effect above, so that effect still sees the id the
   // selection had BEFORE this render's reorder.
   useEffect(() => {
     selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
+    selectedAtRef.current = selectedSessionIndex;
   });
 };

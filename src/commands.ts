@@ -86,6 +86,7 @@ export interface CommandActions {
   archiveNow: () => void;
   reloadSessions: () => void;
   toggleSidePanel: () => void;
+  showWaiting: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -276,6 +277,13 @@ export const COMMANDS: CommandDef[] = [
     keywords: ['side', 'panel', 'preview', 'split'],
     shortcut: '⇧⌘P',
     run: ({ actions }) => actions.toggleSidePanel(),
+  },
+  {
+    id: 'sessions.waiting',
+    title: 'Who waits for me',
+    description: 'The sessions that ask you something, with the question, of every account',
+    keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
+    run: ({ actions }) => actions.showWaiting(),
   },
   {
     id: 'session.details',

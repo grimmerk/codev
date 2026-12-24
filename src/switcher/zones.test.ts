@@ -228,6 +228,7 @@ describe('SessionScopeChips', () => {
       toggleLiveOnly: vi.fn(),
       liveCount: 3,
       waitingCount: 0,
+    waitingView: { showChip: false, active: false } as SessionScopeChipsProps['waitingView'],
       sessionSearchValue: '',
       toggleWaitingScope: vi.fn(),
       memoryWarning: null as any,

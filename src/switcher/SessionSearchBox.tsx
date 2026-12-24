@@ -29,6 +29,7 @@ import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPanelState } from '../session-panel/use-session-panel';
 import { FONT, LINE, RADIUS, SURFACE } from '../ui-tokens';
+import type { WaitingItem } from '../waiting-view/waiting-view';
 import { hideApp } from './electron-actions';
 import {
   LISTS_CHIP_STYLE,
@@ -90,6 +91,8 @@ export interface SearchBoxContext {
   liveOnlyActive: boolean;
   pinnedOnlyActive: boolean;
   listViewActive: boolean;
+  /** "Waiting for you" is open (src/waiting-view). */
+  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; leave: () => void };
 }
 
 /** Everything SessionSearchBox reads, in one object. */
@@ -143,6 +146,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     liveOnlyActive,
     pinnedOnlyActive,
     listViewActive,
+    waiting,
   } = searchBoxContext;
 
   return (
@@ -231,6 +235,19 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         if (e.key === 'Escape' && quickReply) {
           e.preventDefault();
           setQuickReply(null);
+          return;
+        }
+        // ⌥D (read from the physical key, as ⌥R is): put the highlighted
+        // question away, or take it back.
+        if (waiting && e.altKey && e.code === 'KeyD' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+          e.preventDefault();
+          const item = displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined;
+          if (item && !e.repeat) waiting.setAway(item, !item.putAway);
+          return;
+        }
+        if (e.key === 'Escape' && waiting && !sessionSearchValue) {
+          e.preventDefault();
+          waiting.leave();
           return;
         }
         if (e.key === 'Escape') {

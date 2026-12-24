@@ -1,0 +1,129 @@
+/**
+ * "Waiting for you" in the Sessions tab: what `codev session waiting` found,
+ * as rows. Pure; the state is in use-waiting-view.ts.
+ */
+import type { ListViewSession } from '../session-list-view';
+import { compileQuery, hasFullText, parseQuery } from '../session-search';
+
+/** One item of the command's JSON (docs/session-waiting-design.md § 6): the fields used here. */
+export interface WaitingRaw {
+  kind: string;
+  session: { sessionId: string; title: string; account: string; projectPath: string; live?: boolean; background?: boolean };
+  text: string;
+  context: string;
+  since: string | null;
+  detail?: Record<string, unknown>;
+}
+
+export interface WaitingItem extends WaitingRaw {
+  putAway: boolean;
+}
+
+export type WaitingAnswer = { ok: true; items: WaitingItem[]; warnings: string[] } | { ok: false; message: string };
+
+/** Older ones are folded: of the questions the author answered, 98.5% had their answer within two days. */
+export const OLD_MS = 2 * 24 * 60 * 60 * 1000;
+
+/** One session of one account: two accounts can each have a job with the same session id. */
+export const itemKey = (i: Pick<WaitingRaw, 'session'>): string => `${i.session.account}/${i.session.sessionId}`;
+
+/** What the user has unfolded. */
+export interface WaitingFolds {
+  old: boolean;
+  away: boolean;
+  /** Accounts whose usage-limit items are listed one by one. */
+  limits: ReadonlySet<string>;
+}
+
+export interface WaitingView {
+  /** The items with a row, in order. */
+  shown: WaitingItem[];
+  /** Folded, by why. */
+  old: number;
+  away: number;
+  /** One limit stops many sessions at once: one line per account. */
+  limits: { account: string; count: number; open: boolean; text: string }[];
+}
+
+const timeOf = (i: WaitingItem): number => (i.since ? Date.parse(i.since) : 0);
+
+/** Which items get a row. Newest first; those the command is not sure of after the clear ones. */
+export const composeWaiting = (items: readonly WaitingItem[], folds: WaitingFolds, now: number): WaitingView => {
+  const away = items.filter((i) => i.putAway);
+  const open = items.filter((i) => !i.putAway);
+  const limited = open.filter((i) => i.kind === 'usage-limit');
+  const accounts = [...new Set(limited.map((i) => i.session.account))].sort();
+  const limits = accounts.map((account) => {
+    const mine = limited.filter((i) => i.session.account === account).sort((a, b) => timeOf(b) - timeOf(a));
+    return { account, count: mine.length, open: folds.limits.has(account), text: mine[0].text };
+  });
+  const rest = open.filter((i) => i.kind !== 'usage-limit');
+  // Not known since when: as old as any.
+  const isOld = (i: WaitingItem) => now - timeOf(i) > OLD_MS;
+  const shown = [
+    ...rest.filter((i) => folds.old || !isOld(i)),
+    ...limited.filter((i) => folds.limits.has(i.session.account)),
+    ...(folds.away ? away : []),
+  ];
+  const rank = (i: WaitingItem) => (i.putAway ? 3 : i.kind === 'usage-limit' ? 2 : i.kind === 'unsure' ? 1 : 0);
+  shown.sort((a, b) => rank(a) - rank(b) || timeOf(b) - timeOf(a));
+  return { shown, old: rest.filter(isOld).length, away: away.length, limits };
+};
+
+/** The items as rows: the session's own row when the list has it, else one made from what the item says. */
+export const waitingRows = (
+  items: readonly WaitingItem[],
+  loaded: readonly ListViewSession[],
+  running: (sessionId: string) => { isActive: boolean; activePid?: number },
+): ListViewSession[] => {
+  const own = (id: string, account: string) =>
+    loaded.find((s) => s.sessionId === id && (!s.accountLabel || s.accountLabel === account));
+  return items.map((i) => {
+    const { sessionId, projectPath, account } = i.session;
+    const base = own(sessionId, account) ?? {
+      sessionId,
+      project: projectPath,
+      projectName: projectPath.split('/').filter(Boolean).pop() ?? '',
+      firstUserMessage: '',
+      lastUserMessage: '',
+      lastTimestamp: timeOf(i),
+      messageCount: undefined,
+      accountLabel: account,
+    };
+    return { ...base, ...running(sessionId), __waiting: i };
+  });
+};
+
+/** Whether a search keeps an item: by its title, folder, account and question, with the operators of every search. */
+export const itemMatches = (i: WaitingItem, query: string, isLive: boolean): boolean => {
+  const parsed = parseQuery(query);
+  if (hasFullText(parsed)) return false; // the index answers that
+  const { sessionId, title, projectPath, account } = i.session;
+  return compileQuery(parsed).test({
+    sessionId,
+    text: [title, projectPath, account, i.text].join('\n'),
+    title,
+    project: projectPath,
+    account,
+    prompts: [],
+    isLive,
+    lastTimestamp: timeOf(i),
+  });
+};
+
+/** The words in front of an item's text. Kinds may be added: an unknown one says its name. */
+export const kindLabel = (i: WaitingItem): string => {
+  const later = i.detail?.laterTurns;
+  switch (i.kind) {
+    case 'prompt':
+      return 'at a prompt';
+    case 'question':
+      return typeof later === 'number' ? `asked, ${later} automatic turn${later === 1 ? '' : 's'} ago` : 'asks';
+    case 'usage-limit':
+      return 'usage limit';
+    case 'unsure':
+      return 'maybe waits';
+    default:
+      return i.kind;
+  }
+};

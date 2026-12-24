@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { readTurnEnd } from './turn-end';
+import { readTurnEnd, createEarlierTextsVisitor } from './turn-end';
 
 // Record shapes follow real transcripts (Claude Code 2.1.356); values are invented.
 const AT = '2026-12-22T10:00:00.000Z';
@@ -208,5 +208,58 @@ describe('readTurnEnd', () => {
     expect(readTurnEnd(path.join(dir, 'none.jsonl'))).toBeNull();
     end(said('keep it?'), { type: 'progress', data: 'x'.repeat(5000) });
     expect(readTurnEnd(path.join(dir, 't.jsonl'), 1000, 500)).toBeNull();
+  });
+});
+
+describe('createEarlierTextsVisitor', () => {
+  const says = (id: string, text: string, stop = 'end_turn') => ({
+    type: 'assistant', timestamp: '2026-12-22T10:00:00.000Z',
+    message: { id, stop_reason: stop, content: [{ type: 'text', text }] },
+  });
+  const starts = (turnOrigin: string, kind?: string) => ({
+    type: 'user', turnOrigin, ...(kind ? { origin: { kind } } : {}), message: { content: 'x' },
+  });
+  const run = (...records: object[]) => {
+    const v = createEarlierTextsVisitor();
+    for (const r of [...records].reverse()) if (v.visit(JSON.stringify(r))) break;
+    return v.result().map((e) => e.text);
+  };
+  const task = starts('task_notification', 'task-notification');
+
+  it('goes back over turns nobody started, to the last thing somebody wrote', () => {
+    expect(run(says('0', 'before'), starts('human', 'human'), says('1', 'asked?'), task, says('2', 'ci'), starts('scheduled'), says('3', 'last'))).toEqual(['ci', 'asked?']);
+    expect(run(says('1', 'asked?'), starts('human', 'human'), says('2', 'last'))).toEqual([]);
+  });
+
+  it('a message from another session may be the answer: it goes no further', () => {
+    expect(run(says('1', 'asked?'), { ...starts('peer', 'peer'), isMeta: true }, says('2', 'last'))).toEqual([]);
+  });
+
+  it('neither does it past what the person typed while a turn ran', () => {
+    const typed = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: 'yes' } };
+    const note = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'task-notification' }, prompt: 'done' } };
+    expect(run(says('1', 'asked?'), task, typed, says('2', 'last'))).toEqual([]);
+    expect(run(says('1', 'asked?'), task, note, says('2', 'last'))).toEqual(['asked?']);
+  });
+
+  it('nor past a question tool the person answered in between', () => {
+    const ask = (name: string) => ({ type: 'assistant', message: { id: 'q', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name }] } });
+    const result = (is_error?: boolean) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error }] } });
+    expect(run(says('1', 'asked?'), task, ask('AskUserQuestion'), result(), says('2', 'last'))).toEqual([]);
+    expect(run(says('1', 'asked?'), task, ask('AskUserQuestion'), result(true), says('2', 'last'))).toEqual(['asked?']);
+    expect(run(says('1', 'asked?'), task, ask('Bash'), result(), says('2', 'last'))).toEqual(['asked?']);
+  });
+
+  it('knows a notification that names no origin, and stops at a compaction', () => {
+    const bare = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: 'x' } };
+    const system = { type: 'user', isMeta: true, promptSource: 'system', message: { content: 'x' } };
+    expect(run(says('1', 'asked?'), system, bare, says('2', 'last'))).toEqual(['asked?']);
+    expect(run(says('1', 'asked?'), { type: 'user', isCompactSummary: true, message: { content: 'sum' } }, says('2', 'last'))).toEqual([]);
+  });
+
+  it('takes closing texts only, whole, and not of a sub-agent', () => {
+    expect(
+      run(says('1', 'part one'), says('1', 'part two?'), { ...says('s', 'side?'), isSidechain: true }, task, says('2', 'step?', 'tool_use'), says('3', 'last')),
+    ).toEqual(['part one\n\npart two?']);
   });
 });

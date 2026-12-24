@@ -19,6 +19,7 @@ import {
   terminalBadgeOf,
 } from '../terminal-badge';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import type { WaitingItem } from '../waiting-view/waiting-view';
 import { TERMINAL_GONE_HINT } from './constants';
 import { formatMb, formatRelativeTime, formatUptime } from './format';
 import type { SessionRowContext } from './session-row-context';
@@ -61,10 +62,30 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     terminalApps,
     terminalBadgesDiffer,
     searchWordsLower,
+    setWaitingAway,
   } = rowContext;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>
+      {!!session.__waiting && (() => {
+        const item = session.__waiting as WaitingItem;
+        return (
+          <>
+            {item.since && <span style={{ color: TEXT.hint, fontSize: FONT.xs }} data-tip="How long it has been waiting">{formatRelativeTime(Date.parse(item.since))}</span>}
+            {item.since && <button
+              type="button"
+              tabIndex={-1}
+              data-put-away
+              data-tip={item.putAway ? 'Back into the list (⌥D)' : 'Put away until this session says something new (⌥D)'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => { e.stopPropagation(); setWaitingAway?.(item, !item.putAway); }}
+              style={{ background: 'none', border: `1px solid ${LINE.strong}`, borderRadius: RADIUS.chip, color: TEXT.secondary, cursor: 'pointer', fontSize: FONT.xs, padding: '0 5px' }}
+            >
+              {item.putAway ? '↺' : '✓'}
+            </button>}
+          </>
+        );
+      })()}
       {index === selectedSessionIndex && !session.__liveOrphan && (
         <>
           <span

@@ -10,7 +10,8 @@
 import Highlighter from 'react-highlight-words';
 import { blockedLineOf, programStatusTip } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
-import { FONT, STATE } from '../ui-tokens';
+import { FONT, STATE, TEXT } from '../ui-tokens';
+import { kindLabel, WaitingItem } from '../waiting-view/waiting-view';
 import { formatRelativeTime, formatUptime } from './format';
 import type { SessionRowContext } from './session-row-context';
 import { RECAP_MARKER_STYLE, SEARCH_HIGHLIGHT_STYLE } from './styles';
@@ -34,6 +35,17 @@ export const SessionRowReply = (props: SessionRowReplyProps) => {
     assistantResponses,
   } = rowContext;
 
+  const waits = session.__waiting as WaitingItem | undefined;
+  if (waits) {
+    // The question itself, on every row and on up to three lines: it is what
+    // this list is for.
+    return (
+      <div style={{ marginTop: '1px', whiteSpace: 'normal', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+        <span style={{ color: waits.putAway ? TEXT.hint : STATE.attention.text, fontSize: FONT.sm }}>{kindLabel(waits)}</span>
+        <span style={{ color: waits.putAway ? TEXT.hint : TEXT.primary, fontSize: FONT.sm }}>{'  '}{waits.text}</span>
+      </div>
+    );
+  }
   const blocked = session.isActive ? blockedLineOf(statusEntries[session.sessionId]) : null;
   if (blocked) {
     return (

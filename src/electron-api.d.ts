@@ -399,6 +399,9 @@ interface IElectronAPI {
   ) => Promise<import('./claude-session-utility').AttachBackgroundResult>;
 
   // Claude Code sessions
+  /** What `codev session waiting` finds, with what the user put away marked. */
+  waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
+  setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
   getClaudeSessions: (limit?: number) => Promise<any>;
   searchClaudeSessions: (query: string) => Promise<{
     sessions: any[];
