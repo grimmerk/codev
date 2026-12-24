@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -16,9 +17,14 @@ import {
 } from './codex-mcp-config';
 
 const SPEC: McpServerSpec = {
-  command: '/Applications/CodeV.app/Contents/MacOS/CodeV',
-  args: ['/Applications/CodeV.app/Contents/Resources/cli/codev-session.js', 'mcp'],
-  env: { ELECTRON_RUN_AS_NODE: '1', CODEV_CODEX_HOME: '/Users/me/.codex' },
+  command: '/usr/bin/env',
+  args: [
+    'ELECTRON_RUN_AS_NODE=1',
+    'CODEV_CODEX_HOME=/Users/me/.codex',
+    '/Applications/CodeV.app/Contents/MacOS/CodeV',
+    '/Applications/CodeV.app/Contents/Resources/cli/codev-session.js',
+    'mcp',
+  ],
   approvedTools: ['send'],
 };
 
@@ -74,9 +80,8 @@ describe('installCodexMcp / removeCodexMcp', () => {
         '# Written by CodeV (codev account codex mcp install): lets a Codex thread',
         '# message Claude Code sessions and other Codex threads. Remove it with',
         '# codev account codex mcp remove. CodeV rewrites only this table.',
-        'command = "/Applications/CodeV.app/Contents/MacOS/CodeV"',
-        'args = ["/Applications/CodeV.app/Contents/Resources/cli/codev-session.js", "mcp"]',
-        'env = { ELECTRON_RUN_AS_NODE = "1", CODEV_CODEX_HOME = "/Users/me/.codex" }',
+        'command = "/usr/bin/env"',
+        'args = ["ELECTRON_RUN_AS_NODE=1", "CODEV_CODEX_HOME=/Users/me/.codex", "/Applications/CodeV.app/Contents/MacOS/CodeV", "/Applications/CodeV.app/Contents/Resources/cli/codev-session.js", "mcp"]',
         '',
         '[mcp_servers.codev.tools.send]',
         'approval_mode = "approve"',
@@ -199,20 +204,65 @@ describe('codevMcpSpec', () => {
 
   it('--self, or no recorded app: this CLI (app Resources or the standalone codev.js)', () => {
     expect(codevMcpSpec({ ...base, self: false, argv1: '/x/cli-dist/codev.js' })).toEqual({
-      command: '/usr/bin/node',
-      args: ['/x/cli-dist/codev.js', 'session', 'mcp'],
-      env: { CODEV_CODEX_HOME: '/Users/me/.codex' },
+      command: '/usr/bin/env',
+      args: ['CODEV_CODEX_HOME=/Users/me/.codex', '/usr/bin/node', '/x/cli-dist/codev.js', 'session', 'mcp'],
       approvedTools: ['send'],
     });
     expect(
       codevMcpSpec({ ...base, self: true, isElectron: true, execPath: '/b/CodeV', appPath: '/Applications/CodeV.app', argv1: '/b/Resources/cli/codev-account.js', approve: false }),
     ).toEqual({
-      command: '/b/CodeV',
-      args: ['/b/Resources/cli/codev-session.js', 'mcp'],
-      env: { ELECTRON_RUN_AS_NODE: '1', CODEV_CODEX_HOME: '/Users/me/.codex' },
+      command: '/usr/bin/env',
+      args: [
+        'ELECTRON_RUN_AS_NODE=1',
+        'CODEV_CODEX_HOME=/Users/me/.codex',
+        '/b/CodeV',
+        '/b/Resources/cli/codev-session.js',
+        'mcp',
+      ],
       approvedTools: [],
     });
     expect(codevMcpSpec({ ...base, self: true, argv1: 'src/cli/codev-account.ts' })).toBeNull();
+  });
+});
+
+describe('a caller that drops the env table (the ChatGPT desktop app)', () => {
+  const OLD = [
+    '[mcp_servers.codev]',
+    'command = "/Applications/CodeV.app/Contents/MacOS/CodeV"',
+    'args = ["/Applications/CodeV.app/Contents/Resources/cli/codev-session.js", "mcp"]',
+    'env = { ELECTRON_RUN_AS_NODE = "1", CODEV_CODEX_HOME = "/Users/me/.codex" }',
+    '',
+  ].join('\n');
+
+  it('the command alone carries both variables: run with an empty environment, the server has them', () => {
+    const spec = codevMcpSpec({
+      home: '/Users/me/my codex',
+      execPath: process.execPath,
+      isElectron: true,
+      approve: true,
+      self: true,
+      argv1: '/x/codev-session.js',
+    });
+    if (!spec) throw new Error('no spec');
+    // The same command line, with the script replaced by a probe.
+    const at = spec.args.indexOf(process.execPath);
+    const probe = 'process.stdout.write([process.env.ELECTRON_RUN_AS_NODE, process.env.CODEV_CODEX_HOME].join("|"))';
+    const out = execFileSync(spec.command, [...spec.args.slice(0, at + 1), '-e', probe], { env: {}, encoding: 'utf-8' });
+    expect(out).toBe('1|/Users/me/my codex');
+  });
+
+  it('status knows the old table, however its env is written, and install renews it', () => {
+    expect(codexMcpStatus(OLD).oldForm).toBe(true);
+    const sub = '[mcp_servers.codev]\ncommand = "/a/CodeV"\n[mcp_servers.codev.env]\nELECTRON_RUN_AS_NODE = "1"\n';
+    expect(codexMcpStatus(sub).oldForm).toBe(true);
+    const next = ok(installCodexMcp(OLD, SPEC));
+    expect(codexMcpStatus(next)).toMatchObject({ installed: true, oldForm: false, args: SPEC.args });
+    expect(next).not.toMatch(/^env/m);
+  });
+
+  it('another server with that variable does not make our table old', () => {
+    const other = '\n[mcp_servers.other]\nenv = { ELECTRON_RUN_AS_NODE = "1" }\n';
+    expect(codexMcpStatus(ok(installCodexMcp(other, SPEC))).oldForm).toBe(false);
   });
 });
 
