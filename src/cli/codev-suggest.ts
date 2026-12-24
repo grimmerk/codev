@@ -9,6 +9,7 @@ import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isatty } from 'tty';
 
 import { shellQuote } from './shell-quote';
 import { parseInput, suggest, suggestDirs } from './suggest';
@@ -25,7 +26,8 @@ try it there. Then type @ and part of a file name or of a session's title.
 
 Choosing a session attaches a small file with its title, id, account, folder,
 state, last prompt and last reply. These files are yours alone (mode 0600, in
-~/.config/codev/session-refs) and go away two weeks after they were last offered.
+~/.config/codev/session-refs). While you use this, one that was not offered for
+two weeks is removed; after turning it off, delete that folder yourself.
 
   codev session suggest --setting         the setting, as JSON
   codev session suggest --query <text>    try it here: prints the paths
@@ -70,11 +72,13 @@ export const runSuggestMain = (argv: string[], self: Self = { execPath: process.
   let input: ReturnType<typeof parseInput>;
   if (argv.length === 2 && argv[0] === '--query') {
     input = { query: argv[1], cwd: process.cwd(), sessionId: process.env.CLAUDE_CODE_SESSION_ID ?? '' };
-  } else if (argv.length > 0 || process.stdin.isTTY) {
+  } else if (argv.length > 0 || isatty(0)) {
     process.stderr.write(`${SUGGEST_USAGE}\n`);
     return 2;
   } else {
-    input = parseInput(fs.readFileSync(0, 'utf-8'), process.cwd());
+    // Not `process.stdin.isTTY` above: touching that stream makes the pipe
+    // non-blocking, and this read then fails when the text is a moment late.
+    input = parseInput(fs.readFileSync(0, 'utf-8'), () => process.cwd());
     if (!input) {
       process.stderr.write('suggest: expected {"query": "…"} on stdin\n');
       return 2;

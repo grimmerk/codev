@@ -55,6 +55,17 @@ describe('rankFiles', () => {
     expect(fileScore('main', 'src/remote/main-wiring.ts')).toBeGreaterThan(fileScore('main', 'src/domain.ts'));
   });
 
+  it('goes by the start of names for one or two letters', () => {
+    expect(best('m')).toEqual(['src/main.ts']);
+    expect(best('sw', 9)).toEqual(['src/switcher-ui.tsx']);
+  });
+
+  it('finds the best of many, wherever it is in the list', () => {
+    const many = Array.from({ length: 3000 }, (_, i) => `src/x${i}/a-login-b.ts`);
+    expect(rankFiles('login', [...many, 'src/login.ts'], 2)[0]).toBe('src/login.ts');
+    expect(rankFiles('login', ['src/login.ts', ...many], 2)[0]).toBe('src/login.ts');
+  });
+
   it('leaves out what does not hold every character in order', () => {
     expect(fileScore('niam', 'src/main.ts')).toBe(-1);
     expect(best('zzqq', 5)).toEqual([]);
@@ -71,6 +82,22 @@ describe('listFiles', () => {
     expect(listFiles(dir, true).sort()).toEqual(['.gitignore', 'a.ts', 'new file.ts', 'sub/設定.md']);
     // Relative to the folder asked about, not to the repository.
     expect(listFiles(path.join(dir, 'sub'), true)).toEqual(['設定.md']);
+  });
+
+  it('lists what a submodule holds, and a repository inside this one once', () => {
+    const git = (dir: string, ...args: string[]) =>
+      execFileSync('git', ['-C', dir, '-c', 'protocol.file.allow=always', '-c', 'user.name=a', '-c', 'user.email=a@example.com', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+    const lib = tree(['inside.ts']);
+    git(lib, 'init', '-q');
+    git(lib, 'add', 'inside.ts');
+    git(lib, 'commit', '-qm', 'x');
+    const dir = tree(['a.ts', 'nested/b.ts']);
+    git(dir, 'init', '-q');
+    git(dir, 'submodule', '--quiet', 'add', lib, 'sub');
+    git(path.join(dir, 'nested'), 'init', '-q');
+    const files = listFiles(dir, true);
+    expect(files).toContain('sub/inside.ts');
+    expect([...files, ...foldersOf(files)].filter((f) => f === 'nested/')).toHaveLength(1);
   });
 
   it('walks a folder that is not a repository, without hidden and installed files', () => {

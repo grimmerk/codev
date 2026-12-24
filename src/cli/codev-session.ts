@@ -936,6 +936,7 @@ export const sessionsForSuggest = (accounts: IdentityAccount[]): SuggestSession[
     lastActive: sortTime(s),
     live: s.live ? { status: s.live.status || '', sendTo: messagingFields(s.live).sendTo } : null,
     firstPrompt: clip(printable(s.firstDisplay), 80),
+    lastPrompt: clip(printable(s.lastDisplay), 500),
   }));
 };
 const SUGGEST_SESSIONS = 2000;

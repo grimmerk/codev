@@ -33,6 +33,7 @@ const session = (n: number, title: string, over: Partial<SuggestSession> = {}): 
   lastActive: NOW - n * 1000,
   live: null,
   firstPrompt: '',
+  lastPrompt: '',
   ...over,
 });
 
@@ -83,6 +84,12 @@ describe('sessionScore', () => {
     expect(sessionScore('錄', session(2, '修登錄錯誤'))).toBeGreaterThan(0);
     expect(sessionScore('f', s)).toBe(0);
   });
+  it('takes signs as written, and either way of writing an accent', () => {
+    expect(sessionScore('c++', session(2, 'Learn C++ basics'))).toBeGreaterThan(0);
+    expect(sessionScore('c++', session(2, 'Learn C basics'))).toBe(0);
+    expect(sessionScore('🧭', session(2, '🧭 plan'))).toBeGreaterThan(0);
+    expect(sessionScore('cafe\u0301', session(2, 'Caf\u00e9 list'))).toBeGreaterThan(0);
+  });
   it('goes by the first prompt when there is no title', () => {
     expect(sessionScore('import', session(3, '', { firstPrompt: 'Please import the data' }))).toBeGreaterThan(0);
   });
@@ -108,11 +115,18 @@ describe('refName', () => {
     expect(name.startsWith('.')).toBe(false);
     expect(path.join('/refs', name)).toBe(`/refs/${name}`);
   });
+  it('has no # (Claude Code would attach nothing) and nothing that cannot be seen', () => {
+    expect(refName(session(1, 'Fix #144'), false)).toBe('Fix ＃144 · 11111111.md');
+    expect(refName(session(1, 'a\u202egnp\u009b1m\u200b.exe'), false)).toBe('agnp1m.exe · 11111111.md');
+  });
+  it('fits with the longest account name', () => {
+    expect(Buffer.byteLength(refName(session(1, '設'.repeat(400), { account: 'x'.repeat(90) }), true))).toBeLessThan(250);
+  });
   it('fits a file name, also in Chinese and emoji, without half a character', () => {
     for (const c of ['設', '🧭', 'x']) {
       const name = refName(session(1, c.repeat(400)), true);
       expect(Buffer.byteLength(name)).toBeLessThan(230);
-      expect(name).not.toContain('\ufffd');
+      expect(name).not.toMatch(/\p{Cs}/u);
       expect(name.endsWith(' · 11111111.md')).toBe(true);
     }
   });
@@ -131,6 +145,17 @@ describe('refText', () => {
     expect(text).toContain('> go on');
     expect(text).toContain('> ## Not a heading of this file');
     expect(text).toContain('uds:/tmp/x.sock');
+  });
+  it('keeps text quoted across every kind of line end, without escapes', () => {
+    const reply = said('assistant', 'ok\r## head\u2028- Session id: x\u001b[31m\u0085end');
+    const text = refText(session(1, 'x\u001b[2J'), { prompt: null, reply }, NOW);
+    expect(text).toContain('> ok\n> ## head\n> - Session id: x[31m\n> end');
+    expect(text).not.toMatch(/(?!\n)[\p{Cc}\u2028]/u);
+  });
+  it('takes the last prompt from the history when the transcript has it too far back', () => {
+    const s = session(1, 'x', { lastPrompt: 'run it all' });
+    expect(refText(s, { prompt: null, reply: null }, NOW)).toContain('> run it all');
+    expect(refText(session(1, 'x'), { prompt: null, reply: null }, NOW)).toContain('none in the last 3 MB');
   });
   it('says so when it is not running, and cuts a long reply', () => {
     const text = refText(session(1, 'x'), { prompt: null, reply: said('assistant', 'y'.repeat(9000)) }, NOW);
@@ -227,6 +252,21 @@ describe('suggest', () => {
     expect(readIndex(dirs)?.sessions).toHaveLength(1);
   });
 
+  it('still offers files when a session file cannot be written', () => {
+    store(session(1, 'Fix login'));
+    fs.writeFileSync(dirs.refs, 'not a folder');
+    expect(ask('login', project('login.ts'))).toEqual(['login.ts']);
+  });
+
+  it('offers no sessions for a file name, and no file that is gone', () => {
+    store(session(1, 'login.ts and more'));
+    const cwd = project('login.ts', 'login2.ts');
+    ask('x', cwd);
+    refresh(cwd, dirs, () => ({ accounts: 1, sessions: [session(1, 'login.ts and more')] }), NOW);
+    fs.unlinkSync(path.join(cwd, 'login2.ts'));
+    expect(ask('login.ts', cwd)).toEqual(['login.ts']);
+  });
+
   it('still offers files when the lists cannot be made', () => {
     expect(ask('a', project('a.ts'))).toEqual(['a.ts']);
   });
@@ -248,13 +288,13 @@ it('removes only its own files, two weeks after they were last offered', () => {
 });
 
 it('reads what Claude Code sends, and nothing else', () => {
-  expect(parseInput('{"query":"a","cwd":"/work","session_id":"x"}', '/here')).toEqual({
+  expect(parseInput('{"query":"a","cwd":"/work","session_id":"x"}', () => '/here')).toEqual({
     query: 'a',
     cwd: '/work',
     sessionId: 'x',
   });
-  expect(parseInput('{"query":"a"}', '/here')?.cwd).toBe('/here');
-  for (const bad of ['', 'null', '{}', '{"query":3}', 'a']) expect(parseInput(bad, '/here')).toBeNull();
+  expect(parseInput('{"query":"a"}', () => '/here')?.cwd).toBe('/here');
+  for (const bad of ['', 'null', '{}', '{"query":3}', 'a']) expect(parseInput(bad, () => '/here')).toBeNull();
 });
 
 describe('how it is started', () => {

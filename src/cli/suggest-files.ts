@@ -53,24 +53,31 @@ const walk = (root: string): string[] => {
  * character cannot be one line of the answer and is left out.
  */
 export const listFiles = (cwd: string, untracked: boolean, timeoutMs = 4000): string[] => {
+  const git = (...args: string[]): string[] =>
+    execFileSync('git', ['-C', cwd, 'ls-files', '-z', ...args], {
+      encoding: 'utf-8',
+      timeout: timeoutMs,
+      maxBuffer: GIT_MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).split('\0');
   try {
-    const out = execFileSync(
-      'git',
-      ['-C', cwd, 'ls-files', '-z', '--cached', ...(untracked ? ['--others', '--exclude-standard'] : [])],
-      { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: GIT_MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] },
-    );
-    // A conflicted file is listed once per side.
-    return [...new Set(out.split('\0'))].filter((f) => f && !/[\u0000-\u001f]/.test(f));
-  } catch (e) {
+    // Two calls: git takes no --recurse-submodules together with --others.
+    const all = git('--cached', '--recurse-submodules');
+    if (untracked) all.push(...git('--others', '--exclude-standard'));
+    // A conflicted file is listed once per side; a repository inside this one,
+    // not a submodule, is one entry with a slash.
+    return [...new Set(all)].filter((f) => f && !/[\u0000-\u001f]/.test(f));
+  } catch {
     // Exit 128: not a repository. Anything else (no git, a timeout) also
     // leaves the plain walk as the best answer there is.
     return walk(cwd).filter((f) => !/[\u0000-\u001f]/.test(f));
   }
 };
 
-/** Every folder that holds one of `files`, with a trailing slash. */
+/** Every folder that holds one of `files`, with a trailing slash; not those listed as a file. */
 export const foldersOf = (files: readonly string[]): string[] => {
   const seen = new Set<string>();
+  const listed = new Set(files.filter((f) => f.endsWith('/')));
   for (const f of files) {
     let i = f.lastIndexOf('/');
     while (i > 0) {
@@ -80,7 +87,7 @@ export const foldersOf = (files: readonly string[]): string[] => {
       i = f.lastIndexOf('/', i - 1);
     }
   }
-  return [...seen];
+  return [...seen].filter((d) => !listed.has(d));
 };
 
 const isBoundary = (s: string, i: number): boolean => {
@@ -159,6 +166,12 @@ const bestScore = (text: string, lower: string, needle: string): number => {
 export const fileScore = (query: string, file: string): number => {
   const needle = query.toLowerCase();
   const lower = file.toLowerCase();
+  // One or two letters are in nearly every path, and are the first query of
+  // every `@`: only the start of a name counts, which is also cheap.
+  if (needle.length <= 2 && !needle.includes('/')) {
+    const start = lower.lastIndexOf('/', lower.length - 2) + 1;
+    return lower.startsWith(needle, start) ? 100 - (lower.endsWith('/') ? 6 : 0) : -1;
+  }
   const inPath = bestScore(file, lower, needle);
   if (inPath < 0) return -1;
   const end = file.endsWith('/') ? file.length - 1 : file.length;
@@ -181,13 +194,23 @@ export const fileScore = (query: string, file: string): number => {
 
 /** The best `max` of `paths` for `query`, best first. */
 export const rankFiles = (query: string, paths: readonly string[], max: number): string[] => {
-  const hits: { p: string; s: number }[] = [];
+  type Hit = { p: string; s: number };
+  const order = (a: Hit, b: Hit) => b.s - a.s || a.p.length - b.p.length || (a.p < b.p ? -1 : 1);
+  // The best so far, cut back now and then: sorting every hit of a large
+  // repository costs more than finding them.
+  let hits: Hit[] = [];
+  let floor = -1;
   for (const p of paths) {
     const s = fileScore(query, p);
-    if (s >= 0) hits.push({ p, s });
+    if (s < 0 || s < floor) continue;
+    hits.push({ p, s });
+    if (hits.length >= max * 20) {
+      hits = hits.sort(order).slice(0, max);
+      floor = hits[hits.length - 1].s;
+    }
   }
   return hits
-    .sort((a, b) => b.s - a.s || a.p.length - b.p.length || (a.p < b.p ? -1 : 1))
+    .sort(order)
     .slice(0, max)
     .map((h) => h.p);
 };
@@ -207,7 +230,7 @@ export const topEntries = (cwd: string, files: readonly string[], max: number): 
     }
   };
   return [...top]
-    .slice(0, 500)
+    .slice(0, 5000)
     .map((p) => ({ p, t: changed(p) }))
     .filter((e) => e.t > 0)
     .sort((a, b) => b.t - a.t)

@@ -21,7 +21,7 @@
  *
  * Everything it writes holds the user's own words (titles, last prompts and
  * replies): folders 0700, files 0600, never sent anywhere, and removed after
- * `REF_DAYS`.
+ * `REF_DAYS` (by the refresh, so while the setting is in use).
  */
 import { createHash } from 'crypto';
 import * as fs from 'fs';
@@ -57,6 +57,8 @@ export interface SuggestSession {
   live: { status: string; sendTo: string | null } | null;
   /** For a session without a title. */
   firstPrompt: string;
+  /** From the history, for a transcript whose last prompt is far from its end. */
+  lastPrompt: string;
 }
 
 export interface SessionIndex {
@@ -87,7 +89,7 @@ const ensurePrivateDir = (dir: string): void => {
 
 /** Whole or not at all: another `@` may read it at any moment. */
 const writePrivate = (file: string, text: string): void => {
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = path.join(path.dirname(file), `.${process.pid}.tmp`);
   fs.writeFileSync(tmp, text, { mode: 0o600 });
   fs.renameSync(tmp, file);
 };
@@ -133,11 +135,23 @@ const writeFileList = (dirs: SuggestDirs, cwd: string, files: string[]): void =>
 // Matching sessions
 // ---------------------------------------------------------------------------
 
-/** Letters and digits of any script; everything else separates words. */
-const wordsOf = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** Letters (with their marks) and digits of any script; everything else separates words. */
+const wordsOf = (s: string): string[] =>
+  s.normalize('NFC').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+
+/**
+ * One line without what cannot be seen: control characters, and format ones
+ * such as those that turn the reading direction. The joiner inside an emoji
+ * (U+200D) stays.
+ */
+const visible = (s: string): string =>
+  s
+    .replace(/[\s\u0085]+/g, ' ')
+    .replace(/(?!\u200d)[\p{Cc}\p{Cf}\p{Cs}]/gu, '')
+    .trim();
 
 /** What a session is offered under: its title, or how it began. */
-const nameOf = (s: SuggestSession): string => (s.title || s.firstPrompt).replace(/\s+/g, ' ').trim();
+const nameOf = (s: SuggestSession): string => visible(s.title || s.firstPrompt);
 
 /**
  * How well a session answers the words typed; 0 = not at all. Every word must
@@ -146,13 +160,15 @@ const nameOf = (s: SuggestSession): string => (s.title || s.firstPrompt).replace
  * does not list every session of that folder.
  */
 export const sessionScore = (query: string, s: SuggestSession): number => {
-  const q = query.trim().toLowerCase();
+  const q = query.trim().normalize('NFC').toLowerCase();
   if (matchesSessionId(s.sessionId, q)) return 5;
+  const name = nameOf(s).normalize('NFC').toLowerCase();
   const words = wordsOf(q);
+  // `c++`, an emoji: as written, since no word holds it.
+  if (q.length > 1 && /[^\p{L}\p{M}\p{N}\s\-_./:]/u.test(q)) return name.includes(q) ? 3 : 0;
   if (words.length === 0) return 0;
   // One Latin letter matches nearly every title; one Chinese character does not.
-  if (words.length === 1 && /^[\x00-\x7f]$/.test(words[0])) return 0;
-  const name = nameOf(s).toLowerCase();
+  if (words.length === 1 && /^[a-z0-9]$/.test(words[0])) return 0;
   if (name === q) return 5;
   const nameWords = wordsOf(name);
   const place = wordsOf(`${path.basename(s.project)} ${s.account}`);
@@ -208,19 +224,22 @@ const clipBytes = (s: string, max: number): string => {
  * `<title> · <account> · <id8>.md`. The title comes first, since that is what
  * the menu shows and what is looked for; the id keeps two sessions of one
  * title apart. Characters that would end the `@"…"` form, the path or the
- * line are replaced.
+ * line are replaced; so is `#`, which Claude Code reads as the start of a line
+ * range, attaching nothing at all (measured on 2.1.358; the full-width one is
+ * plain text to it).
  */
 export const refName = (s: SuggestSession, manyAccounts: boolean): string => {
   const title = clipBytes(
     (nameOf(s) || 'untitled')
-      .replace(/[\u0000-\u001f\u007f"\\]/g, ' ')
+      .replace(/["\\]/g, ' ')
       .replace(/[/:]/g, '-')
+      .replace(/#/g, '＃')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/^[.~-]+/, '') || 'untitled',
-    180,
+    160,
   );
-  const account = manyAccounts ? ` · ${s.account.replace(/[^\p{L}\p{N}_-]/gu, '-')}` : '';
+  const account = manyAccounts ? ` · ${clipBytes(s.account.replace(/[^\p{L}\p{N}_-]/gu, '-'), 40)}` : '';
   return `${title}${account} · ${s.sessionId.slice(0, 8)}.md`;
 };
 
@@ -233,10 +252,15 @@ const clipText = (s: string, max: number): string => {
     : `${points.slice(0, max).join('')}\n[… cut here; ${points.length - max} more characters]`;
 };
 
-/** A line `> …` for each line, so that quoted text cannot pass for this file's own. */
+/**
+ * A line `> …` for each line, so that quoted text cannot pass for this file's
+ * own; for whatever a reader may take for a line's end. Terminal escapes and
+ * other control characters are dropped.
+ */
 const quote = (s: string): string =>
   s
-    .split('\n')
+    .split(/\r\n?|[\n\u000b\u000c\u0085\u2028\u2029]/)
+    .map((l) => l.replace(/(?!\t)\p{Cc}/gu, ''))
     .map((l) => `> ${l}`)
     .join('\n');
 
@@ -251,6 +275,13 @@ export interface LastTurn {
   reply: TranscriptMessage | null;
 }
 
+/** Read at most this much of a transcript's end for its last prompt and reply. */
+const TAIL_BYTES = 3 * 1024 * 1024;
+
+/** The last prompt as the history has it: a long run of tool calls can push it out of the tail. */
+const fromHistory = (s: SuggestSession): TranscriptMessage | null =>
+  s.lastPrompt ? { role: 'user', timestamp: '', text: s.lastPrompt } : null;
+
 /** The text of the attached file. Pure. */
 export const refText = (s: SuggestSession, last: LastTurn, now: number): string => {
   const state = s.live ? `running${s.live.status ? ` (${s.live.status})` : ''}` : 'not running';
@@ -259,7 +290,9 @@ export const refText = (s: SuggestSession, last: LastTurn, now: number): string 
     return Number.isFinite(t) ? ` (${minute(t)})` : '';
   };
   const part = (head: string, m: TranscriptMessage | null, max: number) =>
-    m ? [`## ${head}${when(m)}`, '', quote(clipText(m.text, max)), ''] : [`## ${head}`, '', '(none found)', ''];
+    m
+      ? [`## ${head}${when(m)}`, '', quote(clipText(m.text, max)), '']
+      : [`## ${head}`, '', `(none in the last ${TAIL_BYTES / 1048576} MB of the transcript)`, ''];
   return [
     `# Claude Code session: ${nameOf(s) || 'untitled'}`,
     '',
@@ -268,11 +301,11 @@ export const refText = (s: SuggestSession, last: LastTurn, now: number): string 
     `- Title: ${nameOf(s) || '(none)'}`,
     `- Session id: ${s.sessionId}`,
     `- Account: ${s.account}`,
-    `- Folder: ${s.project}`,
+    `- Folder: ${visible(s.project)}`,
     `- State: ${state}`,
-    `- Transcript: ${s.transcriptPath}`,
+    `- Transcript: ${visible(s.transcriptPath)}`,
     '',
-    ...part('Last prompt', last.prompt, 2000),
+    ...part('Last prompt', last.prompt ?? fromHistory(s), 2000),
     ...part('Last reply', last.reply, 4000),
     '## To read more or to write to it',
     '',
@@ -287,9 +320,6 @@ export const refText = (s: SuggestSession, last: LastTurn, now: number): string 
     '',
   ].join('\n');
 };
-
-/** Read at most this much of a transcript's end for its last prompt and reply. */
-const TAIL_BYTES = 3 * 1024 * 1024;
 
 /** The last thing the user said, and the last reply. */
 export const readLastTurn = (file: string): LastTurn => {
@@ -373,13 +403,13 @@ export interface SuggestDeps {
 }
 
 /** What Claude Code sends; null when it is not that. */
-export const parseInput = (stdin: string, cwd: string): SuggestInput | null => {
+export const parseInput = (stdin: string, cwd: () => string): SuggestInput | null => {
   try {
     const v = JSON.parse(stdin);
     if (!v || typeof v !== 'object' || typeof v.query !== 'string') return null;
     return {
       query: v.query,
-      cwd: typeof v.cwd === 'string' && path.isAbsolute(v.cwd) ? v.cwd : cwd,
+      cwd: typeof v.cwd === 'string' && path.isAbsolute(v.cwd) ? v.cwd : cwd(),
       sessionId: typeof v.session_id === 'string' ? v.session_id : '',
     };
   } catch {
@@ -394,7 +424,7 @@ export const parseInput = (stdin: string, cwd: string): SuggestInput | null => {
 export const mergeRows = (files: readonly string[], sessions: readonly string[]): string[] =>
   [...files.slice(0, 2), ...sessions.slice(0, 3), ...files.slice(2), ...sessions.slice(3)].slice(0, MAX_ROWS);
 
-/** Take the right to refresh: false while another refresh runs. */
+/** Take the right to refresh: false while another refresh runs. The refresh gives it back. */
 const claimRefresh = (dirs: SuggestDirs, now: number): boolean => {
   const lock = path.join(dirs.cache, 'refreshing');
   try {
@@ -412,7 +442,7 @@ const claimRefresh = (dirs: SuggestDirs, now: number): boolean => {
   }
 };
 
-export const releaseRefresh = (dirs: SuggestDirs): void => {
+const releaseRefresh = (dirs: SuggestDirs): void => {
   try {
     fs.unlinkSync(path.join(dirs.cache, 'refreshing'));
   } catch {
@@ -432,7 +462,6 @@ export const suggest = (input: SuggestInput, deps: SuggestDeps): string[] => {
   let index = readIndex(dirs);
   if (!index && claimRefresh(dirs, now)) {
     deps.refreshNow(cwd);
-    releaseRefresh(dirs);
     index = readIndex(dirs);
   }
   let files: string[] = [];
@@ -453,24 +482,27 @@ export const suggest = (input: SuggestInput, deps: SuggestDeps): string[] => {
   const picked =
     query.trim() === ''
       ? latest()
-      : // A path being typed is not a title.
-        !only && query.includes('/')
+      : // A path or a file name being typed is not a title.
+        !only && (query.includes('/') || /\w\.[a-z][a-z0-9]{0,4}$/i.test(query))
         ? []
         : rankSessions(query, others, only ? MAX_ROWS : MAX_SESSIONS);
-  let sessions: string[] = [];
-  if (picked.length > 0) {
-    ensurePrivateDir(dirs.refs);
-    const many = (index?.accounts ?? 1) > 1;
-    sessions = picked.map((s) => {
+  const sessions: string[] = [];
+  const many = (index?.accounts ?? 1) > 1;
+  for (const s of picked) {
+    try {
+      ensurePrivateDir(dirs.refs);
       const file = writeRef(dirs, s, many, now);
-      return file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file;
-    });
+      sessions.push(file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file);
+    } catch {
+      // A full disk, a folder that is not ours: the files are still offered.
+    }
   }
   const ranked = only
     ? []
     : query.trim() === ''
       ? topEntries(cwd, files, MAX_ROWS)
-      : rankFiles(query, [...files, ...foldersOf(files)], MAX_ROWS);
+      : // A few more than fit: a tracked file can be deleted here.
+        rankFiles(query, [...files, ...foldersOf(files)], MAX_ROWS * 2).filter((f) => fs.existsSync(path.join(cwd, f)));
   return mergeRows(ranked, sessions);
 };
 

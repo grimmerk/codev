@@ -190,7 +190,7 @@ In `.claude/settings.local.json` of one project it applies there only; in `~/.cl
 | `@"fix login` | The same with a space (Claude Code needs the quote) |
 | `@s:login` | Sessions only; `@s:` alone lists the last used |
 
-This setting replaces Claude Code's own file search, so CodeV brings one that ranks the same way and takes about as long. When you type the start of the name of a session running under the same account, Claude Code shows its own `message session` row instead: that one is for sending a message, and `@s:` gets you CodeV's. The attached files are in `~/.config/codev/session-refs`, readable by you only, and are removed two weeks after they were last offered. Details and measurements: [`docs/session-suggest-design.md`](docs/session-suggest-design.md).
+This setting replaces Claude Code's own file search, so CodeV brings one that ranks the same way and takes about as long. When you type the start of the name of a session running under the same account, Claude Code shows its own `message session` row instead: that one is for sending a message, and `@s:` gets you CodeV's. The attached files are in `~/.config/codev/session-refs`, readable by you only. While you use this, one that was not offered for two weeks is removed; after you turn it off, delete that folder and `suggest-cache` beside it. Details and measurements: [`docs/session-suggest-design.md`](docs/session-suggest-design.md).
 
 #### Keeping the machine responsive
 

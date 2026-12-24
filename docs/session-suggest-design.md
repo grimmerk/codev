@@ -40,6 +40,7 @@ Measured with Claude Code 2.1.358, in a test project with a stub command:
 | Spaces, Chinese characters | Work: Claude Code writes `@"…"` itself |
 | A long path in the menu | The folder is shortened in the middle, the file name is kept: the title stays readable |
 | A query with a space | Only after a quote: `@"fix login` sends `fix login` |
+| `#` in a file name | **Attaches nothing, without a word**: read as the start of a line range. So a `#` in a title becomes `＃` (full width) in the file name |
 | When the file is read | When the prompt is sent, not when the row is chosen |
 | Our order | Kept. Resources of MCP servers are mixed in, from about the third row on when many match |
 | Paths such as `@~/git/` or `@/etc` | Completed by Claude Code itself |
@@ -49,11 +50,11 @@ Claude Code has a **session mention of its own**: typing the start of the name o
 
 ## 3. Files: as good as the built-in menu
 
-The setting replaces Claude Code's file search, so this command must bring its own. The list is `git ls-files` (tracked, plus untracked and not ignored), or a bounded walk outside a repository. The ranking is a usual fuzzy score: characters in order, more for the start of a word and for a run, more for a match inside the file name, then the shorter path.
+The setting replaces Claude Code's file search, so this command must bring its own. The list is `git ls-files` (tracked, what submodules hold, and untracked files that are not ignored), or a bounded walk outside a repository. The ranking is a usual fuzzy score: characters in order, more for the start of a word and for a run, more for a match inside the file name, then the shorter path. For one or two letters, the first queries of every `@`, only the start of a file's or folder's name counts: anything more is in nearly every path, and would cost ten times as long.
 
 Compared with the built-in menu on this repository (383 files) for eleven queries (`main`, `maints`, `sess`, `swui`, `src/cl`, `cli/ses`, `README`, `docs/`, `short`, and an empty and a nonsense one), the first file was the same for seven of the nine that search. For `sess` and `cli/ses` it was another file named `session-….ts`.
 
-Known differences: the built-in menu also searches the skill folders of the config dir; and for an empty query this one lists the project's folder by last change.
+Known differences: the built-in menu also searches the skill folders of the config dir; for an empty query this one lists the project's folder by last change; and a session started in a subfolder of a repository is offered the files below that folder.
 
 ## 4. Sessions
 
@@ -63,15 +64,15 @@ Known differences: the built-in menu also searches the skill folders of the conf
 - The session being typed in is not offered.
 - The menu shows five rows at a time, so the order is two files, three sessions, then the rest.
 - `@s:` (or `@session:`) offers sessions only; with nothing after it, the last used ones.
-- A query with a `/` is a path: no sessions.
+- A query with a `/`, or that ends like a file name (`login.ts`), is a file: no sessions.
 
 ## 5. The attached file
 
-Title, full id, account, folder, running or not, transcript path, the last prompt (up to 2,000 characters) and the last reply (up to 4,000), and how to read more or write to the session. The state is of the moment the row was offered, and the file says when that was. The quoted parts are marked as information, not instructions.
+Title, full id, account, folder, running or not, transcript path, the last prompt (up to 2,000 characters) and the last reply (up to 4,000), both looked for in the last 3 MB of the transcript (a prompt further back comes from the history, up to 500 characters), and how to read more or write to the session. The state is of the moment the row was offered, and the file says when that was. The quoted parts are marked as information, not instructions; every line of them starts with `>`, and control characters are dropped.
 
 - **Where:** `~/.config/codev/session-refs/`; the lists are in `~/.config/codev/suggest-cache/`. `$CODEV_SUGGEST_DIR` moves both.
 - **Private:** folders 0700, files 0600. Nothing is sent anywhere by CodeV. Attaching one puts its text into the prompt, as any attached file.
-- **Cleaning:** each refresh removes session files that were not offered for 14 days, by CodeV's own name pattern only. A prompt that attached one keeps its text: Claude Code stores the content with the prompt.
+- **Cleaning:** each refresh removes session files that were not offered for 14 days, by CodeV's own name pattern only. The refresh runs while the setting is in use: after turning it off, delete both folders by hand. A prompt that attached one keeps its text: Claude Code stores the content with the prompt.
 
 ## 6. Speed
 
