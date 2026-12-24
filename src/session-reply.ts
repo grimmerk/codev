@@ -116,6 +116,8 @@ export interface ReplyResult {
    * the same text again could deliver it twice.
    */
   maybeDelivered?: true;
+  /** From `previewReply`: it would be typed into the session's input box, behind whatever is in it. */
+  typed?: true;
 }
 
 /** What the transcript says about the last turn; see `isIdleBacked`. */
@@ -832,7 +834,7 @@ const deliverNow = async (
       const hands = await notForeground();
       return hands
         ? { ok: false, via: 'not-foreground', message: hands }
-        : { ok: true, via: READY, message: `Idle in ${APP_NAME[app]}.` };
+        : { ok: true, via: READY, message: `Idle in ${APP_NAME[app]}.`, typed: true };
     }
     /**
      * The text is in the prompt but not submitted: say so, or a second send

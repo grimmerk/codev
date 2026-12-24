@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReplyResult } from '../session-reply';
 import { renderHook } from '../test-utils/render-hook';
-import { leftAfter, planLine, planSummary, Receiver, receiverLabel, receiverOfRow, resultLine, resultSummary, sendToAll, tickAction } from './multi-reply';
+import { leftAfter, planLine, planSummary, Receiver, receiverLabel, receiverOfRow, resultLine, resultSummary, sendToAll, tickAction, typesIntoABox } from './multi-reply';
 import { useMultiReply } from './use-multi-reply';
 
 const rec = (n: number): Receiver => ({ sessionId: `s${n}`, project: '/p', title: `t${n}`, accountLabel: 'main' });
@@ -23,6 +23,15 @@ describe('the review', () => {
     for (const via of ['expired', 'unsupported', 'background-waiting', 'not-foreground', 'error', 'something-new']) {
       expect(planLine(rec(1), no(via))).toMatchObject({ kind: 'no', ticked: false });
     }
+  });
+
+  it('speaks of an unsent draft only where the text is typed into an input box', () => {
+    const typed = (a: ReplyResult) => typesIntoABox([planLine(rec(9), no('expired')), planLine(rec(1), a)]);
+    expect(typed(ok('Idle in iTerm2.'))).toBe(false); // handed to a background session
+    expect(typed({ ...ok(), typed: true })).toBe(true);
+    expect(typed(no('confirm-busy', { confirmKey: 'working' }))).toBe(true);
+    expect(typed(no('confirm-resume'))).toBe(false); // a new tab has no draft
+    expect(typed(no('confirm-busy', { confirmKey: 'needs-attention' }))).toBe(false); // it does not get the text
   });
 
   it('counts each group', () => {

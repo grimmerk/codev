@@ -85,11 +85,24 @@ export interface PlanLine {
   /** Sent along: confirms exactly the state the person saw. */
   extra?: ConfirmExtra;
   ticked: boolean;
+  /** It goes into the input box of its tab. */
+  typed?: true;
 }
+
+/**
+ * A paste goes behind what is already in the input box, and Enter sends both
+ * as one message. CodeV cannot see a draft there, so the review says it.
+ */
+export const DRAFT_NOTE =
+  'Text you left unsent in a session’s input box goes along with this one, as one message. CodeV cannot see such a draft.';
+
+/** Whether any session that may get the text gets it typed into its input box. A busy one is taken to. */
+export const typesIntoABox = (lines: readonly PlanLine[]): boolean =>
+  lines.some((l) => l.typed || (l.kind === 'ask' && !!l.extra && 'confirmBusy' in l.extra));
 
 /** One session's line from what `previewReply` answered for it. */
 export const planLine = (receiver: Receiver, answer: ReplyResult): PlanLine => {
-  if (answer.ok) return { receiver, kind: 'ready', message: answer.message, ticked: true };
+  if (answer.ok) return { receiver, kind: 'ready', message: answer.message, ticked: true, ...(answer.typed ? { typed: true as const } : {}) };
   if (answer.via === 'confirm-busy' && answer.confirmKey?.split('+').includes('needs-attention')) {
     // The confirmation names the state, not the prompt. With others sent
     // first, minutes may pass, and the text could answer another prompt.

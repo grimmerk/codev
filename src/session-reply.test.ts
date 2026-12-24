@@ -582,7 +582,7 @@ describe('deliverReply', () => {
   it('previewReply says what deliverReply would, and does nothing', async () => {
     for (const { over } of ways) {
       const deps = fakeDeps(over);
-      expect(await previewReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: 'ready' });
+      expect(await previewReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: 'ready', typed: true });
       expect(deps.calls).toEqual([]);
       for (const status of ['working', 'needs-attention', 'unknown']) {
         const busy = fakeDeps({ ...over, ...statuses(status) });
@@ -614,7 +614,9 @@ describe('deliverReply', () => {
         return { kind: 'sent', afterMs: 1 };
       },
     });
-    expect(await previewReply({ sessionId: SID }, 'hi', bg)).toMatchObject({ ok: true, via: 'ready' });
+    const handover = await previewReply({ sessionId: SID }, 'hi', bg);
+    expect(handover).toMatchObject({ ok: true, via: 'ready' });
+    expect(handover.typed).toBeUndefined(); // no input box, so no draft in it
     expect(handed).toBe(0);
   });
 
