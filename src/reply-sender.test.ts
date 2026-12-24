@@ -7,6 +7,7 @@ import {
   quickReplyKey,
   quickReplyKeyOpens,
   replyStep,
+  rowKeyActs,
   selectionAfterReset,
   sendingLabel,
   textAfterSent,
@@ -72,6 +73,22 @@ describe('quickReplyKeyOpens: `r` never steals typing', () => {
   it('does nothing on a row that cannot be replied to, or for another letter', () => {
     expect(quickReplyKeyOpens(facts({ replyable: false }))).toBe(false);
     expect(quickReplyKeyOpens(facts({ e: key('t') }))).toBe(false);
+  });
+});
+
+describe('rowKeyActs: `d` in "Waiting for you" follows the rule of `r`', () => {
+  const d = (over: Partial<Parameters<typeof rowKeyActs>[1]> = {}) =>
+    rowKeyActs('d', { e: key('d', { code: 'KeyD' }), searchText: '', selectedIndex: 0, pickedByKeyboard: true, actsOn: true, ...over });
+
+  it('acts on a row picked with the keys, and else is a letter', () => {
+    expect(d()).toBe(true);
+    for (const no of [{ searchText: 'p' }, { pickedByKeyboard: false }, { selectedIndex: -1 }, { actsOn: false }, { e: key('r', { code: 'KeyR' }) }]) expect(d(no)).toBe(false);
+    for (const mods of [{ metaKey: true }, { shiftKey: true }, { ctrlKey: true }, { isComposing: true }, { keyCode: 229 }]) expect(d({ e: key('d', { code: 'KeyD', ...mods }) })).toBe(false);
+  });
+
+  it('⌥D acts on any highlighted row, also while searching', () => {
+    expect(d({ e: key('∂', { altKey: true, code: 'KeyD' }), searchText: 'x', pickedByKeyboard: false })).toBe(true);
+    expect(d({ e: key('®', { altKey: true, code: 'KeyR' }) })).toBe(false);
   });
 });
 

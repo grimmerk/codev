@@ -156,7 +156,7 @@ So the rule stays as measured. Four ideas are worth having for a later step:
 
 ## 10. In the Sessions tab
 
-Off by default: `>` *Who waits for me* opens it, or the **for you** chip once Settings → Sessions → **Waiting for you** is on.
+The **for you** chip beside the search box opens it (Settings → Sessions → **Waiting for you** can hide the chip), or `>` *Who waits for me*. However it is opened, it begins folded.
 
 It is a scope of the list, like a saved list, so that everything a row can do works in it: `↩`, `r`, `⌘O`, the side panel, the search. `src/waiting-view/`: `waiting-view.ts` (pure: folds, order, rows), `use-waiting-view.ts` (state, when to look), `WaitingHeader.tsx`.
 
@@ -164,10 +164,10 @@ It is a scope of the list, like a saved list, so that everything a row can do wo
 
 **When it looks.** Only while the list is open in a window on screen: when it opens, 1.5 s after a session's status changes or the window comes back, and on *Look again*. At least 10 s apart, never two at once, no timer. A look that fails keeps the last list and says so. When an account did not answer, the list says that it is not whole (`warnings` in the JSON).
 
-**Put away.** `✓` or `⌥D`. Stored by account and session, with the kind and the time of what it asked (`waiting-away.json` beside the other stores), so it comes back by itself when the session asks something else. An item whose time is not known cannot be put away: nothing would tell the next one from it. The command does not know about it: its JSON lists everything.
+**Put away.** `✓`, or `d` on a row picked with `↑` `↓` (the rule of `r`: only with an empty search box), or `⌥D`. `⌥D` alone was not enough: it is the default global shortcut of the translation app Bob, and a global shortcut never reaches the window. Stored by account and session, with the kind and the time of what it asked (`waiting-away.json` beside the other stores), so it comes back by itself when the session asks something else. An item whose time is not known cannot be put away: nothing would tell the next one from it. The command does not know about it: its JSON lists everything.
 
-**The highlight stays on its session** when a look changes the rows. When that session is answered and leaves, the row that takes its place is highlighted but not picked, so a stray `r` does not write to it; after `⌥D` it is, since that was asked for. Another scope (live, pinned, a saved list) leaves this one.
+**The highlight stays on its session** when a look changes the rows. When that session is answered and leaves, the row that takes its place is highlighted but not picked, so a stray `r` does not write to it; after `d` it is, since that was asked for. Another scope (live, pinned, a saved list) leaves this one.
 
-**Order.** Newest first, `unsure` after the clear ones. Older than two days: folded, with the count. Usage limits: one line per account, since one limit stops many sessions at once.
+**Order.** Newest first, `unsure` after the clear ones. Older than two days: folded, with the count. Usage limits: one line per account, since one limit stops many sessions at once, with the reset time first. Only while the limit holds: `usage-limit.ts` reads the reset time out of Claude Code's sentence, and takes it only when the zone, the hour and the date are certain; otherwise the age decides. A limit that is over folds with the older ones. A search looks at everything, folded or not; the header says so, and hides the fold links meanwhile.
 
-**Not done.** No count on the chip and no notification (§ 8). Usage limits do not say when they end beyond Claude Code's own text.
+**Not done.** No count on the chip and no notification (§ 8).

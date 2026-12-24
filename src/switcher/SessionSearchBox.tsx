@@ -16,7 +16,7 @@ import type {
 import { interpretSearchBox } from '../commands';
 import { isTickKey } from '../list-checklist';
 import type { Checklist } from '../list-checklist';
-import { quickReplyKeyOpens, selectionAfterReset } from '../reply-sender';
+import { quickReplyKeyOpens, rowKeyActs, selectionAfterReset } from '../reply-sender';
 import { collapsedGroupAbove, groupAtRow } from '../row-groups';
 import type { RowGroup } from '../row-groups';
 import { isExpiredRow } from '../session-expired';
@@ -186,18 +186,19 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         // side panel holds has no row, and is replied to like one.
         const held = sessionPanel.held ? sessionPanel.row : null;
         const replyRow = held ?? displayedSessions[selectedSessionIndex];
+        const keyLike = {
+          key: e.key,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          shiftKey: e.shiftKey,
+          isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
+          keyCode: e.keyCode,
+          code: e.code,
+        };
         if (
           quickReplyKeyOpens({
-            e: {
-              key: e.key,
-              metaKey: e.metaKey,
-              ctrlKey: e.ctrlKey,
-              altKey: e.altKey,
-              shiftKey: e.shiftKey,
-              isComposing: (e.nativeEvent as KeyboardEvent).isComposing,
-              keyCode: e.keyCode,
-              code: e.code,
-            },
+            e: keyLike,
             searchText: sessionSearchValue,
             selectedIndex: held ? 0 : selectedSessionIndex,
             pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
@@ -237,12 +238,22 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           setQuickReply(null);
           return;
         }
-        // ⌥D (read from the physical key, as ⌥R is): put the highlighted
-        // question away, or take it back.
-        if (waiting && e.altKey && e.code === 'KeyD' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        // `d`, by the rule of `r`, or ⌥D: put the highlighted question away, or
+        // take it back. Not ⌥D alone: another app's global shortcut may own it
+        // (Bob's "translate selection"), and then the key never gets here.
+        const waitingItem = held ? undefined : (displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined);
+        if (
+          waiting &&
+          rowKeyActs('d', {
+            e: keyLike,
+            searchText: sessionSearchValue,
+            selectedIndex: selectedSessionIndex,
+            pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
+            actsOn: !!waitingItem,
+          })
+        ) {
           e.preventDefault();
-          const item = displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined;
-          if (item && !e.repeat) waiting.setAway(item, !item.putAway);
+          if (!e.repeat) waiting.setAway(waitingItem, !waitingItem.putAway);
           return;
         }
         if (e.key === 'Escape' && waiting && !sessionSearchValue) {

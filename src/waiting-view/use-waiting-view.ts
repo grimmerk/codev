@@ -23,11 +23,12 @@ export interface WaitingApi {
   setAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
 }
 
-const readSetting = (): boolean => {
+/** The chip is there unless it was turned off. */
+export const readWaitingSetting = (): boolean => {
   try {
-    return window.localStorage.getItem(WAITING_SETTING_KEY) === 'on';
+    return window.localStorage.getItem(WAITING_SETTING_KEY) !== 'off';
   } catch {
-    return false;
+    return true;
   }
 };
 
@@ -43,7 +44,7 @@ export const useWaitingView = (
     searching: boolean;
   },
 ) => {
-  const [chip, setChip] = useState(readSetting);
+  const [chip, setChip] = useState(readWaitingSetting);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<WaitingItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -140,11 +141,17 @@ export const useWaitingView = (
     checkedAt,
     folds,
     setFolds,
+    /** The search looks at everything, so no fold can be opened or closed. */
+    searching: facts.searching,
     toggle: () => {
       setFolds(CLOSED);
       setOpen((o) => !o);
     },
-    show: () => setOpen(true),
+    /** However it is opened, it begins folded: what was unfolded last time would look like new sessions. */
+    show: () => {
+      if (!open) setFolds(CLOSED);
+      setOpen(true);
+    },
     leave: () => setOpen(false),
     refresh: () => void scan(),
     setAway,

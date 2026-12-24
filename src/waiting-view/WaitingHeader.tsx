@@ -7,8 +7,8 @@ import type { WaitingViewState } from './use-waiting-view';
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, fontSize: FONT.sm, cursor: 'pointer', textDecoration: 'underline' };
 
 /** The search box keeps the focus. */
-const Button: FC<{ onClick: () => void; children: ReactNode; label?: string }> = ({ onClick, children, label }) => (
-  <button type="button" tabIndex={-1} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={link}>
+const Button: FC<{ onClick: () => void; children: ReactNode; label?: string; tip?: string }> = ({ onClick, children, label, tip }) => (
+  <button type="button" tabIndex={-1} aria-label={label} data-tip={tip} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={link}>
     {children}
   </button>
 );
@@ -25,24 +25,31 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState }> = ({ waiting }) =>
         <span>
           {waiting.loading
             ? 'looking…'
-            : `${view?.shown.filter((i) => !i.putAway).length ?? 0} listed`}
+            : waiting.searching
+              ? `searching all ${view?.shown.length ?? 0}, the folded ones too`
+              : `${view?.shown.filter((i) => !i.putAway).length ?? 0} listed`}
           {waiting.checkedAt > 0 && ` · checked ${new Date(waiting.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
           {waiting.scanning && !waiting.loading && ' · looking again…'}
         </span>
-        {!!view?.old && <Button onClick={() => setFolds({ ...folds, old: !folds.old })}>{`${folds.old ? 'fold' : 'show'} ${view.old} older than 2 days`}</Button>}
-        {!!view?.away && <Button onClick={() => setFolds({ ...folds, away: !folds.away })}>{`${folds.away ? 'fold' : 'show'} ${view.away} put away`}</Button>}
+        {!!view?.old && !waiting.searching && (
+          <Button tip="Asked more than 2 days ago, or stopped by a usage limit that is over" onClick={() => setFolds({ ...folds, old: !folds.old })}>
+            {`${folds.old ? 'fold' : 'show'} ${view.old} older`}
+          </Button>
+        )}
+        {!!view?.away && !waiting.searching && <Button onClick={() => setFolds({ ...folds, away: !folds.away })}>{`${folds.away ? 'fold' : 'show'} ${view.away} put away`}</Button>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: '10px' }}>
+          {!waiting.searching && !!view?.shown.length && <span style={{ color: HINT_TEXT_COLOR }}>↑↓ then r answers, d puts away</span>}
           <Button onClick={waiting.refresh}>Look again</Button>
           <Button onClick={waiting.leave} label="Leave Waiting for you">✕</Button>
         </span>
       </div>
       {view?.limits.map((l) => (
         <div key={l.account} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px' }}>
-          <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs }}>usage limit</span>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-            {`${l.account}: ${l.count} session${l.count === 1 ? '' : 's'} stopped · ${l.text}`}
+          <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, whiteSpace: 'nowrap', flexShrink: 0 }}>usage limit</span>
+          <span data-tip={l.text} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            {`${l.account}: ${l.reset ? `${l.reset} · ` : ''}${l.count} session${l.count === 1 ? '' : 's'} stopped${l.reset ? '' : ` · ${l.text}`}`}
           </span>
-          <Button
+          {!waiting.searching && <Button
             onClick={() => {
               const next = new Set(folds.limits);
               if (l.open) next.delete(l.account);
@@ -51,7 +58,7 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState }> = ({ waiting }) =>
             }}
           >
             {l.open ? 'fold' : 'show'}
-          </Button>
+          </Button>}
         </div>
       ))}
       {waiting.warnings.length > 0 && (

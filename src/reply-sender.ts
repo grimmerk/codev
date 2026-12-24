@@ -112,23 +112,28 @@ export const isImeKey = (e: KeyLike): boolean => !!e.isComposing || e.keyCode ==
  *   session id, not an expired session whose transcript is gone);
  * - no modifier (⇧R is a capital R someone is typing).
  */
-export const quickReplyKeyOpens = (facts: {
+export const quickReplyKeyOpens = ({ replyable, ...facts }: RowKeyFacts & { replyable: boolean }): boolean =>
+  rowKeyActs('r', { ...facts, actsOn: replyable });
+
+interface RowKeyFacts {
   e: KeyLike;
   searchText: string;
   selectedIndex: number;
   pickedByKeyboard: boolean;
-  replyable: boolean;
-}): boolean => {
+}
+
+/** The rule above for any letter that acts on the highlighted row (`r`; `d` in "Waiting for you"). */
+export const rowKeyActs = (letter: string, facts: RowKeyFacts & { actsOn: boolean }): boolean => {
   const { e } = facts;
   if (e.metaKey || e.ctrlKey || e.shiftKey || isImeKey(e)) return false;
   // ⌥R works anywhere, a search or filter included: no letter is typed with
   // ⌥ held, so it cannot be the next letter of a query. It opens on the row
   // the list highlights, however it got there.
-  if (e.altKey) return e.code === 'KeyR' && facts.selectedIndex >= 0 && facts.replyable;
-  if (e.key !== 'r') return false;
+  if (e.altKey) return e.code === `Key${letter.toUpperCase()}` && facts.selectedIndex >= 0 && facts.actsOn;
+  if (e.key !== letter) return false;
   if (facts.searchText !== '') return false;
   if (facts.selectedIndex < 0 || !facts.pickedByKeyboard) return false;
-  return facts.replyable;
+  return facts.actsOn;
 };
 
 /**

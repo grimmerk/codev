@@ -30,6 +30,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
       { keys: '⌘O', label: 'Conversation + Reply' },
       { keys: 'r', label: 'Reply Under the Row (empty search, row picked with ↑↓)' },
       { keys: '⌥R', label: 'Reply Under the Row, also while searching or filtering' },
+      { keys: 'd  ⌥D', label: 'In “Waiting for You”: Put the Question Away (d: as r)' },
       { keys: '⌘I', label: 'Details Overlay (Space Marks Lines, ↩ Copies Them or the Focused Line, ⌘A Copies All)' },
       { keys: '⌘→ / ⌘←', label: 'Details Under Row / Close' },
       { keys: '⌥X', label: 'Tick / Untick It for ▶ Open (in a saved list)' },
