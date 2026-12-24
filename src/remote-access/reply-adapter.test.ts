@@ -41,6 +41,7 @@ const fakeDeps = (over: Partial<ReplyDeps> = {}): ReplyDeps & { calls: string[] 
       return paste ? 'pasted' : 'sent';
     },
     cmux: async () => '',
+    drivenInput: async () => ({ message: 'no such terminal' }),
     hasTranscript: async () => true,
     resume: async (req) => {
       calls.push(`resume:${JSON.stringify(req)}`);
