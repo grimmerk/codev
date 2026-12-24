@@ -170,11 +170,9 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   }
   const turn =
     isLive !== false && identity.transcriptPath ? readRunningTurn(id, identity.transcriptPath) : null;
-  // Claude Code's own word beats the hook's file, both ways; a prompt that waits beats both.
-  if (status !== 'needs-attention') {
-    if (turn) status = 'working';
-    else if (status === 'working') status = 'idle';
-  }
+  // Claude Code's own word beats the hook's file, both ways (it says `waiting`, not `busy`, at a prompt).
+  if (turn) status = 'working';
+  else if (status === 'working') status = 'idle';
   return {
     title: identity.title || known?.firstUserMessage || id,
     project: known?.projectName || project,

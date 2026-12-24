@@ -33,9 +33,11 @@ export interface PanelInfo {
 
 const stateChip = (info: PanelInfo, turnRuns: boolean): { label: string; variant: ChipVariant; color?: string } => {
   if (!info.running) return { label: 'not running', variant: 'neutral' };
+  // Claude Code's own word first. The dot calls a turn of more than ten minutes
+  // idle, and can still say "waiting" after the prompt was answered.
+  if (turnRuns) return { label: 'working', variant: 'neutral', color: STATE.working.text };
   if (info.status === 'needs-attention') return { label: 'waiting for you', variant: 'neutral', color: STATE.attention.text };
-  // The dot calls a turn of more than ten minutes idle; Claude Code itself does not.
-  if (turnRuns || info.status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
+  if (info.status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
   return { label: 'idle', variant: 'live' };
 };
 
