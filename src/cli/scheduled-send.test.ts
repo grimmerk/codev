@@ -565,6 +565,48 @@ describe('a message whose session is closed', () => {
     expect(fs.readdirSync(path.join(dir, 'sending'))).toEqual([]);
   });
 
+  it('says what became of it when it was called off while it was tried', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const [rec] = await fireDue(dir, () => due, async () => {
+      cancelScheduled(dir, e.id);
+      return closed();
+    });
+    expect(rec).toMatchObject({ outcome: 'cancelled' });
+  });
+
+  it('is not sent by another process that takes it just after it was called off', async () => {
+    const sent: string[] = [];
+    const deliver = async (e: ScheduledSend) => (sent.push(e.id), { ok: true, detail: '' });
+    // Cancelled: the mark was there, and the message back in pending/.
+    const e = entry();
+    addScheduled(dir, e);
+    fs.mkdirSync(path.join(dir, 'sending'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sending', `${e.id}.cancel`), '');
+    // Replaced: both pending, before either side looked.
+    const old = entry({ key: 'k' });
+    const newer = entry({ key: 'k', createdAt: '2026-12-22T04:00:00.000Z' });
+    addScheduled(dir, old);
+    addScheduled(dir, newer);
+    await fireDue(dir, () => due, deliver);
+    expect(sent).toEqual([newer.id]);
+    expect(fs.readdirSync(path.join(dir, 'sending'))).toEqual([]);
+  });
+
+  it('still waits when its claim cannot be removed', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const sending = path.join(dir, 'sending');
+    const [rec] = await fireDue(dir, () => due, async () => {
+      fs.chmodSync(sending, 0o500);
+      return closed();
+    });
+    fs.chmodSync(sending, 0o700);
+    expect(rec.outcome).toBe('held');
+    expect(listPending(dir)).toHaveLength(1);
+    expect(listState(dir, 'done')).toEqual([]);
+  });
+
   it('survives a crash while it is put back', async () => {
     const e = entry();
     addScheduled(dir, e);

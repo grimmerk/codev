@@ -373,15 +373,43 @@ const cancelMark = (dir: string, id: string): string => path.join(sub(dir, 'send
  * loses nothing: the leftover claim is overwritten by the next one, or
  * dropped by `closeStaleClaims`.
  *
- * While it was claimed, nobody could cancel or replace it. Both are made up
- * for here, after it is back, so whichever side comes second sees the other.
+ * While it was claimed, nobody could cancel or replace it. Both are looked
+ * for before it is back, so that no other process can send it in between, and
+ * once more after, so whichever side comes second sees the other. Returns
+ * whether it waits, or the record it was closed with.
  */
-export const release = (dir: string, entry: ScheduledSend): void => {
+export const release = (dir: string, entry: ScheduledSend): 'waits' | DoneRecord => {
+  const why = calledOff(dir, entry);
+  if (why) return finish(dir, entry, 'cancelled', why);
   writeJsonAtomic(fileOf(dir, 'pending', entry.id), entry);
-  fs.rmSync(fileOf(dir, 'sending', entry.id), { force: true });
-  if (fs.existsSync(cancelMark(dir, entry.id))) cancelScheduled(dir, entry.id);
-  else if (entry.key) replaceKeyed(dir, entry.key, entry.id);
+  try {
+    fs.rmSync(fileOf(dir, 'sending', entry.id), { force: true });
+  } catch {
+    // Waiting all the same: the next claim, or closeStaleClaims, removes it.
+  }
+  const since = calledOff(dir, entry);
+  if (since) cancelScheduled(dir, entry.id, since);
+  if (fs.existsSync(fileOf(dir, 'pending', entry.id))) return 'waits';
+  return readJson<DoneRecord>(fileOf(dir, 'done', entry.id)) ?? 'waits';
 };
+
+/** Why a claimed message must not be sent: cancelled, or replaced by a newer one with its key. */
+const calledOff = (dir: string, entry: ScheduledSend): string | null => {
+  if (fs.existsSync(cancelMark(dir, entry.id))) return 'cancelled';
+  if (!entry.key) return null;
+  const newer = newestOfKey([...listPending(dir), entry], entry.key);
+  return newer && newer.id !== entry.id ? `replaced by ${newer.id.slice(0, 8)}` : null;
+};
+
+/** The one of these with this key that counts: the newest, then the greatest id. */
+const newestOfKey = (list: readonly ScheduledSend[], key: string): ScheduledSend | null =>
+  list
+    .filter((e) => e.key !== undefined && sameKey(e.key) === sameKey(key))
+    .reduce<ScheduledSend | null>(
+      (best, e) =>
+        !best || e.createdAt > best.createdAt || (e.createdAt === best.createdAt && e.id > best.id) ? e : best,
+      null,
+    );
 
 /**
  * Cancel a pending message. False when it is not pending any more: then, if
@@ -447,15 +475,7 @@ export const replaceKeyed = (
   myId: string,
 ): { cancelled: string[]; kept: string } => {
   const same = listPending(dir).filter((e) => e.key !== undefined && sameKey(e.key) === sameKey(key));
-  const newest = same.reduce<ScheduledSend | null>(
-    (best, e) =>
-      !best ||
-      e.createdAt > best.createdAt ||
-      (e.createdAt === best.createdAt && e.id > best.id)
-        ? e
-        : best,
-    null,
-  );
+  const newest = newestOfKey(same, key);
   const kept = newest ? newest.id : myId;
   const cancelled: string[] = [];
   for (const e of same) {
@@ -595,7 +615,9 @@ export const fireDue = async (
       );
       continue;
     }
-    done.push(await deliverClaimed(dir, mine, deliver, now));
+    // Called off while another process had it.
+    const why = calledOff(dir, mine);
+    done.push(why ? finish(dir, mine, 'cancelled', why, now()) : await deliverClaimed(dir, mine, deliver, now));
   }
   return done;
 };
@@ -649,8 +671,8 @@ export const deliverClaimed = async (
         }
       : e;
     try {
-      release(dir, waiting);
-      return { ...waiting, outcome: 'held', detail: r.detail };
+      const then = release(dir, waiting);
+      return then === 'waits' ? { ...waiting, outcome: 'held', detail: r.detail } : then;
     } catch {
       // It could not be put back: recorded as failed below.
     }
@@ -711,8 +733,8 @@ codev session scheduled --cancel <id> [--pretty]
 codev session scheduled --now <id> [--pretty]     send it now, from this process
 
 A message whose Claude session is closed at its time is not lost: it waits, and
-is sent within about 20 s of the session running again, up to 24 h after its
-time. A closed session is never started.`;
+is sent soon after the session runs again (usually within 20 s), up to 24 h
+after its time. A closed session is never started.`;
 
 export interface ScheduledCliDeps {
   out: (line: string) => void;

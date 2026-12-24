@@ -647,8 +647,8 @@ date-time (2026-12-22T11:33, Z or +08:00 allowed). The message is stored, not
 sent; the running CodeV app sends it when due (to a background Claude session
 with no viewer, as a real next turn), or at its next start when it was not
 running — more than 24 h late, it is not sent and is listed as expired. If its
-Claude session is closed at that time, it waits, and is sent within about 20 s
-of that session running again, up to the same 24 h; no session is started.
+Claude session is closed at that time, it waits, and is sent soon after that
+session runs again, up to the same 24 h; no session is started.
 --key <k>: replaces the pending scheduled send with the same key. The key
 resume:<session id> says that the message will continue that session.
 The target is resolved when it is due, not when it is scheduled.`;
