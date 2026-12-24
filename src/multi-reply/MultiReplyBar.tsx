@@ -5,10 +5,11 @@
  */
 import { FC, useEffect, useRef } from 'react';
 
+import { COMMAND_NOTE, isCommandText } from '../command-text';
 import { isImeKey, quickReplyKey } from '../reply-sender';
 import { replyButton } from '../reply-sender-ui';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { planSummary, receiverLabel, resultSummary } from './multi-reply';
+import { planSummary, receiverKey, receiverLabel, resultSummary } from './multi-reply';
 import type { MultiReply } from './use-multi-reply';
 
 const line = { display: 'flex', alignItems: 'baseline', gap: '6px', fontSize: FONT.sm, padding: '1px 0' } as const;
@@ -71,7 +72,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
         </span>
         {receivers.map((r) => (
           <span
-            key={r.sessionId}
+            key={receiverKey(r)}
             data-receiver={r.sessionId}
             data-tip={`${r.title}\n${r.project}\n${r.sessionId}`}
             style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', maxWidth: '260px', background: SURFACE.field, borderRadius: RADIUS.chip, padding: '1px 6px' }}
@@ -93,14 +94,19 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
       {phase.name === 'review' && (
         <div>
           <div style={{ marginTop: '6px' }}>{planSummary(phase.lines)}</div>
+          {isCommandText(text) && (
+            <div data-command-note style={{ marginTop: '3px', color: STATE.warn.text }}>
+              {`${COMMAND_NOTE} It runs in each session that is ticked.`}
+            </div>
+          )}
           <div style={lines}>
             {phase.lines.map((l) => (
-              <label key={l.receiver.sessionId} style={{ ...line, cursor: l.kind === 'no' ? 'default' : 'pointer' }}>
+              <label key={receiverKey(l.receiver)} style={{ ...line, cursor: l.kind === 'no' ? 'default' : 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={l.ticked}
                   disabled={l.kind === 'no'}
-                  onChange={() => multi.tick(l.receiver.sessionId)}
+                  onChange={() => multi.tick(l.receiver)}
                   style={{ margin: 0, alignSelf: 'center' }}
                 />
                 <span style={name} data-tip={l.receiver.sessionId}>{receiverLabel(l.receiver, receivers)}</span>
@@ -126,7 +132,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
           </div>
           <div style={lines}>
             {outcome.results.map((r) => (
-              <div key={r.receiver.sessionId} style={line}>
+              <div key={receiverKey(r.receiver)} style={line}>
                 <span style={{ color: r.kind === 'sent' ? STATE.live.text : r.kind === 'unsure' || r.kind === 'resuming' ? STATE.pin.text : STATE.danger.text }}>
                   {{ sent: '✓', resuming: '↗', unsure: '?', 'not-sent': '✗' }[r.kind]}
                 </span>

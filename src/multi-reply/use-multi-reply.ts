@@ -6,7 +6,7 @@
 import { useRef, useState } from 'react';
 
 import type { ReplyResult, ReplyTarget } from '../session-reply';
-import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sendToAll } from './multi-reply';
+import { leftAfter, planLine, PlanLine, Receiver, receiverKey, ResultLine, sendToAll } from './multi-reply';
 
 export type MultiReplyPhase =
   | { name: 'write' }
@@ -24,6 +24,8 @@ export interface MultiReplyApi {
   preview: (target: ReplyTarget, text: string) => Promise<ReplyResult>;
   deliver: (target: ReplyTarget, text: string) => Promise<ReplyResult>;
 }
+
+const holds = (list: readonly Receiver[], r: Receiver): boolean => list.some((x) => receiverKey(x) === receiverKey(r));
 
 const targetOf = (r: Receiver): ReplyTarget => ({
   sessionId: r.sessionId,
@@ -50,13 +52,13 @@ export const useMultiReply = (api: MultiReplyApi) => {
 
   const start = (r?: Receiver) => {
     setActive(true);
-    if (r && !receivers.some((x) => x.sessionId === r.sessionId)) toggle(r);
+    if (r && !holds(receivers, r)) toggle(r);
   };
   const toggle = (r: Receiver) => {
     // Who gets the text cannot change while it is going out.
     if (sending) return;
     setReceivers((list) =>
-      list.some((x) => x.sessionId === r.sessionId) ? list.filter((x) => x.sessionId !== r.sessionId) : [...list, r],
+      holds(list, r) ? list.filter((x) => receiverKey(x) !== receiverKey(r)) : [...list, r],
     );
     backToWriting();
   };
@@ -89,13 +91,13 @@ export const useMultiReply = (api: MultiReplyApi) => {
     );
     if (run.current === mine) setPhase({ name: 'review', lines });
   };
-  const tick = (sessionId: string) =>
+  const tick = (receiver: Receiver) =>
     setPhase((p) =>
       p.name === 'review'
         ? {
             ...p,
             lines: p.lines.map((l) =>
-              l.receiver.sessionId === sessionId && l.kind !== 'no' ? { ...l, ticked: !l.ticked } : l,
+              receiverKey(l.receiver) === receiverKey(receiver) && l.kind !== 'no' ? { ...l, ticked: !l.ticked } : l,
             ),
           }
         : p,
@@ -132,7 +134,9 @@ export const useMultiReply = (api: MultiReplyApi) => {
     text,
     phase,
     outcome,
-    has: (sessionId: string) => receivers.some((r) => r.sessionId === sessionId),
+    has: (r: Receiver) => holds(receivers, r),
+    /** Texts are going out: it cannot be left or changed. */
+    sending,
     start,
     toggle,
     close,

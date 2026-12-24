@@ -159,6 +159,21 @@ describe('useMultiReply', () => {
     expect(now().phase.name).toBe('write');
   });
 
+  it('the same session id in two accounts is two receivers', async () => {
+    const { h, now, deliver } = await mount();
+    const [a, b] = [rec(1), { ...rec(1), accountLabel: 'work' }];
+    await h.run(() => now().toggle(a));
+    await h.run(() => now().toggle(b));
+    expect(now().receivers).toEqual([a, b]);
+    await h.run(() => now().setText('x'));
+    await h.run(() => now().review());
+    await h.run(() => now().tick(b));
+    await h.run(() => now().send());
+    expect(deliver.mock.calls.map((c: any[]) => c[0].accountLabel)).toEqual(['main']);
+    // The one not ticked is still waiting for it.
+    expect(now().receivers).toEqual([b]);
+  });
+
   it('while texts go out, neither the text nor the sessions can change', async () => {
     let done: (r: ReplyResult) => void = () => undefined;
     const { h, now } = await mount({ deliver: () => new Promise((r) => (done = r)) });
@@ -169,7 +184,7 @@ describe('useMultiReply', () => {
     await h.run(() => now().toggle(rec(2)));
     await h.run(() => now().setText('b'));
     await h.run(() => now().close());
-    expect(now()).toMatchObject({ active: true, text: 'a', phase: { name: 'sending' } });
+    expect(now()).toMatchObject({ active: true, sending: true, text: 'a', phase: { name: 'sending' } });
     expect(now().receivers.map((r) => r.sessionId)).toEqual(['s1']);
     await h.run(() => done(no('confirm-busy')));
     // Not sent: text and session stay, for another try.

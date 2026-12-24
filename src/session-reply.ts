@@ -62,6 +62,7 @@
 import { HIDDEN_SEND_TIMEOUT_MS, HiddenSendOutcome } from './background-reply';
 import { BACKGROUND_REPLY_MESSAGE, BACKGROUND_WAITING_MESSAGE } from './background-session';
 import { findCmuxSurfaceByTty } from './cmux-tree';
+import { COMMAND_NOTE, isCommandText } from './command-text';
 import type { LiveSession } from './live-sessions';
 import type { StatusEntry } from './session-status-hooks';
 import { escapeAppleScript } from './terminal-switch';
@@ -382,8 +383,7 @@ export const isIdleBacked = (statusTimestampSec: number, ev: TurnEvidence | null
   return ev.lastConversationMs <= statusTimestampSec * 1000 + IDLE_SLACK_MS;
 };
 
-/** Text Claude Code does not read as a message: `!` runs a shell command, `/` a slash command. Pure. */
-export const isCommandText = (text: string): boolean => /^\s*[!/]/.test(text);
+export { isCommandText };
 
 const STATE_NOTE: Record<string, string> = {
   working: 'is working right now — the text will be queued or interleaved with what it is doing',
@@ -400,9 +400,6 @@ const STOPPED_NOTE: Record<string, string> = {
   unknown: "the session's state is now unknown",
   'idle-unverified': 'the session says it is idle, but its transcript no longer shows a finished turn',
 };
-
-const COMMAND_NOTE =
-  'The text starts with "!" or "/", so Claude Code will run it as a shell command or a slash command, not read it as a message.';
 
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 

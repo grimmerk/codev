@@ -26,6 +26,9 @@ export interface Receiver {
   title: string;
 }
 
+/** One session of one account: two accounts can each have a job with the same session id. */
+export const receiverKey = (r: Pick<Receiver, 'sessionId' | 'accountLabel'>): string => `${r.accountLabel ?? ''}/${r.sessionId}`;
+
 /** Who a row stands for; null for one that cannot get a reply. */
 export const receiverOfRow = (
   s: ListViewSession | null | undefined,
@@ -46,7 +49,7 @@ export const receiverOfRow = (
  * one whose title is not unique also shows its folder and the start of its id.
  */
 export const receiverLabel = (r: Receiver, all: readonly Receiver[]): string =>
-  all.some((x) => x.sessionId !== r.sessionId && x.title === r.title)
+  all.some((x) => receiverKey(x) !== receiverKey(r) && x.title === r.title)
     ? `${r.title} · ${r.project.split('/').filter(Boolean).pop() ?? ''} · ${r.sessionId.slice(0, 8)}`
     : r.title;
 
@@ -133,8 +136,8 @@ export const sendToAll = async (
 
 /** Whom a next try is for: only those the text surely did not reach. */
 export const leftAfter = (receivers: readonly Receiver[], results: readonly ResultLine[]): Receiver[] => {
-  const settled = new Set(results.filter((r) => r.kind !== 'not-sent').map((r) => r.receiver.sessionId));
-  return receivers.filter((r) => !settled.has(r.sessionId));
+  const settled = new Set(results.filter((r) => r.kind !== 'not-sent').map((r) => receiverKey(r.receiver)));
+  return receivers.filter((r) => !settled.has(receiverKey(r)));
 };
 
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;

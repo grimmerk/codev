@@ -825,12 +825,15 @@ function SwitcherApp() {
   };
   const multiReplyRows = multiReply.active
     ? {
-        has: multiReply.has,
+        has: (s: ListViewSession) => {
+          const r = receiverOf(s);
+          return !!r && multiReply.has(r);
+        },
         toggle: (s: ListViewSession) => {
           const r = receiverOf(s);
           if (r) multiReply.toggle(r);
         },
-        leave: multiReply.close,
+        leave: multiReply.sending ? undefined : multiReply.close,
       }
     : undefined;
   // Width the in-box chips need (see the search box): `by match` while

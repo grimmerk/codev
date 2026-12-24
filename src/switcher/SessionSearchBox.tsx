@@ -63,7 +63,7 @@ export interface SearchBoxContext {
   checklist: Checklist<SessionListMember> | null;
   toggleMemberTick: (id: string) => void;
   /** Set while "Reply to several" is on (src/multi-reply). */
-  multiReply?: { toggle: (session: ListViewSession) => void; leave: () => void };
+  multiReply?: { toggle: (session: ListViewSession) => void; /** Absent while texts go out: Esc then hides the window as usual. */ leave?: () => void };
   /** ⌥X outside a saved list: begin "Reply to several" with this row. */
   startMultiReply: (session: ListViewSession) => void;
   quickReply: IdentityTarget | null;
@@ -246,7 +246,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           return;
         }
         // With an empty box, Esc leaves "Reply to several" before it hides the window.
-        if (e.key === 'Escape' && multiReply && !sessionSearchValue) {
+        if (e.key === 'Escape' && multiReply?.leave && !sessionSearchValue) {
           e.preventDefault();
           multiReply.leave();
           return;

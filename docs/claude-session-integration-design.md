@@ -627,6 +627,7 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 - **A question is answered per session.** A line that needs confirming starts unticked, and its tick confirms exactly the state shown (`confirmKey`). If that changed, the session gets nothing and its result says so.
 - **A session at a prompt never gets it.** The confirmation names the state, not the prompt; with others sent first minutes may pass, and the text could answer a different one.
 - **Sending has its own key, `⌘↩`, and the bar never takes the focus.** The review comes back a moment later, when the person may be typing elsewhere: a focused button would take the next Space.
+- **A command says so.** Text that starts with `/` or `!` runs in each session; the review names it once, above the lines.
 - **A changed text or receiver ends the review.** `Send to N` exists only for the text and the sessions on screen.
 - **No second delivery.** `ReplyResult.maybeDelivered` marks a failure after which the text may be there (pasted without its Enter, handed over and not seen, a write that did not answer). Such a session is `?` and leaves the receivers; only those marked not sent are offered again. A resume says "resuming", not "sent": CodeV opened the tab, and Claude Code may still refuse there. The text is kept unless everybody has it.
 

@@ -107,7 +107,7 @@ export const SessionRow = (props: SessionRowProps) => {
             type="checkbox"
             tabIndex={-1}
             aria-label={`Reply to ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
-            checked={multiReply.has(session.sessionId)}
+            checked={multiReply.has(session)}
             disabled={!!session.__liveOrphan || isExpiredRow(session, expiredSessions)}
             readOnly
             style={{ margin: 0, pointerEvents: 'none' }}

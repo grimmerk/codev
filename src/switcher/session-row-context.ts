@@ -37,7 +37,7 @@ export interface SessionRowContext {
   checklist: Checklist<SessionListMember> | null;
   toggleMemberTick: (id: string) => void;
   /** Set while "Reply to several" is on: its box replaces the reopen box. */
-  multiReply?: { has: (sessionId: string) => boolean; toggle: (session: ListViewSession) => void };
+  multiReply?: { has: (session: ListViewSession) => boolean; toggle: (session: ListViewSession) => void };
   isFullTextSearch: boolean;
   fullTextMatches: Record<string, FullTextSessionMatch>;
   expandedIndex: number;
