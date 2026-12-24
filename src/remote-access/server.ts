@@ -27,6 +27,8 @@ export interface RemoteTranscript {
   account: string;
   live: boolean | null;
   status: RemoteSessionRow['status'];
+  /** Epoch ms the running turn began; null between turns or when unknown. */
+  workingSince: number | null;
   /** Oldest first, already cut for the wire (phone-items.ts). */
   items: PhoneItem[];
   /** False once nothing earlier can be reached: the start, or the reader's byte limit. */

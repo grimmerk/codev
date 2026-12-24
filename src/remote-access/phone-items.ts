@@ -10,7 +10,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { chosenOptions } from '../cli/transcript-record';
-import { readTranscriptPage, ToolResultInfo, TranscriptItem } from '../transcript-pages';
+import { formatDuration, withoutRepeatedEnds } from '../cli/turn-lines';
+import { readTranscriptPage, ToolResultInfo, TranscriptItem } from '../cli/transcript-pages';
 
 export interface PhoneQuestion {
   header: string;
@@ -36,6 +37,8 @@ export type PhoneItem = { id: string } & (
   | { kind: 'tools'; count: number; summary: string; calls: string[] }
   | { kind: 'question'; state: 'open' | 'answered' | 'unanswered'; questions: PhoneQuestion[] }
   | { kind: 'note'; label: string; text: string }
+  /** The end of a turn; the page adds the time in the phone's own clock. */
+  | { kind: 'turn'; duration: string; timestamp: string }
 );
 
 export const MAX_TEXT = 8000;
@@ -115,7 +118,7 @@ export const phoneItems = (
     });
     run = [];
   };
-  for (const i of items) {
+  for (const i of withoutRepeatedEnds(items)) {
     if (i.kind === 'tool') {
       run.push(i);
       continue;
@@ -146,6 +149,9 @@ export const phoneItems = (
       case 'command-output':
         // The confirmation ("Set effort to high"), not a report's body.
         out.push({ id: i.id, kind: 'output', text: line(i.text.split('\n')[0]) });
+        break;
+      case 'turn':
+        out.push({ id: i.id, kind: 'turn', duration: formatDuration(i.durationMs), timestamp: i.timestamp });
         break;
       case 'note':
         out.push({ id: i.id, kind: 'note', label: line(i.label ?? ''), text: i.label === 'Recap' ? clip(i.text, 1000) : line(i.text) });

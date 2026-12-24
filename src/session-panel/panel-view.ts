@@ -2,7 +2,7 @@
 // tool calls are folded, where it opens. Pure; the view that uses it is the
 // ⌘O conversation (session-conversation-ui.tsx), which has no second copy.
 
-import type { ToolResultInfo, TranscriptItem } from '../transcript-pages';
+import type { ToolResultInfo, TranscriptItem } from '../cli/transcript-pages';
 
 /**
  * Turns kept in the panel. Reading further back is what ⌘O is for; and a

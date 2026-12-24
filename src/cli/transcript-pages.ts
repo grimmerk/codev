@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './cli/transcript-record';
+import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export type TranscriptItem =
   | {
@@ -64,6 +64,13 @@ export type TranscriptItem =
       id: string;
       timestamp: string;
       text: string;
+    }
+  | {
+      /** A turn finished; `timestamp` is when. */
+      kind: 'turn';
+      id: string;
+      timestamp: string;
+      durationMs: number;
     }
   | {
       /** One grey line: a compaction, an oversized record, a message that is not the user's. */
@@ -246,6 +253,9 @@ export const itemsFromRecord = (
         break;
       case 'recap':
         items.push({ kind: 'note', ...at, label: 'Recap', text: p.text });
+        break;
+      case 'turn-end':
+        items.push({ kind: 'turn', ...at, durationMs: p.durationMs });
         break;
       case 'interrupted':
         items.push({ kind: 'note', ...at, text: 'Interrupted by you.' });

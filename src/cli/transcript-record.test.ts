@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { messageFromRecord } from './session-transcript';
-import { chosenOptions, mayHavePieces, piecesOfRecord } from './transcript-record';
+import { chosenOptions, mayHavePieces, NO_TURN, piecesOfRecord, TurnClock, turnClock } from './transcript-record';
 
 // Record shapes copied from real transcripts, the words made up.
 const user = (content: unknown, extra: Record<string, unknown> = {}) => ({
@@ -226,4 +226,52 @@ it('the cheap line test lets every kind of record through', () => {
     expect(mayHavePieces(JSON.stringify(r))).toBe(true);
   }
   expect(mayHavePieces('{"type":"custom-title","customTitle":"x"}')).toBe(false);
+});
+
+describe('the end of a turn', () => {
+  const end = (extra: Record<string, unknown> = {}) => ({
+    isSidechain: false, type: 'system', subtype: 'turn_duration', durationMs: 6000, messageCount: 4, timestamp: '2026-12-01T00:01:00.000Z', isMeta: false, ...extra,
+  });
+  it('is a piece with its length; a sub-agent’s or a broken one is not', () => {
+    expect(piecesOfRecord(end())).toEqual([{ type: 'turn-end', durationMs: 6000 }]);
+    expect(mayHavePieces(JSON.stringify(end()))).toBe(true);
+    expect(piecesOfRecord(end({ isSidechain: true }))).toEqual([]);
+    expect(piecesOfRecord(end({ durationMs: undefined }))).toEqual([]);
+  });
+
+  describe('turnClock: when the running turn began', () => {
+    const at = (n: number) => `2026-12-01T00:00:0${n}.000Z`;
+    const run = (...records: unknown[]) => records.reduce<TurnClock>(turnClock, NO_TURN).startedAt;
+    const human = { origin: { kind: 'human' } };
+    const result = user([{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }], { timestamp: at(5) });
+    it('a prompt starts it, and what the turn writes itself does not move it', () => {
+      expect(run(
+        user('go', { ...human, timestamp: at(1) }),
+        user('the text of a skill', { isMeta: true, timestamp: at(2) }),
+        queued({ prompt: 'one more thing', origin: { kind: 'human' } }, { timestamp: at(3) }),
+        user('a report', { isMeta: true, origin: { kind: 'peer', name: 'other' }, timestamp: at(4) }),
+        result,
+      )).toBe(at(1));
+    });
+    it('a new prompt starts a new one even when the last wrote no end', () => {
+      expect(run(user('one', { timestamp: at(1) }), user('two', { timestamp: at(2) }))).toBe(at(2));
+    });
+    it('its end and an interrupt stop it; a background task that reports starts the next', () => {
+      const go = user('go', { timestamp: at(1) });
+      expect(run(go, end())).toBeNull();
+      expect(run(go, user('[Request interrupted by user]', { timestamp: at(2) }))).toBeNull();
+      expect(run(go, end(), user('<task-notification><summary>done</summary></task-notification>', { origin: { kind: 'task-notification' }, timestamp: at(3) }))).toBe(at(3));
+    });
+    it('a slash command that only prints starts none; a skill does', () => {
+      const command = user('<command-name>/effort</command-name><command-args>high</command-args>', { timestamp: at(1) });
+      expect(run(command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }))).toBeNull();
+      expect(run(command, user('the text of a skill', { isMeta: true, timestamp: at(2) }), result)).toBe(at(1));
+      // As really written: a caveat first. The next turn is another session's.
+      const caveat = user('<local-command-caveat>Caveat: …</local-command-caveat>', { isMeta: true, timestamp: at(0) });
+      const report = user('a report', { isMeta: true, origin: { kind: 'peer', name: 'other' }, timestamp: at(9) });
+      expect(run(caveat, command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }), report)).toBe(at(9));
+      // Typed while a turn runs, it leaves that turn alone.
+      expect(run(user('go', { timestamp: at(0) }), command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }))).toBe(at(0));
+    });
+  });
 });

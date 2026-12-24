@@ -23,7 +23,7 @@ import {
   trimLink,
 } from './search-result-snippets';
 import { itemText } from './conversation-items-ui';
-import { itemsFromRecord, TranscriptItem } from './transcript-pages';
+import { itemsFromRecord, TranscriptItem } from './cli/transcript-pages';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
   role: 'assistant',

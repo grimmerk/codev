@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { TranscriptItem } from '../transcript-pages';
+import type { TranscriptItem } from '../cli/transcript-pages';
 import { cutPrompt, foldToolRuns, isReply, landingScroll, lastTurn, readingPlace, rowIdOf, toolRunSummary, trimOldest } from './panel-view';
 
 const text = (kind: 'user' | 'assistant', id: string): TranscriptItem => ({ kind, id, timestamp: '', text: id });

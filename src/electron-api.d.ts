@@ -518,7 +518,7 @@ interface IElectronAPI {
     view?: 'panel',
   ) => Promise<{
     path: string | null;
-    page: import('./transcript-pages').TranscriptPage | null;
+    page: import('./cli/transcript-pages').TranscriptPage | null;
     /** Read from CodeV's transcript archive: Claude Code has deleted the original. */
     archived?: boolean;
   } | null>;
@@ -526,13 +526,18 @@ interface IElectronAPI {
   transcriptEarlier: (
     file: string,
     before: number,
-  ) => Promise<import('./transcript-pages').TranscriptPage | null>;
+  ) => Promise<import('./cli/transcript-pages').TranscriptPage | null>;
+  /** Is the session in the middle of a turn; null when refused or failed. */
+  sessionTurn: (
+    sessionId: string,
+    file: string,
+  ) => Promise<import('./cli/session-turn').TurnState | null>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,
     after: number,
     maxGap?: number,
-  ) => Promise<import('./transcript-pages').TranscriptTail | null>;
+  ) => Promise<import('./cli/transcript-pages').TranscriptTail | null>;
   /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
   deliverReply: (
     target: import('./session-reply').ReplyTarget,
