@@ -22,6 +22,7 @@ import {
   closeStaleClaims,
   DeliveryResult,
   DoneRecord,
+  HeldRecord,
   fireDue,
   pruneDone,
   ScheduledSend,
@@ -90,6 +91,9 @@ export const backgroundRoute =
     };
   };
 
+/** What one pass closed, or put back to wait. */
+type Passed = (DoneRecord | HeldRecord)[];
+
 export interface RunnerOptions {
   dir: string;
   /** Send one claimed message. */
@@ -110,12 +114,12 @@ export interface RunnerOptions {
  */
 export const startScheduledSendRunner = (
   o: RunnerOptions,
-): { stop: () => void; tick: () => Promise<DoneRecord[]> } => {
+): { stop: () => void; tick: () => Promise<Passed> } => {
   const now = o.now ?? (() => new Date());
   const log = o.log ?? ((l: string) => console.log(l));
-  let busy: Promise<DoneRecord[]> | null = null;
+  let busy: Promise<Passed> | null = null;
   let lastPrune = 0;
-  const pass = async (): Promise<DoneRecord[]> => {
+  const pass = async (): Promise<Passed> => {
     try {
       writeHeartbeat(o.dir, {
         pid: process.pid,
@@ -148,7 +152,7 @@ export const startScheduledSendRunner = (
       // the pass reports store errors
     }
   };
-  const tick = (): Promise<DoneRecord[]> => {
+  const tick = (): Promise<Passed> => {
     if (busy) {
       beat(); // a long batch (slow hidden resumes) is still a running runner
       return busy;

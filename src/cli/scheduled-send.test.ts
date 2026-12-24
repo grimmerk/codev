@@ -483,13 +483,14 @@ describe('a message whose session is closed', () => {
   const S = '11111111-1111-4111-8111-111111111111';
   const due = new Date('2026-12-22T03:33:10.000Z');
   const later = (ms: number) => new Date(due.getTime() + ms);
-  const closed = async () => ({ ok: false, detail: 'is not running', notRunning: [S] });
+  const closed = async () => ({ ok: false, detail: 'is not running', notRunning: S });
 
   it('goes back to pending and is sent once the session runs', async () => {
     const e = entry();
     addScheduled(dir, e);
-    expect(await fireDue(dir, () => due, closed, () => new Set())).toEqual([]);
-    expect(listPending(dir)).toEqual([{ ...e, held: { since: due.toISOString(), sessionIds: [S] } }]);
+    expect((await fireDue(dir, () => due, closed, () => new Set())).map((d) => d.outcome)).toEqual(['held']);
+    const held = { since: due.toISOString(), sessionId: S, retries: 0, triedAt: due.toISOString() };
+    expect(listPending(dir)).toEqual([{ ...e, held }]);
     expect(listState(dir, 'sending')).toEqual([]);
     expect(listState(dir, 'done')).toEqual([]);
 
@@ -513,6 +514,68 @@ describe('a message whose session is closed', () => {
     expect(listPending(dir)[0].held?.since).toBe(due.toISOString());
   });
 
+  it('is tried less and less often when the session only looks reachable', async () => {
+    addScheduled(dir, entry());
+    let tries = 0;
+    const miss = async () => (tries++, closed());
+    for (let s = 0; s <= 3600; s += 20) await fireDue(dir, () => later(s * 1000), miss, () => new Set([S]));
+    // At once, then after 20 s, 40 s, 80 s … : not 181 times.
+    expect(tries).toBeGreaterThan(5);
+    expect(tries).toBeLessThan(12);
+  });
+
+  it('does not hold up the others when the running sessions cannot be read', async () => {
+    const waiting = entry();
+    addScheduled(dir, waiting);
+    await fireDue(dir, () => due, closed, () => new Set());
+    const other = entry({ dueAt: '2026-12-22T03:33:05.000Z' });
+    addScheduled(dir, other);
+    const ok = async () => ({ ok: true, detail: '' });
+    const done = await fireDue(dir, () => later(1000), ok, () => {
+      throw new Error('broken registry');
+    });
+    expect(done.map((d) => d.id)).toEqual([other.id]);
+    expect(listPending(dir).map((e) => e.id)).toEqual([waiting.id]);
+  });
+
+  it('is not put back beside a newer one with its key, scheduled while it was tried', async () => {
+    const old = entry({ key: 'quiet-guard:x' });
+    addScheduled(dir, old);
+    const newer = entry({ key: 'resume:x', createdAt: '2026-12-22T04:00:00.000Z', dueAt: '2026-12-23T00:00:00.000Z' });
+    await fireDue(dir, () => due, async () => {
+      addScheduled(dir, newer);
+      expect(replaceKeyed(dir, 'resume:x', newer.id).cancelled).toEqual([]);
+      return closed();
+    });
+    expect(listPending(dir).map((e) => e.id)).toEqual([newer.id]);
+  });
+
+  it('is not put back when it was cancelled while it was tried', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const err: string[] = [];
+    await fireDue(dir, () => due, async () => {
+      const deps = { out: () => undefined, err: (l: string) => err.push(l), dir, now: () => due, deliver: closed };
+      expect(await runScheduledCli(['--cancel', e.id.slice(0, 8)], deps)).toBe(1);
+      return closed();
+    });
+    expect(err[0]).toContain('being sent right now');
+    expect(listPending(dir)).toEqual([]);
+    expect(listState<DoneRecord>(dir, 'done')[0].outcome).toBe('cancelled');
+    expect(fs.readdirSync(path.join(dir, 'sending'))).toEqual([]);
+  });
+
+  it('survives a crash while it is put back', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    claim(dir, e.id);
+    addScheduled(dir, e); // written to pending/, and then the process stopped
+    expect(closeStaleClaims(dir, new Date(Date.now() + STALE_CLAIM_MS + 1000))).toEqual([]);
+    expect(listState(dir, 'sending')).toEqual([]);
+    expect(listState(dir, 'done')).toEqual([]);
+    expect(listPending(dir)).toEqual([e]);
+  });
+
   it('is given up 24 h after its time, with the reason', async () => {
     const e = entry();
     addScheduled(dir, e);
@@ -522,7 +585,7 @@ describe('a message whose session is closed', () => {
     const done = await fireDue(dir, () => over, async () => (tries++, { ok: true, detail: '' }), () => new Set([S]));
     expect(tries).toBe(0);
     expect(done[0]).toMatchObject({ outcome: 'expired' });
-    expect(done[0].detail).toContain('session was not running');
+    expect(done[0].detail).toContain('could not reach it');
   });
 
   it('is closed at once for any other failure', async () => {
@@ -562,7 +625,7 @@ describe('a message whose session is closed', () => {
       expect.objectContaining({ id: early.id, state: 'scheduled' }),
     ]);
     await runScheduledCli(['--pretty'], deps);
-    expect(out[1]).toContain('waits for the session');
+    expect(out[1]).toContain('its session is closed');
   });
 
   it('--now before its time leaves it scheduled for its time', async () => {

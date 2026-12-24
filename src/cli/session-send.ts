@@ -646,9 +646,12 @@ Each message starts with a header naming the sender and a reply-to address.
 date-time (2026-12-22T11:33, Z or +08:00 allowed). The message is stored, not
 sent; the running CodeV app sends it when due (to a background Claude session
 with no viewer, as a real next turn), or at its next start when it was not
-running — more than 24 h late, it is not sent and is listed as expired.
---key <k>: replaces the pending scheduled send with the same key.
-The target is resolved when it is sent, not when it is scheduled.`;
+running — more than 24 h late, it is not sent and is listed as expired. If its
+Claude session is closed at that time, it waits, and is sent within about 20 s
+of that session running again, up to the same 24 h; no session is started.
+--key <k>: replaces the pending scheduled send with the same key. The key
+resume:<session id> says that the message will continue that session.
+The target is resolved when it is due, not when it is scheduled.`;
 
 const isFlag = (a: string) => a.startsWith('--');
 
@@ -965,14 +968,15 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
         // A closed session that was never prompted by hand (`claude --bg "…"`)
         // is in no history: a full id is a session all the same.
         return fail(1, `send: no Claude session matches "${target.query}"`,
-          isFullSessionId(target.query) ? { notRunning: [target.query.trim().toLowerCase()] } : {});
+          isFullSessionId(target.query) ? { notRunning: target.query.trim().toLowerCase() } : {});
       }
       const live = matches.filter((m) => m.sendTo);
       if (!live.length) {
+        if (matches.length > 1) {
+          return fail(1, `send: none of the ${matches.length} sessions that match "${target.query}" is running; use one's id`, { matches });
+        }
         return fail(1, `send: "${target.query}" is not running (no peer socket); ` +
-          'codev session show gives its oneTurnCommand instead', {
-          notRunning: matches.map((m) => m.sessionId),
-        });
+          'codev session show gives its oneTurnCommand instead', { notRunning: matches[0].sessionId });
       }
       if (live.length > 1) {
         return fail(2, `send: ${live.length} running sessions match "${target.query}"; use one's id`, {
@@ -1005,7 +1009,7 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       // Nobody listened: it closed after the lookup, and nothing was written.
       const gone = ['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '');
       return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`,
-        gone && target.kind === 'claude' ? { notRunning: [sessionId] } : {});
+        gone && target.kind === 'claude' ? { notRunning: sessionId } : {});
     }
     return done('claude-peer', toClaude,
       unverified

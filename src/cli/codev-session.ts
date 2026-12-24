@@ -257,7 +257,8 @@ Loops (loops): read from each transcript, archived ones left out. command is the
   pending           it stopped and nothing will continue it
   waiting           the running session armed it: the loop is alive
   resume-scheduled  a scheduled message with the key resume:<session id> will
-                    continue the session (see scheduled)
+                    continue the session (see scheduled); while the session
+                    is closed, the message waits until somebody opens it
   A loop somebody ended, a refused wake-up and a CronCreate loop (Claude Code
   restores those) are not listed. This only reports: nothing is started.
 
@@ -2023,19 +2024,6 @@ export const buildSendDeps = (
   };
 };
 
-/** The sessions a refused send named as closed (`notRunning` in its error). */
-const notRunningIds = (lines: string[]): string[] => {
-  for (const l of lines) {
-    try {
-      const ids = (JSON.parse(l) as { notRunning?: unknown }).notRunning;
-      if (Array.isArray(ids)) return ids.filter((i): i is string => typeof i === 'string' && !!i);
-    } catch {
-      // not JSON
-    }
-  }
-  return [];
-};
-
 /**
  * The sessions that could take a message now, told cheaply: a registration
  * whose process exists and whose socket is there. No `ps`, so a reused pid
@@ -2061,7 +2049,8 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
   const out: string[] = [];
   const err: string[] = [];
   const code = await runSendCli(
-    [...(e.noReply ? ['--no-reply'] : []), '--', e.target, e.text],
+    // One that waits goes to the session it waits for, whatever has its title now.
+    [...(e.noReply ? ['--no-reply'] : []), '--', e.held ? `claude:${e.held.sessionId}` : e.target, e.text],
     {
       ...deps,
       out: (l) => out.push(l),
@@ -2087,11 +2076,20 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     const route = pick(out, 'route');
     return { ok: true, detail: `${route}: ${pick(out, 'note')}` };
   }
-  const notRunning = notRunningIds(err);
+  // The closed session a refused send names in its error.
+  let notRunning = '';
+  for (const l of err) {
+    try {
+      const { notRunning: id } = JSON.parse(l) as { notRunning?: unknown };
+      if (typeof id === 'string') notRunning = id;
+    } catch {
+      // not JSON
+    }
+  }
   return {
     ok: false,
     detail: pick(err, 'error') || `send exited with ${code}`,
-    ...(notRunning.length ? { notRunning } : {}),
+    ...(notRunning ? { notRunning } : {}),
   };
 };
 

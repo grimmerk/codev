@@ -28,7 +28,7 @@
  * (claude-session-utility.ts). Imports nothing outside src/cli.
  */
 
-import { listUnsent } from './scheduled-send';
+import { listUnsent, RESUME_KEY, sameKey } from './scheduled-send';
 import { scanLinesBackward } from './session-transcript';
 
 export interface PendingLoop {
@@ -242,22 +242,13 @@ export const loopState = (
   return 'pending';
 };
 
-/**
- * The key of a scheduled send that continues a session:
- * `codev session send --at <time> --key resume:<session id> …`. Any program
- * may set it (a hook that pauses sessions, a script); CodeV then leaves that
- * session's loop to the message.
- */
-export const RESUME_KEY = 'resume:';
-/** What the first program that did this used, before the key was documented (until 1.0.105). */
-const RESUME_KEYS = [RESUME_KEY, 'quiet-guard:'];
-
-/** Sessions with a scheduled resume that is still to be sent. */
+/** Sessions with a scheduled resume that is still to be sent, one that waits for the session included. */
 export const scheduledResumes = (scheduleDir: string, now: Date): Set<string> =>
   new Set(
     listUnsent(scheduleDir, now)
-      .map((e) => e.key ?? '')
-      .flatMap((k) => RESUME_KEYS.filter((p) => k.startsWith(p)).map((p) => k.slice(p.length))),
+      .map((e) => sameKey(e.key ?? ''))
+      .filter((k) => k.startsWith(RESUME_KEY))
+      .map((k) => k.slice(RESUME_KEY.length)),
   );
 
 export const isOldLoop = (
