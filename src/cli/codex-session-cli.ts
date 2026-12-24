@@ -16,7 +16,7 @@ import {
   RunningThreads,
   runningStateOf,
 } from './codex-sessions';
-import { matchSessions, pickOne, shellQuote } from './session-identity';
+import { isFullSessionId, matchSessions, pickOne, shellQuote } from './session-identity';
 import { codexAddress, CodexHome, looksLikePath } from './session-send';
 
 export const CODEX_LIST_USAGE = `codev session list --codex [--path <dir>] [--account <label>] [--live | --not-live]
@@ -44,6 +44,14 @@ export const isCodexCommand = (argv: string[]): boolean => {
   // The first word that is no option, and not the value of `--last`.
   const target = options.find((a, i) => !a.startsWith('-') && options[i - 1] !== '--last');
   return !!target && target.startsWith('codex:');
+};
+
+const isFolder = (p: string): boolean => {
+  try {
+    return !!p && fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
 };
 
 const realOrSelf = (p: string): string => {
@@ -102,7 +110,8 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
   const takesValue = cmd === 'list' ? ['--path', '--account', '--limit'] : cmd === 'view' ? ['--last'] : [];
   const switches =
     cmd === 'list' ? ['--codex', '--live', '--not-live', '--every-kind', '--all', '--pretty'] : cmd === 'resume' ? [] : ['--pretty'];
-  const pretty = cmd === 'resume' || args.includes('--pretty');
+  const end = args.indexOf('--');
+  const pretty = cmd === 'resume' || (end < 0 ? args : args.slice(0, end)).includes('--pretty');
   const fail = (code: number, message: string, matches: CodexSession[] = []): number => {
     if (pretty) {
       err(message);
@@ -216,24 +225,31 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
     const home = slash > 0 ? homes.find((h) => h.label === query.slice(0, slash)) : undefined;
     const spec = home ? query.slice(slash + 1) : query;
     const inHome = () => (home ? listing.sessions.filter((s) => s.home.home === home.home) : listing.sessions);
-    let matches: CodexSession[];
-    if (!home && looksLikePath(spec)) {
+    const find = (): CodexSession[] => {
+      if (home || !looksLikePath(spec)) return matchSessions(spec, inHome());
       const dir = realOrSelf(path.resolve(deps.cwd(), spec.replace(/^~(?=\/|$)/, process.env.HOME || '~')));
-      matches = inHome().filter((s) => realOrSelf(s.project) === dir);
-    } else {
+      const there = listing.sessions.filter((s) => realOrSelf(s.project) === dir);
+      // `.NET upgrade` is a title that looks like a path. The whole title only:
+      // a folder without threads must not become some title that mentions it.
+      return there.length ? there : listing.sessions.filter((s) => s.title.trim().toLowerCase() === spec.toLowerCase());
+    };
+    let matches = find();
+    if (!matches.length) {
       // The hidden kinds are found too, but never beside one a person talked in.
-      matches = matchSessions(spec, inHome());
-      if (!matches.length) {
-        listing = await deps.read(homes, { everyKind: true });
-        matches = matchSessions(spec, inHome());
-      }
+      listing = await deps.read(homes, { everyKind: true });
+      matches = find();
     }
     warn();
     if (!matches.length) return fail(1, `No Codex thread matches "${query}" (see: codev session list --codex). For a Claude session with that title: codev session ${cmd} -- 'codex:…'`);
     const running = await deps.running(homes);
 
     if (cmd === 'show') {
-      const rows = matches.map((s) => ({ ...codexSummary(s, runningStateOf(s, running)), resumeCommand: codexResumeCommand(s) }));
+      const rows = matches.map((s) => {
+        const state = runningStateOf(s, running);
+        // Only what `resume` would print too: not for a thread that is open, or may be.
+        const can = state.state === 'stopped' && !s.archived && s.rolloutPath && isFolder(s.project);
+        return { ...codexSummary(s, state), resumeCommand: can ? codexResumeCommand(s) : null };
+      });
       if (!pretty) {
         out(JSON.stringify({ sessions: rows }));
         return 0;
@@ -294,7 +310,11 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
     if (s.archived) return fail(1, `${s.sessionId} is archived in Codex. Take it out first: CODEX_HOME=${shellQuote(s.home.home)} codex unarchive ${s.sessionId}`);
     const command = codexResumeCommand(s);
     if (!command) return fail(1, `Cannot resume: "${s.sessionId}" is not a usable thread id.`);
-    if (!s.project || !fs.existsSync(s.project)) {
+    // One account that could not be read may have a thread that fits as well.
+    if (listing.warnings.length && !home && !isFullSessionId(spec)) {
+      return fail(1, `Not every Codex account could be read, so "${query}" may fit another thread too; nothing was opened. If this is the one: codev session resume '${codexAddress(s.home, s.sessionId)}'`);
+    }
+    if (!isFolder(s.project)) {
       return fail(1, `Cannot resume ${s.sessionId}: its folder no longer exists (${s.project || 'unknown'}).`);
     }
     err(`Resuming ${s.title || s.sessionId} as Codex account ${s.home.label} in ${s.project}`);

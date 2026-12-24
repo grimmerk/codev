@@ -170,7 +170,11 @@ export const queryReadOnly = (db: string, sql: string, bin = SQLITE3): Promise<R
   // SQLite reads both. Without one the file is complete by itself, but a
   // plain read-only open fails (it would have to create the log's index):
   // `immutable`. Never that with a log there: it would leave out what is in it.
-  return once(hasContent(`${db}-wal`) ? 'mode=ro' : 'mode=ro&immutable=1');
+  const hasLog = () => hasContent(`${db}-wal`);
+  if (hasLog()) return once('mode=ro');
+  const rows = once('mode=ro&immutable=1');
+  // Codex may have started to write meanwhile: then the newest rows are in the log.
+  return rows.then((r) => (hasLog() ? once('mode=ro') : r));
 };
 
 /** One thread of a `thread/list` answer. Pure apart from the look at its transcript. */

@@ -48,7 +48,7 @@ The title is the thread's name; without one, the first line of its first prompt 
 1. **Codex's writer locks.** The process that has a thread open holds `thread-writer-locks/<thread id>.lock` open; it is the rule by which Codex itself refuses to open a thread twice. `lsof` on those files says which are held. A file that nobody holds is left over from a crash.
 2. **The home's daemon** (`thread/loaded/list`, as `codev session threads` asks): also whether the thread works or is idle, and that `codev session send` reaches it.
 
-The daemon alone is not enough: threads of the Codex desktop app run in that app's own server, not in the daemon. A thread that is held but not in the daemon is running with the status `unknown` and has no `sendTo`. When a source is there and does not answer (`lsof` failed, the daemon timed out while there are no locks), `live` is `null`, "not known", which is never taken for "not running". A home with neither locks nor a daemon (an older Codex) has nothing to ask: its threads count as not running, or they could never be resumed. The socket file of a daemon that ended is no daemon.
+The daemon alone is not enough: threads of the Codex desktop app run in that app's own server, not in the daemon. A thread that is held but not in the daemon is running with the status `unknown` and has no `sendTo`. When a source is there and does not answer (`lsof` failed, the daemon timed out while there are no locks; it gets 8 s in all, and a loaded thread it did not get to counts as open), `live` is `null`, "not known", which is never taken for "not running". A home with neither locks nor a daemon (an older Codex) has nothing to ask: its threads count as not running, or they could never be resumed. The socket file of a daemon that ended is no daemon.
 
 Seen with codex-cli 0.180.0: a thread loaded in the daemon has its lock held by the daemon. Not tried: a thread open in the desktop app.
 
@@ -56,7 +56,7 @@ Seen with codex-cli 0.180.0: a thread loaded in the daemon has its lock held by 
 
 `cd '<folder>' && CODEX_HOME='<home>' command codex resume <id>`. The home is always named, because a shell started inside another account's session has that account's; `command` skips CodeV's `codex` function, which would choose an account again.
 
-Refused, with the reason: a thread that is running or may be (Codex allows one writer per thread; the answer names `codev session send` instead), an archived one, one whose folder or transcript is gone, and a title that fits several.
+Refused, with the reason: a thread that is running or may be (Codex allows one writer per thread; the answer names `codev session send` instead), an archived one, one whose folder or transcript is gone, and a title that fits several. When an account could not be read, a title or an id prefix is refused too, since that account may have a thread that fits as well; the answer names the full address to use. `show` gives `resumeCommand` only where `resume` would print it, else `null`.
 
 ## 5. Not done
 

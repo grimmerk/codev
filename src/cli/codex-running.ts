@@ -22,6 +22,9 @@ import type { RunningThreads } from './codex-sessions';
 import { isFullSessionId } from './session-identity';
 import { CodexHome, CodexThread, listHomeThreads } from './session-send';
 
+/** One daemon's time to name its threads; each request has a limit of its own, and there may be dozens. */
+export const DAEMON_READ_MS = 8000;
+
 export interface CodexRunningDeps {
   socketOf: (home: string) => string | null;
   connect: (socket: string) => Promise<CodexRpc>;
@@ -69,15 +72,20 @@ const runningOf = async (h: CodexHome, deps: CodexRunningDeps): Promise<RunningT
   const unread: string[] = [];
   let daemon: 'none' | 'answered' | 'failed' = 'none';
   let rpc: CodexRpc | null = null;
+  let timer: NodeJS.Timeout | undefined;
   try {
     rpc = await connectDaemon(h.home, deps);
     if (rpc) {
+      // Closed, every request still to come fails at once: those threads are "unread", which counts as open.
+      const { close } = rpc;
+      timer = setTimeout(() => close(), DAEMON_READ_MS);
       threads = await listHomeThreads(rpc, h, (id) => unread.push(id));
       daemon = 'answered';
     }
   } catch {
     daemon = 'failed';
   } finally {
+    clearTimeout(timer);
     rpc?.close();
   }
   const held = await locked;
