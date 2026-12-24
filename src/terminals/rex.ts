@@ -199,8 +199,12 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
         throw Object.assign(new Error(message), NEVER_ASKED.test(message) ? {} : { killed: true });
       }
       const { session, window, block, error } = made;
-      if ((!session || !block) && error !== UNREADABLE) throw new Error(reasonOf(error ?? 'Rex opened no tab'));
-      if (error || !session || !block) throw Object.assign(new Error(reasonOf(error)), { killed: true });
+      if (error || !session || !block) {
+        // Only the script's own word that it stopped before there was a pane is a
+        // sure failure; no answer CodeV can read is none.
+        const nothing = !!error && error !== UNREADABLE && !block;
+        throw Object.assign(new Error(reasonOf(error ?? UNREADABLE)), nothing ? {} : { killed: true });
+      }
       try {
         // Not known how many tabs there are now, and only asked when Rex refuses.
         const shown = await show({ session, window, block, tabs: 0, app: await localApp(made.clients) });

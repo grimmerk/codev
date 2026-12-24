@@ -251,6 +251,56 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it('holds as long as a slow start-up takes, and ends soon once the process was seen', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    const clock = vi.spyOn(Date, 'now');
+    let now = 50_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    await resume(id);
+    now += 45_000; // measured: up to 30 s for `claude --resume` alone
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(1);
+    register(PID + 8, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    await resume(id); // goes there
+    hoisted.starts.delete(PID + 8); // and it is quit
+    await resume(id); // at once: a look that began before may still be on its way
+    expect(launch).toHaveBeenCalledTimes(1);
+    now += 5_000;
+    await resume(id);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('VS Code as launch terminal: a session that runs in a tab is gone to there', async () => {
+    ttyAnswer = 'ttys004\n';
+    // By its process, as any running session: its terminal is looked up.
+    await openSession(SID, hoisted.home, false, undefined, 'vscode', 'tab', undefined, 'work');
+    expect(hoisted.detectCalls).toEqual([PID]);
+  });
+
+  it('a launch that failed is said, also for the terminals driven by scripts', { timeout: 15_000 }, async () => {
+    vi.spyOn(childProcess, 'exec').mockImplementation(((_cmd: string, ...rest: unknown[]) => {
+      const cb = rest.find((a) => typeof a === 'function') as (e: unknown, out: string) => void;
+      setImmediate(() => cb(new Error('Not authorized to send Apple events to iTerm2.\nmore'), ''));
+      return {} as never;
+    }) as never);
+    await expect(resume(stopped(), 'iterm2')).rejects.toThrow();
+    expect(notices).toEqual(['Opening in iTerm2…', 'Could not open a tab in iTerm2: Not authorized to send Apple events to iTerm2.']);
+  });
+
+  it('a message whose tab may open late keeps its script; after a sure failure it goes', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch');
+    const scriptOf = () => /'([^']*resume\.sh)'/.exec(launch.mock.calls.slice(-1)[0][1])![1];
+    launch.mockRejectedValueOnce(Object.assign(new Error('late'), { killed: true }));
+    await resumeSessionWithPrompt(stopped(), hoisted.home, 'work', 'hi', 'rex', 'tab');
+    expect(fs.existsSync(scriptOf())).toBe(true);
+    fs.rmSync(path.dirname(scriptOf()), { recursive: true });
+    launch.mockRejectedValueOnce(new Error('no'));
+    await resumeSessionWithPrompt(stopped(), hoisted.home, 'work', 'hi', 'rex', 'tab');
+    expect(fs.existsSync(scriptOf())).toBe(false);
+  });
+
   it('a reply that resumes, and a saved list, use the same guard', async () => {
     const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
     const id = stopped();
@@ -292,10 +342,15 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
   it('a running session with no known process is not guessed at', async () => {
     const switchTo = vi.spyOn(rexTerminal, 'switchTo');
     const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
-    await openSession(SID, hoisted.home, true, undefined, 'rex', 'tab', 'some title', 'work');
-    expect(notices).toEqual([expect.stringMatching(/tab in Rex, so nothing was switched/)]);
+    // Every terminal: said to run, so it is never resumed.
+    for (const app of ['rex', 'iterm2', 'terminal', 'ghostty', 'cmux', 'vscode']) {
+      notices = [];
+      await openSession(stopped(), hoisted.home, true, undefined, app, 'tab', 'some title', 'work');
+      expect(notices).toEqual([expect.stringMatching(/so nothing was switched/)]);
+    }
     expect(switchTo).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
+    expect(execs).toEqual([]);
   });
 
   it('a process that was only guessed to be this session (old Claude Code) is not switched to', async () => {

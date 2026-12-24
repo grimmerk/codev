@@ -1499,7 +1499,12 @@ export const attachBackgroundSession = async (
  * The guard is claimed before the first `await`, and holds while the launch
  * runs and until the new process has had time to register.
  */
-const resumeGuard = new ViewerOpenGuard(() => Date.now());
+/**
+ * `claude --resume` alone took up to about 30 s to start at a load of 40 to 60
+ * (background-reply.ts), and until it registers nothing shows that it runs.
+ */
+const RESUME_START_MS = 60_000;
+const resumeGuard = new ViewerOpenGuard(() => Date.now(), RESUME_START_MS);
 
 export const RESUME_OPENING_MESSAGE =
   'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
@@ -1508,7 +1513,10 @@ export const RESUME_OPENING_MESSAGE =
 const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
   if (!regs.length) return undefined;
-  const check = await runningCheck(regs.map((r) => r.pid));
+  // From a listing run now, as in `runningSessionIds`.
+  const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
+    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+  );
   return regs.find((r) => {
     if (check) return check(r);
     try {
@@ -1525,20 +1533,36 @@ const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
  * runs, else resume it, once.
  */
 export const openSession = async (...args: Parameters<typeof openSessionUnguarded>): Promise<void> => {
-  const [sessionId, projectPath, isActive, , terminalApp = 'iterm2', terminalMode, customTitle, accountLabel, timing, inTerminal = false] = args;
+  const [sessionId, projectPath, isActive, activePid, terminalApp = 'iterm2', terminalMode, customTitle, accountLabel, timing, inTerminal = false] = args;
   const entrypoint = cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
-  // VS Code, Claude Desktop and CodeV's own Term tab show a session by its id
-  // and start no second process for it.
-  if (isActive || opensInDesktop(entrypoint, inTerminal) || terminalApp === 'vscode' || terminalApp === 'codev') {
+  // Claude Desktop, a running VS Code session and CodeV's own Term tab show a
+  // session by its id and start no second process for it.
+  if (
+    (isActive && (activePid || entrypoint === 'claude-vscode')) ||
+    opensInDesktop(entrypoint, inTerminal) ||
+    terminalApp === 'codev'
+  ) {
     return openSessionUnguarded(...args);
+  }
+  const goTo = (pid: number) =>
+    openSessionUnguarded(sessionId, projectPath, true, pid, terminalApp, terminalMode, customTitle, accountLabel, timing);
+  if (isActive || terminalApp === 'vscode') {
+    // Said to run, with no process known: never a resume. And VS Code's
+    // extension would resume a session that runs in a terminal; it opens one
+    // tab for a session however often it is asked, so no guard is needed.
+    const pid = await runningPidOf(sessionId);
+    if (pid !== undefined) return goTo(pid);
+    if (!isActive) return openSessionUnguarded(...args);
+    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp), null));
+    return undefined;
   }
   const mine = resumeGuard.claim(sessionId);
   try {
     // The row can be older than the process: then go there.
     const pid = await runningPidOf(sessionId);
     if (pid !== undefined) {
-      resumeGuard.release(sessionId);
-      return await openSessionUnguarded(sessionId, projectPath, true, pid, terminalApp, terminalMode, customTitle, accountLabel, timing);
+      resumeGuard.seen(sessionId);
+      return await goTo(pid);
     }
     if (!mine) {
       timing?.set({ branch: null });
@@ -1550,9 +1574,17 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
     resumeGuard.launched(sessionId);
   } catch (err) {
     if (mine) endResume(sessionId, err);
+    noteLaunchFailed(terminalApp, err);
     throw err;
   }
   return undefined;
+};
+
+/** The terminals driven by scripts say nothing of a failure but a timeout; the others have said it. */
+const noteLaunchFailed = (terminalApp: string, err: unknown): void => {
+  if (drivenTerminal(terminalApp)) return;
+  const { killed, message } = (err ?? {}) as { killed?: unknown; message?: string };
+  if (killed !== true) noteSwitchNotice(`Could not open a tab in ${launchTerminalLabel(terminalApp)}: ${(message ?? String(err)).split('\n')[0].slice(0, 200)}`, { late: true });
 };
 
 /** After a launch that failed: free at once, unless the tab may be there all the same. */
@@ -3105,7 +3137,9 @@ const runBackgroundResume = (line: string): Promise<void> =>
           // Not err.message: it holds the whole line, the loop's text included,
           // and this error goes to the log.
           const why = err.code ?? (err.killed ? 'timed out' : err.signal ?? 'failed');
-          reject(new Error(`claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`));
+          const message = `claude --bg did not start (${why})${stderr ? `: ${String(stderr).trim().slice(0, 200)}` : ''}`;
+          // After a timeout the job may have been handed over all the same.
+          reject(Object.assign(new Error(message), { killed: err.killed === true }));
           return;
         }
         resolve();
@@ -3747,13 +3781,10 @@ const resumeWithPromptUnguarded = async (
       await runCommandInTerminal(command, command, projectPath, terminalApp, terminalMode);
     }
   } catch (err) {
-    cleanup();
-    return {
-      ok: false,
-      via,
-      message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`,
-      killed: (err as { killed?: unknown } | null)?.killed === true,
-    };
+    const killed = (err as { killed?: unknown } | null)?.killed === true;
+    // A tab that opened late still has to find the script; it removes itself.
+    if (!killed) cleanup();
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed };
   }
   return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };
