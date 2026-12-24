@@ -337,6 +337,8 @@ interface IElectronAPI {
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
+  /** What each registered session is called now ('' when unnamed), by session id. */
+  getSessionNames: () => Promise<Record<string, string>>;
   getLiveSessions: () => Promise<{
     live: {
       pid: number;

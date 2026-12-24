@@ -43,6 +43,8 @@ export interface Registration {
   procStart: string;
   /** The session's name as Claude Code itself holds it; '' when unnamed. */
   name: string;
+  /** Claude Code made that name up from the folder; nobody chose it. */
+  nameDerived?: true;
   status: string;
   /** With `status` `waiting`, for what: `permission prompt`, `input needed`, …; '' otherwise. */
   waitingFor?: string;
@@ -220,6 +222,7 @@ export const registrationFrom = (
     cwd: str(r.cwd),
     procStart: str(r.procStart),
     name: str(r.name),
+    ...(r.nameSource === 'derived' ? { nameDerived: true as const } : {}),
     status: str(r.status),
     waitingFor: str(r.waitingFor),
     kind: str(r.kind),

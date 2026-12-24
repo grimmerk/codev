@@ -28,7 +28,10 @@ The Sessions tab can show the selected session's conversation beside the list, w
 | `↑` / `↓` in an empty reply box | Goes on in the list, as from the search box |
 | `Esc` in the reply box | Back to the list; the text is kept as a draft |
 | `⌥↑` / `⌥↓` | Scrolls the panel from the list |
-| `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on) |
+| `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on). In a window that is too narrow it says how much is missing |
+| `⇧⌘P` in the `⌘O` view | Closes that view and goes on in the panel: same session, same place in the text, same draft. Also when the panel was hidden |
+
+The key is written in the panel's header, in its empty state and in the header of the `⌘O` view: in a tooltip only, it was found days later by accident.
 
 **A click selects instead of opening** because reading is what the panel is for. **Passing the mouse over a row no longer selects it** because the way from the list to the panel crosses other rows, and each would replace what you were about to read. Both apply only while the panel is shown.
 
@@ -58,7 +61,13 @@ The body is `SessionConversation` (`src/session-conversation-ui.tsx`) with its `
 
 If you send and move on before the answer, a refusal would vanish with the view. It is shown at the top of the panel instead ("Not sent to …"), and the draft is kept.
 
+**From `⌘O` to the panel.** The view's place is the first item on screen and the share of it that has scrolled by (`readingPlace`), not pixels, because the panel is narrower. The panel reads back until that item is loaded, and a tool call inside a folded run lands on the run. A session that is no longer in the list is held, as in rule 3 above. While a reply is being sent the view stays: a second box would still show the text that is on its way.
+
 While `⌘O` is open over the panel, the panel's own view is unmounted, so a draft has one box.
+
+## The title
+
+A `/rename` in the terminal shows in the row and in the panel within 3 seconds, without a focus of the window. The name is read from the session's registration (`src/live-names.ts`), only while the Sessions tab is on screen. Only a change between two reads counts, so an old file never overrides the transcript's title.
 
 ## What other tools do
 

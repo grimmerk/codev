@@ -50,7 +50,7 @@ export const toolRunSummary = (items: readonly { name: string }[]): string => {
 };
 
 /** The byte offset of an item's line (`<line offset>:<n>`, transcript-pages.ts). */
-const lineOffset = (item: TranscriptItem): number => Number(item.id.split(':')[0]);
+const lineOffset = (item: TranscriptItem): number => offsetOf(item.id);
 
 /**
  * Drop the oldest items above `max`, never half of one line's items. Null
@@ -110,6 +110,42 @@ export const lastTurn = (
   }
   return { promptId: null, replyId };
 };
+
+/** Where someone was reading in ⌘O, for the panel to go on from there. */
+export interface ReadingPlace {
+  sessionId: string;
+  /** Following the end; the item below does not matter then. */
+  atEnd: boolean;
+  /** The first item on screen. */
+  itemId: string;
+  /** How much of it is above the screen, as a share: the panel is narrower, so pixels do not carry over. */
+  above: number;
+}
+
+/** The first item on screen, from their boxes in order. Null when there is none. */
+export const readingPlace = (
+  sessionId: string,
+  boxes: Iterable<{ id: string; top: number; height: number }>,
+  view: { top: number; belowEnd: number },
+): ReadingPlace | null => {
+  for (const b of boxes) {
+    if (b.top + b.height <= view.top + 1) continue;
+    const above = b.height > 0 ? Math.max(0, view.top - b.top) / b.height : 0;
+    return { sessionId, atEnd: view.belowEnd < 40, itemId: b.id, above };
+  }
+  return null;
+};
+
+/** The row that draws an item: itself, or the folded run a tool call is in. */
+export const rowIdOf = (items: readonly TranscriptItem[], itemId: string): string => {
+  for (const row of foldToolRuns(items)) {
+    if (row.kind === 'tools' && row.items.some((i) => i.id === itemId)) return row.id;
+  }
+  return itemId;
+};
+
+/** The file offset an item's line starts at: a place is loaded once that much is read. */
+export const offsetOf = (itemId: string): number => Number(itemId.split(':')[0]);
 
 export const cutPrompt = (text: string, max: number = PANEL_MAX_PROMPT_CHARS): string =>
   text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters; ⌘O shows all)` : text;

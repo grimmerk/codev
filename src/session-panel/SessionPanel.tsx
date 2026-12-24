@@ -62,6 +62,7 @@ export const SessionPanel: FC<{
   undelivered: Undelivered[];
   setUndelivered: SessionPanelState<unknown>['setUndelivered'];
   scrollerRef: ConversationPanelHost['scrollerRef'];
+  placeRef: ConversationPanelHost['placeRef'];
 }> = (props) => {
   const { target, info, width, undelivered, setUndelivered } = props;
   const id = target?.sessionId ?? null;
@@ -169,6 +170,8 @@ export const SessionPanel: FC<{
             ↑ ↓ or click a session to read it here
             <br />
             r replies · ⌥↑ ⌥↓ scroll · ↩ or double-click opens it
+            <br />
+            ⇧⌘P hides this panel and brings it back
           </div>
         ) : (
           <>
@@ -179,7 +182,9 @@ export const SessionPanel: FC<{
                 </span>
                 <button style={small} title="Open the session (↩)" onClick={props.onOpenSession}>Open ↩</button>
                 <button style={small} title="The whole conversation, with Find (⌘O)" onClick={() => props.onOpenFull(target)}>⌘O</button>
-                <button style={small} title="Hide the side panel (⇧⌘P)" aria-label="Hide the side panel" onClick={props.onHide}>✕</button>
+                <button style={small} title="Hide the side panel (⇧⌘P)" aria-label="Hide the side panel" onClick={props.onHide}>
+                  <span style={{ color: HINT_TEXT_COLOR, marginRight: '4px' }}>⇧⌘P</span>✕
+                </button>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 6px', marginTop: '3px', fontSize: FONT.sm, color: TEXT.secondary }}>
                 <span style={{ ...chipStyle(chip.variant), ...(chip.color ? { color: chip.color, borderColor: chip.color } : {}) }}>
@@ -230,6 +235,7 @@ export const SessionPanel: FC<{
                   onModel: (name) => setModel({ id: target.sessionId, name }),
                   onAnsweredAway,
                   scrollerRef: props.scrollerRef,
+                  placeRef: props.placeRef,
                 }}
               />
             ) : (

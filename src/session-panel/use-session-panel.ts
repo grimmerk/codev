@@ -16,7 +16,10 @@ import {
   readPanelShown,
   readPanelWidth,
   store,
+  tooNarrowMessage,
 } from './panel-layout';
+import type { ConversationHandle } from '../session-conversation-ui';
+import type { ReadingPlace } from './panel-view';
 import { followSelection, NOTHING_SHOWN, ShownSession, stepIndex } from './panel-selection';
 
 /** A reply that was refused after the panel had moved on. */
@@ -44,6 +47,8 @@ export interface SessionPanelState<Row> {
   /** That row is no longer in the list. */
   held: boolean;
   toggle: () => void;
+  /** From the open ⌘O view to the panel: same session, place and draft. */
+  takeConversation: () => void;
   /** Turn the setting on and show the panel, or hide it (the palette's command). */
   toggleFromPalette: () => void;
   setWidth: (px: number | null, done: boolean) => void;
@@ -59,6 +64,8 @@ export interface SessionPanelState<Row> {
   undelivered: Undelivered[];
   setUndelivered: React.Dispatch<React.SetStateAction<Undelivered[]>>;
   scrollerRef: React.MutableRefObject<HTMLDivElement | null>;
+  /** Where ⌘O was read; the panel's view takes it when it opens. */
+  placeRef: React.MutableRefObject<ReadingPlace | null>;
 }
 
 export const useSessionPanel = <Row extends PanelRowLike>(opts: {
@@ -74,6 +81,13 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   keysBlocked: () => boolean;
   /** The search box, the only other place the panel's keys work from. */
   searchBoxRef: React.MutableRefObject<HTMLInputElement | null>;
+  /** The ⌘O view, while it is open. */
+  conversationRef: React.MutableRefObject<ConversationHandle | null>;
+  /** A row for a session the list does not show (⌘O outlives its row). */
+  rowFor: (target: ConversationHandle['target']) => Row;
+  /** Scroll the list to a row. */
+  reveal: (index: number) => void;
+  notify: (message: string) => void;
 }): SessionPanelState<Row> => {
   const { rows, selectedIndex, scope } = opts;
   const [enabled, setEnabled] = useState(() => readPanelSetting(window.localStorage));
@@ -82,6 +96,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [replyRequest, setReplyRequest] = useState(0);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const placeRef = useRef<ReadingPlace | null>(null);
   const [undelivered, setUndelivered] = useState<Undelivered[]>([]);
 
   useEffect(() => {
@@ -139,16 +154,56 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     setShown(value);
   };
   const toggle = () => {
+    if (!layout.fits) {
+      // Wanted, so it shows as soon as there is room.
+      if (!shown) setShownStored(true);
+      opts.notify(tooNarrowMessage(windowWidth));
+      return;
+    }
     // Hiding it while its box has the focus must not leave the keys nowhere.
     if (visible && document.activeElement?.closest('[data-session-panel]')) opts.searchBoxRef.current?.focus();
     setShownStored(!shown);
+  };
+
+  const takeConversation = () => {
+    const view = opts.conversationRef.current;
+    if (!view) return;
+    // Its answer clears the draft; a second box would still hold the text.
+    if (view.sending()) return view.notify('Still sending the reply. Try again when it is sent.');
+    if (!layout.fits) return view.notify(tooNarrowMessage(windowWidth));
+    const id = view.target.sessionId;
+    placeRef.current = view.place();
+    if (!visible || next.id !== id) {
+      const isIt = (r?: Row) => !!r && r.sessionId === id && !r.__liveOrphan;
+      const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
+      if (index < 0) {
+        shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };
+        lastRowRef.current = opts.rowFor(view.target);
+      }
+      opts.pickedIndexRef.current = index;
+      opts.setSelectedIndex(index);
+      if (index >= 0) opts.reveal(index);
+    }
+    if (!shown) setShownStored(true);
+    const draft = view.hasDraft();
+    view.close();
+    // Someone who was writing goes on writing.
+    if (draft) setReplyRequest(Date.now());
   };
 
   // One listener, ahead of React's: the keys work from the search box and
   // from the panel, without a branch in the search box's own handler.
   const keysRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keysRef.current = (e) => {
-    if (!opts.onSessionsTab || opts.keysBlocked()) return;
+    if (!opts.onSessionsTab) return;
+    const isToggle = e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p';
+    if (isToggle && opts.conversationRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) takeConversation();
+      return;
+    }
+    if (opts.keysBlocked()) return;
     const t = e.target as HTMLElement | null;
     const inPanel = !!t?.closest?.('[data-session-panel]');
     if (!inPanel && t !== opts.searchBoxRef.current && t !== document.body) return;
@@ -156,7 +211,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
       e.preventDefault();
       e.stopPropagation();
     };
-    if (e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    if (isToggle) {
       take();
       if (!e.repeat) toggle();
       return;
@@ -194,10 +249,12 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     row,
     held: next.held,
     toggle,
+    takeConversation,
     toggleFromPalette: () => {
       if (enabled) return toggle();
       store(window.localStorage, PANEL_SETTING_KEY, 'on');
       setShownStored(true);
+      if (!layout.fits) opts.notify(tooNarrowMessage(windowWidth));
       window.dispatchEvent(new CustomEvent(PANEL_SETTING_EVENT, { detail: true }));
     },
     setWidth: (px, done) => {
@@ -214,5 +271,6 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     undelivered,
     setUndelivered,
     scrollerRef,
+    placeRef,
   };
 };

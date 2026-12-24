@@ -54,6 +54,12 @@ export const readPanelWidth = (storage: ReadStore): number | null => {
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 
+/** Said when the panel is asked for and there is no room: nothing happening reads as broken. */
+export const tooNarrowMessage = (windowWidth: number): string =>
+  `The window is too narrow for the side panel. Make it about ${Math.ceil(
+    (DIVIDER_WIDTH + MIN_LIST_WIDTH + MIN_PANEL_WIDTH - windowWidth) / 10,
+  ) * 10} px wider and it shows.`;
+
 export interface PanelLayout {
   /** There is room for a list and a panel side by side. */
   fits: boolean;

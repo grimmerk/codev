@@ -128,6 +128,7 @@ import {
   useSessionMarksActions,
   useSessionMarksSync,
 } from './switcher/use-session-marks';
+import { useLiveNames } from './switcher/use-live-names';
 import { useLiveScopeState, useLiveScope } from './switcher/use-live-scope';
 import {
   useSessionListsState,
@@ -187,6 +188,10 @@ document.head.appendChild(styleElement);
 
 /** Caution it will be invoked twice due to <React.StrictMode> !! */
 let loadTimes = 0;
+
+const revealRow = (index: number) => {
+  setTimeout(() => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+};
 
 function SwitcherApp() {
   const optionPress = useRef(false);
@@ -329,6 +334,7 @@ function SwitcherApp() {
     archivedSessions,
     applyEnrichment,
   } = useSessionEnrichment();
+  useLiveNames({ active: mode === 'sessions', applyEnrichment });
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
   const {
     sessionStatuses,
@@ -502,6 +508,8 @@ function SwitcherApp() {
   const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // ⇧⌘P in the ⌘O view: on to the side panel.
+  const conversationToPanelRef = useRef<() => void>(() => undefined);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
@@ -514,6 +522,7 @@ function SwitcherApp() {
       ...backgroundMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
+    onToPanel: () => conversationToPanelRef.current(),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -762,7 +771,20 @@ function SwitcherApp() {
     scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
+    conversationRef: identityUi.conversationRef,
+    rowFor: (t) =>
+      allSessions.find((s) => s.sessionId === t.sessionId) ??
+      ({
+        sessionId: t.sessionId,
+        project: t.project,
+        projectName: t.project.split('/').pop() ?? '',
+        accountLabel: t.accountLabel,
+        firstUserMessage: t.title ?? '',
+      } as ListViewSession),
+    reveal: revealRow,
+    notify: flashBanner,
   });
+  conversationToPanelRef.current = sessionPanel.takeConversation;
   // `r` and "Reply here": the panel's reply box when it is there, so one
   // session never has two boxes for the same draft.
   const replyHere = (target: IdentityTarget) => {
@@ -1710,11 +1732,12 @@ function SwitcherApp() {
                 }
                 keyboardIndexRef.current = index;
                 setSelectedSessionIndex(index);
-                setTimeout(() => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+                revealRow(index);
               }}
               undelivered={sessionPanel.undelivered}
               setUndelivered={sessionPanel.setUndelivered}
               scrollerRef={sessionPanel.scrollerRef}
+              placeRef={sessionPanel.placeRef}
             />
           )}
           </div>

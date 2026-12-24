@@ -35,7 +35,7 @@ import {
   markedRows,
   toggleMark,
 } from './detail-copy';
-import { ConversationTarget, SessionConversation } from './session-conversation-ui';
+import { ConversationHandle, ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -634,8 +634,10 @@ export const useSessionIdentityUi = (opts: {
    * False when it is not in the list; the host says why.
    */
   showSession?: (sessionId: string) => boolean;
+  /** Go on with the open conversation in the side panel (⇧⌘P). */
+  onToPanel?: () => void;
 }) => {
-  const { notify, restoreFocus, extraItems, showSession } = opts;
+  const { notify, restoreFocus, extraItems, showSession, onToPanel } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -647,6 +649,7 @@ export const useSessionIdentityUi = (opts: {
   const [inline, setInline] = useState<{ rowKey: string; identity: SessionIdentity } | null>(null); // HOST C
   // The conversation view (session-conversation-ui.tsx): a full-window layer.
   const [conversation, setConversation] = useState<ConversationTarget | null>(null);
+  const conversationRef = useRef<ConversationHandle | null>(null);
   const inlineRef = useRef(inline);
   inlineRef.current = inline;
   // The menu and the overlay take their own keys while they hold focus. They
@@ -1012,10 +1015,12 @@ export const useSessionIdentityUi = (opts: {
           key={conversation.sessionId}
           target={conversation}
           onClose={closeConversation}
+          handleRef={conversationRef}
+          onToPanel={onToPanel}
         />
       )}
     </>
   );
 
-  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer, conversationOpen: !!conversation };
+  return { openMenu, handleKey, inlineFor, layer, runAction, hasOpenLayer, conversationOpen: !!conversation, conversationRef };
 };

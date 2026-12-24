@@ -36,10 +36,15 @@ import {
   isReply,
   landingScroll,
   lastTurn,
+  offsetOf,
   PANEL_MAX_ITEMS,
+  readingPlace,
+  ReadingPlace,
+  rowIdOf,
   toolRunSummary,
   trimOldest,
 } from './session-panel/panel-view';
+import { readPanelSetting } from './session-panel/panel-layout';
 import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
@@ -85,6 +90,19 @@ export interface ConversationPanelHost {
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
   /** The scrolling element, for the keys that scroll it from the list. */
   scrollerRef: MutableRefObject<HTMLDivElement | null>;
+  /** Where ⌘O was read when it handed over to the panel; taken once. */
+  placeRef: MutableRefObject<ReadingPlace | null>;
+}
+
+/** The open ⌘O view, for the key that moves it to the side panel. */
+export interface ConversationHandle {
+  target: ConversationTarget;
+  place: () => ReadingPlace | null;
+  sending: () => boolean;
+  hasDraft: () => boolean;
+  /** Say something in the view itself: it covers the switcher's own notices. */
+  notify: (message: string) => void;
+  close: () => void;
 }
 
 /** A jump stops reading earlier pages after this many (a runaway guard). */
@@ -419,7 +437,11 @@ export const SessionConversation: FC<{
   target: ConversationTarget;
   onClose: () => void;
   panel?: ConversationPanelHost;
-}> = ({ target, onClose, panel }) => {
+  /** Filled while the ⌘O view is open. */
+  handleRef?: MutableRefObject<ConversationHandle | null>;
+  /** ⌘O's button for the side panel. */
+  onToPanel?: () => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -465,9 +487,7 @@ export const SessionConversation: FC<{
   // before the first paint: a jump after it would show on every step.
   const landPending = useRef(false);
   const landedAt = useRef(-1);
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (!landPending.current || loadState !== 'ready' || !el) return;
+  const land = (el: HTMLDivElement) => {
     landPending.current = false;
     const { promptId, replyId } = lastTurn(items);
     const topOf = (id: string | null): number | null => {
@@ -481,8 +501,41 @@ export const SessionConversation: FC<{
       replyTop: topOf(replyId),
       working: !!panelRef.current?.working,
     });
+  };
+  // Bumped after each read back for a jump or a place: a read the tail poll
+  // kept out (it holds the same busy flag) changes nothing else, and would
+  // stall it.
+  const [jumpTick, setJumpTick] = useState(0);
+  const jumpPages = useRef(0);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!landPending.current || loadState !== 'ready' || !el) return;
+    const placeRef = panelRef.current?.placeRef;
+    const place = placeRef?.current?.sessionId === target.sessionId ? placeRef.current : null;
+    if (!place) land(el);
+    else if (place.atEnd) {
+      landPending.current = false;
+      scrollToBottom();
+    } else {
+      const from = offsetOf(place.itemId);
+      if (cursor.current.start > from && !atStart && jumpPages.current < MAX_JUMP_PAGES) {
+        void readBackFor((start) => start <= from).then((read) => {
+          setTimeout(() => alive.current && setJumpTick((t) => t + 1), read ? 0 : 50);
+        });
+        return;
+      }
+      const node = el.querySelector(`[data-conv-item="${CSS.escape(rowIdOf(items, place.itemId))}"]`);
+      if (!node) land(el);
+      else {
+        landPending.current = false;
+        stickToBottom.current = false;
+        const box = node.getBoundingClientRect();
+        el.scrollTop += box.top - el.getBoundingClientRect().top + place.above * box.height;
+      }
+    }
+    if (placeRef) placeRef.current = null;
     landedAt.current = el.scrollTop;
-  }, [items, loadState]);
+  }, [items, loadState, jumpTick]);
   // Replies that arrived below what is on screen (panel only).
   const [newBelow, setNewBelow] = useState(0);
 
@@ -648,10 +701,6 @@ export const SessionConversation: FC<{
   // The target was before everything the jump could load: nothing to jump to.
   const [jumpMissed, setJumpMissed] = useState(false);
   const jumpDone = useRef(false);
-  const jumpPages = useRef(0);
-  // Bumped after each read for the jump: a read the tail poll kept out
-  // (it holds the same busy flag) changes nothing else, and would stall it.
-  const [jumpTick, setJumpTick] = useState(0);
   /**
    * Read earlier pages until `reached` says so, and render them ONCE: a
    * page at a time re-rendered the whole growing list per page, and reached
@@ -824,6 +873,7 @@ export const SessionConversation: FC<{
         return (
           <Fragment key={row.id}>
             <div
+              data-conv-item={row.id}
               role="button"
               tabIndex={-1}
               onClick={() => setOpen((o) => ({ ...o, [row.id]: !o[row.id] }))}
@@ -838,6 +888,38 @@ export const SessionConversation: FC<{
         );
       })
     : items.map(rowOf);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  // Only while the panel exists (Settings → Sessions → Side panel).
+  const [hasPanel] = useState(() => !inPanel && !!onToPanel && readPanelSetting(window.localStorage));
+  useEffect(() => {
+    if (!handleRef) return;
+    handleRef.current = {
+      target,
+      place: () => {
+        const el = listRef.current;
+        if (!el || loadState !== 'ready') return null;
+        const boxes = Array.from(el.querySelectorAll<HTMLElement>('[data-conv-item]'), (n) => {
+          const { top, height } = n.getBoundingClientRect();
+          return { id: n.dataset.convItem!, top, height };
+        });
+        return readingPlace(target.sessionId, boxes, {
+          top: el.getBoundingClientRect().top,
+          belowEnd: el.scrollHeight - el.scrollTop - el.clientHeight,
+        });
+      },
+      sending: () => sending,
+      hasDraft: () => !!reply.trim(),
+      notify: setNotice,
+      close: onClose,
+    };
+  });
+  useEffect(() => () => { if (handleRef) handleRef.current = null; }, []);
 
   // The panel is a region beside the list, not a layer over it: `role=dialog`
   // would make the switcher treat it as one that owns the keyboard.
@@ -913,8 +995,16 @@ export const SessionConversation: FC<{
         </span>
         <button onClick={() => stepFind(-1)} disabled={!matches.length} style={navButton} title="Previous (⇧Enter)">↑</button>
         <button onClick={() => stepFind(1)} disabled={!matches.length} style={navButton} title="Next (Enter)">↓</button>
+        {hasPanel && (
+          <button onClick={onToPanel} style={navButton} title="Go on in the side panel, beside the list">◨ ⇧⌘P</button>
+        )}
         <button onClick={onClose} style={navButton} title="Close (Esc)">✕</button>
       </div>
+      )}
+      {notice && (
+        <div role="status" style={{ padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
+          {notice}
+        </div>
       )}
 
       {/* Tabs: only when memsaga has something for this session */}

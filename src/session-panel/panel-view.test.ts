@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TranscriptItem } from '../transcript-pages';
-import { cutPrompt, foldToolRuns, isReply, landingScroll, lastTurn, toolRunSummary, trimOldest } from './panel-view';
+import { cutPrompt, foldToolRuns, isReply, landingScroll, lastTurn, readingPlace, rowIdOf, toolRunSummary, trimOldest } from './panel-view';
 
 const text = (kind: 'user' | 'assistant', id: string): TranscriptItem => ({ kind, id, timestamp: '', text: id });
 const tool = (id: string, name = 'Bash'): TranscriptItem => ({
@@ -101,6 +101,25 @@ describe('lastTurn', () => {
     expect(lastTurn([text('user', '0:t'), text('assistant', '1:t'), tool('2:0'), interim('3:0')]).replyId).toBe('1:t');
     expect(lastTurn([text('user', '0:t'), interim('1:0'), tool('2:0')])).toEqual({ promptId: '0:t', replyId: null });
     expect([text('assistant', '1:t'), interim('2:0'), text('user', '3:t'), tool('4:0')].map(isReply)).toEqual([true, false, false, false]);
+  });
+});
+
+describe('a reading place', () => {
+  const boxes = [
+    { id: '0:0', top: -300, height: 200 },
+    { id: '9:0', top: 0, height: 400 },
+    { id: '20:0', top: 400, height: 50 },
+  ];
+
+  it('is the first item on screen and how much of it has gone by', () => {
+    expect(readingPlace('s', boxes, { top: 100, belowEnd: 900 })).toEqual({ sessionId: 's', atEnd: false, itemId: '9:0', above: 0.25 });
+    expect(readingPlace('s', boxes, { top: 400, belowEnd: 10 })).toMatchObject({ itemId: '20:0', above: 0, atEnd: true });
+    expect(readingPlace('s', [], { top: 0, belowEnd: 0 })).toBeNull();
+  });
+
+  it('inside a folded run is the run', () => {
+    const items = [text('user', '0:t'), tool('1:0'), tool('2:0'), text('assistant', '3:t'), tool('4:0')];
+    expect(['2:0', '3:t', '4:0'].map((id) => rowIdOf(items, id))).toEqual(['run:1:0', '3:t', '4:0']);
   });
 });
 
