@@ -16,6 +16,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  answerOutput,
   decisionOutput,
   HOOK_TIMEOUT_SEC,
   MAX_REQUEST_BYTES,
@@ -111,6 +112,56 @@ const startServer = async (holdMs = 10_000) => {
 };
 
 describe('the hook against a real socket', () => {
+  const QUESTION = {
+    tool_name: 'AskUserQuestion',
+    tool_input: {
+      questions: [
+        { question: '要用哪個顏色？ "a" \\ \'b\'', header: '顏色', multiSelect: false, options: [{ label: '紅', description: 'line\nbreak' }, { label: '藍' }] },
+      ],
+    },
+  };
+
+  it('passes an answer on whole: other scripts, quotes, line breaks', async () => {
+    const s = await startServer();
+    const pending = s.nextPending();
+    const run = runHook(s.sock, hookInput(QUESTION));
+    const [p] = await pending;
+    expect(p.questions).toHaveLength(1);
+    const own = '都不要，用「teal」\nit\'s $HOME `x` \\n 😀';
+    expect(s.broker.decide(p.id, p.sessionId, p.nonce, 'answer', [{ picked: [], text: own }])).toBe('applied');
+    const { out } = await run;
+    const input = JSON.parse(out).hookSpecificOutput.decision.updatedInput;
+    expect(input).toEqual({ ...QUESTION.tool_input, answers: { [QUESTION.tool_input.questions[0].question]: own } });
+  });
+
+  it('a question stopped in the pill prints the deny that ends the turn', async () => {
+    const s = await startServer();
+    const pending = s.nextPending();
+    const run = runHook(s.sock, hookInput(QUESTION));
+    const [p] = await pending;
+    s.broker.decide(p.id, p.sessionId, p.nonce, 'deny');
+    expect((await run).out).toBe(decisionOutput('deny', true) + '\n');
+  });
+
+  it('drops a changed input for any other tool, and an answer that is cut off', async () => {
+    const answer = answerOutput({ questions: [{ question: 'q' }] }, { q: 'a' });
+    const sock = path.join(tmp, 'raw.sock');
+    let line = answer;
+    const server = net.createServer((c) => c.on('data', () => c.end(`${line}\n`)));
+    await new Promise<void>((r) => server.listen(sock, () => r()));
+    try {
+      expect((await runHook(sock, hookInput(QUESTION))).out).toBe(`${answer}\n`);
+      const bash = { tool_input: { command: 'x', note: '"tool_name":"AskUserQuestion"' } };
+      expect((await runHook(sock, hookInput(bash))).out).toBe('');
+      line = answer.slice(0, -1);
+      expect((await runHook(sock, hookInput(QUESTION))).out).toBe('');
+      line = answer.replace('"questions":[', '"command":[');
+      expect((await runHook(sock, hookInput(QUESTION))).out).toBe('');
+    } finally {
+      server.close();
+    }
+  });
+
   it('prints the allow decision the pill made for this request', async () => {
     const s = await startServer();
     const run = runHook(s.sock);

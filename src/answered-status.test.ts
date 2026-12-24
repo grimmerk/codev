@@ -8,8 +8,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   ANSWER_GRACE_MS,
   AnsweredStatuses,
+  ASK_DELAY_MS,
+  ASKS_IN_TERMINAL,
   type AnsweredRegistration,
   LATE_HOOK_MS,
+  UNSEEN_MS,
 } from './answered-status';
 
 const S = 's1';
@@ -202,7 +205,7 @@ describe('looking again', () => {
     publish(asks());
     expect(view.watching).toBe(false);
     regs = [reg('waiting', 0.4)];
-    view.apply({ [S]: { status: 'working', timestamp: T } });
+    view.apply({ [S]: { status: 'idle', timestamp: T } });
     expect(view.watching).toBe(false);
   });
 
@@ -211,5 +214,84 @@ describe('looking again', () => {
     regs = [reg('busy', 6.5)];
     view.apply(hook);
     expect(hook).toEqual(asks());
+  });
+});
+
+describe('a dialog that no hook reported', () => {
+  // The hook's last word: the turn runs. Then the tool draws its own dialog.
+  const works = { [S]: { status: 'working', timestamp: T, project: 'p' } };
+
+  it('shows the session as waiting after a moment, and lets go when it is answered', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS - 1;
+    publish(works);
+    expect(view.apply(works)).toEqual(works);
+    now += 1;
+    expect(view.recheck()).toBe(true);
+    expect(view.apply(works)[S]).toEqual({ status: 'needs-attention', timestamp: T + 5, project: 'p', msg: ASKS_IN_TERMINAL });
+    regs = [reg('busy', 9)];
+    expect(view.recheck()).toBe(true);
+    expect(view.apply(works)).toEqual(works);
+  });
+
+  it('is looked for while a session works, and not while all are idle', () => {
+    regs = [reg('busy', 1)];
+    publish(works);
+    expect(view.watching).toBe(true);
+    expect(view.recheck()).toBe(false);
+    publish({ [S]: { status: 'idle', timestamp: T } });
+    expect(view.watching).toBe(false);
+    // A status file whose process is gone keeps nothing running for long.
+    regs = [];
+    publish(works);
+    now += UNSEEN_MS;
+    publish(works);
+    expect(view.watching).toBe(false);
+    publish(works);
+    expect(view.watching).toBe(false);
+  });
+
+  it('one read that finds nothing neither hides the dialog nor stops the watch', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    publish(works);
+    regs = []; // read while Claude Code rewrites the file
+    expect(view.recheck()).toBe(false);
+    expect(view.watching).toBe(true);
+    regs = [reg('busy', 8)];
+    expect(view.recheck()).toBe(true);
+    expect(view.apply(works)).toEqual(works);
+  });
+
+  it('a session that ended with its dialog open lets go', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    publish(works);
+    regs = [];
+    now += UNSEEN_MS;
+    expect(view.recheck()).toBe(true);
+    expect(view.watching).toBe(false);
+  });
+
+  it('a session whose new process is not found yet is looked at again', () => {
+    regs = [];
+    publish(works);
+    expect(view.watching).toBe(true);
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    expect(view.recheck()).toBe(true);
+  });
+
+  it('an idle session with a dialog is the user in /config: not waiting', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(60);
+    const idle = { [S]: { status: 'idle', timestamp: T } };
+    expect(view.apply(idle)).toEqual(idle);
+  });
+
+  it('leaves VS Code and Desktop sessions alone, whose field is not known to be right', () => {
+    regs = [reg('waiting', 5, { entrypoint: 'claude-vscode' })];
+    now = ms(60);
+    expect(view.apply(works)).toEqual(works);
   });
 });

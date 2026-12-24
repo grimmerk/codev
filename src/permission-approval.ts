@@ -9,8 +9,9 @@
  *    hook input as one line over a Unix socket and waits.
  *  ② `PermissionBroker.open` gives the request a fresh id and a 128-bit
  *    nonce, and the pill shows it with Allow / Deny.
- *  ③ A click comes back as (id, session, nonce, allow|deny). It is applied
- *    only to that exact pending request, once: the hook prints the decision.
+ *  ③ A click comes back as (id, session, nonce, allow|deny|answer). It is
+ *    applied only to that exact pending request, once: the hook prints the
+ *    decision. `answer` carries the choices for a question (pill-question.ts).
  *  ④ Otherwise the request ends with NO decision — the hook prints nothing
  *    and Claude Code's own prompt in the terminal decides: after
  *    HOLD_MS, when the terminal answered first (the session's status or
@@ -18,11 +19,20 @@
  *    turned off. Nothing here ever decides on its own.
  */
 
+import { buildAnswers, parseQuestions, QUESTION_TOOL, type Question } from './pill-question';
+
 /** How long the pill holds a request before handing it back to the terminal. */
 export const HOLD_MS = 110_000;
 
-/** The `timeout` written into settings.json for the hook: above HOLD_MS. */
-export const HOOK_TIMEOUT_SEC = 120;
+/**
+ * The same for a question: reading several and typing an answer takes longer
+ * than a click on Allow, and the end of the hold loses what was typed. The
+ * terminal's own dialog is open all the time, so a long hold blocks nothing.
+ */
+export const QUESTION_HOLD_MS = 600_000;
+
+/** The `timeout` written into settings.json for the hook: above both holds. */
+export const HOOK_TIMEOUT_SEC = 620;
 
 /** The longest hook input line CodeV reads; a longer one is dropped (no decision). */
 export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
@@ -72,20 +82,50 @@ export const DENY_MESSAGE = 'Denied from the CodeV notch pill.';
 
 /**
  * The line the hook prints for a decision (Claude Code's PermissionRequest
- * output). Only a plain allow or deny: no `updatedInput`, no
- * `updatedPermissions` (an "always allow" would write a permission rule; that
- * stays in the terminal), and a deny does not interrupt the turn.
+ * output). Only a plain allow or deny: no `updatedInput` (questions have
+ * their own line, `answerOutput`), no `updatedPermissions` (an "always allow"
+ * would write a permission rule; that stays in the terminal). A deny lets the
+ * turn go on with an error, unless `stopTurn`: then it ends the turn, as Esc
+ * in the terminal does.
  */
-export const decisionOutput = (behavior: Behavior): string =>
+export const decisionOutput = (behavior: Behavior, stopTurn = false): string =>
   JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PermissionRequest',
       decision:
         behavior === 'allow'
           ? { behavior: 'allow' }
-          : { behavior: 'deny', message: DENY_MESSAGE },
+          : { behavior: 'deny', message: DENY_MESSAGE, ...(stopTurn ? { interrupt: true } : {}) },
     },
   });
+
+/**
+ * The line that answers a question: the tool's own input, unchanged, plus the
+ * answers. `questions` comes first, so that the hook can tell this line by
+ * its start (ANSWER_LINE_START in permission-hook.ts).
+ */
+export const answerOutput = (
+  toolInput: Record<string, unknown>,
+  answers: Record<string, string>,
+): string => {
+  // Answers or notes the model wrote into its own call are not the user's.
+  const { questions, answers: _a, annotations: _n, ...rest } = toolInput;
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PermissionRequest',
+      decision: { behavior: 'allow', updatedInput: { questions, ...rest, answers } },
+    },
+  });
+};
+
+/**
+ * Tools whose prompt a plain `allow` does not answer (measured on 2.1.358:
+ * the terminal goes on asking, and the card came back). The card offers no
+ * Allow for them, and the broker refuses one.
+ */
+const NO_PLAIN_ALLOW: readonly string[] = [QUESTION_TOOL, 'ExitPlanMode'];
+
+export const canPlainAllow = (toolName: string): boolean => !NO_PLAIN_ALLOW.includes(toolName);
 
 // --- what the pill shows of a request ---
 
@@ -282,7 +322,15 @@ const completeRecords = (text: string): any[] => {
 /** Why a request ended without a decision from the pill. */
 export type EndReason = 'timeout' | 'answered-elsewhere' | 'hook-gone' | 'turned-off';
 
-export type DecideResult = 'applied' | 'no-such-request' | 'wrong-session' | 'wrong-nonce';
+export type DecideResult =
+  | 'applied'
+  | 'no-such-request'
+  | 'wrong-session'
+  | 'wrong-nonce'
+  /** Not a complete, valid answer to this request's questions; it stays pending. */
+  | 'bad-answer'
+  /** A plain allow would not answer this tool's prompt; it stays pending. */
+  | 'cannot-allow';
 
 export interface PendingRequest {
   id: string;
@@ -300,9 +348,17 @@ export interface PendingView {
   toolName: string;
   cwd: string;
   preview: InputPreview;
+  /** False: the card has no Allow (see canPlainAllow). */
+  canAllow: boolean;
+  /** An AskUserQuestion the card can answer; null for anything else. */
+  questions: Question[] | null;
   startedMs: number;
   expiresMs: number;
 }
+
+/** The questions of a request the pill can answer, or null. */
+const questionsOf = (r: HookRequest): Question[] | null =>
+  r.toolName === QUESTION_TOOL ? parseQuestions(r.toolInput) : null;
 
 export interface BrokerDeps {
   now: () => number;
@@ -339,7 +395,7 @@ export class PermissionBroker {
    */
   open(request: HookRequest, respond: (line: string | null) => void): PendingRequest {
     const now = this.deps.now();
-    const hold = this.deps.holdMs ?? HOLD_MS;
+    const hold = this.deps.holdMs ?? (request.toolName === QUESTION_TOOL ? QUESTION_HOLD_MS : HOLD_MS);
     let id = this.deps.randomHex();
     while (this.pending.has(id)) id = this.deps.randomHex();
     const req: PendingRequest = {
@@ -357,18 +413,40 @@ export class PermissionBroker {
   }
 
   /**
-   * A click on Allow or Deny. Applied only when `id` is pending now, belongs
-   * to `sessionId`, and `nonce` is the one issued for it; then the request is
-   * gone, so the same decision cannot be applied twice.
+   * A click on Allow, Deny or, on a question, Send (`answer`, with the
+   * choices). Applied only when `id` is pending now, belongs to `sessionId`,
+   * and `nonce` is the one issued for it; then the request is gone, so the
+   * same decision cannot be applied twice.
    */
-  decide(id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown): DecideResult {
-    if (behavior !== 'allow' && behavior !== 'deny') return 'no-such-request';
+  decide(
+    id: unknown,
+    sessionId: unknown,
+    nonce: unknown,
+    behavior: unknown,
+    choices?: unknown,
+  ): DecideResult {
+    if (behavior !== 'allow' && behavior !== 'deny' && behavior !== 'answer') return 'no-such-request';
     const p = typeof id === 'string' ? this.pending.get(id) : undefined;
     if (!p) return 'no-such-request';
     if (p.request.sessionId !== sessionId) return 'wrong-session';
     if (!sameSecret(p.nonce, nonce as string)) return 'wrong-nonce';
+    const { toolName, toolInput } = p.request;
+    let line: string;
+    if (behavior === 'answer') {
+      const questions = questionsOf(p.request);
+      const answers = questions && buildAnswers(questions, choices);
+      if (!answers) return 'bad-answer';
+      line = answerOutput(toolInput, answers);
+    } else if (behavior === 'allow') {
+      if (!canPlainAllow(toolName)) return 'cannot-allow';
+      line = decisionOutput('allow');
+    } else {
+      // Esc on a question stops the turn; without that the model goes on
+      // with an error where it wanted an answer, and may ask again.
+      line = decisionOutput('deny', toolName === QUESTION_TOOL);
+    }
     this.remove(id as string);
-    p.respond(decisionOutput(behavior));
+    p.respond(line);
     this.changed();
     return 'applied';
   }
@@ -418,6 +496,8 @@ export class PermissionBroker {
         toolName: p.request.toolName,
         cwd: p.request.cwd,
         preview: inputPreview(p.request.toolName, p.request.toolInput),
+        canAllow: canPlainAllow(p.request.toolName),
+        questions: questionsOf(p.request),
         startedMs: p.startedMs,
         expiresMs: p.expiresMs,
       }));
