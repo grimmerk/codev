@@ -3742,7 +3742,7 @@ const resumeWithPromptUnguarded = async (
   terminalApp: string,
   terminalMode: string,
   runInCodev?: (command: string) => Promise<boolean>,
-): Promise<{ ok: boolean; via: string; message: string; killed?: boolean }> => {
+): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true; killed?: boolean }> => {
   const via = `resume:${terminalApp}`;
   if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
     return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
@@ -3799,7 +3799,7 @@ const resumeWithPromptUnguarded = async (
     const killed = (err as { killed?: unknown } | null)?.killed === true;
     // A tab that opened late still has to find the script; it removes itself.
     if (!killed) cleanup();
-    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed };
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, killed, ...(killed ? { maybeDelivered: true as const } : {}) };
   }
   return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };
@@ -3807,7 +3807,7 @@ const resumeWithPromptUnguarded = async (
 /** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */
 export const resumeSessionWithPrompt = async (
   ...args: Parameters<typeof resumeWithPromptUnguarded>
-): Promise<{ ok: boolean; via: string; message: string }> => {
+): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true }> => {
   const [sessionId] = args;
   if (!resumeGuard.claim(sessionId)) {
     return { ok: false, via: 'error', message: `${RESUME_OPENING_MESSAGE} Nothing was sent: send again when it runs.` };

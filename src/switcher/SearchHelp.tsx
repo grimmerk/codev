@@ -100,7 +100,7 @@ export const SearchHelp = (props: SearchHelpProps) => {
           ['⌥R', 'reply here, also while searching or filtering'],
           ['⌘I', 'details (Space marks lines, Enter copies them, ⌘A copies all)'],
           ['⌘→', 'details under the row'],
-          ['⌥X', 'in a saved list: tick / untick it for ▶ open'],
+          ['⌥X', 'reply to several: tick it; in a saved list: tick it for ▶ open'],
           ['⌘D', 'pin'],
           ['⌘G', 'pin to group / move'],
           ['⇧⌘D', 'hide'],

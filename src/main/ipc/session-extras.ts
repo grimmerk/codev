@@ -14,31 +14,37 @@ import {
   loadSessionEnrichment,
   refreshSessionPreview,
 } from '../../claude-session-utility';
-import { deliverReply } from '../../session-reply';
+import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
 import { loadProjectBranches } from '../project-branches';
 
 export const registerSessionExtrasIpc = (): void => {
-  ipcMain.handle('deliver-reply', async (_event, target: unknown, text: unknown) => {
-    if (!target || typeof target !== 'object') {
-      return { ok: false, via: 'error', message: 'No session.' };
-    }
+  const replyTargetOf = (target: unknown): ReplyTarget | null => {
+    if (!target || typeof target !== 'object') return null;
     const t = target as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
     const project = str(t.project);
-    return deliverReply(
-      {
-        sessionId: str(t.sessionId) ?? '',
-        // The resume path embeds it in launch commands (see isSafeLaunchPath).
-        project: project && isSafeLaunchPath(project) ? project : undefined,
-        accountLabel: str(t.accountLabel),
-        // The state the person confirmed (a confirmKey), never a bare `true`.
-        confirmBusy: str(t.confirmBusy),
-        resumeIfNotRunning: t.resumeIfNotRunning === true,
-      },
-      typeof text === 'string' ? text : '',
-    );
-  });
+    return {
+      sessionId: str(t.sessionId) ?? '',
+      // The resume path embeds it in launch commands (see isSafeLaunchPath).
+      project: project && isSafeLaunchPath(project) ? project : undefined,
+      accountLabel: str(t.accountLabel),
+      // The state the person confirmed (a confirmKey), never a bare `true`.
+      confirmBusy: str(t.confirmBusy),
+      resumeIfNotRunning: t.resumeIfNotRunning === true,
+    };
+  };
+  // The same target, checked the same way: what a reply would meet, and the reply.
+  for (const [channel, act] of [
+    ['deliver-reply', deliverReply],
+    ['preview-reply', previewReply],
+  ] as const) {
+    ipcMain.handle(channel, async (_event, target: unknown, text: unknown) => {
+      const t = replyTargetOf(target);
+      if (!t) return { ok: false, via: 'error', message: 'No session.' };
+      return act(t, typeof text === 'string' ? text : '');
+    });
+  }
 
   ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
     const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);

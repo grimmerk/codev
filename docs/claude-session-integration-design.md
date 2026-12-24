@@ -620,6 +620,24 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 | Rex ✅ | `ps` + parent tree (its server owns the terminals) | The pane in the process's `REX_BLOCK`, nothing else | Rex's CLI: new tab, then the command typed into it | Going to a tab needs Rex's *Remote Control* setting, unless Rex shows one session with one tab |
 | Custom | — | — | User command template / clipboard | — |
 
+### One reply to several sessions
+
+`src/multi-reply/`: `multi-reply.ts` (pure), `use-multi-reply.ts` (state), `MultiReplyBar.tsx`.
+
+```
+ write ─► Review ─► one line per session ─► Send to N ─► one result per session
+```
+
+- **One way to send.** Every text goes through `deliverReply` (`src/session-reply.ts`), one session after another: two pastes at once would share the terminal app's scripting. Its checks run again for each at that moment.
+- **The review asks the same code.** `previewReply` is the same function, stopped before its first write; it types, sends and starts nothing. What only the terminal app can say (no tab has that tty) shows in the result.
+- **A question is answered per session.** A line that needs confirming starts unticked, and its tick confirms exactly the state shown (`confirmKey`). If that changed, the session gets nothing and its result says so.
+- **A session at a prompt never gets it.** The confirmation names the state, not the prompt; with others sent first minutes may pass, and the text could answer a different one. Nor does one whose state is not known (the Session Status hooks are off, say): it may be at a prompt. The reply to a single session still asks for both.
+- **The account decides** when two accounts run a session with the same id; without one, nothing is sent.
+- **Sending has its own key, `⌘↩`, and the bar never takes the focus.** The review comes back a moment later, when the person may be typing elsewhere: a focused button would take the next Space.
+- **A command says so.** Text that starts with `/` or `!` runs in each session; the review names it once, above the lines.
+- **A changed text or receiver ends the review.** `Send to N` exists only for the text and the sessions on screen.
+- **No second delivery.** `ReplyResult.maybeDelivered` marks a failure after which the text may be there (pasted without its Enter, handed over and not seen, a write that did not answer). Such a session is `?` and leaves the receivers; only those marked not sent are offered again. A resume says "resuming", not "sent": CodeV opened the tab, and Claude Code may still refuse there. The text is kept unless everybody has it.
+
 ### Same-CWD Session Matching
 
 When multiple sessions share the same project path, there are two separate concerns: **detection** (purple dot on correct item) and **switch** (jumping to correct tab).

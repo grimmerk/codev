@@ -263,6 +263,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
+  previewReply: (target: unknown, text: string) =>
+    ipcRenderer.invoke('preview-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),
   memsagaDiff: (sessionId: string, sha: string) =>
     ipcRenderer.invoke('memsaga-diff', sessionId, sha),

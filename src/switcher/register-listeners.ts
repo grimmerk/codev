@@ -431,7 +431,7 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
   document.addEventListener(
     'pointerdown',
     (e) => {
-      if ((e.target as HTMLElement | null)?.closest?.('[data-session-panel]')) panelPressedAt = Date.now();
+      if ((e.target as HTMLElement | null)?.closest?.('[data-session-panel], [data-multi-reply]')) panelPressedAt = Date.now();
     },
     true,
   );
@@ -502,7 +502,7 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
       // An empty box keeps the focus only when it was just clicked: left
       // focused from earlier, it would take the next search, and Enter would
       // send that to a session.
-      const box = document.activeElement?.closest('[data-session-panel] textarea') as HTMLTextAreaElement | null;
+      const box = document.activeElement?.closest('[data-session-panel] textarea, [data-multi-reply] textarea') as HTMLTextAreaElement | null;
       if (box && (box.value || Date.now() - panelPressedAt < 1000)) return;
       if (window.getSelection()?.anchorNode?.parentElement?.closest('[data-session-panel]') && window.getSelection()?.toString()) return;
       refocusRespectingLayers();
