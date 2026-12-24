@@ -46,7 +46,16 @@ Measured with Claude Code 2.1.358, in a test project with a stub command:
 | Paths such as `@~/git/` or `@/etc` | Completed by Claude Code itself |
 | A command that does not exist | No files at all are offered: see [Limits](#7-limits) |
 
-Claude Code has a **session mention of its own**: typing the start of the name of a session that runs on this machine under the same account shows `@"name"  message session`, and that row then replaces the menu. It hands Claude the address to send a message to, and nothing about the session's content. It does not cover other accounts, sessions that are not running, or words from the middle of a name. When it takes the menu, `@s:` reaches CodeV's rows.
+Claude Code has a **session mention of its own**: typing the start of the name of a session that runs on this machine under the same account shows `@"name"  message session`, and that row then replaces the menu. It hands Claude the address to send a message to, and nothing about the session's content. When it takes the menu, `@s:` reaches CodeV's rows.
+
+| | Claude Code's `message session` | CodeV's rows |
+| --- | --- | --- |
+| Sessions | running, on this machine, same account | every account, running or not |
+| Found by | the start of the name | any words of the title, the folder, the start of the id |
+| Claude gets | a name it can send a message to | title, id, folder, state, last prompt, last reply, how to read on |
+| Good for | "ask `@"billing fix"` whether it is done" | "do it as decided in `@…/billing fix · ab12cd34.md`" |
+
+For a session called `odin 12`: `@odin` gives Claude Code's row when it runs under the same account, else CodeV's rows; `@s:odin` and `@"odin 1` give CodeV's in every case. The two rows cannot be taken for each other: one reads `@"odin 12"   message session`, the other is a file path.
 
 ## 3. Files: as good as the built-in menu
 
@@ -76,14 +85,19 @@ Title, full id, account, folder, running or not, transcript path, the last promp
 
 ## 6. Speed
 
-Time of one query from start to exit, on an M-series Mac in use, median of 7 or 8 runs:
+Time of one query from start to exit with the app binary as Node, on an M-series Mac in normal use (load average about 7), median of 7 or 8 runs:
 
-| Repository | App binary as Node | Plain Node |
+| Repository | Query | Time |
 | --- | --- | --- |
-| 383 files | 77 to 82 ms | 34 to 37 ms |
-| 50,000 files (made up) | 91 to 123 ms; 217 ms for an empty query | not measured |
+| 383 files | empty, `code`, `src/cl`, `s:` | 77 to 82 ms (plain Node: 34 to 37 ms) |
+| 50,000 files (made up, short paths) | `bill`, `billingtoken`, `se/lo` | 91 to 123 ms |
+| the same | empty | 217 ms |
 
 In the prompt, from the key to a settled menu: 0.13 to 0.22 s with the command and 0.05 to 0.20 s with the built-in menu.
+
+Most of it is the start of the program: an empty script takes 262 ms of processor time on the same Mac under heavy load, a query 294 to 314 ms in the small repository and 315 to 469 ms in the large one. So on a very busy Mac (load average 40), `@` takes as long as any program needs to start, 0.6 s and more, while the built-in menu runs inside Claude Code.
+
+Ranking alone, on long paths (`packages/module-1/src/components/feature-1/some-name-1.test.tsx`): 10 to 71 ms for 50,000 of them, 17 to 294 ms for 100,000.
 
 Two things keep it there: `codev-suggest.js` loads a fraction of what `codev-session.js` does, and what is slow is in the refresh.
 
