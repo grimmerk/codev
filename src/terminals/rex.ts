@@ -7,7 +7,7 @@
  *  session's process ──ps──► REX_BLOCK, REX_SERVER
  *        │
  *        ├─ does that process run below the pane's own program? no ► stop
- *        ├─ switch ► focus <block> ► app client on this Mac ► session.select
+ *        ├─ switch ► focus <block> ► app client on this Mac ► session.select (Remote Control)
  *        │                             └ none: open the app, wait for it
  *        │                           ► bring the app to the front
  *        └─ reply ─► send, send-key
@@ -119,7 +119,20 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
       }
       if (!app) return false;
     }
-    await call(server, ['-C', app.clientId, 'do', 'session.select', `session_id=${session}`]);
+    try {
+      await call(server, ['-C', app.clientId, 'do', 'session.select', `session_id=${session}`]);
+    } catch (err) {
+      // Refused while the app's "Remote Control" setting is off. An app that is
+      // attached to this one session has nothing else to show, and `focus` has
+      // already chosen the pane; with more sessions it could show another one.
+      // One that was just opened may not have said yet which it shows.
+      let now: RexApp | null = app;
+      for (let i = 0; i < 5 && now && !now.sessions.length; i++) {
+        await deps.sleep(APP_POLL_MS);
+        now = await localApp(server);
+      }
+      if (now?.sessions.length !== 1 || now.sessions[0] !== session) throw err;
+    }
     await deps.openApp();
     return true;
   };

@@ -63,7 +63,7 @@ describe("Rex's answers", () => {
         { client_id: 'client:no-pid', info: { kind: 'app', platform: 'macos' } },
       ],
     });
-    expect(appsOfClients(json)).toEqual([{ clientId: APP, pid: 700 }]);
+    expect(appsOfClients(json)).toEqual([{ clientId: APP, pid: 700, sessions: [] }]);
   });
 
   it("a program is in a pane when it runs below the pane's own program", () => {
@@ -192,6 +192,20 @@ describe('switchTo', () => {
     expect(w.calls[4]).toBe('OPEN');
     expect(w.calls.slice(-2)).toEqual([SELECT, 'OPEN']);
     expect(w.clock).toBeLessThan(2000);
+  });
+
+  it("with the app's Remote Control off: enough when the app shows this session only", async () => {
+    const refused = new Error('Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.');
+    const attached = (...session_ids: string[]) => JSON.stringify({ clients: [{ ...client(APP), session_ids }] });
+    const go = async (ids: string[]) => {
+      const { deps, w } = fake({ [SELECT.split(' session_id')[0]]: refused, 'client ls': attached(...ids) });
+      return { r: await createRexTerminal(deps).switchTo(4242), opened: w.calls.includes('OPEN'), focused: w.calls.includes(`focus ${BLOCK}`) };
+    };
+    expect(await go([SESSION])).toEqual({ r: { kind: 'switched' }, opened: true, focused: true });
+    // Several, another one, or not known: it could show the wrong session, so the banner.
+    for (const ids of [[SESSION, SESSION_2], [SESSION_2], []]) {
+      expect(await go(ids)).toMatchObject({ r: { kind: 'missed', message: expect.stringMatching(/Turn on Remote Control/) }, opened: false });
+    }
   });
 
   it('says so when the app never connects', async () => {

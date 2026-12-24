@@ -199,6 +199,11 @@ export const GeneralTab = ({
           </select>
         </div>
       )}
+      {sessionTerminalApp === 'rex' && (
+        <div data-rex-note style={{ padding: '0 16px 6px 28px', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
+          Opens a new tab in the session Rex shows. To bring the right tab forward when Rex shows several sessions, turn on Remote Control in Rex: Settings → General.
+        </div>
+      )}
       <div style={{ ...rowStyle, gap: '6px' }}>
         <span style={labelStyle}>IDE <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>(projects)</span></span>
         <select

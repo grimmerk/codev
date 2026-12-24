@@ -71,10 +71,11 @@ const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 /** `rex block inspect <block> --json` → the session that holds it. */
 export const sessionOfInspect = (json: string): string | null => str(parse(json)?.session_id);
 
-/** A connected Rex app: its id, and the process that connected. */
+/** A connected Rex app: its id, the process that connected, and the sessions it is attached to. */
 export interface RexApp {
   clientId: string;
   pid: number;
+  sessions: string[];
 }
 
 /**
@@ -87,7 +88,7 @@ export const appsOfClients = (json: string): RexApp[] =>
     const clientId = str(c?.client_id);
     const pid = c?.principal?.pid;
     return clientId && c?.info?.kind === 'app' && c?.info?.platform === 'macos' && Number.isInteger(pid) && pid > 1
-      ? [{ clientId, pid }]
+      ? [{ clientId, pid, sessions: list(c.session_ids).flatMap((s) => str(s) ?? []) }]
       : [];
   });
 
