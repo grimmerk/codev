@@ -153,6 +153,15 @@ describe('opening', () => {
     expect(m.calls).toEqual([`launch /w CODEX_HOME='/h/.codex' command codex resume ${id(1)}`]);
   });
 
+  it('looks again once it may start: what it read first can be old', async () => {
+    let reads = 0;
+    const stopped = { asked: true, threads: [] as any[], held: [] as string[], unread: [] as string[] };
+    const open = { asked: true, threads: [loaded], held: [id(1)], unread: [] as string[] };
+    const late = make({ running: async () => new Map([[home.home, reads++ ? open : stopped]]) });
+    expect(await late.open()).toBe('switched');
+    expect(late.calls).toEqual(['switch 5']);
+  });
+
   it('is started once: the guard is asked only when it would start', async () => {
     const asked: string[] = [];
     const no = { mayLaunch: (x: string) => { asked.push(x); return false; } };

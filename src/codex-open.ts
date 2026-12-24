@@ -169,6 +169,34 @@ export const listCodexRows = async (
   };
 };
 
+const UNKNOWN_STATE = 'Could not find out whether that Codex session is running, so nothing was opened. Try again.';
+
+/** To the tab of a thread that is open, or why not. */
+const goToOpen = async (
+  s: CodexSession,
+  h: CodexHome,
+  reachable: boolean,
+  running: Map<string, RunningThreads>,
+  deps: Pick<CodexTabDeps, 'tuis' | 'switchTo'>,
+): Promise<'switched' | string> => {
+  const tuis = await deps.tuis();
+  const tui = pickCodexTui(
+    { sessionId: s.sessionId, home: real(h.home), project: real(s.project) },
+    tuis,
+    {
+      threads: (running.get(h.home)?.threads ?? []).map((t) => ({ ...t, cwd: real(t.cwd) })),
+      unread: running.get(h.home)?.unread ?? [],
+    },
+  );
+  const switched = tui && (await deps.switchTo(tui.pid, s.project));
+  if (switched === 'switched') return 'switched';
+  if (typeof switched === 'object' && switched) return switched.message;
+  if (!tui && reachable && !tuis.some((t) => couldShow(t, s.sessionId, real(h.home), real(s.project)))) {
+    return 'CodeV finds no Codex tab that shows that session. If you have just closed it: Codex keeps it open for about a minute, so try again then.';
+  }
+  return `That Codex session is open ${tui ? `on ${tui.tty}, but its tab could not be reached` : 'somewhere, and CodeV cannot tell in which tab'}; nothing was opened, because Codex allows it only once.`;
+};
+
 /**
  * Opens one thread: `switched` to its tab; `opened` in a new one; `maybe`,
  * when the terminal answered too late and has said so itself (a tab may be
@@ -185,24 +213,9 @@ export const openCodexThread = async (
   const s: CodexSession | undefined = listing.sessions.find((x) => x.sessionId === sessionId);
   if (!s) return listing.warnings[0] ? `${listing.warnings[0]}; nothing was opened.` : 'Codex does not list that session any more.';
   const state = runningStateOf(s, running);
-  if (state.state === 'unknown') return 'Could not find out whether that Codex session is running, so nothing was opened. Try again.';
+  if (state.state === 'unknown') return UNKNOWN_STATE;
   if (state.state === 'running') {
-    const tuis = await deps.tuis();
-    const tui = pickCodexTui(
-      { sessionId: s.sessionId, home: real(h.home), project: real(s.project) },
-      tuis,
-      {
-        threads: (running.get(h.home)?.threads ?? []).map((t) => ({ ...t, cwd: real(t.cwd) })),
-        unread: running.get(h.home)?.unread ?? [],
-      },
-    );
-    const switched = tui && (await deps.switchTo(tui.pid, s.project));
-    if (switched === 'switched') return 'switched';
-    if (typeof switched === 'object' && switched) return switched.message;
-    if (!tui && state.reachable && !tuis.some((t) => couldShow(t, s.sessionId, real(h.home), real(s.project)))) {
-      return 'CodeV finds no Codex tab that shows that session. If you have just closed it: Codex keeps it open for about a minute, so try again then.';
-    }
-    return `That Codex session is open ${tui ? `on ${tui.tty}, but its tab could not be reached` : 'somewhere, and CodeV cannot tell in which tab'}; nothing was opened, because Codex allows it only once.`;
+    return goToOpen(s, h, state.reachable, running, deps);
   }
   if (!s.rolloutPath) return "That Codex session's transcript is gone, so it cannot be resumed.";
   const command = codexResumeCommand({ ...s, project: '' });
@@ -212,6 +225,11 @@ export const openCodexThread = async (
     return `The folder of that Codex session no longer exists (${s.project || 'unknown'}).`;
   }
   if (!deps.mayLaunch(s.sessionId)) return 'That Codex session was opened a moment ago; its tab may still be starting.';
+  // What was read above may be old by now: asked again, with the claim in hand.
+  const now = await deps.running([h]);
+  const latest = runningStateOf(s, now);
+  if (latest.state === 'running') return goToOpen(s, h, latest.reachable, now, deps);
+  if (latest.state === 'unknown') return UNKNOWN_STATE;
   try {
     await deps.launch(command, s.project);
     return 'opened';

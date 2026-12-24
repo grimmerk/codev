@@ -8,7 +8,7 @@ vi.mock('../../claude-session-utility', () => ({ isSafeLaunchPath: () => true, r
 vi.mock('../../codex-open', () => ({ listCodexRows: async () => ({ rows: [], warnings: [] }), readCodexTuis: async () => [], openCodexThread: async (id: string, _home: string, deps: { mayLaunch: (id: string) => boolean }) => (h.live ? 'switched' : deps.mayLaunch(id) ? (h.opens++, h.answer()) : 'a moment ago') }));
 vi.mock('../../switch-notice', () => ({ noteSwitchNotice: (m: string) => h.notices.push(m) }));
 
-import { VIEWER_OPEN_MS } from '../../background-session';
+import { SEEN_MS, VIEWER_OPEN_MS } from '../../background-session';
 import { registerCodexSessionsIpc } from './codex-sessions';
 
 const open = () => h.on['open-codex-session'](null, 'thread', '/h/.codex');
@@ -37,6 +37,15 @@ describe('open-codex-session', () => {
     h.notices = [];
     await open();
     expect([h.opens, h.notices]).toEqual([2, []]);
+  });
+
+  it('one that turned out to be open leaves no claim behind', async () => {
+    h.answer = async () => 'switched'; // found open after the guard was claimed
+    await open();
+    h.answer = async () => 'opened';
+    vi.advanceTimersByTime(SEEN_MS);
+    await open();
+    expect(h.opens).toBe(2);
   });
 
   it('two at the same time start one', async () => {

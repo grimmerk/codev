@@ -61,8 +61,10 @@ export const registerCodexSessionsIpc = (): void => {
       return;
     }
     // Seen open: a call that read "stopped" before that must still find the claim.
-    if (problem === 'switched') opens.seen(key);
-    else if (mine) opens.release(key);
+    if (problem === 'switched') {
+      if (mine) opens.launched(key); // there was no launch after all
+      opens.seen(key);
+    } else if (mine) opens.release(key);
     if (problem !== 'switched') noteSwitchNotice(problem, { late: true });
   });
 };
