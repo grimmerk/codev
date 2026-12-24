@@ -165,6 +165,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSessionAutoBackupEnabled: () => ipcRenderer.invoke('get-session-auto-backup-enabled'),
   setSessionAutoBackupEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
+  getSessionNames: () => ipcRenderer.invoke('get-session-names'),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
@@ -249,12 +250,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
-  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
-    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string, view?: 'panel') =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel, view),
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
-  transcriptTail: (file: string, after: number) =>
-    ipcRenderer.invoke('transcript-tail', file, after),
+  transcriptTail: (file: string, after: number, maxGap?: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),

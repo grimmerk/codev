@@ -99,6 +99,8 @@ export interface TranscriptPage {
   end: number;
   /** Nothing earlier is left. */
   atStart: boolean;
+  /** The model of the newest reply read, when one was. */
+  model?: string;
 }
 
 export interface TranscriptTail {
@@ -108,6 +110,10 @@ export interface TranscriptTail {
   end: number;
   /** The file is now shorter than `after`: it was replaced; reload from the end. */
   reset: boolean;
+  /** More than `maxGap` was appended: nothing was read; ask for the last page. */
+  gap?: true;
+  /** The model of the newest reply read, when one was. */
+  model?: string;
 }
 
 /** Longer lines are not parsed (see rule 3). */
@@ -196,6 +202,14 @@ const resultText = (content: unknown): string => {
     .join('\n');
 };
 
+/** What one line gives a page. */
+interface LineItems {
+  items: TranscriptItem[];
+  results: Record<string, ToolResultInfo>;
+  /** Set on a reply that names its model. */
+  model?: string;
+}
+
 /**
  * Everything one parsed record contributes: items in order, and tool
  * results keyed by the call they answer. Pure. `offset` makes the ids.
@@ -203,10 +217,11 @@ const resultText = (content: unknown): string => {
 export const itemsFromRecord = (
   record: unknown,
   offset: number,
-): { items: TranscriptItem[]; results: Record<string, ToolResultInfo> } => {
+): LineItems => {
   const items: TranscriptItem[] = [];
   const results: Record<string, ToolResultInfo> = {};
   if (!record || typeof record !== 'object') return { items, results };
+  const r = record as Record<string, any>;
   const timestamp = timeOfRecord(record);
   piecesOfRecord(record).forEach((p, i) => {
     const at = { id: `${offset}:${i}`, timestamp };
@@ -267,7 +282,11 @@ export const itemsFromRecord = (
         break;
     }
   });
-  return { items, results };
+  const model = r.type === 'assistant' && !r.isSidechain ? r.message?.model : undefined;
+  // `<synthetic>`: a message Claude Code wrote itself (an API error).
+  return typeof model === 'string' && model && !model.startsWith('<')
+    ? { items, results, model }
+    : { items, results };
 };
 
 /**
@@ -308,7 +327,7 @@ const itemsFromLine = (
   offset: number,
   length: number,
   clipped: boolean,
-): { items: TranscriptItem[]; results: Record<string, ToolResultInfo> } => {
+): LineItems => {
   if (clipped) return itemsFromOversizedHead(line.toString('utf-8'), length, offset);
   const text = line.toString('utf-8');
   if (!mayHavePieces(text)) {
@@ -470,8 +489,25 @@ export interface PageOptions {
   maxItems?: number;
   /** …or this many bytes were scanned, whichever comes first. */
   maxBytes?: number;
+  /**
+   * Stop as soon as one of the person's prompts is in the page and it has
+   * this many items; `maxItems` and `maxBytes` still end it. A turn can hold
+   * hundreds of tool calls, so a fixed count often misses its prompt.
+   */
+  untilPrompt?: number;
   chunkBytes?: number;
 }
+
+/**
+ * The first page of the side panel (src/session-panel): the last turn from
+ * its prompt on, within a budget that keeps a step down the list quick on
+ * transcripts of hundreds of MB.
+ */
+export const PANEL_PAGE: PageOptions = {
+  untilPrompt: 20,
+  maxItems: 200,
+  maxBytes: 4 * 1024 * 1024,
+};
 
 /** One page of the conversation, read backwards (see the module comment). */
 export const readTranscriptPage = (file: string, opts: PageOptions = {}): TranscriptPage => {
@@ -489,6 +525,8 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
     const results: Record<string, ToolResultInfo> = {};
     let count = 0;
     let oldest = end;
+    let sawPrompt = false;
+    let model: string | undefined;
     const start = scanBackwardFrom(
       fd,
       end,
@@ -498,18 +536,23 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
         if (got.items.length) {
           groups.push(got.items);
           count += got.items.length;
+          // A message sent while the turn ran is inside it, not its start.
+          if (got.items.some((i) => i.kind === 'user' && !i.midTurn)) sawPrompt = true;
         }
+        if (!model) model = got.model;
         // Read backwards, so a later read of the same call never overwrites.
         for (const [id, res] of Object.entries(got.results)) {
           if (!(id in results)) results[id] = res;
         }
+        if (opts.untilPrompt !== undefined && sawPrompt && count >= opts.untilPrompt) return true;
         return count >= maxItems || end - lineStart >= maxBytes;
       },
       chunkBytes,
     );
     const items = groups.reverse().flat();
     const from = Math.min(start, oldest);
-    return { items, results, start: from, end, atStart: from === 0 };
+    const page: TranscriptPage = { items, results, start: from, end, atStart: from === 0 };
+    return model ? { ...page, model } : page;
   } finally {
     fs.closeSync(fd);
   }
@@ -524,13 +567,16 @@ export const readTranscriptTail = (
   file: string,
   after: number,
   chunkBytes = CHUNK,
+  maxGap = Infinity,
 ): TranscriptTail => {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
     if (size < after) return { items: [], results: {}, end: after, reset: true };
+    if (size - after > maxGap) return { items: [], results: {}, end: after, reset: true, gap: true };
     const items: TranscriptItem[] = [];
     const results: Record<string, ToolResultInfo> = {};
+    let model: string | undefined;
     const end = scanForwardFrom(
       fd,
       after,
@@ -539,10 +585,11 @@ export const readTranscriptTail = (
         const got = itemsFromLine(line, lineStart, length, clipped);
         items.push(...got.items);
         Object.assign(results, got.results);
+        model = got.model ?? model;
       },
       chunkBytes,
     );
-    return { items, results, end, reset: false };
+    return { items, results, end, reset: false, ...(model ? { model } : {}) };
   } finally {
     fs.closeSync(fd);
   }

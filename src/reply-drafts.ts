@@ -35,3 +35,19 @@ export const createDraftStore = (max = 50): DraftStore => {
 };
 
 export const replyDrafts = createDraftStore();
+
+/**
+ * Replies on their way, by session. A box can go away while its reply is
+ * being sent (a background session takes up to a minute) and another one open
+ * for the same session, whose draft is still that text: it joins the reply
+ * here, instead of offering it to be sent again.
+ */
+export interface SendInFlight<Result> {
+  text: string;
+  /** Never rejects; null when the request failed. */
+  done: Promise<Result | null>;
+  /** Boxes that joined it and are still open. */
+  joined: number;
+}
+
+export const sendsInFlight = new Map<string, SendInFlight<unknown>>();

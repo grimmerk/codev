@@ -44,6 +44,7 @@ export const SessionRow = (props: SessionRowProps) => {
     liveBySession,
     openSessionRowModified,
     openSessionRowByClick,
+    selectRowForPanel,
     selectedSessionIndex,
     hoverSelectRow,
     checklist,
@@ -62,6 +63,7 @@ export const SessionRow = (props: SessionRowProps) => {
       onClick={(e) => {
         // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
         if (e.metaKey) openSessionRowModified(session, 'click');
+        else if (selectRowForPanel && e.detail < 2) selectRowForPanel(index);
         else openSessionRowByClick(session);
       }}
       style={{

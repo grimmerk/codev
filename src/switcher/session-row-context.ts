@@ -27,6 +27,8 @@ export interface SessionRowContext {
   liveBySession: Record<string, LiveRowInfo>;
   openSessionRowModified: (s: any, via: 'enter' | 'click') => void;
   openSessionRowByClick: (session: any) => void;
+  /** Set while the side panel shows: a click selects the row, a double-click opens it. */
+  selectRowForPanel?: (index: number) => void;
   selectedSessionIndex: number;
   hoverSelectRow: (
     e: { clientX: number; clientY: number },

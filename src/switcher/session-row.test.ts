@@ -90,6 +90,19 @@ describe('SessionRow', () => {
     expect(rowContext.openSessionRowByClick).toHaveBeenCalledTimes(1);
   });
 
+  it('with the side panel, a click shows and a double-click opens', () => {
+    const selectRowForPanel = vi.fn();
+    const rowContext = ctx({ selectRowForPanel });
+    const { onClick } = SessionRow({ session: row(), index: 3, rowContext }).props;
+    onClick({ metaKey: false, detail: 1 });
+    expect(selectRowForPanel).toHaveBeenCalledWith(3);
+    expect(rowContext.openSessionRowByClick).not.toHaveBeenCalled();
+    onClick({ metaKey: false, detail: 2 });
+    expect(rowContext.openSessionRowByClick).toHaveBeenCalledTimes(1);
+    onClick({ metaKey: true, detail: 1 });
+    expect(rowContext.openSessionRowModified).toHaveBeenCalledTimes(1);
+  });
+
   it('the tick box ticks and does not open the row', () => {
     const rowContext = ctx({
       checklist: {

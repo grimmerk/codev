@@ -85,6 +85,8 @@ import { TooltipLayer } from './switcher/TooltipLayer';
 import type {
   SwitcherMode,
 } from './switcher/types';
+import { SessionPanel } from './session-panel/SessionPanel';
+import { useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
@@ -126,6 +128,7 @@ import {
   useSessionMarksActions,
   useSessionMarksSync,
 } from './switcher/use-session-marks';
+import { useLiveNames } from './switcher/use-live-names';
 import { useLiveScopeState, useLiveScope } from './switcher/use-live-scope';
 import {
   useSessionListsState,
@@ -185,6 +188,10 @@ document.head.appendChild(styleElement);
 
 /** Caution it will be invoked twice due to <React.StrictMode> !! */
 let loadTimes = 0;
+
+const revealRow = (index: number) => {
+  setTimeout(() => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+};
 
 function SwitcherApp() {
   const optionPress = useRef(false);
@@ -327,6 +334,7 @@ function SwitcherApp() {
     archivedSessions,
     applyEnrichment,
   } = useSessionEnrichment();
+  useLiveNames({ active: mode === 'sessions', applyEnrichment });
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
   const {
     sessionStatuses,
@@ -500,6 +508,9 @@ function SwitcherApp() {
   const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  const keepPanelSessionRef = useRef<() => boolean>(() => false);
+  // ⇧⌘P in the ⌘O view: on to the side panel.
+  const conversationToPanelRef = useRef<() => void>(() => undefined);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
   const identityUi = useSessionIdentityUi({
@@ -512,6 +523,7 @@ function SwitcherApp() {
       ...backgroundMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
+    onToPanel: () => conversationToPanelRef.current(),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -749,6 +761,55 @@ function SwitcherApp() {
     setSelectedSessionIndex,
     waitingKey,
   });
+  // The side panel (src/session-panel): off by default, and then no more than
+  // this state. While it shows, rows are selected by ↑↓ and clicks only.
+  const sessionPanel = useSessionPanel<ListViewSession>({
+    onSessionsTab: mode === 'sessions',
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId]),
+    keysBlocked: () => layerOwnsKeyboard(),
+    searchBoxRef: sessionSearchRef,
+    conversationRef: identityUi.conversationRef,
+    rowFor: (t) =>
+      allSessions.find((s) => s.sessionId === t.sessionId) ??
+      ({
+        sessionId: t.sessionId,
+        project: t.project,
+        projectName: t.project.split('/').pop() ?? '',
+        accountLabel: t.accountLabel,
+        firstUserMessage: t.title ?? '',
+      } as ListViewSession),
+    reveal: revealRow,
+    notify: flashBanner,
+  });
+  conversationToPanelRef.current = sessionPanel.takeConversation;
+  keepPanelSessionRef.current = sessionPanel.keepSession;
+  // `r` and "Reply here": the panel's reply box when it is there, so one
+  // session never has two boxes for the same draft.
+  const replyHere = (target: IdentityTarget) => {
+    if (!sessionPanel.visible) {
+      setQuickReply(target);
+      return;
+    }
+    // Its row may have changed its key, or left the list while the menu was open.
+    const byKey = displayedSessions.findIndex((s) => sessionRowKey(s) === target.rowKey);
+    const index = byKey >= 0 ? byKey : displayedSessions.findIndex((s) => s.sessionId === target.sessionId && !s.__liveOrphan);
+    if (index >= 0) {
+      keyboardIndexRef.current = index;
+      setSelectedSessionIndex(index);
+    } else if (sessionPanel.row?.sessionId !== target.sessionId) {
+      // The box on screen is another session's.
+      flashBanner('That session is not in the list now — clear the search or the scope to reply to it');
+      return;
+    }
+    sessionPanel.requestReply();
+  };
+  useEffect(() => {
+    if (sessionPanel.visible) setQuickReply(null);
+  }, [sessionPanel.visible]);
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -758,7 +819,8 @@ function SwitcherApp() {
   const previewOpenFor = (session: any, index: number) =>
     showsPreviewLines({
       density: rowDensity,
-      keyboardSelected: index === expandedIndex,
+      // The panel shows more of that row than its preview lines do.
+      keyboardSelected: index === expandedIndex && !sessionPanel.visible,
       waiting: waitingIdSet.has(session.sessionId),
     });
   const toggleWaitingScope = () =>
@@ -1028,6 +1090,7 @@ function SwitcherApp() {
       setActiveIDEFolders,
       setMinorsExpanded,
       clearSessionSearchOnShowRef,
+      keepPanelSessionRef,
       setSessionSearchValue,
       scheduleDeepSearch,
       setSelectedSessionIndex,
@@ -1122,6 +1185,12 @@ function SwitcherApp() {
     setSessions(applySearchFilter(allSessions, val));
     setSelectedSessionIndex(selectionAfterReset(val));
   };
+  const selectRowForPanel = sessionPanel.visible
+    ? (index: number) => {
+        keyboardIndexRef.current = index;
+        setSelectedSessionIndex(index);
+      }
+    : undefined;
   const { openSessionRow, openSessionRowModified, openSessionRowByClick } =
     createRowActions({
       terminalGoneMenuItemsRef,
@@ -1131,7 +1200,7 @@ function SwitcherApp() {
       refreshLiveReport,
       fetchClaudeSessions,
       quickReplyMenuItemsRef,
-      setQuickReply,
+      replyHere,
       backgroundMenuItemsRef,
       showSessionRef,
       displayedSessions,
@@ -1144,6 +1213,7 @@ function SwitcherApp() {
       expiredSessions,
       clearSessionSearchOnShowRef,
       backgroundPidOf,
+      selectRowForPanel,
     });
   const {
     palette,
@@ -1212,6 +1282,7 @@ function SwitcherApp() {
     setSessionSearchText,
     flashBanner,
     setSearchHelpOpen,
+    toggleSidePanel: sessionPanel.toggleFromPalette,
   });
 
   const rowContext: SessionRowContext = {
@@ -1221,8 +1292,10 @@ function SwitcherApp() {
     liveBySession,
     openSessionRowModified,
     openSessionRowByClick,
+    selectRowForPanel,
     selectedSessionIndex,
-    hoverSelectRow,
+    // Crossing the list to reach the side panel must not change what it shows.
+    hoverSelectRow: sessionPanel.visible ? () => undefined : hoverSelectRow,
     checklist,
     toggleMemberTick,
     isFullTextSearch,
@@ -1300,6 +1373,8 @@ function SwitcherApp() {
     focusOpenLayer,
     keyboardIndexRef,
     setQuickReply,
+    replyHere,
+    sessionPanel,
     checklist,
     toggleMemberTick,
     quickReply,
@@ -1450,6 +1525,7 @@ function SwitcherApp() {
               pinnedOnlyActive={pinnedOnlyActive}
               displayedSessions={displayedSessions}
               sessions={sessions}
+              sessionPanel={sessionPanel}
             />
           </div>
           {searchHelpOpen && (
@@ -1464,6 +1540,10 @@ function SwitcherApp() {
             pinsUndo={pinsUndo}
             undoUnpinAll={undoUnpinAll}
           />
+          {/* `contents` without the panel: this box is then not there at all.
+              Always the same element, so the list keeps its scroll position
+              when the panel comes and goes. */}
+          <div style={sessionPanel.visible ? { display: 'flex', flex: 1, minHeight: 0 } : { display: 'contents' }}>
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
@@ -1620,6 +1700,57 @@ function SwitcherApp() {
                 </div>
               )}
             </>)}
+          </div>
+          {sessionPanel.visible && (
+            <SessionPanel
+              width={sessionPanel.width}
+              onWidth={sessionPanel.setWidth}
+              target={identityTargetOf(sessionPanel.row, customTitles, expiredSessions, liveBySession)}
+              info={
+                sessionPanel.row && {
+                  title:
+                    customTitles[sessionPanel.row.sessionId] ||
+                    sessionPanel.row.__listMember?.title ||
+                    sessionPanel.row.firstUserMessage ||
+                    sessionPanel.row.projectName ||
+                    sessionPanel.row.sessionId,
+                  projectName: sessionPanel.row.projectName,
+                  accountLabel: isMultiAccountUI
+                    ? sessionPanel.row.accountLabel ?? sessionPanel.row.__listMember?.accountLabel
+                    : undefined,
+                  branch: branches[sessionPanel.row.sessionId] || sessionPanel.row.__listMember?.branch,
+                  pr: prLinks[sessionPanel.row.sessionId],
+                  status: sessionStatuses[sessionPanel.row.sessionId] ?? '',
+                  running: !!(sessionPanel.row.isActive || liveBySession[sessionPanel.row.sessionId]),
+                  background: backgroundPidOf(sessionPanel.row) !== undefined,
+                  lastPrompt: sessionPanel.row.lastUserMessage,
+                }
+              }
+              held={sessionPanel.held}
+              covered={identityUi.conversationOpen}
+              replyRequest={sessionPanel.replyRequest}
+              onReplyFocused={sessionPanel.replyFocused}
+              onEngaged={sessionPanel.engage}
+              focusList={refocusRespectingLayers}
+              onOpenFull={(target) => identityUi.runAction('conversation', target)}
+              onOpenSession={() => openSessionRow(sessionPanel.row)}
+              onHide={sessionPanel.toggle}
+              onShowSession={(sessionId) => {
+                const index = displayedSessions.findIndex((s) => s.sessionId === sessionId && !s.__liveOrphan);
+                if (index < 0) {
+                  flashBanner('That session is not in the list now — clear the search or the scope to see it');
+                  return;
+                }
+                keyboardIndexRef.current = index;
+                setSelectedSessionIndex(index);
+                revealRow(index);
+              }}
+              undelivered={sessionPanel.undelivered}
+              setUndelivered={sessionPanel.setUndelivered}
+              scrollerRef={sessionPanel.scrollerRef}
+              placeRef={sessionPanel.placeRef}
+            />
+          )}
           </div>
           {/* Always-visible fold bar (outside the scroll area) while minors
               are expanded — collapsing never depends on scroll position. */}

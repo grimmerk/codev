@@ -18,6 +18,8 @@ import {
   SCOPE_CHIP_STYLE,
 } from './styles';
 import type { LiveReport } from './types';
+import { SessionPanelButton } from '../session-panel/SessionPanel';
+import type { SessionPanelState } from '../session-panel/use-session-panel';
 
 /** What SessionScopeChips reads from one render of SwitcherApp. */
 export interface SessionScopeChipsProps {
@@ -50,6 +52,10 @@ export interface SessionScopeChipsProps {
   pinnedOnlyActive: boolean;
   displayedSessions: ListViewSession[];
   sessions: ListViewSession[];
+  sessionPanel: Pick<
+    SessionPanelState<ListViewSession>,
+    'enabled' | 'visible' | 'tooNarrow' | 'toggle'
+  >;
 }
 
 /** Siblings of the search box in one row, hence the fragment. */
@@ -84,6 +90,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     pinnedOnlyActive,
     displayedSessions,
     sessions,
+    sessionPanel,
   } = props;
 
   return (
@@ -265,6 +272,13 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
       >
         🗂 {sessionLists.length}
       </span>
+      {sessionPanel.enabled && (
+        <SessionPanelButton
+          visible={sessionPanel.visible}
+          tooNarrow={sessionPanel.tooNarrow}
+          onToggle={sessionPanel.toggle}
+        />
+      )}
       {/* Tabular digits: a count that changes while typing does not
           nudge the search box. */}
       {/* The count is the one item here that may shrink: at the 640px

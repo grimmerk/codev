@@ -344,6 +344,8 @@ interface IElectronAPI {
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
+  /** What each registered session is called now, by session id. */
+  getSessionNames: () => Promise<import('./live-names').SessionNames>;
   getLiveSessions: () => Promise<{
     live: {
       pid: number;
@@ -506,12 +508,14 @@ interface IElectronAPI {
   /**
    * Conversation view (⌘O): the last page of a session's transcript, and the
    * path to pass back to `transcriptEarlier` / `transcriptTail`. `path` null:
-   * no transcript was found. Null: the lookup failed.
+   * no transcript was found. Null: the lookup failed. `view: 'panel'` reads
+   * the last turn only (the Sessions side panel, src/session-panel).
    */
   transcriptOpen: (
     sessionId: string,
     project: string,
     accountLabel?: string,
+    view?: 'panel',
   ) => Promise<{
     path: string | null;
     page: import('./transcript-pages').TranscriptPage | null;
@@ -527,6 +531,7 @@ interface IElectronAPI {
   transcriptTail: (
     file: string,
     after: number,
+    maxGap?: number,
   ) => Promise<import('./transcript-pages').TranscriptTail | null>;
   /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
   deliverReply: (

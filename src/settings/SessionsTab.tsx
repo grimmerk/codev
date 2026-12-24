@@ -5,6 +5,7 @@
  * Split out of PopupDefaultExample (src/popup.tsx) by
  * scripts/split/split-component.ts (docs/refactor-split-plan.md).
  */
+import { SessionPanelSetting } from '../session-panel/SessionPanelSetting';
 import { UserPromptPreview } from '../session-preview';
 import { hookHealthView } from '../status-hook-health-view';
 import { ROW_DENSITY_EVENT, ROW_DENSITY_KEY, RowDensity } from '../row-density';
@@ -107,6 +108,7 @@ export const SessionsTab = ({
           <option value="live">Running sessions only</option>
         </select>
       </div>
+      <SessionPanelSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
         Session Preview — the lines under each row's title
       </div>

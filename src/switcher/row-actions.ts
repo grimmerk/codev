@@ -30,7 +30,8 @@ export interface CreateRowActionsContext {
   quickReplyMenuItemsRef: MutableRefObject<
     (target: IdentityTarget) => MenuItem[]
   >;
-  setQuickReply: Dispatch<SetStateAction<IdentityTarget | null>>;
+  /** Opens a reply box for the row: under it, or the side panel's. */
+  replyHere: (target: IdentityTarget) => void;
   backgroundMenuItemsRef: MutableRefObject<
     (target: IdentityTarget) => MenuItem[]
   >;
@@ -53,6 +54,8 @@ export interface CreateRowActionsContext {
   expiredSessions: Record<string, true>;
   clearSessionSearchOnShowRef: MutableRefObject<boolean>;
   backgroundPidOf: (s: any) => number | undefined;
+  /** With the side panel: selects a row as the person's choice, so the panel stays on it. */
+  selectRowForPanel?: (index: number) => void;
 }
 
 /** Called in each render: it hands the menu items to the refs the menu reads, and returns the openers. */
@@ -65,7 +68,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
     refreshLiveReport,
     fetchClaudeSessions,
     quickReplyMenuItemsRef,
-    setQuickReply,
+    replyHere,
     backgroundMenuItemsRef,
     showSessionRef,
     displayedSessions,
@@ -78,6 +81,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
     expiredSessions,
     clearSessionSearchOnShowRef,
     backgroundPidOf,
+    selectRowForPanel,
   } = ctx;
 
   // A session whose terminal is gone (#94): one item per such process of
@@ -133,7 +137,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
     target.expired
       ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => setQuickReply(target) }];
+      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) }];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,
@@ -159,7 +163,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
       );
       return false;
     }
-    setSelectedSessionIndex(index);
+    (selectRowForPanel ?? setSelectedSessionIndex)(index);
     setTimeout(
       () => document.querySelector(`[data-session-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }),
       0,
