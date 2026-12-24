@@ -3,8 +3,21 @@
  * and whether the pointer is over the pill. Text only, never markup — titles
  * and the program's line come from transcripts and terminals.
  */
-import { createHoverReport, type PillView, waitedFor } from './notch-pill';
+import { createHoverReport, type PillView, topLine, waitedFor } from './notch-pill';
 import type { RequestCard } from './notch-pill-window';
+import {
+  buildAnswers,
+  type Choice,
+  currentRequest,
+  foldedAfter,
+  MAX_ANSWER_TEXT,
+  noChoice,
+  pickOption,
+  type Question,
+  QUESTION_TOOL,
+  stepRequest,
+  typeText,
+} from './pill-question';
 
 const hit = document.getElementById('hit') as HTMLDivElement;
 const pill = document.getElementById('pill') as HTMLDivElement;
@@ -28,83 +41,263 @@ const remaining = (expiresMs: number): string => {
 };
 
 /**
- * The oldest pending permission request as a card: whose, which tool, the
- * input (shortening always said), Allow / Deny / Open. One card at a time;
- * the rest are counted. Text only — the input is the model's.
+ * One pending request as a card, built once and kept while the request waits:
+ * main republishes every few seconds, and a redraw must not lose the choices,
+ * the text being typed, the keyboard or the scroll position. Text only — the
+ * input is the model's.
  */
-/** The card's input scroll, kept across redraws of the same request. */
-let scrolled: { id: string; top: number } | null = null;
+interface Card {
+  root: HTMLElement;
+  /** What changes while the card stays: its place among the others. */
+  update: () => void;
+}
+const built = new Map<string, Card>();
+/** The request on screen, and the order (oldest first) it was chosen from. */
+let current: string | null = null;
+let order: string[] = [];
+let folded = false;
 
-const drawCards = (): void => {
-  const oldInput = cards.querySelector('.input') as HTMLElement | null;
-  if (oldInput && scrolled) scrolled.top = oldInput.scrollTop;
-  cards.replaceChildren();
-  const r = requests[0];
-  if (!r) return;
-  const card = el('div', 'card');
-  const head = el('div', 'head');
-  head.append(el('span', 'who', r.title), el('span', 'tool', r.toolName));
-  const left = el('span', 'left', remaining(r.expiresMs));
-  left.title = 'Then the terminal prompt decides';
-  head.append(left);
+const button = (cls: string, text: string, title = ''): HTMLButtonElement => {
+  const b = el('button', cls, text) as HTMLButtonElement;
+  if (title) b.title = title;
+  return b;
+};
+
+/** The input of a permission request: what is approved, with every cut said. */
+const permissionBody = (r: RequestCard): HTMLElement[] => {
+  const out: HTMLElement[] = [];
   const summary = el('div', 'summary', r.preview.summary);
   summary.title = r.preview.summary;
-  card.append(head, summary);
-  if (r.preview.lines.length > 0) card.append(el('pre', 'input', r.preview.lines.join('\n')));
+  out.push(summary);
+  if (r.preview.lines.length > 0) out.push(el('pre', 'input', r.preview.lines.join('\n')));
   const notes: string[] = [];
   if (r.preview.hiddenLines > 0) {
     notes.push(`… ${r.preview.hiddenLines} more line${r.preview.hiddenLines === 1 ? '' : 's'} not shown`);
   }
   if (r.preview.clipped) notes.push('long lines shortened (…)');
   if (notes.length) {
-    card.append(el('div', 'note', notes.join(' · ') + " — the session's own prompt shows all of it"));
+    out.push(el('div', 'note', notes.join(' · ') + " — the session's own prompt shows all of it"));
   }
+  if (!r.canAllow) out.push(el('div', 'note', 'This one can only be answered in the session: Open'));
+  return out;
+};
+
+/** The questions with their options and an own-text field; `changed` after every choice. */
+const questionBody = (
+  questions: Question[],
+  choices: Choice[],
+  changed: () => void,
+  send: () => void,
+): HTMLElement => {
+  const box = el('div', 'questions');
+  questions.forEach((q, n) => {
+    const block = el('div', 'question');
+    const line = el('div', 'ask');
+    if (q.header) line.append(el('span', 'chip', q.header));
+    line.append(document.createTextNode(q.question));
+    block.append(line);
+    if (q.multiSelect) block.append(el('div', 'note', 'Choose one or more'));
+    const rows = q.options.map((o, i) => {
+      const row = el('div', 'option');
+      row.setAttribute('role', q.multiSelect ? 'checkbox' : 'radio');
+      const words = el('div', 'words');
+      words.append(el('div', 'label', o.label));
+      if (o.description) words.append(el('div', 'description', o.description));
+      row.append(el('span', 'mark'), words);
+      row.addEventListener('click', () => {
+        choices[n] = pickOption(q, choices[n], i);
+        sync();
+      });
+      block.append(row);
+      return row;
+    });
+    const own = document.createElement('textarea');
+    own.className = 'own';
+    own.rows = 1;
+    own.maxLength = MAX_ANSWER_TEXT;
+    own.placeholder = q.multiSelect ? 'Other: add your own text' : 'Other: type your own answer';
+    own.title = '⌘↩ sends, Esc gives the keyboard back';
+    // The pill never takes the keyboard by itself: only this click does.
+    own.addEventListener('mousedown', () => window.electronAPI.notchPill.setKeyboard(true));
+    own.addEventListener('input', () => {
+      choices[n] = typeText(q, choices[n], own.value);
+      sync();
+    });
+    own.addEventListener('keydown', (e) => {
+      if (e.isComposing) return; // an input method is still choosing characters
+      if (e.key === 'Escape') {
+        own.blur();
+        window.electronAPI.notchPill.setKeyboard(false);
+      } else if (e.key === 'Enter' && e.metaKey) {
+        e.preventDefault();
+        send();
+      }
+    });
+    block.append(own);
+    if (q.hasPreviews) block.append(el('div', 'note', 'Its options have previews: Open shows them'));
+    const sync = () => {
+      rows.forEach((row, i) => {
+        const on = choices[n].picked.includes(i);
+        row.classList.toggle('on', on);
+        row.setAttribute('aria-checked', String(on));
+        (row.firstChild as HTMLElement).textContent = q.multiSelect ? (on ? '☑' : '☐') : on ? '◉' : '○';
+      });
+      if (own.value !== choices[n].text) own.value = choices[n].text;
+      own.classList.toggle('on', choices[n].text.trim() !== '');
+      own.style.height = 'auto';
+      if (own.scrollHeight > 0) own.style.height = `${Math.min(own.scrollHeight + 2, 90)}px`;
+      changed();
+    };
+    sync();
+    box.append(block);
+  });
+  return box;
+};
+
+const buildCard = (r: RequestCard): Card => {
+  const root = el('div', 'card');
+  const head = el('div', 'head');
+  const left = el('span', 'left');
+  left.title = 'Then only the terminal prompt is left';
+  const place = el('span', 'place');
+  const nav = el('span', 'nav');
+  const step = (by: 1 | -1) => (e: Event) => {
+    e.stopPropagation();
+    current = stepRequest(order, current, by);
+    draw();
+  };
+  const prev = button('step', '‹', 'The request before this one');
+  const next = button('step', '›', 'The next request');
+  prev.addEventListener('click', step(-1));
+  next.addEventListener('click', step(1));
+  nav.append(prev, place, next);
+  nav.title = 'Requests waiting, oldest first';
+  head.append(el('span', 'who', r.title), el('span', 'tool', r.questions ? 'question' : r.toolName), nav, left);
+
   const actions = el('div', 'actions');
-  const open = el('button', 'open', 'Open') as HTMLButtonElement;
-  open.title =
-    'Switch to the session; its prompt stays open. A background session with no viewer: opens one in a new terminal tab';
+  const open = button(
+    'open',
+    'Open',
+    'Switch to the session; its prompt stays open. A background session with no viewer: opens one in a new terminal tab',
+  );
   open.addEventListener('click', (e) => {
     e.stopPropagation();
     window.electronAPI.notchPill.openRequest(r.sessionId);
   });
-  const deny = el('button', 'deny', 'Deny') as HTMLButtonElement;
-  const allow = el('button', 'allow', 'Allow') as HTMLButtonElement;
-  const send = (behavior: 'allow' | 'deny') => (e: Event) => {
-    e.stopPropagation();
-    deny.disabled = true;
-    allow.disabled = true;
-    window.electronAPI.notchPill.decide(r.id, r.sessionId, r.nonce, behavior);
+  const isQuestion = r.toolName === QUESTION_TOOL;
+  const deny = isQuestion
+    ? button('deny', 'Stop', 'Like Esc in the terminal: the question goes away and the session stops and waits for you')
+    : button('deny', 'Deny', 'The session is told no, and goes on');
+  const buttons = [deny];
+  let sent = false;
+  let ready = true;
+  const refresh = () => {
+    deny.disabled = sent;
+    for (const b of buttons.slice(1)) b.disabled = sent || !ready;
   };
-  deny.addEventListener('click', send('deny'));
-  allow.addEventListener('click', send('allow'));
-  actions.append(open, el('span', 'spacer'), deny, allow);
-  card.append(actions);
-  if (requests.length > 1) {
-    card.append(el('div', 'note', `+${requests.length - 1} more waiting`));
+  const decide = (behavior: 'allow' | 'deny' | 'answer', choices?: Choice[]) => {
+    if (sent || (behavior !== 'deny' && !ready)) return;
+    sent = true;
+    refresh();
+    window.electronAPI.notchPill.decide(r.id, r.sessionId, r.nonce, behavior, choices);
+  };
+  deny.addEventListener('click', (e) => {
+    e.stopPropagation();
+    decide('deny');
+  });
+  actions.append(open, el('span', 'spacer'), deny);
+
+  const body: HTMLElement[] = [];
+  if (r.questions) {
+    const questions = r.questions;
+    const choices = questions.map(noChoice);
+    const answer = () => decide('answer', choices);
+    const go = button('allow', 'Send', 'Send your answer to the session');
+    go.addEventListener('click', (e) => {
+      e.stopPropagation();
+      answer();
+    });
+    buttons.push(go);
+    actions.append(go);
+    body.push(
+      questionBody(
+        questions,
+        choices,
+        () => {
+          // The same rule main applies to what arrives.
+          ready = buildAnswers(questions, choices) !== null;
+          refresh();
+        },
+        answer,
+      ),
+    );
+  } else {
+    body.push(...permissionBody(r));
+    if (r.canAllow) {
+      const allow = button('allow', 'Allow');
+      allow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        decide('allow');
+      });
+      buttons.push(allow);
+      actions.append(allow);
+    }
   }
-  cards.append(card);
-  // The window republishes on its recheck: keep the reader's place in the
-  // same request; a different request starts at the top.
-  const input = card.querySelector('.input') as HTMLElement | null;
-  if (scrolled?.id === r.id && input) input.scrollTop = scrolled.top;
-  else scrolled = { id: r.id, top: 0 };
+  root.append(head, ...body, actions);
+  return {
+    root,
+    update: () => {
+      // Republished although it was decided: main did not take it.
+      sent = false;
+      refresh();
+      left.textContent = remaining(r.expiresMs);
+      nav.classList.toggle('many', order.length > 1);
+      place.textContent = `${order.indexOf(r.id) + 1} of ${order.length}`;
+    },
+  };
+};
+
+const drawCards = (): void => {
+  const ids = requests.map((r) => r.id);
+  current = currentRequest(order, current, ids);
+  folded = foldedAfter(folded, order, ids);
+  order = ids;
+  for (const id of [...built.keys()]) if (!ids.includes(id)) built.delete(id);
+  const r = folded ? undefined : requests.find((x) => x.id === current);
+  if (!r) {
+    cards.replaceChildren();
+    return;
+  }
+  let card = built.get(r.id);
+  if (!card) {
+    card = buildCard(r);
+    built.set(r.id, card);
+  }
+  card.update();
+  // Taking the card out and putting it back would lose the keyboard and the scroll.
+  if (cards.firstChild !== card.root) cards.replaceChildren(card.root);
 };
 
 const hover = createHoverReport((over) => window.electronAPI.notchPill.setInteractive(over));
 
 const draw = (): void => {
-  if (!view.visible && requests.length === 0) hover.hidden();
-  hit.classList.toggle('visible', view.visible || requests.length > 0);
-  pill.classList.toggle('visible', view.visible);
-  hit.classList.toggle('has-cards', requests.length > 0);
+  const asking = requests.length > 0;
+  if (!view.visible && !asking) hover.hidden();
+  drawCards();
+  const label = topLine(view.label, requests);
+  hit.classList.toggle('visible', view.visible || asking);
+  pill.classList.toggle('visible', label !== '');
+  hit.classList.toggle('has-cards', asking);
   pill.replaceChildren();
   list.replaceChildren();
-  drawCards();
+  if (label) {
+    // "● 2 need you · title": the dot blinks, the rest is plain text.
+    const [dot, ...rest] = Array.from(label);
+    pill.append(el('span', 'dot', dot), document.createTextNode(rest.join('')));
+    if (asking) pill.append(el('span', 'fold', folded ? ' ▸' : ' ▾'));
+    pill.title = asking ? `${label} — click to ${folded ? 'show' : 'fold away'} the request` : label;
+  }
   if (!view.visible) return;
-  // "● 2 need you · title": the dot blinks, the rest is plain text.
-  const [dot, ...rest] = Array.from(view.label);
-  pill.append(el('span', 'dot', dot), document.createTextNode(rest.join('')));
-  pill.title = view.label;
   const now = Date.now();
   for (const item of view.items) {
     const row = el('div', 'row');
@@ -122,11 +315,31 @@ const draw = (): void => {
   if (view.more > 0) list.append(el('div', 'more', `+${view.more} more`));
 };
 
-// The pill itself switches to the newest waiting session.
+// The pill itself switches to the newest waiting session; while a request
+// waits it folds the card away and back instead (the card has Open).
 pill.addEventListener('click', () => {
+  if (requests.length > 0) {
+    folded = !folded;
+    if (folded) window.electronAPI.notchPill.setKeyboard(false);
+    draw();
+    return;
+  }
   const first = view.items[0];
   if (first) window.electronAPI.notchPill.open(first.sessionId);
 });
+
+// A click beside the text field gives the keyboard back. On the finished
+// click, not on the field's `blur` (at mouse down): giving it back takes the
+// window off screen for a moment, and the click on Send would be lost.
+document.addEventListener(
+  'click',
+  () => {
+    if (!(document.activeElement instanceof HTMLTextAreaElement)) {
+      window.electronAPI.notchPill.setKeyboard(false);
+    }
+  },
+  true,
+);
 
 // The window ignores the mouse except over the pill and its list; main
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
@@ -150,7 +363,8 @@ const syncCountdown = (): void => {
   if (requests.length > 0 && !countdown) {
     countdown = setInterval(() => {
       const left = cards.querySelector('.left');
-      if (left && requests[0]) left.textContent = remaining(requests[0].expiresMs);
+      const shown = requests.find((r) => r.id === current);
+      if (left && shown) left.textContent = remaining(shown.expiresMs);
     }, 1000);
   } else if (requests.length === 0 && countdown) {
     clearInterval(countdown);

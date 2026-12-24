@@ -5,10 +5,15 @@
  * destroyed when it is turned off. It is shown (without taking focus) while
  * at least one running session needs the user, and hidden otherwise.
  *
- * - It never takes focus: `focusable: false`, `type: 'panel'` (a
+ * - It never takes focus by itself: `focusable: false`, `type: 'panel'` (a
  *   non-activating NSPanel) and `showInactive()`. Clicking it switches to a
  *   session without bringing CodeV forward — on macOS 27 only with the native
  *   help of `pill-no-activate.ts` (electron/electron#53889).
+ * - One exception, by the user's click: the own-text field of a question
+ *   needs the keyboard. `setKeyboard(true)` then makes the panel the key
+ *   window; the app in front stays the active one (a panel can be key
+ *   without its app being active), and gets the keyboard back when the text
+ *   is sent, on Esc, on a click anywhere else, and whenever the card goes.
  * - It is not a window you can reach: no Dock or ⌘-Tab entry (a panel),
  *   `hiddenInMissionControl`, on every Space.
  * - It shows over full-screen apps too (`visibleOnFullScreen`): a full-screen
@@ -41,7 +46,7 @@ import {
  * The window lets the mouse through except over the pill, so its size
  * costs nothing where it is empty.
  */
-export const PILL_WINDOW_SIZE = { width: 460, height: 440 };
+export const PILL_WINDOW_SIZE = { width: 460, height: 540 };
 
 /** A permission request as the pill's card shows it (T2). */
 export interface RequestCard extends PendingView {
@@ -79,8 +84,8 @@ export interface NotchPillDeps {
    * alone (pill-no-activate.ts). Called before each time the pill is shown.
    */
   preventActivation?: (handle: Buffer) => boolean;
-  /** Allow / Deny on a request card (T2); the broker checks id, session and nonce. */
-  decide?: (id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown) => void;
+  /** Allow / Deny / an answer on a request card (T2); the broker checks all of it. */
+  decide?: (id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown, choices?: unknown) => void;
 }
 
 export class NotchPill {
@@ -92,6 +97,8 @@ export class NotchPill {
   private requestsSeq = 0;
   /** How many cards the window last drew (with `view.visible`: is it up). */
   private shownRequests = 0;
+  /** The panel has the keyboard, for the own-text field of a question. */
+  private keyboard = false;
   private recheck: ReturnType<typeof setInterval> | null = null;
   private refreshing = false;
   private refreshAgain = false;
@@ -159,12 +166,42 @@ export class NotchPill {
         : pillTitle(p.sessionId, [p.cwd ? path.basename(p.cwd) : '']);
       return { ...p, title };
     });
+    // The question that was being typed into may be gone.
+    if (!this.requests.some((r) => r.questions)) this.setKeyboard(false);
     this.render(this.view);
   }
 
-  /** A card's Allow or Deny. */
-  decide(id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown): void {
-    this.deps.decide?.(id, sessionId, nonce, behavior);
+  /** A card's Allow, Deny or answer. */
+  decide(id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown, choices?: unknown): void {
+    this.setKeyboard(false);
+    this.deps.decide?.(id, sessionId, nonce, behavior, choices);
+  }
+
+  /**
+   * The user clicked into the own-text field (true), or is done with it.
+   * Only a question on screen can ask for the keyboard: the request comes
+   * from a renderer.
+   */
+  setKeyboard(on: unknown): void {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    if (on === true) {
+      if (this.keyboard || !win.isVisible() || !this.requests.some((r) => r.questions)) return;
+      this.keyboard = true;
+      win.setFocusable(true);
+      // For a panel, Electron makes the window key and leaves the active app alone.
+      win.focus();
+      return;
+    }
+    if (!this.keyboard) return;
+    this.keyboard = false;
+    win.setFocusable(false);
+    if (!win.isFocused()) return; // a click elsewhere has taken it already
+    // `blur` takes the window off screen and puts it back behind the others:
+    // the active app's window is the key window again. Then show it, inactive.
+    const shown = win.isVisible();
+    win.blur();
+    if (shown) win.showInactive();
   }
 
   /** A card's "Open": switch to that session, if it is running. */
@@ -252,6 +289,7 @@ export class NotchPill {
       win.showInactive();
       this.startRecheck();
     } else if (!now && was) {
+      this.setKeyboard(false);
       win.hide();
       this.setInteractive(false);
       this.stopRecheck();
@@ -311,6 +349,8 @@ export class NotchPill {
       skipTransformProcessType: true,
     });
     win.setIgnoreMouseEvents(true, { forward: true });
+    // A click in another window took the keyboard.
+    win.on('blur', () => this.setKeyboard(false));
     win.webContents.on('did-finish-load', () => {
       // A reload (dev) or a late first load: send what is current.
       win.webContents.send('notch-pill-state', this.view);
@@ -334,6 +374,7 @@ export class NotchPill {
     screen.removeListener('display-metrics-changed', this.onDisplays);
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
+    this.keyboard = false;
     this.shown = new Map();
     this.requests = [];
     this.shownRequests = 0;

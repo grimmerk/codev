@@ -199,6 +199,105 @@
       margin-top: 4px;
     }
 
+    /* "‹ 2 of 3 ›": only while more than one request waits. */
+    .card .nav {
+      display: none;
+      color: #999999; /* TEXT.raisedHint */
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .card .nav.many {
+      display: inline;
+    }
+
+    .card button.step {
+      padding: 0 7px;
+      margin: 0 4px;
+    }
+
+    #pill .fold {
+      color: #999999;
+    }
+
+    /* A question with options (AskUserQuestion). Nothing is cut: it scrolls. */
+    .card .questions {
+      margin-top: 6px;
+      max-height: 400px;
+      overflow-y: auto;
+      overflow-wrap: anywhere;
+    }
+
+    .card .question + .question {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .card .ask {
+      white-space: pre-wrap;
+    }
+
+    .card .chip {
+      margin-right: 6px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.12);
+      font-size: 11px;
+    }
+
+    .card .option {
+      display: flex;
+      gap: 7px;
+      margin-top: 4px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: pointer;
+    }
+
+    .card .option:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .card .option.on {
+      border-color: #4c9aff;
+      background: rgba(0, 88, 208, 0.28);
+    }
+
+    .card .words {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .card .description {
+      color: #a0a0a0; /* TEXT.secondary */
+      font-size: 11px;
+    }
+
+    .card .own {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      margin-top: 4px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.06);
+      color: #f2f2f2;
+      font: inherit;
+      resize: none;
+      outline: none;
+      -webkit-user-select: text;
+      user-select: text;
+      cursor: text;
+    }
+
+    .card .own:focus,
+    .card .own.on {
+      border-color: #4c9aff;
+    }
+
     .card .actions {
       display: flex;
       gap: 6px;

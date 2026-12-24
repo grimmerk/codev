@@ -98,6 +98,19 @@ export const pillLabel = (count: number, newestTitle: string, maxTitle = MAX_PIL
   return title ? `${head} · ${title}` : head;
 };
 
+/**
+ * The top line while request cards are up. A card can be there before the
+ * session's status says so (the hook and the status file race), and the line
+ * is what folds the card: so it is never empty while there is a request.
+ */
+export const topLine = (
+  viewLabel: string,
+  requests: readonly { sessionId: string; title: string }[],
+): string => {
+  if (viewLabel || requests.length === 0) return viewLabel;
+  return pillLabel(new Set(requests.map((r) => r.sessionId)).size, requests[0].title);
+};
+
 export interface PillItemIn {
   sessionId: string;
   title: string;
