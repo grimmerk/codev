@@ -16,7 +16,7 @@
  */
 import { confirmExtra } from '../reply-sender';
 import { isExpiredRow } from '../session-expired';
-import type { ListViewSession } from '../session-list-view';
+import { isClaudeRow, ListViewSession } from '../session-list-view';
 import type { ReplyResult } from '../session-reply';
 
 export interface Receiver {
@@ -47,7 +47,7 @@ export const receiverOfRow = (
   titles: Record<string, string>,
   expired: Record<string, true>,
 ): Receiver | null =>
-  !s || s.__liveOrphan || !s.sessionId || isExpiredRow(s, expired)
+  !isClaudeRow(s) || !s.sessionId || isExpiredRow(s, expired)
     ? null
     : {
         sessionId: s.sessionId,

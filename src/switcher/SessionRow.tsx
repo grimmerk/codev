@@ -10,7 +10,7 @@
 import { FullTextMatchLines } from '../search-result-card';
 import { isExpiredRow } from '../session-expired';
 import { identityTargetOf } from '../session-identity-ui';
-import type { ListViewSession } from '../session-list-view';
+import { isClaudeRow, ListViewSession } from '../session-list-view';
 import { RADIUS, SURFACE } from '../ui-tokens';
 import { SessionRowBadges } from './SessionRowBadges';
 import { SessionRowDot } from './SessionRowDot';
@@ -108,7 +108,7 @@ export const SessionRow = (props: SessionRowProps) => {
             tabIndex={-1}
             aria-label={`Reply to ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
             checked={multiReply.has(session)}
-            disabled={!!session.__liveOrphan || isExpiredRow(session, expiredSessions)}
+            disabled={!isClaudeRow(session) || isExpiredRow(session, expiredSessions)}
             readOnly
             style={{ margin: 0, pointerEvents: 'none' }}
           />

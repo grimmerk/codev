@@ -10,6 +10,7 @@ export const LAUNCH_TERMINALS = [
   { id: 'terminal', label: 'Terminal.app' },
   { id: 'ghostty', label: 'Ghostty' },
   { id: 'cmux', label: 'cmux' },
+  { id: 'rex', label: 'Rex' },
   { id: 'vscode', label: 'VS Code' },
   { id: 'codev', label: 'CodeV Term tab' },
 ] as const;

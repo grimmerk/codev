@@ -50,6 +50,8 @@ describe('who gets it', () => {
     expect(receiverOfRow({ ...row, __listMember: { accountLabel: 'work', title: 'Old' } as any }, {}, {})).toMatchObject({ accountLabel: 'work', title: 'Old' });
     expect(receiverOfRow({ ...row, __liveOrphan: true }, {}, {})).toBeNull();
     expect(receiverOfRow(row, {}, { [row.sessionId]: true })).toBeNull();
+    // A Codex thread cannot get a Claude reply.
+    expect(receiverOfRow({ ...row, __codex: {} }, {}, {})).toBeNull();
     expect(receiverOfRow(null, {}, {})).toBeNull();
   });
 

@@ -66,6 +66,8 @@ import { COMMAND_NOTE, isCommandText } from './command-text';
 import type { LiveSession } from './live-sessions';
 import type { StatusEntry } from './session-status-hooks';
 import { escapeAppleScript } from './terminal-switch';
+import { drivenTerminal } from './terminals';
+import type { DrivenInput } from './terminals/driven-terminal';
 import { foregroundVerdict, TtyProc } from './tty-foreground';
 
 export interface ReplyTarget {
@@ -88,7 +90,7 @@ export interface ReplyTarget {
 export interface ReplyResult {
   ok: boolean;
   /**
-   * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`,
+   * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`, `rex`,
    * `resume:<terminal>`, `background-resume` (a background session with no
    * viewer, through a hidden `claude --resume`; background-reply.ts). When `ok` is false, why: `invalid-text`,
    * `confirm-busy` (send again with `confirmBusy: confirmKey`),
@@ -175,6 +177,11 @@ export interface ReplyDeps {
   writeCodevPty: (data: string, pty: CodevPty) => boolean;
   /** Run a script; resolves with its trimmed output, rejects on failure. */
   osascript: (script: string) => Promise<string>;
+  /**
+   * The input of `pid`'s pane in a terminal CodeV drives through its CLI
+   * (terminals/driven-terminal.ts), or why there is none.
+   */
+  drivenInput: (terminal: string, pid: number) => Promise<DrivenInput | { message: string }>;
   /** Run the cmux CLI with these arguments (no shell); resolves with stdout. */
   cmux: (args: string[]) => Promise<string>;
   /**
@@ -481,7 +488,8 @@ export const planLiveReply = (facts: {
   | { kind: 'refuse'; result: ReplyResult }
   | { kind: 'send-background'; pid: number }
   | { kind: 'needs-terminal'; pid: number; tty: string }
-  | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string; pid: number } => {
+  | { kind: 'send'; app: 'codev-pty' | 'iterm2' | 'ghostty' | 'terminal' | 'cmux'; tty: string; pid: number }
+  | { kind: 'send'; app: 'driven'; terminal: string; label: string; tty: string; pid: number } => {
   const refuse = (via: string, message: string) => ({
     kind: 'refuse' as const,
     result: { ok: false, via, message },
@@ -555,6 +563,10 @@ export const planLiveReply = (facts: {
     return { kind: 'send', app: 'codev-pty', tty, pid: proc.pid };
   }
   if (facts.terminal === undefined) return { kind: 'needs-terminal', pid: proc.pid, tty };
+  const driven = drivenTerminal(facts.terminal);
+  if (driven) {
+    return { kind: 'send', app: 'driven', terminal: driven.id, label: driven.label, tty, pid: proc.pid };
+  }
   switch (facts.terminal) {
     case 'iterm2':
     case 'ghostty':
@@ -580,6 +592,9 @@ const APP_NAME: Record<string, string> = {
   terminal: 'Terminal.app',
   cmux: 'cmux',
 };
+
+/** The terminal a reply goes to, in a sentence. */
+const placeName = (plan: { app: string; label?: string }): string => plan.label ?? APP_NAME[plan.app] ?? plan.app;
 
 /** Why a reply to a stopped session whose transcript is gone is refused. */
 export const EXPIRED_REPLY_MESSAGE =
@@ -855,7 +870,7 @@ const deliverNow = async (
       const hands = await notForeground();
       return hands
         ? { ok: false, via: 'not-foreground', message: hands }
-        : { ok: true, via: READY, message: `Idle in ${APP_NAME[app]}.`, typed: true };
+        : { ok: true, via: READY, message: `Idle in ${placeName(plan)}.`, typed: true };
     }
     /**
      * The text is in the prompt but not submitted: say so, or a second send
@@ -890,7 +905,7 @@ const deliverNow = async (
     /** The Enter went in: whatever was in the input box is submitted. */
     const sentNow = (): ReplyResult => {
       leftovers.delete(leftoverKey);
-      return { ok: true, via: app, message: `Sent to ${APP_NAME[app]} (${tty}).` };
+      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).` };
     };
     /** The text is in the input box; until the Enter, the next reply must ask. */
     const pastedNow = (): void => void leftovers.add(leftoverKey);
@@ -909,6 +924,40 @@ const deliverNow = async (
           // The shell that held the text is gone, and the text with it.
           leftovers.delete(leftoverKey);
           return pastedNotSent("CodeV's Term tab was closed or restarted");
+        }
+        return sentNow();
+      }
+      case 'driven': {
+        const { terminal, label } = plan as Extract<typeof plan, { app: 'driven' }>;
+        const input = await deps.drivenInput(terminal, pid);
+        if ('message' in input) return { ok: false, via: 'not-found', message: input.message };
+        const before = await refuseBeforePaste();
+        if (before) return before;
+        pastedNow();
+        try {
+          await input.write(bracketedPaste(body));
+        } catch (err) {
+          // It may be in the input box all the same: the next reply asks first.
+          return {
+            ok: false,
+            via: 'pasted-not-sent',
+            message: `${label} did not confirm the paste (${(err as Error)?.message ?? String(err)}), and Enter was not pressed — check the tab before sending again.`,
+            maybeDelivered: true,
+          };
+        }
+        await deps.sleep(150);
+        const stopped = await stopBeforeEnter();
+        if (stopped) return stopped;
+        try {
+          await input.enter();
+        } catch (err) {
+          // No answer is not a no: the session may have it. The next reply asks first.
+          return {
+            ok: false,
+            via: 'pasted-not-sent',
+            maybeDelivered: true,
+            message: `The text was pasted, but ${label} did not confirm Enter (${(err as Error)?.message ?? String(err)}), so it may have been sent — check the tab before sending again.`,
+          };
         }
         return sentNow();
       }

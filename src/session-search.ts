@@ -54,7 +54,7 @@ const HAS_VALUES: ReadonlySet<string> = new Set([
   'branch',
   'recap',
 ]);
-const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned', 'waiting', 'working', 'idle']);
+const IS_VALUES: ReadonlySet<string> = new Set(['live', 'pinned', 'waiting', 'working', 'idle', 'codex']);
 const IS_ALIASES: Record<string, string> = {
   running: 'live',
   active: 'live',
@@ -446,6 +446,8 @@ export interface QueryTarget {
   hasPr?: boolean;
   isLive?: boolean;
   isPinned?: boolean;
+  /** A Codex thread (codex-rows.ts); every other target is a Claude Code session. */
+  isCodex?: boolean;
   /**
    * What a live session's status hook last said: `working`, `idle` or
    * `needs-attention` (waiting for you). For `is:waiting` / `working` / `idle`;
@@ -586,6 +588,8 @@ const matchesIs = (value: string, t: QueryTarget): boolean => {
       return !!t.isLive;
     case 'pinned':
       return !!t.isPinned;
+    case 'codex':
+      return !!t.isCodex;
     case 'waiting':
       return !!t.isLive && t.status === 'needs-attention';
     case 'working':

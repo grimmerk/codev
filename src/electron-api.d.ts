@@ -399,6 +399,10 @@ interface IElectronAPI {
   ) => Promise<import('./claude-session-utility').AttachBackgroundResult>;
 
   // Claude Code sessions
+  /** The threads of every Codex account; exec, subagent and archived ones left out. */
+  codexSessions: () => Promise<import('./codex-rows').CodexRowData[]>;
+  /** Goes to its tab, or resumes it in a new one; a notice says why not. */
+  openCodexSession: (sessionId: string, home: string) => void;
   getClaudeSessions: (limit?: number) => Promise<any>;
   searchClaudeSessions: (query: string) => Promise<{
     sessions: any[];

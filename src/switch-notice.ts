@@ -98,12 +98,17 @@ export const switchKilledMessage = (
       : `${name} did not answer within ${s} s; the switch may not have completed. The machine may be busy.`;
 };
 
-/**
- * `late`: the notice arrives seconds after the row was chosen (a script
- * killed by its timeout), when a Menu Bar mode window has long been hidden
- * — main shows it as a system notification then, so it is not missed.
- */
-export type SwitchNoticeListener = (message: string, opts?: { late?: boolean }) => void;
+export interface SwitchNoticeOptions {
+  /**
+   * The notice arrives seconds after the row was chosen (a script
+   * killed by its timeout), when a Menu Bar mode window has long been hidden
+   * — main shows it as a system notification then, so it is not missed.
+   */
+  late?: boolean;
+  /** Only what is going on now: shown in a window on screen, never kept for later. */
+  progress?: boolean;
+}
+export type SwitchNoticeListener = (message: string, opts?: SwitchNoticeOptions) => void;
 
 let listener: SwitchNoticeListener | null = null;
 
@@ -232,9 +237,10 @@ export const CMUX_NO_ANSWER_MESSAGE =
  * Any other one-line notice from the switch path, already worded (a
  * background session's, background-session.ts). Never throws.
  */
-export const noteSwitchNotice = (message: string): void => {
+export const noteSwitchNotice = (message: string, opts?: SwitchNoticeOptions): void => {
   try {
-    listener?.(message);
+    if (opts) listener?.(message, opts);
+    else listener?.(message);
   } catch {
     // A notice that cannot be shown must not disturb the switch path.
   }
