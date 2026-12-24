@@ -256,7 +256,7 @@ interface IElectronAPI {
       behavior: 'allow' | 'deny' | 'answer',
       choices?: import('./pill-question').Choice[],
     ) => void;
-    setKeyboard: (on: boolean) => void;
+    setKeyboard: (on: boolean, id?: string) => void;
     openRequest: (sessionId: string) => void;
   };
   // Answer permission prompts from the pill (T2)

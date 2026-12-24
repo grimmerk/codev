@@ -12,6 +12,7 @@ import {
   type Question,
   stepRequest,
   typeText,
+  usedChoice,
 } from './pill-question';
 
 const raw = (over = {}) => ({ question: 'Which?', header: 'H', multiSelect: false, options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }], ...over });
@@ -43,8 +44,10 @@ describe('choosing', () => {
     x = typeText(one, x, 'mine');
     expect(x).toEqual(c([], 'mine'));
     x = pickOption(one, x, 1);
-    expect(x).toEqual(c([1]));
-    expect(pickOption(one, x, 1)).toEqual(c([]));
+    expect(buildAnswers([one], [usedChoice(one, x)])).toEqual({ 'Which?': 'B' });
+    // A wrong click does not cost the text: taking it back makes the text count again.
+    expect(buildAnswers([one], [usedChoice(one, pickOption(one, x, 1))])).toEqual({ 'Which?': 'mine' });
+    expect(usedChoice(many, c([1], 'mine'))).toEqual(c([1], 'mine'));
   });
 
   it('several: options toggle and the own text comes on top', () => {

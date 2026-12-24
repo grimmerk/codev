@@ -21,7 +21,7 @@ Diagrams: **D1** (§ 3) shows one request from the prompt to the decision, inclu
 
 When a Claude Code session is about to ask for permission (to run a command, edit a file, fetch a URL), the notch pill shows a card: the session's name, the tool, and what the tool will do (the command, the file and the change, the URL). The card has **Allow**, **Deny** and **Open** (switch to the session; for a background session with no viewer, open one in a new terminal tab). A click answers the prompt in the session, which goes on as if you had answered in its terminal. This works for background sessions (`claude --bg`) with no terminal attached, too.
 
-Nothing is ever approved without a click. If you do not click within 110 seconds, or you answer in the terminal first, or CodeV is not running, the session's own prompt in the terminal decides, exactly as without CodeV.
+Nothing is ever approved without a click. If you do not click within 110 seconds (10 minutes for a question), or you answer in the terminal first, or CodeV is not running, the session's own prompt in the terminal decides, exactly as without CodeV.
 
 When the session asks a **question with options** (Claude Code's `AskUserQuestion` tool), the card shows the questions, their options and a field for your own text, with **Send** and **Stop turn** instead of Allow and Deny (§ 4a).
 
@@ -38,7 +38,7 @@ A click on the top line ("● 2 need you · …") folds the card away and back; 
 | nonce | 128 random bits made for one request. A decision must carry it to count. |
 | broker | `PermissionBroker` in `src/permission-approval.ts`: holds the pending requests and decides which click applies. |
 | card | The pill's view of one pending request; the oldest first. |
-| hold | How long the card stays: 110 s (`HOLD_MS`). |
+| hold | How long the card stays: 110 s (`HOLD_MS`), for a question 10 minutes (`QUESTION_HOLD_MS`). |
 
 ## 3. The flow
 
@@ -51,7 +51,7 @@ D1 — one permission request
       → CodeV writes the decision line → the hook prints it → Claude Code applies it
  ④b the terminal answered first → the session's status or transcript moves on
       → CodeV closes the connection → the hook prints nothing; the card goes
- ④c 110 s pass, the hook is killed, or the setting is turned off
+ ④c the hold (110 s; a question 10 min) passes, the hook is killed, or the setting is turned off
       → connection closed / gone → the hook prints nothing; the terminal prompt decides
 ```
 
@@ -65,7 +65,7 @@ The hook is a zsh script because macOS ships zsh with a Unix-socket client (`zsh
 2. **Bind a decision to its request, once.** Each request gets a fresh id and a 128-bit nonce from `crypto.randomBytes`. A click is applied only when the id is pending now, belongs to the same session, and the nonce matches (constant-time compare). The request is then removed, so a second click, or a click replayed from an older card, finds nothing. The decision goes back on that request's own socket connection, so it cannot reach another session's hook at all.
 3. **Show what is approved.** The card shows the session, the tool and its input. A long input is cut to 14 lines of 160 characters, and the card always says so ("… 12 more lines not shown", "long lines shortened") and points to Open. It is never cut silently. Text is drawn with `textContent`, never as markup.
 4. **Only the user can reach the socket.** It lives in `~/.claude/codev-permission/`, which CodeV creates with mode 0700 and refuses to use when it is a symlink or owned by another user. The socket file itself is 0600. There is no TCP port.
-5. **No "always allow".** Claude Code's decision can carry `updatedPermissions` (a permission rule to add). The card does not offer it: a rule outlives the prompt, and adding one from a small pill with no rule editor is too easy to get wrong. Rules stay in the terminal's own dialog. For every tool but `AskUserQuestion` only plain `allow` and `deny` are sent, never `updatedInput` (which would change what runs), and a deny does not interrupt the turn. The hook script checks this too: it passes a line with `updatedInput` on only when its own input was an `AskUserQuestion`.
+5. **No "always allow".** Claude Code's decision can carry `updatedPermissions` (a permission rule to add). The card does not offer it: a rule outlives the prompt, and adding one from a small pill with no rule editor is too easy to get wrong. Rules stay in the terminal's own dialog. For every tool but `AskUserQuestion` only plain `allow` and `deny` are sent, never `updatedInput` (which would change what runs), and a deny does not interrupt the turn. The broker decides that from the request's own tool name; the hook script has a second net: it passes a line with `updatedInput` on only when its input names `AskUserQuestion` as a tool.
 6. **Auto mode and deny rules are untouched.** The hook runs only when Claude Code would show a prompt; it cannot approve what a deny rule refuses (Claude Code's own rule).
 7. **A test build cannot answer a real session.** A test instance (`CODEV_INSTANCE`) listens on its own socket, `codev-<name>.sock`, which the installed hook never dials, and it never writes `settings.json`.
 
@@ -95,13 +95,15 @@ The hook is a zsh script because macOS ships zsh with a Unix-socket client (`zsh
 
 An accepted answer is recorded with `toolUseResult.answers` and `permissionDecision: {decision: "accept", source: "hook"}`.
 
-**The answer is built from the pending request.** The page sends the numbers of the options and the user's own text, never a label. The broker looks the labels up in that request's own input, puts the user's text last, and refuses a choice that is not complete or not possible (an option that does not exist, two answers to a one-choice question, a question left open, more than 4,000 characters); the request then stays. The page asks the same function (`buildAnswers` in `src/pill-question.ts`) whether Send is possible. Answers or notes that the model wrote into its own call are dropped. id, session, nonce, once-only and the 110 s hold are the same as for Allow.
+**The answer is built from the pending request.** The page sends the numbers of the options and the user's own text, never a label. The broker looks the labels up in that request's own input, puts the user's text last, and refuses a choice that is not complete or not possible (an option that does not exist, two answers to a one-choice question, a question left open, more than 4,000 characters); the request then stays. The page asks the same function (`buildAnswers` in `src/pill-question.ts`) whether Send is possible. Answers or notes that the model wrote into its own call are dropped. id, session, nonce and once-only are the same as for Allow. The hold is 10 minutes instead of 110 s: reading several questions and typing takes longer, the end of the hold loses what was typed, and the terminal's own dialog is open all the time, so a long hold blocks nothing.
+
+**A click meant for another card.** Send and Allow sit in the same corner, and after an answer the next request's card is there at once. So a card that comes up by itself takes no decision for half a second: the second click of a double click cannot allow the next session's command.
 
 **Stop turn** is the card's deny for a question. It sends `interrupt: true`, because Esc on the question in the terminal stops the turn too; Deny on a permission prompt still lets the turn go on.
 
 **A question the card cannot answer** (no options, an empty label, two questions with the same text, which the `answers` map could not tell apart) is shown as its raw input, with Open and Stop turn. Option previews (mock-ups, code) are not drawn; the card says that they exist.
 
-**The keyboard.** The pill must never take the keyboard by itself, and a text field needs it. A macOS panel can be the key window while another app stays the active one. So a click into the field makes the pill's window focusable and key (`NotchPill.setKeyboard`); Esc, Send (`⌘↩` in the field), Stop turn, folding, a click elsewhere on the card or in any other window, and the request going away all give it back: not focusable again, off screen and back, shown inactive, which leaves the active app's window as the key window. It gives it back on the finished click, not when the field loses the focus at mouse down: the window leaves the screen for a moment, and the click on Send would be lost. Only a question on screen can ask for the keyboard. Measured on macOS 27 with the real window class in a small test app, five times (Esc, Send, a click on an option, the question going away; four times as a menu bar app, once as a Dock app): the pill became the key window, the terminal stayed the front app before, during and after, the test app never became active, and the pill was no longer the key window afterwards.
+**The keyboard.** The pill must never take the keyboard by itself, and a text field needs it. A macOS panel can be the key window while another app stays the active one. So a click into the field makes the pill's window focusable and key (`NotchPill.setKeyboard`); Esc, Tab, Send (`⌘↩` in the field), Stop turn, folding, a click elsewhere on the card or in any other window, and that request going away (another one may still wait) all give it back: not focusable again, off screen and back, shown inactive, which leaves the active app's window as the key window. While the mouse button is down it waits for the release: the window leaves the screen for a moment, and the click on Send would be lost. Only a pending question can ask for the keyboard. While the pill has it, `⌘` works with editing keys only (copy, paste, undo, …): the app menu's own shortcuts would act on the pill (`⌘R` reloads its page, `⌘W` closes it, `⌘Q` quits CodeV). Measured on macOS 27 with the real window class in a small test app, five times (Esc, Send, a click on an option, the question going away; four times as a menu bar app, once as a Dock app): the pill became the key window, the terminal stayed the front app before, during and after, the test app never became active, and the pill was no longer the key window afterwards.
 
 ## 5. Ending without a decision
 
@@ -115,7 +117,7 @@ A wrong "it moved on" only takes the card away early: the terminal still asks. T
 ## 6. Install, settings, test instances
 
 - The setting is stored as `pill-permission` (default false). It takes effect only while the notch pill (`notch-pill`) is on too.
-- On: CodeV starts listening, then writes the hook script and adds one entry to `hooks.PermissionRequest` in every account's `settings.json`, with `timeout: 120` (above the 110 s hold, so Claude Code never kills a hook that CodeV is still about to answer). Other tools' entries are kept. A file that does not parse is left alone and the error is shown under the toggle.
+- On: CodeV starts listening, then writes the hook script and adds one entry to `hooks.PermissionRequest` in every account's `settings.json`, with `timeout: 620` (above the longest hold, 10 minutes for a question, so Claude Code never kills a hook that CodeV is still about to answer). Other tools' entries are kept. A file that does not parse is left alone and the error is shown under the toggle.
 - Off (and at every start while off): CodeV stops listening, every pending request goes back to its terminal, and the entry is removed. The script stays on disk: with nobody listening it exits at once, and a registration left in a file CodeV could not write must not point at a missing file.
 - Quit: CodeV stops listening and removes the socket file, so the hook exits at once while CodeV is not running. After a crash the socket file stays, nobody accepts on it, and the hook also exits at once.
 - The status hook (`session-status-hooks.ts`) is separate: its install, health check and removal never touch this entry.

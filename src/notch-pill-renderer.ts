@@ -17,6 +17,7 @@ import {
   QUESTION_TOOL,
   stepRequest,
   typeText,
+  usedChoice,
 } from './pill-question';
 
 const hit = document.getElementById('hit') as HTMLDivElement;
@@ -48,9 +49,17 @@ const remaining = (expiresMs: number): string => {
  */
 interface Card {
   root: HTMLElement;
-  /** What changes while the card stays: its place among the others. */
-  update: () => void;
+  /** What changes while the card stays: its title, its place among the others. */
+  update: (r: RequestCard) => void;
 }
+/**
+ * A card that comes up by itself takes no decision for this long: Send and
+ * Allow sit in the same corner, so the second click of a double click on one
+ * card, or a click aimed at a card that has just gone, would hit the next.
+ */
+const SETTLE_MS = 500;
+let settledAt = 0;
+
 const built = new Map<string, Card>();
 /** The request on screen, and the order (oldest first) it was chosen from. */
 let current: string | null = null;
@@ -84,6 +93,7 @@ const permissionBody = (r: RequestCard): HTMLElement[] => {
 
 /** The questions with their options and an own-text field; `changed` after every choice. */
 const questionBody = (
+  id: string,
   questions: Question[],
   choices: Choice[],
   changed: () => void,
@@ -118,7 +128,7 @@ const questionBody = (
     own.placeholder = q.multiSelect ? 'Other: add your own text' : 'Other: type your own answer';
     own.title = '⌘↩ sends, Esc gives the keyboard back';
     // The pill never takes the keyboard by itself: only this click does.
-    own.addEventListener('mousedown', () => window.electronAPI.notchPill.setKeyboard(true));
+    own.addEventListener('mousedown', () => window.electronAPI.notchPill.setKeyboard(true, id));
     own.addEventListener('input', () => {
       choices[n] = typeText(q, choices[n], own.value);
       sync();
@@ -127,7 +137,6 @@ const questionBody = (
       if (e.isComposing) return; // an input method is still choosing characters
       if (e.key === 'Escape') {
         own.blur();
-        window.electronAPI.notchPill.setKeyboard(false);
       } else if (e.key === 'Enter' && e.metaKey) {
         e.preventDefault();
         send();
@@ -143,7 +152,7 @@ const questionBody = (
         (row.firstChild as HTMLElement).textContent = q.multiSelect ? (on ? '☑' : '☐') : on ? '◉' : '○';
       });
       if (own.value !== choices[n].text) own.value = choices[n].text;
-      own.classList.toggle('on', choices[n].text.trim() !== '');
+      own.classList.toggle('on', usedChoice(q, choices[n]).text.trim() !== '');
       own.style.height = 'auto';
       if (own.scrollHeight > 0) own.style.height = `${Math.min(own.scrollHeight + 2, 90)}px`;
       changed();
@@ -165,6 +174,7 @@ const buildCard = (r: RequestCard): Card => {
     e.stopPropagation();
     current = stepRequest(order, current, by);
     draw();
+    settledAt = 0; // the user asked for this card
   };
   const prev = button('step', '‹', 'The request before this one');
   const next = button('step', '›', 'The next request');
@@ -172,7 +182,8 @@ const buildCard = (r: RequestCard): Card => {
   next.addEventListener('click', step(1));
   nav.append(prev, place, next);
   nav.title = 'Requests waiting, oldest first';
-  head.append(el('span', 'who', r.title), el('span', 'tool', r.questions ? 'question' : r.toolName), nav, left);
+  const who = el('span', 'who');
+  head.append(who, el('span', 'tool', r.questions ? 'question' : r.toolName), nav, left);
 
   const actions = el('div', 'actions');
   const open = button(
@@ -196,7 +207,7 @@ const buildCard = (r: RequestCard): Card => {
     for (const b of buttons.slice(1)) b.disabled = sent || !ready;
   };
   const decide = (behavior: 'allow' | 'deny' | 'answer', choices?: Choice[]) => {
-    if (sent || (behavior !== 'deny' && !ready)) return;
+    if (sent || performance.now() < settledAt || (behavior !== 'deny' && !ready)) return;
     sent = true;
     refresh();
     window.electronAPI.notchPill.decide(r.id, r.sessionId, r.nonce, behavior, choices);
@@ -211,7 +222,8 @@ const buildCard = (r: RequestCard): Card => {
   if (r.questions) {
     const questions = r.questions;
     const choices = questions.map(noChoice);
-    const answer = () => decide('answer', choices);
+    const used = () => questions.map((q, n) => usedChoice(q, choices[n]));
+    const answer = () => decide('answer', used());
     const go = button('allow', 'Send', 'Send your answer to the session');
     go.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -221,11 +233,12 @@ const buildCard = (r: RequestCard): Card => {
     actions.append(go);
     body.push(
       questionBody(
+        r.id,
         questions,
         choices,
         () => {
           // The same rule main applies to what arrives.
-          ready = buildAnswers(questions, choices) !== null;
+          ready = buildAnswers(questions, used()) !== null;
           refresh();
         },
         answer,
@@ -246,7 +259,9 @@ const buildCard = (r: RequestCard): Card => {
   root.append(head, ...body, actions);
   return {
     root,
-    update: () => {
+    update: (now) => {
+      // The session may not have been found yet when the card was built.
+      who.textContent = now.title;
       // Republished although it was decided: main did not take it.
       sent = false;
       refresh();
@@ -273,9 +288,12 @@ const drawCards = (): void => {
     card = buildCard(r);
     built.set(r.id, card);
   }
-  card.update();
+  card.update(r);
   // Taking the card out and putting it back would lose the keyboard and the scroll.
-  if (cards.firstChild !== card.root) cards.replaceChildren(card.root);
+  if (cards.firstChild !== card.root) {
+    cards.replaceChildren(card.root);
+    settledAt = performance.now() + SETTLE_MS;
+  }
 };
 
 const hover = createHoverReport((over) => window.electronAPI.notchPill.setInteractive(over));
@@ -283,11 +301,14 @@ const hover = createHoverReport((over) => window.electronAPI.notchPill.setIntera
 const draw = (): void => {
   const asking = requests.length > 0;
   if (!view.visible && !asking) hover.hidden();
+  const card = cards.firstChild;
   drawCards();
+  // A text field that leaves the page fires no event of its own.
+  if (cards.firstChild !== card) settleKeyboard();
   const label = topLine(view.label, requests);
   hit.classList.toggle('visible', view.visible || asking);
   pill.classList.toggle('visible', label !== '');
-  hit.classList.toggle('has-cards', asking);
+  hit.classList.toggle('has-cards', asking && !folded);
   pill.replaceChildren();
   list.replaceChildren();
   if (label) {
@@ -320,7 +341,6 @@ const draw = (): void => {
 pill.addEventListener('click', () => {
   if (requests.length > 0) {
     folded = !folded;
-    if (folded) window.electronAPI.notchPill.setKeyboard(false);
     draw();
     return;
   }
@@ -328,18 +348,23 @@ pill.addEventListener('click', () => {
   if (first) window.electronAPI.notchPill.open(first.sessionId);
 });
 
-// A click beside the text field gives the keyboard back. On the finished
-// click, not on the field's `blur` (at mouse down): giving it back takes the
-// window off screen for a moment, and the click on Send would be lost.
-document.addEventListener(
-  'click',
-  () => {
-    if (!(document.activeElement instanceof HTMLTextAreaElement)) {
+// Whenever no text field has the focus, the keyboard goes back: after Esc, a
+// Tab, a click beside the field, its card going away. While the mouse button
+// is down it waits for the release: giving the keyboard back takes the window
+// off screen for a moment, and the click on Send would be lost.
+let pressed = false;
+const settleKeyboard = (): void => {
+  setTimeout(() => {
+    if (!pressed && !(document.activeElement instanceof HTMLTextAreaElement)) {
       window.electronAPI.notchPill.setKeyboard(false);
     }
-  },
-  true,
-);
+  }, 0);
+};
+window.addEventListener('pointerdown', () => { pressed = true; }, true);
+for (const end of ['pointerup', 'pointercancel']) {
+  window.addEventListener(end, () => { pressed = false; settleKeyboard(); }, true);
+}
+document.addEventListener('focusout', settleKeyboard);
 
 // The window ignores the mouse except over the pill and its list; main
 // needs to hear when the pointer arrives and leaves (moves are forwarded).

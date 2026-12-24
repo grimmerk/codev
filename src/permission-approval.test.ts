@@ -10,10 +10,12 @@ import {
   decisionOutput,
   DENY_MESSAGE,
   HOLD_MS,
+  HOOK_TIMEOUT_SEC,
   inputPreview,
   MAX_INPUT_LINES,
   parseHookRequest,
   PermissionBroker,
+  QUESTION_HOLD_MS,
   statusMovedOn,
   TranscriptWatch,
   type HookRequest,
@@ -415,7 +417,11 @@ describe('a question with options (AskUserQuestion)', () => {
     const choices = [{ picked: [0], text: '' }];
     expect(t.broker.decide(p.id, 's-2', p.nonce, 'answer', choices)).toBe('wrong-session');
     expect(t.broker.decide(p.id, 's-1', '0'.repeat(32), 'answer', choices)).toBe('wrong-nonce');
+    // A question waits longer than a permission prompt, and Claude Code must not kill its hook before.
     t.advance(HOLD_MS);
+    expect(t.broker.views()).toHaveLength(1);
+    t.advance(QUESTION_HOLD_MS - HOLD_MS);
+    expect(HOOK_TIMEOUT_SEC * 1000).toBeGreaterThan(QUESTION_HOLD_MS);
     expect(t.broker.decide(p.id, 's-1', p.nonce, 'answer', choices)).toBe('no-such-request');
     expect(out).toEqual([null]);
   });

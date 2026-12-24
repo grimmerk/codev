@@ -2927,7 +2927,7 @@ ipcMain.handle('set-pill-permission-enabled', async (_event, enabled: unknown) =
 ipcMain.on('notch-pill-decide', (_event, msg: any) =>
   notchPill.decide(msg?.id, msg?.sessionId, msg?.nonce, msg?.behavior, msg?.choices),
 );
-ipcMain.on('notch-pill-keyboard', (_event, on: unknown) => notchPill.setKeyboard(on));
+ipcMain.on('notch-pill-keyboard', (_event, on: unknown, id: unknown) => notchPill.setKeyboard(on, id));
 ipcMain.on('notch-pill-open-request', (_event, sessionId: unknown) =>
   void notchPill.openRequest(sessionId),
 );

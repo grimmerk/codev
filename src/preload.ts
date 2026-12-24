@@ -122,7 +122,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       choices?: unknown,
     ) => ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior, choices }),
     // The own-text field of a question was clicked (true), or is done with
-    setKeyboard: (on: boolean) => ipcRenderer.send('notch-pill-keyboard', on),
+    setKeyboard: (on: boolean, id?: string) => ipcRenderer.send('notch-pill-keyboard', on, id),
     openRequest: (sessionId: string) => ipcRenderer.send('notch-pill-open-request', sessionId),
   },
   // Answer permission prompts from the pill (T2, Settings → Sessions, off by default)

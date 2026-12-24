@@ -24,8 +24,15 @@ import { buildAnswers, parseQuestions, QUESTION_TOOL, type Question } from './pi
 /** How long the pill holds a request before handing it back to the terminal. */
 export const HOLD_MS = 110_000;
 
-/** The `timeout` written into settings.json for the hook: above HOLD_MS. */
-export const HOOK_TIMEOUT_SEC = 120;
+/**
+ * The same for a question: reading several and typing an answer takes longer
+ * than a click on Allow, and the end of the hold loses what was typed. The
+ * terminal's own dialog is open all the time, so a long hold blocks nothing.
+ */
+export const QUESTION_HOLD_MS = 600_000;
+
+/** The `timeout` written into settings.json for the hook: above both holds. */
+export const HOOK_TIMEOUT_SEC = 620;
 
 /** The longest hook input line CodeV reads; a longer one is dropped (no decision). */
 export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
@@ -388,7 +395,7 @@ export class PermissionBroker {
    */
   open(request: HookRequest, respond: (line: string | null) => void): PendingRequest {
     const now = this.deps.now();
-    const hold = this.deps.holdMs ?? HOLD_MS;
+    const hold = this.deps.holdMs ?? (request.toolName === QUESTION_TOOL ? QUESTION_HOLD_MS : HOLD_MS);
     let id = this.deps.randomHex();
     while (this.pending.has(id)) id = this.deps.randomHex();
     const req: PendingRequest = {

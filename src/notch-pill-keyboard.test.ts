@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({ calls: [] as string[], on: {} as Record<string, ()
 
 vi.mock('electron', () => {
   class BrowserWindow {
-    webContents = { send: () => undefined, on: () => undefined };
+    webContents = { send: () => undefined, on: (e: string, f: () => void) => { h.on[e] = f; } };
     isDestroyed = () => false;
     isVisible = () => h.visible;
     isFocused = () => h.focused;
@@ -54,8 +54,8 @@ beforeEach(async () => {
 
 describe('the pill and the keyboard', () => {
   it('a click into the field takes it once; Esc gives it back and leaves the card up', () => {
-    pill.setKeyboard(true);
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
+    pill.setKeyboard(true, 'r1');
     expect(h.calls).toEqual(['focusable:true', 'focus']);
     h.calls.length = 0;
     pill.setKeyboard(false);
@@ -66,22 +66,22 @@ describe('the pill and the keyboard', () => {
 
   it('never without a question on screen', async () => {
     await pill.setRequests([view({ toolName: 'Bash', questions: null })]);
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
     await pill.setRequests([]);
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
     pill.setKeyboard('yes');
     expect(h.calls.filter((c) => c !== 'hide')).toEqual([]);
   });
 
   it('gives it back when the answer is sent', () => {
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
     h.calls.length = 0;
     pill.decide('r1', 's1', 'n', 'answer', []);
     expect(h.calls).toEqual(GIVEN_BACK);
   });
 
   it('gives it back when the question goes away under the user (timeout, answered in the terminal)', async () => {
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
     h.calls.length = 0;
     await pill.setRequests([]);
     expect(h.calls.slice(0, 2)).toEqual(['focusable:false', 'blur']);
@@ -89,8 +89,32 @@ describe('the pill and the keyboard', () => {
     expect(h.focused).toBe(false);
   });
 
+  it('gives it back when that question goes, although another one still waits', async () => {
+    await pill.setRequests([view(), view({ id: 'r2' })]);
+    pill.setKeyboard(true, 'r1');
+    await pill.setRequests([view(), view({ id: 'r2' })]);
+    h.calls.length = 0;
+    await pill.setRequests([view({ id: 'r2' })]);
+    expect(h.calls).toEqual(GIVEN_BACK);
+    // And an id that is not pending gets nothing.
+    h.calls.length = 0;
+    pill.setKeyboard(true, 'r1');
+    expect(h.calls).toEqual([]);
+  });
+
+  it('app shortcuts do not reach the menu while it has the keyboard; editing keys do', () => {
+    const press = (key: string, meta = true) => {
+      let stopped = false;
+      (h.on['before-input-event'] as unknown as (e: object, i: object) => void)({ preventDefault: () => { stopped = true; } }, { key, meta });
+      return stopped;
+    };
+    expect(['r', 'R', 'w', 'q', ',', 'm', 'h', 'Tab'].map((k) => press(k))).toEqual(Array(8).fill(true));
+    expect(['v', 'c', 'x', 'a', 'z', 'Z', 'Enter', 'Backspace', 'ArrowLeft'].map((k) => press(k))).toEqual(Array(9).fill(false));
+    expect(['q', 'w', '中', 'Escape', 'Tab'].map((k) => press(k, false))).toEqual(Array(5).fill(false));
+  });
+
   it('a click in another window has taken it already: nothing is moved, and the pill cannot take it again', () => {
-    pill.setKeyboard(true);
+    pill.setKeyboard(true, 'r1');
     h.calls.length = 0;
     h.focused = false;
     h.on.blur();

@@ -35,6 +35,7 @@ import type { PendingView } from './permission-approval';
 
 import {
   attentionEntries,
+  pillKeyAllowed,
   pillPlacement,
   pillTitle,
   pillView,
@@ -99,6 +100,8 @@ export class NotchPill {
   private shownRequests = 0;
   /** The panel has the keyboard, for the own-text field of a question. */
   private keyboard = false;
+  /** The request whose field was clicked. */
+  private keyboardFor: unknown = null;
   private recheck: ReturnType<typeof setInterval> | null = null;
   private refreshing = false;
   private refreshAgain = false;
@@ -166,8 +169,8 @@ export class NotchPill {
         : pillTitle(p.sessionId, [p.cwd ? path.basename(p.cwd) : '']);
       return { ...p, title };
     });
-    // The question that was being typed into may be gone.
-    if (!this.requests.some((r) => r.questions)) this.setKeyboard(false);
+    // The question that was being typed into may be gone, others waiting or not.
+    if (!this.requests.some((r) => r.id === this.keyboardFor)) this.setKeyboard(false);
     this.render(this.view);
   }
 
@@ -179,14 +182,16 @@ export class NotchPill {
 
   /**
    * The user clicked into the own-text field (true), or is done with it.
-   * Only a question on screen can ask for the keyboard: the request comes
-   * from a renderer.
+   * Only a pending question can ask for the keyboard: `id` comes from a
+   * renderer.
    */
-  setKeyboard(on: unknown): void {
+  setKeyboard(on: unknown, id?: unknown): void {
     const win = this.win;
     if (!win || win.isDestroyed()) return;
     if (on === true) {
-      if (this.keyboard || !win.isVisible() || !this.requests.some((r) => r.questions)) return;
+      if (!win.isVisible() || !this.requests.some((r) => r.id === id && r.questions)) return;
+      this.keyboardFor = id;
+      if (this.keyboard) return;
       this.keyboard = true;
       win.setFocusable(true);
       // For a panel, Electron makes the window key and leaves the active app alone.
@@ -329,6 +334,7 @@ export class NotchPill {
       movable: false,
       minimizable: false,
       maximizable: false,
+      closable: false,
       fullscreenable: false,
       focusable: false,
       skipTaskbar: true,
@@ -349,6 +355,12 @@ export class NotchPill {
       skipTransformProcessType: true,
     });
     win.setIgnoreMouseEvents(true, { forward: true });
+    // While it has the keyboard, the app menu's shortcuts would act on it:
+    // ⌘R reloads the page (the text is lost), ⌘W closes the pill, ⌘Q quits
+    // CodeV while another app is the active one. Only editing keys pass.
+    win.webContents.on('before-input-event', (event, input) => {
+      if (!pillKeyAllowed(input)) event.preventDefault();
+    });
     // A click in another window took the keyboard.
     win.on('blur', () => this.setKeyboard(false));
     win.webContents.on('did-finish-load', () => {

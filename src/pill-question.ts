@@ -74,13 +74,13 @@ export interface Choice {
 export const noChoice = (): Choice => ({ picked: [], text: '' });
 
 /**
- * A click on option `i`. One-choice questions: it replaces the choice, the
- * own text included (a second click on it takes it back). Several: it
- * toggles. Pure.
+ * A click on option `i`. One-choice questions: it replaces the choice (a
+ * second click takes it back); the own text stays in the field, unused, so a
+ * wrong click does not cost it. Several: it toggles. Pure.
  */
 export const pickOption = (q: Question, c: Choice, i: number): Choice => {
   const on = c.picked.includes(i);
-  if (!q.multiSelect) return on ? { ...c, picked: [] } : { picked: [i], text: '' };
+  if (!q.multiSelect) return { ...c, picked: on ? [] : [i] };
   const picked = on ? c.picked.filter((n) => n !== i) : [...c.picked, i].sort((a, b) => a - b);
   return { ...c, picked };
 };
@@ -90,6 +90,10 @@ export const typeText = (q: Question, c: Choice, value: string): Choice => ({
   picked: q.multiSelect || !value.trim() ? c.picked : [],
   text: value,
 });
+
+/** What counts of a choice: with an option picked, a one-choice question ignores the own text. Pure. */
+export const usedChoice = (q: Question, c: Choice): Choice =>
+  !q.multiSelect && c.picked.length > 0 ? { ...c, text: '' } : c;
 
 /**
  * The answers as Claude Code reads them (question text → answer; several

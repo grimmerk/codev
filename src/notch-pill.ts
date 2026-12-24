@@ -183,6 +183,12 @@ export const createHoverReport = (report: (over: boolean) => void) => {
   };
 };
 
+const EDIT_KEYS = ['a', 'c', 'v', 'x', 'z', 'enter', 'backspace', 'delete', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'meta', 'shift', 'alt', 'control'];
+
+/** A key press the pill's text field may have: with ⌘ only the editing ones, never an app shortcut. */
+export const pillKeyAllowed = (input: { meta: boolean; key: string }): boolean =>
+  !input.meta || EDIT_KEYS.includes(input.key.toLowerCase());
+
 // --- where the pill goes ---
 
 export interface Rect {
