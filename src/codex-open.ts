@@ -200,7 +200,7 @@ export const openCodexThread = async (
     if (switched === 'switched') return 'switched';
     if (typeof switched === 'object' && switched) return switched.message;
     if (!tui && state.reachable && !tuis.some((t) => couldShow(t, s.sessionId, real(h.home), real(s.project)))) {
-      return 'No Codex tab shows that session now, but Codex has not let go of it yet: it keeps a closed one open for about a minute. Try again then.';
+      return 'CodeV finds no Codex tab that shows that session. If you have just closed it: Codex keeps it open for about a minute, so try again then.';
     }
     return `That Codex session is open ${tui ? `on ${tui.tty}, but its tab could not be reached` : 'somewhere, and CodeV cannot tell in which tab'}; nothing was opened, because Codex allows it only once.`;
   }

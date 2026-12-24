@@ -172,7 +172,7 @@ describe('opening', () => {
     expect(there.calls).toEqual(['switch 5']);
     // Its tab was closed: Codex keeps the thread loaded for a while.
     const closed = make({ tuis: async (): Promise<CodexTui[]> => [{ pid: 6, tty: 'ttys002', command: `codex resume ${id(4)}`, home: '/h/.codex', cwd: '/other' }] }, session(), run);
-    expect(await closed.open()).toMatch(/has not let go of it yet.*Try again/);
+    expect(await closed.open()).toMatch(/If you have just closed it.*try again/);
     expect(closed.calls).toEqual([]);
     const two = [5, 6].map((pid) => ({ pid, tty: `ttys00${pid}`, command: 'codex', home: '/h/.codex', cwd: '/w' }));
     for (const over of [{ switchTo: async () => 'unreachable' as const }, { tuis: async (): Promise<CodexTui[]> => two }]) {
