@@ -159,7 +159,7 @@ describe('remote server', () => {
 
   it('validates the session id, and answers a known key with a few bytes', async () => {
     const base: RemoteTranscript = {
-      title: 't', project: 'p', account: '', live: true, status: null, hasMore: false,
+      title: 't', project: 'p', account: '', live: true, status: null, workingSince: null, hasMore: false,
       items: [{ id: '0:0', kind: 'progress', text: 'reading' }],
     };
     let answer = base;

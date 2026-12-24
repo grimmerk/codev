@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { messageFromRecord } from './session-transcript';
-import { chosenOptions, mayHavePieces, NO_TURN, piecesOfRecord, turnClock } from './transcript-record';
+import { chosenOptions, mayHavePieces, NO_TURN, piecesOfRecord, TurnClock, turnClock } from './transcript-record';
 
 // Record shapes copied from real transcripts, the words made up.
 const user = (content: unknown, extra: Record<string, unknown> = {}) => ({
@@ -241,7 +241,7 @@ describe('the end of a turn', () => {
 
   describe('turnClock: when the running turn began', () => {
     const at = (n: number) => `2026-12-01T00:00:0${n}.000Z`;
-    const run = (...records: unknown[]) => records.reduce(turnClock, NO_TURN).startedAt;
+    const run = (...records: unknown[]) => records.reduce<TurnClock>(turnClock, NO_TURN).startedAt;
     const human = { origin: { kind: 'human' } };
     const result = user([{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }], { timestamp: at(5) });
     it('a prompt starts it, and what the turn writes itself does not move it', () => {
