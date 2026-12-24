@@ -71,8 +71,6 @@ interface Shown {
   session: string;
   window: string | null;
   block: string;
-  /** Tabs in its session. */
-  tabs: number;
   app: RexApp | null;
 }
 
@@ -129,12 +127,12 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     ]);
     if (seen.error) throw new Error(seen.error);
     if (!seen.session || !seen.root || !runsBelow(pairs, pid, seen.root)) return null;
-    return { ...place, session: seen.session, window: seen.window, tabs: seen.tabs, clients: seen.clients };
+    return { ...place, session: seen.session, window: seen.window, clients: seen.clients };
   };
 
   /** Bring a pane to the front. Rejects, or answers false, when it was not shown. */
   const show = async (at: Shown): Promise<boolean> => {
-    const { server, session, window, block, tabs } = at;
+    const { server, session, window, block } = at;
     const select = async (client?: string): Promise<Answer> => {
       const r = await script(server, SHOW, { session, window: window ?? undefined, block, client });
       if (r.error) throw new Error(r.error);
@@ -157,13 +155,17 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
       // As while the app's "Remote Control" setting is off. An app that is
       // attached to this one session, with this one tab, has nothing else to
       // show; with more it stays on the session and the tab it had.
-      // One that was just opened may not have said yet which it shows.
-      let now: RexApp | null = app;
-      for (let i = 0; i < 5 && now && !now.sessions.length; i++) {
+      // Asked again: a tab may have been opened meanwhile, and an app that was
+      // just opened may not have said yet which session it shows.
+      let now: Answer;
+      let shows: string[];
+      for (let i = 0; ; i++) {
+        now = await script(server, PEEK, { block });
+        shows = (await localApp(now.clients))?.sessions ?? [];
+        if (shows.length || i >= 5) break;
         await deps.sleep(APP_POLL_MS);
-        now = await connectedApp(server);
       }
-      if (tabs !== 1 || now?.sessions.length !== 1 || now.sessions[0] !== session) throw new Error(refused);
+      if (now.error || now.tabs !== 1 || shows.length !== 1 || shows[0] !== session) throw new Error(refused);
     }
     await deps.openApp();
     return true;
@@ -173,14 +175,15 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     id: 'rex',
     label: 'Rex',
 
+    // Every miss is `late`: on a busy Mac the calls before it take seconds.
     switchTo: async (pid) => {
       let place: Awaited<ReturnType<typeof placeOf>>;
       try {
         place = await placeOf(pid);
       } catch (err) {
-        return { kind: 'missed', message: `${NOT_FOUND} Rex said: ${reasonOf(err)}` };
+        return { kind: 'missed', message: `${NOT_FOUND} Rex said: ${reasonOf(err)}`, late: true };
       }
-      if (!place) return { kind: 'missed', message: NOT_FOUND };
+      if (!place) return { kind: 'missed', message: NOT_FOUND, late: true };
       try {
         if (await show({ ...place, app: await localApp(place.clients) })) return { kind: 'switched' };
         return {
@@ -190,7 +193,7 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
           late: true,
         };
       } catch (err) {
-        return { kind: 'missed', message: `Rex could not show this session's pane: ${reasonOf(err)}`, found: true };
+        return { kind: 'missed', message: `Rex could not show this session's pane: ${reasonOf(err)}`, found: true, late: true };
       }
     },
 
@@ -213,8 +216,7 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
         throw Object.assign(new Error(reasonOf(error ?? UNREADABLE)), nothing ? {} : { killed: true });
       }
       try {
-        // Not known how many tabs there are now, and only asked when Rex refuses.
-        const shown = await show({ session, window, block, tabs: 0, app: await localApp(made.clients) });
+        const shown = await show({ session, window, block, app: await localApp(made.clients) });
         return shown ? {} : notShown('the app did not connect to its server');
       } catch (err) {
         // Rex is where the tab is, on whatever tab it had.
