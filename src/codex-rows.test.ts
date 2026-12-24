@@ -142,7 +142,7 @@ describe('opening', () => {
       tuis: async () => [{ pid: 5, tty: 'ttys001', command: 'codex', home: '/h/.codex', cwd: '/w' }],
       switchTo: async (pid) => { calls.push(`switch ${pid}`); return 'switched'; },
       launch: async (command, cwd) => void calls.push(`launch ${cwd} ${command}`),
-      safePath: (p) => !/["\\$`]/.test(p), exists: () => true, ...over,
+      safePath: (p) => !/["\\$`]/.test(p), isFolder: () => true, ...over,
     };
     return { deps, calls, open: () => openCodexThread(id(1), home.home, deps) };
   };
@@ -176,7 +176,7 @@ describe('opening', () => {
 
   it('opens nothing it cannot open safely', async () => {
     const cases = [
-      make({ exists: () => false }), make({}, session({ project: '/w"$(x)' })), make({}, session({ rolloutPath: null })),
+      make({ isFolder: () => false }), make({}, session({ project: '/w"$(x)' })), make({}, session({ rolloutPath: null })),
       make({ homes: () => [] }), make({ read: async () => ({ sessions: [], warnings: [] }) }),
       make({ launch: async () => { throw new Error('no terminal'); } }),
     ];

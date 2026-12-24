@@ -46,7 +46,7 @@ export const isCodexCommand = (argv: string[]): boolean => {
   return !!target && target.startsWith('codex:');
 };
 
-const isFolder = (p: string): boolean => {
+export const isFolder = (p: string): boolean => {
   try {
     return !!p && fs.statSync(p).isDirectory();
   } catch {

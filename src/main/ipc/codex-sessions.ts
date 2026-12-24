@@ -1,11 +1,11 @@
 /** Codex threads in the Sessions tab: the rows, and opening one (src/codex-open.ts). */
 import { ipcMain } from 'electron';
 import settings from 'electron-settings';
-import * as fs from 'fs';
 
 import { isSafeLaunchPath, runCommandInTerminal, switchToTabOf } from '../../claude-session-utility';
 import { takesAttachCommand, ViewerOpenGuard } from '../../background-session';
 import { reachableCodexHomes } from '../../cli/codev-session';
+import { isFolder } from '../../cli/codex-session-cli';
 import { readRunningCodexThreads } from '../../cli/codex-running';
 import { readCodexSessions } from '../../cli/codex-sessions';
 import type { CodexRowData } from '../../codex-rows';
@@ -28,7 +28,7 @@ export const registerCodexSessionsIpc = (): void => {
       await runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, takesAttachCommand(app) ? app : 'iterm2', mode);
     },
     safePath: isSafeLaunchPath,
-    exists: fs.existsSync,
+    isFolder,
   };
 
   /** One reading at a time: a home without its table starts a Codex server for it. */

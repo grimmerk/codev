@@ -132,7 +132,7 @@ export interface CodexTabDeps {
   /** Run the command in a new tab of the launch terminal. Rejects when it could not. */
   launch: (command: string, cwd: string) => Promise<void>;
   safePath: (p: string) => boolean;
-  exists: (p: string) => boolean;
+  isFolder: (p: string) => boolean;
 }
 
 /** The rows the Sessions tab shows: threads of a Codex window or app, newest first. */
@@ -198,7 +198,7 @@ export const openCodexThread = async (
   const command = codexResumeCommand({ ...s, project: '' });
   // The home is inside single quotes in a string some launchers do not escape.
   if (!command || !deps.safePath(h.home) || h.home.includes("'")) return 'That Codex account has a folder name CodeV cannot put on a command line.';
-  if (!s.project || !deps.safePath(s.project) || !deps.exists(s.project)) {
+  if (!s.project || !deps.safePath(s.project) || !deps.isFolder(s.project)) {
     return `The folder of that Codex session no longer exists (${s.project || 'unknown'}).`;
   }
   try {
