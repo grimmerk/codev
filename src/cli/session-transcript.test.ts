@@ -126,7 +126,7 @@ describe('messageFromRecord', () => {
     // A slash command the user typed is theirs.
     expect(
       messageFromRecord(user('<command-name>/rename</command-name>'))?.text,
-    ).toBe('<command-name>/rename</command-name>');
+    ).toBe('/rename');
   });
 
   it('ignores every other record type and anything that is not a record', () => {
@@ -143,9 +143,10 @@ describe('messageFromRecord', () => {
 // The Rust indexer (native/codev-index/src/extract.rs) ports messageFromLine
 // for full-text search, and runs this same file in `cargo test`. One list of
 // cases for both implementations is what keeps them from drifting: add a case
-// to the fixture, not to one side.
+// to the fixture, not to one side. Where the index is known to lag behind what
+// the views show, a case has a `view` answer of its own (null: nothing).
 describe('shared extraction fixture (also run by native/codev-index)', () => {
-  const cases: { name: string; line: string; expect: unknown }[] = JSON.parse(
+  const cases: { name: string; line: string; expect: unknown; view?: unknown }[] = JSON.parse(
     fs.readFileSync(
       path.join(__dirname, '../../native/codev-index/fixtures/extraction-cases.json'),
       'utf-8',
@@ -165,7 +166,7 @@ describe('shared extraction fixture (also run by native/codev-index)', () => {
 
   it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
     const got = messageFromLine(c.line);
-    expect(got && { ...got, text: wellFormed(got.text) }).toEqual(c.expect);
+    expect(got && { ...got, text: wellFormed(got.text) }).toEqual('view' in c ? c.view : c.expect);
   });
 });
 

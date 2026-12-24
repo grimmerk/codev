@@ -20,6 +20,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
+import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import { BACKGROUND_REPLY_HINT, sendingLabel, textAfterSent } from './reply-sender';
@@ -67,10 +68,6 @@ const formatTime = (iso: string): string => {
     ? hm
     : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`;
 };
-
-/** The searchable text of one item. */
-const itemText = (item: TranscriptItem): string =>
-  item.kind === 'tool' ? `${item.name} ${item.summary}` : item.text;
 
 const markdownComponents = {
   code({ inline, children }: any) {
@@ -120,6 +117,34 @@ const markdownComponents = {
 
 const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }>; current: boolean }> = ({ item, current }) => {
   const isUser = item.kind === 'user';
+  if (item.interim) {
+    // Said between tool calls: read in passing, so no name and no time line.
+    return (
+      <div
+        data-conv-item={item.id}
+        title={formatTime(item.timestamp)}
+        style={{
+          display: 'flex',
+          gap: '6px',
+          margin: '2px 0',
+          padding: '0 10px',
+          border: `1px solid ${current ? STATE.warn.text : 'transparent'}`,
+          borderRadius: RADIUS.control,
+          fontSize: FONT.md,
+          color: TEXT.body,
+          lineHeight: 1.45,
+          wordBreak: 'break-word',
+        }}
+      >
+        <span style={{ width: '10px', flexShrink: 0, margin: '4px 0' }}>•</span>
+        <div style={{ minWidth: 0 }}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {item.text}
+          </ReactMarkdown>
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       data-conv-item={item.id}
@@ -138,6 +163,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       <div style={{ fontSize: FONT.xs, color: DIM, marginBottom: '2px' }}>
         {isUser ? 'You' : 'Claude'}
         {item.timestamp && <span style={{ marginLeft: '8px' }}>{formatTime(item.timestamp)}</span>}
+        {item.midTurn && <span style={{ marginLeft: '8px' }}>sent while Claude was working</span>}
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
@@ -179,8 +205,19 @@ const ToolRow: FC<{
       <span style={{ color: STATE.lineage.text, flexShrink: 0 }}>{item.name}</span>
       <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.summary}</span>
       {!result && <span style={{ color: HINT_TEXT_COLOR, flexShrink: 0 }}>…</span>}
+      {result?.change && (
+        <span style={{ flexShrink: 0 }}>
+          <span style={{ color: STATE.live.text }}>+{result.change.added}</span>{' '}
+          <span style={{ color: STATE.danger.text }}>−{result.change.removed}</span>
+        </span>
+      )}
     </div>
-    {open && (
+    {open && result?.change && (
+      <div style={{ padding: '2px 10px 6px 26px' }}>
+        <DiffText diff={{ text: result.change.patch, truncated: false }} />
+      </div>
+    )}
+    {open && !result?.change && (
       <div style={{ padding: '2px 10px 6px 26px' }}>
         <div style={{ fontSize: FONT.xs, color: DIM }}>input</div>
         <pre style={{ fontFamily: MONO, fontSize: FONT.sm, color: TEXT.body, background: SURFACE.list, padding: '4px 6px', margin: '2px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRadius: RADIUS.chip }}>
@@ -649,12 +686,9 @@ export const SessionConversation: FC<{
         />
       );
     }
-    if (item.kind === 'note') {
-      return (
-        <div key={item.id} data-conv-item={item.id} style={{ fontSize: FONT.sm, color: HINT_TEXT_COLOR, textAlign: 'center', margin: '8px 0', fontStyle: 'italic' }}>
-          {item.text}
-        </div>
-      );
+    if (isAside(item)) {
+      const answer = item.kind === 'question' ? results[item.toolUseId] : undefined;
+      return <AsideRow key={item.id} item={item} result={answer} current={current} />;
     }
     return <Message key={item.id} item={item} current={current} />;
   });

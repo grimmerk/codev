@@ -22,6 +22,7 @@ import {
   stepFindFrom,
   trimLink,
 } from './search-result-snippets';
+import { itemText } from './conversation-items-ui';
 import { itemsFromRecord, TranscriptItem } from './transcript-pages';
 
 const sn = (over: Partial<FullTextSnippet>): FullTextSnippet => ({
@@ -179,6 +180,15 @@ describe('itemAtTime', () => {
 
   it('is null when no user message is within a minute', () => {
     expect(itemAtTime(items, Date.parse('2026-11-01T10:02:30.000Z'))).toBeNull();
+    // A slash command is a prompt too; one typed mid-turn counts from when it was typed.
+    const command = { id: '40:0', kind: 'command', timestamp: '2026-11-01T10:07:00.000Z' };
+    expect(itemAtTime([...items, command], Date.parse('2026-11-01T10:07:00.010Z'))).toBe('40:0');
+    const queued = {
+      type: 'attachment',
+      attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'also this', timestamp: '2026-11-01T10:09:00.000Z' },
+      timestamp: '2026-11-01T10:15:00.000Z',
+    };
+    expect(itemAtTime(itemsFromRecord(queued, 50).items, Date.parse('2026-11-01T10:09:00.010Z'))).toBe('50:0');
     expect(itemAtTime([], 5)).toBeNull();
   });
 });
@@ -203,10 +213,8 @@ describe('linkFindNeedle', () => {
     expect(linkFindNeedle('  ')).toBeNull();
   });
 
-  // What the conversation view's Find matches (session-conversation-ui's
-  // itemText): a message's text, a tool call's name and summary.
-  const searchable = (items: TranscriptItem[]) =>
-    items.map((i) => (i.kind === 'tool' ? `${i.name} ${i.summary}` : i.text).toLowerCase());
+  // What the conversation view's Find matches.
+  const searchable = (items: TranscriptItem[]) => items.map((i) => itemText(i).toLowerCase());
   const found = (needle: string | null, record: unknown) =>
     !!needle && searchable(itemsFromRecord(record, 0).items).some((t) => t.includes(needle.toLowerCase()));
   const user = (text: string) => ({ type: 'user', timestamp: 't', message: { role: 'user', content: text } });

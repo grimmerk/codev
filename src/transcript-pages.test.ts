@@ -92,9 +92,9 @@ describe('itemsFromRecord', () => {
     const side = itemsFromRecord(JSON.parse(toolUse('t1', 'Bash', { command: 'ls' }) .replace('"isSidechain":false', '"isSidechain":true')), 0);
     expect(side.items).toEqual([]);
     const wrapper = itemsFromRecord(JSON.parse(userText('<local-command-stdout>hi</local-command-stdout>')), 0);
-    expect(wrapper.items).toEqual([]);
+    expect(wrapper.items).toEqual([{ kind: 'command-output', id: '0:0', timestamp: expect.any(String), text: 'hi' }]);
     const reminder = itemsFromRecord(JSON.parse(userText('hello <system-reminder>noise</system-reminder>')), 7);
-    expect(reminder.items).toEqual([{ kind: 'user', id: '7:t', timestamp: expect.any(String), text: 'hello' }]);
+    expect(reminder.items).toEqual([{ kind: 'user', id: '7:0', timestamp: expect.any(String), text: 'hello' }]);
   });
 
   it('turns a tool call into one collapsed item and its result into a keyed entry', () => {
@@ -104,6 +104,47 @@ describe('itemsFromRecord', () => {
     const res = itemsFromRecord(JSON.parse(toolResult('toolu_1', [{ type: 'text', text: 'clean' }], true)), 9);
     expect(res.items).toEqual([]);
     expect(res.results).toEqual({ toolu_1: { text: 'clean', isError: true } });
+  });
+
+  it('cuts a huge question, and its answer still meets it', () => {
+    const long = 'why '.repeat(5000);
+    const questions = [{ question: long, header: 'h', multiSelect: false, options: [{ label: 'Yes', description: long }] }];
+    const [q] = itemsFromRecord(JSON.parse(toolUse('q', 'AskUserQuestion', { questions })), 0).items;
+    if (q.kind !== 'question') throw new Error(q.kind);
+    expect(JSON.stringify(q).length).toBeLessThan(9000);
+    const answered = { ...JSON.parse(toolResult('q', 'ok')), toolUseResult: { questions, answers: { [long]: 'Yes' } } };
+    expect(itemsFromRecord(answered, 9).results.q.answers?.[q.questions[0].question]).toBe('Yes');
+  });
+
+  it('shows a prompt typed mid-turn once, where it was read, though the queue logs it too', () => {
+    const file = path.join(dir, 'queued.jsonl');
+    const prompt = 'also check the tests';
+    const lines = [
+      userText('run the build', { origin: { kind: 'human' } }),
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(), content: prompt }),
+      toolUse('t1', 'Bash', { command: 'make' }),
+      JSON.stringify({ type: 'queue-operation', operation: 'remove', timestamp: ts(), content: prompt }),
+      JSON.stringify({
+        parentUuid: 'p',
+        isSidechain: false,
+        attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, source_uuid: 'q1' },
+        type: 'attachment',
+        timestamp: ts(),
+      }),
+      assistant([{ type: 'thinking', thinking: 'checking the tests too' }], { thinkingDisplay: 'updates' }),
+      assistant([{ type: 'text', text: 'Both pass.' }]),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const { items } = readTranscriptPage(file);
+    expect(items.map((i) => [i.kind, 'text' in i ? i.text : ''])).toEqual([
+      ['user', 'run the build'],
+      ['tool', ''],
+      ['user', prompt],
+      ['assistant', 'checking the tests too'],
+      ['assistant', 'Both pass.'],
+    ]);
+    expect(items[2]).toMatchObject({ midTurn: true });
+    expect(items[3]).toMatchObject({ interim: true });
   });
 
   it('marks a compaction instead of showing its summary', () => {
