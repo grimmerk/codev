@@ -197,6 +197,7 @@ The registration (`sessions/<pid>.json`) knows it. Measured on Claude Code 2.1.3
 - **An ordinary idle prompt is not `waiting`.** Its registration says `idle` or `shell`.
 - **2 seconds** so that a dialog answered at once does not flash.
 - **Cost.** While at least one session works, CodeV reads the registrations of the working and waiting sessions once a second, and looks for new pids every 10 seconds. Measured on a machine with 21 registrations in two accounts at a load of 25: 0.3 ms for 3 sessions, 1.1 ms for 8, 4.5 ms for all 21; a scan for new pids 1.2 to 4.2 ms (medians). Nothing is read while every session is idle.
+- **A read that finds nothing** (the file is just being rewritten, or the session has a new process that the next scan will find) changes nothing. After 20 seconds without a registration the status file counts as the leftover of a session that has ended.
 - **There is no Allow or Deny**, because no request reaches CodeV: click the pill to go to the session.
 
 **Still not seen:** a session without a status file (hooks off, or no event since it started); VS Code and Claude Desktop sessions, whose registration is not known to be right; the dialogs of a Claude Code version that does not write the field. That computer use's own dialogs say `waiting` is what the program's code suggests (`dialog open` is its word for a dialog a tool draws); it was not tried, because that would have asked for control of the user's Mac.

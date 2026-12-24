@@ -12,6 +12,7 @@ import {
   ASKS_IN_TERMINAL,
   type AnsweredRegistration,
   LATE_HOOK_MS,
+  UNSEEN_MS,
 } from './answered-status';
 
 const S = 's1';
@@ -240,10 +241,45 @@ describe('a dialog that no hook reported', () => {
     expect(view.recheck()).toBe(false);
     publish({ [S]: { status: 'idle', timestamp: T } });
     expect(view.watching).toBe(false);
-    // A status file whose process is gone keeps nothing running.
+    // A status file whose process is gone keeps nothing running for long.
     regs = [];
     publish(works);
+    now += UNSEEN_MS;
+    publish(works);
     expect(view.watching).toBe(false);
+    publish(works);
+    expect(view.watching).toBe(false);
+  });
+
+  it('one read that finds nothing neither hides the dialog nor stops the watch', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    publish(works);
+    regs = []; // read while Claude Code rewrites the file
+    expect(view.recheck()).toBe(false);
+    expect(view.watching).toBe(true);
+    regs = [reg('busy', 8)];
+    expect(view.recheck()).toBe(true);
+    expect(view.apply(works)).toEqual(works);
+  });
+
+  it('a session that ended with its dialog open lets go', () => {
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    publish(works);
+    regs = [];
+    now += UNSEEN_MS;
+    expect(view.recheck()).toBe(true);
+    expect(view.watching).toBe(false);
+  });
+
+  it('a session whose new process is not found yet is looked at again', () => {
+    regs = [];
+    publish(works);
+    expect(view.watching).toBe(true);
+    regs = [reg('waiting', 5)];
+    now = ms(5) + ASK_DELAY_MS;
+    expect(view.recheck()).toBe(true);
   });
 
   it('an idle session with a dialog is the user in /config: not waiting', () => {

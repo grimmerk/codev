@@ -63,6 +63,14 @@ const ANSWER_KEPT_MS = 2 * LATE_HOOK_MS;
 /** A dialog no hook reported is shown after this long: one answered at once must not flash. */
 export const ASK_DELAY_MS = 2_000;
 
+/**
+ * How long a working session without a readable registration is still looked
+ * at: the file may be read while it is rewritten, and a new process is found
+ * by the reader's next scan (every 10 s). After that its status file is taken
+ * for the leftover of a session that has ended.
+ */
+export const UNSEEN_MS = 20_000;
+
 /** The line under such a session in the pill's list: CodeV knows no more. */
 export const ASKS_IN_TERMINAL = 'Asks something in the terminal';
 
@@ -110,6 +118,10 @@ export interface AnsweredDeps {
 export class AnsweredStatuses {
   /** Session id → when it was answered in the pill (ms). */
   private readonly answers = new Map<string, number>();
+  /** Working session → when its registration was last read, for which hook entry. */
+  private readonly seen = new Map<string, { at: number; entry: unknown }>();
+  /** Working session shown as waiting → since when (ms). */
+  private readonly asking = new Map<string, number>();
   private unsettled = false;
   /** The last `apply`: its waiting entries as they came, and as shown. */
   private last: Record<string, HookEntry> = {};
@@ -171,6 +183,8 @@ export class AnsweredStatuses {
     for (const [id, at] of [...this.answers]) {
       if (!waiting.includes(id) && this.deps.now() - at > ANSWER_KEPT_MS) this.answers.delete(id);
     }
+    for (const id of this.seen.keys()) if (!working.includes(id)) this.seen.delete(id);
+    for (const id of this.asking.keys()) if (!working.includes(id)) this.asking.delete(id);
     this.last = {};
     this.shown = new Map();
     if (waiting.length + working.length === 0) return statuses;
@@ -194,8 +208,21 @@ export class AnsweredStatuses {
     }
     for (const id of working) {
       const activity = activityOf(bySession.get(id) ?? []);
-      if (!activity) continue; // not running, or not known
-      const asks = activity.kind === 'waiting' && this.deps.now() - activity.atMs >= ASK_DELAY_MS;
+      const now = this.deps.now();
+      const stamp = (statuses[id] as HookEntry).timestamp;
+      const seen = this.seen.get(id);
+      if (activity || seen?.entry !== stamp) this.seen.set(id, { at: now, entry: stamp });
+      else if (now - seen.at >= UNSEEN_MS) {
+        this.asking.delete(id);
+        // Shown as waiting until now: that has to be taken back once.
+        if (this.published.get(id) === 'needs-attention') this.shown.set(id, 'working');
+        continue;
+      }
+      // One read that found nothing changes nothing.
+      if (activity?.kind === 'waiting' && now - activity.atMs >= ASK_DELAY_MS) this.asking.set(id, activity.atMs);
+      else if (activity) this.asking.delete(id);
+      const since = this.asking.get(id);
+      const asks = since !== undefined;
       this.last[id] = statuses[id] as HookEntry;
       this.shown.set(id, asks ? 'needs-attention' : 'working');
       this.unsettled = true;
@@ -203,7 +230,7 @@ export class AnsweredStatuses {
         out[id] = {
           ...statuses[id],
           status: 'needs-attention',
-          timestamp: Math.floor(activity.atMs / 1000),
+          timestamp: Math.floor(since / 1000),
           msg: ASKS_IN_TERMINAL,
         };
       }
