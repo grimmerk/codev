@@ -59,7 +59,7 @@ this view and `codev session view` both use it and choose what to draw.
 ### While a turn runs, and after it
 
 Two quiet lines, the same words in this view, the side panel, the phone page and
-`codev session view` (`src/turn-lines.ts`):
+`codev session view` (`src/cli/turn-lines.ts`):
 
 - **`Working · 1m 20s · Bash yarn test`** above the reply box: how long the turn has run,
   and its newest tool call or progress message. (The terminal's own word, "Infusing…", is
@@ -112,7 +112,7 @@ whole question in their input, so a CodeV hook could supply it (not built).
 
 Transcripts reach 100 MB, and a single line can be tens of MB (a large tool result,
 an image). The renderer never sees the file: the main process reads it
-(`src/transcript-pages.ts`) and sends pages over IPC.
+(`src/cli/transcript-pages.ts`) and sends pages over IPC.
 
 Diagram 1 — the three reads and the byte offsets that connect them. Each box is one
 IPC call; the offsets are the only state the view keeps.
@@ -401,7 +401,7 @@ non-UUID id, for `HEAD` and for a commit of another session.
 
 ## What was verified, and how
 
-- **Unit tests** (`src/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
+- **Unit tests** (`src/cli/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
   across chunk boundaries equals one forward read; a half-written last line; a line
   over the 4 MB limit; the text check; AppleScript escaping, evaluated by `osascript`;
   the reply scripts compile with hostile text in them; routing decisions; the
@@ -424,7 +424,7 @@ non-UUID id, for `HEAD` and for a commit of another session.
 
 ## Files
 
-- `src/transcript-pages.ts` — pages, tail, oversized lines, the path check.
+- `src/cli/transcript-pages.ts` — pages, tail, oversized lines, the path check.
 - `src/session-reply.ts` — `deliverReply`, the text check, the scripts, routing.
 - `src/session-reply-deps.ts` — the real dependencies (`ps` join, hook statuses,
   terminal detection, osascript, cmux), installed by `main.ts`.

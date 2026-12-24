@@ -11,7 +11,7 @@
  * template literal here.
  */
 
-import { formatDuration } from '../turn-lines';
+import { formatDuration } from '../cli/turn-lines';
 import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from '../ui-tokens';
 
 export const PAGE_HTML = `<!DOCTYPE html>

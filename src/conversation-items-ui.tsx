@@ -8,8 +8,8 @@
 import { FC, useState } from 'react';
 
 import { AskedQuestion, chosenOptions } from './cli/transcript-record';
-import { clockTime, turnEndLine } from './turn-lines';
-import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
+import { clockTime, turnEndLine } from './cli/turn-lines';
+import type { ToolResultInfo, TranscriptItem } from './cli/transcript-pages';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';

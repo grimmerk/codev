@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './cli/transcript-record';
+import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export type TranscriptItem =
   | {

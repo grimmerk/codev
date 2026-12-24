@@ -10,8 +10,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { chosenOptions } from '../cli/transcript-record';
-import { formatDuration, withoutRepeatedEnds } from '../turn-lines';
-import { readTranscriptPage, ToolResultInfo, TranscriptItem } from '../transcript-pages';
+import { formatDuration, withoutRepeatedEnds } from '../cli/turn-lines';
+import { readTranscriptPage, ToolResultInfo, TranscriptItem } from '../cli/transcript-pages';
 
 export interface PhoneQuestion {
   header: string;

@@ -28,7 +28,7 @@ import remarkGfm from 'remark-gfm';
 import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
-import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
+import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
 import {
@@ -51,7 +51,7 @@ import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from 
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
-import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './turn-lines';
+import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './cli/turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
 
 export interface ConversationTarget {

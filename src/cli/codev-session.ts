@@ -82,8 +82,8 @@ import {
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
-import { newestStep, turnEndLine, workingLine } from '../turn-lines';
-import { readTranscriptPage } from '../transcript-pages';
+import { newestStep, turnEndLine, workingLine } from './turn-lines';
+import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
 import {

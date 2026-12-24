@@ -14,7 +14,7 @@
  */
 import * as fs from 'fs';
 
-import { completeEnd, MAX_PARSE_BYTES, scanBackwardFrom, scanForwardFrom } from '../transcript-pages';
+import { completeEnd, MAX_PARSE_BYTES, scanBackwardFrom, scanForwardFrom } from './transcript-pages';
 import { NO_TURN, TurnClock, turnClock } from './transcript-record';
 
 /** How far back the start of a running turn is looked for. */

@@ -23,7 +23,7 @@ import {
   PANEL_PAGE,
   readTranscriptPage,
   readTranscriptTail,
-} from '../../transcript-pages';
+} from '../../cli/transcript-pages';
 
 /** What main.ts passes in: constants it never reassigns. */
 export interface TranscriptsIpcDeps {
