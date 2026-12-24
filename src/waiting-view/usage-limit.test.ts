@@ -35,6 +35,12 @@ describe('limitReset', () => {
     expect(limitReset('limit reached', 1)).toBeNull();
   });
 
+  it('an hour that a clock change makes twice, or skips, is not certain', () => {
+    expect(iso('limit · resets Nov 1 at 1:30am (America/New_York)', '2026-10-31T12:00:00Z')).toBeNull();
+    expect(iso('limit · resets Mar 14 at 2:30am (America/New_York)', '2027-03-12T12:00:00Z')).toBeNull();
+    expect(iso('limit · resets Nov 1 at 3:30am (America/New_York)', '2026-10-31T12:00:00Z')).toBe('2026-11-01T08:30:00.000Z');
+  });
+
   it('is not certain: no time given back', () => {
     const t = '2026-12-20T10:00:00Z';
     for (const text of [

@@ -9,7 +9,8 @@
 
 const RESET = /(?:your )?((?:[\w-]+ limit )?resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at )?(\d{1,2})(?::(\d{2}))?(am|pm)) \(([^)]+)\)/g;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 export interface LimitReset {
   /** `weekly limit resets Dec 23 at 6am`, to be shown first. */
@@ -18,7 +19,7 @@ export interface LimitReset {
   at: number | null;
 }
 
-/** That wall time in `zone` as epoch ms; throws for a zone this machine does not know. */
+/** That wall time in `zone` as epoch ms, NaN when a clock change makes it none or two; throws for an unknown zone. */
 const inZone = (y: number, month: number, d: number, h: number, min: number, zone: string): number => {
   const wall = Date.UTC(y, month, d, h, min);
   const format = new Intl.DateTimeFormat('en-US', {
@@ -31,7 +32,8 @@ const inZone = (y: number, month: number, d: number, h: number, min: number, zon
   // Twice: the first guess can lie on the other side of a clock change.
   let t = wall;
   for (let i = 0; i < 2; i++) t += wall - shown(t);
-  return t;
+  const once = [-HOUR, HOUR].every((d) => shown(t + d) !== wall);
+  return shown(t) === wall && once ? t : NaN;
 };
 
 /** `since`: when the message was written, epoch ms; without it no time is certain. */
@@ -55,7 +57,7 @@ export const limitReset = (text: string, since: number | null): LimitReset | nul
         })
       : (year ? [Number(year)] : [0, 1].map((n) => start.getUTCFullYear() + n)).map((y) => inZone(y, m, Number(day), h, min, zone));
     // A minute of slack: the text has no seconds.
-    const at = candidates.find((t) => t >= since - 60_000);
+    const at = candidates.some(Number.isNaN) ? undefined : candidates.find((t) => t >= since - 60_000);
     // A weekly limit is the longest there is; further away the year was guessed wrong.
     return at !== undefined && at - since <= 8 * DAY ? { phrase, at } : unsure;
   } catch {

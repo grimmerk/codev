@@ -213,8 +213,14 @@ export const readTurnEnd = (
  */
 const AUTOMATIC = new Set(['task_notification', 'task-notification', 'scheduled', 'system', 'plugin', 'auto_continuation', 'auto-continuation']);
 
+const originOf = (r: Json): string => (typeof r.origin === 'string' ? r.origin : r.origin?.kind);
+
+/** Another session wrote it, however Claude Code files it (as meta, with a system prompt source). */
+const fromPeer = (r: Json): boolean => originOf(r) === 'peer' || r.turnOrigin === 'peer';
+
 const startedByItself = (r: Json): boolean => {
-  const kind = typeof r.origin === 'string' ? r.origin : r.origin?.kind;
+  const kind = originOf(r);
+  if (fromPeer(r)) return false;
   if (kind === 'human' || r.turnOrigin === 'human' || r.isCompactSummary) return false;
   return AUTOMATIC.has(kind) || AUTOMATIC.has(r.turnOrigin) || r.commandMode === 'task-notification' || r.promptSource === 'system';
 };
@@ -269,7 +275,7 @@ export const createEarlierTextsVisitor = () => {
     if (r.type === 'user') {
       const results = parts.filter((x) => x?.type === 'tool_result');
       for (const x of results) if (!x.is_error) through.add(x.tool_use_id);
-      if (results.length > 0 || !endsTheWait(r, parts)) return false;
+      if (results.length > 0 || !(fromPeer(r) || endsTheWait(r, parts))) return false;
       close();
       return !startedByItself(r);
     }

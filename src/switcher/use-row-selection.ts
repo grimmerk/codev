@@ -173,6 +173,9 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
   // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
   // mouseenter Chromium fires on the row that slides under a still pointer.
   const selectedIdRef = useRef<string | null>(null);
+  /** In "Waiting for you" two accounts can have a session with one id. */
+  const identityOf = (s: ListViewSession | undefined): string | null =>
+    s?.__waiting ? `${s.accountLabel ?? ''}/${s.sessionId}` : s?.sessionId ?? null;
   /** The index that id was read at: another one now is a choice, not a move. */
   const selectedAtRef = useRef(-1);
   const firstWaitingKeyRef = useRef(true);
@@ -194,7 +197,7 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
     if (!id || selectedAtRef.current !== selectedSessionIndex) return;
     let next = -1;
     for (let i = displayedSessions.length - 1; i >= 0; i--) {
-      if (displayedSessions[i].sessionId === id) {
+      if (identityOf(displayedSessions[i]) === id) {
         next = i;
         break;
       }
@@ -205,13 +208,15 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
       setSelectedSessionIndex(next);
     }
     // It left the list: another session has its place, and nobody picked that one.
-    if (next < 0 && !stepOn) keyboardIndexRef.current = -1;
+    if (next < 0 && (!stepOn || !displayedSessions[selectedSessionIndex])) keyboardIndexRef.current = -1;
     // Only the waiting set triggers this; the list and index are read as of now.
   }, [waitingKey]);
   // Declared after the effect above, so that effect still sees the id the
   // selection had BEFORE this render's reorder.
   useEffect(() => {
-    selectedIdRef.current = displayedSessions[selectedSessionIndex]?.sessionId ?? null;
+    selectedIdRef.current = identityOf(displayedSessions[selectedSessionIndex]);
     selectedAtRef.current = selectedSessionIndex;
+    // For the render of the put-away alone: when no row moved, nothing used it.
+    if (stepOnRef) stepOnRef.current = false;
   });
 };

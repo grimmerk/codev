@@ -78,6 +78,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
               type="button"
               tabIndex={-1}
               data-put-away
+              aria-label={item.putAway ? 'Back into the list' : 'Put away'}
               data-tip={item.putAway ? 'Back into the list (d)' : 'Put away until this session says something new (d on a row picked with ↑↓)'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => { e.stopPropagation(); setWaitingAway?.(item, !item.putAway); }}

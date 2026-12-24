@@ -87,10 +87,13 @@ describe('the rows', () => {
 describe('searching the list', () => {
   it('by title, folder, account and question, with the operators', () => {
     const i = item('a', 1, { text: 'Deploy now?' });
-    const hit = (q: string, live = false) => itemMatches(i, q, live);
+    const hit = (q: string, live = false) => itemMatches(i, q, { isLive: live });
     for (const q of ['deploy', 't-a', 'acme', 'account:main deploy', 'project:acme', 'title:t-a']) expect(hit(q)).toBe(true);
     for (const q of ['account:work deploy', 'is:live deploy', 'text:deploy', 'other']) expect(hit(q)).toBe(false);
     expect(hit('is:live deploy', true)).toBe(true);
+    // The question's words and what the row knows, in one search.
+    expect(itemMatches(i, 'deploy is:pinned', { isLive: false, isPinned: true })).toBe(true);
+    expect(itemMatches(i, 'deploy is:pinned', { isLive: false })).toBe(false);
   });
 });
 
@@ -120,7 +123,11 @@ describe('putting away', () => {
   });
 
   it('drops entries from long ago, and a damaged file hides nothing', () => {
-    setAway(file, key(item('a', 2)), true, NOW - 100 * 24 * HOUR);
+    setAway(file, key(item('c', 2)), true, NOW - 100 * 24 * HOUR);
+    setAway(file, key(item('b', 2)), true, NOW);
+    expect(Object.keys(readAway(file))).toEqual(['main/c', 'main/b']); // still the same question
+    fs.rmSync(file);
+    setAway(file, key(item('a', 2)), true, NOW - 400 * 24 * HOUR);
     setAway(file, key(item('b', 2)), true, NOW);
     expect(Object.keys(readAway(file))).toEqual(['main/b']);
     fs.writeFileSync(file, '{"b":');
@@ -220,6 +227,48 @@ describe('useWaitingView', () => {
     await wait(0);
     expect(h.current.error).toBe('no answer');
     expect(ids(h.current.view!.shown)).toEqual(['a']);
+  });
+
+  it('opened again within the pause it shows the last answer, and looks after it', async () => {
+    const { h, scan, wait } = await mount();
+    await h.run(() => h.current.show());
+    await wait(0);
+    await h.run(() => h.current.leave());
+    await h.run(() => h.current.show());
+    await wait(MIN_GAP_MS - 1);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(ids(h.current.view!.shown)).toEqual(['a', 'b']);
+    await wait(1);
+    expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  it('put away while a look is on its way: looks once more, so the old answer does not stay', async () => {
+    const answers: ((v: any) => void)[] = [];
+    const scan = vi.fn(() => new Promise<any>((res) => answers.push(res)));
+    const { h, wait } = await mount({ scan });
+    await h.run(() => h.current.show());
+    await wait(0);
+    await h.run(() => answers[0]({ ok: true, warnings: [], items: [item('a', 1)] }));
+    await wait(MIN_GAP_MS);
+    await h.run(() => h.current.refresh());
+    await h.run(() => h.current.setAway(h.current.view!.shown[0], true));
+    await h.run(() => answers[1]({ ok: true, warnings: [], items: [item('a', 1)] })); // read before that
+    await wait(MIN_GAP_MS);
+    expect(scan).toHaveBeenCalledTimes(3);
+  });
+
+  it('a save that fails takes back that question only, not a newer one of the session', async () => {
+    let fail: (e: Error) => void = () => undefined;
+    let items = [item('a', 5)];
+    const { h, wait } = await mount({ scan: async () => ({ ok: true, warnings: [], items }), setAway: () => new Promise((_r, no) => (fail = no)) });
+    await h.run(() => h.current.show());
+    await wait(0);
+    await h.run(() => h.current.setAway(h.current.view!.shown[0], true));
+    items = [item('a', 1, { putAway: false })];
+    await h.run(() => h.current.refresh());
+    await wait(0);
+    await h.run(() => fail(new Error('EACCES')));
+    expect(h.current.view!.shown.map((i) => i.since)).toEqual([items[0].since]);
   });
 
   it('an item put away leaves at once and is saved with what it asked', async () => {

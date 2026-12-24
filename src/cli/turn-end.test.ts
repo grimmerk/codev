@@ -233,6 +233,13 @@ describe('createEarlierTextsVisitor', () => {
 
   it('a message from another session may be the answer: it goes no further', () => {
     expect(run(says('1', 'asked?'), { ...starts('peer', 'peer'), isMeta: true }, says('2', 'last'))).toEqual([]);
+    // However Claude Code files it.
+    for (const peer of [
+      { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'yes' } },
+      { type: 'user', turnOrigin: 'peer', promptSource: 'system', message: { content: 'yes' } },
+    ]) {
+      expect(run(says('1', 'asked?'), peer, says('2', 'last'))).toEqual([]);
+    }
   });
 
   it('neither does it past what the person typed while a turn ran', () => {

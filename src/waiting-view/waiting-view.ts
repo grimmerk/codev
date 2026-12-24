@@ -84,7 +84,7 @@ export const composeWaiting = (items: readonly WaitingItem[], folds: WaitingFold
 export const waitingRows = (
   items: readonly WaitingItem[],
   loaded: readonly ListViewSession[],
-  running: (sessionId: string) => { isActive: boolean; activePid?: number },
+  running: (sessionId: string, account: string) => { isActive: boolean; activePid?: number },
 ): ListViewSession[] => {
   const own = (id: string, account: string) =>
     loaded.find((s) => s.sessionId === id && (!s.accountLabel || s.accountLabel === account));
@@ -100,12 +100,19 @@ export const waitingRows = (
       messageCount: undefined,
       accountLabel: account,
     };
-    return { ...base, ...running(sessionId), __waiting: i };
+    return { ...base, ...running(sessionId, account), __waiting: i };
   });
 };
 
-/** Whether a search keeps an item: by its title, folder, account and question, with the operators of every search. */
-export const itemMatches = (i: WaitingItem, query: string, isLive: boolean): boolean => {
+/**
+ * Whether a search keeps an item: by its title, folder, account and question,
+ * with the operators of every search. `facts`: what its row knows besides.
+ */
+export const itemMatches = (
+  i: WaitingItem,
+  query: string,
+  facts: { isLive: boolean; isPinned?: boolean; status?: string; group?: string },
+): boolean => {
   const parsed = parseQuery(query);
   if (hasFullText(parsed)) return false; // the index answers that
   const { sessionId, title, projectPath, account } = i.session;
@@ -116,7 +123,7 @@ export const itemMatches = (i: WaitingItem, query: string, isLive: boolean): boo
     project: projectPath,
     account,
     prompts: [],
-    isLive,
+    ...facts,
     lastTimestamp: timeOf(i),
   });
 };

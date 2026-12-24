@@ -17,7 +17,8 @@ import { itemKey, WaitingAnswer, WaitingItem, WaitingRaw } from './waiting-view/
 /** What was put away: by account and session, the `since` of what it asked then. */
 export type AwayStore = Record<string, { since: string; kind: string; at: string }>;
 
-const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+/** Only so that the file does not grow for ever: a question a year old is not asked any more. */
+const KEEP_MS = 365 * 24 * 60 * 60 * 1000;
 
 export const readAway = (file: string): AwayStore => {
   try {

@@ -100,8 +100,15 @@ export const useWaitingView = (
       first.current = true;
       return undefined;
     }
-    const wait = first.current ? 0 : Math.max(SETTLE_MS, lastEnd.current + MIN_GAP_MS - Date.now());
+    const settle = first.current ? 0 : SETTLE_MS;
     first.current = false;
+    // During a look: once more after it, with the pause (the effect below).
+    if (busy.current) {
+      again.current = true;
+      return undefined;
+    }
+    // Opened again at once, it shows the last answer meanwhile.
+    const wait = Math.max(settle, lastEnd.current + MIN_GAP_MS - Date.now());
     const timer = setTimeout(scanIfSeen, wait);
     return () => clearTimeout(timer);
   }, [active, facts.changeKey]);
@@ -113,13 +120,17 @@ export const useWaitingView = (
     return () => clearTimeout(timer);
   }, [scanning, active]);
 
+  /** This question of this session: a newer one of the same session is another. */
+  const isSame = (a: WaitingItem, b: WaitingItem) => itemKey(a) === itemKey(b) && a.kind === b.kind && a.since === b.since;
   const mark = (item: WaitingItem, putAway: boolean) =>
-    setItems((list) => list?.map((i) => (itemKey(i) === itemKey(item) ? { ...i, putAway } : i)) ?? null);
+    setItems((list) => list?.map((i) => (isSame(i, item) ? { ...i, putAway } : i)) ?? null);
   /** Away until the session says something new, or back again. */
   const setAway = (item: WaitingItem, on: boolean) => {
     if (!item.since) return;
     setNote(null);
     mark(item, on);
+    // A look on its way may have read the store before this.
+    if (busy.current) again.current = true;
     void api.setAway({ key: itemKey(item), kind: item.kind, since: item.since }, on).catch(() => {
       mark(item, !on);
       setNote('Not saved, so it is back as it was');

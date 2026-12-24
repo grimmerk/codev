@@ -64,6 +64,7 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
+import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
@@ -740,16 +741,25 @@ function SwitcherApp() {
     resetSelection();
   };
   const waitingAll = waitingView.active
-    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], (id) => ({
+    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], (id, account) => ({
         isActive: id in liveBySession || id in activeStateRef.current,
-        activePid: liveBySession[id]?.pid ?? activeStateRef.current[id],
+        // Two accounts can run a session with one id: this account's process.
+        activePid:
+          liveReport?.live.find((p) => p.sessionId === id && p.accountLabel === account)?.pid ??
+          liveBySession[id]?.pid ??
+          activeStateRef.current[id],
       }))
     : null;
   const foundIds = waitingAll && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
   const waitingShown =
     waitingAll && foundIds
       ? waitingAll.filter((s) => {
-          return foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, !!s.isActive);
+          return foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, {
+            isLive: !!s.isActive,
+            isPinned: s.sessionId in sessionMarks.pins,
+            status: effectiveStatus(sessionStatuses[s.sessionId], terminalGoneIds().has(s.sessionId)),
+            group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
+          });
         })
       : waitingAll;
   /** Titles of waiting sessions the loaded list does not have. */
@@ -852,7 +862,7 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => s.sessionId).join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than

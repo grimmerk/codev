@@ -70,6 +70,14 @@ export const SessionPanel: FC<{
 }> = (props) => {
   const { target, info, width, undelivered, setUndelivered } = props;
   const id = target?.sessionId ?? null;
+  // Two accounts can have a session with one id (in "Waiting for you"): that is
+  // another conversation. A label that comes or goes on one row is not.
+  const shownRef = useRef<{ id: string | null; account?: string; turn: number }>({ id: null, turn: 0 });
+  const account = target?.accountLabel;
+  const was = shownRef.current;
+  const isSame = was.id === id && (!was.account || !account || was.account === account);
+  if (!isSame || (account && !was.account)) shownRef.current = { id, account, turn: isSame ? was.turn : was.turn + 1 };
+  const shownKey = id === null ? null : `${id}#${shownRef.current.turn}`;
 
   // The session whose transcript is read: behind `id` while rows fly past.
   const [settled, setSettled] = useState<string | null>(null);
@@ -82,10 +90,10 @@ export const SessionPanel: FC<{
     });
   }
   useEffect(() => () => settlerRef.current?.dispose(), []);
-  useEffect(() => settlerRef.current?.select(id), [id]);
+  useEffect(() => settlerRef.current?.select(shownKey), [shownKey]);
   useEffect(() => {
     if (props.replyRequest) settlerRef.current?.flush();
-  }, [props.replyRequest, id]);
+  }, [props.replyRequest, shownKey]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);
@@ -122,7 +130,7 @@ export const SessionPanel: FC<{
     bar.addEventListener('lostpointercapture', onUp, { once: true });
   };
 
-  const chip = info && stateChip(info, turn?.id === id ? turn.state : 'unknown');
+  const chip = info && stateChip(info, turn?.id === shownKey ? turn.state : 'unknown');
   const small = { ...buttonStyle('quiet'), padding: '0 5px' };
   return (
     <>
@@ -205,7 +213,7 @@ export const SessionPanel: FC<{
                 <span title={target.project} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {info.projectName}
                   {info.branch ? ` [${info.branch}]` : ''}
-                  {model?.id === id && model ? ` · ${shortModel(model.name)}` : ''}
+                  {model?.id === shownKey && model ? ` · ${shortModel(model.name)}` : ''}
                 </span>
               </div>
               {props.held && (
@@ -214,9 +222,9 @@ export const SessionPanel: FC<{
                 </div>
               )}
             </header>
-            {settled === id && !props.covered ? (
+            {settled === shownKey && !props.covered ? (
               <SessionConversation
-                key={target.sessionId}
+                key={shownKey}
                 target={{
                   sessionId: target.sessionId,
                   project: target.project,
@@ -233,8 +241,8 @@ export const SessionPanel: FC<{
                   onReplyFocused: props.onReplyFocused,
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
-                  onModel: (name) => setModel({ id: target.sessionId, name }),
-                  onTurn: (state) => setTurn({ id: target.sessionId, state }),
+                  onModel: (name) => setModel({ id: shownKey, name }),
+                  onTurn: (state) => setTurn({ id: shownKey, state }),
                   onAnsweredAway,
                   onReplyEdited: () => dismiss(target.sessionId),
                   scrollerRef: props.scrollerRef,
