@@ -49,6 +49,7 @@ import {
   liveRegistrations,
   processListingFailure,
   ProcessInfo,
+  readAllRegistrations,
   readAncestors,
   readProcesses,
   readRegistrations,
@@ -69,6 +70,7 @@ import {
 import {
   defaultScheduleDir,
   DeliveryResult,
+  pidAlive,
   runScheduledCli,
   ScheduledSend,
 } from './scheduled-send';
@@ -198,7 +200,9 @@ Usage:
                                      see "Sending" below
   codev session send --at <time> <target> <text…>
                                      Store the message; the running CodeV app sends
-                                     it at <time> (HH:MM, +30m, ISO) — see "Sending"
+                                     it at <time> (HH:MM, +30m, ISO), or once the
+                                     session runs again, up to 24 h later — see
+                                     "Sending"
   codev session scheduled [--all] [--cancel <id> | --now <id>]
                                      Pending scheduled sends; cancel one or send it now
   codev session threads [--codex <label>] [--all]
@@ -261,7 +265,9 @@ Loops (loops): read from each transcript, archived ones left out. command is the
   when the missed wake-up was due, old = due over 7 days ago. state:
   pending           it stopped and nothing will continue it
   waiting           the running session armed it: the loop is alive
-  resume-scheduled  quiet-guard resumes the session itself (see scheduled)
+  resume-scheduled  a scheduled message with the key resume:<session id> will
+                    continue the session (see scheduled); while the session
+                    is closed, the message waits until somebody opens it
   A loop somebody ended, a refused wake-up and a CronCreate loop (Claude Code
   restores those) are not listed. This only reports: nothing is started.
 
@@ -2068,6 +2074,22 @@ export const buildSendDeps = (
 };
 
 /**
+ * The sessions that could take a message now, told cheaply: a registration
+ * whose process exists and whose socket is there. No `ps`, so a reused pid
+ * can pass; `send` then checks properly. For the runner, which asks on every
+ * pass while a message waits for its session.
+ */
+export const reachableSessionIds = (
+  accounts: IdentityAccount[] = registryAccounts(),
+  alive: (pid: number) => boolean = pidAlive,
+): Set<string> =>
+  new Set(
+    readAllRegistrations(accounts)
+      .filter((r) => isInteractiveRegistration(r) && alive(r.pid) && messagingFields(r).sendTo)
+      .map((r) => r.sessionId),
+  );
+
+/**
  * Send one stored scheduled message through `runSendCli`, as its creator
  * would have: the recorded sender, the message's own id, its folder. `deps`
  * may add the app's background route (`viaBackground`). Never throws.
@@ -2076,7 +2098,8 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
   const out: string[] = [];
   const err: string[] = [];
   const code = await runSendCli(
-    [...(e.noReply ? ['--no-reply'] : []), '--', e.target, e.text],
+    // One that waits goes to the session it waits for, whatever has its title now.
+    [...(e.noReply ? ['--no-reply'] : []), '--', e.held ? `claude:${e.held.sessionId}` : e.target, e.text],
     {
       ...deps,
       out: (l) => out.push(l),
@@ -2102,7 +2125,21 @@ export const deliverScheduledWith = async (e: ScheduledSend, deps: SendDeps): Pr
     const route = pick(out, 'route');
     return { ok: true, detail: `${route}: ${pick(out, 'note')}` };
   }
-  return { ok: false, detail: pick(err, 'error') || `send exited with ${code}` };
+  // The closed session a refused send names in its error.
+  let notRunning = '';
+  for (const l of err) {
+    try {
+      const { notRunning: id } = JSON.parse(l) as { notRunning?: unknown };
+      if (typeof id === 'string') notRunning = id;
+    } catch {
+      // not JSON
+    }
+  }
+  return {
+    ok: false,
+    detail: pick(err, 'error') || `send exited with ${code}`,
+    ...(notRunning ? { notRunning } : {}),
+  };
 };
 
 /** `codev session send|threads|scheduled …` as this process; resolves to the exit status. */

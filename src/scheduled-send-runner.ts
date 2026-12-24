@@ -4,6 +4,8 @@
  * ones that fell due while CodeV was not running when it starts (catch-up;
  * more than MAX_LATE_MS late they are closed as `expired`, not sent). There
  * is no launchd job: with CodeV not running, a message waits for its start.
+ * A message whose session is closed waits as well, and goes out on the first
+ * pass after the session runs again; no session is ever started for it.
  *
  * Delivery is `codev session send`'s own (deliverScheduledWith), plus one
  * route only the app has: a Claude session running in the background
@@ -20,6 +22,7 @@ import {
   closeStaleClaims,
   DeliveryResult,
   DoneRecord,
+  HeldRecord,
   fireDue,
   pruneDone,
   ScheduledSend,
@@ -88,10 +91,15 @@ export const backgroundRoute =
     };
   };
 
+/** What one pass closed, or put back to wait. */
+type Passed = (DoneRecord | HeldRecord)[];
+
 export interface RunnerOptions {
   dir: string;
   /** Send one claimed message. */
   deliver: (e: ScheduledSend) => Promise<DeliveryResult>;
+  /** Which sessions could take a message, told cheaply; asked while one waits. */
+  runningNow?: () => ReadonlySet<string>;
   now?: () => Date;
   intervalMs?: number;
   instance: string | null;
@@ -106,12 +114,12 @@ export interface RunnerOptions {
  */
 export const startScheduledSendRunner = (
   o: RunnerOptions,
-): { stop: () => void; tick: () => Promise<DoneRecord[]> } => {
+): { stop: () => void; tick: () => Promise<Passed> } => {
   const now = o.now ?? (() => new Date());
   const log = o.log ?? ((l: string) => console.log(l));
-  let busy: Promise<DoneRecord[]> | null = null;
+  let busy: Promise<Passed> | null = null;
   let lastPrune = 0;
-  const pass = async (): Promise<DoneRecord[]> => {
+  const pass = async (): Promise<Passed> => {
     try {
       writeHeartbeat(o.dir, {
         pid: process.pid,
@@ -120,7 +128,7 @@ export const startScheduledSendRunner = (
       });
       for (const id of closeStaleClaims(o.dir, now()))
         log(`[scheduled-send] ${id.slice(0, 8)} unknown (stale claim)`);
-      const done = await fireDue(o.dir, now, o.deliver);
+      const done = await fireDue(o.dir, now, o.deliver, o.runningNow);
       for (const d of done)
         log(`[scheduled-send] ${d.id.slice(0, 8)} ${d.outcome}: ${d.detail}`);
       if (now().getTime() - lastPrune > PRUNE_EVERY_MS) {
@@ -144,7 +152,7 @@ export const startScheduledSendRunner = (
       // the pass reports store errors
     }
   };
-  const tick = (): Promise<DoneRecord[]> => {
+  const tick = (): Promise<Passed> => {
     if (busy) {
       beat(); // a long batch (slow hidden resumes) is still a running runner
       return busy;

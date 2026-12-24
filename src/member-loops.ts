@@ -33,7 +33,7 @@ export interface MemberLoop {
   dueAt: number;
   /**
    * Whether a reopen may start it: `old` was due over a week ago, and
-   * `resume-scheduled` is resumed by quiet-guard itself.
+   * `resume-scheduled`: a scheduled message will continue it.
    */
   restart: 'offered' | 'old' | 'resume-scheduled';
 }
@@ -77,7 +77,7 @@ export const loopLaunch = (
   if (loop.command !== confirmed) return { left: 'its command changed' };
   if (loop.restart === 'old') return { left: 'due over a week ago' };
   if (loop.restart === 'resume-scheduled')
-    return { left: 'quiet-guard resumes it' };
+    return { left: 'a scheduled message resumes it' };
   if (!route.background) {
     if (route.inDesktop) return { left: 'Claude Desktop takes no command' };
     if (route.terminalApp === 'vscode')

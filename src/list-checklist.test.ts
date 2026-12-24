@@ -250,7 +250,7 @@ describe('restarting loops', () => {
     );
     expect(
       loopMarkTip({ ...loop, restart: 'resume-scheduled' }, now),
-    ).toContain('quiet-guard');
+    ).toContain('scheduled message');
   });
 });
 

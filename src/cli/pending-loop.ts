@@ -28,7 +28,7 @@
  * (claude-session-utility.ts). Imports nothing outside src/cli.
  */
 
-import { listUnsent } from './scheduled-send';
+import { listUnsent, RESUME_KEY, sameKey } from './scheduled-send';
 import { scanLinesBackward } from './session-transcript';
 
 export interface PendingLoop {
@@ -210,8 +210,9 @@ export const readPendingLoop = (
 
 /**
  * - `waiting`: the running process armed the wake-up, so the loop is alive;
- * - `resume-scheduled`: quiet-guard will resume the session itself
- *   (`codev session scheduled`), and a restart would run the work twice;
+ * - `resume-scheduled`: another program has scheduled a message that will
+ *   continue the session (`RESUME_KEY`, `codev session scheduled`), and a
+ *   restart as well would run the work twice;
  * - `pending`: it stopped, and nothing will continue it.
  */
 export type LoopState = 'pending' | 'waiting' | 'resume-scheduled';
@@ -241,13 +242,11 @@ export const loopState = (
   return 'pending';
 };
 
-const RESUME_KEY = 'quiet-guard:';
-
-/** Sessions whose resume quiet-guard has scheduled and that is still to be sent. */
+/** Sessions with a scheduled resume that is still to be sent, one that waits for the session included. */
 export const scheduledResumes = (scheduleDir: string, now: Date): Set<string> =>
   new Set(
     listUnsent(scheduleDir, now)
-      .map((e) => e.key ?? '')
+      .map((e) => sameKey(e.key ?? ''))
       .filter((k) => k.startsWith(RESUME_KEY))
       .map((k) => k.slice(RESUME_KEY.length)),
   );

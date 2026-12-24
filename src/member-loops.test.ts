@@ -198,7 +198,7 @@ describe('openSessionListMembers with restartLoop', () => {
     expect(ran.join('\n')).not.toContain('/loop');
   });
 
-  it('leaves the loop of a session quiet-guard will resume, and one due over a week ago', async () => {
+  it('leaves the loop of a session a scheduled message will resume, and one due over a week ago', async () => {
     write(id(6), loopTranscript(Date.now() - 5 * HOUR));
     write(id(7), loopTranscript(Date.now() - 8 * 24 * HOUR));
     const { addScheduled, defaultScheduleDir } =
@@ -211,11 +211,11 @@ describe('openSessionListMembers with restartLoop', () => {
       text: 'go on',
       dueAt: new Date(Date.now() + HOUR).toISOString(),
       createdAt: new Date().toISOString(),
-      creator: 'quiet-guard',
+      creator: 'a hook',
       cwd: project,
       noReply: true,
-      sender: { kind: 'terminal', name: 'quiet-guard', replyTo: null },
-      key: `quiet-guard:${id(6)}`,
+      sender: { kind: 'terminal', name: 'a hook', replyTo: null },
+      key: `resume:${id(6)}`,
     });
     const r = await open([
       { n: 6, restartLoop: COMMAND },
@@ -225,7 +225,7 @@ describe('openSessionListMembers with restartLoop', () => {
       opened: [id(6), id(7)],
       loopsRestarted: [],
       loopsLeft: [
-        { sessionId: id(6), reason: 'quiet-guard resumes it' },
+        { sessionId: id(6), reason: 'a scheduled message resumes it' },
         { sessionId: id(7), reason: 'due over a week ago' },
       ],
     });
