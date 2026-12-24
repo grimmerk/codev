@@ -186,7 +186,7 @@ const buildCard = (r: RequestCard): Card => {
   });
   const isQuestion = r.toolName === QUESTION_TOOL;
   const deny = isQuestion
-    ? button('deny', 'Stop', 'Like Esc in the terminal: the question goes away and the session stops and waits for you')
+    ? button('deny', 'Stop turn', 'Like Esc in the terminal: the question goes away and the session stops and waits for you')
     : button('deny', 'Deny', 'The session is told no, and goes on');
   const buttons = [deny];
   let sent = false;
