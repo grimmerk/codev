@@ -3287,6 +3287,9 @@ ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
 import { registerSessionListingIpc } from './main/ipc/session-listing';
 registerSessionListingIpc();
 
+import { registerCodexSessionsIpc } from './main/ipc/codex-sessions';
+registerCodexSessionsIpc();
+
 // A user-level store watched on disk and pushed to the renderer. One factory
 // for the marks store and the saved-lists store: the recreate-with-backoff
 // logic must behave identically for both, and two hand-written copies of it

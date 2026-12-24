@@ -5,7 +5,7 @@ What this is about: Codex threads (its word for a session) in the places where C
 | Part | State |
 |---|---|
 | `codev session list --codex`, `show` / `view` / `resume codex:…` | § 1 to § 4 |
-| Rows in the Sessions tab | not in this change |
+| Rows in the Sessions tab | § 6 |
 
 ## 1. Where the threads come from
 
@@ -67,3 +67,31 @@ Possible later (noted, not tried):
 - A reply to a Codex row: `codex queue --thread <id> --message <text> [--resume]` (codex-cli 0.180.0) queues a message for an existing thread, and with `--resume` asks the daemon to go on with it. It is Codex's own described way, so no typing into a tab. A failed resume only warns, so the answer has to be checked in the thread.
 - The conversation view and the side panel for a Codex thread, by the same protocol: `thread/turns/list` with `itemsView: "full"`, page by page.
 - Answering Codex's prompts from CodeV, by the same protocol: a client of the app server gets approvals and `tool/requestUserInput` as requests, for the threads that server runs. `codex --remote unix://<path>` attaches a TUI to such a server.
+
+## 6. In the Sessions tab
+
+Off by default (Settings → Sessions → **Codex sessions**). `is:codex` shows them at any time, so they can be found without the setting.
+
+**Where they join.** `src/codex-rows.ts` merges them in as the last step before the list is composed (`mergeCodexRows`, in `switcher-ui.tsx`), never into `allSessions`. Everything that reads that list (titles, expiry, pins, saved lists, statistics) knows Claude Code transcripts only, and would mark a Codex thread as "transcript gone". The Claude-only actions ask one question, `isClaudeRow` in `src/session-list-view.ts`: a process without a session id and a Codex thread both fail it.
+
+**Search.** The same matcher as for Claude rows. `text:` and `link:` ask the full-text index, which has no Codex transcripts, so they give none.
+
+**`↩`** (`src/codex-open.ts`):
+
+```
+ state of the thread (§ 3)
+  ├─ stopped  ► codex resume in a new tab of the launch terminal, its own CODEX_HOME
+  ├─ open     ► its tab, if it can be told ► switch to it
+  │              └ otherwise a notice; nothing is started
+  └─ not known ► a notice; nothing is started
+```
+
+**Which tab.** The `codex` process in a tab is only a client of the daemon and holds nothing that names its thread (looked at with `lsof`). So the tab is taken only when the numbers leave no other: the daemon has described every thread it has loaded; it has as many threads of a Codex TUI as there are Codex processes of that home in terminals (a TUI that changed its thread leaves the old one loaded for a while, and then the numbers differ); this is the only one of them in its folder; and one such process runs in that folder, or was started as `codex resume <this id>`. Two Codex tabs in one folder are not told apart. The switch itself goes by that process, as for a `claude attach` viewer, in Rex, Ghostty, iTerm2 and Terminal.app.
+
+**Just closed.** After its tab was closed, Codex keeps a thread loaded for about a minute, and it counts as open meanwhile. When no Codex process in a terminal could be showing it, `↩` says that, instead of "open somewhere".
+
+**Started once.** A second `↩` never starts a thread twice: the guard is asked right before a launch, so a thread that is open by then is gone to.
+
+**What it costs.** Nothing is read while the setting is off and the search has no `is:codex`. One read of a few dozen threads, measured on a busy Mac (load 51): 12 to 15 ms of processor time in CodeV, its longest block 6.5 ms, and 0.3 to 0.47 s of waiting, beside the Claude rows, which do not wait for it.
+
+**Kept current.** Read again with the Claude rows (window in front, tab opened, reload), and every 10 seconds while one of the threads is open and the window is on screen, since nothing tells CodeV when a Codex thread starts to wait. While Codex rows are shown (the setting, or `is:codex` in the box), open threads count in `N live`, those that wait for an approval or an answer in `N waiting`, and all of them in the number of sessions. The highlight stays on its session when Codex rows arrive. The side panel says that it does not show Codex conversations.

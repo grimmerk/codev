@@ -46,6 +46,7 @@ export const SearchHelp = (props: SearchHelpProps) => {
           null,
           [['has:pr|title|branch|recap'], 'sessions that have one'],
           [['is:live|pinned'], 'running now / pinned'],
+          [['is:codex'], 'Codex sessions, every Codex account'],
           [['is:waiting|working|idle'], 'running and waiting for you / mid-turn / at rest'],
           [['after:7d|2026-09-01|today', 'before:…'], 'by last activity'],
           null,

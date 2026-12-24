@@ -33,6 +33,7 @@ Bare words search everything; **operators aim the query** (the `?` chip beside t
 |---|---|
 | `title:x` `branch:x` `msg:x` `project:x` `account:x` `recap:x` `group:x` | only that field (`msg:` = your prompts; `group:` = the pin group's name); `"two words"` keeps a phrase together, also after an operator |
 | `has:pr` `has:title` `has:branch` `has:recap` | sessions that carry the thing |
+| `is:codex` | your Codex sessions, of every Codex account, whether or not Settings → Sessions → **Codex sessions** keeps them in the list. `↩` resumes one under its own account, or goes to its tab when it is open and CodeV can tell which tab that is |
 | `is:live` `is:pinned` | sessions with a running process (by the `ps` join below) / pinned ones |
 | `after:7d` `after:2026-09-01` `after:today` `before:…` | by the session's last activity (`Nh` `Nd` `Nw`, a date, `today`, `yesterday`) |
 | `text:x` `text:"two words"` | **full text: what was SAID in the transcripts** — your prompts and Claude's replies, in every session and account, English and Chinese / Japanese alike. Results come from a local index (below), best match first, each with the matching sentence highlighted; the other terms still filter them (`text:retry account:work is:live`) |

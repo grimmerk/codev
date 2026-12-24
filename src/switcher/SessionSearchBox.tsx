@@ -25,6 +25,7 @@ import type {
   IdentityTarget,
   useSessionIdentityUi,
 } from '../session-identity-ui';
+import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPanelState } from '../session-panel/use-session-panel';
@@ -199,7 +200,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
             pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
             replyable: (() => {
               const s = replyRow;
-              return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
+              return isClaudeRow(s) && !!s.sessionId && !isExpiredRow(s, expiredSessions);
             })(),
           })
         ) {
@@ -322,7 +323,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           e.preventDefault();
           if (selectedSessionIndex < 0) return;
           const s = displayedSessions[selectedSessionIndex];
-          if (s && !s.__liveOrphan) openGroupPicker(s);
+          if (isClaudeRow(s)) openGroupPicker(s);
         } else if ((e.metaKey || e.ctrlKey) && (e.key === 'd' || e.key === 'D')) {
           // ⌘D toggles pin, ⇧⌘D toggles hide on the selected row.
           // Requires an EXPLICIT selection (hover or arrow keys):
@@ -333,7 +334,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           if (selectedSessionIndex < 0) return;
           const s = displayedSessions[selectedSessionIndex];
           // A process with no session id has nothing to pin or hide.
-          if (s && !s.__liveOrphan) {
+          if (isClaudeRow(s)) {
             // ⇧⌘D on a zone row = unpin + fold (pin/hide are exclusive)
             if (e.shiftKey) {
               toggleHide(s);

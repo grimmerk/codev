@@ -7,6 +7,7 @@
  * (docs/refactor-split-plan.md, phase 5d). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import type { CodexRowData } from '../codex-rows';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { modifiedOpenFor } from '../desktop-terminal-resume';
 import { groupKeyOf } from '../pin-groups';
@@ -203,7 +204,12 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
 
   // Open a row: switch to its terminal, or resume it. Enter in the search
   // box and the palette's "Open the selected session" both come here.
+  const openCodexRow = (s: any) => {
+    clearSessionSearchOnShowRef.current = true;
+    window.electronAPI.openCodexSession(s.sessionId, (s.__codex as CodexRowData).home);
+  };
   const openSessionRow = (s: any) => {
+    if (s?.__codex) return openCodexRow(s);
     if (s && !s.__liveOrphan && isExpiredRow(s, expiredSessions)) {
       flashBanner(EXPIRED_HINT);
     } else if (s && !s.__liveOrphan) {
@@ -225,6 +231,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   // terminal instead of opening in Desktop — unless Desktop is running it;
   // any other row opens as ↩ / a click would (desktop-terminal-resume.ts).
   const openSessionRowModified = (s: any, via: 'enter' | 'click') => {
+    if (s?.__codex) return openCodexRow(s);
     if (!s || s.__liveOrphan) return;
     // A background session: ⌘↩ always attaches it in a new tab (↩ goes to
     // an open viewer first).
@@ -257,6 +264,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   };
   // A row's click (the same as ↩, timed as a click).
   const openSessionRowByClick = (session: any) => {
+    if (session.__codex) return openCodexRow(session);
     // A running process with no session id has nothing to resume.
     if (session.__liveOrphan) return;
     if (isExpiredRow(session, expiredSessions)) {

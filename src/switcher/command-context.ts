@@ -6,6 +6,7 @@
  * (docs/refactor-split-plan.md, phase 5d). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { isClaudeRow } from '../session-list-view';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { CommandActions, CommandState } from '../commands';
 import type { SettingsSection } from '../commands';
@@ -93,7 +94,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
 
   const paletteRow =
     mode === 'sessions' && selectedSessionIndex >= 0 ? displayedSessions[selectedSessionIndex] : undefined;
-  const paletteSession = paletteRow && !paletteRow.__liveOrphan ? paletteRow : null;
+  const paletteSession = isClaudeRow(paletteRow) ? paletteRow : null;
   const commandState: CommandState = {
     tab: mode === 'projects' ? 'projects' : 'sessions',
     selected: paletteSession
