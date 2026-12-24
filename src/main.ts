@@ -112,16 +112,19 @@ import {
   execFileText,
   FRONTMOST_APP_SCRIPT,
   FRONTMOST_PID_JXA,
+  ForegroundDeps,
   Notice,
   noticeFor,
   resolveForegroundOutcome,
 } from './foreground-session';
+import { previousNoticeFor, resolvePreviousSession } from './previous-session';
 import { appAncestorPid, parseProcessTable } from './process-tree';
 import { sharedProcessListing } from './cli/session-self';
 import { createPendingNotice, setSwitchKilledListener } from './switch-notice';
 import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default-tab';
 import { startSwitchTiming } from './switch-timing-log';
 import { randomBytes, randomUUID } from 'crypto';
+import { stat } from 'fs/promises';
 import {
   installHooks,
   removeHooks,
@@ -562,6 +565,9 @@ const onBlur = (event: any) => {
 // Menu Bar mode it hid when the row was chosen, so the notice waits for the
 // next time it opens (and is dropped if that is minutes away).
 const pendingSwitchNotice = createPendingNotice();
+/** When ⌃⌘B last started a switch: it has no window, so a notice of that switch is a notification. */
+let windowlessSwitchAt = 0;
+const WINDOWLESS_SWITCH_MS = 15_000;
 setSwitchKilledListener((message, opts) => {
   const window = getSwitcherWindow();
   if (window && window.isVisible() && !window.isMinimized()) {
@@ -575,6 +581,8 @@ setSwitchKilledListener((message, opts) => {
     // notification through (an unsigned build, Focus, notifications off).
     if (opts?.late && Notification.isSupported()) {
       new Notification({ title: 'Terminal script timed out', body: message, silent: true }).show();
+    } else if (Date.now() - windowlessSwitchAt < WINDOWLESS_SWITCH_MS && Notification.isSupported()) {
+      new Notification({ title: 'Session not switched', body: message, silent: true }).show();
     }
   }
 });
@@ -2339,6 +2347,34 @@ const trayToggleEvtHandler = async () => {
     }
   };
 
+  // What ⌃⌘I and ⌃⌘B ask the OS to find the session in the front tab.
+  const frontTabDeps: Omit<ForegroundDeps, 'referenceOf'> = {
+    codevFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    codevOnTermTab: () =>
+      !!switcherWindow &&
+      BrowserWindow.getFocusedWindow() === switcherWindow &&
+      switcherVisibleMode === 'terminal',
+    codevShellPid: () => ptyProcess?.pid ?? null,
+    ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
+    frontmostBundleId: async () =>
+      (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
+    runScript: (source) => execFileText('osascript', ['-e', source], 5000),
+    liveSessions: async () => (await collectLiveSessions()).live,
+    titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+    frontmostPid: async () =>
+      Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
+      null,
+    appPidOf: async (pid) => {
+      const ran = await sharedProcessListing(5000);
+      return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
+    },
+  };
+  const notify = (notice: Notice) => {
+    if (Notification.isSupported()) {
+      new Notification({ title: notice.title, body: notice.body, silent: true }).show();
+    }
+  };
+
   // Shortcut callback: copy the foreground terminal tab's session reference
   // (Ctrl+Cmd+I). Shows no window and takes no focus: the answer is on the
   // clipboard and in a notification. Design: src/foreground-session.ts.
@@ -2349,27 +2385,9 @@ const trayToggleEvtHandler = async () => {
     let notice: Notice;
     try {
       const outcome = await resolveForegroundOutcome({
-        codevFocused: () => BrowserWindow.getFocusedWindow() !== null,
-        codevOnTermTab: () =>
-          !!switcherWindow &&
-          BrowserWindow.getFocusedWindow() === switcherWindow &&
-          switcherVisibleMode === 'terminal',
-        codevShellPid: () => ptyProcess?.pid ?? null,
-        ttyOfPid: (pid) => execFileText('ps', ['-o', 'tty=', '-p', String(pid)], 2000),
-        frontmostBundleId: async () =>
-          (await execFileText('osascript', ['-e', FRONTMOST_APP_SCRIPT], 3000)).trim() || null,
-        runScript: (source) => execFileText('osascript', ['-e', source], 5000),
-        liveSessions: async () => (await collectLiveSessions()).live,
-        titleOf: async (s) => (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).title,
+        ...frontTabDeps,
         referenceOf: async (s) =>
           (await getSessionIdentity(s.sessionId, s.cwd || '', s.accountLabel)).reference,
-        frontmostPid: async () =>
-          Number((await execFileText('osascript', ['-l', 'JavaScript', '-e', FRONTMOST_PID_JXA], 3000)).trim()) ||
-          null,
-        appPidOf: async (pid) => {
-          const ran = await sharedProcessListing(5000);
-          return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
-        },
       });
       if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
       notice = noticeFor(outcome);
@@ -2379,8 +2397,41 @@ const trayToggleEvtHandler = async () => {
     } finally {
       copySessionRunning = false;
     }
-    if (Notification.isSupported()) {
-      new Notification({ title: notice.title, body: notice.body, silent: true }).show();
+    notify(notice);
+  };
+
+  // Shortcut callback: back to the session you were in before the one in
+  // front (Ctrl+Cmd+B), and again to return. Shows no window; a notification
+  // only when it goes nowhere. Design: src/previous-session.ts.
+  let previousSessionRunning = false;
+  const previousSessionCallback = async () => {
+    if (previousSessionRunning) return;
+    previousSessionRunning = true;
+    try {
+      const outcome = await resolvePreviousSession({
+        ...frontTabDeps,
+        ttyReadAt: async (tty) => (await stat(`/dev/${tty}`)).atimeMs,
+      });
+      if (outcome.kind !== 'go') {
+        notify(previousNoticeFor(outcome));
+        return;
+      }
+      const { session } = outcome;
+      const title = await frontTabDeps.titleOf(session).catch(() => '');
+      windowlessSwitchAt = Date.now();
+      await handleOpenClaudeSession(
+        session.sessionId,
+        session.cwd || '',
+        true,
+        session.pid,
+        title || undefined,
+        session.accountLabel,
+      );
+    } catch (error) {
+      console.error('[previous-session]', error);
+      notify({ title: 'No previous session', body: String((error as Error)?.message || error) });
+    } finally {
+      previousSessionRunning = false;
     }
   };
 
@@ -2428,6 +2479,7 @@ const trayToggleEvtHandler = async () => {
     aiChat: aiChatCallback,
     terminal: terminalCallback,
     copySession: copySessionCallback,
+    previousSession: previousSessionCallback,
     commandPalette: commandPaletteCallback,
   };
 

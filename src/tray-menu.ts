@@ -66,6 +66,7 @@ export const buildTrayMenuTemplate = (
       keyRow(SHORTCUT_LABELS.terminal, shortcuts.terminal),
       keyRow(SHORTCUT_LABELS.commandPalette, shortcuts.commandPalette),
       keyRow(SHORTCUT_LABELS.copySession, shortcuts.copySession),
+      keyRow(SHORTCUT_LABELS.previousSession, shortcuts.previousSession),
       { type: 'separator' },
       keyRow(SHORTCUT_LABELS.aiInsight, shortcuts.aiInsight),
       keyRow(SHORTCUT_LABELS.aiChat, shortcuts.aiChat),

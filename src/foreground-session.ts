@@ -368,8 +368,20 @@ export interface ForegroundDeps {
 const errText = (e: unknown): string =>
   e instanceof Error ? e.message.split('\n')[0] : String(e);
 
-/** Steps ①–④ above, minus the clipboard and the notification. */
-export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Outcome> => {
+/** The session in front, or why there is none: every `Outcome` but the copy. */
+export type FrontSession =
+  | {
+      kind: 'front';
+      session: LiveSession & { sessionId: string };
+      by: 'tty' | 'title' | 'cwd';
+      terminal: ForegroundTerminal;
+    }
+  | Exclude<Outcome, { kind: 'copied' }>;
+
+/** Steps ①–③ above: which session the front tab shows. */
+export const resolveFrontSession = async (
+  deps: Omit<ForegroundDeps, 'referenceOf'>,
+): Promise<FrontSession> => {
   let terminal: ForegroundTerminal;
   let tab: FocusedTab | null;
   // The app in front when the key was pressed: asked now, beside the bundle
@@ -439,12 +451,15 @@ export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Ou
       return { kind: 'other-instance', terminal, frontPid, tabAppPid };
     }
   }
-  return {
-    kind: 'copied',
-    reference: await deps.referenceOf(resolution.session),
-    by: resolution.by,
-    terminal,
-  };
+  return { kind: 'front', session: resolution.session, by: resolution.by, terminal };
+};
+
+/** Steps ①–④ above, minus the clipboard and the notification. */
+export const resolveForegroundOutcome = async (deps: ForegroundDeps): Promise<Outcome> => {
+  const front = await resolveFrontSession(deps);
+  if (front.kind !== 'front') return front;
+  const { session, by, terminal } = front;
+  return { kind: 'copied', reference: await deps.referenceOf(session), by, terminal };
 };
 
 /**

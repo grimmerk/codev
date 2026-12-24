@@ -13,6 +13,8 @@ export const BASE_SHORTCUTS = {
   aiChat: 'Command+Control+C',
   terminal: 'Command+Control+T',
   copySession: 'Command+Control+I',
+  // B for "back": the session you were in before the one in front.
+  previousSession: 'Command+Control+B',
   // Shows the switcher with the command palette open (⌘K inside the window
   // opens the same palette). K for the same reason as ⌘K: the key editors
   // use for "commands".
@@ -31,6 +33,7 @@ export const SHORTCUT_LABELS: Record<ShortcutKey, string> = {
   aiChat: 'AI Chat',
   terminal: 'Terminal',
   copySession: "Copy Front Tab's Session",
+  previousSession: 'Back to Previous Session',
   commandPalette: 'Command Palette',
 };
 
