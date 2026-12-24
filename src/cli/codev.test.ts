@@ -73,6 +73,19 @@ describe('runCodev — session resume', () => {
     expect(route(['session', 'resume', 'abcd']).err).toEqual([]);
   });
 
+  it('a codex: thread named --help is a thread: the hint comes', () => {
+    const err: string[] = [];
+    runCodev(['session', 'resume', 'codex:', '--', '--help'], {
+      session: (_argv, done) => (done?.(0), 0),
+      account: () => 0,
+      out: () => undefined,
+      err: (l) => err.push(l),
+      stdoutIsTTY: true,
+      version: '1',
+    });
+    expect(err).toEqual([RESUME_HINT]);
+  });
+
   it('a codex: resume prints its command later: the hint waits for it, and for success', () => {
     for (const [status, hints] of [[0, [RESUME_HINT]], [1, []]] as const) {
       let finish: (c: number) => void = () => undefined;

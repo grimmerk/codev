@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CodexCliDeps, isCodexCommand, runCodexSessionCli } from './codex-session-cli';
 import { startCodexServer } from './codex-server';
-import { CodexRunningDeps, openFilesByLsof, readRunningCodexThreads } from './codex-running';
+import { CodexRunningDeps, DAEMON_READ_MS, openFilesByLsof, readRunningCodexThreads } from './codex-running';
 import {
   codexResumeCommand,
   kindOf,
@@ -152,6 +152,14 @@ describe('the thread table', () => {
       `.shell cp '${live}-wal' '${db}-wal'`,
     ]);
     expect(await queryReadOnly(db, 'select count(*) n from threads')).toEqual([{ n: 2 }]);
+  });
+
+  it('is read again when a log appeared while it was read without one', async () => {
+    const db = path.join(home.home, 'state_1.sqlite');
+    const bin = path.join(home.home, 'fake-sqlite3');
+    fs.writeFileSync(db, 'x');
+    fs.writeFileSync(bin, `#!/bin/sh\ncase "$*" in *immutable*) echo x > '${db}-wal'; echo '[{"n":1}]';; *) echo '[{"n":2}]';; esac\n`, { mode: 0o755 });
+    expect(await queryReadOnly(db, 'q', bin)).toEqual([{ n: 2 }]);
   });
 
   it('is not believed when a column it needs is gone', async () => {
@@ -376,6 +384,30 @@ describe('readRunningCodexThreads', () => {
     expect(runningStateOf({ home, sessionId: id(1) }, new Map([[home.home, r]])).state).toBe('running');
   });
 
+  it('a daemon that falls silent is left after its time, not once per thread', async () => {
+    vi.useFakeTimers();
+    try {
+      // As the real client: a request waits 5 s, and fails at once when closed.
+      let closed = false;
+      const waiting = new Set<() => void>();
+      const silent = {
+        info: {},
+        close: () => { closed = true; waiting.forEach((f) => f()); },
+        request: async (m: string) => {
+          if (m === 'thread/loaded/list') return { data: Array.from({ length: 30 }, (_x, i) => id(i)) };
+          if (closed) throw new Error('connection closed');
+          return new Promise((_r, reject) => { const f = () => reject(new Error('gone')); waiting.add(f); setTimeout(f, 5000); });
+        },
+      };
+      let r: any;
+      void read({ socketOf: () => '/s', connect: async () => silent as any }).then((x) => (r = x));
+      await vi.advanceTimersByTimeAsync(DAEMON_READ_MS + 1);
+      expect(r?.unread).toHaveLength(30);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.skipIf(!fs.existsSync('/usr/sbin/lsof'))('lsof names the files that are open', async () => {
     lock(1);
     lock(2);
@@ -454,6 +486,40 @@ describe('codev session … for Codex', () => {
     expect(await ids(`codex:${id(2)}`)).toEqual([id(2)]);
     expect(await ids('codex:other')).toEqual([id(3)]);
     expect(await ids('codex:.')).toEqual([id(1)]);
+    expect(await ids('codex:/e')).toEqual([id(3)]); // only a hidden kind there
+  });
+
+  it('a title that looks like a path is found, but only as the whole title', async () => {
+    const rows = [row(1, { name: '.NET upgrade' }), row(2, { name: 'why /no/such fails' })];
+    expect((await run(['show', 'codex:.NET upgrade'], {}, rows)).json().sessions[0].sessionId).toBe(id(1));
+    expect((await run(['show', 'codex:/no/such'], {}, rows)).code).toBe(1);
+  });
+
+  it('after `--` everything is the title', async () => {
+    const r = await run(['show', 'codex:', '--', '--pretty'], {}, [row(1, { name: '--pretty' })]);
+    expect(r.json().sessions[0].sessionId).toBe(id(1));
+  });
+
+  it('show gives a resume command only where resume would', async () => {
+    const cmd = async (over: Partial<CodexCliDeps>, r: Record<string, unknown> = {}) => (await run(['show', `codex:${id(2)}`], over, [row(2, r)])).json().sessions[0].resumeCommand;
+    expect(await cmd({})).toMatch(/codex resume/);
+    expect(await cmd(running(2))).toBeNull();
+    expect(await cmd({ running: async () => new Map([[home.home, { asked: false, threads: [], held: [], unread: [] }]]) })).toBeNull();
+    for (const r of [{ archived: 1 }, { rollout_path: '/gone.jsonl' }, { cwd: '/no/such/folder' }]) expect(await cmd({}, r)).toBeNull();
+  });
+
+  it('with an account that could not be read, resume wants the exact thread', async () => {
+    const part = { read: async (homes: any, opts: any) => ({ ...(await readCodexSessions(homes, opts, readDeps([row(2, { name: 'Billing' })]))), warnings: ['Codex account "work" could not be read'] }) };
+    const vague = await run(['resume', 'codex:Billing'], part);
+    expect([vague.code, vague.out]).toEqual([1, []]);
+    expect(vague.err.join('\n')).toContain(`codev session resume 'codex:main/${id(2)}'`);
+    expect((await run(['resume', `codex:${id(2)}`], part)).code).toBe(0);
+    expect((await run(['resume', 'codex:main/Billing'], part)).code).toBe(0);
+    expect((await run(['view', 'codex:Billing'], part)).code).toBe(0); // it reads only, and warns
+  });
+
+  it('finds an account-qualified title', async () => {
+    const rows = [row(1, { name: 'Billing' })];
     const none = await run(['show', 'codex:work/billing'], {}, rows);
     expect([none.code, none.out]).toEqual([1, []]);
   });
@@ -478,6 +544,7 @@ describe('codev session … for Codex', () => {
       ['codex:Billing', {}, [row(2, { name: 'Billing', archived: 1 })], /archived.*unarchive/],
       ['codex:b', {}, [row(1, { name: 'ab' }), row(2, { name: 'bc' })], /not guessing/],
       ['codex:Billing', {}, [row(2, { name: 'Billing', cwd: '/no/such/folder' })], /folder no longer exists/],
+      ['codex:Billing', {}, [row(2, { name: 'Billing', cwd: rollout(9) })], /folder no longer exists/],
       ['codex:Billing', {}, [row(2, { name: 'Billing', rollout_path: '/gone.jsonl' })], /transcript is gone/],
       ['codex:nothing', {}, undefined, /No Codex thread matches/],
     ];
