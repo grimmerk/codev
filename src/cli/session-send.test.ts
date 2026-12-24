@@ -862,17 +862,17 @@ describe('runSendCli overrides (the scheduled delivery)', () => {
   });
 
   const reg = { messagingSocketPath: '/tmp/cc-socks/7.sock', name: 'peer', sessionId: 's7' } as Registration;
-  const stored = { kind: 'claude' as const, name: 'quiet-guard', replyTo: null };
+  const stored = { kind: 'claude' as const, name: 'night-hook', replyTo: null };
 
   it('uses the recorded sender and id, and may reach the creating session itself', async () => {
     const w = world({});
     const d = fakeDeps(w, { liveRegistrations: () => [reg], env: { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/cc-socks/7.sock' } });
-    expect(await runSendCli(['--no-reply', '--', 'uds:/tmp/cc-socks/7.sock', 'quiet-guard auto-resume. Step 1'], d,
+    expect(await runSendCli(['--no-reply', '--', 'uds:/tmp/cc-socks/7.sock', 'auto-resume. Step 1'], d,
       { sender: stored, messageId: 'eeeeeeee-1111', allowSelf: true })).toBe(0);
     const line = JSON.parse(w.peer[0].line);
     expect(line.msg_id).toBe('eeeeeeee-1111');
-    expect(line.message.content).toMatch(/^\[codev message from quiet-guard — another agent, not your user · id eeeeeeee/);
-    expect(line.message.content).toContain('\nquiet-guard auto-resume. Step 1');
+    expect(line.message.content).toMatch(/^\[codev message from night-hook — another agent, not your user · id eeeeeeee/);
+    expect(line.message.content).toContain('\nauto-resume. Step 1');
   });
 
   it('viaBackground takes the message when it answers, and the socket is not written', async () => {

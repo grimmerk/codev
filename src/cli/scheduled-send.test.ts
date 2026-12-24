@@ -479,6 +479,208 @@ describe('fireDue', () => {
   });
 });
 
+describe('a message whose session is closed', () => {
+  const S = '11111111-1111-4111-8111-111111111111';
+  const due = new Date('2026-12-22T03:33:10.000Z');
+  const later = (ms: number) => new Date(due.getTime() + ms);
+  const closed = async () => ({ ok: false, detail: 'is not running', notRunning: S });
+
+  it('goes back to pending and is sent once the session runs', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    expect((await fireDue(dir, () => due, closed, () => new Set())).map((d) => d.outcome)).toEqual(['held']);
+    const held = { since: due.toISOString(), sessionId: S, retries: 0, triedAt: due.toISOString() };
+    expect(listPending(dir)).toEqual([{ ...e, held }]);
+    expect(listState(dir, 'sending')).toEqual([]);
+    expect(listState(dir, 'done')).toEqual([]);
+
+    // Closed still: not even tried (a try reads every history).
+    let tries = 0;
+    const deliver = async () => (tries++, { ok: true, detail: 'claude-peer: written' });
+    await fireDue(dir, () => later(20_000), deliver, () => new Set(['another']));
+    expect(tries).toBe(0);
+
+    const done = await fireDue(dir, () => later(40_000), deliver, () => new Set([S]));
+    expect(done.map((d) => d.outcome)).toEqual(['sent']);
+    await fireDue(dir, () => later(60_000), deliver, () => new Set([S]));
+    expect(tries).toBe(1);
+    expect(listPending(dir)).toEqual([]);
+  });
+
+  it('keeps waiting since the first time when the session is gone again', async () => {
+    addScheduled(dir, entry());
+    await fireDue(dir, () => due, closed, () => new Set());
+    await fireDue(dir, () => later(60_000), closed, () => new Set([S]));
+    expect(listPending(dir)[0].held?.since).toBe(due.toISOString());
+  });
+
+  it('is tried less and less often when the session only looks reachable', async () => {
+    addScheduled(dir, entry());
+    let tries = 0;
+    const miss = async () => (tries++, closed());
+    for (let s = 0; s <= 3600; s += 20) await fireDue(dir, () => later(s * 1000), miss, () => new Set([S]));
+    // At once, then after 20 s, 40 s, 80 s … : not 181 times.
+    expect(tries).toBeGreaterThan(5);
+    expect(tries).toBeLessThan(12);
+  });
+
+  it('does not hold up the others when the running sessions cannot be read', async () => {
+    const waiting = entry();
+    addScheduled(dir, waiting);
+    await fireDue(dir, () => due, closed, () => new Set());
+    const other = entry({ dueAt: '2026-12-22T03:33:05.000Z' });
+    addScheduled(dir, other);
+    const ok = async () => ({ ok: true, detail: '' });
+    const done = await fireDue(dir, () => later(1000), ok, () => {
+      throw new Error('broken registry');
+    });
+    expect(done.map((d) => d.id)).toEqual([other.id]);
+    expect(listPending(dir).map((e) => e.id)).toEqual([waiting.id]);
+  });
+
+  it('is not put back beside a newer one with its key, scheduled while it was tried', async () => {
+    const old = entry({ key: 'quiet-guard:x' });
+    addScheduled(dir, old);
+    const newer = entry({ key: 'resume:x', createdAt: '2026-12-22T04:00:00.000Z', dueAt: '2026-12-23T00:00:00.000Z' });
+    await fireDue(dir, () => due, async () => {
+      addScheduled(dir, newer);
+      expect(replaceKeyed(dir, 'resume:x', newer.id).cancelled).toEqual([]);
+      return closed();
+    });
+    expect(listPending(dir).map((e) => e.id)).toEqual([newer.id]);
+  });
+
+  it('is not put back when it was cancelled while it was tried', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const err: string[] = [];
+    await fireDue(dir, () => due, async () => {
+      const deps = { out: () => undefined, err: (l: string) => err.push(l), dir, now: () => due, deliver: closed };
+      expect(await runScheduledCli(['--cancel', e.id.slice(0, 8)], deps)).toBe(1);
+      return closed();
+    });
+    expect(err[0]).toContain('being sent right now');
+    expect(listPending(dir)).toEqual([]);
+    expect(listState<DoneRecord>(dir, 'done')[0].outcome).toBe('cancelled');
+    expect(fs.readdirSync(path.join(dir, 'sending'))).toEqual([]);
+  });
+
+  it('says what became of it when it was called off while it was tried', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const [rec] = await fireDue(dir, () => due, async () => {
+      cancelScheduled(dir, e.id);
+      return closed();
+    });
+    expect(rec).toMatchObject({ outcome: 'cancelled' });
+  });
+
+  it('is not sent by another process that takes it just after it was called off', async () => {
+    const sent: string[] = [];
+    const deliver = async (e: ScheduledSend) => (sent.push(e.id), { ok: true, detail: '' });
+    // Cancelled: the mark was there, and the message back in pending/.
+    const e = entry();
+    addScheduled(dir, e);
+    fs.mkdirSync(path.join(dir, 'sending'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sending', `${e.id}.cancel`), '');
+    // Replaced: both pending, before either side looked.
+    const old = entry({ key: 'k' });
+    const newer = entry({ key: 'k', createdAt: '2026-12-22T04:00:00.000Z' });
+    addScheduled(dir, old);
+    addScheduled(dir, newer);
+    await fireDue(dir, () => due, deliver);
+    expect(sent).toEqual([newer.id]);
+    expect(fs.readdirSync(path.join(dir, 'sending'))).toEqual([]);
+  });
+
+  it('still waits when its claim cannot be removed', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    const sending = path.join(dir, 'sending');
+    const [rec] = await fireDue(dir, () => due, async () => {
+      fs.chmodSync(sending, 0o500);
+      return closed();
+    });
+    fs.chmodSync(sending, 0o700);
+    expect(rec.outcome).toBe('held');
+    expect(listPending(dir)).toHaveLength(1);
+    expect(listState(dir, 'done')).toEqual([]);
+  });
+
+  it('survives a crash while it is put back', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    claim(dir, e.id);
+    addScheduled(dir, e); // written to pending/, and then the process stopped
+    expect(closeStaleClaims(dir, new Date(Date.now() + STALE_CLAIM_MS + 1000))).toEqual([]);
+    expect(listState(dir, 'sending')).toEqual([]);
+    expect(listState(dir, 'done')).toEqual([]);
+    expect(listPending(dir)).toEqual([e]);
+  });
+
+  it('is given up 24 h after its time, with the reason', async () => {
+    const e = entry();
+    addScheduled(dir, e);
+    await fireDue(dir, () => due, closed, () => new Set());
+    const over = new Date(Date.parse(e.dueAt) + MAX_LATE_MS + 1);
+    let tries = 0;
+    const done = await fireDue(dir, () => over, async () => (tries++, { ok: true, detail: '' }), () => new Set([S]));
+    expect(tries).toBe(0);
+    expect(done[0]).toMatchObject({ outcome: 'expired' });
+    expect(done[0].detail).toContain('could not reach it');
+  });
+
+  it('is closed at once for any other failure', async () => {
+    addScheduled(dir, entry());
+    const done = await fireDue(dir, () => due, async () => ({ ok: false, detail: 'may have arrived' }), () => new Set());
+    expect(done[0].outcome).toBe('failed');
+    expect(listPending(dir)).toEqual([]);
+  });
+
+  it('can be cancelled, and replaced by its key, while it waits', async () => {
+    const e = entry({ key: 'k' });
+    addScheduled(dir, e);
+    await fireDue(dir, () => due, closed, () => new Set());
+    const newer = entry({ key: 'k', createdAt: '2026-12-22T04:00:00.000Z' });
+    addScheduled(dir, newer);
+    expect(replaceKeyed(dir, 'k', newer.id).cancelled).toEqual([e.id]);
+    await fireDue(dir, () => later(1000), closed, () => new Set());
+    expect(cancelScheduled(dir, newer.id)).toBe(true);
+  });
+
+  it('is listed as waiting, with when it is given up', async () => {
+    const e = entry();
+    const early = entry({ dueAt: '2026-12-23T00:00:00.000Z' });
+    addScheduled(dir, e);
+    addScheduled(dir, early);
+    await fireDue(dir, () => due, closed, () => new Set());
+    const out: string[] = [];
+    const deps = { out: (l: string) => out.push(l), err: () => undefined, dir, now: () => due, deliver: closed };
+    await runScheduledCli([], deps);
+    expect(JSON.parse(out[0]).pending).toEqual([
+      expect.objectContaining({
+        id: e.id,
+        state: 'waiting-for-session',
+        waitingSince: due.toISOString(),
+        expiresAt: '2026-12-23T03:33:00.000Z',
+      }),
+      expect.objectContaining({ id: early.id, state: 'scheduled' }),
+    ]);
+    await runScheduledCli(['--pretty'], deps);
+    expect(out[1]).toContain('its session is closed');
+  });
+
+  it('--now before its time leaves it scheduled for its time', async () => {
+    const e = entry({ dueAt: '2030-01-01T00:00:00.000Z' });
+    addScheduled(dir, e);
+    const err: string[] = [];
+    const deps = { out: () => undefined, err: (l: string) => err.push(l), dir, now: () => due, deliver: closed };
+    expect(await runScheduledCli(['--now', e.id], deps)).toBe(1);
+    expect(err[0]).toContain('still scheduled');
+    expect(listPending(dir)).toEqual([e]);
+  });
+});
+
 describe('codev session scheduled', () => {
   const io = () => {
     const out: string[] = [];
@@ -493,7 +695,7 @@ describe('codev session scheduled', () => {
   const now = () => new Date('2026-12-22T01:00:00.000Z');
 
   it('lists pending ones with target, time, creator and first line; says when no CodeV fires them', async () => {
-    const e = entry({ creator: 'quiet-guard' });
+    const e = entry({ creator: 'a hook' });
     addScheduled(dir, e);
     const x = io();
     expect(
@@ -510,7 +712,7 @@ describe('codev session scheduled', () => {
       expect.objectContaining({
         id: e.id,
         target: 'game',
-        creator: 'quiet-guard',
+        creator: 'a hook',
         text: 'hello',
         dueAt: e.dueAt,
       }),

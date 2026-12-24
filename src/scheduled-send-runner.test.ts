@@ -1,10 +1,11 @@
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { buildSendDeps, deliverScheduledWith, reachableSessionIds } from './cli/codev-session';
 import { realSendDeps } from './cli/session-send';
 import {
   addScheduled,
@@ -153,13 +154,13 @@ describe('deliverScheduledWith', () => {
     v: 1,
     id: 'ffffffff-0000-4000-8000-000000000001',
     target: `claude:${SID}`,
-    text: 'quiet-guard auto-resume. Step 1',
+    text: 'auto-resume. Step 1',
     dueAt: '',
     createdAt: '',
-    creator: 'quiet-guard',
+    creator: 'night-hook',
     sender: {
       kind: 'claude',
-      name: 'quiet-guard',
+      name: 'night-hook',
       replyTo: 'uds:/tmp/cc-socks/7.sock',
     },
     noReply: true,
@@ -179,7 +180,7 @@ describe('deliverScheduledWith', () => {
     expect(r.detail).toMatch(/^claude-peer: /);
     const line = JSON.parse(peer[0]);
     expect(line.msg_id).toBe('ffffffff-0000-4000-8000-000000000001');
-    expect(line.message.content).toContain('from quiet-guard');
+    expect(line.message.content).toContain('from night-hook');
     expect(line.message.content).toContain('no reply needed');
     expect(line.message.content).not.toContain('[to answer');
   });
@@ -190,6 +191,41 @@ describe('deliverScheduledWith', () => {
       true,
     );
     expect(JSON.parse(peer[0]).message.content.split('\n')[1]).toBe('-');
+  });
+
+  it('names the closed sessions a message can wait for', async () => {
+    const closed = { sessionId: SID, title: 'parked', account: 'main', sendTo: null as string | null };
+    const none = base([], { resolveClaude: () => [closed] });
+    expect(await deliverScheduledWith(e(), none)).toMatchObject({ ok: false, notRunning: SID });
+    // A full id no history knows (`claude --bg "…"`), and a socket nobody listens on.
+    expect((await deliverScheduledWith(e(), base([], { resolveClaude: () => [] }))).notRunning).toBe(SID);
+    const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const dead = base([], { writePeer: () => Promise.reject(refused) });
+    expect((await deliverScheduledWith(e(), dead)).notRunning).toBe(SID);
+  });
+
+  it('waits for one session, not for whichever of several opens first', async () => {
+    const two = [SID, SID.replace(/^./, '0')].map((sessionId) => ({ sessionId, title: 'parked', account: 'main', sendTo: null as string | null }));
+    const r = await deliverScheduledWith(e({ target: 'parked' }), base([], { resolveClaude: () => two }));
+    expect(r.ok).toBe(false);
+    expect(r.notRunning).toBeUndefined();
+    expect(r.detail).toContain('none of the 2 sessions');
+  });
+
+  it('sends one that waited to its session, whatever has the title now', async () => {
+    const peer: string[] = [];
+    const held = { since: '', sessionId: SID, retries: 0, triedAt: '' };
+    // base() knows SID only, no title.
+    expect((await deliverScheduledWith(e({ target: 'parked', held }), base(peer))).ok).toBe(true);
+    expect(peer).toHaveLength(1);
+  });
+
+  it('waits for nothing when it may have arrived, or when no session is meant', async () => {
+    const cut = base([], { writePeer: () => Promise.reject(Object.assign(new Error('EPIPE'), { code: 'EPIPE' })) });
+    expect((await deliverScheduledWith(e(), cut)).notRunning).toBeUndefined();
+    expect((await deliverScheduledWith(e({ target: 'claude:gone' }), base([]))).notRunning).toBeUndefined();
+    const unsure = base([], { viaBackground: async () => ({ ok: false, route: 'background-unconfirmed', note: 'x' }) });
+    expect((await deliverScheduledWith(e(), unsure)).notRunning).toBeUndefined();
   });
 
   it('a target that is not running fails with the reason', async () => {
@@ -300,4 +336,49 @@ describe('startScheduledSendRunner', () => {
     await busy;
     r.stop();
   });
+});
+
+it('the runner passes the cheap check on: a closed session is not looked up again', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-runner-'));
+  try {
+    addScheduled(dir, {
+      v: 1, id: 'ffffffff-0000-4000-8000-000000000009', target: 'x', text: 't', dueAt: new Date().toISOString(),
+      createdAt: '', creator: 'c', cwd: '/', noReply: true, sender: { kind: 'terminal', name: 'n', replyTo: null },
+    });
+    const deliver = vi.fn(async () => ({ ok: false, detail: 'closed', notRunning: SID }));
+    const log: string[] = [];
+    const r = startScheduledSendRunner({
+      dir, deliver, instance: null, runningNow: () => new Set(), log: (l) => log.push(l),
+      setInterval: () => 0, clearInterval: () => undefined,
+    });
+    await r.tick();
+    await r.tick();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(log.join()).toContain('held');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('reachableSessionIds: a process, a socket, and a person at it', async () => {
+  const root = fs.mkdtempSync('/tmp/codev-reach-');
+  const server = net.createServer().listen(path.join(root, 's.sock'));
+  await new Promise((r) => server.once('listening', r));
+  try {
+    fs.mkdirSync(path.join(root, 'sessions'));
+    const reg = (pid: number, sessionId: string, over: object = {}) =>
+      fs.writeFileSync(
+        path.join(root, 'sessions', `${pid}.json`),
+        JSON.stringify({ pid, sessionId, cwd: '/w', entrypoint: 'cli', messagingSocketPath: path.join(root, 's.sock'), ...over }),
+      );
+    reg(1, SID);
+    reg(2, SID.replace(/1$/, '2'));
+    reg(3, SID.replace(/1$/, '3'), { messagingSocketPath: path.join(root, 'gone.sock') });
+    reg(4, SID.replace(/1$/, '4'), { entrypoint: 'sdk-cli' });
+    const account = { label: 'main', dir: root, configDirEnv: null as string | null, isAnchor: true };
+    expect([...reachableSessionIds([account], (pid) => pid !== 2)]).toEqual([SID]);
+  } finally {
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
