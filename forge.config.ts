@@ -56,6 +56,7 @@ const config: ForgeConfig = {
           'src/cli/account-manager.ts',
           'src/cli/codev-account.ts',
           'src/cli/codev-session.ts',
+          'src/cli/codev-suggest.ts',
           '--outDir',
           'resources/cli',
           '--module',

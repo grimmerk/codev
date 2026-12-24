@@ -163,6 +163,35 @@ Turn on Settings → Sessions → **Notch pill when a session needs you** (off b
 
 [`integrations/claude-code-mod/`](integrations/claude-code-mod/README.md) is a Claude Code mod (Claude Code 2.1.287 or newer) that shows CodeV's view of your sessions inside any Claude Code session: a band above the prompt says how many running sessions are waiting for you, working or idle, and names the waiting ones; `/codev` lists the running sessions by status, `/codev find <text>` runs `codev session search`, and `/codev copy` copies this session's reference (the same text as `⌃+⌘+I`). Nothing installs it; the steps for both accounts are in its README.
 
+#### Sessions in the `@` menu of Claude Code (opt-in)
+
+While you type a prompt, `@` can offer your **sessions** beside the project's files: type `@` and part of a title, and pick one. Claude then gets a small file with that session's title, full id, account, folder, state, last prompt and last reply, and how to read more. So "do it the way we decided in `@…`" works without leaving the prompt to copy anything. All accounts are covered, running or not.
+
+To turn it on, print the setting and put it into Claude Code's settings:
+
+```bash
+codev session suggest --setting
+```
+
+```json
+{
+  "fileSuggestion": {
+    "type": "command",
+    "command": "ELECTRON_RUN_AS_NODE=1 '/Applications/CodeV.app/Contents/MacOS/CodeV' '/Applications/CodeV.app/Contents/Resources/cli/codev-suggest.js'"
+  }
+}
+```
+
+In `.claude/settings.local.json` of one project it applies there only; in `~/.claude/settings.json`, everywhere (each account has its own file). Start a new session afterwards. To turn it off, remove the setting; do that also before you remove or move CodeV, or `@` offers no files.
+
+| You type | You get |
+|----------|---------|
+| `@login` | Files and sessions that match "login" |
+| `@"fix login` | The same with a space (Claude Code needs the quote) |
+| `@s:login` | Sessions only; `@s:` alone lists the last used |
+
+This setting replaces Claude Code's own file search, so CodeV brings one that ranks the same way and takes about as long. When you type the start of the name of a session running under the same account, Claude Code shows its own `message session` row instead: that one is for sending a message, and `@s:` gets you CodeV's. The attached files are in `~/.config/codev/session-refs`, readable by you only, and are removed two weeks after they were last offered. Details and measurements: [`docs/session-suggest-design.md`](docs/session-suggest-design.md).
+
 #### Keeping the machine responsive
 
 Three things learned from a night of cursor stutter on a 32GB machine running ~40 Claude Code sessions:
@@ -233,6 +262,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is. A session whose transcript only CodeV's transcript archive still has is restored first (see *Keeping transcripts past Claude Code's cleanup*) |
 | `codev session loops [<title \| id>] [--pending]` | Sessions, of every account, whose self-paced `/loop` has not gone on: why, when the next wake-up was due, its `/loop …` command, and `restartPrompt`, the text to submit to start it again. `state` is `pending` (stopped), `waiting` (its process is still running and will wake) or `resume-scheduled` (quiet-guard resumes the session itself); `--pending` prints only the stopped ones |
 | `codev session waiting [--ended <days>] [--pretty [--all] [--context]]` | The sessions that wait for **you**, of every account: a permission prompt or question tool, a question asked in plain text (Chinese or English), a usage limit, or another error — with the question, the text around it, and since when. Running sessions, plus background sessions Claude Code reports as blocked, also when their process is gone; `--ended 3` adds the ones that ended with a question in the last 3 days. A session that is working, or that got a prompt since, is not listed. `--pretty` prints two lines per item, newest first with the unsure ones last, and folds what is older than 2 days into one line (`--all` lists it, `--context` adds the surrounding text); the JSON has everything, longest wait first, with counts per kind. The plain-text part is a rule, not a model: about 94% right when it lists one, and it misses about one question in six ([`docs/session-waiting-design.md`](docs/session-waiting-design.md)) |
+| `codev session suggest [--setting \| --query <text>]` | Files and sessions for an `@` in the Claude Code prompt — see [Sessions in the `@` menu](#sessions-in-the--menu-of-claude-code-opt-in) |
 | `codev session archive [--dry-run]` | Copy every transcript idle for 7+ days into CodeV's transcript archive — the same run the Settings toggle does in the background, so it works without the app. `--dry-run` prints counts and a projected size and writes nothing |
 
 `<title | id>` is a full session id, the first **four or more hex** characters of one (hyphens allowed — the same rule as the Sessions tab's search), or a session title — its `/rename` name, or the title Claude Code generated for a session that was never renamed (`titleKind` in the output says what a title is: `custom` = a `/rename` name, `ai` = generated, `unknown` = a title captured earlier that could be either, `none` = no title). A title is matched whole, ignoring case; part of a title works when nothing matches outright. **Titles are not unique** — `/branch` copies share theirs — so `show` lists every match, while `view` and `resume` list the candidates and exit non-zero instead of picking one.

@@ -42,6 +42,7 @@ import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { CommandRun, McpDeps, serveLines } from './codev-mcp';
+import { runSuggestMain } from './codev-suggest';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -120,6 +121,7 @@ import {
   TRANSCRIPT_INDEX_DIR,
   updateArgs,
 } from './transcript-search';
+import { refresh, suggestDirs, SuggestSession } from './suggest';
 import { readTurnEnd } from './turn-end';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
@@ -204,6 +206,10 @@ Usage:
                                      and whoami, for Codex: started by Codex once
                                      codev account codex mcp install <label> adds it
                                      to that Codex home's config.toml
+  codev session suggest [--setting | --query <text>]
+                                     Files and sessions for an @ in the Claude Code
+                                     prompt; --setting prints the setting that turns
+                                     it on. codev session suggest --help for more
   codev session help                 Show this help
 
 Output: list, show, view, search, loops, waiting and self print JSON on stdout; add --pretty for the
@@ -478,6 +484,8 @@ const COMMANDS: Record<
   // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
   mcp: { value: [], bool: [], positional: false, pretty: false },
   scheduled: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runSuggestMain (codev-suggest.ts, which has its own help).
+  suggest: { value: [], bool: [], positional: false, pretty: false },
 };
 COMMANDS.ls = COMMANDS.list;
 
@@ -911,6 +919,27 @@ const memoCodexHome = (
   };
 };
 
+/** What `suggest` reads: the newest sessions that can still be read, with titles. */
+export const sessionsForSuggest = (accounts: IdentityAccount[]): SuggestSession[] => {
+  const index = createTranscriptIndex();
+  const running = liveRegistrations(accounts, readProcesses).filter(isInteractiveRegistration);
+  const sessions = loadSessions(accounts, () => undefined, index, createArchiveIndex(archiveRoot()), running)
+    .filter((s) => s.transcriptPath)
+    .slice(0, SUGGEST_SESSIONS);
+  attachTitles(sessions, false);
+  return sessions.map((s) => ({
+    sessionId: s.sessionId,
+    title: s.title,
+    account: s.accountLabel,
+    project: s.project,
+    transcriptPath: s.transcriptPath as string,
+    lastActive: sortTime(s),
+    live: s.live ? { status: s.live.status || '', sendTo: messagingFields(s.live).sendTo } : null,
+    firstPrompt: clip(printable(s.firstDisplay), 80),
+  }));
+};
+const SUGGEST_SESSIONS = 2000;
+
 /** The compact row used by `list` and by an "ambiguous" error. */
 const summaryOf = (s: CliSession) => ({
   sessionId: s.sessionId,
@@ -1028,6 +1057,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'archive' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'archive runs asynchronously: call runArchiveCli');
+  }
+  if (cmd === 'suggest') {
+    return fail(2, 'suggest reads stdin: call runSuggestMain');
   }
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
@@ -2185,6 +2217,19 @@ export const runSessionMain = (argv: string[]): number => {
         process.stderr.write(`[codev mcp] ${(e as Error).stack || e}\n`);
         process.exit(1);
       },
+    );
+    return 0;
+  }
+  if (sub === 'suggest') {
+    const args = argv.slice(argv[0] === 'session' ? 2 : 1);
+    if (args[0] !== '--refresh') return runSuggestMain(args);
+    const cwd = args[1] === '--cwd' && args[2] ? args[2] : null;
+    const accounts = registryAccounts();
+    refresh(
+      cwd,
+      suggestDirs(),
+      () => ({ accounts: accounts.length, sessions: sessionsForSuggest(accounts) }),
+      Date.now(),
     );
     return 0;
   }
