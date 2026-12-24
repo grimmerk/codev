@@ -7,7 +7,8 @@
  * The store is a directory, one JSON file per message, so that two writers
  * (the CLI, a hook, the app's timer) never rewrite each other's data:
  *
- *   <store>/pending/<id>.json   waiting for its time
+ *   <store>/pending/<id>.json   waiting for its time, or — past it, with
+ *                               `held` — for its closed session to run again
  *   <store>/sending/<id>.json   claimed by one process, being sent
  *   <store>/done/<id>.json      finished: sent · failed · expired · cancelled · unknown
  *   <store>/runner.json         the app's heartbeat (pid, last tick)
@@ -17,7 +18,9 @@
  * by `rename`, which exactly one process can win: whoever renames
  * pending/<id>.json to sending/<id>.json owns it, and every other claimant
  * gets ENOENT. Nothing is ever retried — a send that may have arrived is
- * recorded, not repeated.
+ * recorded, not repeated. A message to a session that is not running was not
+ * sent at all: it goes back to pending/ and waits for the session, until it
+ * is MAX_LATE_MS late like any other.
  *
  * <store> is `scheduled-sends` in CodeV's store directory: ~/.config/codev,
  * ~/.config/codev-<name> for a test instance (CODEV_INSTANCE), or
@@ -34,7 +37,7 @@ import * as path from 'path';
 
 import type { Sender } from './session-send';
 
-/** A due message more than this late is not sent (catch-up after CodeV was not running). */
+/** A due message more than this late is not sent: CodeV was not running, or its session was closed. */
 export const MAX_LATE_MS = 24 * 60 * 60 * 1000;
 /** A claim older than this is closed as `unknown` (never resent): its process most likely stopped. */
 export const STALE_CLAIM_MS = 5 * 60 * 1000;
@@ -64,6 +67,13 @@ export interface ScheduledSend {
   key?: string;
   /** The caller's Claude account: a `codex:<folder>` target is resolved under it, as an immediate send would be. */
   account?: string;
+  /**
+   * Set when it was due and its session was not running: since when it waits,
+   * and for which session. From then on it goes to that session only: a title
+   * resolved again hours later could name another one. `retries` counts the
+   * times the session looked reachable and was not, `triedAt` the last one.
+   */
+  held?: { since: string; sessionId: string; retries: number; triedAt: string };
 }
 
 export type Outcome = 'sent' | 'failed' | 'expired' | 'cancelled' | 'unknown';
@@ -246,6 +256,12 @@ const isEntry = (o: unknown): o is ScheduledSend => {
     typeof e.noReply === 'boolean' &&
     (e.key === undefined || typeof e.key === 'string') &&
     (e.account === undefined || typeof e.account === 'string') &&
+    (e.held === undefined ||
+      (!!e.held &&
+        typeof e.held.since === 'string' &&
+        typeof e.held.sessionId === 'string' &&
+        typeof e.held.retries === 'number' &&
+        typeof e.held.triedAt === 'string')) &&
     !!s &&
     typeof s === 'object' &&
     SENDER_KINDS.includes(s.kind) &&
@@ -344,16 +360,72 @@ export const finish = (
   };
   writeJsonAtomic(fileOf(dir, 'done', entry.id), rec);
   fs.rmSync(fileOf(dir, 'sending', entry.id), { force: true });
+  fs.rmSync(cancelMark(dir, entry.id), { force: true });
   return rec;
 };
 
-/** Cancel a pending message. False when it is not pending any more. */
+/** Asks the process that is trying a message not to put it back (`release`). */
+const cancelMark = (dir: string, id: string): string => path.join(sub(dir, 'sending'), `${id}.cancel`);
+
+/**
+ * Put a claimed message back: nothing was sent, since its session is not
+ * running. Written to pending/ before the claim goes, so a crash in between
+ * loses nothing: the leftover claim is overwritten by the next one, or
+ * dropped by `closeStaleClaims`.
+ *
+ * While it was claimed, nobody could cancel or replace it. Both are looked
+ * for before it is back, so that no other process can send it in between, and
+ * once more after, so whichever side comes second sees the other. Returns
+ * whether it waits, or the record it was closed with.
+ */
+export const release = (dir: string, entry: ScheduledSend): 'waits' | DoneRecord => {
+  const why = calledOff(dir, entry);
+  if (why) return finish(dir, entry, 'cancelled', why);
+  writeJsonAtomic(fileOf(dir, 'pending', entry.id), entry);
+  try {
+    fs.rmSync(fileOf(dir, 'sending', entry.id), { force: true });
+  } catch {
+    // Waiting all the same: the next claim, or closeStaleClaims, removes it.
+  }
+  const since = calledOff(dir, entry);
+  if (since) cancelScheduled(dir, entry.id, since);
+  if (fs.existsSync(fileOf(dir, 'pending', entry.id))) return 'waits';
+  return readJson<DoneRecord>(fileOf(dir, 'done', entry.id)) ?? 'waits';
+};
+
+/** Why a claimed message must not be sent: cancelled, or replaced by a newer one with its key. */
+const calledOff = (dir: string, entry: ScheduledSend): string | null => {
+  if (fs.existsSync(cancelMark(dir, entry.id))) return 'cancelled';
+  if (!entry.key) return null;
+  const newer = newestOfKey([...listPending(dir), entry], entry.key);
+  return newer && newer.id !== entry.id ? `replaced by ${newer.id.slice(0, 8)}` : null;
+};
+
+/** The one of these with this key that counts: the newest, then the greatest id. */
+const newestOfKey = (list: readonly ScheduledSend[], key: string): ScheduledSend | null =>
+  list
+    .filter((e) => e.key !== undefined && sameKey(e.key) === sameKey(key))
+    .reduce<ScheduledSend | null>(
+      (best, e) =>
+        !best || e.createdAt > best.createdAt || (e.createdAt === best.createdAt && e.id > best.id) ? e : best,
+      null,
+    );
+
+/**
+ * Cancel a pending message. False when it is not pending any more: then, if
+ * it is being tried right now, it is marked, and not put back when nothing
+ * was sent.
+ */
 export const cancelScheduled = (
   dir: string,
   id: string,
   why = 'cancelled',
 ): boolean => {
-  const e = claim(dir, id);
+  let e = claim(dir, id);
+  if (!e && ID_RE.test(id) && fs.existsSync(fileOf(dir, 'sending', id))) {
+    fs.writeFileSync(cancelMark(dir, id), '', { mode: 0o600 });
+    e = claim(dir, id); // put back meanwhile, before the mark was there
+  }
   if (!e) return false;
   finish(dir, e, 'cancelled', why);
   return true;
@@ -381,6 +453,16 @@ export const findById = (
 };
 
 /**
+ * The key of a message that continues a session: `resume:<session id>`. Any
+ * program may set it (a hook that pauses sessions, a script); CodeV then
+ * leaves that session's loop to the message (pending-loop.ts).
+ */
+export const RESUME_KEY = 'resume:';
+
+/** A key as it counts: the spelling used before `resume:` was documented (until 1.0.105) is the same key. */
+export const sameKey = (key: string): string => key.replace(/^quiet-guard:/, RESUME_KEY);
+
+/**
  * One pending message per key (`--key`): every pending message with this key
  * except the NEWEST (createdAt, then id) is cancelled. Every process computes
  * the same newest, so two schedulers racing on one key cannot cancel each
@@ -392,16 +474,8 @@ export const replaceKeyed = (
   key: string,
   myId: string,
 ): { cancelled: string[]; kept: string } => {
-  const same = listPending(dir).filter((e) => e.key === key);
-  const newest = same.reduce<ScheduledSend | null>(
-    (best, e) =>
-      !best ||
-      e.createdAt > best.createdAt ||
-      (e.createdAt === best.createdAt && e.id > best.id)
-        ? e
-        : best,
-    null,
-  );
+  const same = listPending(dir).filter((e) => e.key !== undefined && sameKey(e.key) === sameKey(key));
+  const newest = newestOfKey(same, key);
   const kept = newest ? newest.id : myId;
   const cancelled: string[] = [];
   for (const e of same) {
@@ -422,6 +496,8 @@ export const replaceKeyed = (
 export interface DeliveryResult {
   ok: boolean;
   detail: string;
+  /** Nothing was sent, because this session is not running: the message can wait for it. */
+  notRunning?: string;
 }
 
 /** A claim older than STALE_CLAIM_MS; null when its file is gone. */
@@ -459,8 +535,11 @@ export const closeStaleClaims = (dir: string, now: Date): string[] => {
   const out: string[] = [];
   for (const e of listState(dir, 'sending')) {
     if (isStaleClaim(dir, e.id, now)) {
-      if (fs.existsSync(fileOf(dir, 'done', e.id))) {
-        // Finished, but its sending/ file was not removed: keep the real outcome.
+      if (
+        fs.existsSync(fileOf(dir, 'done', e.id)) ||
+        fs.existsSync(fileOf(dir, 'pending', e.id))
+      ) {
+        // Finished, or put back to wait, but its sending/ file was not removed.
         fs.rmSync(fileOf(dir, 'sending', e.id), { force: true });
         continue;
       }
@@ -494,16 +573,32 @@ export const pruneDone = (dir: string, now: Date): number => {
  * One pass: every pending message that is due is claimed and delivered;
  * one too late (MAX_LATE_MS) is closed as `expired` without sending. Sends
  * run one after another, in due order. Returns what it closed.
+ *
+ * A message whose session is closed is put back and waits, and is returned as
+ * `held`. `runningNow` answers cheaply which sessions run, so that waiting
+ * costs no delivery attempt (resolving a target reads every account's
+ * history) until its session does.
  */
 export const fireDue = async (
   dir: string,
   now: () => Date,
   deliver: (e: ScheduledSend) => Promise<DeliveryResult>,
-): Promise<DoneRecord[]> => {
-  const done: DoneRecord[] = [];
+  runningNow?: () => ReadonlySet<string>,
+): Promise<(DoneRecord | HeldRecord)[]> => {
+  const done: (DoneRecord | HeldRecord)[] = [];
+  let running: ReadonlySet<string> | undefined;
   for (const e of listPending(dir)) {
     const st = dueState(e.dueAt, now());
     if (st === 'wait') continue;
+    if (st === 'send' && e.held && runningNow) {
+      if (now().getTime() < nextTry(e.held)) continue;
+      try {
+        running ??= runningNow();
+      } catch {
+        running = new Set(); // unknown: the next pass asks again, the others go out
+      }
+      if (!running.has(e.held.sessionId)) continue;
+    }
     const mine = claim(dir, e.id);
     if (!mine) continue; // another process has it
     if (st === 'expired') {
@@ -512,24 +607,48 @@ export const fireDue = async (
           dir,
           mine,
           'expired',
-          `not sent: more than ${MAX_LATE_MS / 3600000} h overdue when CodeV next looked (it was not running at ${mine.dueAt})`,
+          mine.held
+            ? `not sent: its session was closed at ${mine.held.since}, and CodeV could not reach it within ${MAX_LATE_MS / 3600000} h of ${mine.dueAt}`
+            : `not sent: more than ${MAX_LATE_MS / 3600000} h overdue when CodeV next looked (it was not running at ${mine.dueAt})`,
           now(),
         ),
       );
       continue;
     }
-    done.push(await deliverClaimed(dir, mine, deliver, now));
+    // Called off while another process had it.
+    const why = calledOff(dir, mine);
+    done.push(why ? finish(dir, mine, 'cancelled', why, now()) : await deliverClaimed(dir, mine, deliver, now));
   }
   return done;
 };
 
-/** Deliver a message this process has claimed and record the outcome. Never throws. */
+/**
+ * When a waiting message may be tried again. The cheap look can go on seeing
+ * a session that delivery then does not find (a file left by a killed
+ * process, whose pid another one has now): each such miss doubles the pause,
+ * up to 15 minutes.
+ */
+const nextTry = (held: NonNullable<ScheduledSend['held']>): number =>
+  held.retries === 0
+    ? 0
+    : Date.parse(held.triedAt) + Math.min(15 * 60_000, 20_000 * 2 ** Math.min(held.retries, 10));
+
+/** Not finished: put back to wait for its session. */
+export interface HeldRecord extends ScheduledSend {
+  outcome: 'held';
+  detail: string;
+}
+
+/**
+ * Deliver a message this process has claimed and record the outcome, or put
+ * it back when its session is not running. Never throws.
+ */
 export const deliverClaimed = async (
   dir: string,
   e: ScheduledSend,
   deliver: (e: ScheduledSend) => Promise<DeliveryResult>,
   now: () => Date = () => new Date(),
-): Promise<DoneRecord> => {
+): Promise<DoneRecord | HeldRecord> => {
   let r: DeliveryResult;
   try {
     r = await deliver(e);
@@ -537,6 +656,27 @@ export const deliverClaimed = async (
     r = { ok: false, detail: (err as Error).message || String(err) };
   }
   const outcome: Outcome = r.ok ? 'sent' : 'failed';
+  if (!r.ok && r.notRunning) {
+    // `scheduled --now` before its time: it still waits for the time first.
+    const due = dueState(e.dueAt, now()) !== 'wait';
+    const waiting: ScheduledSend = due
+      ? {
+          ...e,
+          held: {
+            since: e.held?.since ?? now().toISOString(),
+            sessionId: r.notRunning,
+            retries: e.held ? e.held.retries + 1 : 0,
+            triedAt: now().toISOString(),
+          },
+        }
+      : e;
+    try {
+      const then = release(dir, waiting);
+      return then === 'waits' ? { ...waiting, outcome: 'held', detail: r.detail } : then;
+    } catch {
+      // It could not be put back: recorded as failed below.
+    }
+  }
   try {
     return finish(dir, e, outcome, r.detail, now());
   } catch (err) {
@@ -590,7 +730,11 @@ export const pidAlive = (pid: number): boolean => {
 
 export const SCHEDULED_USAGE = `codev session scheduled [--all] [--pretty]      pending scheduled sends (--all: and finished ones)
 codev session scheduled --cancel <id> [--pretty]
-codev session scheduled --now <id> [--pretty]     send it now, from this process`;
+codev session scheduled --now <id> [--pretty]     send it now, from this process
+
+A message whose Claude session is closed at its time is not lost: it waits, and
+is sent soon after the session runs again (usually within 20 s), up to 24 h
+after its time. A closed session is never started.`;
 
 export interface ScheduledCliDeps {
   out: (line: string) => void;
@@ -614,6 +758,12 @@ const localTime = (iso: string): string => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
+/** When a message still unsent is given up. */
+const expiryOf = (e: ScheduledSend): string | null => {
+  const t = Date.parse(e.dueAt);
+  return Number.isNaN(t) ? null : new Date(t + MAX_LATE_MS).toISOString();
+};
+
 const row = (e: ScheduledSend | DoneRecord) => ({
   id: e.id,
   target: e.target,
@@ -623,7 +773,9 @@ const row = (e: ScheduledSend | DoneRecord) => ({
   ...(e.key ? { key: e.key } : {}),
   ...('outcome' in e
     ? { outcome: e.outcome, finishedAt: e.finishedAt, detail: e.detail }
-    : {}),
+    : e.held
+      ? { state: 'waiting-for-session', waitingSince: e.held.since, expiresAt: expiryOf(e) }
+      : { state: 'scheduled' }),
 });
 
 /** `codev session scheduled …` */
@@ -670,6 +822,17 @@ export const runScheduledCli = async (
     );
   const pending = listPending(deps.dir);
   const pick = cancel ?? nowId;
+  if (cancel && !pending.some((e) => e.id.startsWith(cancel.trim().toLowerCase()))) {
+    // Being tried at this moment (a claim lasts a second, or a minute).
+    const trying = findById(listState(deps.dir, 'sending'), cancel);
+    if ('entry' in trying) {
+      const { id } = trying.entry;
+      if (!cancelScheduled(deps.dir, id))
+        return fail(1, `scheduled: ${id.slice(0, 8)} is being sent right now; if that does not work out, it is cancelled (codev session scheduled --all shows which)`);
+      deps.out(pretty ? `✓ cancelled ${id.slice(0, 8)}` : JSON.stringify({ cancelled: id }));
+      return 0;
+    }
+  }
   if (pick) {
     const f = findById(pending, pick);
     if ('error' in f) return fail(f.code, `scheduled: ${f.error}`);
@@ -694,6 +857,8 @@ export const runScheduledCli = async (
         `scheduled: ${id.slice(0, 8)} is no longer pending (sent or being sent)`,
       );
     const rec = await deliverClaimed(deps.dir, mine, deps.deliver, deps.now);
+    if (rec.outcome === 'held')
+      return fail(1, `scheduled: ${id.slice(0, 8)} not sent, and still scheduled: ${rec.detail}`);
     if (rec.outcome !== 'sent')
       return fail(1, `scheduled: ${id.slice(0, 8)} not sent: ${rec.detail}`);
     deps.out(
@@ -722,7 +887,8 @@ export const runScheduledCli = async (
   if (!pending.length) deps.out('No pending scheduled sends.');
   for (const e of pending) {
     deps.out(
-      `${e.id.slice(0, 8)}  ${localTime(e.dueAt)}  → ${e.target}  (from ${e.creator})  ${firstLine(e.text)}`,
+      `${e.id.slice(0, 8)}  ${localTime(e.dueAt)}  → ${e.target}  (from ${e.creator})  ${firstLine(e.text)}` +
+        (e.held ? `\n          its session is closed: sent once it can be reached again, until ${localTime(expiryOf(e) ?? '')}` : ''),
     );
   }
   if (all) {

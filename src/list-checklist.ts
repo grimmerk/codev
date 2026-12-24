@@ -182,7 +182,7 @@ export const loopMarkTip = (loop: MemberLoop, now: number): string => {
       '⟳ restart loops, above, starts it again when this member is opened.',
     old: 'Due over a week ago, so it is not offered for a restart: open the session and paste the command to run it.',
     'resume-scheduled':
-      'quiet-guard resumes this session by itself, so its loop is not restarted here.',
+      'A scheduled message will continue this session (codev session scheduled), so its loop is not restarted here.',
   }[loop.restart];
   const command = loop.command.replace(/\s+/g, ' ');
   return [
