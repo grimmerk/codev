@@ -802,6 +802,17 @@ export interface StatusEntry {
 /**
  * Read all status files from codev-status directory
  */
+/** One session's entry, or null: no hook, no file, or not readable. */
+export const readStatus = (sessionId: string): StatusEntry | null => {
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return null;
+  try {
+    const content = JSON.parse(fs.readFileSync(path.join(STATUS_DIR, `${sessionId}.json`), 'utf-8'));
+    return { status: content.status as SessionStatus, timestamp: content.timestamp || 0 };
+  } catch {
+    return null;
+  }
+};
+
 export const readAllStatuses = (): Map<string, StatusEntry> => {
   const statuses = new Map<string, StatusEntry>();
   try {

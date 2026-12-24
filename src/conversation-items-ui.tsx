@@ -8,7 +8,8 @@
 import { FC, useState } from 'react';
 
 import { AskedQuestion, chosenOptions } from './cli/transcript-record';
-import type { ToolResultInfo, TranscriptItem } from './transcript-pages';
+import { clockTime, turnEndLine } from './cli/turn-lines';
+import type { ToolResultInfo, TranscriptItem } from './cli/transcript-pages';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
@@ -22,6 +23,7 @@ export const isAside = (item: TranscriptItem): item is AsideItem =>
 /** What Find looks through. Pure. */
 export const itemText = (item: TranscriptItem): string => {
   if (item.kind === 'tool') return `${item.name} ${item.summary}`;
+  if (item.kind === 'turn') return '';
   if (item.kind === 'question') {
     return item.questions
       .map((q) => [q.header, q.question, ...q.options.flatMap((o) => [o.label, o.description])].join('\n'))
@@ -90,6 +92,14 @@ export const AsideRow: FC<{ item: AsideItem; result?: ToolResultInfo; current: b
         {item.questions.map((q, i) => (
           <Question key={i} q={q} answer={result?.answers?.[q.question]} note={result?.notes?.[q.question]} />
         ))}
+      </div>
+    );
+  }
+
+  if (item.kind === 'turn') {
+    return (
+      <div data-conv-item={item.id} title={clockTime(item.timestamp)} style={{ ...outline, margin: '0 0 8px', padding: '0 10px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
+        {turnEndLine(item.durationMs, item.timestamp)}
       </div>
     );
   }

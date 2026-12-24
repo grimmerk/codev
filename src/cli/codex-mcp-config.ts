@@ -29,7 +29,6 @@ export const SERVER_NAME = 'codev';
 export interface McpServerSpec {
   command: string;
   args: string[];
-  env?: Record<string, string>;
   /** Tools written with `approval_mode = "approve"` (Codex asks for the others). */
   approvedTools: string[];
 }
@@ -68,10 +67,6 @@ export const renderCodexMcpBlock = (spec: McpServerSpec): string[] => {
     `command = ${tomlString(spec.command)}`,
     `args = [${spec.args.map(tomlString).join(', ')}]`,
   ];
-  const env = Object.entries(spec.env || {});
-  if (env.length) {
-    L.push(`env = { ${env.map(([k, v]) => `${tomlKey(k)} = ${tomlString(v)}`).join(', ')} }`);
-  }
   for (const tool of spec.approvedTools) {
     L.push('', `[mcp_servers.${SERVER_NAME}.tools.${tomlKey(tool)}]`, 'approval_mode = "approve"');
   }
@@ -339,6 +334,11 @@ export interface CodexMcpStatus {
   installed: boolean;
   command: string | null;
   args: string[];
+  /**
+   * An app binary that gets ELECTRON_RUN_AS_NODE only from the `env` key, as
+   * CodeV wrote it before `/usr/bin/env` (see codevMcpSpec): to be renewed.
+   */
+  oldForm: boolean;
   approvedTools: string[];
   /** `enabled = false` in our table. */
   disabled: boolean;
@@ -358,6 +358,8 @@ const parseStringArray = (raw: string): string[] => {
   return out;
 };
 
+const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
+
 /** What our table in config.toml says. Pure. */
 export const codexMcpStatus = (text: string): CodexMcpStatus => {
   const { lines } = splitLines(text);
@@ -366,6 +368,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
     installed: false,
     command: null,
     args: [],
+    oldForm: false,
     approvedTools: [],
     disabled: false,
     foreign: scan.foreign,
@@ -382,7 +385,10 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
         st.installed = true;
         if (key[0] === 'command') st.command = parseStringArray(value)[0] ?? null;
         if (key[0] === 'args') st.args = parseStringArray(value);
+        if (key[0] === 'env' && value.includes(RUN_AS_NODE)) st.oldForm = true;
         if (key[0] === 'enabled' && /^false\b/.test(value)) st.disabled = true;
+      } else if (sub.length === 1 && sub[0] === 'env') {
+        if (key[0] === RUN_AS_NODE) st.oldForm = true;
       } else if (sub.length === 2 && sub[0] === 'tools' && key[0] === 'approval_mode') {
         if (/^["']approve["']/.test(value)) st.approvedTools.push(sub[1]);
       }
@@ -511,7 +517,13 @@ export const DEFAULT_APPROVED_TOOLS = ['send'];
  * ELECTRON_RUN_AS_NODE, or the standalone codev.js under node. Null when
  * neither is known (run from source). CODEV_CODEX_HOME tells the server
  * which home it serves: Codex does not pass CODEX_HOME to MCP servers
- * (measured, 0.178). Pure.
+ * (measured, 0.178).
+ *
+ * Both variables are set by `/usr/bin/env` in the command itself, not by the
+ * table's `env` key: the ChatGPT desktop app reads the same config.toml and
+ * starts the server without them. The app binary without ELECTRON_RUN_AS_NODE
+ * is the whole app, which brought the running CodeV forward while the user
+ * was typing somewhere else (src/cli-launch.ts). Pure.
  */
 export const codevMcpSpec = (o: {
   home: string;
@@ -524,14 +536,14 @@ export const codevMcpSpec = (o: {
   approve: boolean;
 }): McpServerSpec | null => {
   const approvedTools = o.approve ? [...DEFAULT_APPROVED_TOOLS] : [];
+  const withEnv = (asNode: boolean, words: string[]): McpServerSpec => ({
+    command: '/usr/bin/env',
+    args: [...(asNode ? [`${RUN_AS_NODE}=1`] : []), `CODEV_CODEX_HOME=${o.home}`, ...words],
+    approvedTools,
+  });
   if (!o.self && o.appPath) {
     const exec = o.appExec || path.join(o.appPath, 'Contents', 'MacOS', path.basename(o.appPath, '.app'));
-    return {
-      command: exec,
-      args: [path.join(o.appPath, 'Contents', 'Resources', 'cli', 'codev-session.js'), 'mcp'],
-      env: { ELECTRON_RUN_AS_NODE: '1', CODEV_CODEX_HOME: o.home },
-      approvedTools,
-    };
+    return withEnv(true, [exec, path.join(o.appPath, 'Contents', 'Resources', 'cli', 'codev-session.js'), 'mcp']);
   }
   const script = o.argv1;
   if (!script || !path.isAbsolute(script) || !script.endsWith('.js')) return null;
@@ -540,10 +552,5 @@ export const codevMcpSpec = (o: {
     base === 'codev.js'
       ? [script, 'session', 'mcp']
       : [path.join(path.dirname(script), 'codev-session.js'), 'mcp'];
-  return {
-    command: o.execPath,
-    args,
-    env: { ...(o.isElectron ? { ELECTRON_RUN_AS_NODE: '1' } : {}), CODEV_CODEX_HOME: o.home },
-    approvedTools,
-  };
+  return withEnv(o.isElectron, [o.execPath, ...args]);
 };

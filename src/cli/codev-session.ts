@@ -83,6 +83,9 @@ import {
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
+import { newestStep, turnEndLine, workingLine } from './turn-lines';
+import { readTranscriptPage } from './transcript-pages';
+import { createTurnStartReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
 import {
   cdAndResume,
@@ -1519,6 +1522,13 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             id.transcriptPath ??
             materializeForView(s.archived as ArchivedTranscript, (deps.archiveRoot ?? archiveRoot)());
           const messages = readLastMessages(file, last);
+          const turn = s.live
+            ? turnState([s.live], null, () => createTurnStartReader()(file))
+            : null;
+          const working = turn?.state === 'running' && {
+            since: new Date(turn.startedAt).toISOString(),
+            step: newestStep(readTranscriptPage(file, { maxItems: 40, maxBytes: 4 * 1024 * 1024 }).items),
+          };
           emit(
             {
               sessionId: id.sessionId,
@@ -1528,6 +1538,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               projectPath: id.projectPath,
               transcriptPath: id.transcriptPath,
               archivePath: id.transcriptPath ? null : (s.archived?.archivePath ?? null),
+              working: working || null,
               messages,
             },
             () => {
@@ -1543,6 +1554,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 const at = m.timestamp ? localTime(Date.parse(m.timestamp)) : '';
                 out(`── ${m.role}${at ? ` · ${at}` : ''} ──`);
                 out(m.text);
+                if (m.turnEnd) out(turnEndLine(m.turnEnd.durationMs, m.turnEnd.at));
+              }
+              if (turn?.state === 'running' && working) {
+                out('');
+                out(workingLine((deps.now ?? Date.now)() - turn.startedAt, working.step));
               }
             },
           );

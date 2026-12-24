@@ -8,6 +8,7 @@ import {
   isReadableTranscriptPath,
   itemsFromRecord,
   MAX_PARSE_BYTES,
+  PANEL_PAGE,
   readTranscriptPage,
   readTranscriptTail,
   toolSummary,
@@ -178,6 +179,13 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     return lines;
   };
 
+  it('leaves a gap over the limit unread and says so; the next read is of the last page', () => {
+    const file = write('gap.jsonl', conversation());
+    const size = fs.statSync(file).size;
+    expect(readTranscriptTail(file, 0, undefined, size - 1)).toEqual({ items: [], results: {}, end: 0, reset: true, gap: true });
+    expect(readTranscriptTail(file, 0, undefined, size).items.length).toBeGreaterThan(0);
+  });
+
   it('pages backwards to exactly what one forward read gives, across chunk boundaries', () => {
     const file = write('c.jsonl', conversation());
     // Tiny chunks: lines straddle every boundary.
@@ -244,6 +252,42 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     const end = readTranscriptPage(file).end;
     fs.writeFileSync(file, `${userText('new file')}\n`.slice(0, 10));
     expect(readTranscriptTail(file, end).reset).toBe(true);
+  });
+
+  it('the side panel’s page reaches back to the prompt of the last turn', () => {
+    const calls = Array.from({ length: 90 }, (_, i) => toolUse(`toolu_c${i}`, 'Bash', { command: `c${i}` }));
+    const file = write('panel.jsonl', [
+      ...conversation(),
+      userText('the last prompt'),
+      ...calls,
+      assistant([{ type: 'text', text: 'the last reply' }], {}),
+    ]);
+    // ⌘O's fixed count stops among the tool calls.
+    expect(readTranscriptPage(file).items.some((i) => i.kind === 'user')).toBe(false);
+    const page = readTranscriptPage(file, PANEL_PAGE);
+    expect(page.items[0]).toMatchObject({ kind: 'user', text: 'the last prompt' });
+    expect(page.items).toHaveLength(92);
+    // A message sent while that turn ran is not where it starts.
+    const sent = JSON.stringify({ type: 'attachment', timestamp: '2026-01-01T00:00:00Z', attachment: { type: 'queued_command', prompt: 'one more thing', commandMode: 'prompt', origin: { kind: 'human' } } });
+    const during = write('during.jsonl', [userText('the last prompt'), ...calls.slice(0, 30), sent, ...calls.slice(30, 60)]);
+    const turn = readTranscriptPage(during, PANEL_PAGE).items;
+    expect(turn[0]).toMatchObject({ kind: 'user', text: 'the last prompt' });
+    expect(turn.find((i) => i.kind === 'user' && i.midTurn)).toMatchObject({ text: 'one more thing' });
+    // A short last turn still brings some of the turns before it.
+    const short = readTranscriptPage(write('short.jsonl', conversation()), PANEL_PAGE);
+    expect(short.items.length).toBeGreaterThanOrEqual(PANEL_PAGE.untilPrompt!);
+    // And the budgets still end a turn whose prompt is far away.
+    expect(readTranscriptPage(file, { ...PANEL_PAGE, maxItems: 30 }).items).toHaveLength(30);
+    expect(readTranscriptPage(file, { ...PANEL_PAGE, maxBytes: 2000 }).items.length).toBeLessThan(20);
+  });
+
+  it('names the model of the newest reply, not of one Claude Code wrote itself', () => {
+    const by = (model: string) =>
+      assistant([{ type: 'text', text: 'x' }], { message: { model, role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+    const file = write('m.jsonl', [by('claude-old'), by('claude-new'), by('<synthetic>')]);
+    expect(readTranscriptPage(file).model).toBe('claude-new');
+    expect(readTranscriptTail(file, 0).model).toBe('claude-new');
+    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).model).toBeUndefined();
   });
 
   it('handles an empty file', () => {

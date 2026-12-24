@@ -13,7 +13,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { decisionOutput, HOOK_TIMEOUT_SEC, HOLD_MS } from './permission-approval';
+import { decisionOutput, HOOK_TIMEOUT_SEC, QUESTION_HOLD_MS } from './permission-approval';
+import { QUESTION_TOOL } from './pill-question';
 import {
   editSettings,
   getSettingsPaths,
@@ -40,8 +41,12 @@ export const permissionSocketPath = (instance: string | null, dir = PERMISSION_S
 /** A shell word for `s`: single-quoted, with any `'` closed, escaped and reopened. */
 const shellSingleQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** How long the hook itself waits for CodeV: a little over HOLD_MS. */
-const HOOK_READ_SEC = Math.ceil(HOLD_MS / 1000) + 5;
+/** How long the hook itself waits for CodeV: a little over the longest hold. */
+const HOOK_READ_SEC = Math.ceil(QUESTION_HOLD_MS / 1000) + 5;
+
+/** How `answerOutput` (permission-approval.ts) starts. */
+const ANSWER_LINE_START =
+  '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":{"questions":[';
 
 /**
  * The hook. zsh, because macOS ships it with a Unix-socket client
@@ -56,8 +61,11 @@ const HOOK_READ_SEC = Math.ceil(HOLD_MS / 1000) + 5;
  * breaks in it can only be whitespace between tokens, so removing them makes
  * it one line without changing it.
  *
- * Only the two exact decision lines CodeV writes are passed on: anything else
- * on the socket — a partial line, another shape — is dropped.
+ * Only the exact decision lines CodeV writes are passed on, and for a
+ * question a line that starts and ends as an answer does, when the hook's
+ * own input names AskUserQuestion (such a line changes the tool's input; the
+ * broker has checked the tool already, this is a second net). Anything else on the socket
+ * — a partial line, another shape — is dropped.
  *
  * The socket path is written into the script, not read from the environment,
  * so a session cannot be pointed at another listener by an inherited variable.
@@ -77,7 +85,8 @@ print -r -u $fd -- "\${INPUT//[$'\\r\\n']/}" 2>/dev/null || exit 0
 IFS= read -r -t ${HOOK_READ_SEC} -u $fd line
 exec {fd}>&-
 case $line in
-  '${decisionOutput('allow')}'|'${decisionOutput('deny')}') print -r -- "$line" ;;
+  '${decisionOutput('allow')}'|'${decisionOutput('deny')}'|'${decisionOutput('deny', true)}') print -r -- "$line" ;;
+  '${ANSWER_LINE_START}'*'}}}}}') [[ $INPUT =~ '"tool_name": *"${QUESTION_TOOL}"' ]] && print -r -- "$line" ;;
 esac
 exit 0
 `;

@@ -85,6 +85,7 @@ export interface CommandActions {
   setRemoteAccess: (on: boolean) => void;
   archiveNow: () => void;
   reloadSessions: () => void;
+  toggleSidePanel: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -266,6 +267,15 @@ export const COMMANDS: CommandDef[] = [
     shortcut: '⌘O',
     when: needsSelection,
     run: ({ actions }) => actions.openConversation(),
+  },
+  {
+    id: 'sessions.sidePanel',
+    sessionsOnly: true,
+    title: 'Show or hide the side panel',
+    description: 'The selected session’s conversation beside the list (turns the setting on)',
+    keywords: ['side', 'panel', 'preview', 'split'],
+    shortcut: '⇧⌘P',
+    run: ({ actions }) => actions.toggleSidePanel(),
   },
   {
     id: 'session.details',

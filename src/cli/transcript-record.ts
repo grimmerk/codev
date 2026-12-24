@@ -23,6 +23,11 @@
  * - **Slash commands** are `<command-name>` XML in a `user` record (or a
  *   `system` / `local_command` one), their result the next record,
  *   `<local-command-stdout>`. A skill's text follows as `isMeta`: hidden.
+ * - **The end of a turn** is a `system` record, `turn_duration`, with the
+ *   length in `durationMs`: 10,042 in 400 transcripts (2026-12-24). A prompt
+ *   can have several, because a background task or another session that
+ *   reports back starts a turn of its own; the length counts from the input
+ *   that started that turn. One of them had no input since the one before.
  */
 
 export interface AskedQuestion {
@@ -55,6 +60,8 @@ export type RecordPiece =
   | { type: 'from'; sender: string; text: string; detail: string }
   | { type: 'recap'; text: string }
   | { type: 'interrupted' }
+  /** A turn finished, after `durationMs`; when is the record's own time. */
+  | { type: 'turn-end'; durationMs: number }
   | { type: 'compacted' }
   | { type: 'tool'; id: string; name: string; input: unknown; questions?: AskedQuestion[] }
   | {
@@ -82,6 +89,7 @@ export const mayHavePieces = (line: string): boolean =>
   line.includes('"type":"assistant"') ||
   line.includes('"queued_command"') ||
   line.includes('"away_summary"') ||
+  line.includes('"turn_duration"') ||
   line.includes('"local_command"');
 
 /**
@@ -340,6 +348,10 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
       const recap = text.replace(/\s*\(disable recaps in \/config\)\s*$/, '').trim();
       return recap ? [{ type: 'recap', text: recap }] : [];
     }
+    if (r.subtype === 'turn_duration') {
+      const ms = r.durationMs;
+      return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? [{ type: 'turn-end', durationMs: ms }] : [];
+    }
     return r.subtype === 'local_command' ? (harnessPieces(text) ?? []) : [];
   }
 
@@ -395,6 +407,40 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
     });
   }
   return out;
+};
+
+/** When the turn that is running began, as far as the records read so far say. */
+export interface TurnClock {
+  /** The input that started it; null between turns. */
+  startedAt: string | null;
+  /** That input is a slash command, which may be one that starts no turn. */
+  byCommand: boolean;
+}
+
+export const NO_TURN: TurnClock = { startedAt: null, byCommand: false };
+
+/**
+ * The clock after one more record. A prompt always starts a turn; anything
+ * else that comes in starts one only when none is running, since hooks,
+ * skills and other sessions also write into a running turn. Pure.
+ */
+export const turnClock = (clock: TurnClock, record: unknown): TurnClock => {
+  const r = record as Json;
+  if (!r || (r.type !== 'user' && r.type !== 'system') || r.isSidechain || r.isCompactSummary) return clock;
+  const pieces = piecesOfRecord(r);
+  if (pieces.some((p) => p.type === 'turn-end' || p.type === 'interrupted')) return NO_TURN;
+  if (pieces.some((p) => p.type === 'command-output')) return clock.byCommand ? NO_TURN : clock;
+  const at = str(r.timestamp);
+  if (!at || pieces.some((p) => p.type === 'recap' || p.type === 'tool-result')) return clock;
+  if (pieces.some((p) => p.type === 'said')) return { startedAt: at, byCommand: false };
+  if (clock.startedAt) return clock;
+  // The caveat Claude Code writes before a command that only prints starts nothing.
+  if (r.isMeta && harnessPieces(textOf(r.message?.content))) return clock;
+  const byCommand = pieces.some((p) => p.type === 'command');
+  if (byCommand) return { startedAt: at, byCommand };
+  // Text the harness put in (a hook, a skill) has no piece; it still starts a turn.
+  const starts = pieces.some((p) => p.type === 'from') || (r.type === 'user' && !!r.isMeta && !!textOf(r.message?.content).trim());
+  return starts ? { startedAt: at, byCommand: false } : clock;
 };
 
 /**

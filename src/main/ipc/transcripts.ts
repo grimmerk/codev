@@ -17,11 +17,13 @@ import {
 } from '../../cli/memsaga-changes';
 import { isLiveTranscript } from '../../cli/session-identity';
 import { materializeForView, viewCacheDir } from '../../cli/transcript-archive';
+import { readTurnState } from '../../session-turn-service';
 import {
   isReadableTranscriptFile,
+  PANEL_PAGE,
   readTranscriptPage,
   readTranscriptTail,
-} from '../../transcript-pages';
+} from '../../cli/transcript-pages';
 
 /** What main.ts passes in: constants it never reassigns. */
 export interface TranscriptsIpcDeps {
@@ -33,14 +35,20 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
 
   ipcMain.handle(
     'transcript-open',
-    async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown) => {
+    async (_event, sessionId: unknown, project: unknown, accountLabel?: unknown, view?: unknown) => {
       if (typeof sessionId !== 'string' || !sessionId) return null;
+      const forPanel = view === 'panel';
       try {
-        const identity = await getSessionIdentity(
-          sessionId,
-          typeof project === 'string' ? project : '',
-          typeof accountLabel === 'string' ? accountLabel : undefined,
-        );
+        // The side panel opens a session per step down the list. It needs
+        // the file only: the identity also reads the title and the /branch
+        // parent, a scan of the whole file when it was never named.
+        const identity = forPanel
+          ? null
+          : await getSessionIdentity(
+              sessionId,
+              typeof project === 'string' ? project : '',
+              typeof accountLabel === 'string' ? accountLabel : undefined,
+            );
         let file = identity?.transcriptPath ?? null;
         let archived = false;
         if (!file) {
@@ -51,7 +59,9 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
             typeof project === 'string' ? project : '',
             typeof accountLabel === 'string' ? accountLabel : undefined,
           );
-          if (loc && !isLiveTranscript(loc)) {
+          if (forPanel && isLiveTranscript(loc)) {
+            file = loc.path;
+          } else if (loc && !isLiveTranscript(loc)) {
             file = materializeForView(loc);
             archived = true;
           }
@@ -59,7 +69,7 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
         if (!file || !isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) {
           return { path: null, page: null };
         }
-        return { path: file, page: readTranscriptPage(file), archived };
+        return { path: file, page: readTranscriptPage(file, forPanel ? PANEL_PAGE : {}), archived };
       } catch (error) {
         console.error('[transcript-open]', error);
         return null;
@@ -78,13 +88,25 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
     }
   });
 
-  ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
+  ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown, maxGap?: unknown) => {
     if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
     if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
     try {
-      return readTranscriptTail(file, after);
+      return readTranscriptTail(file, after, undefined, typeof maxGap === 'number' ? maxGap : undefined);
     } catch (error) {
       console.error('[transcript-tail]', error);
+      return null;
+    }
+  });
+
+  // Is a turn running, and since when: asked with each tail poll.
+  ipcMain.handle('session-turn', async (_event, sessionId: unknown, file: unknown) => {
+    if (typeof sessionId !== 'string') return null;
+    if (!isReadableTranscriptFile(file, transcriptAccountDirs())) return null;
+    try {
+      return await readTurnState(sessionId, file);
+    } catch (error) {
+      console.error('[session-turn]', error);
       return null;
     }
   });
