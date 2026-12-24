@@ -104,7 +104,12 @@ export const takesAttachCommand = (terminalApp: string): boolean =>
  * Looking for a background session's viewer: its tab was brought forward,
  * none runs, or one runs (or may) but its tab was not reached.
  */
-export type ViewerSwitch = 'switched' | 'none' | 'unreachable';
+export type ViewerSwitch = 'switched' | 'none' | 'unreachable' | ViewerNotShown;
+
+/** One runs in a tab the terminal knows, but could not show just now; `message` says what to do. */
+export interface ViewerNotShown {
+  message: string;
+}
 
 /**
  * How long after opening a viewer another one is refused. A tab's shell has
@@ -115,24 +120,30 @@ export const VIEWER_OPEN_MS = 30_000;
 
 /**
  * Never two viewers from a double click: the first open of a session claims
- * it, and for VIEWER_OPEN_MS a second one is refused (by then the viewer is
- * found and switched to).
+ * it. A second one is refused while that launch runs, however long it takes,
+ * and for VIEWER_OPEN_MS after it (by then the viewer is found and switched to).
  */
 export class ViewerOpenGuard {
-  private readonly at = new Map<string, number>();
+  /** When its launch ended; null while it runs. */
+  private readonly at = new Map<string, number | null>();
 
   constructor(private readonly now: () => number) {}
 
   opening(sessionId: string): boolean {
     const t = this.at.get(sessionId);
-    return t !== undefined && this.now() - t < VIEWER_OPEN_MS;
+    return t === null || (t !== undefined && this.now() - t < VIEWER_OPEN_MS);
   }
 
-  /** True: go ahead. False: one was opened just now. */
+  /** True: go ahead, and say `launched` or `release` at the end. False: one is being opened, or was just now. */
   claim(sessionId: string): boolean {
     if (this.opening(sessionId)) return false;
-    this.at.set(sessionId, this.now());
+    this.at.set(sessionId, null);
     return true;
+  }
+
+  /** The launch ended and its tab is there, or may be: the wait for its viewer begins. */
+  launched(sessionId: string): void {
+    if (this.at.get(sessionId) === null) this.at.set(sessionId, this.now());
   }
 
   release(sessionId: string): void {

@@ -59,6 +59,12 @@ const NOT_FOUND = "Could not find this session's pane in Rex, so nothing was swi
 const reasonOf = (err: unknown): string =>
   ((err as Error)?.message ?? String(err)).split('\n')[0].replace(/^Error: /, '');
 
+/** The command runs; only the window did not come forward. */
+const notShown = (why: string) => {
+  console.error('[rex] the new tab was not shown:', why);
+  return { notShown: `The session was started in a new Rex tab, but Rex could not show it (${why}). Open Rex to see it.` };
+};
+
 export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
   /**
    * One CLI call to `server`: a second Rex server is another set of sessions.
@@ -175,10 +181,9 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
         throw Object.assign(new Error(reasonOf(err)), { killed: true });
       }
       try {
-        if (!(await show({ block }))) console.error('[rex] the new tab was not shown: the app did not connect');
+        return (await show({ block })) ? {} : notShown('the app did not connect to its server');
       } catch (err) {
-        // The command runs; only the window did not come forward.
-        console.error('[rex] the new tab was not shown:', reasonOf(err));
+        return notShown(reasonOf(err));
       }
     },
 

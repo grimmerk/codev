@@ -80,16 +80,21 @@ describe('backgroundSwitchMessage', () => {
 });
 
 describe('ViewerOpenGuard', () => {
-  it('refuses a second open of one session until VIEWER_OPEN_MS passed or it was released', () => {
+  it('refuses a second open while the launch runs and VIEWER_OPEN_MS after it, or until it was released', () => {
     let now = 0;
     const guard = new ViewerOpenGuard(() => now);
     expect(guard.claim('a')).toBe(true);
-    now = VIEWER_OPEN_MS - 1;
+    // A launch through a terminal's CLI is several calls, each with its own limit.
+    now = 3 * VIEWER_OPEN_MS;
     expect(guard.claim('a')).toBe(false);
     expect(guard.claim('b')).toBe(true);
-    now = VIEWER_OPEN_MS;
+    guard.launched('a');
+    now += VIEWER_OPEN_MS - 1;
+    expect(guard.claim('a')).toBe(false);
+    now += 1;
     expect(guard.claim('a')).toBe(true);
     guard.release('a');
+    guard.launched('a'); // the viewer was seen before the launch answered: nothing to wait for
     expect(guard.claim('a')).toBe(true);
   });
 });

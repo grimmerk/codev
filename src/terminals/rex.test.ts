@@ -266,7 +266,9 @@ describe('launch', () => {
     expect([err.message, err.killed]).toEqual(['Rex is not installed', undefined]);
     expect(none.w.calls.some((c) => c.startsWith('send'))).toBe(false);
     const hidden = fake({ focus: new Error('x') });
-    await expect(createRexTerminal(hidden.deps).launch('/tmp/p', 'claude')).resolves.toBeUndefined();
+    // The command runs, so this is no failure (a second try would start it twice), but it is said.
+    await expect(createRexTerminal(hidden.deps).launch('/tmp/p', 'claude')).resolves.toMatchObject({ notShown: expect.stringMatching(/was started.*could not show it \(x\)/) });
+    await expect(createRexTerminal(fake().deps).launch('/tmp/p', 'claude')).resolves.toEqual({});
   });
 });
 

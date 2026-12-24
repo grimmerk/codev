@@ -42,10 +42,11 @@ export interface DrivenTerminal {
   /**
    * Open a new tab in `cwd` with the user's shell, type `command` into it and
    * press Enter, and bring it to the front. The shell stays when the command
-   * ends. Rejects when that did not happen; with `killed: true` on the error
+   * ends. `notShown`: the command runs, only its tab did not come forward, and
+   * this tells the user. Rejects when the command was not started; with `killed: true` on the error
    * when a tab may have opened all the same (attachBackgroundSession reads it).
    */
-  launch: (cwd: string, command: string) => Promise<void>;
+  launch: (cwd: string, command: string) => Promise<{ notShown?: string }>;
   /**
    * The input of the pane the program `pid` runs in, only when the terminal
    * itself reports that program there; otherwise the reason there is none.
