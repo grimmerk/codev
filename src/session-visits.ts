@@ -39,7 +39,7 @@ export interface VisitDeps {
   sessionTtys: () => Promise<string[]>;
   /** The access time of `/dev/<tty>`, epoch ms; null when it is gone. */
   ttyReadAt: (tty: string) => Promise<number | null>;
-  /** The tty of the front tab of the app in front; null when there is none. */
+  /** The tty of the front tab of the app in front; null when there is none. Rejects when nobody answered. */
   frontTty: () => Promise<string | null>;
   now?: () => number;
 }
@@ -51,6 +51,9 @@ const TTYS_EVERY_MS = 30_000;
 /** A tty that is read although its tab is behind is left alone for this long, doubling. */
 const QUIET_FIRST_MS = 2_000;
 const QUIET_MAX_MS = 60_000;
+/** A terminal that did not answer (a busy Mac: seconds) is asked again this soon, so many times. */
+const AGAIN_MS = 1_500;
+const TRIES = 8;
 const KEEP = 20;
 
 export interface VisitRecorder {
@@ -79,6 +82,7 @@ export const createVisitRecorder = (deps: VisitDeps): VisitRecorder => {
   let askAt: number | null = null;
   let suspects = new Set<string>();
   let busy = false;
+  let failed = 0;
 
   const front = (): string | null => (visits.length ? visits[visits.length - 1].tty : null);
 
@@ -88,10 +92,18 @@ export const createVisitRecorder = (deps: VisitDeps): VisitRecorder => {
   };
 
   const ask = async (): Promise<void> => {
+    let tty: string | null;
+    try {
+      tty = await deps.frontTty();
+    } catch {
+      // Not "no tab": unknown. What was read still needs an answer.
+      askAt = ++failed < TRIES ? now() + AGAIN_MS : null;
+      return;
+    }
+    failed = 0;
     const asked = suspects;
     suspects = new Set();
     askAt = null;
-    const tty = await deps.frontTty().catch((): null => null);
     if (tty && !ttys.includes(tty)) ttysAt = -Infinity; // a session may just have started there
     for (const t of asked) {
       if (t === tty) continue;

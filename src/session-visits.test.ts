@@ -126,4 +126,18 @@ describe('createVisitRecorder', () => {
     await d.run(3000);
     expect(d.order()).toEqual(['a']);
   });
+
+  it('asks again when the terminal does not answer, but not for ever', async () => {
+    const d = desk();
+    await d.run(500);
+    await d.type('a', 3000);
+    d.frontTty.mockRejectedValueOnce(new Error('timed out')).mockRejectedValueOnce(new Error('timed out'));
+    d.go('b');
+    await d.run(6000);
+    expect(d.order()).toEqual(['a', 'b']);
+    d.frontTty.mockClear().mockRejectedValue(new Error('timed out'));
+    d.go('c');
+    await d.run(120_000);
+    expect(d.frontTty.mock.calls.length).toBeLessThan(10);
+  });
 });
