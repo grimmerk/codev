@@ -174,6 +174,25 @@ describe('useMultiReply', () => {
     expect(now().receivers).toEqual([b]);
   });
 
+  it('a row without its account label is the same session, not a second receiver', async () => {
+    const { h, now, deliver } = await mount();
+    const bare = { ...rec(1), accountLabel: undefined };
+    await h.run(() => now().toggle(rec(1)));
+    expect(now().has(bare)).toBe(true);
+    await h.run(() => now().start(bare));
+    await h.run(() => now().setText('x'));
+    await h.run(() => now().review());
+    await h.run(() => now().send());
+    expect(deliver).toHaveBeenCalledTimes(1);
+    for (const [first, second] of [[rec(1), bare], [bare, rec(1)]]) {
+      await h.run(() => now().toggle(first));
+      expect(now().receivers).toHaveLength(1);
+      await h.run(() => now().toggle(second)); // unticks it
+      expect(now().receivers).toEqual([]);
+    }
+    expect(leftAfter([bare], [resultLine(rec(1), ok())])).toEqual([]);
+  });
+
   it('while texts go out, neither the text nor the sessions can change', async () => {
     let done: (r: ReplyResult) => void = () => undefined;
     const { h, now } = await mount({ deliver: () => new Promise((r) => (done = r)) });

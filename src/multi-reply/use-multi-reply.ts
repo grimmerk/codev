@@ -6,7 +6,7 @@
 import { useRef, useState } from 'react';
 
 import type { ReplyResult, ReplyTarget } from '../session-reply';
-import { leftAfter, planLine, PlanLine, Receiver, receiverKey, ResultLine, sendToAll } from './multi-reply';
+import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sameReceiver, sendToAll } from './multi-reply';
 
 export type MultiReplyPhase =
   | { name: 'write' }
@@ -25,7 +25,7 @@ export interface MultiReplyApi {
   deliver: (target: ReplyTarget, text: string) => Promise<ReplyResult>;
 }
 
-const holds = (list: readonly Receiver[], r: Receiver): boolean => list.some((x) => receiverKey(x) === receiverKey(r));
+const holds = (list: readonly Receiver[], r: Receiver): boolean => list.some((x) => sameReceiver(x, r));
 
 const targetOf = (r: Receiver): ReplyTarget => ({
   sessionId: r.sessionId,
@@ -58,7 +58,7 @@ export const useMultiReply = (api: MultiReplyApi) => {
     // Who gets the text cannot change while it is going out.
     if (sending) return;
     setReceivers((list) =>
-      holds(list, r) ? list.filter((x) => receiverKey(x) !== receiverKey(r)) : [...list, r],
+      holds(list, r) ? list.filter((x) => !sameReceiver(x, r)) : [...list, r],
     );
     backToWriting();
   };
@@ -97,7 +97,7 @@ export const useMultiReply = (api: MultiReplyApi) => {
         ? {
             ...p,
             lines: p.lines.map((l) =>
-              receiverKey(l.receiver) === receiverKey(receiver) && l.kind !== 'no' ? { ...l, ticked: !l.ticked } : l,
+              sameReceiver(l.receiver, receiver) && l.kind !== 'no' ? { ...l, ticked: !l.ticked } : l,
             ),
           }
         : p,
