@@ -17,6 +17,10 @@ describe('limitReset', () => {
     expect(iso("You've hit your weekly limit · resets Jan 2 at 12am (UTC)", '2026-12-30T01:00:00Z')).toBe('2027-01-02T00:00:00.000Z');
   });
 
+  it('a date with a year, should Claude Code write one', () => {
+    expect(iso("You've hit your weekly limit · resets Jan 2, 2027 at 3am (UTC)", '2026-12-30T01:00:00Z')).toBe('2027-01-02T03:00:00.000Z');
+  });
+
   it('without a date, the next such time after the message', () => {
     expect(iso(spend('5-hour limit resets 9:10pm (Asia/Taipei)'), '2026-12-20T10:00:00Z')).toBe('2026-12-20T13:10:00.000Z');
     expect(iso(spend('5-hour limit resets 2:10am (Asia/Taipei)'), '2026-12-20T15:00:00Z')).toBe('2026-12-20T18:10:00.000Z');

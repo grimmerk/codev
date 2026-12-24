@@ -7,7 +7,7 @@
  * With no date it is the next such time after the message.
  */
 
-const RESET = /(?:your )?((?:[\w-]+ limit )?resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?(am|pm)) \(([^)]+)\)/g;
+const RESET = /(?:your )?((?:[\w-]+ limit )?resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at )?(\d{1,2})(?::(\d{2}))?(am|pm)) \(([^)]+)\)/g;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -38,7 +38,7 @@ const inZone = (y: number, month: number, d: number, h: number, min: number, zon
 export const limitReset = (text: string, since: number | null): LimitReset | null => {
   const all = [...text.matchAll(RESET)];
   if (!all.length) return null;
-  const [, phrase, month, day, hour, minute, half, zone] = all[0];
+  const [, phrase, month, day, year, hour, minute, half, zone] = all[0];
   const unsure = { phrase, at: null };
   const h12 = Number(hour);
   const m = month === undefined ? 0 : MONTHS.indexOf(month);
@@ -53,7 +53,7 @@ export const limitReset = (text: string, since: number | null): LimitReset | nul
           const d = new Date(since + n * DAY);
           return inZone(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, min, zone);
         })
-      : [0, 1].map((n) => inZone(start.getUTCFullYear() + n, m, Number(day), h, min, zone));
+      : (year ? [Number(year)] : [0, 1].map((n) => start.getUTCFullYear() + n)).map((y) => inZone(y, m, Number(day), h, min, zone));
     // A minute of slack: the text has no seconds.
     const at = candidates.find((t) => t >= since - 60_000);
     // A weekly limit is the longest there is; further away the year was guessed wrong.
