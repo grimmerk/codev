@@ -272,6 +272,24 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
+  it('closed again soon after it was seen running in the list: can be opened again', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const clock = vi.spyOn(Date, 'now');
+    let now = 60_000_000;
+    clock.mockImplementation(() => now);
+    const id = stopped();
+    await resume(id);
+    register(PID + 9, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
+    now += 8_000;
+    invalidateSessionCache();
+    await detectActiveSessions(); // the list is read, nobody pressed Return
+    hoisted.starts.delete(PID + 9);
+    now += 6_000;
+    await resume(id);
+    invalidateSessionCache();
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
   it('VS Code as launch terminal: a session that runs in a tab is gone to there', async () => {
     ttyAnswer = 'ttys004\n';
     // By its process, as any running session: its terminal is looked up.
