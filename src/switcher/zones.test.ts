@@ -114,6 +114,19 @@ describe('SessionSearchBox', () => {
     expect(c.keyboardIndexRef.current).toBe(-1);
   });
 
+  it('r, and ⌥R in a search, reply to the session the side panel holds, which has no row', () => {
+    const gone = session('gone');
+    const held = { selectedSessionIndex: -1, keyboardIndexRef: { current: -1 }, sessionPanel: panel({ row: gone, held: true }) };
+    const empty = setup(held);
+    empty.press('r');
+    expect(empty.c.replyHere).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'gone' }));
+    const search = setup({ ...held, sessionSearchValue: 'is:waiting' });
+    search.press('r');
+    expect(search.c.replyHere).not.toHaveBeenCalled(); // the next letter of the search
+    search.press('®', { altKey: true, code: 'KeyR' });
+    expect(search.c.replyHere).toHaveBeenCalledTimes(1);
+  });
+
   it('⌘D, ⇧⌘D and ⌘G need a selected row', () => {
     const none = setup({ selectedSessionIndex: -1 });
     none.press('d', { metaKey: true });

@@ -87,11 +87,11 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
     }
   });
 
-  ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown) => {
+  ipcMain.handle('transcript-tail', (_event, file: unknown, after: unknown, maxGap?: unknown) => {
     if (!isReadableTranscriptFile(file, transcriptAccountDirs(), [viewCacheDir()])) return null;
     if (typeof after !== 'number' || !Number.isFinite(after) || after < 0) return null;
     try {
-      return readTranscriptTail(file, after);
+      return readTranscriptTail(file, after, undefined, typeof maxGap === 'number' ? maxGap : undefined);
     } catch (error) {
       console.error('[transcript-tail]', error);
       return null;

@@ -1,7 +1,7 @@
 /** Follows a `/rename` while the Sessions tab is on screen (../live-names.ts). */
 import { useEffect, useRef } from 'react';
 
-import { changedNames, LIVE_NAMES_INTERVAL_MS } from '../live-names';
+import { changedNames, LIVE_NAMES_INTERVAL_MS, SessionNames } from '../live-names';
 import type { Enrichment } from './types';
 
 export const useLiveNames = (opts: {
@@ -11,7 +11,7 @@ export const useLiveNames = (opts: {
   const apply = useRef(opts.applyEnrichment);
   apply.current = opts.applyEnrichment;
   // Kept while the tab is away: a rename meanwhile shows at the first read.
-  const seen = useRef<Record<string, string> | null>(null);
+  const seen = useRef<SessionNames | null>(null);
   useEffect(() => {
     if (!opts.active) return;
     let stopped = false;

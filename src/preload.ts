@@ -247,8 +247,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel, view),
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
-  transcriptTail: (file: string, after: number) =>
-    ipcRenderer.invoke('transcript-tail', file, after),
+  transcriptTail: (file: string, after: number, maxGap?: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),

@@ -23,7 +23,7 @@ The Sessions tab can show the selected session's conversation beside the list, w
 | --- | --- |
 | `↑` / `↓`, click | Selects a row and shows it. The keys stay in the search box |
 | `↩`, double-click | Opens the session, as `↩` and a click do without the panel |
-| `r`, "Reply here" | Focus goes to the panel's reply box (without the panel: the box under the row) |
+| `r`, `⌥R`, "Reply here" | Focus goes to the panel's reply box (without the panel: the box under the row). In a search or `is:waiting`, `r` is a letter: use `⌥R`. Both also reply to a session that left the list |
 | `↩` in the reply box | Sends. After a sent reply the focus is back in the list, so `↓` goes on |
 | `↑` / `↓` in an empty reply box | Goes on in the list, as from the search box |
 | `Esc` in the reply box | Back to the list; the text is kept as a draft |
@@ -51,7 +51,7 @@ The decision is made while rendering, not in an effect: an effect would give the
 - One step down reads at once. A held `↓` reads the first session and the one it stops on (`createSettler`); a session that was left never settles, and an answer that arrives for it is dropped with its view.
 - `transcript-open` with `view: 'panel'` finds the file only; `⌘O` also resolves the title and the `/branch` parent, which scans the whole file when the session was never named.
 - The first page (`PANEL_PAGE`) ends at the last prompt once it has 20 items, within 200 items and 4 MB. A line over 4 MB is not parsed (`transcript-pages.ts`), but its bytes are still read.
-- At most 400 turns are kept. While the panel follows a running session the oldest are dropped; reading further back than that is `⌘O`.
+- At most 400 items are kept while the panel follows the end: the oldest are dropped, and reading further back is `⌘O`. For someone reading further up nothing is cut away under the text; at 800 items the panel stops adding, and a "Newest messages" button reads the last page again. The same after more than 4 MB was written while the window was hidden.
 - New lines are polled every 1.5 s, as in `⌘O`, and not while the window is hidden. The scroll position stays; a reply that arrives below shows a "New reply" button.
 - A finished reply taller than the panel opens at its first line (`landingScroll`). A working session opens at the end.
 
@@ -59,15 +59,19 @@ The decision is made while rendering, not in an effect: an effect would give the
 
 The body is `SessionConversation` (`src/session-conversation-ui.tsx`) with its `panel` prop, and sending is `useReplySender`, with its confirmations. Nothing is sent, marked or answered by showing a session.
 
-If you send and move on before the answer, a refusal would vanish with the view. It is shown at the top of the panel instead ("Not sent to …"), and the draft is kept.
+If you send and move on before the answer, a refusal would vanish with the view. It is shown at the top of the panel instead ("Not sent to …"), and the draft is kept. It stays until you dismiss it, edit the reply or send again, not until you come back.
 
-**From `⌘O` to the panel.** The view's place is the first item on screen and the share of it that has scrolled by (`readingPlace`), not pixels, because the panel is narrower. The panel reads back until that item is loaded, and a tool call inside a folded run lands on the run. A session that is no longer in the list is held, as in rule 3 above. While a reply is being sent the view stays: a second box would still show the text that is on its way.
+A reply on its way belongs to the session, not to the box (`sendsInFlight` in `src/reply-drafts.ts`). A box opened for that session meanwhile shows "Sending…", cannot send, and gets the answer; without that it would show the text as an unsent draft, to be sent twice.
+
+**Where the keys go when the window comes back.** Asked for with its shortcut or an icon, always to the search box: what you type next is a search. After a click or `⌘Tab`, a half-written reply or a box you just clicked keeps them. An empty box left focused never does, because the next search would be sent to a session. When you opened a session, the search is cleared on return, and the panel keeps that session.
+
+**From `⌘O` to the panel.** The view's place is the first item on screen and the share of it that has scrolled by (`readingPlace`), not pixels, because the panel is narrower. The panel reads back until that item is loaded, and a tool call inside a folded run lands on the run. A session that is no longer in the list is held, as in rule 3 above.
 
 While `⌘O` is open over the panel, the panel's own view is unmounted, so a draft has one box.
 
 ## The title
 
-A `/rename` in the terminal shows in the row and in the panel within 3 seconds, without a focus of the window. The name is read from the session's registration (`src/live-names.ts`), only while the Sessions tab is on screen. Only a change between two reads counts, so an old file never overrides the transcript's title.
+A `/rename` in the terminal shows in the row and in the panel within 3 seconds, without a focus of the window. The name is read from the session's registration (`src/live-names.ts`), only while the Sessions tab is on screen. Only a change between two reads of the same process counts, so an old file never overrides the transcript's title.
 
 ## What other tools do
 

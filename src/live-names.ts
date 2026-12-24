@@ -11,33 +11,34 @@
  */
 export const LIVE_NAMES_INTERVAL_MS = 3000;
 
+/** Per session id: its name, '' when nobody chose one, and which process says so. */
+export type SessionNames = Record<string, { name: string; startedAt: number }>;
+
 /**
- * The name per session id, '' when nobody chose one. Two processes can hold
- * one session (a resumed copy), and a process that died leaves its file: the
- * newest process wins, by a time that does not change while it runs.
+ * Two processes can hold one session (a resumed copy), and a process that
+ * died leaves its file: the newest process speaks.
  */
 export const registeredNames = (
   registrations: readonly { sessionId: string; name: string; nameDerived?: true; startedAt: number }[],
-): Record<string, string> => {
-  const newest = new Map<string, { name: string; startedAt: number }>();
+): SessionNames => {
+  const names: SessionNames = {};
   for (const r of registrations) {
-    const had = newest.get(r.sessionId);
-    if (had && had.startedAt >= r.startedAt) continue;
-    newest.set(r.sessionId, { name: r.nameDerived ? '' : r.name, startedAt: r.startedAt });
+    if (names[r.sessionId]?.startedAt >= r.startedAt) continue;
+    names[r.sessionId] = { name: r.nameDerived ? '' : r.name, startedAt: r.startedAt };
   }
-  return Object.fromEntries([...newest].map(([id, r]) => [id, r.name]));
+  return names;
 };
 
 /**
- * The names that changed between two reads. Only a change counts: a file that
- * merely differs from the transcript's title may be the stale one of the two.
- * Null when nothing did.
+ * The names that changed between two reads. Only a change counts, and only
+ * by the same process: a name that merely differs from the transcript's
+ * title, or an older process that speaks again, may be the stale one of the
+ * two. Null when nothing did.
  */
-export const changedNames = (
-  before: Record<string, string> | null,
-  now: Record<string, string>,
-): Record<string, string> | null => {
+export const changedNames = (before: SessionNames | null, now: SessionNames): Record<string, string> | null => {
   if (!before) return null;
-  const changed = Object.entries(now).filter(([id, name]) => name && id in before && before[id] !== name);
-  return changed.length ? Object.fromEntries(changed) : null;
+  const changed = Object.entries(now).filter(
+    ([id, n]) => n.name && before[id]?.startedAt === n.startedAt && before[id].name !== n.name,
+  );
+  return changed.length ? Object.fromEntries(changed.map(([id, n]) => [id, n.name])) : null;
 };

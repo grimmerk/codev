@@ -337,8 +337,8 @@ interface IElectronAPI {
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
-  /** What each registered session is called now ('' when unnamed), by session id. */
-  getSessionNames: () => Promise<Record<string, string>>;
+  /** What each registered session is called now, by session id. */
+  getSessionNames: () => Promise<import('./live-names').SessionNames>;
   getLiveSessions: () => Promise<{
     live: {
       pid: number;
@@ -524,6 +524,7 @@ interface IElectronAPI {
   transcriptTail: (
     file: string,
     after: number,
+    maxGap?: number,
   ) => Promise<import('./transcript-pages').TranscriptTail | null>;
   /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
   deliverReply: (

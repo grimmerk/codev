@@ -93,6 +93,19 @@ describe('useSessionPanel', () => {
     expect(m.h.current).toMatchObject({ held: false, row: { sessionId: 'c' } });
   });
 
+  it('keeps its session when the app clears the search, not when the person does', async () => {
+    const m = await mount({ rows: rows('b'), index: 0, scope: 'query' });
+    m.picked.current = -1; // the top result, opened with ↩
+    expect(m.h.current.keepSession()).toBe(true);
+    await m.to({ rows: rows('a', 'b', 'c'), scope: '' });
+    expect(m.h.current.row?.sessionId).toBe('b');
+    expect(m.moves).toEqual([1]);
+    await m.to({ rows: rows('c', 'a', 'b') }); // and it stays its choice
+    expect(m.h.current.row?.sessionId).toBe('b');
+    await m.to({ rows: rows('x', 'y', 'z'), scope: 'other' });
+    expect(m.h.current.row?.sessionId).toBe('z');
+  });
+
   it('a search result nobody picked is replaced, unless a reply is being written', async () => {
     const m = await mount({ rows: rows('a'), index: 0, scope: 'q' });
     m.picked.current = -1;
@@ -138,7 +151,7 @@ describe('useSessionPanel', () => {
     const place = { sessionId: 'c', atEnd: false, itemId: '40:0', above: 0.5 };
     const open = (m: Awaited<ReturnType<typeof mount>>, sessionId: string, over = {}) => {
       const view = {
-        target: { sessionId, project: '/p' }, place: () => place, sending: () => false, hasDraft: () => false,
+        target: { sessionId, project: '/p' }, place: () => place, hasDraft: () => false,
         notify: vi.fn(), close: vi.fn(() => { m.conversation.current = null; }), ...over,
       };
       m.conversation.current = view;
@@ -178,16 +191,12 @@ describe('useSessionPanel', () => {
       expect(m.h.current).toMatchObject({ visible: true, held: true, row: { sessionId: 'gone' } });
     });
 
-    it('stays open and says why: too narrow, or a reply on its way', async () => {
+    it('stays open in a narrow window and says why', async () => {
       const m = await mount({ rows: rows('a'), index: 0 });
-      const sending = open(m, 'a', { sending: () => true });
-      await move(m);
-      expect(sending.notify).toHaveBeenCalledWith(expect.stringContaining('sending'));
       await m.h.run(() => { (window as any).innerWidth = 650; fire('resize'); });
       const view = open(m, 'a');
       await move(m);
       expect(view.notify).toHaveBeenCalledWith(expect.stringContaining('about 60 px wider'));
-      expect(sending.close).not.toHaveBeenCalled();
       expect(view.close).not.toHaveBeenCalled();
     });
   });

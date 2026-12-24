@@ -508,6 +508,7 @@ function SwitcherApp() {
   const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  const keepPanelSessionRef = useRef<() => boolean>(() => false);
   // ⇧⌘P in the ⌘O view: on to the side panel.
   const conversationToPanelRef = useRef<() => void>(() => undefined);
   // "Branched from" in the details (#142 C1) selects the parent's row.
@@ -785,6 +786,7 @@ function SwitcherApp() {
     notify: flashBanner,
   });
   conversationToPanelRef.current = sessionPanel.takeConversation;
+  keepPanelSessionRef.current = sessionPanel.keepSession;
   // `r` and "Reply here": the panel's reply box when it is there, so one
   // session never has two boxes for the same draft.
   const replyHere = (target: IdentityTarget) => {
@@ -792,10 +794,16 @@ function SwitcherApp() {
       setQuickReply(target);
       return;
     }
-    const index = displayedSessions.findIndex((s) => sessionRowKey(s) === target.rowKey);
+    // Its row may have changed its key, or left the list while the menu was open.
+    const byKey = displayedSessions.findIndex((s) => sessionRowKey(s) === target.rowKey);
+    const index = byKey >= 0 ? byKey : displayedSessions.findIndex((s) => s.sessionId === target.sessionId && !s.__liveOrphan);
     if (index >= 0) {
       keyboardIndexRef.current = index;
       setSelectedSessionIndex(index);
+    } else if (sessionPanel.row?.sessionId !== target.sessionId) {
+      // The box on screen is another session's.
+      flashBanner('That session is not in the list now — clear the search or the scope to reply to it');
+      return;
     }
     sessionPanel.requestReply();
   };
@@ -1082,6 +1090,7 @@ function SwitcherApp() {
       setActiveIDEFolders,
       setMinorsExpanded,
       clearSessionSearchOnShowRef,
+      keepPanelSessionRef,
       setSessionSearchValue,
       scheduleDeepSearch,
       setSelectedSessionIndex,
@@ -1176,6 +1185,12 @@ function SwitcherApp() {
     setSessions(applySearchFilter(allSessions, val));
     setSelectedSessionIndex(selectionAfterReset(val));
   };
+  const selectRowForPanel = sessionPanel.visible
+    ? (index: number) => {
+        keyboardIndexRef.current = index;
+        setSelectedSessionIndex(index);
+      }
+    : undefined;
   const { openSessionRow, openSessionRowModified, openSessionRowByClick } =
     createRowActions({
       terminalGoneMenuItemsRef,
@@ -1198,6 +1213,7 @@ function SwitcherApp() {
       expiredSessions,
       clearSessionSearchOnShowRef,
       backgroundPidOf,
+      selectRowForPanel,
     });
   const {
     palette,
@@ -1276,12 +1292,7 @@ function SwitcherApp() {
     liveBySession,
     openSessionRowModified,
     openSessionRowByClick,
-    selectRowForPanel: sessionPanel.visible
-      ? (index) => {
-          keyboardIndexRef.current = index;
-          setSelectedSessionIndex(index);
-        }
-      : undefined,
+    selectRowForPanel,
     selectedSessionIndex,
     // Crossing the list to reach the side panel must not change what it shows.
     hoverSelectRow: sessionPanel.visible ? () => undefined : hoverSelectRow,

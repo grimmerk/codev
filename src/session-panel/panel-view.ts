@@ -9,6 +9,8 @@ import type { ToolResultInfo, TranscriptItem } from '../transcript-pages';
  * running session left in the panel all night must not grow without end.
  */
 export const PANEL_MAX_ITEMS = 400;
+/** More than this written since the last look (a window hidden for hours): the newest page is read instead. */
+export const PANEL_MAX_GAP = 4 * 1024 * 1024;
 /** A pasted prompt longer than this is cut in the panel (⌘O shows it whole). */
 export const PANEL_MAX_PROMPT_CHARS = 4000;
 

@@ -27,6 +27,8 @@ export interface Undelivered {
   sessionId: string;
   title: string;
   message: string;
+  /** It may have arrived: do not say that it was not sent. */
+  unsure: boolean;
 }
 
 export interface PanelRowLike {
@@ -49,6 +51,8 @@ export interface SessionPanelState<Row> {
   toggle: () => void;
   /** From the open ⌘O view to the panel: same session, place and draft. */
   takeConversation: () => void;
+  /** The search is about to be cleared by the app, not by the person: keep the session. False when not visible. */
+  keepSession: () => boolean;
   /** Turn the setting on and show the panel, or hide it (the palette's command). */
   toggleFromPalette: () => void;
   setWidth: (px: number | null, done: boolean) => void;
@@ -125,14 +129,17 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   const shownRef = useRef<ShownSession>(NOTHING_SHOWN);
   const lastRowRef = useRef<Row | null>(null);
   const engagedRef = useRef<string | null>(null);
+  const keepRef = useRef(false);
   let next = NOTHING_SHOWN;
   let row: Row | null = null;
   if (visible) {
     const ids = rows.map((r) => (r.__liveOrphan ? null : r.sessionId || null));
-    next = followSelection(shownRef.current, {
+    const was = keepRef.current ? { ...shownRef.current, scope } : shownRef.current;
+    next = followSelection(was, {
       index: selectedIndex,
       scope,
       picked:
+        keepRef.current ||
         opts.pickedIndexRef.current === selectedIndex || engagedRef.current === shownRef.current.id,
       ids,
     });
@@ -142,6 +149,10 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     shownRef.current = next;
     if (!next.held) lastRowRef.current = row;
     if (engagedRef.current !== next.id) engagedRef.current = null;
+    if (keepRef.current) {
+      keepRef.current = false;
+      opts.pickedIndexRef.current = next.index;
+    }
     if (visible && next.index !== selectedIndex) {
       // Still the row the person chose, at its new place.
       if (opts.pickedIndexRef.current === selectedIndex) opts.pickedIndexRef.current = next.index;
@@ -168,8 +179,6 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   const takeConversation = () => {
     const view = opts.conversationRef.current;
     if (!view) return;
-    // Its answer clears the draft; a second box would still hold the text.
-    if (view.sending()) return view.notify('Still sending the reply. Try again when it is sent.');
     if (!layout.fits) return view.notify(tooNarrowMessage(windowWidth));
     const id = view.target.sessionId;
     placeRef.current = view.place();
@@ -250,6 +259,10 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     held: next.held,
     toggle,
     takeConversation,
+    keepSession: () => {
+      if (visible && shownRef.current.id) keepRef.current = true;
+      return keepRef.current;
+    },
     toggleFromPalette: () => {
       if (enabled) return toggle();
       store(window.localStorage, PANEL_SETTING_KEY, 'on');
