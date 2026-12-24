@@ -13,6 +13,9 @@ import {
   detectActiveSessions,
   scanClosedVSCodeSessions,
 } from '../../claude-session-utility';
+import { getScannableAccounts } from '../../accounts';
+import { readAllRegistrations } from '../../cli/session-self';
+import { registeredNames } from '../../live-names';
 import { collectLiveSessions } from '../../live-sessions';
 import {
   combineLists,
@@ -82,6 +85,16 @@ export const registerLiveSessionsIpc = (deps: LiveSessionsIpcDeps): void => {
       // "nothing is running" — the renderer keeps its last good report.
       console.error('[live-sessions] collect failed:', err);
       return null;
+    }
+  });
+
+  // What each session is called now, for a /rename while the list is on screen.
+  ipcMain.handle('get-session-names', () => {
+    try {
+      return registeredNames(readAllRegistrations(getScannableAccounts()));
+    } catch (err) {
+      console.error('[live-sessions] names failed:', err);
+      return {};
     }
   });
 

@@ -249,7 +249,14 @@ interface IElectronAPI {
     open: (sessionId: string) => void;
     setInteractive: (on: boolean) => void;
     onRequests: (callback: (cards: import('./notch-pill-window').RequestCard[]) => void) => void;
-    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') => void;
+    decide: (
+      id: string,
+      sessionId: string,
+      nonce: string,
+      behavior: 'allow' | 'deny' | 'answer',
+      choices?: import('./pill-question').Choice[],
+    ) => void;
+    setKeyboard: (on: boolean, id?: string) => void;
     openRequest: (sessionId: string) => void;
   };
   // Answer permission prompts from the pill (T2)
@@ -337,6 +344,8 @@ interface IElectronAPI {
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
+  /** What each registered session is called now, by session id. */
+  getSessionNames: () => Promise<import('./live-names').SessionNames>;
   getLiveSessions: () => Promise<{
     live: {
       pid: number;
@@ -499,15 +508,17 @@ interface IElectronAPI {
   /**
    * Conversation view (⌘O): the last page of a session's transcript, and the
    * path to pass back to `transcriptEarlier` / `transcriptTail`. `path` null:
-   * no transcript was found. Null: the lookup failed.
+   * no transcript was found. Null: the lookup failed. `view: 'panel'` reads
+   * the last turn only (the Sessions side panel, src/session-panel).
    */
   transcriptOpen: (
     sessionId: string,
     project: string,
     accountLabel?: string,
+    view?: 'panel',
   ) => Promise<{
     path: string | null;
-    page: import('./transcript-pages').TranscriptPage | null;
+    page: import('./cli/transcript-pages').TranscriptPage | null;
     /** Read from CodeV's transcript archive: Claude Code has deleted the original. */
     archived?: boolean;
   } | null>;
@@ -515,12 +526,18 @@ interface IElectronAPI {
   transcriptEarlier: (
     file: string,
     before: number,
-  ) => Promise<import('./transcript-pages').TranscriptPage | null>;
+  ) => Promise<import('./cli/transcript-pages').TranscriptPage | null>;
+  /** Is the session in the middle of a turn; null when refused or failed. */
+  sessionTurn: (
+    sessionId: string,
+    file: string,
+  ) => Promise<import('./cli/session-turn').TurnState | null>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,
     after: number,
-  ) => Promise<import('./transcript-pages').TranscriptTail | null>;
+    maxGap?: number,
+  ) => Promise<import('./cli/transcript-pages').TranscriptTail | null>;
   /** Type a reply into the session's terminal, or resume it with the reply (session-reply.ts). */
   deliverReply: (
     target: import('./session-reply').ReplyTarget,

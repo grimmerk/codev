@@ -34,6 +34,8 @@ const reads: Record<string, unknown> = {
 const refreshSessionPreview = vi.fn();
 let documentEvents: EventTarget;
 let windowEvents: EventTarget;
+/** What the page has selected; the side panel's text can be. */
+let selection: any;
 
 /** A setter that behaves like React's, over a plain variable. */
 const cell = <T>(value: T) => {
@@ -74,7 +76,8 @@ beforeEach(() => {
     addEventListener: t.addEventListener.bind(t),
     removeEventListener: t.removeEventListener.bind(t),
   });
-  vi.stubGlobal('window', { electronAPI, ...bound(windowEvents) });
+  selection = null;
+  vi.stubGlobal('window', { electronAPI, getSelection: () => selection, ...bound(windowEvents) });
   vi.stubGlobal('document', {
     // The target of a key pressed with nothing focused.
     body: documentEvents,
@@ -138,6 +141,7 @@ const setup = async (
     setActiveIDEFolders: vi.fn(),
     setMinorsExpanded: cells.minors.set,
     clearSessionSearchOnShowRef: { current: false },
+    keepPanelSessionRef: { current: () => false },
     setSessionSearchValue: cells.search.set,
     setSelectedSessionIndex: cells.selected.set,
     setLoopsAsked: vi.fn(),
@@ -168,10 +172,10 @@ const press = (key: string, more = {}) => {
 };
 
 describe('registerSwitcherListeners', () => {
-  it('registers each of the 14 pushes from main once', async () => {
+  it('registers each of the 15 pushes from main once', async () => {
     // A second registration of one throws (see electronAPI above).
     await setup();
-    expect(Object.keys(pushes)).toHaveLength(14);
+    expect(Object.keys(pushes)).toHaveLength(15);
   });
 
   it('reads the list once when it opens on Sessions, the default tab too', async () => {
@@ -251,6 +255,55 @@ describe('registerSwitcherListeners', () => {
       await pushes.onFocusWindow(null);
       expect(ctx.fetchClaudeSessions).toHaveBeenCalledTimes(1);
       expect(ctx.fetchRecentProjectRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a reply being written, or text selected, in the side panel alone', async () => {
+      const { ctx } = await setup();
+      const show = async () => {
+        await pushes.onFocusWindow(null);
+        vi.advanceTimersByTime(300);
+        return vi.mocked(ctx.refocusRespectingLayers).mock.calls.length;
+      };
+      const inPanel = { closest: (q: string) => (q.includes('[data-session-panel]') ? { value: 'half a reply' } : null) };
+      (document as any).activeElement = inPanel;
+      expect(await show()).toBe(0);
+      // Asked for by its key: what is typed next is a search.
+      pushes.onSwitcherOpened(null);
+      vi.advanceTimersByTime(100);
+      expect(ctx.refocusRespectingLayers).toHaveBeenCalledTimes(1);
+      vi.mocked(ctx.refocusRespectingLayers).mockClear();
+      (document as any).activeElement = null;
+      selection = { anchorNode: { parentElement: inPanel }, toString: () => 'copied' };
+      expect(await show()).toBe(0);
+      // A caret left there selects nothing.
+      selection = { anchorNode: { parentElement: inPanel }, toString: () => '' };
+      expect(await show()).toBe(1);
+    });
+
+    it('an empty reply box left focused does not take the next search; one just clicked keeps the focus', async () => {
+      const { ctx } = await setup();
+      const box = { closest: (q: string) => (q.includes('[data-session-panel]') ? { value: '' } : null) };
+      (document as any).activeElement = box;
+      const press = new Event('pointerdown');
+      Object.defineProperty(press, 'target', { value: box });
+      documentEvents.dispatchEvent(press);
+      await pushes.onFocusWindow(null);
+      vi.advanceTimersByTime(300);
+      expect(ctx.refocusRespectingLayers).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2000);
+      await pushes.onFocusWindow(null);
+      vi.advanceTimersByTime(300);
+      expect(ctx.refocusRespectingLayers).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the selection to the side panel when it keeps its session', async () => {
+      const { ctx, cells } = await setup();
+      ctx.clearSessionSearchOnShowRef.current = true;
+      ctx.keepPanelSessionRef.current = () => true;
+      const was = cells.selected.value;
+      await pushes.onFocusWindow(null);
+      expect(cells.search.value).toBe('');
+      expect(cells.selected.value).toBe(was);
     });
 
     it('clears the search only after a session was opened, and once', async () => {

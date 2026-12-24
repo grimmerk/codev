@@ -58,6 +58,7 @@ const fakeActions = (): CommandActions => ({
   setRemoteAccess: vi.fn(),
   archiveNow: vi.fn(),
   reloadSessions: vi.fn(),
+  toggleSidePanel: vi.fn(),
   showCheatSheet: vi.fn(),
   runInTerm: vi.fn(),
 });

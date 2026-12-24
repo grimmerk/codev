@@ -394,6 +394,29 @@ describe('codev session view', () => {
     expect(pretty).not.toContain('second answer');
   });
 
+  it('says how long a finished turn took and when it was done, once', () => {
+    const id = '5555aaaa-0000-4000-8000-000000000006';
+    const end = (durationMs: number) => JSON.stringify({ type: 'system', subtype: 'turn_duration', durationMs, timestamp: '2026-11-01T10:05:00.000Z', isSidechain: false });
+    addSession(work, id, api, {
+      title: 'timed',
+      at: 5000,
+      extra: [
+        said('user', id, 'go'),
+        said('assistant', id, [{ type: 'text', text: 'done' }]),
+        end(6000),
+        end(80_000),
+        said('user', id, 'next'),
+      ],
+    });
+    const got = JSON.parse(run('view', 'timed', '--last', '2').stdout);
+    expect(got.working).toBeNull();
+    expect(got.messages[0].turnEnd).toEqual({ durationMs: 80_000, at: '2026-11-01T10:05:00.000Z' });
+    expect(got.messages[1]).not.toHaveProperty('turnEnd');
+    const pretty = run('view', 'timed', '--pretty').stdout;
+    expect(pretty.match(/Worked for/g)).toHaveLength(1);
+    expect(pretty).toContain('Worked for 1m 20s · done ');
+  });
+
   it('refuses to pick among several matches: no stdout, the candidates on stderr', () => {
     const r = run('view', 'billing fix');
     expect([r.code, r.out]).toEqual([2, []]);

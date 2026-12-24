@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import * as pages from '../transcript-pages';
+import * as pages from '../cli/transcript-pages';
 import { createPhoneReader } from './phone-items';
 
 let dir: string;

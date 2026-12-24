@@ -11,6 +11,7 @@
  * template literal here.
  */
 
+import { formatDuration } from '../cli/turn-lines';
 import { ACCENT, LINE, SCROLLBAR_CSS, STATE, SURFACE, TEXT } from '../ui-tokens';
 
 export const PAGE_HTML = `<!DOCTYPE html>
@@ -146,6 +147,7 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(-
 .ask .opt { margin:6px 0 0 6px; }
 .ask .opt .desc { display:block; font-size:12px; color:var(--dim); }
 .ask .opt.chosen .label { color:var(--idle); font-weight:600; }
+.line.turn { font-size:12px; color:var(--dim); }
 .now { padding:0 14px 12px; font-size:13px; }
 .now.working { color:var(--working); animation:pulse 1.4s infinite; }
 .now.needs-attention { color:var(--attn); font-weight:600; }
@@ -325,16 +327,40 @@ export const PAGE_JS = `
       n.appendChild(el('span', '', i.text));
       return n;
     }
+    if (i.kind === 'turn') {
+      var at = new Date(i.timestamp), today = at.toDateString() === new Date().toDateString();
+      var done = !i.timestamp ? '' : ' \\u00b7 done ' + (today ? '' : at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ') +
+        at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return el('div', 'line turn', 'Worked for ' + i.duration + done);
+    }
     var mark = i.kind === 'progress' ? '\\u2022 ' : i.kind === 'command' ? '\\u276f ' : '';
     return el('div', 'line ' + i.kind, mark + i.text);
   }
 
   // Only what changed is drawn again: a running turn answers every poll, and
   // redrawing it all would drop a text selection and close an opened run.
+  var formatDuration = ${formatDuration.toString()};
+  // "Working · 1m 20s · Bash yarn test"; drawn again each second by the timer below.
+  function drawWorking() {
+    var w = state.working;
+    if (!w) return;
+    var text = 'Working';
+    if (w.since) text += ' \\u00b7 ' + formatDuration(Math.max(0, Date.now() - w.since));
+    $('now').textContent = text + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
+  }
+  function newestStep(items) {
+    var n = items.length - 1;
+    while (n >= 0 && (items[n].kind === 'note' || (items[n].kind === 'user' && items[n].midTurn))) n -= 1;
+    var last = items[n];
+    if (last && last.kind === 'tools') return last.calls[last.calls.length - 1];
+    return last && last.kind === 'progress' ? last.text : '';
+  }
+
   function drawItems(items) {
     var box = $('msgs'), drawn = state.drawn, next = {};
     var els = items.map(function (i) {
-      var sig = JSON.stringify(i);
+      // The line of a turn says the date once its day is over.
+      var sig = JSON.stringify(i) + (i.kind === 'turn' ? new Date().toDateString() : '');
       var had = drawn[i.id];
       next[i.id] = had && had.sig === sig ? had : { sig: sig, el: itemEl(i) };
       return next[i.id].el;
@@ -365,10 +391,9 @@ export const PAGE_JS = `
     now.className = 'now ' + (d.status || '');
     // A question is only in the transcript while open when a hook makes
     // Claude Code write it early; without the text, say what is known.
-    var last = (d.items || [])[(d.items || []).length - 1];
-    now.textContent = d.status === 'working'
-      ? 'Working\\u2026' + (last && last.kind === 'tools' && last.count > 1 ? ' ' + last.calls[last.calls.length - 1] : '')
-      : asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
+    state.working = d.status === 'working' ? { since: d.workingSince, step: newestStep(d.items || []) } : null;
+    if (state.working) drawWorking();
+    else now.textContent = asks ? 'Waiting for your answer in the session.' : 'Waiting for you in the session: a permission prompt or a question.';
     $('older').hidden = !d.hasMore;
     var note = $('detailNote');
     note.hidden = (d.items || []).length > 0;
@@ -427,7 +452,7 @@ export const PAGE_JS = `
     setReplyState();
     if (id) {
       autoGrow();
-      $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
+      state.working = null; $('msgs').textContent = ''; state.drawn = {}; state.open = {}; $('now').hidden = true; $('title').textContent = 'Loading\\u2026'; $('sub').textContent = '';
       loadDetail('first');
     } else {
       $('title').textContent = 'CodeV sessions';
@@ -520,6 +545,7 @@ export const PAGE_JS = `
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) { if (state.id) loadDetail('poll'); else loadList(); }
     });
+    setInterval(function () { if (!document.hidden && !$('now').hidden) drawWorking(); }, 1000);
     var inFlight = false;
     setInterval(function () {
       // One request at a time: a slow answer must not pile up behind the timer.

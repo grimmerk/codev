@@ -27,6 +27,7 @@ import type {
 } from '../session-identity-ui';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
+import type { SessionPanelState } from '../session-panel/use-session-panel';
 import { FONT, LINE, RADIUS, SURFACE } from '../ui-tokens';
 import { hideApp } from './electron-actions';
 import {
@@ -54,6 +55,10 @@ export interface SearchBoxContext {
   focusOpenLayer: () => void;
   keyboardIndexRef: MutableRefObject<number>;
   setQuickReply: Dispatch<SetStateAction<IdentityTarget | null>>;
+  /** Opens a reply box for the row: under it, or the side panel's. */
+  replyHere: (target: IdentityTarget) => void;
+  /** The side panel's row, which may have left the list (`held`), and where ↑ ↓ go. */
+  sessionPanel: Pick<SessionPanelState<ListViewSession>, 'row' | 'held' | 'step'>;
   checklist: Checklist<SessionListMember> | null;
   toggleMemberTick: (id: string) => void;
   quickReply: IdentityTarget | null;
@@ -111,6 +116,8 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     focusOpenLayer,
     keyboardIndexRef,
     setQuickReply,
+    replyHere,
+    sessionPanel,
     checklist,
     toggleMemberTick,
     quickReply,
@@ -157,7 +164,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           identityUi.handleKey(
             e,
             withSearchJump(
-              identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession),
+              identityTargetOf(displayedSessions[selectedSessionIndex] ?? sessionPanel.row, customTitles, expiredSessions, liveBySession),
             ),
           )
         ) {
@@ -171,7 +178,10 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           return;
         }
         // `r`: reply to the selected row without opening it — only
-        // when the key cannot be typing (reply-sender.ts).
+        // when the key cannot be typing (reply-sender.ts). A session the
+        // side panel holds has no row, and is replied to like one.
+        const held = sessionPanel.held ? sessionPanel.row : null;
+        const replyRow = held ?? displayedSessions[selectedSessionIndex];
         if (
           quickReplyKeyOpens({
             e: {
@@ -185,17 +195,17 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
               code: e.code,
             },
             searchText: sessionSearchValue,
-            selectedIndex: selectedSessionIndex,
-            pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
+            selectedIndex: held ? 0 : selectedSessionIndex,
+            pickedByKeyboard: !!held || keyboardIndexRef.current === selectedSessionIndex,
             replyable: (() => {
-              const s = displayedSessions[selectedSessionIndex];
+              const s = replyRow;
               return !!s && !s.__liveOrphan && !!s.sessionId && !isExpiredRow(s, expiredSessions);
             })(),
           })
         ) {
           e.preventDefault();
-          const t = identityTargetOf(displayedSessions[selectedSessionIndex], customTitles, expiredSessions, liveBySession);
-          if (t) setQuickReply(t);
+          const t = identityTargetOf(replyRow, customTitles, expiredSessions, liveBySession);
+          if (t) replyHere(t);
           return;
         }
         // ⌥X: tick / untick the highlighted member of a saved list
@@ -260,7 +270,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
           setSelectedSessionIndex((i) => {
-            const next = Math.min(i + 1, displayedSessions.length - 1);
+            const next = sessionPanel.step(i, 1);
             keyboardIndexRef.current = next;
             setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
             return next;
@@ -268,7 +278,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           setSelectedSessionIndex((i) => {
-            const next = i <= 0 ? -1 : i - 1;
+            const next = sessionPanel.step(i, -1);
             keyboardIndexRef.current = next;
             if (next >= 0) {
               setTimeout(() => document.querySelector(`[data-session-index="${next}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
@@ -293,12 +303,13 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           });
         } else if (e.key === 'Enter') {
           const idx = selectedSessionIndex >= 0 ? selectedSessionIndex : 0;
+          const row = sessionPanel.held ? sessionPanel.row : displayedSessions[idx];
           // ⌘↩: a Claude Desktop row resumes in the terminal (#167).
           if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
             e.preventDefault();
-            openSessionRowModified(displayedSessions[idx], 'enter');
+            openSessionRowModified(row, 'enter');
           } else {
-            openSessionRow(displayedSessions[idx]);
+            openSessionRow(row);
           }
         } else if (
           (e.metaKey || e.ctrlKey) &&
