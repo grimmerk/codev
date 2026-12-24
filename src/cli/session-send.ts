@@ -30,6 +30,7 @@ import { execFile } from 'child_process';
 
 import { CodexRpc, connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { addScheduled, defaultScheduleDir, parseAt, pidAlive, replaceKeyed, runnerStatus } from './scheduled-send';
+import { isFullSessionId } from './session-identity';
 import type { Registration } from './session-self';
 
 // ---------------------------------------------------------------------------
@@ -960,11 +961,18 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
       sessionId = reg ? reg.sessionId : '';
     } else {
       const matches = deps.resolveClaude(target.query);
-      if (!matches.length) return fail(1, `send: no Claude session matches "${target.query}"`);
+      if (!matches.length) {
+        // A closed session that was never prompted by hand (`claude --bg "…"`)
+        // is in no history: a full id is a session all the same.
+        return fail(1, `send: no Claude session matches "${target.query}"`,
+          isFullSessionId(target.query) ? { notRunning: [target.query.trim().toLowerCase()] } : {});
+      }
       const live = matches.filter((m) => m.sendTo);
       if (!live.length) {
         return fail(1, `send: "${target.query}" is not running (no peer socket); ` +
-          'codev session show gives its oneTurnCommand instead');
+          'codev session show gives its oneTurnCommand instead', {
+          notRunning: matches.map((m) => m.sessionId),
+        });
       }
       if (live.length > 1) {
         return fail(2, `send: ${live.length} running sessions match "${target.query}"; use one's id`, {
@@ -994,7 +1002,10 @@ export const runSendCli = async (args: string[], deps: SendDeps, over: SendOverr
     try {
       await deps.writePeer(socketPath, claudePeerLine(content, sender, messageId));
     } catch (e) {
-      return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`);
+      // Nobody listened: it closed after the lookup, and nothing was written.
+      const gone = ['ENOENT', 'ECONNREFUSED'].includes((e as NodeJS.ErrnoException).code ?? '');
+      return fail(1, `send: could not write to ${socketPath}: ${(e as Error).message}${sandboxHint(e, deps.env)}`,
+        gone && target.kind === 'claude' ? { notRunning: [sessionId] } : {});
     }
     return done('claude-peer', toClaude,
       unverified

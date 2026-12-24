@@ -210,8 +210,9 @@ export const readPendingLoop = (
 
 /**
  * - `waiting`: the running process armed the wake-up, so the loop is alive;
- * - `resume-scheduled`: quiet-guard will resume the session itself
- *   (`codev session scheduled`), and a restart would run the work twice;
+ * - `resume-scheduled`: another program has scheduled a message that will
+ *   continue the session (`RESUME_KEY`, `codev session scheduled`), and a
+ *   restart as well would run the work twice;
  * - `pending`: it stopped, and nothing will continue it.
  */
 export type LoopState = 'pending' | 'waiting' | 'resume-scheduled';
@@ -241,15 +242,22 @@ export const loopState = (
   return 'pending';
 };
 
-const RESUME_KEY = 'quiet-guard:';
+/**
+ * The key of a scheduled send that continues a session:
+ * `codev session send --at <time> --key resume:<session id> …`. Any program
+ * may set it (a hook that pauses sessions, a script); CodeV then leaves that
+ * session's loop to the message.
+ */
+export const RESUME_KEY = 'resume:';
+/** What the first program that did this used, before the key was documented (until 1.0.105). */
+const RESUME_KEYS = [RESUME_KEY, 'quiet-guard:'];
 
-/** Sessions whose resume quiet-guard has scheduled and that is still to be sent. */
+/** Sessions with a scheduled resume that is still to be sent. */
 export const scheduledResumes = (scheduleDir: string, now: Date): Set<string> =>
   new Set(
     listUnsent(scheduleDir, now)
       .map((e) => e.key ?? '')
-      .filter((k) => k.startsWith(RESUME_KEY))
-      .map((k) => k.slice(RESUME_KEY.length)),
+      .flatMap((k) => RESUME_KEYS.filter((p) => k.startsWith(p)).map((p) => k.slice(p.length))),
   );
 
 export const isOldLoop = (

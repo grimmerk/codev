@@ -110,7 +110,7 @@ const refused = (min: number): Rec[] => [
   {
     ...result(
       min,
-      'Error: PreToolUse:ScheduleWakeup hook error: quiet-guard: quiet hours',
+      'Error: PreToolUse:ScheduleWakeup hook error: pause-hook: quiet hours',
       true,
     ),
     toolDenialKind: 'permission-rule',
@@ -339,7 +339,7 @@ describe('loopState', () => {
       ),
     ).toBe('pending');
   });
-  it('a session quiet-guard will resume is left to it', () => {
+  it('a session with a scheduled resume is left to it', () => {
     expect(loopState(loop, 's', [], new Set(['s']))).toBe('resume-scheduled');
   });
 });
@@ -366,7 +366,7 @@ describe('on disk', () => {
     expect(readPendingLoop(path.join(tmp, 'gone.jsonl'))).toBeNull();
   });
 
-  it('scheduledResumes: quiet-guard keys that are waiting or being sent, nothing else', () => {
+  it('scheduledResumes: resume keys, the old spelling too, that are waiting or being sent, nothing else', () => {
     const now = new Date(T0);
     const put = (state: string, i: number, key?: string, due = 1, age = 0) => {
       const id = `00000000-0000-4000-8000-00000000000${i}`;
@@ -391,18 +391,18 @@ describe('on disk', () => {
       const claimed = new Date(T0 - age * 60000);
       fs.utimesSync(file, claimed, claimed);
     };
-    put('pending', 1, 'quiet-guard:aa');
+    put('pending', 1, 'resume:aa');
     put('sending', 2, 'quiet-guard:bb');
-    put('done', 3, 'quiet-guard:cc');
+    put('done', 3, 'resume:cc');
     put('pending', 4, 'other:dd');
     put('pending', 5);
     // Never to be sent, though nothing has closed them yet: the process that
     // claimed it is gone, and CodeV was not running for over a day.
-    put('sending', 6, 'quiet-guard:ff', 1, 6);
-    put('pending', 7, 'quiet-guard:gg', -25 * 60);
+    put('sending', 6, 'resume:ff', 1, 6);
+    put('pending', 7, 'resume:gg', -25 * 60);
     // Sent, and stopped before its sending/ file was removed.
-    put('sending', 8, 'quiet-guard:hh');
-    put('done', 8, 'quiet-guard:hh');
+    put('sending', 8, 'resume:hh');
+    put('done', 8, 'resume:hh');
     expect([...scheduledResumes(tmp, now)].sort()).toEqual(['aa', 'bb']);
     expect(scheduledResumes(path.join(tmp, 'none'), now).size).toBe(0);
   });

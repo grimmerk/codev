@@ -139,7 +139,7 @@ import * as accountManager from './cli/account-manager';
 import { buildTerminalSpawn } from './terminal-spawn';
 import { getScannableAccounts, invalidateAccountsCache } from './accounts';
 import { codevPtyAccess, getReplyDeps, setReplyDeps } from './session-reply';
-import { buildSendDeps, deliverScheduledWith } from './cli/codev-session';
+import { buildSendDeps, deliverScheduledWith, reachableSessionIds } from './cli/codev-session';
 import { selfSendCommand } from './cli/session-send';
 import { scheduleDir } from './cli/scheduled-send';
 import { backgroundRoute, startScheduledSendRunner } from './scheduled-send-runner';
@@ -1569,6 +1569,7 @@ const trayToggleEvtHandler = async () => {
     startScheduledSendRunner({
       dir: scheduleDir(process.env, os.homedir()),
       instance: INSTANCE_NAME,
+      runningNow: () => reachableSessionIds(),
       deliver: (e) => {
         const reply = getReplyDeps();
         return deliverScheduledWith(e, {

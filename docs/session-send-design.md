@@ -277,7 +277,7 @@ codev session scheduled --pretty          # pending ones
 codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 ```
 
-**What it is for.** A program — first of all grimmer's quiet-guard hook, which parks sessions during his quiet hours — needs a session to get a message *later*, without the receiving model having to schedule anything itself. Asking the parked model to create its own wake-up failed in a live probe: the model read the request as work nobody asked for, and Claude Code's auto-mode classifier blocked a pre-authorised attempt. So the hook schedules the resume itself, through this command, and CodeV delivers it.
+**What it is for.** A program, such as a hook that parks sessions during quiet hours, needs a session to get a message *later*, without the receiving model having to schedule anything itself. Asking the parked model to create its own wake-up failed in a live probe: the model read the request as work nobody asked for, and Claude Code's auto-mode classifier blocked a pre-authorised attempt. So the hook schedules the resume itself, through this command, and CodeV delivers it.
 
 ### Glossary for this section
 
@@ -296,7 +296,15 @@ codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 | `+<n>m`, `+<n>h` | That many minutes or hours from now. |
 | `YYYY-MM-DDTHH:MM[:SS]` | Local time. With `Z` or `±HH:MM`, exactly that instant. A space works instead of `T`. A time in the past is refused (exit 2). |
 
-`--key <k>` replaces the pending send with the same key: a caller that may schedule several times (a hook) keeps one pending message per key. Of the pending messages with one key, the newest (by creation time, then id) is kept; every scheduler computes the same newest, so two racing on one key cannot cancel each other and leave none. When a newer one has already replaced yours, the answer says so (`supersededBy`). `--steer` cannot be scheduled (the turn it would steer is over by then). `--at` and `--key` are options only before the target, like the others: after it, they are message text.
+`--key <k>` replaces the pending send with the same key: a caller that may schedule several times (a hook) keeps one pending message per key. Of the pending messages with one key, the newest (by creation time, then id) is kept; every scheduler computes the same newest, so two racing on one key cannot cancel each other and leave none. When a newer one has already replaced yours, the answer says so (`supersededBy`).
+
+**The key `resume:<session id>` has a meaning to CodeV:** this message will continue that session. While it is pending, CodeV does not offer to restart the session's stopped `/loop` (`codev session loops` says `resume-scheduled`), since both would run the work twice. Any program may use it:
+
+```sh
+codev session send --at 07:30 --key "resume:$SESSION_ID" "claude:$SESSION_ID" "Continue from your hand-off."
+```
+
+The older spelling `quiet-guard:<session id>` is still read. `--steer` cannot be scheduled (the turn it would steer is over by then). `--at` and `--key` are options only before the target, like the others: after it, they are message text.
 
 ### The store and its states
 
@@ -304,8 +312,11 @@ codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 
 ```
    send --at ──► pending/<id>.json
-                   │ claim (rename) — the runner when due, or scheduled --now / --cancel
-                   ▼
+                   │            ▲ its Claude session is closed: nothing was sent,
+                   │            │ so it goes back, marked `held`, until the session runs
+                   │ claim      │
+                   │ (rename: the runner when due, or scheduled --now / --cancel)
+                   ▼            │
                  sending/<id>.json ──► deliver once (§ 4 routes, + the hidden resume)
                    │ record the outcome
                    ▼
@@ -316,7 +327,7 @@ codev session scheduled --cancel 3f2a91c0 # or --now 3f2a91c0 to send it at once
 |---|---|
 | One JSON file per message, written to a temporary name in the same folder and renamed into place. | The CLI, a hook and the app can write at the same moment without a lock and without rewriting each other's data (a single shared file would need a lock and a read-modify-write). Tested with 8 processes adding 25 messages each: all 200 present, no temporary file left. |
 | A message leaves `pending/` only by `rename`; whoever renames it out owns it. Finishing writes `done/<id>.json`, then deletes `sending/<id>.json`. | Two runners (or the runner and `--now`) can never both send one message. Tested with 8 processes claiming the same 40 messages: each claimed exactly once. |
-| Nothing is retried. A send whose result is unclear is recorded, not repeated. | A retry could deliver twice; the message id lets a receiver notice a duplicate, but not prevent it. |
+| Nothing is retried once it may have arrived. A send whose result is unclear is recorded, not repeated; only one that certainly went nowhere, because no process of the session listens, goes back to wait. | A retry could deliver twice; the message id lets a receiver notice a duplicate, but not prevent it. |
 | A claim older than 5 minutes (counted from the claim; `claim` sets the file time) is closed as `unknown`, never resent. | Normally its process stopped, and it may have been sent. A delivery still running after 5 minutes is closed too, and its own result then overwrites the record. |
 | Finished records are kept 14 days, then deleted. | `codev session scheduled --all` shows them. |
 
@@ -327,6 +338,9 @@ The stored message keeps the **sender as it was when scheduled** (name and reply
 - **The runner** looks at the store every 20 s while CodeV runs, so a message is usually sent within about 20 s of its time. Passes do not overlap and sends run one after another, so a slow send delays the next: a hidden resume can take up to 60 s. Each pass also writes `runner.json` (pid, time), which `send --at` and `scheduled` read to say whether a CodeV is firing scheduled sends right now.
 - **CodeV not running at the due time:** the message waits; the first pass after CodeV starts sends it (catch-up). There is no launchd job and nothing else sends it.
 - **More than 24 hours late** when CodeV next looks: not sent, closed as `expired`. Chosen over asking because this PR has no UI to ask in, and an old message is usually wrong by then (a "resume at 11:33" that arrives two days later would restart work the person has since taken over). `scheduled --all` lists it, and it can be scheduled again.
+- **The session is closed at the due time:** the message waits for it. The store marks it `held` (since when, and which session ids the target meant), and each pass looks whether one of them runs: the registration files, whether the pid exists, whether the socket is there. That needs no `ps` and no history, so waiting costs next to nothing, while resolving a target reads every account's history. When one runs, the message is sent the normal way, so within about 20 s of the session coming back. CodeV never starts a session for it. 24 hours after its time it is closed as `expired`, with the reason. `codev session scheduled` shows `state: "waiting-for-session"`, `waitingSince` and `expiresAt` (others: `state: "scheduled"`).
+  - "Closed" means: the target matches sessions, and none has a live socket; or the target is a full session id that no history knows (a `claude --bg "…"` session is in none once it ended); or nobody listened on the socket. A title that matches nothing, an ambiguous title, a `uds:` address, and every Codex target fail at once, as before.
+  - `scheduled --now` on a closed session exits 1 and leaves the message scheduled.
 - A test instance has its own store and never sends the normal app's messages, nor the reverse.
 - `codev session scheduled --now <id>` sends from the CLI process itself, whatever the time.
 
@@ -338,7 +352,7 @@ The stored message keeps the **sender as it was when scheduled** (name and reply
 | The same, but the hidden resume could not start | peer socket | As below. Nothing had been sent, so a second route is safe. |
 | The same, but the hidden resume started and the transcript did not show the text in time | none — `failed` | Possibly the message (it may have arrived). Not resent through the socket, which could deliver it twice. |
 | Any other running Claude session (a terminal tab, a background session with a viewer, one waiting on a prompt), and every send from `scheduled --now` | peer socket (`claude-peer`) | "Another Claude session sent a message:" + the envelope, as in § 5. A session waiting on a permission prompt holds it until the prompt is answered; it can never answer the prompt. |
-| A Claude session that is not running | none — `failed` | Nothing. (`codev session show` gives a stopped session's `oneTurnCommand`; the scheduler does not start sessions.) |
+| A Claude session that is not running | none yet: it waits (above) | Nothing until the session runs again. (`codev session show` gives a stopped session's `oneTurnCommand`; the scheduler does not start sessions.) |
 | A Codex thread | as in § 6 (`codex queue`) | As in § 6. The runner finds `codex` on `PATH` or in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`. |
 
 **Live results** (2026-12-22, Claude Code 2.1.353, throwaway Haiku test sessions, the runner compiled from this branch on a throwaway store):
@@ -356,4 +370,4 @@ Why the hidden resume is preferred for a background session with no viewer: it i
 
 ### Not in this change
 
-A UI (a later change may show ⏰ on rows and a list in the Sessions view); repeating schedules; sending to a stopped session; a launchd job to send while CodeV is not running.
+A UI (a later change may show ⏰ on rows and a list in the Sessions view); repeating schedules; starting a stopped session to send to it; waiting for a Codex thread that is not loaded; a launchd job to send while CodeV is not running.

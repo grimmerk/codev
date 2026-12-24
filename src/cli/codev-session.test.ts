@@ -1346,15 +1346,15 @@ describe('codev session loops', () => {
     expect(ids(loops('--pending'))).toEqual([ID_OLD]);
   });
 
-  it('leaves a session to the resume quiet-guard scheduled for it', () => {
+  it('leaves a session to the resume another program scheduled for it', () => {
     const id = '00000000-0000-4000-8000-000000000009';
     fs.mkdirSync(path.join(schedule, 'pending'), { recursive: true });
     fs.writeFileSync(
       path.join(schedule, 'pending', `${id}.json`),
       JSON.stringify({
         v: 1, id, target: `claude:${ID_A}`, text: 't', dueAt: '2026-12-23T03:33:00.000Z',
-        createdAt: '2026-12-22T00:00:00.000Z', creator: 'quiet-guard', cwd: '/', noReply: true,
-        key: `quiet-guard:${ID_A}`, sender: { kind: 'terminal', name: 'q', replyTo: null },
+        createdAt: '2026-12-22T00:00:00.000Z', creator: 'a hook', cwd: '/', noReply: true,
+        key: `resume:${ID_A}`, sender: { kind: 'terminal', name: 'q', replyTo: null },
       }),
     );
     expect(ids(loops('--pending'))).toEqual([ID_OLD]);
