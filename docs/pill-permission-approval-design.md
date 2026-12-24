@@ -8,6 +8,7 @@ Status: shipped behind a setting, off by default (Settings → Sessions → **An
 - [2. Glossary](#2-glossary)
 - [3. The flow (diagram D1)](#3-the-flow)
 - [4. Security properties](#4-security-properties)
+- [4a. Questions with options](#4a-questions-with-options)
 - [5. Ending without a decision](#5-ending-without-a-decision)
 - [6. Install, settings, test instances](#6-install-settings-test-instances)
 - [7. Phone approval (not built)](#7-phone-approval-not-built)
@@ -22,6 +23,10 @@ When a Claude Code session is about to ask for permission (to run a command, edi
 
 Nothing is ever approved without a click. If you do not click within 110 seconds, or you answer in the terminal first, or CodeV is not running, the session's own prompt in the terminal decides, exactly as without CodeV.
 
+When the session asks a **question with options** (Claude Code's `AskUserQuestion` tool), the card shows the questions, their options and a field for your own text, with **Send** and **Stop turn** instead of Allow and Deny (§ 4a).
+
+A click on the top line ("● 2 need you · …") folds the card away and back; the count stays. A new request unfolds it. With several requests waiting, the card says "‹ 1 of 3 ›", oldest first: the arrows go to the others, and answering one shows the next. What you have chosen or typed on a card is kept while you look at another.
+
 ## 2. Glossary
 
 | Term | Meaning |
@@ -32,7 +37,7 @@ Nothing is ever approved without a click. If you do not click within 110 seconds
 | request | One permission prompt in flight: the hook input (session, tool, tool input, transcript path), plus an id and a nonce CodeV gives it. |
 | nonce | 128 random bits made for one request. A decision must carry it to count. |
 | broker | `PermissionBroker` in `src/permission-approval.ts`: holds the pending requests and decides which click applies. |
-| card | The pill's view of the oldest pending request. |
+| card | The pill's view of one pending request; the oldest first. |
 | hold | How long the card stays: 110 s (`HOLD_MS`). |
 
 ## 3. The flow
@@ -42,7 +47,7 @@ D1 — one permission request
  ① Claude Code is about to prompt → runs codev-permission-hook.sh (stdin: hook input JSON)
  ② hook: no socket / nobody listening → exits at once, prints nothing        [native prompt]
  ③ hook → socket: the input as one line; CodeV gives it an id + nonce, the pill shows a card
- ④a Allow / Deny clicked → (id, session, nonce, behaviour) checked by the broker
+ ④a Allow / Deny clicked → (id, session, nonce, behaviour) checked by the broker (Send adds the choices, § 4a)
       → CodeV writes the decision line → the hook prints it → Claude Code applies it
  ④b the terminal answered first → the session's status or transcript moves on
       → CodeV closes the connection → the hook prints nothing; the card goes
@@ -60,9 +65,43 @@ The hook is a zsh script because macOS ships zsh with a Unix-socket client (`zsh
 2. **Bind a decision to its request, once.** Each request gets a fresh id and a 128-bit nonce from `crypto.randomBytes`. A click is applied only when the id is pending now, belongs to the same session, and the nonce matches (constant-time compare). The request is then removed, so a second click, or a click replayed from an older card, finds nothing. The decision goes back on that request's own socket connection, so it cannot reach another session's hook at all.
 3. **Show what is approved.** The card shows the session, the tool and its input. A long input is cut to 14 lines of 160 characters, and the card always says so ("… 12 more lines not shown", "long lines shortened") and points to Open. It is never cut silently. Text is drawn with `textContent`, never as markup.
 4. **Only the user can reach the socket.** It lives in `~/.claude/codev-permission/`, which CodeV creates with mode 0700 and refuses to use when it is a symlink or owned by another user. The socket file itself is 0600. There is no TCP port.
-5. **No "always allow".** Claude Code's decision can carry `updatedPermissions` (a permission rule to add). The card does not offer it: a rule outlives the prompt, and adding one from a small pill with no rule editor is too easy to get wrong. Rules stay in the terminal's own dialog. Only plain `allow` and `deny` are sent, never `updatedInput`, and a deny does not interrupt the turn.
+5. **No "always allow".** Claude Code's decision can carry `updatedPermissions` (a permission rule to add). The card does not offer it: a rule outlives the prompt, and adding one from a small pill with no rule editor is too easy to get wrong. Rules stay in the terminal's own dialog. For every tool but `AskUserQuestion` only plain `allow` and `deny` are sent, never `updatedInput` (which would change what runs), and a deny does not interrupt the turn. The hook script checks this too: it passes a line with `updatedInput` on only when its own input was an `AskUserQuestion`.
 6. **Auto mode and deny rules are untouched.** The hook runs only when Claude Code would show a prompt; it cannot approve what a deny rule refuses (Claude Code's own rule).
 7. **A test build cannot answer a real session.** A test instance (`CODEV_INSTANCE`) listens on its own socket, `codev-<name>.sock`, which the installed hook never dials, and it never writes `settings.json`.
+
+## 4a. Questions with options
+
+**What the hook can do** (probed with throwaway Haiku sessions on Claude Code 2.1.358; the hooks documentation says the same about `updatedInput`). The request reaches the hook as `tool_name: "AskUserQuestion"` with `tool_input: {"questions": [{"question", "header", "options": [{"label", "description"}], "multiSelect"}]}`. The answer is an `allow` that gives the input back with `answers`, a map from the question's text to the answer:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+  "behavior": "allow",
+  "updatedInput": {
+    "questions": [ …exactly as received… ],
+    "answers": {"Which color?": "Red", "Which fruits?": "Apple, Pear"}
+  }}}}
+```
+
+| Hook output | What the transcript then says |
+|---|---|
+| `answers` with one label | `Your questions have been answered: "Which color?"="Red". You can now continue with these answers in mind.` |
+| Several choices, as `"Apple, Pear"` or as `["Apple", "Pear"]` | The same text for both: `"Which fruits?"="Apple, Pear"`. CodeV sends the string, which is the documented form |
+| Text that is no option's label (the terminal's "Other") | `The user answered: "Which color?"="<the text>". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.` Quotes and line breaks arrive unchanged |
+| `annotations: {"Which color?": {"notes": "my note"}}` beside `answers` | `… ="Red" notes: my note. Read the answers carefully …`. Works, not offered on the card |
+| `answers` for one of two questions | Accepted; the other question is simply missing. The card asks for all of them |
+| `{"behavior": "allow"}` without `updatedInput` | Nothing: the terminal goes on asking. This is what the card's Allow did before. The same holds for `ExitPlanMode`, so a plan's card has no Allow either, and says to use Open (approving a plan also chooses the mode that follows, which belongs in the terminal) |
+| `{"behavior": "deny", "message": "…"}` | An error result with the message; the turn goes on, and the model may ask again |
+| `{"behavior": "deny", "message": "…", "interrupt": true}` | "The user doesn't want to proceed with this tool use …" and `[Request interrupted by user]`: the turn stops, exactly as with Esc. The message is not shown |
+
+An accepted answer is recorded with `toolUseResult.answers` and `permissionDecision: {decision: "accept", source: "hook"}`.
+
+**The answer is built from the pending request.** The page sends the numbers of the options and the user's own text, never a label. The broker looks the labels up in that request's own input, puts the user's text last, and refuses a choice that is not complete or not possible (an option that does not exist, two answers to a one-choice question, a question left open, more than 4,000 characters); the request then stays. The page asks the same function (`buildAnswers` in `src/pill-question.ts`) whether Send is possible. Answers or notes that the model wrote into its own call are dropped. id, session, nonce, once-only and the 110 s hold are the same as for Allow.
+
+**Stop turn** is the card's deny for a question. It sends `interrupt: true`, because Esc on the question in the terminal stops the turn too; Deny on a permission prompt still lets the turn go on.
+
+**A question the card cannot answer** (no options, an empty label, two questions with the same text, which the `answers` map could not tell apart) is shown as its raw input, with Open and Stop turn. Option previews (mock-ups, code) are not drawn; the card says that they exist.
+
+**The keyboard.** The pill must never take the keyboard by itself, and a text field needs it. A macOS panel can be the key window while another app stays the active one. So a click into the field makes the pill's window focusable and key (`NotchPill.setKeyboard`); Esc, Send (`⌘↩` in the field), Stop turn, folding, a click elsewhere on the card or in any other window, and the request going away all give it back: not focusable again, off screen and back, shown inactive, which leaves the active app's window as the key window. It gives it back on the finished click, not when the field loses the focus at mouse down: the window leaves the screen for a moment, and the click on Send would be lost. Only a question on screen can ask for the keyboard. Measured on macOS 27 with the real window class in a small test app, five times (Esc, Send, a click on an option, the question going away; four times as a menu bar app, once as a Dock app): the pill became the key window, the terminal stayed the front app before, during and after, the test app never became active, and the pill was no longer the key window afterwards.
 
 ## 5. Ending without a decision
 
@@ -107,6 +146,7 @@ The remote page (Settings → Remote, `docs/remote-access-design.md`) could show
 
 | File | What it holds |
 |---|---|
+| `src/pill-question.ts` | Pure: reading a question, the choices, the answer, which request the card shows, folding |
 | `src/permission-approval.ts` | Pure: hook input parsing, the decision line, the input preview, the stale rules, `PermissionBroker` |
 | `src/permission-server.ts` | The Unix socket server and the transcript polling |
 | `src/permission-hook.ts` | The hook script, the socket path, the settings.json install and removal |
