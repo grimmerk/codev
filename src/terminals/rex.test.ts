@@ -2,15 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { takesAttachCommand } from '../background-session';
 import { APP_WAIT_MS, cleanEnv, createRexTerminal, RexDeps } from './rex';
-import {
-  appsOfClients,
-  isRexProcess,
-  newBlockOf,
-  paneRootOf,
-  parseRexPlace,
-  runsBelow,
-  sessionOfInspect,
-} from './rex-cli';
+import { appsOfClients, isRexProcess, parseAnswer, parseRexPlace, runsBelow, UNREADABLE } from './rex-cli';
+import { LAUNCH, PEEK, SHOW } from './rex-scripts';
 
 // The shapes are those of Rex 1.0.1's CLI (`--json`), read on 2026-12-24.
 // Ids, paths and names are invented.
@@ -18,6 +11,7 @@ const BLOCK = 'block:01a29cf8-0000-7000-8000-000000000001';
 const OTHER = 'block:01a29cf8-0000-7000-8000-000000000002';
 const SESSION = 'session:01a29cf8-0000-7000-8000-00000000000a';
 const SESSION_2 = 'session:01a29cf8-0000-7000-8000-00000000000b';
+const WINDOW = 'window:01a29cf8-0000-7000-8000-0000000000c1';
 const APP = 'client:01a29cf8-0000-7000-8000-0000000000aa';
 const SERVER = 'unix:///Users/someone/Library/Application%20Support/rex/server.sock';
 const APP_COMM = '/Applications/Rex.app/Contents/MacOS/Rex';
@@ -55,20 +49,19 @@ describe('what a program says about its pane', () => {
 
 describe("Rex's answers", () => {
   it('only the macOS app counts as the app', () => {
-    const json = JSON.stringify({
-      clients: [
-        client('client:cli', { kind: 'cli' }),
-        client('client:phone', { platform: 'ios' }),
-        client(APP),
-        { client_id: 'client:no-pid', info: { kind: 'app', platform: 'macos' } },
-      ],
-    });
-    expect(appsOfClients(json)).toEqual([{ clientId: APP, pid: 700, sessions: [] }]);
+    const clients = [
+      client('client:cli', { kind: 'cli' }),
+      client('client:phone', { platform: 'ios' }),
+      { ...client(APP), session_ids: [SESSION, 7] },
+      { client_id: 'client:no-pid', info: { kind: 'app', platform: 'macos' } },
+      null,
+    ];
+    expect(appsOfClients(clients)).toEqual([{ clientId: APP, pid: 700, sessions: [SESSION] }]);
+    // An empty list is an empty object in Lua's JSON.
+    for (const none of [{}, undefined, 'x']) expect(appsOfClients(none)).toEqual([]);
   });
 
   it("a program is in a pane when it runs below the pane's own program", () => {
-    const report = JSON.stringify({ last_exit: null, child: { pid: 10, name: 'login' }, foreground: { pid: 30 }, ancestors: [] });
-    expect(paneRootOf(report)).toBe(10);
     const ps = '  10     1\n  11    10\n  20    11\n  30    20\n  77     1\n  80    81\n  81    80\n';
     expect(runsBelow(ps, 20, 10)).toBe(true);
     expect(runsBelow(ps, 10, 10)).toBe(true);
@@ -77,18 +70,9 @@ describe("Rex's answers", () => {
     expect(runsBelow('', 20, 10)).toBe(false);
   });
 
-  it('finds the new pane in both creation results', () => {
-    expect(newBlockOf(JSON.stringify({ window_id: 'window:1', block_ids: [BLOCK] }))).toBe(BLOCK);
-    expect(newBlockOf(JSON.stringify({ session_id: SESSION, initial_windows: [{ block_ids: [BLOCK] }] }))).toBe(BLOCK);
-  });
-
   it('an answer of another shape is no answer, never a crash', () => {
-    for (const bad of ['', 'nope', 'null', '[]', '{"clients":{},"block_ids":"x"}', '{"clients":[null]}']) {
-      expect(appsOfClients(bad)).toEqual([]);
-      expect(newBlockOf(bad)).toBeNull();
-      expect(sessionOfInspect(bad)).toBeNull();
-      expect(paneRootOf(bad)).toBeNull();
-    }
+    for (const bad of ['', 'nope', 'null', '1']) expect(parseAnswer(bad)).toMatchObject({ session: null, block: null, root: null, error: UNREADABLE });
+    expect(parseAnswer(JSON.stringify({ session: 5, block: 'x', root: 1, tabs: 'many', error: '' }))).toMatchObject({ session: null, block: null, root: null, tabs: 0, error: null });
   });
 
   it('knows its processes by the end of the path', () => {
@@ -99,46 +83,38 @@ describe("Rex's answers", () => {
 });
 
 interface World {
-  /** `rex` calls as one line each, `open` as `OPEN`. */
+  /** `rex` calls as one line each (a script by its name and arguments), `open` as `OPEN`. */
   calls: string[];
   clock: number;
 }
 
 /** A Rex that answers like the real one. `over` replaces the answer to a call whose line starts with the key. */
 const fake = (
-  over: Record<string, string | Error> = {},
-  opts: { place?: string; appAfterMs?: number; comm?: string; sessions?: string[]; pairs?: string } = {},
+  over: Record<string, object | Error> = {},
+  opts: { place?: string; appAfterMs?: number; comm?: string; pairs?: string; shows?: string[] } = {},
 ): { deps: RexDeps; w: World } => {
   const w: World = { calls: [], clock: 0 };
   let openedAt: number | null = opts.appAfterMs === undefined ? 0 : null;
+  const clients = () => {
+    const up = openedAt !== null && w.clock - openedAt >= (opts.appAfterMs ?? 0);
+    return [client('client:cli', { kind: 'cli' }, 1234), ...(up ? [{ ...client(APP), session_ids: opts.shows ?? [SESSION, SESSION_2] }] : [])];
+  };
   const deps: RexDeps = {
     rex: async (args) => {
-      const line = args
-        .join(' ')
-        .replace(`-S ${SERVER} `, '')
-        .replace('--autostart=false ', '');
+      const rest = args.filter((a) => a !== '--autostart=false' && a !== '-S' && a !== SERVER);
+      const name = { [PEEK]: 'PEEK', [SHOW]: 'SHOW', [LAUNCH]: 'LAUNCH' }[rest[2]];
+      const line = name ? `${name} ${rest[4]}` : rest.join(' ');
       w.calls.push(line);
       for (const [k, v] of Object.entries(over)) {
         if (line.startsWith(k)) {
           if (v instanceof Error) throw v;
-          return v;
+          return JSON.stringify(v);
         }
       }
-      if (line.startsWith('client ls')) {
-        const up = openedAt !== null && w.clock - openedAt >= (opts.appAfterMs ?? 0);
-        return JSON.stringify({ clients: [client('client:cli', { kind: 'cli' }, 1234), ...(up ? [client(APP)] : [])] });
-      }
-      if (line.startsWith('session ls')) {
-        return JSON.stringify({ sessions: (opts.sessions ?? [SESSION]).map((session_id) => ({ session_id, label: 'x' })) });
-      }
-      if (line.startsWith('session inspect')) {
-        return JSON.stringify({ clients: line.includes(SESSION_2) ? [client(APP)] : [] });
-      }
-      if (line.startsWith('block inspect')) return JSON.stringify({ session_id: SESSION, block: { block_id: BLOCK } });
-      if (line.startsWith('block call')) return JSON.stringify({ child: { pid: 9 } });
-      if (line.startsWith('window new')) return JSON.stringify({ window_id: 'window:1', block_ids: [BLOCK] });
-      if (line.startsWith('new ')) return JSON.stringify({ session_id: SESSION, initial_windows: [{ block_ids: [BLOCK] }] });
-      return '';
+      if (name === 'PEEK') return JSON.stringify({ session: SESSION, window: WINDOW, tabs: 2, root: 9, clients: clients() });
+      if (name === 'LAUNCH') return JSON.stringify({ session: SESSION, window: WINDOW, block: BLOCK, clients: clients() });
+      if (line.startsWith('client ls')) return JSON.stringify({ clients: clients() });
+      return '{}';
     },
     ps: async (args) =>
       args.includes('pid=,ppid=')
@@ -158,14 +134,16 @@ const fake = (
   return { deps, w };
 };
 
-const ASK = `block call -b ${BLOCK} process`;
-const SELECT = `-C ${APP} do session.select session_id=${SESSION}`;
+const ASK = `PEEK ${JSON.stringify({ block: BLOCK })}`;
+const FOCUS = `SHOW ${JSON.stringify({ session: SESSION, window: WINDOW, block: BLOCK })}`;
+const SELECT = `SHOW ${JSON.stringify({ session: SESSION, window: WINDOW, block: BLOCK, client: APP })}`;
 
 describe('switchTo', () => {
-  it('focuses the pane, shows its session in the app, then brings the app forward', async () => {
+  it('tells the app the session AND the tab, in two calls, then brings it forward', async () => {
     const { deps, w } = fake();
     expect(await createRexTerminal(deps).switchTo(4242)).toEqual({ kind: 'switched' });
-    expect(w.calls).toEqual([ASK, `focus ${BLOCK}`, `block inspect ${BLOCK} --json`, 'client ls --json', SELECT, 'OPEN']);
+    expect(w.calls).toEqual([ASK, SELECT, 'OPEN']);
+    expect(SELECT).toContain(WINDOW);
   });
 
   it("asks the server the program names, and never starts one", async () => {
@@ -182,29 +160,28 @@ describe('switchTo', () => {
     if ('message' in input) throw new Error(input.message);
     await input.write('x');
     await input.enter();
-    expect(raw.map((a) => a[3])).toEqual(expect.arrayContaining(['block', 'focus', 'client', 'send', 'send-key']));
+    expect(raw.map((a) => a[3])).toEqual(expect.arrayContaining(['do', 'send', 'send-key']));
     for (const args of raw) expect(args.slice(0, 3)).toEqual(['--autostart=false', '-S', SERVER]);
   });
 
   it('opens the app when it is closed, and waits until it is connected', async () => {
     const { deps, w } = fake({}, { appAfterMs: 1000 });
     expect(await createRexTerminal(deps).switchTo(4242)).toEqual({ kind: 'switched' });
-    expect(w.calls[4]).toBe('OPEN');
+    expect(w.calls.slice(0, 3)).toEqual([ASK, FOCUS, 'OPEN']);
     expect(w.calls.slice(-2)).toEqual([SELECT, 'OPEN']);
     expect(w.clock).toBeLessThan(2000);
   });
 
-  it("with the app's Remote Control off: enough when the app shows this session only", async () => {
-    const refused = new Error('Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.');
-    const attached = (...session_ids: string[]) => JSON.stringify({ clients: [{ ...client(APP), session_ids }] });
-    const go = async (ids: string[]) => {
-      const { deps, w } = fake({ [SELECT.split(' session_id')[0]]: refused, 'client ls': attached(...ids) });
-      return { r: await createRexTerminal(deps).switchTo(4242), opened: w.calls.includes('OPEN'), focused: w.calls.includes(`focus ${BLOCK}`) };
+  it("with the app's Remote Control off: enough when it has nothing else to show", async () => {
+    const refused = 'stream response "control-3" failed: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General. (status=409 code=conflict)';
+    const go = async (shows: string[], tabs: number) => {
+      const { deps, w } = fake({ [SELECT]: { refused }, PEEK: { session: SESSION, window: WINDOW, tabs, root: 9, clients: [{ ...client(APP), session_ids: shows }] } }, { shows });
+      return { r: await createRexTerminal(deps).switchTo(4242), opened: w.calls.includes('OPEN') };
     };
-    expect(await go([SESSION])).toEqual({ r: { kind: 'switched' }, opened: true, focused: true });
-    // Several, another one, or not known: it could show the wrong session, so the banner.
-    for (const ids of [[SESSION, SESSION_2], [SESSION_2], []]) {
-      expect(await go(ids)).toMatchObject({ r: { kind: 'missed', message: expect.stringMatching(/Turn on Remote Control/) }, opened: false });
+    expect(await go([SESSION], 1)).toEqual({ r: { kind: 'switched' }, opened: true });
+    // Several tabs or sessions, another one, or not known: it could show the wrong one, so the banner.
+    for (const [shows, tabs] of [[[SESSION], 2], [[SESSION, SESSION_2], 1], [[SESSION_2], 1], [[], 1], [[SESSION], 0]] as [string[], number][]) {
+      expect(await go(shows, tabs)).toEqual({ r: { kind: 'missed', message: "Rex could not show this session's pane: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General." }, opened: false });
     }
   });
 
@@ -215,17 +192,17 @@ describe('switchTo', () => {
       message: expect.stringMatching(/did not connect/),
       late: true,
     });
-    expect(w.calls.some((c) => c.includes('session.select'))).toBe(false);
+    expect(w.calls).not.toContain(SELECT);
   });
 
   it("does not steer another Mac's app: its pid is some other program here", async () => {
     const { deps, w } = fake({}, { comm: '/usr/libexec/logd' });
     expect((await createRexTerminal(deps).switchTo(4242)).kind).toBe('missed');
-    expect(w.calls.some((c) => c.includes('session.select'))).toBe(false);
+    expect(w.calls).not.toContain(SELECT);
   });
 
   it('a pane that is gone, or a program that names none: missed, with nothing brought forward', async () => {
-    const gone = fake({ 'block call': new Error('Error: block not found\nmore') });
+    const gone = fake({ PEEK: { error: 'block not found' } });
     expect(await createRexTerminal(gone.deps).switchTo(4242)).toMatchObject({
       kind: 'missed',
       message: expect.stringMatching(/Rex said: block not found$/),
@@ -247,41 +224,26 @@ describe('launch', () => {
   it('opens a tab in the folder, types the command into its shell, shows it', async () => {
     const { deps, w } = fake();
     await createRexTerminal(deps).launch('/tmp/my project', "command claude --resume 'x'");
-    expect(w.calls.slice(0, 4)).toEqual([
-      'session ls --json',
-      `window new -s ${SESSION} -c /tmp/my project --json`,
-      `send -b ${BLOCK} -- command claude --resume 'x'`,
-      `send-key -b ${BLOCK} enter`,
-    ]);
-    expect(w.calls.slice(-2)).toEqual([SELECT, 'OPEN']);
+    expect(w.calls).toEqual([`LAUNCH ${JSON.stringify({ cwd: '/tmp/my project', command: "command claude --resume 'x'" })}`, SELECT, 'OPEN']);
   });
 
-  it('takes the session the app shows when there are several', async () => {
-    const { deps, w } = fake({}, { sessions: [SESSION, SESSION_2] });
-    await createRexTerminal(deps).launch('/tmp/p', 'claude');
-    expect(w.calls).toContain(`window new -s ${SESSION_2} -c /tmp/p --json`);
+  it('a failure says whether the tab may be there all the same', async () => {
+    const go = (over: Record<string, object | Error>) =>
+      createRexTerminal(fake(over).deps).launch('/tmp/p', 'claude').then((r) => r, (e) => [e.message, !!e.killed]);
+    // Surely nothing opened.
+    expect(await go({ LAUNCH: new Error('Rex is not installed, or was never started') })).toEqual(['Rex is not installed, or was never started', false]);
+    expect(await go({ LAUNCH: { error: 'no such session' } })).toEqual(['no such session', false]);
+    expect(await go({ LAUNCH: {} })).toEqual(['Rex opened no tab', false]);
+    // There is a tab, or there may be one.
+    expect(await go({ LAUNCH: { session: SESSION, block: BLOCK, error: 'the terminal did not answer' } })).toEqual(['the terminal did not answer', true]);
+    expect(await go({ LAUNCH: new Error('no answer') })).toEqual(['no answer', true]);
   });
 
-  it('makes a session when there is none', async () => {
-    const { deps, w } = fake({}, { sessions: [] });
-    await createRexTerminal(deps).launch('/tmp/p', 'claude');
-    expect(w.calls[1]).toBe('new -c /tmp/p --json');
-    expect(w.calls[2]).toBe(`send -b ${BLOCK} -- claude`);
-  });
-
-  it('fails when no tab opened, not when only the window did not come forward', async () => {
-    const none = fake({ 'window new': '{}' });
-    await expect(createRexTerminal(none.deps).launch('/tmp/p', 'claude')).rejects.toThrow(/no tab/);
-    // A late answer looks like a failure: say that the tab may be there. Before it, nothing can be.
-    const late = fake({ 'send-key': new Error('no answer') });
-    await expect(createRexTerminal(late.deps).launch('/tmp/p', 'claude')).rejects.toMatchObject({ killed: true });
-    const down = fake({ 'session ls': new Error('Rex is not installed') });
-    const err = await createRexTerminal(down.deps).launch('/tmp/p', 'claude').catch((e) => e);
-    expect([err.message, err.killed]).toEqual(['Rex is not installed', undefined]);
-    expect(none.w.calls.some((c) => c.startsWith('send'))).toBe(false);
-    const hidden = fake({ focus: new Error('x') });
-    // The command runs, so this is no failure (a second try would start it twice), but it is said.
-    await expect(createRexTerminal(hidden.deps).launch('/tmp/p', 'claude')).resolves.toMatchObject({ notShown: expect.stringMatching(/was started.*could not show it \(x\)/) });
+  it('a tab that could not be shown is no failure, and Rex comes forward', async () => {
+    // The command runs: a second try would start it twice. But it is said.
+    const { deps, w } = fake({ SHOW: { refused: 'x' } });
+    await expect(createRexTerminal(deps).launch('/tmp/p', 'claude')).resolves.toMatchObject({ notShown: expect.stringMatching(/was started.*could not show it \(x\)/) });
+    expect(w.calls.slice(-1)).toEqual(['OPEN']);
     await expect(createRexTerminal(fake().deps).launch('/tmp/p', 'claude')).resolves.toEqual({});
   });
 });
@@ -299,7 +261,7 @@ describe('inputFor', () => {
   it('gives no input when the pane has another program, or cannot be asked', async () => {
     const other = fake({}, { pairs: '    9     1\n 4242     1\n' });
     expect(await createRexTerminal(other.deps).inputFor(4242)).toMatchObject({ message: expect.stringMatching(/did not confirm/) });
-    const dead = fake({ 'block call': new Error('no answer') });
+    const dead = fake({ PEEK: new Error('no answer') });
     expect(await createRexTerminal(dead.deps).inputFor(4242)).toMatchObject({ message: expect.stringMatching(/no answer/) });
   });
 });

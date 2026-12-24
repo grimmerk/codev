@@ -6,13 +6,14 @@
  * ```
  *  session's process ──ps──► REX_BLOCK, REX_SERVER
  *        │
- *        ├─ does that process run below the pane's own program? no ► stop
- *        ├─ switch ► focus <block> ► app client on this Mac ► session.select (Remote Control)
- *        │                             └ none: open the app, wait for it
- *        │                           ► bring the app to the front
+ *        ├─ PEEK: its session and tab, the pane's own program, the apps
+ *        │  does the process run below that program? no ► stop
+ *        ├─ switch ► SHOW: focus the pane, tell the app its session and tab
+ *        │             └ no app: open it, wait for it, SHOW again
+ *        │           ► bring the app to the front
  *        └─ reply ─► send, send-key
  *
- *  launch ► window new (or a new session) ► send the command ► as a switch
+ *  launch ► LAUNCH: new tab, the command, Enter ► SHOW ► as a switch
  * ```
  */
 import { execFile } from 'child_process';
@@ -21,20 +22,18 @@ import * as path from 'path';
 
 import type { DrivenTerminal } from './driven-terminal';
 import {
+  Answer,
   appsOfClients,
-  isAttached,
   isRexProcess,
-  newBlockOf,
-  paneRootOf,
+  parseAnswer,
   parseRexPlace,
   REX_BUNDLE_ID,
   REX_CLI_IN_HOME,
   RexApp,
-  RexPlace,
   runsBelow,
-  sessionOfInspect,
-  sessionsOfList,
+  UNREADABLE,
 } from './rex-cli';
+import { LAUNCH, PEEK, SHOW } from './rex-scripts';
 
 /** One CLI call: Rex's own limit, and ours a little later in case it hangs. */
 const CALL_TIMEOUT_S = 8;
@@ -57,7 +56,25 @@ export interface RexDeps {
 const NOT_FOUND = "Could not find this session's pane in Rex, so nothing was switched.";
 
 const reasonOf = (err: unknown): string =>
-  ((err as Error)?.message ?? String(err)).split('\n')[0].replace(/^Error: /, '');
+  ((err as Error)?.message ?? String(err))
+    .split('\n')[0]
+    .replace(/^Error: /, '')
+    .replace(/^stream response "[^"]*" failed: /, '')
+    .replace(/ \(status=\d+[^)]*\)$/, '');
+
+/** Failures before anything was asked of a server; after any other, a launch may have opened a tab. */
+const NEVER_ASKED = /not installed|no Rex server|failed to start/i;
+
+/** A pane that can be shown. */
+interface Shown {
+  server?: string;
+  session: string;
+  window: string | null;
+  block: string;
+  /** Tabs in its session. */
+  tabs: number;
+  app: RexApp | null;
+}
 
 /** The command runs; only the window did not come forward. */
 const notShown = (why: string) => {
@@ -75,79 +92,75 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     deps.rex(['--autostart=false', ...(server ? ['-S', server] : []), ...args]);
   const callOrStart = (args: string[]): Promise<string> => deps.rex(args);
 
+  const script = async (server: string | undefined, code: string, args: object, start = false): Promise<Answer> => {
+    const line = ['do', '-e', code, '--args', JSON.stringify(args), '--json'];
+    return parseAnswer(await (start ? callOrStart(line) : call(server, line)));
+  };
+
+  /** The Rex app of this Mac among these clients, if any. */
+  const localApp = async (clients: unknown): Promise<RexApp | null> => {
+    for (const app of appsOfClients(clients)) {
+      // The same pid on another Mac's client is some other program here.
+      if (isRexProcess((await deps.ps(['-o', 'comm=', '-p', String(app.pid)])).trim())) return app;
+    }
+    return null;
+  };
+  const connectedApp = async (server: string | undefined): Promise<RexApp | null> =>
+    localApp(parseAnswer(await call(server, ['client', 'ls', '--json'])).clients);
+
   /**
    * The pane `pid` runs in, confirmed by Rex, or null. `REX_BLOCK` alone is
    * only what the program inherited: a tmux server started in one pane keeps
    * that pane's id, whatever it is attached to later. Rejects when Rex could
    * not be asked, as for a pane that is closed.
    */
-  const placeOf = async (pid: number): Promise<RexPlace | null> => {
+  const placeOf = async (pid: number): Promise<(Omit<Shown, 'app'> & { clients: unknown }) | null> => {
     const place = parseRexPlace(await deps.ps(['eww', '-o', 'command=', '-p', String(pid)]));
     if (!place) return null;
-    const [report, pairs] = await Promise.all([
-      call(place.server, ['block', 'call', '-b', place.block, 'process']),
+    const [seen, pairs] = await Promise.all([
+      script(place.server, PEEK, { block: place.block }),
       deps.ps(['-axo', 'pid=,ppid=']),
     ]);
-    const root = paneRootOf(report);
-    return root && runsBelow(pairs, pid, root) ? place : null;
+    if (seen.error) throw new Error(seen.error);
+    if (!seen.session || !seen.root || !runsBelow(pairs, pid, seen.root)) return null;
+    return { ...place, session: seen.session, window: seen.window, tabs: seen.tabs, clients: seen.clients };
   };
 
-  /** The Rex app of this Mac that is connected to `server`, if any. */
-  const localApp = async (server: string | undefined): Promise<RexApp | null> => {
-    for (const app of appsOfClients(await call(server, ['client', 'ls', '--json']))) {
-      // The same pid on another Mac's client is some other program here.
-      if (isRexProcess((await deps.ps(['-o', 'comm=', '-p', String(app.pid)])).trim())) return app;
-    }
-    return null;
-  };
-
-  /** Bring `place` to the front. Rejects, or answers false, when it was not shown. */
-  const show = async (place: RexPlace): Promise<boolean> => {
-    const { block, server } = place;
-    // The pane, and with it its tab, becomes the active one of its session.
-    await call(server, ['focus', block]);
-    const session = sessionOfInspect(await call(server, ['block', 'inspect', block, '--json']));
-    if (!session) return false;
-    let app = await localApp(server);
+  /** Bring a pane to the front. Rejects, or answers false, when it was not shown. */
+  const show = async (at: Shown): Promise<boolean> => {
+    const { server, session, window, block, tabs } = at;
+    const select = async (client?: string): Promise<Answer> => {
+      const r = await script(server, SHOW, { session, window: window ?? undefined, block, client });
+      if (r.error) throw new Error(r.error);
+      return r;
+    };
+    let { app } = at;
     if (!app) {
       // Rex keeps its sessions without the app; opened, it connects.
+      await select();
       await deps.openApp();
       const until = deps.now() + APP_WAIT_MS;
       while (!app && deps.now() < until) {
         await deps.sleep(APP_POLL_MS);
-        app = await localApp(server);
+        app = await connectedApp(server);
       }
       if (!app) return false;
     }
-    try {
-      await call(server, ['-C', app.clientId, 'do', 'session.select', `session_id=${session}`]);
-    } catch (err) {
-      // Refused while the app's "Remote Control" setting is off. An app that is
-      // attached to this one session has nothing else to show, and `focus` has
-      // already chosen the pane; with more sessions it could show another one.
+    const { refused } = await select(app.clientId);
+    if (refused) {
+      // As while the app's "Remote Control" setting is off. An app that is
+      // attached to this one session, with this one tab, has nothing else to
+      // show; with more it stays on the session and the tab it had.
       // One that was just opened may not have said yet which it shows.
       let now: RexApp | null = app;
       for (let i = 0; i < 5 && now && !now.sessions.length; i++) {
         await deps.sleep(APP_POLL_MS);
-        now = await localApp(server);
+        now = await connectedApp(server);
       }
-      if (now?.sessions.length !== 1 || now.sessions[0] !== session) throw err;
+      if (tabs !== 1 || now?.sessions.length !== 1 || now.sessions[0] !== session) throw new Error(refused);
     }
     await deps.openApp();
     return true;
-  };
-
-  /** The session a new tab goes to: the one the app shows, else Rex's first; null when there is none. */
-  const sessionForNewTab = async (): Promise<string | null> => {
-    const sessions = sessionsOfList(await callOrStart(['session', 'ls', '--json']));
-    if (sessions.length < 2) return sessions[0] ?? null;
-    const app = await localApp(undefined);
-    if (app) {
-      for (const s of sessions) {
-        if (isAttached(await call(undefined, ['session', 'inspect', s, '--json']), app.clientId)) return s;
-      }
-    }
-    return sessions[0];
   };
 
   return {
@@ -155,7 +168,7 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     label: 'Rex',
 
     switchTo: async (pid) => {
-      let place: RexPlace | null;
+      let place: Awaited<ReturnType<typeof placeOf>>;
       try {
         place = await placeOf(pid);
       } catch (err) {
@@ -163,7 +176,7 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
       }
       if (!place) return { kind: 'missed', message: NOT_FOUND };
       try {
-        if (await show(place)) return { kind: 'switched' };
+        if (await show({ ...place, app: await localApp(place.clients) })) return { kind: 'switched' };
         return {
           kind: 'missed',
           message: 'The Rex app did not connect to its server, so the tab was not shown. Open Rex and try again.',
@@ -175,33 +188,32 @@ export const createRexTerminal = (deps: RexDeps): DrivenTerminal => {
     },
 
     launch: async (cwd, command) => {
-      const session = await sessionForNewTab();
-      let block: string | null;
+      let made: Answer;
       try {
-        block = newBlockOf(
-          await callOrStart(
-            session ? ['window', 'new', '-s', session, '-c', cwd, '--json'] : ['new', '-c', cwd, '--json'],
-          ),
-        );
-        if (!block) throw new Error('Rex opened no tab');
         // Typed into the shell, as in the other terminals: the user's own
         // startup files apply, and the shell stays when the command ends.
-        await call(undefined, ['send', '-b', block, '--', command]);
-        await call(undefined, ['send-key', '-b', block, 'enter']);
+        made = await script(undefined, LAUNCH, { cwd, command }, true);
       } catch (err) {
-        // From the first of these on, an answer that came too late looks
-        // like a failure although the tab is there.
-        throw Object.assign(new Error(reasonOf(err)), { killed: true });
+        // An answer that came too late looks like a failure although the tab is there.
+        const message = reasonOf(err);
+        throw Object.assign(new Error(message), NEVER_ASKED.test(message) ? {} : { killed: true });
       }
+      const { session, window, block, error } = made;
+      if ((!session || !block) && error !== UNREADABLE) throw new Error(reasonOf(error ?? 'Rex opened no tab'));
+      if (error || !session || !block) throw Object.assign(new Error(reasonOf(error)), { killed: true });
       try {
-        return (await show({ block })) ? {} : notShown('the app did not connect to its server');
+        // Not known how many tabs there are now, and only asked when Rex refuses.
+        const shown = await show({ session, window, block, tabs: 0, app: await localApp(made.clients) });
+        return shown ? {} : notShown('the app did not connect to its server');
       } catch (err) {
+        // Rex is where the tab is, on whatever tab it had.
+        await deps.openApp().catch(() => undefined);
         return notShown(reasonOf(err));
       }
     },
 
     inputFor: async (pid) => {
-      let place: RexPlace | null;
+      let place: Awaited<ReturnType<typeof placeOf>>;
       try {
         place = await placeOf(pid);
       } catch (err) {

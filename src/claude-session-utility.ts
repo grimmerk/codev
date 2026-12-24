@@ -67,6 +67,7 @@ import {
 } from './session-search';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
+  readAllRegistrations,
   readProcessesAsync,
   readRegistrations,
   Registration,
@@ -133,6 +134,7 @@ const reportSwitchMiss = (terminal: string): void => {
 import type { SwitchTiming } from './switch-timing';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
+import { launchTerminalLabel } from './launch-terminals';
 import { drivenTerminal } from './terminals';
 import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
@@ -1490,9 +1492,76 @@ export const attachBackgroundSession = async (
 };
 
 /**
- * Open a Claude Code session in the configured terminal.
+ * One resume of a stopped session at a time, whichever way it is asked for
+ * (a row, a saved list, a reply): each starts a process that writes the
+ * transcript. Measured on a busy Mac: three `claude --resume` of one session
+ * within 7 s, because each launch took 5 to 9 s and nothing was on screen.
+ * The guard is claimed before the first `await`, and holds while the launch
+ * runs and until the new process has had time to register.
  */
-export const openSession = async (
+const resumeGuard = new ViewerOpenGuard(() => Date.now());
+
+export const RESUME_OPENING_MESSAGE =
+  'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
+
+/** The registered process that runs this session now, whatever the list on screen says. */
+const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
+  const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
+  if (!regs.length) return undefined;
+  const check = await runningCheck(regs.map((r) => r.pid));
+  return regs.find((r) => {
+    if (check) return check(r);
+    try {
+      process.kill(r.pid, 0); // `ps` did not answer
+      return true;
+    } catch {
+      return false;
+    }
+  })?.pid;
+};
+
+/**
+ * Open a Claude Code session in the configured terminal: switch to it when it
+ * runs, else resume it, once.
+ */
+export const openSession = async (...args: Parameters<typeof openSessionUnguarded>): Promise<void> => {
+  const [sessionId, projectPath, isActive, , terminalApp = 'iterm2', terminalMode, customTitle, accountLabel, timing, inTerminal = false] = args;
+  const entrypoint = cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
+  // VS Code, Claude Desktop and CodeV's own Term tab show a session by its id
+  // and start no second process for it.
+  if (isActive || opensInDesktop(entrypoint, inTerminal) || terminalApp === 'vscode' || terminalApp === 'codev') {
+    return openSessionUnguarded(...args);
+  }
+  const mine = resumeGuard.claim(sessionId);
+  try {
+    // The row can be older than the process: then go there.
+    const pid = await runningPidOf(sessionId);
+    if (pid !== undefined) {
+      resumeGuard.release(sessionId);
+      return await openSessionUnguarded(sessionId, projectPath, true, pid, terminalApp, terminalMode, customTitle, accountLabel, timing);
+    }
+    if (!mine) {
+      timing?.set({ branch: null });
+      noteSwitchNotice(RESUME_OPENING_MESSAGE);
+      return undefined;
+    }
+    noteSwitchNotice(`Opening in ${launchTerminalLabel(terminalApp)}…`, { progress: true });
+    await openSessionUnguarded(...args);
+    resumeGuard.launched(sessionId);
+  } catch (err) {
+    if (mine) endResume(sessionId, err);
+    throw err;
+  }
+  return undefined;
+};
+
+/** After a launch that failed: free at once, unless the tab may be there all the same. */
+const endResume = (sessionId: string, err: unknown): void => {
+  if ((err as { killed?: unknown } | null)?.killed === true) resumeGuard.launched(sessionId);
+  else resumeGuard.release(sessionId);
+};
+
+const openSessionUnguarded = async (
   sessionId: string,
   projectPath: string,
   isActive: boolean,
@@ -1587,6 +1656,7 @@ export const openSession = async (
     const restoreError = archivedRestoreError(sessionId, projectPath, accountLabel);
     if (restoreError !== null) {
       noteSwitchNotice(archiveRestoreFailedMessage(restoreError));
+      resumeGuard.release(sessionId); // nothing was launched
       return;
     }
   }
@@ -3114,7 +3184,6 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // Sessions a list-open is launching right now. A second invocation that
 // overlaps the first (the renderer disables the button, but the IPC does not
 // know that) must not launch the same session again before it registers.
-const membersInFlight = new Set<string>();
 
 const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
@@ -3170,8 +3239,9 @@ export const openSessionListMembers = async (
     const id = m.sessionId;
     const skip = (reason: string) => result.skipped.push({ sessionId: id, reason });
     // Re-read per launch: the previous launch may have registered by now.
-    if ((await runningSessionIds()).has(id) || membersInFlight.has(id)) {
-      skip('already running');
+    const isRunning = (await runningSessionIds()).has(id);
+    if (isRunning || resumeGuard.opening(id)) {
+      skip(isRunning ? 'already running' : 'already being opened');
       continue;
     }
     if (!m.project || !fs.existsSync(m.project)) {
@@ -3199,14 +3269,14 @@ export const openSessionListMembers = async (
     }
     // Claimed BEFORE the stagger wait: an overlapping call arriving during
     // the wait must see this session as taken.
-    membersInFlight.add(id);
+    resumeGuard.claim(id);
     try {
       if (result.opened.length > 0) {
         await sleep(staggerMs);
         // Asked again: it may have been started elsewhere during the wait.
         if ((await runningSessionIds()).has(id)) {
           skip('already running');
-          membersInFlight.delete(id);
+          resumeGuard.release(id);
           continue;
         }
       }
@@ -3230,7 +3300,7 @@ export const openSessionListMembers = async (
         {
           openInTerminal: async (x, first) => {
             if (first === undefined) {
-              await openSession(
+              await openSessionUnguarded(
                 x.sessionId,
                 x.project,
                 false,
@@ -3242,7 +3312,7 @@ export const openSessionListMembers = async (
               );
               return;
             }
-            const r = await resumeSessionWithPrompt(
+            const r = await resumeWithPromptUnguarded(
               x.sessionId,
               x.project,
               x.accountLabel,
@@ -3250,7 +3320,7 @@ export const openSessionListMembers = async (
               terminalApp,
               terminalMode,
             );
-            if (!r.ok) throw new Error(r.message);
+            if (!r.ok) throw Object.assign(new Error(r.message), { killed: r.killed });
           },
           runBackground: runBackgroundResume,
           backgroundLine: (x, first) =>
@@ -3263,15 +3333,14 @@ export const openSessionListMembers = async (
       else if (loop && 'left' in loop) {
         result.loopsLeft.push({ sessionId: id, reason: loop.left });
       }
-      // Long enough for the new process to write its registration.
-      setTimeout(() => membersInFlight.delete(id), 10000);
+      resumeGuard.launched(id);
     } catch (err) {
       // Reported, not swallowed: "opened 5" must not hide a sixth that threw
       // — and the claim is released at once, so a retry is not told "already
       // running" for a session that never started.
       console.error('[open-session-list-members] launch failed:', id, err);
       skip('launch failed');
-      membersInFlight.delete(id);
+      endResume(id, err);
     }
   }
   return result;
@@ -3616,7 +3685,7 @@ export const hiddenResumeLine = (
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
-export const resumeSessionWithPrompt = async (
+const resumeWithPromptUnguarded = async (
   sessionId: string,
   projectPath: string,
   accountLabel: string | undefined,
@@ -3624,7 +3693,7 @@ export const resumeSessionWithPrompt = async (
   terminalApp: string,
   terminalMode: string,
   runInCodev?: (command: string) => Promise<boolean>,
-): Promise<{ ok: boolean; via: string; message: string }> => {
+): Promise<{ ok: boolean; via: string; message: string; killed?: boolean }> => {
   const via = `resume:${terminalApp}`;
   if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
     return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
@@ -3679,9 +3748,33 @@ export const resumeSessionWithPrompt = async (
     }
   } catch (err) {
     cleanup();
-    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+    return {
+      ok: false,
+      via,
+      message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`,
+      killed: (err as { killed?: unknown } | null)?.killed === true,
+    };
   }
   return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
+};
+
+/** The same, once at a time for a session (`resumeGuard`): for a caller that does not hold its claim. */
+export const resumeSessionWithPrompt = async (
+  ...args: Parameters<typeof resumeWithPromptUnguarded>
+): Promise<{ ok: boolean; via: string; message: string }> => {
+  const [sessionId] = args;
+  if (!resumeGuard.claim(sessionId)) {
+    return { ok: false, via: 'error', message: `${RESUME_OPENING_MESSAGE} Nothing was sent: send again when it runs.` };
+  }
+  try {
+    const { killed, ...result } = await resumeWithPromptUnguarded(...args);
+    if (result.ok || killed) resumeGuard.launched(sessionId);
+    else resumeGuard.release(sessionId);
+    return result;
+  } catch (err) {
+    resumeGuard.release(sessionId);
+    throw err;
+  }
 };
 
 /**
