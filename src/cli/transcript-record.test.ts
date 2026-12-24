@@ -266,6 +266,10 @@ describe('the end of a turn', () => {
       const command = user('<command-name>/effort</command-name><command-args>high</command-args>', { timestamp: at(1) });
       expect(run(command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }))).toBeNull();
       expect(run(command, user('the text of a skill', { isMeta: true, timestamp: at(2) }), result)).toBe(at(1));
+      // As really written: a caveat first. The next turn is another session's.
+      const caveat = user('<local-command-caveat>Caveat: …</local-command-caveat>', { isMeta: true, timestamp: at(0) });
+      const report = user('a report', { isMeta: true, origin: { kind: 'peer', name: 'other' }, timestamp: at(9) });
+      expect(run(caveat, command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }), report)).toBe(at(9));
       // Typed while a turn runs, it leaves that turn alone.
       expect(run(user('go', { timestamp: at(0) }), command, user('<local-command-stdout>Set</local-command-stdout>', { timestamp: at(2) }))).toBe(at(0));
     });

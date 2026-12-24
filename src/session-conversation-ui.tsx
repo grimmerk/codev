@@ -25,6 +25,7 @@ import { FC, Fragment, memo, MutableRefObject, useCallback, useEffect, useLayout
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './transcript-pages';
@@ -88,8 +89,8 @@ export interface ConversationPanelHost {
   /** Esc, or a reply that was sent: focus goes back to the list. */
   onLeave: () => void;
   onModel: (model: string) => void;
-  /** A turn runs, by Claude Code's own word: truer than the dot on a long turn. */
-  onTurn: (running: boolean) => void;
+  /** By Claude Code's own word: truer than the dot, which goes by a hook and an age. */
+  onTurn: (state: TurnState['state']) => void;
   /** A send answered after the panel had moved on (null: it failed). */
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
   /** The reply was edited or sent again: what was said about the last one is over. */
@@ -549,6 +550,7 @@ export const SessionConversation: FC<{
     }
     if (placeRef) placeRef.current = null;
     landedAt.current = el.scrollTop;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   }, [items, loadState, jumpTick]);
   // The panel stopped following a session that went on far below: its newest
   // page is read again on request, instead of growing for hours.
@@ -714,7 +716,9 @@ export const SessionConversation: FC<{
 
   // Is a turn running, and since when. Its own question, not part of the tail:
   // a turn starts and ends without a new line in the file.
-  const [turnStart, setTurnStart] = useState<number | null>(null);
+  const [turn, setTurn] = useState<TurnState>({ state: 'unknown' });
+  const running = turn.state === 'running';
+  const turnStart = turn.state === 'running' ? turn.startedAt : null;
   useEffect(() => {
     if (!path || fromArchive) return;
     let asking = false;
@@ -722,9 +726,10 @@ export const SessionConversation: FC<{
       if (asking || document.hidden) return;
       asking = true;
       try {
-        const turn = await window.electronAPI.sessionTurn(target.sessionId, path);
+        const now = (await window.electronAPI.sessionTurn(target.sessionId, path)) ?? { state: 'unknown' as const };
         if (!alive.current) return;
-        setTurnStart(turn?.startedAt ?? null);
+        // The same answer is the same object: no render every 1.5 s.
+        setTurn((was) => (JSON.stringify(was) === JSON.stringify(now) ? was : now));
       } catch {
         // the next tick asks again
       } finally {
@@ -735,12 +740,11 @@ export const SessionConversation: FC<{
     const timer = setInterval(() => void ask(), POLL_MS);
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
-  const running = turnStart !== null;
-  useEffect(() => panelRef.current?.onTurn(running), [running]);
+  useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
   // The line takes its height from the list: whoever follows the end stays there.
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (el && !landPending.current && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
+    if (el && stickToBottom.current && !landPending.current && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
   }, [running]);
 
   // The panel keeps a bounded number of turns. Only while it follows the
@@ -1182,7 +1186,7 @@ export const SessionConversation: FC<{
         )}
       </div>
 
-      {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={newestStep(items)} />}
+      {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>

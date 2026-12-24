@@ -72,19 +72,24 @@ Two quiet lines, the same words in this view, the side panel, the phone page and
   interrupted turn, write no such record: no line.
 
 **Is a turn running?** (`src/cli/session-turn.ts`) First Claude Code's own `status` in the
-session's registration (`busy`). Only when there is none, the status hook's file, by the
-dot's rule. So with CodeV's hook off, or its file missing, a terminal or background session
-still has the line, although its dot is empty. A VS Code or Claude Desktop session needs the hook,
-because nobody has checked that they keep that field right; with neither, there is no line
-and nothing is guessed. The dot can disagree: it calls a turn of more than ten minutes
-idle, and the panel's own chip follows the line instead.
+registration of the session's running process: `busy`, `waiting` (at a prompt), or
+neither. Only when there is none, the status hook's file, by the dot's rule. So with
+CodeV's hook off, or its file missing, a terminal or background session still has the
+line, although its dot is empty. A VS Code or Claude Desktop session needs the hook, because
+nobody has checked that they keep that field right; `codev session view` does not read the
+hook's file and says nothing for them. When nothing says, there is no line and nothing
+is guessed. The dot can disagree: it calls a turn of more than ten minutes idle. The
+panel's chip and the phone page's state follow this answer instead, the row does not.
+
+**The newest step** is the last tool call or progress message; what others write into the
+turn meanwhile is skipped.
 
 **Since when?** The transcript's last input that started a turn (`turnClock`), not the
 registration's `statusUpdatedAt`, which starts again after every permission prompt; that
-time is used only when no input is found in the last 32 MB. Checked against the
-`durationMs` of 1,467 finished turns in 100 real transcripts on 2026-12-24: within 3 s
-for 1,377 (94%), no start found for 18, off by more for 72. Only what was added to the
-file is read each time; the first read took 4 ms at most.
+time is used when no input is found in the last 32 MB, or when the input is older than the
+process. Checked against the `durationMs` of 1,749 finished turns in 102 real transcripts
+on 2026-12-24: within 3 s for 1,623 (93%), no start found for 19, off by more for 107.
+Only what was added to the file is read each time; the first read took 13 ms at most.
 
 ### When a question is in the transcript
 

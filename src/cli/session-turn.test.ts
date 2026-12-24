@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { createTurnStartReader, runningTurn, TurnRegistration } from './session-turn';
+import { createTurnStartReader, TurnRegistration, turnState } from './session-turn';
 
 const at = (n: number) => `2026-12-01T00:00:${String(n).padStart(2, '0')}.000Z`;
 const line = (o: unknown) => `${JSON.stringify(o)}\n`;
@@ -48,32 +48,35 @@ describe('createTurnStartReader', () => {
   });
 });
 
-describe('runningTurn', () => {
+describe('turnState', () => {
   const reg = (over: Partial<TurnRegistration> = {}): TurnRegistration => ({
     pid: 1, sessionId: 's', status: 'busy', entrypoint: 'cli', startedAt: 1, statusUpdatedAt: 5000, ...over,
   });
-  const ask = (regs: TurnRegistration[], hookEntry: { working: boolean; atMs: number } | null = null, start: string | null = at(1), alive = (_: number) => true) =>
-    runningTurn('s', regs, hookEntry, () => start, alive);
+  const ask = (regs: TurnRegistration[], hookEntry: { working: boolean; atMs: number } | null = null, start: string | null = at(1)) =>
+    turnState(regs, hookEntry, () => start);
   const working = { working: true, atMs: 7000 };
+  const since = (startedAt: number) => ({ state: 'running', startedAt });
 
   it("Claude Code's own word beats the hook's file, both ways", () => {
-    expect(ask([reg()])).toEqual({ startedAt: Date.parse(at(1)) });
-    for (const status of ['idle', 'waiting', 'shell']) expect(ask([reg({ status })], working)).toBeNull();
+    expect(ask([reg()])).toEqual(since(Date.parse(at(1))));
+    for (const status of ['idle', 'shell']) expect(ask([reg({ status })], working)).toEqual({ state: 'none' });
+    expect(ask([reg({ status: 'waiting' })], working)).toEqual({ state: 'waiting' });
   });
 
   it('without a usable registration the hook decides, and without either nothing is claimed', () => {
-    expect(ask([reg({ entrypoint: 'claude-vscode' })], working)).not.toBeNull();
-    expect(ask([reg({ status: '' })], working)).not.toBeNull();
-    expect(ask([], null)).toBeNull();
+    expect(ask([reg({ entrypoint: 'claude-vscode', status: 'idle' })], working).state).toBe('running');
+    expect(ask([reg({ status: '' })], working).state).toBe('running');
+    for (const hookEntry of [null, { working: false, atMs: 1 }]) expect(ask([], hookEntry)).toEqual({ state: 'unknown' });
   });
 
-  it('a dead process and an older one do not speak', () => {
-    expect(ask([reg({ pid: 9 })], null, at(1), (pid) => pid !== 9)).toBeNull();
-    expect(ask([reg(), reg({ pid: 2, status: 'idle', startedAt: 2 })])).toBeNull();
+  it('the newest process speaks', () => {
+    expect(ask([reg(), reg({ pid: 2, status: 'idle', startedAt: 2 })])).toEqual({ state: 'none' });
   });
 
-  it('falls back to when the status changed', () => {
-    expect(ask([reg()], null, null)).toEqual({ startedAt: 5000 });
-    expect(ask([], working, null)).toEqual({ startedAt: 7000 });
+  it('falls back to when the status changed, also for a turn that died with an earlier process', () => {
+    expect(ask([reg()], null, null)).toEqual(since(5000));
+    expect(ask([], working, null)).toEqual(since(7000));
+    const later = Date.parse(at(1)) + 60_000;
+    expect(ask([reg({ startedAt: later, statusUpdatedAt: later + 1 })])).toEqual(since(later + 1));
   });
 });

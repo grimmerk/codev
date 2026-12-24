@@ -9,6 +9,7 @@
  */
 import { FC, useEffect, useRef, useState } from 'react';
 
+import type { TurnState } from '../cli/session-turn';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
 import type { ReplyResult } from '../session-reply';
@@ -31,13 +32,13 @@ export interface PanelInfo {
   lastPrompt?: string;
 }
 
-const stateChip = (info: PanelInfo, turnRuns: boolean): { label: string; variant: ChipVariant; color?: string } => {
+const stateChip = (info: PanelInfo, turn: TurnState['state']): { label: string; variant: ChipVariant; color?: string } => {
   if (!info.running) return { label: 'not running', variant: 'neutral' };
-  // Claude Code's own word first. The dot calls a turn of more than ten minutes
-  // idle, and can still say "waiting" after the prompt was answered.
-  if (turnRuns) return { label: 'working', variant: 'neutral', color: STATE.working.text };
-  if (info.status === 'needs-attention') return { label: 'waiting for you', variant: 'neutral', color: STATE.attention.text };
-  if (info.status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
+  // Claude Code's own word first. The dot goes by a hook, which can miss an
+  // event, and calls a turn of more than ten minutes idle.
+  const status = turn === 'running' ? 'working' : turn === 'waiting' ? 'needs-attention' : turn === 'none' && info.status === 'working' ? 'idle' : info.status;
+  if (status === 'needs-attention') return { label: 'waiting for you', variant: 'neutral', color: STATE.attention.text };
+  if (status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
   return { label: 'idle', variant: 'live' };
 };
 
@@ -87,8 +88,7 @@ export const SessionPanel: FC<{
   }, [props.replyRequest, id]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
-  // The session whose view says that a turn runs.
-  const [runningId, setRunningId] = useState<string | null>(null);
+  const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);
   const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
     if (result?.ok) return;
     setUndelivered((list) => [
@@ -122,7 +122,7 @@ export const SessionPanel: FC<{
     bar.addEventListener('lostpointercapture', onUp, { once: true });
   };
 
-  const chip = info && stateChip(info, runningId === id);
+  const chip = info && stateChip(info, turn?.id === id ? turn.state : 'unknown');
   const small = { ...buttonStyle('quiet'), padding: '0 5px' };
   return (
     <>
@@ -234,7 +234,7 @@ export const SessionPanel: FC<{
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
                   onModel: (name) => setModel({ id: target.sessionId, name }),
-                  onTurn: (running) => setRunningId(running ? target.sessionId : null),
+                  onTurn: (state) => setTurn({ id: target.sessionId, state }),
                   onAnsweredAway,
                   onReplyEdited: () => dismiss(target.sessionId),
                   scrollerRef: props.scrollerRef,

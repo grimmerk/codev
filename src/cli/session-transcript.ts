@@ -65,18 +65,25 @@ const collector = () => {
   const messages: TranscriptMessage[] = [];
   let ended: TranscriptMessage['turnEnd'];
   const take = (line: string): void => {
-    if (line.includes('"turn_duration"')) {
-      try {
-        const record = JSON.parse(line);
-        const end = piecesOfRecord(record).find((p) => p.type === 'turn-end');
-        if (end?.type === 'turn-end') ended ??= { durationMs: end.durationMs, at: timeOfRecord(record) };
-        if (end) return;
-      } catch {
-        return;
-      }
+    if (!mayHavePieces(line)) return;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return;
     }
-    const m = messageFromLine(line);
-    if (!m) return;
+    const pieces = piecesOfRecord(record);
+    const end = pieces.find((p) => p.type === 'turn-end');
+    if (end?.type === 'turn-end') {
+      ended ??= { durationMs: end.durationMs, at: timeOfRecord(record) };
+      return;
+    }
+    const m = messageFromRecord(record);
+    if (!m) {
+      // Work without words: the turn that ended there is not the reply's.
+      if (pieces.length) ended = undefined;
+      return;
+    }
     messages.unshift(ended && m.role === 'assistant' ? { ...m, turnEnd: ended } : m);
     ended = undefined;
   };

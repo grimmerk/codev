@@ -25,7 +25,12 @@ describe('turn lines', () => {
 
   it('names the newest step', () => {
     expect(workingLine(80_000, newestStep([said('a'), call]))).toBe('Working · 1m 20s · Bash yarn test');
-    expect(newestStep([call, said('b', 'Now the\n  tests.')])).toBe('Now the tests.');
+    const progress = { ...said('b', 'Now the\n  tests.'), interim: true } as TranscriptItem;
+    expect(newestStep([call, progress])).toBe('Now the tests.');
+    const note: TranscriptItem = { kind: 'note', id: 'n', timestamp: '', label: 'Background task', text: 'done' };
+    const midTurn: TranscriptItem = { kind: 'user', id: 'm', timestamp: '', text: 'also', midTurn: true };
+    expect(newestStep([call, note, midTurn])).toBe('Bash yarn test');
+    expect(newestStep([call, said('r', 'The reply.')])).toBe(''); // it stands above
     expect(newestStep([call, { kind: 'user', id: 'p', timestamp: '', text: 'go' }])).toBe('');
   });
 

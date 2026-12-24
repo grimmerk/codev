@@ -18,7 +18,7 @@ import {
 import type { ClaudeSession } from '../claude-session-utility';
 import { collectLiveSessions, LiveSession, LiveSessionsReport } from '../live-sessions';
 import { readAllStatuses } from '../session-status-hooks';
-import { readRunningTurn } from '../session-turn-service';
+import { readTurnState } from '../session-turn-service';
 import { createRemoteAccessController, EnableOptions } from './controller';
 import { createPhoneReader } from './phone-items';
 import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
@@ -169,17 +169,18 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
     status = s === 'working' || s === 'idle' || s === 'needs-attention' ? s : null;
   }
   const turn =
-    isLive !== false && identity.transcriptPath ? readRunningTurn(id, identity.transcriptPath) : null;
-  // Claude Code's own word beats the hook's file, both ways (it says `waiting`, not `busy`, at a prompt).
-  if (turn) status = 'working';
-  else if (status === 'working') status = 'idle';
+    isLive !== false && identity.transcriptPath ? await readTurnState(id, identity.transcriptPath) : null;
+  // Claude Code's own word beats the hook's file, which may have missed an event or be off.
+  if (turn?.state === 'running') status = 'working';
+  else if (turn?.state === 'waiting') status = 'needs-attention';
+  else if (turn?.state === 'none' && status === 'working') status = 'idle';
   return {
     title: identity.title || known?.firstUserMessage || id,
     project: known?.projectName || project,
     account: known?.accountIsAnchor ? '' : known?.accountLabel || proc?.accountLabel || '',
     live: isLive,
     status,
-    workingSince: status === 'working' && turn ? turn.startedAt : null,
+    workingSince: turn?.state === 'running' ? turn.startedAt : null,
     items,
     hasMore,
     expired,

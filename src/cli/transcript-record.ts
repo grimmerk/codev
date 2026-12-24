@@ -434,6 +434,8 @@ export const turnClock = (clock: TurnClock, record: unknown): TurnClock => {
   if (!at || pieces.some((p) => p.type === 'recap' || p.type === 'tool-result')) return clock;
   if (pieces.some((p) => p.type === 'said')) return { startedAt: at, byCommand: false };
   if (clock.startedAt) return clock;
+  // The caveat Claude Code writes before a command that only prints starts nothing.
+  if (r.isMeta && harnessPieces(textOf(r.message?.content))) return clock;
   const byCommand = pieces.some((p) => p.type === 'command');
   if (byCommand) return { startedAt: at, byCommand };
   // Text the harness put in (a hook, a skill) has no piece; it still starts a turn.

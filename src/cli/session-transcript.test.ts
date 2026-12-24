@@ -59,6 +59,18 @@ const assistant = (content: unknown, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+describe('the end of a turn', () => {
+  const end = (durationMs: number) => ({ type: 'system', subtype: 'turn_duration', durationMs, timestamp: AT, isSidechain: false });
+  const reply = assistant([{ type: 'text', text: 'done' }]);
+  const call = assistant([{ type: 'tool_use', id: 't', name: 'Bash', input: {} }]);
+  const ends = (...records: unknown[]) => lastMessages(records.map((r) => JSON.stringify(r)), 5).map((m) => m.turnEnd?.durationMs);
+  it('goes to the reply it ended with, not one of a later turn that said nothing', () => {
+    expect(ends(user('go'), call, reply, end(300_000))).toEqual([undefined, 300_000]);
+    expect(ends(user('go'), reply, end(300_000), call, end(2000))).toEqual([undefined, 300_000]);
+    expect(ends(user('go'), reply, call, end(2000))).toEqual([undefined, undefined]);
+  });
+});
+
 describe('messageFromRecord', () => {
   it('takes a typed prompt and an assistant text block', () => {
     expect(messageFromRecord(user('fix the billing bug'))).toEqual({

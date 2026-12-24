@@ -39,11 +39,19 @@ const oneLine = (text: string): string => {
   return t.length > 160 ? `${t.slice(0, 159)}…` : t;
 };
 
-/** The newest thing a running turn did: its last tool call, or what it said since. */
+/**
+ * The newest thing a running turn did: its last tool call or progress message.
+ * What others write into the turn meanwhile is not its step, and a reply is
+ * not one either: it stands right above. The phone page has the same rule.
+ */
 export const newestStep = (items: readonly TranscriptItem[]): string => {
-  const last = items[items.length - 1];
-  if (last?.kind === 'tool') return oneLine(`${last.name} ${last.summary}`);
-  return last?.kind === 'assistant' ? oneLine(last.text) : '';
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === 'note' || (item.kind === 'user' && item.midTurn)) continue;
+    if (item.kind === 'tool') return oneLine(`${item.name} ${item.summary}`);
+    return item.kind === 'assistant' && item.interim ? oneLine(item.text) : '';
+  }
+  return '';
 };
 
 /** Two turn ends with nothing shown between them read as one said twice: the later stays. */

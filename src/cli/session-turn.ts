@@ -95,29 +95,29 @@ export interface TurnRegistration {
   statusUpdatedAt?: number;
 }
 
-/** A turn that is running. */
-export interface RunningTurn {
-  /** Epoch ms. */
-  startedAt: number;
-}
+export type TurnState =
+  /** A turn runs, since `startedAt` (epoch ms). */
+  | { state: 'running'; startedAt: number }
+  /** Claude Code waits at a prompt. */
+  | { state: 'waiting' }
+  /** Claude Code itself says that no turn runs. */
+  | { state: 'none' }
+  /** Nothing says anything reliable. */
+  | { state: 'unknown' };
 
 /**
- * The running turn of a session, or null. `hook` is the status hook's entry
- * (`working` already checked for age), used only when no registration says.
+ * What the registrations of a session's RUNNING processes say, else the
+ * status hook's entry (`working` already checked for its age).
  */
-export const runningTurn = (
-  sessionId: string,
+export const turnState = (
   registrations: readonly TurnRegistration[],
   hook: { working: boolean; atMs: number } | null,
   turnStart: () => string | null,
-  isAlive: (pid: number) => boolean,
-): RunningTurn | null => {
+): TurnState => {
   // Two processes can hold one session (a resumed copy): the newest speaks.
-  // VS Code and Claude Desktop are not known to keep the field right.
-  const reg = registrations
-    .filter((r) => r.sessionId === sessionId && r.status && (!r.entrypoint || r.entrypoint === 'cli') && isAlive(r.pid))
-    .sort((a, b) => b.startedAt - a.startedAt)[0];
-  if (reg ? reg.status !== 'busy' : !hook?.working) return null;
+  const reg = [...registrations].filter(speaks).sort((a, b) => b.startedAt - a.startedAt)[0];
+  if (reg && reg.status !== 'busy') return { state: reg.status === 'waiting' ? 'waiting' : 'none' };
+  if (!reg && !hook?.working) return { state: 'unknown' };
   let start: string | null = null;
   try {
     start = turnStart();
@@ -125,15 +125,11 @@ export const runningTurn = (
     // the file moved: the times below still say roughly when
   }
   const at = start ? Date.parse(start) : NaN;
-  const startedAt = Number.isFinite(at) ? at : reg ? reg.statusUpdatedAt : hook?.atMs;
-  return startedAt ? { startedAt } : null;
+  // From before this process: a turn that died with the last one, without an end.
+  const known = Number.isFinite(at) && !(reg && at < reg.startedAt - 5000);
+  const startedAt = known ? at : reg ? reg.statusUpdatedAt : hook?.atMs;
+  return startedAt ? { state: 'running', startedAt } : { state: 'unknown' };
 };
 
-export const pidIsAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
+/** VS Code and Claude Desktop are not known to keep the field right. */
+const speaks = (r: TurnRegistration): boolean => !!r.status && (!r.entrypoint || r.entrypoint === 'cli');

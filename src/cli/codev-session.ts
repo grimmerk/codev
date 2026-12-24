@@ -84,7 +84,7 @@ import {
 } from './pending-loop';
 import { newestStep, turnEndLine, workingLine } from '../turn-lines';
 import { readTranscriptPage } from '../transcript-pages';
-import { createTurnStartReader, runningTurn } from './session-turn';
+import { createTurnStartReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
 import {
   cdAndResume,
@@ -1490,11 +1490,11 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             materializeForView(s.archived as ArchivedTranscript, (deps.archiveRoot ?? archiveRoot)());
           const messages = readLastMessages(file, last);
           const turn = s.live
-            ? runningTurn(s.sessionId, [s.live], null, () => createTurnStartReader()(file), () => true)
+            ? turnState([s.live], null, () => createTurnStartReader()(file))
             : null;
-          const working = turn && {
+          const working = turn?.state === 'running' && {
             since: new Date(turn.startedAt).toISOString(),
-            step: newestStep(readTranscriptPage(file, { maxItems: 1, maxBytes: 4 * 1024 * 1024 }).items),
+            step: newestStep(readTranscriptPage(file, { maxItems: 40, maxBytes: 4 * 1024 * 1024 }).items),
           };
           emit(
             {
@@ -1505,7 +1505,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
               projectPath: id.projectPath,
               transcriptPath: id.transcriptPath,
               archivePath: id.transcriptPath ? null : (s.archived?.archivePath ?? null),
-              working,
+              working: working || null,
               messages,
             },
             () => {
@@ -1523,7 +1523,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
                 out(m.text);
                 if (m.turnEnd) out(turnEndLine(m.turnEnd.durationMs, m.turnEnd.at));
               }
-              if (turn && working) {
+              if (turn?.state === 'running' && working) {
                 out('');
                 out(workingLine((deps.now ?? Date.now)() - turn.startedAt, working.step));
               }

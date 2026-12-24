@@ -349,7 +349,9 @@ export const PAGE_JS = `
     $('now').textContent = text + (w.step ? ' \\u00b7 ' + w.step : '\\u2026');
   }
   function newestStep(items) {
-    var last = items[items.length - 1];
+    var n = items.length - 1;
+    while (n >= 0 && (items[n].kind === 'note' || (items[n].kind === 'user' && items[n].midTurn))) n -= 1;
+    var last = items[n];
     if (last && last.kind === 'tools') return last.calls[last.calls.length - 1];
     return last && last.kind === 'progress' ? last.text : '';
   }
@@ -357,7 +359,8 @@ export const PAGE_JS = `
   function drawItems(items) {
     var box = $('msgs'), drawn = state.drawn, next = {};
     var els = items.map(function (i) {
-      var sig = JSON.stringify(i);
+      // The line of a turn says the date once its day is over.
+      var sig = JSON.stringify(i) + (i.kind === 'turn' ? new Date().toDateString() : '');
       var had = drawn[i.id];
       next[i.id] = had && had.sig === sig ? had : { sig: sig, el: itemEl(i) };
       return next[i.id].el;
