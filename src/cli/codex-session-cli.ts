@@ -242,12 +242,14 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
     warn();
     if (!matches.length) return fail(1, `No Codex thread matches "${query}" (see: codev session list --codex). For a Claude session with that title: codev session ${cmd} -- 'codex:…'`);
     const running = await deps.running(homes);
+    // One account that could not be read may have a thread that fits as well.
+    const mayBeAnother = listing.warnings.length > 0 && !home && !isFullSessionId(spec);
 
     if (cmd === 'show') {
       const rows = matches.map((s) => {
         const state = runningStateOf(s, running);
         // Only what `resume` would print too: not for a thread that is open, or may be.
-        const can = state.state === 'stopped' && !s.archived && s.rolloutPath && isFolder(s.project);
+        const can = !mayBeAnother && state.state === 'stopped' && !s.archived && s.rolloutPath && isFolder(s.project);
         return { ...codexSummary(s, state), resumeCommand: can ? codexResumeCommand(s) : null };
       });
       if (!pretty) {
@@ -310,8 +312,7 @@ export const runCodexSessionCli = async (argv: string[], deps: CodexCliDeps): Pr
     if (s.archived) return fail(1, `${s.sessionId} is archived in Codex. Take it out first: CODEX_HOME=${shellQuote(s.home.home)} codex unarchive ${s.sessionId}`);
     const command = codexResumeCommand(s);
     if (!command) return fail(1, `Cannot resume: "${s.sessionId}" is not a usable thread id.`);
-    // One account that could not be read may have a thread that fits as well.
-    if (listing.warnings.length && !home && !isFullSessionId(spec)) {
+    if (mayBeAnother) {
       return fail(1, `Not every Codex account could be read, so "${query}" may fit another thread too; nothing was opened. If this is the one: codev session resume '${codexAddress(s.home, s.sessionId)}'`);
     }
     if (!isFolder(s.project)) {
