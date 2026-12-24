@@ -8,6 +8,7 @@ import {
   formatAttachCommand,
   isBackgroundKind,
   VIEWER_OPEN_MS,
+  SEEN_MS,
   ViewerOpenGuard,
 } from './background-session';
 
@@ -80,16 +81,41 @@ describe('backgroundSwitchMessage', () => {
 });
 
 describe('ViewerOpenGuard', () => {
-  it('refuses a second open of one session until VIEWER_OPEN_MS passed or it was released', () => {
+  it('a process seen running ends the wait early, but never the launch', () => {
+    let now = 0;
+    const guard = new ViewerOpenGuard(() => now);
+    guard.claim('a');
+    guard.seen('a');
+    now = 3 * VIEWER_OPEN_MS;
+    expect(guard.claim('a')).toBe(false); // the launch has not answered
+    guard.launched('a');
+    now += SEEN_MS - 1;
+    expect(guard.claim('a')).toBe(false);
+    now += 1;
+    expect(guard.claim('a')).toBe(true);
+    guard.launched('a');
+    guard.seen('a');
+    now += SEEN_MS;
+    expect(guard.opening('a')).toBe(false);
+    guard.seen('b'); // never claimed: nothing to end
+    expect(guard.claim('b')).toBe(true);
+  });
+
+  it('refuses a second open while the launch runs and VIEWER_OPEN_MS after it, or until it was released', () => {
     let now = 0;
     const guard = new ViewerOpenGuard(() => now);
     expect(guard.claim('a')).toBe(true);
-    now = VIEWER_OPEN_MS - 1;
+    // A launch through a terminal's CLI is several calls, each with its own limit.
+    now = 3 * VIEWER_OPEN_MS;
     expect(guard.claim('a')).toBe(false);
     expect(guard.claim('b')).toBe(true);
-    now = VIEWER_OPEN_MS;
+    guard.launched('a');
+    now += VIEWER_OPEN_MS - 1;
+    expect(guard.claim('a')).toBe(false);
+    now += 1;
     expect(guard.claim('a')).toBe(true);
     guard.release('a');
+    guard.launched('a'); // the viewer was seen before the launch answered: nothing to wait for
     expect(guard.claim('a')).toBe(true);
   });
 });

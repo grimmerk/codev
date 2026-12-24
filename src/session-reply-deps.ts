@@ -19,6 +19,7 @@ import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildTerminalSpawn } from './terminal-spawn';
+import { drivenTerminal } from './terminals';
 import { readTtyProcs } from './tty-foreground';
 
 const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
@@ -121,6 +122,8 @@ export const createReplyDeps = (opts: {
   codevPty: opts.codevPty,
   writeCodevPty: opts.writeCodevPty,
   osascript: (script) => runOsascript(script),
+  drivenInput: async (terminal, pid) =>
+    (await drivenTerminal(terminal)?.inputFor(pid)) ?? { message: 'CodeV cannot type into that terminal.' },
   cmux: runCmux,
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,

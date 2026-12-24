@@ -89,6 +89,7 @@ CodeV is an Electron menu bar app with three main features:
 - `src/terminal-tab.tsx` — Embedded terminal component
 - `src/electron-api.d.ts` — IPC type definitions (replaces `(window as any).electronAPI`)
 - `src/epipe-fix.ts` — EPIPE crash prevention for Node 24 dev mode
+- `src/terminals/` — Terminals driven through their own CLI (Rex) behind one interface; the AppleScript ones are in `src/terminal-switch.ts`
 - `src/cli-launch.ts` — A CLI command line that arrives as the app (no `ELECTRON_RUN_AS_NODE`): it exits, and a running CodeV ignores it; `src/window-front-log.ts` logs why the window came forward (pass a reason to `showSwitcherWindow`)
 - `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
 - `src/shortcut-defaults.ts` — Every global shortcut and its default

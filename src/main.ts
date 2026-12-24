@@ -589,7 +589,7 @@ setSwitchKilledListener((message, opts) => {
   const window = getSwitcherWindow();
   if (window && window.isVisible() && !window.isMinimized()) {
     window.webContents.send('switch-notice', message);
-  } else {
+  } else if (!opts?.progress) {
     // Held for the next time the window opens (dropped after two minutes).
     pendingSwitchNotice.hold(message);
     // A script killed by its timeout reports 5–10 s after the row was
@@ -597,7 +597,7 @@ setSwitchKilledListener((message, opts) => {
     // stays as the fallback — `isSupported()` does not mean macOS lets the
     // notification through (an unsigned build, Focus, notifications off).
     if (opts?.late && Notification.isSupported()) {
-      new Notification({ title: 'Terminal script timed out', body: message, silent: true }).show();
+      new Notification({ title: 'Terminal: check the session', body: message, silent: true }).show();
     }
   }
 });

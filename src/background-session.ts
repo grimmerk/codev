@@ -23,6 +23,7 @@
  */
 import { shellQuote } from './cli/shell-quote';
 import { matchesSessionId } from './cli/session-identity-fields';
+import { isLaunchTerminal } from './launch-terminals';
 
 /** The registration `kind` of a `claude --bg` session. */
 export const BACKGROUND_KIND = 'bg';
@@ -95,15 +96,20 @@ export const formatAttachCommand = (
     ? `CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude attach ${attachId}`
     : `env -u CLAUDE_CONFIG_DIR claude attach ${attachId}`;
 
-/** The launch terminals a new tab with a command can be opened in. */
+/** The launch terminals a new tab with a command can be opened in: all but VS Code and CodeV's own Term tab. */
 export const takesAttachCommand = (terminalApp: string): boolean =>
-  ['ghostty', 'terminal', 'iterm2', 'cmux'].includes(terminalApp);
+  isLaunchTerminal(terminalApp) && terminalApp !== 'vscode' && terminalApp !== 'codev';
 
 /**
  * Looking for a background session's viewer: its tab was brought forward,
  * none runs, or one runs (or may) but its tab was not reached.
  */
-export type ViewerSwitch = 'switched' | 'none' | 'unreachable';
+export type ViewerSwitch = 'switched' | 'none' | 'unreachable' | ViewerNotShown;
+
+/** One runs in a tab the terminal knows, but could not show just now; `message` says what to do. */
+export interface ViewerNotShown {
+  message: string;
+}
 
 /**
  * How long after opening a viewer another one is refused. A tab's shell has
@@ -111,31 +117,57 @@ export type ViewerSwitch = 'switched' | 'none' | 'unreachable';
  * a second on a quiet machine, over ten on one short of memory.
  */
 export const VIEWER_OPEN_MS = 30_000;
+/** Longer than any look at the running processes takes. */
+export const SEEN_MS = 5_000;
 
 /**
  * Never two viewers from a double click: the first open of a session claims
- * it, and for VIEWER_OPEN_MS a second one is refused (by then the viewer is
- * found and switched to).
+ * it. A second one is refused while that launch runs, however long it takes,
+ * and for VIEWER_OPEN_MS after it (by then the viewer is found and switched to).
  */
 export class ViewerOpenGuard {
-  private readonly at = new Map<string, number>();
+  /** When its launch ended; null while it runs. */
+  private readonly at = new Map<string, number | null>();
+  /** Seen running while their launch had not answered yet. */
+  private readonly early = new Set<string>();
 
-  constructor(private readonly now: () => number) {}
+  constructor(
+    private readonly now: () => number,
+    private readonly holdMs = VIEWER_OPEN_MS,
+  ) {}
 
   opening(sessionId: string): boolean {
     const t = this.at.get(sessionId);
-    return t !== undefined && this.now() - t < VIEWER_OPEN_MS;
+    return t === null || (t !== undefined && this.now() - t < this.holdMs);
   }
 
-  /** True: go ahead. False: one was opened just now. */
+  /** True: go ahead, and say `launched` or `release` at the end. False: one is being opened, or was just now. */
   claim(sessionId: string): boolean {
     if (this.opening(sessionId)) return false;
-    this.at.set(sessionId, this.now());
+    this.at.set(sessionId, null);
+    this.early.delete(sessionId);
     return true;
+  }
+
+  /** The launch ended and its tab is there, or may be: the wait for its viewer begins. */
+  launched(sessionId: string): void {
+    if (this.at.get(sessionId) !== null) return;
+    this.at.set(sessionId, this.now());
+    if (this.early.delete(sessionId)) this.seen(sessionId);
+  }
+
+  /**
+   * Its process was seen: a claim is needed only by a caller that looked
+   * before that, so it ends soon and not at once. Never before its launch does.
+   */
+  seen(sessionId: string): void {
+    if (this.at.get(sessionId) === null) this.early.add(sessionId);
+    else if (this.at.has(sessionId)) this.at.set(sessionId, this.now() - this.holdMs + SEEN_MS);
   }
 
   release(sessionId: string): void {
     this.at.delete(sessionId);
+    this.early.delete(sessionId);
   }
 }
 

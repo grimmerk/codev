@@ -76,7 +76,7 @@ vi.mock('./terminal-detect', async (importOriginal) => {
 });
 
 import { attachBackgroundSession, backgroundSwitchDeps, openSession } from './claude-session-utility';
-import { type ViewerSwitch, VIEWER_OPENING_MESSAGE } from './background-session';
+import { type ViewerSwitch, VIEWER_OPEN_MS, VIEWER_OPENING_MESSAGE } from './background-session';
 import { setSwitchKilledListener } from './switch-notice';
 
 let BG = '';
@@ -189,6 +189,25 @@ describe('openSession on a background session', () => {
     expect(copied).toEqual([]);
   });
 
+  it('half a minute after a launch ended, however it ended, the next click may open one', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    try {
+      for (const result of [async () => undefined, async () => Promise.reject(Object.assign(new Error('killed'), { killed: true }))]) {
+        launches = [];
+        launchResult = result;
+        now += 10 * VIEWER_OPEN_MS;
+        clock.mockReturnValue(now);
+        await open();
+        clock.mockReturnValue(now + VIEWER_OPEN_MS);
+        await open();
+        expect(launches).toHaveLength(2);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('⌘↩ right after ↩ does not open a second one either', async () => {
     await open();
     const r = await attachBackgroundSession(BG, PID_BG, 'ghostty', 'tab');
@@ -211,6 +230,14 @@ describe('openSession on a background session', () => {
     expect(launches).toEqual([]);
     expect(copied).toEqual([attach()]);
     expect(notices[0]).toMatch(/nothing was switched.*clipboard/);
+  });
+
+  it('a viewer in a terminal that could not show it now: its own message, no second viewer', async () => {
+    viewerAnswer = { message: 'Open Rex and try again.' };
+    await open();
+    expect(launches).toEqual([]);
+    expect(copied).toEqual([]);
+    expect(notices).toEqual(['Open Rex and try again.']);
   });
 
   it('a launch that failed: copies and says so, and the next click may try again', async () => {
