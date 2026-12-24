@@ -4,10 +4,11 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ calls: [] as string[], on: {} as Record<string, () => void>, visible: false, focused: false }));
+const h = vi.hoisted(() => ({ calls: [] as string[], on: {} as Record<string, () => void>, visible: false, focused: false, options: {} as Record<string, unknown> }));
 
 vi.mock('electron', () => {
   class BrowserWindow {
+    constructor(options: Record<string, unknown>) { h.options = options; }
     webContents = { send: () => undefined, on: (e: string, f: () => void) => { h.on[e] = f; } };
     isDestroyed = () => false;
     isVisible = () => h.visible;
@@ -50,6 +51,10 @@ beforeEach(async () => {
   pill.setEnabled(true);
   await pill.setRequests([view()]);
   h.calls.length = 0;
+});
+
+it('the pill can be closed: a window that refuses cancels every quit of the app (Electron)', () => {
+  expect(h.options.closable).not.toBe(false);
 });
 
 describe('the pill and the keyboard', () => {

@@ -334,7 +334,8 @@ export class NotchPill {
       movable: false,
       minimizable: false,
       maximizable: false,
-      closable: false,
+      // Never `closable: false`: Electron cancels every quit (and update) of the
+      // app at a window that refuses to close. ⌘W is stopped below.
       fullscreenable: false,
       focusable: false,
       skipTaskbar: true,
