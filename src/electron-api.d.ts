@@ -543,6 +543,11 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /** What `deliverReply` would answer now; nothing is typed, sent or started. */
+  previewReply: (
+    target: import('./session-reply').ReplyTarget,
+    text: string,
+  ) => Promise<import('./session-reply').ReplyResult>;
   /**
    * Conversation view: the commits memsaga made for this session (its
    * `Session:` line), newest first. Null: memsaga's data repository is not

@@ -32,6 +32,8 @@ export interface CreateRowActionsContext {
   >;
   /** Opens a reply box for the row: under it, or the side panel's. */
   replyHere: (target: IdentityTarget) => void;
+  /** Begins "Reply to several" with this session, or adds it. */
+  replyToSeveral: (target: IdentityTarget) => void;
   backgroundMenuItemsRef: MutableRefObject<
     (target: IdentityTarget) => MenuItem[]
   >;
@@ -69,6 +71,7 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
     fetchClaudeSessions,
     quickReplyMenuItemsRef,
     replyHere,
+    replyToSeveral,
     backgroundMenuItemsRef,
     showSessionRef,
     displayedSessions,
@@ -137,7 +140,10 @@ export const createRowActions = (ctx: CreateRowActionsContext) => {
   quickReplyMenuItemsRef.current = (target: IdentityTarget): MenuItem[] =>
     target.expired
       ? []
-      : [{ kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) }];
+      : [
+          { kind: 'action', label: 'Reply here', hint: 'r / ⌥R', run: () => replyHere(target) },
+          { kind: 'action', label: 'Reply to several…', hint: '⌥X', run: () => replyToSeveral(target) },
+        ];
   backgroundMenuItemsRef.current = (target: IdentityTarget): MenuItem[] => {
     const bg = (liveReport?.live ?? []).find(
       (p) => p.background && p.sessionId === target.sessionId,

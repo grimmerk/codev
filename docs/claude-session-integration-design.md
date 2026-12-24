@@ -614,6 +614,22 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 | Terminal.app ✅ | `ps` + tty | Same order rule as iTerm2 | AppleScript: new tab/window + execute | No restriction |
 | Custom | — | — | User command template / clipboard | — |
 
+### One reply to several sessions
+
+`src/multi-reply/`: `multi-reply.ts` (pure), `use-multi-reply.ts` (state), `MultiReplyBar.tsx`.
+
+```
+ write ─► Review ─► one line per session ─► Send to N ─► one result per session
+```
+
+- **One way to send.** Every text goes through `deliverReply` (`src/session-reply.ts`), one session after another: two pastes at once would share the terminal app's scripting. Its checks run again for each at that moment.
+- **The review asks the same code.** `previewReply` is the same function, stopped before its first write; it types, sends and starts nothing. What only the terminal app can say (no tab has that tty) shows in the result.
+- **A question is answered per session.** A line that needs confirming starts unticked, and its tick confirms exactly the state shown (`confirmKey`). If that changed, the session gets nothing and its result says so.
+- **A session at a prompt never gets it.** The confirmation names the state, not the prompt; with others sent first minutes may pass, and the text could answer a different one.
+- **Sending has its own key, `⌘↩`, and the bar never takes the focus.** The review comes back a moment later, when the person may be typing elsewhere: a focused button would take the next Space.
+- **A changed text or receiver ends the review.** `Send to N` exists only for the text and the sessions on screen.
+- **No second delivery.** `ReplyResult.maybeDelivered` marks a failure after which the text may be there (pasted without its Enter, handed over and not seen, a write that did not answer). Such a session is `?` and leaves the receivers; only those marked not sent are offered again. A resume says "resuming", not "sent": CodeV opened the tab, and Claude Code may still refuse there. The text is kept unless everybody has it.
+
 ### Same-CWD Session Matching
 
 When multiple sessions share the same project path, there are two separate concerns: **detection** (purple dot on correct item) and **switch** (jumping to correct tab).

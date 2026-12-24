@@ -13,7 +13,7 @@ import type { Checklist } from '../list-checklist';
 import type { MemberLoop } from '../member-loops';
 import type { RowDensity } from '../row-density';
 import type { useSessionIdentityUi } from '../session-identity-ui';
-import type { LiveRowInfo } from '../session-list-view';
+import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPreviewSettings } from '../session-preview';
 import type { ParsedQuery } from '../session-search';
@@ -36,6 +36,8 @@ export interface SessionRowContext {
   ) => void;
   checklist: Checklist<SessionListMember> | null;
   toggleMemberTick: (id: string) => void;
+  /** Set while "Reply to several" is on: its box replaces the reopen box. */
+  multiReply?: { has: (sessionId: string) => boolean; toggle: (session: ListViewSession) => void };
   isFullTextSearch: boolean;
   fullTextMatches: Record<string, FullTextSessionMatch>;
   expandedIndex: number;

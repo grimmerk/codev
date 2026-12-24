@@ -1,0 +1,164 @@
+/**
+ * One reply to several sessions: the person ticks sessions, types once, and
+ * each gets the text as their own words. Pure parts; the state is in
+ * use-multi-reply.ts, the bar in MultiReplyBar.tsx.
+ *
+ * ```
+ *  write ─► Review ─► one line per session ─► Send to N ─► one result per session
+ *           (preview)  will send · asks · cannot            sent · resuming · check it · not sent
+ * ```
+ *
+ * There is no second way to send: every text goes through `deliverReply`
+ * (session-reply.ts), one session after another, and its own checks run again
+ * for each at that moment. The review asks the same function what it would
+ * say, so a question (busy, not running) is seen for all sessions at once,
+ * before anything is typed anywhere.
+ */
+import { confirmExtra } from '../reply-sender';
+import { isExpiredRow } from '../session-expired';
+import type { ListViewSession } from '../session-list-view';
+import type { ReplyResult } from '../session-reply';
+
+export interface Receiver {
+  sessionId: string;
+  project: string;
+  accountLabel?: string;
+  title: string;
+}
+
+/** Who a row stands for; null for one that cannot get a reply. */
+export const receiverOfRow = (
+  s: ListViewSession | null | undefined,
+  titles: Record<string, string>,
+  expired: Record<string, true>,
+): Receiver | null =>
+  !s || s.__liveOrphan || !s.sessionId || isExpiredRow(s, expired)
+    ? null
+    : {
+        sessionId: s.sessionId,
+        project: s.project || '',
+        accountLabel: s.accountLabel ?? s.__listMember?.accountLabel,
+        title: titles[s.sessionId] || s.__listMember?.title || s.firstUserMessage || s.projectName || s.sessionId.slice(0, 8),
+      };
+
+/**
+ * What tells a receiver from the others: `/branch` copies share a title, so
+ * one whose title is not unique also shows its folder and the start of its id.
+ */
+export const receiverLabel = (r: Receiver, all: readonly Receiver[]): string =>
+  all.some((x) => x.sessionId !== r.sessionId && x.title === r.title)
+    ? `${r.title} · ${r.project.split('/').filter(Boolean).pop() ?? ''} · ${r.sessionId.slice(0, 8)}`
+    : r.title;
+
+/** What ⌥X does to the highlighted row: the mode that is on decides. */
+export const tickAction = (on: { multiReply: boolean; checklist: boolean }): 'receiver' | 'member' | 'start' =>
+  on.multiReply ? 'receiver' : on.checklist ? 'member' : 'start';
+
+export type ConfirmExtra = { confirmBusy: string } | { resumeIfNotRunning: true };
+
+/**
+ * What the review says about one session:
+ * - `ready`: it gets the text;
+ * - `ask`: only if the person ticks it (it is busy, or has to be resumed in
+ *   a new tab);
+ * - `no`: it does not get it, `message` says why.
+ */
+export interface PlanLine {
+  receiver: Receiver;
+  kind: 'ready' | 'ask' | 'no';
+  message: string;
+  /** Sent along: confirms exactly the state the person saw. */
+  extra?: ConfirmExtra;
+  ticked: boolean;
+}
+
+/** One session's line from what `previewReply` answered for it. */
+export const planLine = (receiver: Receiver, answer: ReplyResult): PlanLine => {
+  if (answer.ok) return { receiver, kind: 'ready', message: answer.message, ticked: true };
+  if (answer.via === 'confirm-busy' && answer.confirmKey?.split('+').includes('needs-attention')) {
+    // The confirmation names the state, not the prompt. With others sent
+    // first, minutes may pass, and the text could answer another prompt.
+    return { receiver, kind: 'no', message: 'It waits for an answer, maybe at a permission prompt: answer it there first.', ticked: false };
+  }
+  if (answer.via === 'confirm-busy' || answer.via === 'confirm-resume') {
+    return { receiver, kind: 'ask', message: answer.message, extra: confirmExtra(answer), ticked: false };
+  }
+  return { receiver, kind: 'no', message: answer.message, ticked: false };
+};
+
+/**
+ * What happened to one session's text:
+ * - `sent`;
+ * - `resuming`: a tab that resumes it with the text was opened; whether
+ *   Claude Code took it shows there;
+ * - `unsure`: it may be there already (pasted but not submitted, or handed
+ *   over and not seen). Offering it again could deliver it twice;
+ * - `not-sent`: nothing reached the session.
+ */
+export interface ResultLine {
+  receiver: Receiver;
+  kind: 'sent' | 'resuming' | 'unsure' | 'not-sent';
+  message: string;
+}
+
+export const resultLine = (receiver: Receiver, r: ReplyResult | null): ResultLine => {
+  if (r?.ok) return { receiver, kind: r.via.startsWith('resume:') ? 'resuming' : 'sent', message: r.message };
+  // The request itself failed: the text may have gone in before that.
+  if (!r) return { receiver, kind: 'unsure', message: 'No answer from CodeV; check the session before sending again.' };
+  return { receiver, kind: r.maybeDelivered ? 'unsure' : 'not-sent', message: r.message };
+};
+
+/**
+ * Send to the ticked lines, one after another: two pastes at once would share
+ * the terminal app's scripting, and a session that is resumed takes the front.
+ * `onResult` gets each answer as it comes. `stopped` is read before each
+ * session; those not reached are reported as not sent.
+ */
+export const sendToAll = async (
+  lines: readonly PlanLine[],
+  deliver: (r: Receiver, extra: ConfirmExtra | undefined) => Promise<ReplyResult>,
+  onResult: (line: ResultLine) => void,
+  stopped: () => boolean = () => false,
+): Promise<void> => {
+  for (const line of lines) {
+    if (!line.ticked || line.kind === 'no') continue;
+    if (stopped()) {
+      onResult({ receiver: line.receiver, kind: 'not-sent', message: 'Stopped before this one.' });
+      continue;
+    }
+    const answer = await deliver(line.receiver, line.extra).catch((): null => null);
+    onResult(resultLine(line.receiver, answer));
+  }
+};
+
+/** Whom a next try is for: only those the text surely did not reach. */
+export const leftAfter = (receivers: readonly Receiver[], results: readonly ResultLine[]): Receiver[] => {
+  const settled = new Set(results.filter((r) => r.kind !== 'not-sent').map((r) => r.receiver.sessionId));
+  return receivers.filter((r) => !settled.has(r.sessionId));
+};
+
+const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** The line over the review. */
+export const planSummary = (lines: readonly PlanLine[]): string =>
+  [
+    `${lines.filter((l) => l.kind === 'ready').length} of ${count(lines.length, 'session')} can take it now`,
+    lines.some((l) => l.kind === 'ask') ? `${lines.filter((l) => l.kind === 'ask').length} only if you tick them` : '',
+    lines.some((l) => l.kind === 'no') ? `${lines.filter((l) => l.kind === 'no').length} do not get it` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+/** The line over the results. */
+export const resultSummary = (results: readonly ResultLine[], total: number): string => {
+  const n = (k: ResultLine['kind']) => results.filter((r) => r.kind === k).length;
+  return [
+    `Sent to ${n('sent')} of ${total}`,
+    n('resuming') ? `${n('resuming')} resuming in a new tab` : '',
+    n('unsure') ? `${n('unsure')} to check yourself` : '',
+    n('not-sent') ? `${n('not-sent')} not sent` : '',
+    results.length < total ? 'sending…' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};

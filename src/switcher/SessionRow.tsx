@@ -8,6 +8,7 @@
  * unchanged; what it used to close over arrives as one typed parameter.
  */
 import { FullTextMatchLines } from '../search-result-card';
+import { isExpiredRow } from '../session-expired';
 import { identityTargetOf } from '../session-identity-ui';
 import type { ListViewSession } from '../session-list-view';
 import { RADIUS, SURFACE } from '../ui-tokens';
@@ -49,6 +50,7 @@ export const SessionRow = (props: SessionRowProps) => {
     hoverSelectRow,
     checklist,
     toggleMemberTick,
+    multiReply,
     isFullTextSearch,
     fullTextMatches,
     expandedIndex,
@@ -64,6 +66,8 @@ export const SessionRow = (props: SessionRowProps) => {
         // ⌘-click: a Claude Desktop row resumes in the terminal (#167).
         if (e.metaKey) openSessionRowModified(session, 'click');
         else if (selectRowForPanel && e.detail < 2) selectRowForPanel(index);
+        // While sessions are being picked, a click picks.
+        else if (multiReply) multiReply.toggle(session);
         else openSessionRowByClick(session);
       }}
       style={{
@@ -89,7 +93,28 @@ export const SessionRow = (props: SessionRowProps) => {
           takes the click itself (not a <label>, whose click
           focuses its input): ↑↓ and ⌥X need the focus to stay in
           the search box. */}
-      {checklist && checklist.tickableIds.size > 0 && (
+      {multiReply && (
+        <span
+          data-row-pick
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation();
+            multiReply.toggle(session);
+          }}
+          style={ROW_TICK_STYLE}
+        >
+          <input
+            type="checkbox"
+            tabIndex={-1}
+            aria-label={`Reply to ${customTitles[session.sessionId] || session.__listMember?.title || session.projectName}`}
+            checked={multiReply.has(session.sessionId)}
+            disabled={!!session.__liveOrphan || isExpiredRow(session, expiredSessions)}
+            readOnly
+            style={{ margin: 0, pointerEvents: 'none' }}
+          />
+        </span>
+      )}
+      {!multiReply && checklist && checklist.tickableIds.size > 0 && (
         checklist.tickableIds.has(session.sessionId) ? (
           <span
             data-row-tick

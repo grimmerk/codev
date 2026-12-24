@@ -109,6 +109,12 @@ export interface ReplyResult {
   confirmKey?: string;
   /** With `background*`: the process to attach (`attachBackgroundSession`). */
   pid?: number;
+  /**
+   * Not `ok`, but some of the text may have reached the session: it was
+   * pasted without its Enter, or handed over and not seen to arrive. Sending
+   * the same text again could deliver it twice.
+   */
+  maybeDelivered?: true;
 }
 
 /** What the transcript says about the last turn; see `isIdleBacked`. */
@@ -627,6 +633,7 @@ const sendBackground = async (
     message:
       `Sent through a hidden claude --resume, but delivery was not confirmed: its transcript did not show the message (CodeV waits up to ${HIDDEN_SEND_TIMEOUT_MS / 1000} s, less if Claude Code exits first). Check the session before sending again — a second send could arrive twice.`,
     pid,
+    maybeDelivered: true,
   };
 };
 
@@ -676,11 +683,28 @@ export const deliverReply = async (
   }
 };
 
+/** What `previewReply` answers for a session that can take the text as it is now. */
+const READY = 'ready';
+
+/**
+ * What `deliverReply` would answer now, with nothing typed, sent or started:
+ * `ok` when the text would go out, otherwise the same question or refusal.
+ * It is the same code up to the first write. What only the terminal app can
+ * say (no tab has that tty, this Ghostty names no ttys) shows in the delivery,
+ * which looks at everything again. Never throws.
+ */
+export const previewReply = (
+  target: ReplyTarget,
+  text: string,
+  deps: ReplyDeps | null = configured,
+): Promise<ReplyResult> => deliverNow({ ...target, resumeIfNotRunning: false }, text, deps, true);
+
 /** One delivery, from looking up the process to the Enter. Never throws. */
 const deliverNow = async (
   target: ReplyTarget,
   text: string,
   deps: ReplyDeps | null,
+  preview = false,
 ): Promise<ReplyResult> => {
   if (!deps) return { ok: false, via: 'error', message: 'Reply delivery is not set up in this process.' };
   const checked = checkReplyText(text);
@@ -690,6 +714,8 @@ const deliverNow = async (
     return { ok: false, via: 'error', message: 'Not a session id.' };
   }
   const command = !!target.confirmCommands && isCommandText(body);
+  /** A write was started and not reported as missed: a failure from here on may have left text behind. */
+  let writing = false;
   try {
     let procs: LiveSession[];
     try {
@@ -708,6 +734,9 @@ const deliverNow = async (
         .catch(() => true);
       if (!found) {
         return { ok: false, via: 'expired', message: EXPIRED_REPLY_MESSAGE };
+      }
+      if (preview && !target.project) {
+        return { ok: false, via: 'error', message: 'Cannot resume: the session has no project path.' };
       }
       if (!target.resumeIfNotRunning) {
         return {
@@ -755,7 +784,11 @@ const deliverNow = async (
       plan = planLiveReply({ ...facts, terminal: await deps.terminalOf(plan.pid) });
     }
     if (plan.kind === 'refuse') return plan.result;
+    if (preview && plan.kind === 'send-background') {
+      return { ok: true, via: READY, message: 'Handed over as its next turn; takes several seconds.' };
+    }
     if (plan.kind === 'send-background') {
+      writing = true;
       return await sendBackground(deps, target, body, procs, plan.pid, readState, command);
     }
     if (plan.kind !== 'send') return { ok: false, via: 'error', message: 'Could not decide where to send.' };
@@ -787,8 +820,23 @@ const deliverNow = async (
     const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
       const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
       if (hands) return { ok: false, via: 'not-foreground', message: hands };
-      return need ? refuseUnconfirmed(need, 'The session changed just before sending. ') : null;
+      if (need) return refuseUnconfirmed(need, 'The session changed just before sending. ');
+      writing = true;
+      return null;
     };
+    if (app === 'cmux' && (body.includes('\n') || body.includes('\\'))) {
+      return {
+        ok: false,
+        via: 'unsupported',
+        message: 'cmux takes one line without backslashes (its send command turns \\n, \\r and \\t into keys).',
+      };
+    }
+    if (preview) {
+      const hands = await notForeground();
+      return hands
+        ? { ok: false, via: 'not-foreground', message: hands }
+        : { ok: true, via: READY, message: `Idle in ${APP_NAME[app]}.` };
+    }
     /**
      * The text is in the prompt but not submitted: say so, or a second send
      * would submit both texts together.
@@ -797,6 +845,7 @@ const deliverNow = async (
       ok: false,
       via: 'pasted-not-sent',
       message: `The text was pasted but Enter was not pressed (${why}) — check the tab before sending again.`,
+      maybeDelivered: true,
     });
     /** The last look between the paste and the Enter: why the Enter must not follow, or null. */
     const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
@@ -812,6 +861,7 @@ const deliverNow = async (
           ok: false,
           via: 'not-foreground',
           message: `The text was pasted but Enter was NOT pressed: the terminal changed hands in between. ${hands.replace(/;? ?nothing was sent\.$/, '.')}`,
+          maybeDelivered: true,
         };
       }
       return changed ? pastedNotSent(changed) : null;
@@ -843,13 +893,6 @@ const deliverNow = async (
         return sentNow();
       }
       case 'cmux': {
-        if (body.includes('\n') || body.includes('\\')) {
-          return {
-            ok: false,
-            via: 'unsupported',
-            message: 'cmux takes one line without backslashes (its send command turns \\n, \\r and \\t into keys).',
-          };
-        }
         const surface = findCmuxSurfaceByTty(await deps.cmux(['tree', '--all']), tty);
         if (!surface) return { ok: false, via: 'not-found', message: `No cmux surface has ${tty}; nothing was sent.` };
         const where = ['--workspace', surface.workspace, '--surface', surface.surface];
@@ -904,6 +947,11 @@ const deliverNow = async (
       }
     }
   } catch (err) {
-    return { ok: false, via: 'error', message: `Sending failed: ${(err as Error)?.message ?? String(err)}` };
+    return {
+      ok: false,
+      via: 'error',
+      message: `Sending failed: ${(err as Error)?.message ?? String(err)}`,
+      ...(writing ? { maybeDelivered: true as const } : {}),
+    };
   }
 };

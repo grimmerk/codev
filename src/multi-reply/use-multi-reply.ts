@@ -1,0 +1,153 @@
+/**
+ * The state of "Reply to several" (multi-reply.ts). It lives in the Sessions
+ * tab, not in the bar, so a window that hides while texts are on their way
+ * still shows every result afterwards.
+ */
+import { useRef, useState } from 'react';
+
+import type { ReplyResult, ReplyTarget } from '../session-reply';
+import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sendToAll } from './multi-reply';
+
+export type MultiReplyPhase =
+  | { name: 'write' }
+  | { name: 'checking' }
+  | { name: 'review'; lines: PlanLine[] }
+  | { name: 'sending' };
+
+/** What came of the last send. It stays on screen until the next review. */
+export interface MultiReplyOutcome {
+  results: ResultLine[];
+  total: number;
+}
+
+export interface MultiReplyApi {
+  preview: (target: ReplyTarget, text: string) => Promise<ReplyResult>;
+  deliver: (target: ReplyTarget, text: string) => Promise<ReplyResult>;
+}
+
+const targetOf = (r: Receiver): ReplyTarget => ({
+  sessionId: r.sessionId,
+  project: r.project,
+  accountLabel: r.accountLabel,
+});
+
+export const useMultiReply = (api: MultiReplyApi) => {
+  const [active, setActive] = useState(false);
+  const [receivers, setReceivers] = useState<Receiver[]>([]);
+  const [text, setTextState] = useState('');
+  const [phase, setPhase] = useState<MultiReplyPhase>({ name: 'write' });
+  const [outcome, setOutcome] = useState<MultiReplyOutcome | null>(null);
+  // Which review or send is the current one: an answer for an older one is dropped.
+  const run = useRef(0);
+  const stop = useRef(false);
+
+  /** The review was for this text and these sessions; any change ends it. */
+  const backToWriting = () => {
+    run.current += 1;
+    setPhase({ name: 'write' });
+  };
+  const sending = phase.name === 'sending';
+
+  const start = (r?: Receiver) => {
+    setActive(true);
+    if (r && !receivers.some((x) => x.sessionId === r.sessionId)) toggle(r);
+  };
+  const toggle = (r: Receiver) => {
+    // Who gets the text cannot change while it is going out.
+    if (sending) return;
+    setReceivers((list) =>
+      list.some((x) => x.sessionId === r.sessionId) ? list.filter((x) => x.sessionId !== r.sessionId) : [...list, r],
+    );
+    backToWriting();
+  };
+  /** Leaves; the text stays for the next time, the receivers do not. */
+  const close = () => {
+    if (sending) return;
+    setActive(false);
+    setReceivers([]);
+    setOutcome(null);
+    backToWriting();
+  };
+  const setText = (t: string) => {
+    if (sending) return;
+    setTextState(t);
+    if (phase.name !== 'write') backToWriting();
+  };
+
+  const review = async () => {
+    if (sending || !receivers.length || !text.trim()) return;
+    const mine = ++run.current;
+    setPhase({ name: 'checking' });
+    setOutcome(null);
+    const lines = await Promise.all(
+      receivers.map((r) =>
+        api
+          .preview(targetOf(r), text)
+          .catch((): ReplyResult => ({ ok: false, via: 'error', message: 'CodeV could not check this session.' }))
+          .then((answer) => planLine(r, answer)),
+      ),
+    );
+    if (run.current === mine) setPhase({ name: 'review', lines });
+  };
+  const tick = (sessionId: string) =>
+    setPhase((p) =>
+      p.name === 'review'
+        ? {
+            ...p,
+            lines: p.lines.map((l) =>
+              l.receiver.sessionId === sessionId && l.kind !== 'no' ? { ...l, ticked: !l.ticked } : l,
+            ),
+          }
+        : p,
+    );
+
+  const send = async () => {
+    if (phase.name !== 'review') return;
+    const { lines } = phase;
+    const total = lines.filter((l) => l.ticked).length;
+    if (!total) return;
+    run.current += 1;
+    stop.current = false;
+    const results: ResultLine[] = [];
+    setPhase({ name: 'sending' });
+    setOutcome({ results: [], total });
+    await sendToAll(
+      lines,
+      (r, extra) => api.deliver({ ...targetOf(r), ...extra }, text),
+      (line) => {
+        results.push(line);
+        setOutcome({ results: [...results], total });
+      },
+      () => stop.current,
+    );
+    setReceivers(leftAfter(receivers, results));
+    // Everybody has it. In every other case it may be needed again.
+    if (results.length === receivers.length && results.every((r) => r.kind === 'sent')) setTextState('');
+    setPhase({ name: 'write' });
+  };
+
+  return {
+    active,
+    receivers,
+    text,
+    phase,
+    outcome,
+    has: (sessionId: string) => receivers.some((r) => r.sessionId === sessionId),
+    start,
+    toggle,
+    close,
+    setText,
+    review,
+    tick,
+    send,
+    /** Finish the session in hand, then no further one. */
+    stopSending: () => {
+      stop.current = true;
+    },
+    backToWriting: () => {
+      if (!sending) backToWriting();
+    },
+  };
+};
+
+export type MultiReply = ReturnType<typeof useMultiReply>;

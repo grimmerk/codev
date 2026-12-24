@@ -86,6 +86,7 @@ export interface CommandActions {
   archiveNow: () => void;
   reloadSessions: () => void;
   toggleSidePanel: () => void;
+  replyToSeveral: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -276,6 +277,14 @@ export const COMMANDS: CommandDef[] = [
     keywords: ['side', 'panel', 'preview', 'split'],
     shortcut: '⇧⌘P',
     run: ({ actions }) => actions.toggleSidePanel(),
+  },
+  {
+    id: 'session.reply-several',
+    title: 'Reply to several sessions…',
+    description: 'Tick sessions, type once: each gets the text as your own words',
+    keywords: ['broadcast', 'send', 'all', 'many', 'multiple', 'message'],
+    shortcut: '⌥X',
+    run: ({ actions }) => actions.replyToSeveral(),
   },
   {
     id: 'session.details',

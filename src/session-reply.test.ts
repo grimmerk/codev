@@ -19,6 +19,7 @@ import {
   deliverReply,
   isIdleBacked,
   planLiveReply,
+  previewReply,
   ReplyDeps,
 } from './session-reply';
 
@@ -577,6 +578,63 @@ describe('deliverReply', () => {
       },
     };
   };
+
+  it('previewReply says what deliverReply would, and does nothing', async () => {
+    for (const { over } of ways) {
+      const deps = fakeDeps(over);
+      expect(await previewReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true, via: 'ready' });
+      expect(deps.calls).toEqual([]);
+      for (const status of ['working', 'needs-attention', 'unknown']) {
+        const busy = fakeDeps({ ...over, ...statuses(status) });
+        const preview = await previewReply({ sessionId: SID }, 'hi', busy);
+        expect(preview).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: status });
+        expect(busy.calls).toEqual([]);
+        expect(await deliverReply({ sessionId: SID }, 'hi', busy)).toEqual(preview);
+      }
+      const shell = fakeDeps({ ...over, ttyProcs: async () => [{ pid: 100, stat: 'Ss+', tpgid: 100, pgid: 100, comm: '-zsh' }] });
+      expect(await previewReply({ sessionId: SID }, 'hi', shell)).toMatchObject({ ok: false, via: 'not-foreground' });
+      expect(shell.calls).toEqual([]);
+    }
+    // Not running: the question, never a resume, whatever the caller says.
+    const stopped = fakeDeps({ liveProcesses: async () => [] });
+    expect(
+      await previewReply({ sessionId: SID, project: '/p', resumeIfNotRunning: true }, 'hi', stopped),
+    ).toMatchObject({ ok: false, via: 'confirm-resume' });
+    expect(stopped.calls).toEqual([]);
+    expect(await previewReply({ sessionId: SID }, 'hi', stopped)).toMatchObject({ via: 'error', message: expect.stringMatching(/no project path/) });
+    // What cmux cannot take is known before, not after, the person says yes.
+    const cmux = fakeDeps({ terminalOf: async () => 'cmux' });
+    expect(await previewReply({ sessionId: SID }, 'one\ntwo', cmux)).toMatchObject({ ok: false, via: 'unsupported' });
+    // A background session: said, not handed over.
+    let handed = 0;
+    const bg = fakeDeps({
+      liveProcesses: async () => [proc({ background: true })],
+      sendToBackground: async () => {
+        handed++;
+        return { kind: 'sent', afterMs: 1 };
+      },
+    });
+    expect(await previewReply({ sessionId: SID }, 'hi', bg)).toMatchObject({ ok: true, via: 'ready' });
+    expect(handed).toBe(0);
+  });
+
+  it('marks a failure after which the text may be there, and only that', async () => {
+    const isPaste = (s: string) => s.includes('input text') || s.includes('newline no');
+    const cases: [Partial<ReplyDeps>, true | undefined][] = [
+      [{ osascript: async (s) => (isPaste(s) ? 'pasted' : 'not found') }, true],
+      [{ osascript: async () => Promise.reject(new Error('timed out')) }, true],
+      [{ osascript: async () => 'not found' }, undefined],
+      [{ liveProcesses: async () => Promise.reject(new Error('ps')) }, undefined],
+      [statuses('idle', 'needs-attention'), undefined],
+      [statuses('idle', 'idle', 'working'), true],
+      [{ liveProcesses: async () => [proc({ background: true })], sendToBackground: async () => Promise.reject(new Error('x')) }, true],
+    ];
+    for (const [over, maybe] of cases) {
+      const r = await deliverReply({ sessionId: SID }, 'hi', fakeDeps(over));
+      expect(r.ok).toBe(false);
+      expect(r.maybeDelivered).toBe(maybe);
+    }
+  });
 
   it('types nothing when a permission prompt opens between the checks and the paste', async () => {
     for (const { over } of ways) {

@@ -3551,7 +3551,7 @@ export const resumeSessionWithPrompt = async (
   terminalApp: string,
   terminalMode: string,
   runInCodev?: (command: string) => Promise<boolean>,
-): Promise<{ ok: boolean; via: string; message: string }> => {
+): Promise<{ ok: boolean; via: string; message: string; maybeDelivered?: true }> => {
   const via = `resume:${terminalApp}`;
   if (!projectPath || !isSafeLaunchPath(projectPath) || !fs.existsSync(projectPath)) {
     return { ok: false, via: 'error', message: 'Cannot resume: the project directory is missing.' };
@@ -3606,7 +3606,8 @@ export const resumeSessionWithPrompt = async (
     }
   } catch (err) {
     cleanup();
-    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}` };
+    // The tab may have opened all the same, and read the file before it was removed.
+    return { ok: false, via, message: `Could not open the terminal: ${(err as Error)?.message ?? String(err)}`, maybeDelivered: true };
   }
   return { ok: true, via, message: `Resuming in ${terminalApp} with your message as its first prompt.` };
 };

@@ -54,6 +54,9 @@ import {
 } from './terminal-badge';
 import { sessionsEmptyMessage } from './sessions-empty-state';
 import { CommandPalette } from './command-palette-ui';
+import { receiverOfRow } from './multi-reply/multi-reply';
+import { MultiReplyBar } from './multi-reply/MultiReplyBar';
+import { useMultiReply } from './multi-reply/use-multi-reply';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
 import { createLatestGate } from './latest-gate';
@@ -810,6 +813,26 @@ function SwitcherApp() {
   useEffect(() => {
     if (sessionPanel.visible) setQuickReply(null);
   }, [sessionPanel.visible]);
+  // "Reply to several" (src/multi-reply): off until ⌥X, the menu or the palette.
+  const multiReply = useMultiReply({
+    preview: (target, text) => window.electronAPI.previewReply(target, text),
+    deliver: (target, text) => window.electronAPI.deliverReply(target, text),
+  });
+  const receiverOf = (s: ListViewSession | null | undefined) => receiverOfRow(s, customTitles, expiredSessions);
+  const startMultiReply = (s?: ListViewSession | null) => {
+    setQuickReply(null);
+    multiReply.start(receiverOf(s) ?? undefined);
+  };
+  const multiReplyRows = multiReply.active
+    ? {
+        has: multiReply.has,
+        toggle: (s: ListViewSession) => {
+          const r = receiverOf(s);
+          if (r) multiReply.toggle(r);
+        },
+        leave: multiReply.close,
+      }
+    : undefined;
   // Width the in-box chips need (see the search box): `by match` while
   // searching, `save list…` while a scope or a search is on.
   const searchBoxPadRight =
@@ -1201,6 +1224,8 @@ function SwitcherApp() {
       fetchClaudeSessions,
       quickReplyMenuItemsRef,
       replyHere,
+      // The row may be a pin or a list member that `allSessions` does not hold.
+      replyToSeveral: (t) => startMultiReply(displayedSessions.find((s) => sessionRowKey(s) === t.rowKey) ?? displayedSessions.find((s) => s.sessionId === t.sessionId)),
       backgroundMenuItemsRef,
       showSessionRef,
       displayedSessions,
@@ -1283,6 +1308,7 @@ function SwitcherApp() {
     flashBanner,
     setSearchHelpOpen,
     toggleSidePanel: sessionPanel.toggleFromPalette,
+    replyToSeveral: () => startMultiReply(paletteSession),
   });
 
   const rowContext: SessionRowContext = {
@@ -1298,6 +1324,7 @@ function SwitcherApp() {
     hoverSelectRow: sessionPanel.visible ? () => undefined : hoverSelectRow,
     checklist,
     toggleMemberTick,
+    multiReply: multiReplyRows,
     isFullTextSearch,
     fullTextMatches,
     expandedIndex,
@@ -1377,6 +1404,8 @@ function SwitcherApp() {
     sessionPanel,
     checklist,
     toggleMemberTick,
+    multiReply: multiReplyRows,
+    startMultiReply,
     quickReply,
     setSessionSearchValue,
     sessionSearchRef2,
@@ -1752,6 +1781,9 @@ function SwitcherApp() {
             />
           )}
           </div>
+          {multiReply.active && (
+            <MultiReplyBar multi={multiReply} showAccounts={isMultiAccountUI} focusList={refocusRespectingLayers} />
+          )}
           {/* Always-visible fold bar (outside the scroll area) while minors
               are expanded — collapsing never depends on scroll position. */}
           {!isSearchingSessions && minorsExpanded && minorSessions.length > 0 && (
