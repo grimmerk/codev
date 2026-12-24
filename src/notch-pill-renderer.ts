@@ -3,7 +3,7 @@
  * and whether the pointer is over the pill. Text only, never markup — titles
  * and the program's line come from transcripts and terminals.
  */
-import { type PillView, waitedFor } from './notch-pill';
+import { createHoverReport, type PillView, waitedFor } from './notch-pill';
 import type { RequestCard } from './notch-pill-window';
 
 const hit = document.getElementById('hit') as HTMLDivElement;
@@ -62,7 +62,7 @@ const drawCards = (): void => {
   const actions = el('div', 'actions');
   const open = el('button', 'open', 'Open') as HTMLButtonElement;
   open.title =
-    'Switch to the session; its prompt stays open. A background session with no viewer: copies its attach command';
+    'Switch to the session; its prompt stays open. A background session with no viewer: opens one in a new terminal tab';
   open.addEventListener('click', (e) => {
     e.stopPropagation();
     window.electronAPI.notchPill.openRequest(r.sessionId);
@@ -90,7 +90,10 @@ const drawCards = (): void => {
   else scrolled = { id: r.id, top: 0 };
 };
 
+const hover = createHoverReport((over) => window.electronAPI.notchPill.setInteractive(over));
+
 const draw = (): void => {
+  if (!view.visible && requests.length === 0) hover.hidden();
   hit.classList.toggle('visible', view.visible || requests.length > 0);
   pill.classList.toggle('visible', view.visible);
   hit.classList.toggle('has-cards', requests.length > 0);
@@ -127,8 +130,8 @@ pill.addEventListener('click', () => {
 
 // The window ignores the mouse except over the pill and its list; main
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
-hit.addEventListener('mouseenter', () => window.electronAPI.notchPill.setInteractive(true));
-hit.addEventListener('mouseleave', () => window.electronAPI.notchPill.setInteractive(false));
+hit.addEventListener('mousemove', hover.move);
+hit.addEventListener('mouseleave', hover.leave);
 
 window.electronAPI.notchPill.onState((next: PillView) => {
   view = next;
