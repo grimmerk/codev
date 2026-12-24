@@ -15,8 +15,9 @@
  * to two unrelated interactive sessions there). A background session is
  * never in a tab, so every one of those keys can only pick a wrong one. The
  * rule here: a background session never reaches a switch script, a reply
- * script, or the foreground-tab title/cwd guess. CodeV says what it is and
- * offers `claude attach` instead: copied, or run in a new tab.
+ * script, or the foreground-tab title/cwd guess. CodeV goes to its `claude
+ * attach` viewer instead, or opens one in a new tab; where it cannot, it
+ * copies the attach command and says so.
  *
  * Pure: no fs, no Electron, so every caller shares one answer.
  */
@@ -94,9 +95,57 @@ export const formatAttachCommand = (
     ? `CLAUDE_CONFIG_DIR=${shellQuote(configDirEnv)} command claude attach ${attachId}`
     : `env -u CLAUDE_CONFIG_DIR claude attach ${attachId}`;
 
-/** The banner after choosing a background session's row. */
+/** The launch terminals a new tab with a command can be opened in. */
+export const takesAttachCommand = (terminalApp: string): boolean =>
+  ['ghostty', 'terminal', 'iterm2', 'cmux'].includes(terminalApp);
+
+/**
+ * Looking for a background session's viewer: its tab was brought forward,
+ * none runs, or one runs (or may) but its tab was not reached.
+ */
+export type ViewerSwitch = 'switched' | 'none' | 'unreachable';
+
+/**
+ * How long after opening a viewer another one is refused. A tab's shell has
+ * to start before `claude attach` runs and the live report can see it: about
+ * a second on a quiet machine, over ten on one short of memory.
+ */
+export const VIEWER_OPEN_MS = 30_000;
+
+/**
+ * Never two viewers from a double click: the first open of a session claims
+ * it, and for VIEWER_OPEN_MS a second one is refused (by then the viewer is
+ * found and switched to).
+ */
+export class ViewerOpenGuard {
+  private readonly at = new Map<string, number>();
+
+  constructor(private readonly now: () => number) {}
+
+  opening(sessionId: string): boolean {
+    const t = this.at.get(sessionId);
+    return t !== undefined && this.now() - t < VIEWER_OPEN_MS;
+  }
+
+  /** True: go ahead. False: one was opened just now. */
+  claim(sessionId: string): boolean {
+    if (this.opening(sessionId)) return false;
+    this.at.set(sessionId, this.now());
+    return true;
+  }
+
+  release(sessionId: string): void {
+    this.at.delete(sessionId);
+  }
+}
+
+/** The banner for a second click while the first one's tab is still starting. */
+export const VIEWER_OPENING_MESSAGE =
+  'A tab for this background session was opened a moment ago and is still starting; no second one was opened.';
+
+/** The banner when a background session was chosen and no viewer could be shown. */
 export const backgroundSwitchMessage = (copied: boolean): string =>
-  'This is a background session (claude --bg): it has no terminal tab, so nothing was switched. ' +
+  'This is a background session (claude --bg), and CodeV could not show or open a terminal tab for it, so nothing was switched. ' +
   (copied
     ? 'Its attach command is on the clipboard — paste it into a terminal, or press ⌘↩ on the row to attach in a new tab.'
     : 'Press ⌘↩ on the row to attach it in a new tab.');

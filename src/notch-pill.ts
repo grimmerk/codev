@@ -146,6 +146,30 @@ export const waitedFor = (sinceSec: number, nowMs: number): string => {
   return `${Math.floor(s / 86400)}d`;
 };
 
+/**
+ * Is the pointer over the pill? Reported on change, so that the window takes
+ * the mouse only then. By `mousemove`, not `mouseenter`: a click on Allow
+ * hides the window under the pointer, the page gets no `mouseleave` for that,
+ * and the next card would get no `mouseenter` either — its first click went
+ * through to the app below (measured with real clicks, 2 of 2).
+ */
+export const createHoverReport = (report: (over: boolean) => void) => {
+  let over = false;
+  const set = (next: boolean) => {
+    if (next === over) return;
+    over = next;
+    report(next);
+  };
+  return {
+    move: () => set(true),
+    leave: () => set(false),
+    /** The window was hidden: main has already let go of the mouse. */
+    hidden: () => {
+      over = false;
+    },
+  };
+};
+
 // --- where the pill goes ---
 
 export interface Rect {

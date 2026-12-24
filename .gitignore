@@ -104,3 +104,5 @@ resources/cli
 
 # Rust sidecar build output
 native/codev-index/target/
+# The pill's native addon (native/pill-no-activate/build.sh)
+native/pill-no-activate/build/

@@ -7,7 +7,8 @@
  *
  * - It never takes focus: `focusable: false`, `type: 'panel'` (a
  *   non-activating NSPanel) and `showInactive()`. Clicking it switches to a
- *   session without bringing CodeV forward.
+ *   session without bringing CodeV forward — on macOS 27 only with the native
+ *   help of `pill-no-activate.ts` (electron/electron#53889).
  * - It is not a window you can reach: no Dock or ⌘-Tab entry (a panel),
  *   `hiddenInMissionControl`, on every Space.
  * - It shows over full-screen apps too (`visibleOnFullScreen`): a full-screen
@@ -73,6 +74,11 @@ export interface NotchPillDeps {
   open: (s: PillSession, title: string) => void;
   /** The window title, so a test instance's window is told apart. */
   title: string;
+  /**
+   * Make clicks on the window with this native handle leave the active app
+   * alone (pill-no-activate.ts). Called before each time the pill is shown.
+   */
+  preventActivation?: (handle: Buffer) => boolean;
   /** Allow / Deny on a request card (T2); the broker checks id, session and nonce. */
   decide?: (id: unknown, sessionId: unknown, nonce: unknown, behavior: unknown) => void;
 }
@@ -242,6 +248,7 @@ export class NotchPill {
     const now = view.visible || this.requests.length > 0;
     if (now && !was) {
       this.place();
+      this.deps.preventActivation?.(win.getNativeWindowHandle());
       win.showInactive();
       this.startRecheck();
     } else if (!now && was) {
@@ -289,7 +296,8 @@ export class NotchPill {
       skipTaskbar: true,
       alwaysOnTop: true,
       hiddenInMissionControl: true,
-      // macOS: an NSPanel that does not activate the app when clicked.
+      // macOS: an NSPanel that does not activate the app when clicked (on
+      // macOS 27 that takes `preventActivation`, see render).
       type: 'panel',
       webPreferences: {
         preload: this.deps.preload,

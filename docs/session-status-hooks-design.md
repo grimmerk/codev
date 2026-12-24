@@ -143,10 +143,46 @@ Between that read and the write the script runs `date`, a process start that can
 
 Known limits:
 
-- The clear comes when the approved tool **finishes**: a long command keeps the session at `needs-attention` while it runs. No hook fires earlier.
+- The clear comes when the approved tool **finishes**: a long command keeps the status **file** at `needs-attention` while it runs. No hook fires earlier. What CodeV shows does not wait for it: see "Answered" below.
 - Two requests waiting at once, from the main thread and a subagent, are one status file: the later one is recorded, and its answer clears the status while the other may still wait.
 - A Claude Code version without `PostToolBatch` gets no clearing (the earlier behaviour).
 - `PostToolBatch` does not refresh the timestamp of a `working` file, so a turn longer than ten minutes still turns green early under the stale-working rule (`src/session-dot-status.ts`). Refreshing it would cost a `date` and an `mv` per batch.
+
+### Answered: what CodeV shows before the tool finishes
+
+The file above says `needs-attention` until the approved tool has finished, so a ten-minute build kept the pill at "1 needs you" for ten minutes after Allow was clicked. CodeV now lays a view over the files (`src/answered-status.ts`); it never writes to them, because the hook and every CodeV on the machine share them. The view is applied once, in `withTermStatus` in `main.ts`, so the pill, the Sessions dots, `is:waiting` and the request cards read the same answer.
+
+Two signals say that a request was answered:
+
+1. **A click on Allow or Deny in the pill.** CodeV knows at once.
+2. **Claude Code's own registration**, `sessions/<pid>.json`, which has `status` and `statusUpdatedAt`. It says `waiting` while any permission prompt is open and changes the moment it is answered, wherever that was done.
+
+Measured on Claude Code 2.1.356 (throwaway background sessions, answers given through a `claude attach` viewer; seconds from launch):
+
+```text
+one request, allowed    PermissionRequest → waiting 39.4 → ANSWERED 45.8 → busy 45.9 → (tool runs) → idle 64.1
+one request, Esc        waiting 42.2 → ANSWERED 47.5 → busy 47.7 → idle 48.0
+two calls in one batch  request 1 at 31.5 → waiting 32.1 → ANSWERED 40.5 → busy 41.1 → (tool 1 runs)
+                        → request 2 at 54.5 → waiting 54.4 → ANSWERED 56.1 → busy 56.3 → PostToolBatch 62.5
+background subagent     request at 37.5 → waiting 38.6 (still waiting after the main thread's Stop at 40.5)
+                        → ANSWERED 54.4 → busy 55.0 → the subagent's PostToolBatch 64.5
+```
+
+So Claude Code asks one request at a time: the second one of a batch fires its own `PermissionRequest`, which writes a new `needs-attention`.
+
+The rules, for a session whose file says `needs-attention`:
+
+| Case | Shown as |
+|---|---|
+| The registration left `waiting` in a later second than the request's | `working` or `idle`, as the registration says. This needs no memory, so it also holds after CodeV restarted |
+| Allow or Deny was clicked in the pill | `working` at once. If the registration still says `waiting` 3 s later, the answer did not land and the request shows again |
+| A new request of the same session (its card is pending, its file is newer, or the registration started a new `waiting`) | `needs-attention` |
+| The registration has no status (an older Claude Code), or the session runs in VS Code or Claude Desktop | the file decides, as before, plus the pill's own click |
+| Two registrations name the session (a reply's hidden `claude --resume` registers itself for about 3 s) | one that says `waiting` decides |
+
+In doubt the request stays shown: a pill that stays too long is a nuisance, a pill that hides an open prompt is a failure. While a running session waits, its registration is read once a second (`src/answered-registrations.ts`): only that session's file, with a scan of all of them every 10 s, because a full scan took 19 ms at the median on a loaded machine (34 files). Nothing is read when nothing waits.
+
+Known limits: the remote page (phone) and `codev session` still read the files as they are. A main-thread `Stop` while a background subagent's request is open writes `idle` over its `needs-attention`, so that request leaves the pill although the registration still says `waiting`; this is older than the view, which only ever clears.
 
 ### Deny and Esc (`Interrupt`)
 
@@ -408,13 +444,13 @@ Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environme
 
 **The title.** The first non-blank of: the custom or AI title (enrichment cache, else read back from the end of the transcript), the first prompt, the project folder, the id's first 8 characters. Shortened by code points (an emoji or CJK title is never cut in half): 40 characters in the pill, 60 in the list. Only the waiting sessions' titles are read.
 
-**The click.** The Sessions tab's own switch path (`handleOpenClaudeSession`, the `open-claude-session` handler, now a named function both callers use), with the session's pid, so the terminal is detected from the process exactly as for a click in the list. The renderer sends only a session id, and main acts only on an id the pill is currently showing.
+**The click.** The Sessions tab's own switch path (`handleOpenClaudeSession`, the `open-claude-session` handler, now a named function both callers use), with the session's pid, so the terminal is detected from the process exactly as for a click in the list. A background session with no `claude attach` viewer opens one in a new tab of the launch terminal, as `↩` on its row does (`docs/claude-session-integration-design.md`). The renderer sends only a session id, and main acts only on an id the pill is currently showing.
 
 **The window.**
 
 | Requirement | How |
 |---|---|
-| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV. **Known issue, macOS 27:** a click on the pill can make CodeV the active app, because Electron's panel is not a real NSPanel (electron/electron#53889, open; its fix PR was closed unmerged). Seen 3 of 3 times on the first click after the pill appeared on 2026-12-22, then 0 of 16. The only known fix is the private `_setPreventsActivation:` called from native code; a JavaScript hand-back of the front app was tried in grimmerk/codev#279 and dropped (its pending state could outlive the click). Not fixed |
+| Never takes focus | `focusable: false`, `type: 'panel'` (a non-activating NSPanel), `showInactive()`. Measured: after a click, the frontmost app was the terminal the session runs in, not CodeV. **macOS 27:** a click on Electron's panel makes the app active anyway, because it is not a real NSPanel (electron/electron#53889, open; its fix PR was closed unmerged). A native call stops it, see below the table |
 | Not in the Dock, ⌘-Tab or Mission Control | a panel; `hiddenInMissionControl: true`; `skipTaskbar` |
 | Above other windows, on every Space | `setAlwaysOnTop(true, 'status')` (the menu bar's level); `setVisibleOnAllWorkspaces(true, …)` |
 | Shown over full-screen apps | `visibleOnFullScreen: true`. Decided yes: a full-screen terminal or editor is where a session waiting in another terminal goes unnoticed, which is the pill's whole purpose. It covers a strip at the top centre of a full-screen app only while something waits. `skipTransformProcessType: true`, because without it Electron hides the Dock icon to get there, which would change the normal app mode |
@@ -422,11 +458,28 @@ Nothing changes. With `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set (in the environme
 | Follows display changes | repositioned on `display-added`, `display-removed` and `display-metrics-changed` |
 | Text is never markup | the page builds text nodes only (titles and the program's line come from transcripts and terminals) |
 
+**The macOS 27 activation, what was tried.** Measured on macOS 27.0.1 with Electron 41.1.0 on 2026-12-23: a minimal app with the pill window's exact options and real (HID-level) clicks, counting only clicks made while another app was in front.
+
+| Variant | Clicks that activated the app |
+|---|---|
+| As shipped: `hide()`, then `showInactive()` for each appearance | 3 of 3 |
+| Never hidden: the window stays ordered in, at opacity 0 and with the mouse ignored while there is nothing to show | 5 of 5, also the second and third click on a window that had been up all along |
+| The style mask set again after creation (`setClosable` off and on, which goes through Electron's `setStyleMask:`), hidden or never hidden | 2 of 2 |
+| Native: `-[NSWindow _setPreventsActivation:YES]` once after creation | 0 of 4; every click reached the page |
+
+So it is not only the first click after the pill appears. The "0 of 16" noted on 2026-12-22 probably counted clicks made while CodeV was already the active app, when there is nothing left to activate. A JavaScript hand-back of the front app was tried in grimmerk/codev#279 and dropped (its pending state could outlive the click). What works is the native call, and CodeV makes it:
+
+- **The addon.** `native/pill-no-activate/pill_no_activate.mm`, one function: it takes the pill window's native handle and calls the method when the window has it. Node-API only, so one universal binary serves every Electron version. `build.sh` compiles it with clang, without node-gyp.
+- **Which build has it.** `mayUsePillAddon` in `src/pill-no-activate.ts` is the one place that decides: the notarized macOS build, never the Mac App Store build, which may not use private API. It is asked at packaging and again before loading. Packaging (`packageAfterCopy` in `forge.config.ts`, before signing) compiles the addon and copies it into `Contents/Resources`, for every entry point (`yarn make`, `package`, `make-x86`, `publish`). A failed compile or a missing file stops the packaging, and the release workflow checks the bundle for it.
+- **When it is called.** Before each time the pill is shown, on macOS 27 (Darwin 27) and later only: older versions do not have the bug.
+- **When it cannot work** (no file, a file that does not load, a macOS without the method): one line in the log, no second try, and a click on the pill makes CodeV active as it did before.
+- **When to remove it.** Once Electron fixes #53889: delete `native/pill-no-activate/`, `src/pill-no-activate.ts` and what refers to them.
+
 **Where it goes.** Electron exposes no notch geometry (`NSScreen.auxiliaryTopLeftArea` would need a native module), so the menu bar's height is the signal: on a built-in display the menu bar is as tall as the notch (37–38 pt) where there is one, and 24–25 pt otherwise. The pill always goes on the main display (the one with the menu bar, `screen.getPrimaryDisplay()`), and is drawn notch-style when that display is a built-in one whose menu bar is 30 pt or taller; horizontally centred (the notch is at the centre), its top edge right under the menu bar. On a built-in display it never starts higher than 38 pt, so a menu bar set to hide automatically cannot put it behind the notch. Under a notch it is drawn flush with the menu bar, black with square top corners, like the notch grown down; elsewhere it is a floating rounded pill. Until grimmerk/codev#245 it preferred a notched built-in display even when an external monitor was main, which put it on the screen the user was not looking at; now a notched built-in display gets the pill only while it is the main display. (Measured before that change in a test instance on a 16-inch MacBook Pro, built-in 1710 × 1107 at the left of a 4K main display: the window landed centred on the built-in display at y = 157, right under its 38 pt menu bar — the placement maths is unchanged, only the choice of display.)
 
-**Known limit (inherited from the hooks).** Approving a permission prompt fires no hook of its own: the session goes back to `working` (and leaves the pill) at the `PostToolBatch` that follows, when the approved tool has finished (see "Clearing needs-attention"); denying it, or pressing Esc, turns the session idle at once (`Interrupt`, see "Deny and Esc"). A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
+**When an answered session leaves the pill.** At the answer, not when the approved tool has finished: see "Answered". **Known limit (inherited from the hooks).** A session that is blocked on an `AskUserQuestion` in another terminal fires no hook either (issue #110), so it shows only after the startup JSONL scan or when it runs in the Term tab (OSC 7501). Checking the transcript's modification time was considered and rejected: Claude Code appends metadata records (title, mode, permission mode, with no timestamp) to a transcript while its session sits, so the transcript of a session that had been marked as waiting for about five hours was last modified about an hour before, by such records alone, with no new message. A time rule would have hidden it.
 
-**Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
+**Files.** `src/notch-pill.ts` (pure: which sessions, text, geometry; `notch-pill.test.ts`), `src/notch-pill-window.ts` (the window), `src/pill-no-activate.ts` + `native/pill-no-activate/` (clicks that do not activate CodeV on macOS 27), `src/notch-pill.html` + `src/notch-pill-renderer.ts` (the page), `src/main.ts` (wiring, `publishStatuses`, the setting).
 
 ## Phase Plan
 
