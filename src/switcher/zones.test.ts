@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildChecklist, openSetKey } from '../list-checklist';
 import type { ListViewSession } from '../session-list-view';
 import type { SessionList } from '../session-lists';
+import { stepIndex } from '../session-panel/panel-selection';
+import { SessionPanelButton } from '../session-panel/SessionPanel';
 import { createGroupHeaders } from './group-headers';
 import { ListViewHeader } from './ListViewHeader';
 import { PinnedHeader } from './PinnedHeader';
@@ -23,6 +25,18 @@ const session = (sessionId: string, over = {}): ListViewSession => ({
 const chip = (tree: any, text: string) =>
   theElement(tree, (e) => e.props.role === 'button' && textOf(e) === text);
 
+/** The side panel, off: ↑ ↓ go as they do without it. */
+const panel = (over = {}) => ({
+  enabled: false,
+  visible: false,
+  tooNarrow: false,
+  toggle: vi.fn(),
+  row: null as any,
+  held: false,
+  step: (index: number, delta: 1 | -1) => stepIndex(null, index, delta, 3),
+  ...over,
+});
+
 describe('SessionSearchBox', () => {
   const rows = ['a', 'b', 'c'].map((id) => session(id));
   const setup = (over: Partial<SearchBoxContext> = {}) => {
@@ -42,6 +56,8 @@ describe('SessionSearchBox', () => {
       focusOpenLayer: vi.fn(),
       keyboardIndexRef: { current: 1 },
       setQuickReply: vi.fn(),
+      replyHere: vi.fn(),
+      sessionPanel: panel(),
       checklist: null,
       toggleMemberTick: vi.fn(),
       quickReply: null,
@@ -98,6 +114,19 @@ describe('SessionSearchBox', () => {
     expect(c.keyboardIndexRef.current).toBe(-1);
   });
 
+  it('r, and ⌥R in a search, reply to the session the side panel holds, which has no row', () => {
+    const gone = session('gone');
+    const held = { selectedSessionIndex: -1, keyboardIndexRef: { current: -1 }, sessionPanel: panel({ row: gone, held: true }) };
+    const empty = setup(held);
+    empty.press('r');
+    expect(empty.c.replyHere).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'gone' }));
+    const search = setup({ ...held, sessionSearchValue: 'is:waiting' });
+    search.press('r');
+    expect(search.c.replyHere).not.toHaveBeenCalled(); // the next letter of the search
+    search.press('®', { altKey: true, code: 'KeyR' });
+    expect(search.c.replyHere).toHaveBeenCalledTimes(1);
+  });
+
   it('⌘D, ⇧⌘D and ⌘G need a selected row', () => {
     const none = setup({ selectedSessionIndex: -1 });
     none.press('d', { metaKey: true });
@@ -122,6 +151,29 @@ describe('SessionSearchBox', () => {
     expect(c.openSessionRow).toHaveBeenCalledWith(rows[0]);
     press('Enter', { metaKey: true });
     expect(c.openSessionRowModified).toHaveBeenCalledWith(rows[0], 'enter');
+  });
+
+  it('a session the side panel keeps after it left the list is what ↩ opens and the copy keys read', () => {
+    const gone = session('gone');
+    const { c, press } = setup({
+      selectedSessionIndex: -1,
+      sessionPanel: panel({ row: gone, held: true }),
+    });
+    press('Enter');
+    expect(c.openSessionRow).toHaveBeenCalledWith(gone);
+    press('Enter', { metaKey: true });
+    expect(c.openSessionRowModified).toHaveBeenCalledWith(gone, 'enter');
+    expect(vi.mocked(c.identityUi.handleKey).mock.lastCall![1]).toMatchObject({ sessionId: 'gone' });
+  });
+
+  it('↑ ↓ go where the side panel says; `r` asks for its reply box', () => {
+    const { c, press } = setup({ sessionPanel: panel({ step: () => 7 }) });
+    press('ArrowDown');
+    expect(updated(c.setSelectedSessionIndex, 1)).toBe(7);
+    c.keyboardIndexRef.current = 1;
+    press('r', { code: 'KeyR' });
+    expect(vi.mocked(c.replyHere).mock.lastCall![0]).toMatchObject({ sessionId: 'b' });
+    expect(c.setQuickReply).not.toHaveBeenCalled();
   });
 
   it('an open layer gets the key; the list under it does nothing', () => {
@@ -194,10 +246,18 @@ describe('SessionScopeChips', () => {
       pinnedOnlyActive: false,
       displayedSessions: [session('a')],
       sessions: [session('a'), session('b')],
+      sessionPanel: panel(),
       ...over,
     };
-    return { props, text: textOf(SessionScopeChips(props)) };
+    const tree = SessionScopeChips(props);
+    return { props, tree, text: textOf(tree) };
   };
+
+  it('has the side panel’s button only while its setting is on', () => {
+    const buttons = (tree: any) => elementsOf(tree).filter( (e) => e.type === SessionPanelButton);
+    expect(buttons(setup().tree)).toHaveLength(0);
+    expect(buttons(setup({ sessionPanel: panel({ enabled: true }) }).tree)).toHaveLength(1);
+  });
 
   it('counts what is on screen in each scope', () => {
     expect(setup().text).toContain('2 sessions');

@@ -68,6 +68,8 @@ export interface CreateCommandActionsContext {
   setSessionSearchText: (val: string) => void;
   flashBanner: (msg: string) => void;
   setSearchHelpOpen: Dispatch<SetStateAction<boolean>>;
+  /** The side panel (src/session-panel): on and shown, or hidden. */
+  toggleSidePanel: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -148,6 +150,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     setSessionSearchText,
     flashBanner,
     setSearchHelpOpen,
+    toggleSidePanel,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -209,6 +212,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     reloadSessions: () => {
       if (modeRef.current !== 'sessions') switchTab('sessions');
       else fetchClaudeSessions();
+    },
+    toggleSidePanel: () => {
+      switchTab('sessions');
+      toggleSidePanel();
     },
     showCheatSheet: () => {
       switchTab('sessions');

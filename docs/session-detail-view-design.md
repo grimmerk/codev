@@ -56,6 +56,41 @@ this view and `codev session view` both use it and choose what to draw.
   move to the next / previous match. It searches only what is loaded — scroll up or
   press **Load earlier** to search further back.
 
+### While a turn runs, and after it
+
+Two quiet lines, the same words in this view, the side panel, the phone page and
+`codev session view` (`src/cli/turn-lines.ts`):
+
+- **`Working · 1m 20s · Bash yarn test`** above the reply box: how long the turn has run,
+  and its newest tool call or progress message. (The terminal's own word, "Infusing…", is
+  made up on screen and is in no file.)
+- **`Worked for 6 s · done 18:40`** at the end of each turn, with the date when it was not
+  today. From the transcript's `turn_duration` record. One prompt can have several,
+  because a background task or another session that reports back starts a turn of its own;
+  each line then stands under its own reply. Two with nothing shown between them are one
+  line, the later (seen once in 10,042 turns). Older Claude Code versions, and an
+  interrupted turn, write no such record: no line.
+
+**Is a turn running?** (`src/cli/session-turn.ts`) First Claude Code's own `status` in the
+registration of the session's running process: `busy`, `waiting` (at a prompt), or
+neither. Only when there is none, the status hook's file, by the dot's rule. So with
+CodeV's hook off, or its file missing, a terminal or background session still has the
+line, although its dot is empty. A VS Code or Claude Desktop session needs the hook, because
+nobody has checked that they keep that field right; `codev session view` does not read the
+hook's file and says nothing for them. When nothing says, there is no line and nothing
+is guessed. The dot can disagree: it calls a turn of more than ten minutes idle. The
+panel's chip and the phone page's state follow this answer instead, the row does not.
+
+**The newest step** is the last tool call or progress message; what others write into the
+turn meanwhile is skipped.
+
+**Since when?** The transcript's last input that started a turn (`turnClock`), not the
+registration's `statusUpdatedAt`, which starts again after every permission prompt; that
+time is used when no input is found in the last 32 MB, or when the input is older than the
+process. Checked against the `durationMs` of 1,749 finished turns in 102 real transcripts
+on 2026-12-24: within 3 s for 1,623 (93%), no start found for 19, off by more for 107.
+Only what was added to the file is read each time; the first read took 13 ms at most.
+
 ### When a question is in the transcript
 
 Measured on 2026-12-23 with throwaway sessions (Claude Code 2.1.356): Claude Code writes
@@ -77,7 +112,7 @@ whole question in their input, so a CodeV hook could supply it (not built).
 
 Transcripts reach 100 MB, and a single line can be tens of MB (a large tool result,
 an image). The renderer never sees the file: the main process reads it
-(`src/transcript-pages.ts`) and sends pages over IPC.
+(`src/cli/transcript-pages.ts`) and sends pages over IPC.
 
 Diagram 1 — the three reads and the byte offsets that connect them. Each box is one
 IPC call; the offsets are the only state the view keeps.
@@ -366,7 +401,7 @@ non-UUID id, for `HEAD` and for a commit of another session.
 
 ## What was verified, and how
 
-- **Unit tests** (`src/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
+- **Unit tests** (`src/cli/transcript-pages.test.ts`, `src/session-reply.test.ts`): paging
   across chunk boundaries equals one forward read; a half-written last line; a line
   over the 4 MB limit; the text check; AppleScript escaping, evaluated by `osascript`;
   the reply scripts compile with hostile text in them; routing decisions; the
@@ -389,7 +424,7 @@ non-UUID id, for `HEAD` and for a commit of another session.
 
 ## Files
 
-- `src/transcript-pages.ts` — pages, tail, oversized lines, the path check.
+- `src/cli/transcript-pages.ts` — pages, tail, oversized lines, the path check.
 - `src/session-reply.ts` — `deliverReply`, the text check, the scripts, routing.
 - `src/session-reply-deps.ts` — the real dependencies (`ps` join, hook statuses,
   terminal detection, osascript, cmux), installed by `main.ts`.

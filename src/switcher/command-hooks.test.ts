@@ -297,7 +297,7 @@ describe('createRowActions', () => {
       flashBanner: vi.fn(),
       refreshLiveReport: vi.fn(async () => undefined),
       fetchClaudeSessions: vi.fn(async () => undefined),
-      setQuickReply: vi.fn(),
+      replyHere: vi.fn(),
       displayedSessions: [session('a'), session('b')],
       setSelectedSessionIndex: vi.fn(),
       sessionMarks: { pins: {}, hidden: [] },
@@ -403,6 +403,7 @@ describe('command-context', () => {
       setSessionSearchText: vi.fn(),
       flashBanner: vi.fn(),
       setSearchHelpOpen: vi.fn(),
+      toggleSidePanel: vi.fn(),
       ...over,
     } as unknown as CreateCommandActionsContext;
     return { c, ...createCommandActions(c) };
@@ -419,6 +420,13 @@ describe('command-context', () => {
     commandActions.fullTextSearch();
     expect(c.setSessionSearchText).toHaveBeenCalledTimes(1);
     expect(c.fetchClaudeSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('the side panel command goes to Sessions first', () => {
+    const { c, commandActions } = setup();
+    vi.mocked(c.toggleSidePanel).mockImplementation(() => expect(c.modeRef.current).toBe('sessions'));
+    commandActions.toggleSidePanel();
+    expect(c.toggleSidePanel).toHaveBeenCalledTimes(1);
   });
 
   it('a command for the Term tab waits for its shell, not for a busy one', async () => {

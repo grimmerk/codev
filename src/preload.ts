@@ -114,8 +114,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Permission requests (T2): the cards, a card's Allow / Deny, its Open
     onRequests: (callback: (cards: unknown) => void) =>
       ipcRenderer.on('notch-pill-requests', (_e: unknown, cards: unknown) => callback(cards)),
-    decide: (id: string, sessionId: string, nonce: string, behavior: 'allow' | 'deny') =>
-      ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior }),
+    decide: (
+      id: string,
+      sessionId: string,
+      nonce: string,
+      behavior: 'allow' | 'deny' | 'answer',
+      choices?: unknown,
+    ) => ipcRenderer.send('notch-pill-decide', { id, sessionId, nonce, behavior, choices }),
+    // The own-text field of a question was clicked (true), or is done with
+    setKeyboard: (on: boolean, id?: string) => ipcRenderer.send('notch-pill-keyboard', on, id),
     openRequest: (sessionId: string) => ipcRenderer.send('notch-pill-open-request', sessionId),
   },
   // Answer permission prompts from the pill (T2, Settings → Sessions, off by default)
@@ -158,6 +165,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSessionAutoBackupEnabled: () => ipcRenderer.invoke('get-session-auto-backup-enabled'),
   setSessionAutoBackupEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
+  getSessionNames: () => ipcRenderer.invoke('get-session-names'),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
@@ -242,12 +250,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fallbackTitle,
     ),
   copyText: (text: string) => ipcRenderer.invoke('copy-text', text),
-  transcriptOpen: (sessionId: string, project: string, accountLabel?: string) =>
-    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel),
+  transcriptOpen: (sessionId: string, project: string, accountLabel?: string, view?: 'panel') =>
+    ipcRenderer.invoke('transcript-open', sessionId, project, accountLabel, view),
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
-  transcriptTail: (file: string, after: number) =>
-    ipcRenderer.invoke('transcript-tail', file, after),
+  sessionTurn: (sessionId: string, file: string) => ipcRenderer.invoke('session-turn', sessionId, file),
+  transcriptTail: (file: string, after: number, maxGap?: number) =>
+    ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),

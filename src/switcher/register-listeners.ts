@@ -62,6 +62,8 @@ export interface RegisterSwitcherListenersContext {
   setActiveIDEFolders: Dispatch<SetStateAction<Set<string>>>;
   setMinorsExpanded: Dispatch<SetStateAction<boolean>>;
   clearSessionSearchOnShowRef: MutableRefObject<boolean>;
+  /** Tells a visible side panel to keep its session; false when there is none. */
+  keepPanelSessionRef: MutableRefObject<() => boolean>;
   setSessionSearchValue: Dispatch<SetStateAction<string>>;
   scheduleDeepSearch: (query: string) => void;
   setSelectedSessionIndex: Dispatch<SetStateAction<number>>;
@@ -110,6 +112,7 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
     setActiveIDEFolders,
     setMinorsExpanded,
     clearSessionSearchOnShowRef,
+    keepPanelSessionRef,
     setSessionSearchValue,
     scheduleDeepSearch,
     setSelectedSessionIndex,
@@ -424,6 +427,21 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
   // Data refresh on window focus:
   // - Projects: always refetch (complements tab-switch which doesn't refetch projects)
   // - Sessions: only refetch if sessions tab is active (tab-switch already fetches on entry)
+  let panelPressedAt = 0;
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if ((e.target as HTMLElement | null)?.closest?.('[data-session-panel]')) panelPressedAt = Date.now();
+    },
+    true,
+  );
+  // Asked for by a key or an icon: what is typed next is a search, even with
+  // a half-written reply in the panel (the text stays there).
+  window.electronAPI.onSwitcherOpened(() => {
+    setTimeout(() => {
+      if (document.activeElement?.closest('[data-session-panel] textarea')) refocusRespectingLayers();
+    }, 60);
+  });
   window.electronAPI.onFocusWindow((_event: any) => {
     if (modeRef.current !== 'terminal') {
       fetchRecentProjectRecord();
@@ -442,7 +460,9 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
         setSessionSearchValue('');
         sessionSearchRef2.current = '';
         scheduleDeepSearch('');
-        setSelectedSessionIndex(-1);
+        // The side panel shows a session, which this search is not about to
+        // change: the selection follows it to its row in the whole list.
+        if (!keepPanelSessionRef.current()) setSelectedSessionIndex(-1);
         // Drop the stale filtered list immediately so the empty input and the
         // visible list agree before fetchClaudeSessions() resolves.
         setSessions(allSessionsRef.current);
@@ -477,6 +497,14 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
     // — or back into an open layer, which owns the keys (layerOwnsKeyboard).
     setTimeout(() => {
       if (modeRef.current === 'terminal' && !layerOwnsKeyboard()) return;
+      // A reply being written in the side panel goes on where it was, and
+      // text selected there to copy stays selected.
+      // An empty box keeps the focus only when it was just clicked: left
+      // focused from earlier, it would take the next search, and Enter would
+      // send that to a session.
+      const box = document.activeElement?.closest('[data-session-panel] textarea') as HTMLTextAreaElement | null;
+      if (box && (box.value || Date.now() - panelPressedAt < 1000)) return;
+      if (window.getSelection()?.anchorNode?.parentElement?.closest('[data-session-panel]') && window.getSelection()?.toString()) return;
       refocusRespectingLayers();
     }, 50);
   });

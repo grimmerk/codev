@@ -21,7 +21,7 @@ import {
   SLOW_SEND_MS,
   textAfterSent,
 } from './reply-sender';
-import { replyDrafts } from './reply-drafts';
+import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 
@@ -54,6 +54,8 @@ export interface ReplySender {
   /** Attach the pending refusal's background session in a new tab (the reply stays in the box). */
   attachPending: () => Promise<void>;
   cancelPending: () => void;
+  /** After a send whose box has gone away: another open box showed the answer. */
+  answeredElsewhere: () => boolean;
 }
 
 /**
@@ -62,8 +64,12 @@ export interface ReplySender {
  * draft (reply-drafts.ts) gets the same rule here, even when the box has gone
  * away meanwhile — the reply was sent, and what was typed since is kept.
  */
-export const useReplySender = (target: ReplySenderTarget): ReplySender => {
-  const [sending, setSending] = useState(false);
+export const useReplySender = (
+  target: ReplySenderTarget,
+  /** A reply another box had sent arrived: the caller's text loses it (`textAfterSent`). */
+  onJoinedDelivered: (sent: string) => void,
+): ReplySender => {
+  const [sending, setSending] = useState(() => sendsInFlight.has(target.sessionId));
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!sending) {
@@ -88,11 +94,51 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
     setOutcome(null);
   }, [target.sessionId]);
   const sendingRef = useRef(false);
+  const elsewhereRef = useRef(false);
+  const onDelivered = useRef(onJoinedDelivered);
+  onDelivered.current = onJoinedDelivered;
+  const show = (result: ReplyResult) => {
+    if (replyStep(result).kind === 'pending') setPending(result);
+    else {
+      setPending(null);
+      setOutcome(result);
+    }
+  };
+  // A reply to this session that another box sent and that is still on its way.
+  useEffect(() => {
+    const flight = sendsInFlight.get(target.sessionId) as SendInFlight<ReplyResult> | undefined;
+    if (!flight) return;
+    let here = true;
+    flight.joined += 1;
+    sendingRef.current = true;
+    setSending(true);
+    void flight.done.then((result) => {
+      if (!here) return;
+      sendingRef.current = false;
+      setSending(false);
+      if (result?.ok) onDelivered.current(flight.text);
+      show(result ?? { ok: false, via: 'error', message: 'The request failed.' });
+    });
+    return () => {
+      here = false;
+      flight.joined -= 1;
+      sendingRef.current = false;
+      setSending(false);
+    };
+  }, [target.sessionId]);
 
   const send: ReplySender['send'] = useCallback(
     async (text, extra = {}) => {
-      if (!text.trim() || sendingRef.current) return null;
+      if (!text.trim() || sendingRef.current || sendsInFlight.has(target.sessionId)) return null;
       sendingRef.current = true;
+      let answer: (result: ReplyResult | null) => void;
+      const flight: SendInFlight<ReplyResult> = { text, joined: 0, done: new Promise((r) => (answer = r)) };
+      sendsInFlight.set(target.sessionId, flight);
+      const settle = (result: ReplyResult | null) => {
+        sendsInFlight.delete(target.sessionId);
+        elsewhereRef.current = flight.joined > 0;
+        answer(result);
+      };
       setSending(true);
       setOutcome(null);
       try {
@@ -103,16 +149,11 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
         // Before the alive check: a reply sent after the box closed is still
         // sent. A draft typed while it was on its way is not this reply: kept.
         if (result.ok) replyDrafts.set(target.sessionId, textAfterSent(replyDrafts.get(target.sessionId), text));
-        if (!alive.current) return result;
-        const step = replyStep(result);
-        if (step.kind === 'pending') {
-          setPending(result);
-        } else {
-          setPending(null);
-          setOutcome(result);
-        }
+        settle(result);
+        if (alive.current) show(result);
         return result;
       } catch (err) {
+        settle(null);
         if (alive.current) setOutcome({ ok: false, via: 'error', message: String(err) });
         return null;
       } finally {
@@ -167,7 +208,17 @@ export const useReplySender = (target: ReplySenderTarget): ReplySender => {
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
-  return { sending, slow, pending, outcome, send, confirmPending, attachPending, cancelPending };
+  return {
+    sending,
+    slow,
+    pending,
+    outcome,
+    send,
+    confirmPending,
+    attachPending,
+    cancelPending,
+    answeredElsewhere: () => elsewhereRef.current,
+  };
 };
 
 export const replyButton = {
@@ -237,7 +288,7 @@ export const QuickReply: FC<{
   onClose: () => void;
 }> = ({ target, onClose }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
-  const sender = useReplySender(target);
+  const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));

@@ -7,6 +7,12 @@
  * AppKit's private `-[NSWindow _setPreventsActivation:]` on the pill's
  * window. Remove both once Electron fixes the issue.
  *
+ * The addon does one more thing, with public API that Electron does not
+ * offer: `NSWindow.canHide = NO`. Computer use hides every other app while it
+ * works. The pill went with CodeV, so a session that then asked was not seen;
+ * and a pill shown while CodeV was hidden brought all of CodeV's windows
+ * back on screen.
+ *
  * Private API, so every way it can go wrong — a Mac App Store build, no file,
  * a file that does not load (wrong architecture, a signature macOS refuses),
  * a macOS without the method — leaves the pill as it was without the addon,
@@ -50,7 +56,7 @@ export const placePillAddon = (
   return true;
 };
 
-/** The first macOS (Darwin major version) with the bug: older ones need no private call. */
+/** The first macOS (Darwin major version) with the click bug: older ones get no private call. */
 export const FIRST_AFFECTED_DARWIN = 27;
 
 export interface PillAddonDeps {
@@ -82,29 +88,42 @@ export const pillAddonDeps = (packaged: boolean, appPath: string): PillAddonDeps
 
 /**
  * Returns the function to call with the pill window's native handle, before
- * each time it is shown: true when clicks on it no longer activate the app.
+ * each time it is shown. It keeps the window on screen while the app is
+ * hidden, on every macOS, and returns true when clicks on it no longer activate the app.
  * It never throws, and after a failure it does not try again.
  */
 export const createActivationGuard = (deps: PillAddonDeps): ((handle: Buffer) => boolean) => {
   let call: ((handle: Buffer) => unknown) | null | undefined;
-  const giveUp = (why: string): false => {
+  let keep: ((handle: Buffer) => unknown) | null = null;
+  const giveUp = (why: string, affected = true): false => {
     call = null;
-    deps.log(`[notch-pill] a click on the pill can make CodeV the active app: ${why}`);
+    deps.log(
+      `[notch-pill] ${affected ? 'a click on the pill can make CodeV the active app' : 'the pill disappears while CodeV is hidden'}: ${why}`,
+    );
     return false;
   };
   return (handle) => {
     if (call === undefined) {
-      if (!mayUsePillAddon(deps.platform) || !(parseInt(deps.release, 10) >= FIRST_AFFECTED_DARWIN)) {
-        call = null;
-      } else {
+      call = null;
+      if (mayUsePillAddon(deps.platform)) {
+        const affected = parseInt(deps.release, 10) >= FIRST_AFFECTED_DARWIN;
         try {
-          const loaded = (deps.load(deps.file) as { preventActivation?: unknown } | null)?.preventActivation;
-          if (typeof loaded !== 'function') return giveUp(`${deps.file} has no preventActivation`);
-          call = loaded as (handle: Buffer) => unknown;
+          const addon = deps.load(deps.file) as { preventActivation?: unknown; keepWhenHidden?: unknown } | null;
+          if (typeof addon?.keepWhenHidden === 'function') keep = addon.keepWhenHidden as (handle: Buffer) => unknown;
+          if (affected) {
+            if (typeof addon?.preventActivation !== 'function') return giveUp(`${deps.file} has no preventActivation`);
+            call = addon.preventActivation as (handle: Buffer) => unknown;
+          }
         } catch (err) {
-          return giveUp((err as Error)?.message || String(err));
+          return giveUp((err as Error)?.message || String(err), affected);
         }
       }
+    }
+    try {
+      keep?.(handle);
+    } catch (err) {
+      keep = null;
+      deps.log(`[notch-pill] the pill disappears while CodeV is hidden: ${(err as Error)?.message || String(err)}`);
     }
     if (!call) return false;
     try {
