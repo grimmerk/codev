@@ -13,6 +13,7 @@ import {
   sessionIdFromArgs,
   SessionRegistration,
   ttyNameOf,
+  viewerOf,
 } from './live-sessions';
 
 describe('parseMemoryPressure', () => {
@@ -469,6 +470,23 @@ describe('the terminal column as a device number (tdev)', () => {
 // versioned binary under a `bg-pty-host`, so it HAS a tty (the daemon's
 // pty), and a viewer is a plain `claude attach <id>` in a terminal tab.
 // Ids, pids and ttys are invented.
+describe('viewerOf', () => {
+  const row = (extra: object) =>
+    ({ pid: 1, sessionId: 's', background: true, ...extra }) as unknown as Parameters<typeof viewerOf>[0][number];
+  const viewer = { pid: 9, tty: 'ttys009' };
+
+  it('gives the viewer, or `none` for a session the report holds without one', () => {
+    expect(viewerOf([row({ viewer })], 's')).toEqual(viewer);
+    expect(viewerOf([row({})], 's')).toBe('none');
+    expect(viewerOf([row({ sessionId: 'other', viewer }), row({})], 's')).toBe('none');
+  });
+
+  it('does not say `none` when the background session itself is missing: a viewer may be open', () => {
+    expect(viewerOf([], 's')).toBe('unknown');
+    expect(viewerOf([row({ background: undefined })], 's')).toBe('unknown');
+  });
+});
+
 describe('joinLiveSessions — background sessions and their viewers', () => {
   const BG = '5a1e0c3d-1111-4111-8111-aaaaaaaaaaa1';
   const BG2 = '7b2f1d4e-2222-4222-8222-bbbbbbbbbbb2';

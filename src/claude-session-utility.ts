@@ -77,6 +77,10 @@ import {
   backgroundSwitchMessage,
   formatAttachCommand,
   isBackgroundKind,
+  takesAttachCommand,
+  VIEWER_OPENING_MESSAGE,
+  ViewerOpenGuard,
+  type ViewerSwitch,
 } from './background-session';
 import { createLastAssistantReader } from './last-assistant';
 import {
@@ -93,6 +97,7 @@ import {
   readSessionRegistrations,
   runningCheck,
   sessionIdFromArgs,
+  viewerOf,
 } from './live-sessions';
 import {
   buildGhosttySwitchScript,
@@ -1306,18 +1311,22 @@ export const backgroundAttachCommand = (reg: Registration): string | null => {
 /**
  * Bring forward the tab of a `claude attach` viewer of this background
  * session, if one runs. By the viewer's tty only — no title, no cwd: those
- * would find some other session's tab. True when a tab was brought forward.
+ * would find some other session's tab. The answer tells "no viewer runs"
+ * (one may be opened) from "one runs, or may, but its tab was not reached"
+ * (opening another would make two).
  */
-const switchToAttachViewer = async (sessionId: string, projectPath: string): Promise<boolean> => {
-  let viewer: { pid: number; tty: string } | undefined;
+const switchToAttachViewer = async (
+  sessionId: string,
+  projectPath: string,
+): Promise<ViewerSwitch> => {
+  let viewer: ReturnType<typeof viewerOf>;
   try {
-    viewer = (await collectLiveSessions()).live.find(
-      (s) => s.sessionId === sessionId && s.background && s.viewer,
-    )?.viewer;
+    viewer = viewerOf((await collectLiveSessions()).live, sessionId);
   } catch {
-    return false; // could not look: say so the background way
+    return 'unreachable'; // could not look: one may be open
   }
-  if (!viewer) return false;
+  if (viewer === 'unknown') return 'unreachable';
+  if (viewer === 'none') return 'none';
   const { terminal } = await resolveSwitchTerminal(viewer.pid);
   const script =
     terminal === 'ghostty'
@@ -1329,7 +1338,7 @@ const switchToAttachViewer = async (sessionId: string, projectPath: string): Pro
           : null;
   if (!script) {
     console.log(`[openSession] attach viewer ${viewer.pid} runs in ${terminal}, which this cannot switch to`);
-    return false;
+    return 'unreachable';
   }
   const { execFile } = require('child_process');
   const out = await new Promise<string>((resolve) => {
@@ -1346,22 +1355,28 @@ const switchToAttachViewer = async (sessionId: string, projectPath: string): Pro
   });
   const found = splitSwitchOutput(out).result === 'found-by-tty';
   console.log(`[openSession] attach viewer ${viewer.pid} (${viewer.tty}) in ${terminal}: ${found ? 'switched' : 'not found'}`);
-  return found;
+  return found ? 'switched' : 'unreachable';
 };
 
 /**
- * The two OS effects of a background session's switch, behind one object so
- * the tests can replace them (the clipboard is the user's, osascript drives
- * real terminals).
+ * The OS effects of a background session's switch, behind one object so the
+ * tests can replace them (the clipboard is the user's, osascript drives real
+ * terminals).
  */
 export const backgroundSwitchDeps = {
   copy: (text: string): void => {
     const { execFileSync } = require('child_process');
     execFileSync('pbcopy', { input: text });
   },
-  switchToViewer: (sessionId: string, projectPath: string): Promise<boolean> =>
+  switchToViewer: (sessionId: string, projectPath: string): Promise<ViewerSwitch> =>
     switchToAttachViewer(sessionId, projectPath),
+  /** Run the attach command in a new tab of the launch terminal. */
+  launch: (command: string, cwd: string, app: string, mode: string): Promise<void> =>
+    runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, app, mode),
 };
+
+/** One new viewer per session at a time (background-session.ts). */
+const viewerOpens = new ViewerOpenGuard(() => Date.now());
 
 /**
  * `ps -o tty= -p <pid>`, raw: `ttys004`, `??` for a process with no
@@ -1413,7 +1428,7 @@ export const terminalGoneRegistrationOf = async (
 
 export type AttachBackgroundResult =
   | { ok: true; command: string }
-  | { ok: false; reason: 'not-background' | 'no-attach-id' | 'launch-failed'; message: string };
+  | { ok: false; reason: 'not-background' | 'no-attach-id' | 'launch-failed' | 'opening'; message: string };
 
 /**
  * Attach a running background session in a NEW tab (or window, per the
@@ -1446,11 +1461,18 @@ export const attachBackgroundSession = async (
   const cwd = bg.cwd && isSafeLaunchPath(bg.cwd) && fs.existsSync(bg.cwd) ? bg.cwd : os.homedir();
   // The launchers that know no terminal (VS Code, CodeV's own Term tab) are
   // not where a person attaches: those fall back to iTerm2, as a resume does.
-  const app = ['ghostty', 'terminal', 'iterm2', 'cmux'].includes(terminalApp) ? terminalApp : 'iterm2';
+  const app = takesAttachCommand(terminalApp) ? terminalApp : 'iterm2';
+  if (!viewerOpens.claim(sessionId)) {
+    return { ok: false, reason: 'opening', message: VIEWER_OPENING_MESSAGE };
+  }
   try {
-    await runCommandInTerminal(`cd "${cwd}" && ${command}`, command, cwd, app, terminalMode);
+    await backgroundSwitchDeps.launch(command, cwd, app, terminalMode);
     return { ok: true, command };
   } catch (err) {
+    // A script killed by its timeout may still have opened the tab
+    // (switchKilledMessage): keep the claim, so a second click cannot
+    // open another. Any other failure opened nothing.
+    if ((err as { killed?: unknown } | null)?.killed !== true) viewerOpens.release(sessionId);
     return { ok: false, reason: 'launch-failed', message: `Could not open a tab: ${String(err)}` };
   }
 };
@@ -1482,15 +1504,37 @@ export const openSession = async (
   }
   // A background session (`claude --bg`) is in no terminal tab, so every
   // key a switch script could try — tty, title, cwd — can only find some
-  // other session's tab. Say what it is and put its attach command on the
-  // clipboard instead (background-session.ts).
+  // other session's tab. Go to its `claude attach` viewer, or open one
+  // (background-session.ts).
   if (isActive && activePid) {
     const bg = backgroundRegistrationOf(sessionId, activePid);
     if (bg) {
       timing?.set({ terminal: 'background', branch: null });
       // A `claude attach` viewer open in a tab is where the session is
       // shown: go there, by that tab's tty and nothing else.
-      if (await backgroundSwitchDeps.switchToViewer(sessionId, projectPath)) return;
+      const viewer = await backgroundSwitchDeps.switchToViewer(sessionId, projectPath);
+      if (viewer === 'switched') {
+        viewerOpens.release(sessionId); // it is up: closing it may be followed by a new one
+        return;
+      }
+      // None is open: open one in the launch terminal. A launch terminal
+      // that takes no command (VS Code, CodeV's own Term tab), a viewer
+      // whose tab was not reached, or a failed launch: copy the command.
+      let cut = false;
+      if (viewer === 'none' && takesAttachCommand(terminalApp)) {
+        const r = await attachBackgroundSession(sessionId, activePid, terminalApp, terminalMode);
+        if (r.ok === true) {
+          console.log(`[openSession] background session ${sessionId} (pid ${activePid}): opened an attach viewer`);
+          return;
+        }
+        if (r.reason === 'opening' || r.reason === 'not-background') {
+          noteSwitchNotice(r.message);
+          return;
+        }
+        cut = viewerOpens.opening(sessionId);
+      }
+      // The launch was cut short and has said so ("may still be opening").
+      if (cut) return;
       const command = backgroundAttachCommand(bg);
       let copied = false;
       if (command) {
