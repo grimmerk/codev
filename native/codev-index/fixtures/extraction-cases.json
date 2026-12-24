@@ -169,53 +169,36 @@
     "expect": {
       "role": "user",
       "timestamp": "2026-11-01T10:00:00.000Z",
-      "text": "<command-name>/rename</command-name>"
-    },
-    "view": {
-      "role": "user",
-      "timestamp": "2026-11-01T10:00:00.000Z",
       "text": "/rename"
     }
   },
   {
-    "name": "an interruption (indexed as the user's words)",
+    "name": "an interruption is not the user's words",
     "line": "{\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]},\"type\":\"user\",\"isSidechain\":false,\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
-    "expect": {
-      "role": "user",
-      "timestamp": "2026-11-01T10:00:00.000Z",
-      "text": "[Request interrupted by user]"
-    },
-    "view": null
+    "expect": null
   },
   {
-    "name": "a slash command in a system record (not indexed yet)",
+    "name": "a slash command in a system record",
     "line": "{\"type\":\"system\",\"subtype\":\"local_command\",\"content\":\"<command-name>/model</command-name>\",\"isSidechain\":false,\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
-    "expect": null,
-    "view": {
+    "expect": {
       "role": "user",
       "timestamp": "2026-11-01T10:00:00.000Z",
       "text": "/model"
     }
   },
   {
-    "name": "typed while a turn ran (not indexed yet)",
+    "name": "typed while a turn ran",
     "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"also check the tests\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
-    "expect": null,
-    "view": {
+    "expect": {
       "role": "user",
       "timestamp": "2026-11-01T10:00:00.000Z",
       "text": "also check the tests"
     }
   },
   {
-    "name": "a plugin's message (indexed as the user's)",
+    "name": "a plugin's message is not the user's",
     "line": "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"The notes plugin sent a message:\\nre-read the plan\"},\"origin\":{\"kind\":\"plugin\",\"name\":\"notes\"},\"turnOrigin\":\"system\",\"uuid\":\"00000000-0000-4000-8000-00000000abcd\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
-    "expect": {
-      "role": "user",
-      "timestamp": "2026-11-01T10:00:00.000Z",
-      "text": "The notes plugin sent a message:\nre-read the plan"
-    },
-    "view": null
+    "expect": null
   },
   {
     "name": "other record types",
@@ -414,6 +397,288 @@
       "role": "user",
       "timestamp": "2026-11-01T10:00:00.000Z",
       "text": "kept"
+    }
+  },
+  {
+    "name": "queued: no origin, as older versions wrote it",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"no origin\",\"commandMode\":\"prompt\"},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "no origin"
+    }
+  },
+  {
+    "name": "queued: another session's message",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"from a peer\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"peer\",\"name\":\"x\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "queued: a task notification by its mode",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"done\",\"commandMode\":\"task-notification\"},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "queued: a task notification by its tag",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<task-notification>\\n<task-id>1</task-id></task-notification>\",\"commandMode\":\"prompt\"},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "queued: the user quotes that tag",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<task-notification> what is this?\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<task-notification> what is this?"
+    }
+  },
+  {
+    "name": "queued: an image and a text",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":[{\"type\":\"image\",\"source\":{\"data\":\"AAAA\"}},{\"type\":\"text\",\"text\":\"look at this\"}],\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "look at this"
+    }
+  },
+  {
+    "name": "queued: meta",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"injected\",\"commandMode\":\"prompt\",\"isMeta\":true},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "queued: when it was typed wins over when it was taken",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"earlier\",\"commandMode\":\"prompt\",\"timestamp\":\"2026-11-01T09:59:00.000Z\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T09:59:00.000Z",
+      "text": "earlier"
+    }
+  },
+  {
+    "name": "queued: an empty time is no time",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"later\",\"commandMode\":\"prompt\",\"timestamp\":\"\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "later"
+    }
+  },
+  {
+    "name": "queued: a command",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"<command-name>/compact</command-name><command-args>keep the plan</command-args>\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "/compact keep the plan"
+    }
+  },
+  {
+    "name": "queued: a sub-agent's",
+    "line": "{\"parentUuid\":null,\"isSidechain\":true,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"side\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "another attachment",
+    "line": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"file\",\"content\":\"\\\"queued_command\\\"\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "a slash command with its arguments",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-message>review is running…</command-message>\\n<command-name>/review</command-name>\\n<command-args> 12  high </command-args>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "/review 12  high"
+    }
+  },
+  {
+    "name": "command tags without a name are text",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-message>odd</command-message>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<command-message>odd</command-message>"
+    }
+  },
+  {
+    "name": "an empty command name is text",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-name></command-name>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<command-name></command-name>"
+    }
+  },
+  {
+    "name": "a shell command",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<bash-input>git status</bash-input>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "! git status"
+    }
+  },
+  {
+    "name": "an empty shell command",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<bash-input></bash-input>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "!"
+    }
+  },
+  {
+    "name": "output tags and then a prompt: the user speaks",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<bash-stdout>ok</bash-stdout> why?\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<bash-stdout>ok</bash-stdout> why?"
+    }
+  },
+  {
+    "name": "output with a caveat before it",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-caveat>x</local-command-caveat><local-command-stdout>y</local-command-stdout>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "an unclosed output tag is text",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>cut off\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<local-command-stdout>cut off"
+    }
+  },
+  {
+    "name": "a reminder with an attribute",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go <system-reminder id=\\\"1\\\">x</system-reminder>on\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "go on"
+    }
+  },
+  {
+    "name": "a reminder first, then a prompt",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminder>x</system-reminder>\\nplease go on\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "please go on"
+    }
+  },
+  {
+    "name": "a tag whose name only starts the same",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminders>kept</system-reminders>\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "<system-reminders>kept</system-reminders>"
+    }
+  },
+  {
+    "name": "many opened tags, one closed",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminder> <system-reminder> a </system-reminder> b\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "b"
+    }
+  },
+  {
+    "name": "a scheduled prompt",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check the build\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"turnOrigin\":\"scheduled\"}",
+    "expect": null
+  },
+  {
+    "name": "a scheduled prompt that is marked human",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check the build\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"turnOrigin\":\"scheduled\",\"origin\":{\"kind\":\"human\"}}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "check the build"
+    }
+  },
+  {
+    "name": "an origin that is a string",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"from a peer\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"origin\":\"peer\"}",
+    "expect": null
+  },
+  {
+    "name": "an origin that is the string human",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"typed\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"origin\":\"human\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "typed"
+    }
+  },
+  {
+    "name": "a peer's message, not meta",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"origin\":{\"kind\":\"peer\"}}",
+    "expect": null
+  },
+  {
+    "name": "an interruption while a tool ran",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user for tool use]\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "words after an interruption",
+    "line": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user] stop] it\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "[Request interrupted by user] stop] it"
+    }
+  },
+  {
+    "name": "a progress message",
+    "line": "{\"type\":\"assistant\",\"thinkingDisplay\":\"updates\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"reading the config\"}]},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "a progress message beside a reply",
+    "line": "{\"type\":\"assistant\",\"thinkingDisplay\":\"updates\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"reading\"},{\"type\":\"text\",\"text\":\"Done.\"}]},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "assistant",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "Done."
+    }
+  },
+  {
+    "name": "a meta assistant record",
+    "line": "{\"type\":\"assistant\",\"isMeta\":true,\"message\":{\"content\":\"x\"},\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "a recap is not a message",
+    "line": "{\"type\":\"system\",\"subtype\":\"away_summary\",\"content\":\"You \\\"type\\\":\\\"user\\\" did x\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "a system record with other text",
+    "line": "{\"type\":\"system\",\"subtype\":\"local_command\",\"content\":\"plain\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": null
+  },
+  {
+    "name": "queued: a lone surrogate escape",
+    "line": "{\"parentUuid\":null,\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"bad \\ud800 half\",\"commandMode\":\"prompt\",\"origin\":{\"kind\":\"human\"}},\"type\":\"attachment\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "bad � half"
+    }
+  },
+  {
+    "name": "a system command with a lone surrogate escape",
+    "line": "{\"type\":\"system\",\"subtype\":\"local_command\",\"content\":\"<command-name>/x</command-name><command-args>\\udc00</command-args>\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}",
+    "expect": {
+      "role": "user",
+      "timestamp": "2026-11-01T10:00:00.000Z",
+      "text": "/x �"
     }
   }
 ]

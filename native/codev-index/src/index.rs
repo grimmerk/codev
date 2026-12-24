@@ -37,7 +37,7 @@ use crate::tokenizer::{tokenize_counting_dropped, CodevTokenizer};
 
 /// Bump when the schema, the tokenizer or the extraction rules change: an
 /// index built under another version is rebuilt from scratch.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 const TOKENIZER: &str = "codev";
 
 pub type Res<T> = Result<T, String>;
@@ -651,9 +651,7 @@ fn index_file(
         // Links come from the WHOLE line of a conversation record — tool
         // inputs and results too (links.rs) — and from a prompt queued while
         // Claude was busy; a message only from what was said (extract.rs).
-        let holds_message = may_hold_message(line);
-        let queued = memchr::memmem::find(line, b"\"queued_command\"").is_some();
-        if !holds_message && !queued {
+        if !may_hold_message(line) {
             continue;
         }
         let e = parse_line(&String::from_utf8_lossy(line));
@@ -738,8 +736,7 @@ fn index_file(
 
 /// Which records may hold links: the conversation — user and assistant
 /// records, their tool calls and tool results included — and a prompt queued
-/// while Claude was busy (an `attachment` of type `queued_command`; the
-/// conversation view does not show it, but you wrote it). Everything else
+/// while Claude was busy (an `attachment` of type `queued_command`). Everything else
 /// is left out on purpose: the loaded CLAUDE.md and memory (`instructions`,
 /// `nested_memory`), skill and tool listings, MCP instructions, the API
 /// request copy (`api-request-*`), `last-prompt`, `pr-link`, and `isMeta`
@@ -1909,6 +1906,25 @@ mod tests {
         let h = &sn["highlights"][0];
         let (a, b) = (h[0].as_u64().unwrap() as usize, h[1].as_u64().unwrap() as usize);
         assert_eq!(String::from_utf16(&text[a..b]).unwrap(), "上限");
+    }
+
+    #[test]
+    fn finds_what_was_typed_while_a_turn_ran_and_commands_as_typed() {
+        let e = Env::new("midturn");
+        let q = |text: &str, origin: &str| {
+            json!({"type":"attachment","timestamp":"2026-11-05T10:00:00.000Z",
+                "attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt","origin":{"kind":origin}}})
+            .to_string()
+        };
+        e.write("s1", &lines(&[user("start"), q("also rename the flamingo", "human")]));
+        e.write("s2", &lines(&[user("start"), q("a peer says flamingo", "peer")]));
+        e.write("s3", &lines(&[user("<command-name>/review</command-name><command-args>flamingo</command-args>")]));
+        e.update();
+        let mut found = e.sessions("flamingo");
+        found.sort();
+        assert_eq!(found, ["s1", "s3"]);
+        assert_eq!(e.sessions("\"review flamingo\""), ["s3"]);
+        assert!(e.sessions("command").is_empty());
     }
 
     #[test]

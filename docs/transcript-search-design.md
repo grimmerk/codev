@@ -82,31 +82,39 @@ the same engine without loading Electron. Every command prints one JSON object o
 ## 4. What is indexed, and what is not
 
 **Indexed: one document per message**, where "message" is what `codev session view` shows
-(`messageFromLine` in `src/cli/session-transcript.ts`), with the known gaps below:
+(`messageFromLine` in `src/cli/session-transcript.ts`):
 
 - string content and `text` blocks of `user` and `assistant` records;
 - not tool calls, tool results, thinking or images — tool output is most of the bytes (the
   extracted text is 0.9% of the corpus, §9) and is not something a person said;
-- not `isMeta`, `isSidechain` or `isCompactSummary` records, nor user records that are a
-  harness wrapper (`<local-command-stdout>`, `<task-notification>`, …); `<system-reminder>`
-  blocks are removed.
+- what you typed while a turn was running, and slash or `!` commands as one line;
+- not `isMeta`, `isSidechain` or `isCompactSummary` records, nor what others sent, command
+  output or progress messages; `<system-reminder>` blocks are removed.
 
 Each document stores the session id, account label, the transcript's `cwd`, role, timestamp,
 the line's byte offset (for a later "jump to the match") and the text (for snippets).
 
 **The Rust port cannot drift from the TypeScript rule** because both run one fixture file,
-`native/codev-index/fixtures/extraction-cases.json` (56 cases: JS truthiness of the flags,
+`native/codev-index/fixtures/extraction-cases.json` (94 cases: JS truthiness of the flags,
 duplicate keys, JavaScript's whitespace set for `trim`, a lone UTF-16 surrogate, CRLF, junk
 blocks…), in `cargo test` and in `vitest`. On the real corpus both produced the same 80,568
 messages and the same 65,594,557 bytes of text (§9).
 
-**Where the index lags behind the views (since 2026-12-23).** The views learned to read more
-(`src/cli/transcript-record.ts`), and the index has not followed, because it would mean building
-every index again: a message **typed while a turn was running** is not found by `text:` search, a
-plugin's message is found as if the user had written it, and a slash command is indexed as its raw
-`<command-name>` XML (or not at all when Claude Code wrote it as a `system` record). "[Request
-interrupted by user]" is still indexed as a message. Each is a fixture case with both answers:
-`expect` for the index, `view` for the views.
+**The index and the views read the same messages (schema 8, 2026-12-24).** The views had learned
+to read more in `src/cli/transcript-record.ts`, and the index had not followed. Now it has:
+
+| | Before (schema 7) | Now |
+|---|---|---|
+| What you typed **while a turn was running** (an `attachment`, `queued_command`) | not found | found as yours |
+| A slash command, or `!` and a shell command | its raw `<command-name>` XML; not at all in a `system` record | one line, `/review 12` or `! git status` |
+| A message from a plugin, another session, or a schedule | found as if you had written it, unless marked meta | left out, as in the views' "what was said" |
+| `[Request interrupted by user]` | a message of yours | left out |
+
+Measured on 698 real transcripts that had not changed for a day (7.9 GB): the TypeScript and the
+Rust gave the same 93,118 messages and the same 68,051,703 bytes of text, copies included. The index
+holds 71,791 messages instead of 67,936 (+5.7%) and is 0.6% larger. The upgrade builds it once from
+the start. Two full builds of each version, in turn, took 42 to 104 s on a heavily loaded machine
+(load 35 to 45): the difference between the versions was smaller than that noise.
 
 **Not indexed, by choice:**
 
@@ -404,7 +412,7 @@ matches the one session whose tool result returned it, the link documents fall f
 ```
  one transcript line (raw bytes)
    │
-   ├─①─ may_hold_message or "queued_command"? ──no──▶ skipped
+   ├─①─ may_hold_message? ───────────────────────no──▶ skipped
    │        └─ parse_line: the record's type, isMeta, isSidechain, isCompactSummary, attachment.type
    │           ──▶ message document (text field, §4); links only if links_allowed
    │
