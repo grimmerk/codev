@@ -32,8 +32,8 @@ Measured on 2026-12-24 with codex-cli 0.180.0. So the protocol comes first where
 
 | Kind | Recorded as | Shown |
 |---|---|---|
-| `interactive` | `source` is `cli` or `vscode`: a Codex window or app; also a named client (`{"custom":…}`). A plugin that uses Codex's app server counts too | yes |
-| `exec` | `source` is `exec`: one run of `codex exec`, by a script or a plugin | with `--every-kind` |
+| `interactive` | `source` is `cli` or `vscode`: a Codex window or app; also a named client (`{"custom":…}`). | yes |
+| `exec` | `source` is `exec`: one run of `codex exec`, by a script or a plugin; or `originator` is `Claude Code`: a run of the Codex plugin for Claude Code, which Codex records like an app's thread | with `--every-kind` |
 | `subagent` | `source` is `{"subagent":…}`, or `thread_source` is `subagent` or `guardian_review`: started by another thread | with `--every-kind` |
 | archived | `archived` is 1 | with `--every-kind` |
 
@@ -62,7 +62,8 @@ Refused, with the reason: a thread that is running or may be (Codex allows one w
 
 Pins, saved lists, statistics, `codev session search` and the reply box for Codex threads.
 
-Possible later, by the same protocol (noted, not tried):
+Possible later (noted, not tried):
 
-- The conversation view and the side panel for a Codex thread: `thread/turns/list` with `itemsView: "full"`, page by page.
-- Answering Codex's prompts from CodeV: a client of the app server gets approvals and `tool/requestUserInput` as requests, for the threads that server runs. `codex --remote unix://<path>` attaches a TUI to such a server.
+- A reply to a Codex row: `codex queue --thread <id> --message <text> [--resume]` (codex-cli 0.180.0) queues a message for an existing thread, and with `--resume` asks the daemon to go on with it. It is Codex's own described way, so no typing into a tab. A failed resume only warns, so the answer has to be checked in the thread.
+- The conversation view and the side panel for a Codex thread, by the same protocol: `thread/turns/list` with `itemsView: "full"`, page by page.
+- Answering Codex's prompts from CodeV, by the same protocol: a client of the app server gets approvals and `tool/requestUserInput` as requests, for the threads that server runs. `codex --remote unix://<path>` attaches a TUI to such a server.

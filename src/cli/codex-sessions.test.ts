@@ -99,6 +99,8 @@ describe('what a thread is', () => {
     expect(kindOf('vscode', 'guardian_review')).toBe('subagent');
     expect(kindOf('{"custom":"chatgpt"}', 'user')).toBe('interactive');
     expect(kindOf('{odd', null)).toBe('interactive');
+    expect(kindOf('vscode', 'user', 'codex-tui')).toBe('interactive');
+    expect(kindOf('vscode', null, 'Claude Code')).toBe('exec'); // the Codex plugin for Claude Code
   });
 
   it('is titled by its name, else by the first line of its first prompt', async () => {
@@ -453,14 +455,14 @@ describe('codev session … for Codex', () => {
   });
 
   it('lists newest first, and what it leaves out on request', async () => {
-    const rows = [row(1), row(2), row(3, { source: 'exec' }), row(4, { source: '{"subagent":"x"}' }), row(5, { archived: 1 })];
+    const rows = [row(1), row(2), row(3, { source: 'exec' }), row(4, { source: '{"subagent":"x"}' }), row(5, { archived: 1 }), row(6, { originator: 'Claude Code' })];
     const r = await run(['list', '--codex'], running(1), rows);
     expect(r.json()).toMatchObject({ total: 2 });
     expect(r.json().sessions.map((s: any) => [s.sessionId, s.live, s.status, s.sendTo])).toEqual([
       [id(2), false, null, null],
       [id(1), true, 'active', `codex:main/${id(1)}`],
     ]);
-    expect((await run(['list', '--codex', '--every-kind'], {}, rows)).json()).toMatchObject({ total: 5 });
+    expect((await run(['list', '--codex', '--every-kind'], {}, rows)).json()).toMatchObject({ total: 6 });
     expect((await run(['list', '--codex', '--live'], running(1), rows)).json().sessions).toHaveLength(1);
   });
 

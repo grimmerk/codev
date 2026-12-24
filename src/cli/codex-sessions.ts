@@ -27,7 +27,8 @@ import { cdAndResume, isFullSessionId, shellQuote } from './session-identity';
 /**
  * What kind of thread it is. Only `interactive` ones are shown unless asked:
  * they belong to a Codex window or app. `exec` is one run of `codex exec` (a script, a
- * review by a plugin), `subagent` a thread another thread started.
+ * review by a plugin) or of the Codex plugin for Claude Code, `subagent` a
+ * thread another thread started.
  */
 export type CodexKind = 'interactive' | 'exec' | 'subagent';
 
@@ -54,6 +55,12 @@ export interface CodexSession {
   rolloutPath: string | null;
 }
 
+/**
+ * How the Codex plugin for Claude Code names itself to Codex's app server. Its
+ * threads are recorded with the source of an app, but they are runs of a tool.
+ */
+const PLUGIN_ORIGINATOR = 'Claude Code';
+
 const TITLE_MAX = 80;
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -71,7 +78,7 @@ export const promptTitle = (prompt: string): string => {
  * the table): `{"subagent":…}` for a thread another one started
  * (`subAgent` in the protocol). Pure.
  */
-export const kindOf = (source: unknown, threadSource: unknown): CodexKind => {
+export const kindOf = (source: unknown, threadSource: unknown, originator?: unknown): CodexKind => {
   let o: unknown = source;
   if (str(source).startsWith('{')) {
     try {
@@ -83,7 +90,7 @@ export const kindOf = (source: unknown, threadSource: unknown): CodexKind => {
   // Another object is a client of its own (`{"custom":"chatgpt"}`).
   if (o && typeof o === 'object' && ('subagent' in o || 'subAgent' in o)) return 'subagent';
   if (threadSource === 'subagent' || threadSource === 'guardian_review') return 'subagent';
-  return source === 'exec' ? 'exec' : 'interactive';
+  return source === 'exec' || originator === PLUGIN_ORIGINATOR ? 'exec' : 'interactive';
 };
 
 /** One row of the `threads` table; null without a usable id. Pure apart from the look at its rollout. */
@@ -103,7 +110,7 @@ export const sessionFromRow = (
     sessionId,
     title,
     titleKind: name ? 'name' : title ? 'prompt' : 'none',
-    kind: kindOf(row.source, row.thread_source),
+    kind: kindOf(row.source, row.thread_source, row.originator),
     project: str(row.cwd),
     originator: str(row.originator) || null,
     firstPrompt,
