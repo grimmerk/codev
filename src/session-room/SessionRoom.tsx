@@ -85,6 +85,9 @@ const backAt = (people: readonly RoomPerson[], now: number): string => {
   return `${day}${time}${times.length > 1 ? ' …' : ''}`;
 };
 
+/** How far above its place the top of an animal's head is, as its pose has it. */
+const headOf = (p: RoomPerson): number => (p.is.pose === 'asleep' ? 16 : standOf(p.is.pose) === 'seat' ? 25 : 28);
+
 /** Where an animal is on screen: what is hovered and clicked. */
 const boxOf = (p: RoomPerson, at: Place, plan: RoomPlan): CSSProperties => {
   const stand = standOf(p.is.pose);
@@ -294,7 +297,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
                 lineHeight: `${(TABLE_FRONT - 2) * k}px`,
                 textAlign: 'center',
                 color: '#e6d3ab',
-                fontSize: k < 2 ? '9px' : FONT.sm,
+                fontSize: k < 2 ? '9px' : k < 3.5 ? FONT.sm : FONT.lg,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -315,8 +318,8 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
                 padding: '1px 5px 2px',
                 background: PAPER,
                 color: INK,
-                fontSize: k < 2 ? '9px' : FONT.xs,
-                lineHeight: '13px',
+                fontSize: k < 2 ? '9px' : k < 3.5 ? FONT.xs : FONT.md,
+                lineHeight: '14px',
                 whiteSpace: 'nowrap',
                 pointerEvents: 'none',
               }}
@@ -349,7 +352,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
               <span
                 key={p.key}
                 data-room-chosen
-                style={{ position: 'absolute', left: (plan.places[p.key].x - 9) * k - 6, top: (plan.places[p.key].y - 20) * k, width: 14, height: 14, lineHeight: '14px', textAlign: 'center', background: ACCENT.base, color: TEXT.onAccent, fontSize: FONT.xs, pointerEvents: 'none' }}
+                style={{ position: 'absolute', left: (plan.places[p.key].x - 9) * k - 6, top: (plan.places[p.key].y - headOf(p) + 6) * k, width: 14, height: 14, lineHeight: '14px', textAlign: 'center', background: ACCENT.base, color: TEXT.onAccent, fontSize: FONT.xs, pointerEvents: 'none' }}
               >
                 ✓
               </span>
@@ -359,8 +362,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
                 style={{
                   position: 'absolute',
                   left: plan.places[marked.key].x * k - 5,
-                  // Over the head, wherever the pose has it.
-                  top: (plan.places[marked.key].y - (marked.is.pose === 'asleep' ? 16 : standOf(marked.is.pose) === 'seat' ? 25 : 28)) * k,
+                  top: (plan.places[marked.key].y - headOf(marked)) * k,
                   borderLeft: '5px solid transparent',
                   borderRight: '5px solid transparent',
                   borderTop: `6px solid ${ACCENT.base}`,
