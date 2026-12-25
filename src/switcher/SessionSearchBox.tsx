@@ -161,7 +161,8 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
   } = searchBoxContext;
 
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+    // Takes what the chips leave; under 140px they go on a second line instead.
+    <div style={{ position: 'relative', flex: '1 1 140px', minWidth: 0, display: 'flex' }}>
       <input
         ref={sessionSearchRef}
         value={sessionSearchValue}
