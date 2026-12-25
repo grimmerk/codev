@@ -536,7 +536,7 @@ export const planLiveReply = (facts: {
     const pid = background.pid;
     // The hidden resume goes by the id, and could start the other one.
     if (facts.elsewhere) {
-      return refuse('other-account', `Only the session of the account “${facts.elsewhere}” runs under this id, in the background, and not the one you chose; nothing was sent. Reply to it from its own row.`);
+      return refuse('other-account', `Only the session of the account “${facts.elsewhere}” runs under this id, in the background, and not the one you chose; nothing was sent. Reply to it from its own row in CodeV on the Mac.`);
     }
     // A session waiting for an answer may be at a permission prompt. The
     // route types nothing, but the person should see the prompt before
@@ -874,7 +874,8 @@ const deliverNow = async (
       ]);
       const hookSince = entry ? entry.timestamp * 1000 : undefined;
       // It could be read a moment ago: whatever it would say now is not known.
-      if (!says && hasSpoken) return { status: undefined, idleBacked: false, moved: false };
+      // A prompt that the hook knows is known all the same.
+      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: false };
       hasSpoken = !!says;
       if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
         return { status: undefined, idleBacked: false, moved: true };

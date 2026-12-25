@@ -710,6 +710,22 @@ describe('deliverReply', () => {
     }
   });
 
+  it('a prompt that the hook knows counts, also when the process cannot be read any more', async () => {
+    for (const { over, split } of ways) {
+      if (!split) continue;
+      let looks = 0;
+      const deps = fakeDeps({
+        ...over,
+        ...statuses('unknown', 'unknown', 'needs-attention'),
+        registrationOf: async () => (looks++ < 2 ? { sessionId: SID, status: 'busy' } : null),
+      });
+      // "Unknown" was confirmed; the prompt that opened after the paste was not.
+      const r = await deliverReply({ sessionId: SID, confirmBusy: 'unknown' }, 'hi', deps);
+      expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', message: expect.stringMatching(/waits for an answer/) });
+      expect(writes(deps.calls)).toHaveLength(1);
+    }
+  });
+
   it('asks the process that gets the text, not another one with the same id', async () => {
     const asked: number[] = [];
     const deps = fakeDeps({
