@@ -124,7 +124,7 @@ import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default
 import { startSwitchTiming } from './switch-timing-log';
 import { onSecondLaunch } from './cli-launch';
 import { createFrontLog, type FrontEvent } from './window-front-log';
-import { tellWhetherSeen } from './window-seen';
+import { tellSeen, tellWhetherSeen } from './window-seen';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
@@ -412,6 +412,7 @@ const showSwitcherWindow = (reason: string) => {
     }
     target.show();
     target.focus();
+    tellSeen(target);
   };
   // A restore still in flight (the window was created, or entered normal
   // mode, a moment ago) finishes before the paint; otherwise show now.
@@ -572,6 +573,7 @@ const hideSwitcherWindow = () => {
   const window = getSwitcherWindow();
   if (window) {
     window.hide();
+    tellSeen(window);
   }
 };
 
