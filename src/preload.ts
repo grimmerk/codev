@@ -178,6 +178,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // "Waiting for you" (src/waiting-view)
   waitingList: () => ipcRenderer.invoke('waiting-list'),
   setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
+  // "Since you were away" (src/away-view)
+  awaySessions: (since: string | null) => ipcRenderer.invoke('away-report', 'sessions', since),
+  awayPulls: (since: string | null) => ipcRenderer.invoke('away-report', 'prs', since),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),

@@ -94,7 +94,19 @@ New fields and new kinds may come: a reader ignores what it does not know.
 
 Measured on a Mac with 10 cores and a load over 200: 6.6 s in all, of which GitHub needs about 5, and 2.4 s of processor time. Nothing runs while nobody asks. At most the last 24 MB of a transcript are read; when that was not enough the facts have `partial` and a warning says so.
 
-## 7. Not done
+## 7. "Since you were away" in the Sessions tab
+
+`src/away-view/`, built like "Waiting for you" (`docs/session-waiting-design.md` § 10): a scope of the list, so everything a row can do works in it. The app runs `codev session now` as a process of its own and reads its JSON.
+
+- **Two halves at once**, `--only sessions` and `--only prs`: the sessions are there while GitHub still thinks. A half that fails says so in the header and does not take the other with it.
+- **Order**: asks, stopped, finished, closed, still working. `idle` has no section, since nothing happened there.
+- **Facts first, words after**, in italics and named as the session's own. A question replaces the words: it is usually their last sentence.
+- **A pull request on a row** shows how it stands now, not what the session did to it, once GitHub has answered.
+- **Folded**: sessions the user has been in since (`seen`, § 5), but never one that has asked something new. A question from before the time is counted with a link to "Waiting for you", which is the list for those.
+- **When it looks**: when it opens, when another time is chosen, on *Look again*, and when the window comes back after two minutes. No timer, and never two at once: one look reads the transcripts of everything that ran since then. A look that fails keeps the last list and says so; the answer for another time is never shown under the new one.
+- **Off by default**, but for the entry in the command palette. No count on the chip and no notification.
+
+## 8. Not done
 
 - **A pull request made before the time is not joined to its session**, only listed.
 - **Facts about Codex threads.** Their state and time are shown, `facts` is null.

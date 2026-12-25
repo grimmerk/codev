@@ -61,6 +61,9 @@ import { useCodexRows } from './switcher/use-codex-rows';
 import { receiverOfRow } from './multi-reply/multi-reply';
 import { MultiReplyBar } from './multi-reply/MultiReplyBar';
 import { useMultiReply } from './multi-reply/use-multi-reply';
+import { AwayHeader, AwayHeading } from './away-view/AwayHeader';
+import { AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
+import { awayEmptyMessage, useAwayView } from './away-view/use-away-view';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
@@ -729,6 +732,19 @@ function SwitcherApp() {
       searching: isSearchingSessions,
     },
   );
+  // "Since you were away" (src/away-view): the same, and only one of the two is open.
+  const awayView = useAwayView(
+    {
+      sessions: (since) => window.electronAPI.awaySessions(since),
+      pulls: (since) => window.electronAPI.awayPulls(since),
+    },
+    {
+      onSessionsTab: mode === 'sessions',
+      shownKey: loopsAsked,
+      scopeKey: JSON.stringify([liveOnly, pinnedOnly, viewingListId, listsExpanded]),
+      searching: isSearchingSessions,
+    },
+  );
   const steppedOnRef = useRef(false);
   const putWaitingAway = (item: WaitingItem, on: boolean) => {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
@@ -740,32 +756,50 @@ function SwitcherApp() {
     act();
     resetSelection();
   };
+  const openWaiting = switchWaiting(() => {
+    awayView.leave();
+    waitingView.show();
+  });
+  const openAway = switchWaiting(() => {
+    waitingView.leave();
+    awayView.show();
+  });
+  const runningOf = (id: string, account: string) => ({
+    isActive: id in liveBySession || id in activeStateRef.current,
+    // Two accounts can run a session with one id: this account's process.
+    activePid:
+      liveReport?.live.find((p) => p.sessionId === id && p.accountLabel === account)?.pid ??
+      liveBySession[id]?.pid ??
+      activeStateRef.current[id],
+  });
   const waitingAll = waitingView.active
-    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], (id, account) => ({
-        isActive: id in liveBySession || id in activeStateRef.current,
-        // Two accounts can run a session with one id: this account's process.
-        activePid:
-          liveReport?.live.find((p) => p.sessionId === id && p.accountLabel === account)?.pid ??
-          liveBySession[id]?.pid ??
-          activeStateRef.current[id],
-      }))
+    ? waitingRows(waitingView.view?.shown ?? [], [...allSessions, ...extraScopeSessions], runningOf)
     : null;
-  const foundIds = waitingAll && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
+  const awayAll = awayView.active
+    ? awayView.view
+      ? awayRows(awayView.view, [...allSessions, ...extraScopeSessions], runningOf)
+      : []
+    : null;
+  const foundIds = (waitingAll || awayAll) && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
+  const matchFacts = (s: ListViewSession) => ({
+    isLive: !!s.isActive,
+    isPinned: s.sessionId in sessionMarks.pins,
+    status: effectiveStatus(sessionStatuses[s.sessionId], terminalGoneIds().has(s.sessionId)),
+    group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
+  });
+  const awayShown =
+    awayAll && foundIds
+      ? awayAll.filter((s) => foundIds.has(s.sessionId) || awayMatches(s.__away as AwayItem, sessionSearchValue, matchFacts(s)))
+      : awayAll;
   const waitingShown =
     waitingAll && foundIds
-      ? waitingAll.filter((s) => {
-          return foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, {
-            isLive: !!s.isActive,
-            isPinned: s.sessionId in sessionMarks.pins,
-            status: effectiveStatus(sessionStatuses[s.sessionId], terminalGoneIds().has(s.sessionId)),
-            group: groupKeyOf(sessionMarks.pins[s.sessionId]?.group) ?? undefined,
-          });
-        })
+      ? waitingAll.filter((s) => foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, matchFacts(s)))
       : waitingAll;
-  /** Titles of waiting sessions the loaded list does not have. */
+  const scopeRows = awayShown ?? waitingShown;
+  /** Titles of the sessions in these two that the loaded list does not have. */
   const waitingTitles = Object.fromEntries(
-    (waitingShown ?? []).flatMap((s) => {
-      const { title } = (s.__waiting as WaitingItem).session;
+    (scopeRows ?? []).flatMap((s) => {
+      const { title } = (s.__away as AwayItem) ?? (s.__waiting as WaitingItem).session;
       return title && !customTitles[s.sessionId] ? [[s.sessionId, title]] : [];
     }),
   );
@@ -816,8 +850,8 @@ function SwitcherApp() {
     liveBySession,
     liveOrphans,
     collapsedPinGroups,
-    viewingList: waitingShown ? null : viewingList,
-    waitingRows: waitingShown,
+    viewingList: scopeRows ? null : viewingList,
+    waitingRows: scopeRows,
     extraListSessions: extraScopeSessions,
     groupByProject,
     collapsedProjects,
@@ -831,7 +865,7 @@ function SwitcherApp() {
   } = useListChecklist({
     displayedSessions,
     listViewActive,
-    viewingList: waitingView.active ? null : viewingList,
+    viewingList: waitingView.active || awayView.active ? null : viewingList,
     liveSessionIds,
     untickedMemberIds,
     isRunning,
@@ -862,7 +896,7 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${scopeRows?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -873,7 +907,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active, awayView.active]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
@@ -1417,7 +1451,8 @@ function SwitcherApp() {
     setSearchHelpOpen,
     toggleSidePanel: sessionPanel.toggleFromPalette,
     replyToSeveral: () => startMultiReply(paletteSession),
-    showWaiting: switchWaiting(waitingView.show),
+    showWaiting: openWaiting,
+    showAway: openAway,
   });
 
   const rowContext: SessionRowContext = {
@@ -1469,6 +1504,7 @@ function SwitcherApp() {
     assistantResponses,
     rowDensity,
     setWaitingAway: putWaitingAway,
+    awayPulls: awayView.view?.pulls ? awayView.pulls : null,
   };
 
   const projectSelectContext: ProjectSelectContext = {
@@ -1539,7 +1575,10 @@ function SwitcherApp() {
     liveOnlyActive,
     pinnedOnlyActive,
     listViewActive,
-    waiting: waitingView.active ? { setAway: putWaitingAway, leave: switchWaiting(waitingView.leave) } : undefined,
+    waiting:
+      waitingView.active || awayView.active
+        ? { setAway: putWaitingAway, leave: switchWaiting(awayView.active ? awayView.leave : waitingView.leave) }
+        : undefined,
   };
 
   return (
@@ -1647,7 +1686,8 @@ function SwitcherApp() {
               toggleLiveOnly={toggleLiveOnly}
               liveCount={liveCount}
               waitingCount={waitingCount}
-              waitingView={{ ...waitingView, toggle: switchWaiting(waitingView.toggle) }}
+              waitingView={{ ...waitingView, toggle: waitingView.active ? switchWaiting(waitingView.leave) : openWaiting }}
+              awayView={{ ...awayView, toggle: awayView.active ? switchWaiting(awayView.leave) : openAway }}
               sessionSearchValue={sessionSearchValue}
               toggleWaitingScope={toggleWaitingScope}
               memoryWarning={memoryWarning}
@@ -1691,6 +1731,13 @@ function SwitcherApp() {
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
             {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
+            {awayView.active && (
+              <AwayHeader
+                away={{ ...awayView, leave: switchWaiting(awayView.leave) }}
+                showWaiting={openWaiting}
+                openUrl={(url) => window.electronAPI.openExternal(url)}
+              />
+            )}
             {listViewActive && viewingList && checklist && (
               <ListViewHeader
                 viewingList={viewingList}
@@ -1749,7 +1796,7 @@ function SwitcherApp() {
             )}
             {displayedSessions.length === 0 && minorSessions.length === 0 && pinSections.length === 0 ? (
               <div style={{ color: THEME.text.secondary, textAlign: 'center', padding: '20px 0' }}>
-                {waitingView.active ? waitingEmptyMessage(waitingView, isSearchingSessions) : sessionsEmptyMessage({
+                {awayView.active ? awayEmptyMessage(awayView, isSearchingSessions) : waitingView.active ? waitingEmptyMessage(waitingView, isSearchingSessions) : sessionsEmptyMessage({
                   loaded: sessionsLoaded,
                   query: sessionSearchValue,
                   viewingList: listViewActive,
@@ -1771,6 +1818,7 @@ function SwitcherApp() {
                 // share one sessionId (a resumed copy, a /branch parent and
                 // child), and duplicate keys leave stale rows on screen.
                 <Fragment key={sessionRowKey(session)}>
+                {awayShown && headingAt(displayedSessions, index) && <AwayHeading {...headingAt(displayedSessions, index)} />}
                 {pinSections
                   .filter((sec) => sec.group !== null && sec.headerIndex === index)
                   .map(renderPinGroupHeader)}
