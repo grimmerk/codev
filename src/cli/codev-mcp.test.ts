@@ -128,13 +128,13 @@ describe('what Codex shows of the instructions: the first line, 250 characters',
   it('says how to answer, whole', async () => {
     const line = seen(await instructionsOf({}));
     expect(line.length).toBeLessThanOrEqual(CODEX_LINE_LIMIT);
-    expect(line.join('')).toMatch(/\[codev message from .*`send`.*reply-to address\.$/);
+    expect(line.join('')).toMatch(/\[codev message from .*`send`.*reply-to, unless it says no reply needed\.$/);
   });
 
   it('with notes: how to answer and the path, both whole', async () => {
     const line = seen(await instructionsOf({ claudeNotes: () => NOTES }));
     expect(line.length).toBeLessThanOrEqual(CODEX_LINE_LIMIT);
-    expect(line.join('')).toContain('reply-to address.');
+    expect(line.join('')).toContain('unless it says no reply needed.');
     expect(line.join('')).toContain(`read ${NOTES} (`);
     expect(line.join('')).toMatch(/not orders\)\.$/);
   });
