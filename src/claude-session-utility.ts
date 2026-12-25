@@ -761,7 +761,8 @@ const readVSCodeSessionFromJSONL = async (
     }
     if (count === null) result.messageCount = known.messageCount;
   }
-  if (answered || known) lastTranscriptInfo.set(jsonlPath, result);
+  // Also a part of it: the next look may get no answer at all.
+  lastTranscriptInfo.set(jsonlPath, result);
   return result;
 };
 
@@ -1176,12 +1177,11 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
   if (failed && lastGoodActive) {
     console.warn('[detect-active] no answer; keeping the last one');
     const { guessed, ...last } = lastGoodActive;
-    const before = new Set(last.activeMap.values());
-    const found = [...activeMap].filter(([, pid]) => exactPids.has(pid) || !before.has(pid));
-    cachedActiveMap = new Map([
-      ...[...last.activeMap].filter(([, pid]) => pidExists(pid) && !exactPids.has(pid)),
-      ...found,
-    ]);
+    const kept = new Map([...last.activeMap].filter(([, pid]) => pidExists(pid) && !exactPids.has(pid)));
+    const keptPids = new Set(kept.values());
+    // A guess by the folder says less than what was known of that process or session.
+    const found = [...activeMap].filter(([id, pid]) => exactPids.has(pid) || (!keptPids.has(pid) && !kept.has(id)));
+    cachedActiveMap = new Map([...kept, ...found]);
     cachedGuessedPids = new Set([...guessed, ...found.map(([, pid]) => pid)].filter((pid) => !exactPids.has(pid)));
     const rows = new Map([...last.vscodeSessions, ...vscodeSessions].map((s) => [s.sessionId, s]));
     cachedVSCodeSessions = [...rows.values()].filter((s) => cachedActiveMap?.has(s.sessionId));
