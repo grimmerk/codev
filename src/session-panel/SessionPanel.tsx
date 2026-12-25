@@ -9,7 +9,7 @@
  */
 import { FC, useEffect, useRef, useState } from 'react';
 
-import type { ReplyEngine } from '../cli/reply-engine';
+import { engineAfter, ReplyEngine } from '../cli/reply-engine';
 import type { TurnState } from '../cli/session-turn';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
@@ -239,7 +239,12 @@ export const SessionPanel: FC<{
                   onReplyFocused: props.onReplyFocused,
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
-                  onEngine: (of) => setEngine({ id: shownKey, of }),
+                  onEngine: (news, fresh) =>
+                    setEngine((was) => {
+                      const of = engineAfter(!fresh && was?.id === shownKey ? was.of : null, news);
+                      if (!of) return null;
+                      return was?.id === shownKey && was.of === of ? was : { id: shownKey, of };
+                    }),
                   onTurn: (state) => setTurn({ id: shownKey, state }),
                   onAnsweredAway,
                   onReplyEdited: () => dismiss(target.sessionId),

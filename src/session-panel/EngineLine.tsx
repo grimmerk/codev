@@ -14,7 +14,8 @@ export const shortTokens = (n: number): string =>
 export const EngineLine: FC<{ engine: ReplyEngine }> = ({ engine }) => (
   <span
     title={`What the last reply was written with${engine.effort ? `: ${engine.model}, effort ${engine.effort}` : `: ${engine.model}`}${engine.contextTokens ? `, ${engine.contextTokens.toLocaleString('en-US')} tokens of context` : ''}. A change of model or effort shows with the next reply.`}
-    style={{ whiteSpace: 'nowrap', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+    // A model behind a gateway can have any name: cut, as the project's.
+    style={{ whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}
   >
     {[shortModel(engine.model), engine.effort, engine.contextTokens && `${shortTokens(engine.contextTokens)} context`].filter(Boolean).join(' · ')}
   </span>
