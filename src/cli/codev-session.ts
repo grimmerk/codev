@@ -89,6 +89,10 @@ import {
   scheduledResumes,
 } from './pending-loop';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
+import { readPulls } from './pr-github';
+import { holdsFile, readMachine } from './resources';
+import { readSessionFacts } from './session-facts';
+import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
 import { readLastActivity, readLastMessages, readStartCwd } from './session-transcript';
@@ -131,6 +135,7 @@ import {
 } from './transcript-search';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
 import { readEarlierTexts, readTurnEnd } from './turn-end';
+import { readUsage } from './usage-reading';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
   ARCHIVE_MIN_AGE_DAYS,
@@ -191,6 +196,11 @@ Usage:
                                      Sessions that wait for you: a prompt, a question in
                                      plain text, a usage limit, an error — see "Waiting"
                                      below
+  codev session now [--since <time>] [--only <parts>] [--no-network] [--pretty]
+                                     One look at everything: who waits for you, what
+                                     stopped, works or finished since your last break
+                                     and what it did, your pull requests, usage limits,
+                                     this machine. codev session now --help for more
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -516,6 +526,8 @@ const COMMANDS: Record<
   // Run by runMcpMain (a stdio server, codev-mcp.ts); listed for help.
   mcp: { value: [], bool: [], positional: false, pretty: false },
   scheduled: { value: [], bool: [], positional: false, pretty: true },
+  // Run by runNowCli (session-now-cli.ts, which has its own help).
+  now: { value: [], bool: [], positional: false, pretty: true },
   // Run by runSuggestMain (codev-suggest.ts, which has its own help).
   suggest: { value: [], bool: [], positional: false, pretty: false },
 };
@@ -1096,6 +1108,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
+  }
+  if (cmd === 'now') {
+    return fail(2, 'now runs asynchronously: call runNowMain');
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -2277,6 +2292,127 @@ export const MCP_USAGE = `codev session mcp — a stdio MCP server (tools: send,
 Codex starts it after: codev account codex mcp install <label>
 It reads JSON-RPC from stdin and writes it to stdout; it takes no options.`;
 
+const processIo: CliIo = {
+  out: (l) => process.stdout.write(l + '\n'),
+  err: (l) => process.stderr.write(l + '\n'),
+};
+
+/** `codev session list --codex …` and the `codex:` targets. Never rejects. */
+const runCodexMain = (argv: string[], io: CliIo): Promise<number> =>
+  runCodexSessionCli(argv, {
+    ...io,
+    cwd: () => process.cwd(),
+    homes: () => reachableCodexHomes(io.err),
+    read: (homes, opts) => readCodexSessions(homes, opts),
+    messages: (t, count) => readCodexMessages(t, count),
+    running: readRunningCodexThreads,
+  });
+
+/**
+ * `codev session waiting …`: Claude Code is asked first, every account at
+ * once; the rest is synchronous. A registry that cannot be read rejects. It is
+ * read once: the reports name their account by its label.
+ */
+const runWaitingMain = async (argv: string[], io: CliIo): Promise<number> => {
+  const accounts = registryAccounts();
+  const agents = await readBackgroundAgents(accounts);
+  return runSessionCli(argv, {
+    ...io,
+    accounts: () => accounts,
+    anchorDir: registryAnchorDir,
+    cwd: () => process.cwd(),
+    agents: () => agents,
+  });
+};
+
+/** The real sources of `codev session now` (session-now-cli.ts). */
+const nowDeps = (io: CliIo): NowCliDeps => {
+  const accounts = registryAccounts();
+  const index = createTranscriptIndex();
+  return {
+    ...io,
+    now: () => Date.now(),
+    ask: async (argv) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const captured: CliIo = { out: (l) => out.push(l), err: (l) => err.push(l) };
+      const code = isCodexCommand(argv)
+        ? await runCodexMain(argv, captured)
+        : argv[0] === 'waiting'
+          ? await runWaitingMain(argv, captured)
+          : runSessionCli(argv, { ...captured, accounts: () => accounts, anchorDir: registryAnchorDir, cwd: () => process.cwd() });
+      // `list --live` answers with an empty list then, as it always has.
+      if (argv[0] === 'list' && argv[1] === '--live' && processListingFailure()) {
+        throw new Error(`could not list the running processes: ${processListingFailure()}`);
+      }
+      if (code === 0) {
+        const warnings = err.map((l) => {
+          try {
+            return String(JSON.parse(l).warning ?? l);
+          } catch {
+            return l;
+          }
+        });
+        return { answer: JSON.parse(out.join('\n')), warnings };
+      }
+      let why = err.join(' ');
+      try {
+        why = String(JSON.parse(err[err.length - 1]).error);
+      } catch {
+        // plain text
+      }
+      throw new Error(why || `codev session ${argv.join(' ')} exited with ${code}`);
+    },
+    promptTimes: () => {
+      const warnings: string[] = [];
+      const scan = scanHistories(accounts, (label, e) => warnings.push(`could not read the history of "${label}", so your last break may be another one: ${(e as Error).message}`));
+      return { times: [...scan.promptTimes.values()].flat(), warnings };
+    },
+    recent: (since) => {
+      const found: RecentTranscript[] = [];
+      const unread: string[] = [];
+      for (const a of accounts) {
+        try {
+          fs.readdirSync(path.join(a.dir, 'projects'));
+        } catch (e) {
+          // None yet is no failure: a new account.
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') unread.push(a.label);
+        }
+        for (const sessionId of index.sessionIds(a.dir)) {
+          for (const slug of index.slugsFor(a.dir, sessionId)) {
+            const file = path.join(a.dir, 'projects', slug, `${sessionId}.jsonl`);
+            try {
+              if (fs.statSync(file).mtimeMs >= since) found.push({ sessionId, account: a.label, file });
+            } catch {
+              // deleted since it was listed
+            }
+          }
+        }
+      }
+      return { found, unread };
+    },
+    ended: (sessions) => {
+      // A script's own run (`claude -p`) is not a session anybody left.
+      const mine = sessions.filter((s) => !readTurnEnd(s.file)?.entrypoint.startsWith('sdk-'));
+      const titles = readTranscriptTitles(mine.map((s) => s.file));
+      return mine.map((s) => ({
+        sessionId: s.sessionId,
+        account: s.account,
+        title: titles.get(s.file)?.title ?? '',
+        projectPath: readStartCwd(s.file),
+        lastActivity: readLastActivity(s.file),
+      }));
+    },
+    facts: (file, since) => readSessionFacts(file, since),
+    pulls: (since, now) => readPulls(since, now),
+    // A Codex home can have readings there too; they name it by its folder.
+    usage: (now) => readUsage([...accounts, ...reachableCodexHomes().map((h) => ({ label: `Codex ${h.label}`, dir: h.home }))], { now }),
+    machine: (now) => readMachine(holdsFile(process.env, os.homedir()), now),
+  };
+};
+
+const runNowMain = async (argv: string[], io: CliIo): Promise<number> => runNowCli(argv, nowDeps(io));
+
 /**
  * Run `codev session …` as this process: real I/O and accounts. A command
  * that is not finished on return gives 0 and sets `process.exitCode` later;
@@ -2322,16 +2458,7 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
     return 0;
   }
   if (isCodexCommand(argv)) {
-    const err = (l: string) => process.stderr.write(l + '\n');
-    void runCodexSessionCli(argv, {
-      out: (l) => process.stdout.write(l + '\n'),
-      err,
-      cwd: () => process.cwd(),
-      homes: () => reachableCodexHomes((m) => err(m)),
-      read: (homes, opts) => readCodexSessions(homes, opts),
-      messages: (t, count) => readCodexMessages(t, count),
-      running: readRunningCodexThreads,
-    }).then((c) => {
+    void runCodexMain(argv, processIo).then((c) => {
       process.exitCode = c;
       done?.(c);
     });
@@ -2349,26 +2476,8 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
     );
     return 0;
   }
-  if (sub === 'waiting' && !argv.includes('--help') && !argv.includes('-h')) {
-    // Claude Code is asked first, every account at once; the rest is synchronous.
-    const io = {
-      out: (l: string) => process.stdout.write(l + '\n'),
-      err: (l: string) => process.stderr.write(l + '\n'),
-    };
-    // A registry that cannot be read rejects here, and is reported like any other failure.
-    // It is read once: the reports name their account by its label.
-    const answer = async (): Promise<number> => {
-      const accounts = registryAccounts();
-      const agents = await readBackgroundAgents(accounts);
-      return runSessionCli(argv, {
-        ...io,
-        accounts: () => accounts,
-        anchorDir: registryAnchorDir,
-        cwd: () => process.cwd(),
-        agents: () => agents,
-      });
-    };
-    answer().then(
+  if (sub === 'now' || (sub === 'waiting' && !argv.includes('--help') && !argv.includes('-h'))) {
+    (sub === 'now' ? runNowMain(argv.slice(argv[0] === 'session' ? 2 : 1), processIo) : runWaitingMain(argv, processIo)).then(
       (c) => {
         process.exitCode = c;
       },
