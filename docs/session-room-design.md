@@ -124,4 +124,5 @@ All in `src/session-room/`.
 - The thin row of the same animals above the list.
 - Folding: a room has no "older than two days" as "Waiting for you" has.
 - A turn that ends within a minute after its process was started shows no mug.
+- A turn shorter than three seconds is asleep for a moment before the mug: it lies between two reads of the registrations.
 - While you search, a background session that waits without a process stays dark, also when it matches.
