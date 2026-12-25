@@ -5,7 +5,7 @@ import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
 import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf } from './load-view';
 import type { SessionLoadState } from './use-session-load';
 
-const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, fontSize: FONT.sm, cursor: 'pointer', textDecoration: 'underline' };
+const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
 
 /** The search box keeps the focus. */
 const Button: FC<{ onClick: () => void; children: ReactNode; tip: string }> = ({ onClick, children, tip }) => (
@@ -33,20 +33,24 @@ export const LoadHeader: FC<{
           <span>{load.error ? '' : 'Measuring for two seconds…'}</span>
         ) : (
           <>
-            <span data-tip="CPU and memory of every running session with all it started. 100% is one core. Read every few seconds while this is on screen; one reading takes 0.1 to 0.3 s of CPU.">
+            <span style={{ flexShrink: 0 }} data-tip="CPU and memory of every running session with all it started. 100% is one core. Read every few seconds while this is on screen; one reading takes 0.1 to 0.3 s of CPU.">
               Sessions <span style={{ color: TEXT.primary }}>{percent(all.cpu)} · {size(all.rssKb)}</span>
             </span>
-            <span data-tip={restTip(report)}>
+            <span style={{ flexShrink: 0 }} data-tip={restTip(report)}>
               everything else <span style={{ color: TEXT.primary }}>{percent(report.rest.cpu)}</span>
             </span>
-            <span data-tip="How many programs want to run at once, on average over the last minute (macOS's load average), and how many cores there are for them">
+            <span style={{ flexShrink: 0 }} data-tip="How many programs want to run at once, on average over the last minute (macOS's load average), and how many cores there are for them">
               load {Math.round(load.reading?.loadAverage ?? 0)} on {load.reading?.cores} cores
             </span>
             {top && isHeavy(top) && (
-              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                most: <Button tip="Go to its row" onClick={() => onShow(top.pid)}>{titleOf(top.sessionId)}</Button>{' '}
-                <span style={{ color: STATE.warn.text }}>{percent(top.cpu)}</span>
-                {program ? `, ${program}` : ''}
+              // In a narrow window the title is cut, never the figure.
+              <span style={{ minWidth: 0, display: 'flex', gap: '4px', alignItems: 'baseline' }}>
+                <span>most:</span>
+                <Button tip="Go to its row" onClick={() => onShow(top.pid)}>{titleOf(top.sessionId)}</Button>
+                <span style={{ flexShrink: 0 }}>
+                  <span style={{ color: STATE.warn.text }}>{percent(top.cpu)}</span>
+                  {program ? `, ${program}` : ''}
+                </span>
               </span>
             )}
           </>
