@@ -22,7 +22,7 @@ export const isPlainKey = (
 };
 
 /** A menu, a dialog or the palette is open over the conversation: the keys are its own. */
-const isCovered = (list: HTMLElement): boolean => {
+export const isCovered = (list: HTMLElement): boolean => {
   const layers = document.querySelectorAll('[role="dialog"], [role="menu"], [data-command-palette]');
   return layers.length > 0 && !layers[layers.length - 1].contains(list);
 };

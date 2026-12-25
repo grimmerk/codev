@@ -51,7 +51,7 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
     keysBlocked: () => blocked.current,
     searchBoxRef: { current: null },
     conversationRef: conversation,
-    rowFor: (t) => ({ sessionId: t.sessionId }),
+    rowFor: (t) => ({ sessionId: t.sessionId, ...(t.accountLabel ? { accountLabel: t.accountLabel } : {}) }),
     reveal: () => undefined,
     notify: (text) => said.push(text),
   }), props);
@@ -76,6 +76,27 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
 };
 
 describe('useSessionPanel', () => {
+  it('never takes the session of another account for the one it holds, though both have one id', async () => {
+    const [mine, theirs] = [{ sessionId: 'x', accountLabel: 'main' }, { sessionId: 'x', accountLabel: 'side' }];
+    const shown = () => (m.h.current.row as typeof mine | null)?.accountLabel;
+    const m = await mount({ rows: [...rows('a'), theirs], index: 0 });
+    m.conversation.current = { target: { sessionId: 'x', project: '', accountLabel: 'main' }, place: (): null => null, hasDraft: () => false, notify: vi.fn(), close: vi.fn() };
+    await m.h.run(() => m.h.current.takeConversation());
+    await m.to({ index: m.moves[m.moves.length - 1] });
+    expect([m.h.current.held, shown()]).toEqual([true, 'main']);
+    await m.to({ rows: [theirs, ...rows('a')] });
+    expect([m.h.current.held, shown()]).toEqual([true, 'main']);
+    await m.to({ rows: [theirs, mine, ...rows('a')] });
+    expect([m.h.current.held, shown()]).toEqual([false, 'main']);
+    // Chosen, the other one is shown, and stays when the list moves.
+    m.picked.current = 0;
+    await m.to({ index: 0 });
+    expect(shown()).toBe('side');
+    m.picked.current = 0;
+    await m.to({ rows: [mine, ...rows('a'), theirs] });
+    expect([m.h.current.held, shown()]).toEqual([false, 'side']);
+  });
+
   it('never shows another session, not for one render, when the list moves', async () => {
     const m = await mount({ rows: rows('a', 'b', 'c'), index: 1 });
     expect(m.h.current.row?.sessionId).toBe('b');
@@ -152,12 +173,20 @@ describe('useSessionPanel', () => {
     const open = (m: Awaited<ReturnType<typeof mount>>, sessionId: string, over = {}) => {
       const view = {
         target: { sessionId, project: '/p' }, place: () => place, hasDraft: () => false,
-        notify: vi.fn(), close: vi.fn(() => { m.conversation.current = null; }), ...over,
+        isCovered: () => false, notify: vi.fn(), close: vi.fn(() => { m.conversation.current = null; }), ...over,
       };
       m.conversation.current = view;
       m.blocked.current = true; // the view owns the keys
       return view;
     };
+    it('leaves the key to a dialog that is open over it', async () => {
+      const m = await mount({ rows: rows('a', 'b'), index: 0 });
+      const view = open(m, 'b', { isCovered: () => true });
+      await m.h.run(() => press());
+      expect(view.close).not.toHaveBeenCalled();
+      expect(m.h.current.replyRequest).toBe(0);
+    });
+
     /** The key, then the selection it asked for, as the switcher applies it. */
     const move = async (m: Awaited<ReturnType<typeof mount>>) => {
       await m.h.run(() => press());

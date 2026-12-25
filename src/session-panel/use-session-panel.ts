@@ -136,7 +136,15 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   let next = NOTHING_SHOWN;
   let row: Row | null = null;
   if (visible) {
-    const ids = rows.map((r) => (r.__liveOrphan ? null : r.sessionId || null));
+    // Two accounts can have a session with one id. The shown one keeps its key,
+    // and the other's row gets one of its own: a held session never becomes it.
+    const last = lastRowRef.current;
+    const shownId = shownRef.current.id;
+    const ids = rows.map((r) => {
+      if (r.__liveOrphan || !r.sessionId) return null;
+      if (!shownId || last?.sessionId !== r.sessionId) return r.sessionId;
+      return !r.accountLabel || !last.accountLabel || r.accountLabel === last.accountLabel ? shownId : `${r.accountLabel}/${r.sessionId}`;
+    });
     const was = keepRef.current ? { ...shownRef.current, scope } : shownRef.current;
     next = followSelection(was, {
       index: selectedIndex,
@@ -214,7 +222,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   keysRef.current = (e) => {
     if (!opts.onSessionsTab) return;
     const isToggle = e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p';
-    if (isToggle && opts.conversationRef.current) {
+    if (isToggle && opts.conversationRef.current && !opts.conversationRef.current.isCovered()) {
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) takeConversation();
