@@ -439,7 +439,7 @@ describe('codev queue run: times', () => {
   }) => {
     const first = run('--name', 'one', ...HOLD);
     await running('one');
-    const second = run(
+    run(
       '--name',
       'two',
       '--max',

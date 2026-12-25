@@ -69,10 +69,9 @@ export const parseDuration = (s: string | undefined): number | undefined => {
   );
 };
 
-/** One line, no control characters: it is printed on other people's terminals. */
-// eslint-disable-next-line no-control-regex
+/** One line, no control characters: it is printed in other sessions' terminals. */
 const word = (s: string, max = 80): string =>
-  Array.from(s.replace(/[\x00-\x1f\x7f-\x9f\s]+/g, ' ').trim())
+  Array.from(s.replace(/[\p{Cc}\s]+/gu, ' ').trim())
     .slice(0, max)
     .join('');
 
