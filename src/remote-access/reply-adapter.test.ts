@@ -87,9 +87,9 @@ describe('toReplyTarget', () => {
   });
 
   it('says that the text is typed only when the page did', () => {
-    expect(toReplyTarget({ ...base, typed: true }).pasted).toEqual([]);
-    expect(toReplyTarget(base).pasted).toBeUndefined();
-    expect(toReplyTarget({ ...base, typed: false }).pasted).toBeUndefined();
+    expect(toReplyTarget({ ...base, typed: true }).foreign).toEqual([]);
+    expect(toReplyTarget(base).foreign).toBeUndefined();
+    expect(toReplyTarget({ ...base, typed: false }).foreign).toBeUndefined();
   });
 
   it('is available', () => {

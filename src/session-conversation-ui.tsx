@@ -32,7 +32,6 @@ import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/trans
 import { countUse } from './count-use';
 import { OpenQuestions } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
-import { pastedText, rememberPastes } from './pasted-text';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
@@ -61,6 +60,7 @@ import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './cli/turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -772,10 +772,15 @@ export const SessionConversation: FC<{
   const [unfolded, setUnfolded] = useState(readUnfolded);
   const foldQuestions = () => {
     store(QUESTIONS_UNFOLDED_KEY, unfolded ? '0' : '1');
-    if (!unfolded) countUse('questions.unfold');
     setUnfolded(!unfolded);
   };
-  const quote = (quotes: string[]) => replyRef.current && addQuotesToBox(replyRef.current, quotes, sendsInFlight.get(target.sessionId)?.text);
+  /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
+  const quote = (quotes: string[], own = true) =>
+    replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+  const listShown = unfolded && questions.length > 0;
+  useEffect(() => {
+    if (listShown) countUse('questions.list');
+  }, [listShown]);
   const quoteQuestions = (quotes: string[]) => {
     countUse(quotes.length > 1 ? 'quote.all' : 'quote.question');
     quote(quotes);
@@ -1238,10 +1243,8 @@ export const SessionConversation: FC<{
           <QuoteLayer
             listRef={listRef}
             onQuote={(text, own) => {
-              // What others wrote keeps Claude Code's mark, as if it were pasted.
-              if (!own) pastedText.add(target.sessionId, text);
               countUse('quote.text');
-              quote([text]);
+              quote([text], own);
             }}
             onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
           />
@@ -1280,7 +1283,6 @@ export const SessionConversation: FC<{
           <textarea
             ref={replyRef}
             value={reply}
-            {...rememberPastes(target.sessionId)}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
             title={target.expired ? EXPIRED_HINT : undefined}
@@ -1294,6 +1296,7 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               setReply(e.target.value);
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
               afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);

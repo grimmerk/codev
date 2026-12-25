@@ -6,8 +6,8 @@
 import { useRef, useState } from 'react';
 
 import { countUse } from '../count-use';
-import { pastedText } from '../pasted-text';
 import type { ReplyResult, ReplyTarget } from '../session-reply';
+import { writtenText } from '../written-text';
 import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sameReceiver, sendToAll } from './multi-reply';
 
 export type MultiReplyPhase =
@@ -35,8 +35,8 @@ const targetOf = (r: Receiver): ReplyTarget => ({
   accountLabel: r.accountLabel,
 });
 
-/** The box's name for what is pasted into it (pasted-text.ts): its text belongs to no session. */
-export const MULTI_REPLY_BOX = 'reply-to-several';
+/** The box's name in written-text.ts: its text belongs to no session. */
+const MULTI_REPLY_BOX = 'reply-to-several';
 
 export const useMultiReply = (api: MultiReplyApi) => {
   const [active, setActive] = useState(false);
@@ -77,9 +77,10 @@ export const useMultiReply = (api: MultiReplyApi) => {
     setOutcome(null);
     backToWriting();
   };
-  const setText = (t: string) => {
+  const setText = (t: string, inputType?: string) => {
     if (sending) return;
     setTextState(t);
+    writtenText.note(MULTI_REPLY_BOX, t, inputType);
     unsettled.current = false;
     if (phase.name !== 'write') backToWriting();
   };
@@ -119,25 +120,25 @@ export const useMultiReply = (api: MultiReplyApi) => {
     run.current += 1;
     stop.current = false;
     const results: ResultLine[] = [];
-    const pasted = pastedText.of(MULTI_REPLY_BOX);
+    const foreign = writtenText.foreignIn(MULTI_REPLY_BOX, text);
     setPhase({ name: 'sending' });
     setOutcome({ results: [], total });
     await sendToAll(
       lines,
-      (r, extra) => api.deliver({ ...targetOf(r), ...extra, pasted }, text),
+      (r, extra) => api.deliver({ ...targetOf(r), ...extra, foreign }, text),
       (line) => {
         results.push(line);
         setOutcome({ results: [...results], total });
       },
       () => stop.current,
     );
-    if (results.some((r) => r.kind === 'sent')) countUse('reply.several');
+    if (results.some((r) => r.kind === 'sent' || r.kind === 'resuming')) countUse('reply.several');
     setReceivers(leftAfter(receivers, results));
     // Everybody has it. In every other case it may be needed again.
     if (results.some((r) => r.kind === 'unsure' || r.kind === 'resuming')) unsettled.current = true;
     if (!unsettled.current && results.length === receivers.length && results.every((r) => r.kind === 'sent')) {
       setTextState('');
-      pastedText.sent(MULTI_REPLY_BOX, '');
+      writtenText.sent(MULTI_REPLY_BOX, '');
     }
     setPhase({ name: 'write' });
   };

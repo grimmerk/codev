@@ -84,6 +84,10 @@ export const useWaitingView = (
     setScanning(false);
   };
 
+  useEffect(() => {
+    if (open) countUse('waiting.open');
+  }, [open]);
+
   const active = open && facts.onSessionsTab;
   const lastScope = useRef(facts.scopeKey);
   useEffect(() => {
@@ -101,7 +105,6 @@ export const useWaitingView = (
       first.current = true;
       return undefined;
     }
-    if (first.current) countUse('waiting.open');
     const settle = first.current ? 0 : SETTLE_MS;
     first.current = false;
     // During a look: once more after it, with the pause (the effect below).

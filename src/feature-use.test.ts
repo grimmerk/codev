@@ -60,11 +60,11 @@ describe('createFeatureUse', () => {
   });
 
   it('keeps the counts of a newer version, and a file it cannot read', () => {
-    fs.writeFileSync(file, JSON.stringify({ '2026-12-24': { 'room.open': 3 } }));
+    fs.writeFileSync(file, JSON.stringify({ '2026-12-24': { 'room.openAll-2': 3 } }));
     const c = counter();
     c.count('quote.all');
     c.flush();
-    expect(stored()).toEqual({ '2026-12-24': { 'room.open': 3 }, '2026-12-25': { 'quote.all': 1 } });
+    expect(stored()).toEqual({ '2026-12-24': { 'room.openAll-2': 3 }, '2026-12-25': { 'quote.all': 1 } });
     fs.writeFileSync(file, 'notes of my own');
     c.count('quote.all');
     c.flush();
@@ -73,12 +73,14 @@ describe('createFeatureUse', () => {
 
   it('starts again when the file was deleted, and keeps half a year', () => {
     const c = counter();
-    for (let i = 0; i < 200; i++) {
+    // Every third day for a year: by the calendar, not by the number of entries.
+    for (let i = 0; i < 122; i++) {
       c.count('quote.text');
-      clock += 24 * 3600 * 1000;
+      clock += 3 * 24 * 3600 * 1000;
     }
     c.flush();
-    expect(Object.keys(stored())).toHaveLength(180);
+    expect(Object.keys(stored()).length).toBeGreaterThan(55);
+    expect(Object.keys(stored()).length).toBeLessThan(65);
     fs.unlinkSync(file);
     c.count('quote.text');
     c.flush();

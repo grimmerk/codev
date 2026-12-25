@@ -12,6 +12,7 @@
  * Pure: text in, text out. Putting it into the box is `replaceText`
  * (reply-box.ts).
  */
+import { isLong, Span, Written } from '../written-text';
 
 /** Tabs between the cells of a table, as a selection gives them. */
 export interface QuoteShape {
@@ -82,6 +83,24 @@ export const addQuotes = (draft: string, quotes: readonly string[]): { text: str
   const text = quotes.slice(1).reduce((so, quote) => addQuote(so, quote).text, one);
   // The first gets its "1. " with the second.
   return { text, caret: caret + (text.startsWith(one.trimEnd()) ? 0 : 3) };
+};
+
+/**
+ * What is known about a draft (written-text.ts) after quotes were added to it
+ * and it became `text`: its foreign parts stay foreign, three letters further
+ * on when the first item got its "1. " (at `from`). `foreign` is a quote that
+ * others wrote. Pure.
+ */
+export const withQuotes = (was: Written, text: string, from = 0, foreign?: string): Written => {
+  const kept = was.text.trimEnd().length;
+  const moved = text.startsWith(was.text.slice(0, kept)) ? 0 : 3;
+  const spans = was.foreign.map(([a, b]): Span => {
+    const end = Math.min(b, kept);
+    return [a >= from ? a + moved : a, end > from ? end + moved : end];
+  });
+  const at = foreign && isLong(foreign) ? text.lastIndexOf(`"${foreign}"`) + 1 : 0;
+  if (at > 0) spans.push([at, at + foreign!.length]);
+  return { text, foreign: spans.filter(([a, b]) => b > a) };
 };
 
 /**

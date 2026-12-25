@@ -2381,7 +2381,6 @@ const trayToggleEvtHandler = async () => {
   const copySessionCallback = async () => {
     if (copySessionRunning) return;
     copySessionRunning = true;
-    featureUse.count('reference.copy');
     let notice: Notice;
     try {
       const outcome = await resolveForegroundOutcome({
@@ -2407,7 +2406,10 @@ const trayToggleEvtHandler = async () => {
           return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
         },
       });
-      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      if (outcome.kind === 'copied') {
+        clipboard.writeText(outcome.reference);
+        featureUse.count('reference.copy');
+      }
       notice = noticeFor(outcome);
     } catch (error) {
       console.error('[copy-session]', error);
