@@ -13,6 +13,7 @@ import type { LiveRowInfo } from './session-list-view';
 import {
   buildSessionListView,
   BuildListViewArgs,
+  isClaudeRow,
   ListViewSession,
   mergeSessionsById,
 } from './session-list-view';
@@ -114,6 +115,7 @@ import type {
 } from './switcher/types';
 import type { SendToSource } from './send-to/send-to';
 import { useSendTo } from './send-to/use-send-to';
+import { useDecide } from './decide/use-decide';
 import { SessionPanel } from './session-panel/SessionPanel';
 import { useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
@@ -1056,6 +1058,35 @@ function SwitcherApp() {
     restoreFocus: () => refocusRespectingLayers(),
   });
   sendToRef.current = sendTo.start;
+  // "Waiting for you", one card at a time (src/decide).
+  const decide = useDecide({
+    rows: waitingShown?.filter(isClaudeRow) ?? null,
+    items: waitingView.items,
+    loading: waitingView.loading,
+    error: waitingView.view ? null : waitingView.error,
+    openList: () => {
+      setQuickReply(null);
+      if (!waitingView.active) openWaiting();
+    },
+    infoOf: (row) => {
+      const title = customTitles[row.sessionId] || waitingTitles[row.sessionId] || row.firstUserMessage || row.projectName || row.sessionId.slice(0, 8);
+      const { fallbackTitle: _, ...target } = identityTargetOf(row, customTitles, expiredSessions, liveBySession)!;
+      return {
+        target: { ...target, title },
+        title,
+        projectName: row.projectName ?? '',
+        accountLabel: isMultiAccountUI ? target.accountLabel : undefined,
+        branch: branches[row.sessionId],
+        pr: prLinks[row.sessionId],
+        working: sessionStatuses[row.sessionId] === 'working',
+        lastPrompt: row.lastUserMessage,
+      };
+    },
+    setAway: (item, on) => waitingView.setAway(item, on),
+    openSession: (row) => openSessionRow(row),
+    openConversation: (row) => identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession)),
+    restoreFocus: () => refocusRespectingLayers(),
+  });
   const startMultiReply = (s?: ListViewSession | null) => {
     setQuickReply(null);
     multiReply.start(receiverOf(s) ?? undefined);
@@ -1531,6 +1562,7 @@ function SwitcherApp() {
       launchPicker,
       settingsOpen,
       sendToOpen: sendTo.isOpen,
+      decideOpen: decide.isOpen,
       paletteOpenRef,
       paletteInputRef,
       forceFocusOnInput,
@@ -1582,6 +1614,7 @@ function SwitcherApp() {
     showWaiting: openWaiting,
     showAway: openAway,
     showRoom: switchRoom(true),
+    decide: () => decide.start(),
   });
 
   const rowContext: SessionRowContext = {
@@ -1760,7 +1793,7 @@ function SwitcherApp() {
     listViewActive,
     waiting:
       waitingView.active || awayView.active
-        ? { setAway: putWaitingAway, leave: switchWaiting(awayView.active ? awayView.leave : waitingView.leave) }
+        ? { setAway: putWaitingAway, decide: (from) => decide.start(from), leave: switchWaiting(awayView.active ? awayView.leave : waitingView.leave) }
         : undefined,
     leaveRoom: room.active ? switchRoom(false) : undefined,
   };
@@ -1930,7 +1963,7 @@ function SwitcherApp() {
           {room.row && (
             <RoomRow
               people={roomPeople(roomRows, roomFacts, Date.now())}
-              covered={identityUi.conversationOpen}
+              covered={identityUi.conversationOpen || decide.isOpen}
               selectedKey={roomKeyAt(selectedSessionIndex)}
               looked={room.lookedAt > 0 && !room.warnings.length && !stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
               trouble={room.error ?? room.warnings[0] ?? null}
@@ -1972,7 +2005,7 @@ function SwitcherApp() {
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
-            {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
+            {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} onDecide={() => decide.start()} />}
             {sessionLoad.looking && liveOnlyActive && (
               <LoadHeader
                 load={{ ...sessionLoad, order: loadOrder }}
@@ -2178,7 +2211,7 @@ function SwitcherApp() {
                 }
               }
               held={sessionPanel.held}
-              covered={identityUi.conversationOpen}
+              covered={identityUi.conversationOpen || decide.isOpen}
               replyRequest={sessionPanel.replyRequest}
               onReplyFocused={sessionPanel.replyFocused}
               onEngaged={sessionPanel.engage}
@@ -2244,6 +2277,7 @@ function SwitcherApp() {
       ))}
       {/* Session copy menu + details overlay (top level, like the dialog below). */}
       {identityUi.layer}
+      {decide.layer}
       {sendTo.layer}
       {/* Save-list dialog. Top level, outside the mode branches: it is opened
           from the Sessions tab, and a modal nested inside the Projects branch

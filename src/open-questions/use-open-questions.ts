@@ -27,11 +27,15 @@ export const store = (key: string, value: string): void => {
 export const readQuestionsSetting = (): boolean => stored(QUESTIONS_SETTING_KEY) !== 'off';
 export const readUnfolded = (): boolean => stored(QUESTIONS_UNFOLDED_KEY) === '1';
 
+const NONE: OpenQuestion[] = [];
+
 export const useOpenQuestions = (
   /** The transcript; null for one that takes no reply. */
   file: string | null,
   /** Changes when something was said: only then is the file read again. */
   said: string,
+  /** What is asked when the file shows nothing more exact (decide mode, which has questions also with the setting off). */
+  known: OpenQuestion | null = null,
 ): {
   questions: OpenQuestion[];
   /** A reply was sent at `at`: what was asked before is answered, also before the transcript says so. */
@@ -39,22 +43,24 @@ export const useOpenQuestions = (
 } => {
   // Read when a view opens: a change in Settings counts from the next one.
   const [on] = useState(readQuestionsSetting);
-  const [asked, setAsked] = useState<OpenQuestion[]>([]);
+  const [asked, setAsked] = useState<OpenQuestion[] | null>(null);
   const [answeredAt, setAnsweredAt] = useState(0);
   useEffect(() => {
-    if (!on || !file) return;
+    if ((!on && !known) || !file) return;
     let here = true;
     window.electronAPI.openQuestions(file).then(
       // No answer is not "none": what is shown stays, and the next turn asks again.
-      (got) => here && got && setAsked(got),
+      (got) => here && setAsked((was) => got ?? was ?? NONE),
       () => undefined,
     );
     return () => {
       here = false;
     };
   }, [on, file, said]);
+  // Not before the file was read: the exact ones would push it aside a moment later.
+  const all = asked?.length || !asked || !known ? (asked ?? NONE) : [known];
   return {
-    questions: answeredAt ? asked.filter((q) => q.since > answeredAt) : asked,
+    questions: answeredAt ? all.filter((q) => q.since > answeredAt) : all,
     answered: setAnsweredAt,
   };
 };

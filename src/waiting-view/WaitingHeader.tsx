@@ -13,7 +13,7 @@ const Button: FC<{ onClick: () => void; children: ReactNode; label?: string; tip
   </button>
 );
 
-export const WaitingHeader: FC<{ waiting: WaitingViewState }> = ({ waiting }) => {
+export const WaitingHeader: FC<{ waiting: WaitingViewState; onDecide: () => void }> = ({ waiting, onDecide }) => {
   const { view, folds, setFolds } = waiting;
   return (
     <div
@@ -39,6 +39,9 @@ export const WaitingHeader: FC<{ waiting: WaitingViewState }> = ({ waiting }) =>
         {!!view?.away && !waiting.searching && <Button onClick={() => setFolds({ ...folds, away: !folds.away })}>{`${folds.away ? 'fold' : 'show'} ${view.away} put away`}</Button>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: '10px' }}>
           {!waiting.searching && !!view?.shown.length && <span style={{ color: HINT_TEXT_COLOR }}>↑↓ then r answers, d puts away</span>}
+          {!!view?.shown.length && (
+            <Button onClick={onDecide} tip="Each session as a card: read, answer, and the next one comes (a on a row picked with ↑↓)">One at a time</Button>
+          )}
           <Button onClick={waiting.refresh}>Look again</Button>
           <Button onClick={waiting.leave} label="Leave Waiting for you">✕</Button>
         </span>

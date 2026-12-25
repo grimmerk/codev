@@ -81,6 +81,8 @@ export interface CreateCommandActionsContext {
   showAway: () => void;
   /** Opens the room (src/session-room). */
   showRoom: () => void;
+  /** The same list, one card at a time (src/decide). */
+  decide: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -167,6 +169,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showWaiting,
     showAway,
     showRoom,
+    decide,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -244,6 +247,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showRoom: () => {
       switchTab('sessions');
       showRoom();
+    },
+    decide: () => {
+      switchTab('sessions');
+      decide();
     },
     toggleSidePanel: () => {
       switchTab('sessions');

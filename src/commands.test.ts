@@ -63,6 +63,7 @@ const fakeActions = (): CommandActions => ({
   showWaiting: vi.fn(),
   showAway: vi.fn(),
   showRoom: vi.fn(),
+  decide: vi.fn(),
   showCheatSheet: vi.fn(),
   runInTerm: vi.fn(),
 });
