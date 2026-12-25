@@ -61,7 +61,7 @@ export const noteAfterEdit = (sessionId: string, was: string, inputType?: string
     if (inputType !== 'historyUndo' && inputType !== 'historyRedo') {
       if (draftNotes.get(sessionId)) notesAside.set(sessionId, draftNotes.get(sessionId));
       draftNotes.clear(sessionId);
-    } else if (!draftNotes.get(sessionId)) draftNotes.set(sessionId, notesAside.get(sessionId));
+    } else if (inputType === 'historyUndo' && !draftNotes.get(sessionId)) draftNotes.set(sessionId, notesAside.get(sessionId));
   }
   return draftNotes.get(sessionId);
 };

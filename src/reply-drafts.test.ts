@@ -25,6 +25,10 @@ describe('noteAfterEdit', () => {
     expect(noteAfterEdit('n', 'x', 'historyUndo')).toBe('');
     expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
     expect(noteAfterEdit('m', '', 'historyUndo')).toBe('');
+    // ⌘⇧Z brings back what was typed last: it neither takes a note away nor finds an old one.
+    expect(noteAfterEdit('n', '', 'historyRedo')).toBe('Another account');
+    expect(noteAfterEdit('n', '', 'insertText')).toBe('');
+    expect(noteAfterEdit('n', '', 'historyRedo')).toBe('');
   });
 });
 
