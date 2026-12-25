@@ -15,6 +15,7 @@ import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow } from '../session-expired';
 import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
 import { matchesSessionId } from '../session-search';
+import { StopBadge } from '../usage-line/UsageLine';
 import {
   backgroundViewerBadge,
   showTerminalBadge,
@@ -65,7 +66,14 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     terminalBadgesDiffer,
     searchWordsLower,
     setWaitingAway,
+    limitStops,
+    statusEntries,
   } = rowContext;
+  // "Waiting for you" says it itself.
+  const stop = session.__waiting ? undefined : limitStops?.[session.sessionId];
+  // No hook tells of a limit: `working` from before it stays. A later one: it has gone on.
+  const status = statusEntries[session.sessionId];
+  const goneOn = !!stop && status?.status === 'working' && Number(status.timestamp) * 1000 > stop.at + 1000;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>
@@ -149,6 +157,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           expired
         </span>
       )}
+      {stop && !goneOn && <StopBadge stop={stop} />}
       {/* A member whose /loop stopped. Not on a running
           one: whether its loop is alive is its own to say. */}
       {checklist?.tickableIds.has(session.sessionId) && stoppedLoops[session.sessionId] && (

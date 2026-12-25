@@ -3287,6 +3287,9 @@ ipcMain.on('set-default-switcher-mode', async (_event, mode: string) => {
 import { registerSessionListingIpc } from './main/ipc/session-listing';
 registerSessionListingIpc();
 
+import { registerUsageReadingsIpc } from './main/ipc/usage-readings';
+registerUsageReadingsIpc();
+
 import { registerCodexSessionsIpc } from './main/ipc/codex-sessions';
 registerCodexSessionsIpc();
 

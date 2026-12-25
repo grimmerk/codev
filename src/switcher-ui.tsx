@@ -67,6 +67,7 @@ import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
+import { UsageLine, useLimitStops, useUsageReadings } from './usage-line/UsageLine';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import {
@@ -716,6 +717,9 @@ function SwitcherApp() {
   const rowStatuses = codexById.size
     ? { ...sessionStatuses, ...Object.fromEntries([...codexById].flatMap(([id, c]) => (c.status ? [[id, c.status]] : []))) }
     : sessionStatuses;
+  // The accounts near a usage limit (src/usage-line).
+  const usageReadings = useUsageReadings(() => window.electronAPI.usageReadings(), mode === 'sessions');
+  const limitStops = useLimitStops((asked) => window.electronAPI.limitStops(asked), allSessions, assistantResponses, sessionStatuses, sessionFetches);
   // "Waiting for you" (src/waiting-view): a scope of its own while it is open.
   const waitingView = useWaitingView(
     {
@@ -1467,6 +1471,7 @@ function SwitcherApp() {
     setExpandedHits,
     recaps,
     assistantResponses,
+    limitStops,
     rowDensity,
     setWaitingAway: putWaitingAway,
   };
@@ -1687,6 +1692,8 @@ function SwitcherApp() {
               when the panel comes and goes. */}
           <div style={sessionPanel.visible ? { display: 'flex', flex: 1, minHeight: 0 } : { display: 'contents' }}>
           <div ref={sessionListRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', padding: '0 12px 8px', scrollPaddingTop: listViewActive ? LIST_VIEW_HEADER_HEIGHT : undefined }}>
+            {/* "Waiting for you" has a line of its own for each account at its limit. */}
+            {!waitingView.active && <UsageLine readings={usageReadings} />}
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
