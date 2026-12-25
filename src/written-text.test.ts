@@ -70,6 +70,15 @@ describe('edited', () => {
     s.note('a', old.text);
     s.note('a', LOG, 'insertFromPaste', LOG.replace(/\n/g, '\r\n'));
     expect(s.foreignIn('a', LOG)).toEqual([[0, LOG.length]]);
+    // The paste itself says it, whatever the edit is called; and only for the next edit of that box.
+    s.note('b', old.text);
+    s.pasting('b', LOG);
+    s.note('b', LOG);
+    expect(s.foreignIn('b', LOG)).toEqual([[0, LOG.length]]);
+    s.note('c', old.text);
+    s.pasting('d', LOG);
+    s.note('c', LOG);
+    expect(s.foreignIn('c', LOG)).toEqual([]);
   });
 
   it('never cuts a character in half', () => {

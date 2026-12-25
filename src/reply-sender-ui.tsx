@@ -334,6 +334,8 @@ export const QuickReply: FC<{
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
+          onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
+          onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}

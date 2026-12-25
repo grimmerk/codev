@@ -1304,6 +1304,8 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
+            onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
+            onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}

@@ -155,6 +155,8 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end', marginTop: '6px' }}>
         <textarea
           ref={boxRef}
+          onPaste={(e) => multi.pasting(e.clipboardData.getData('text/plain'))}
+          onDrop={(e) => multi.pasting(e.dataTransfer.getData('text/plain'))}
           value={text}
           readOnly={phase.name === 'sending'}
           aria-label="Reply to the ticked sessions"
