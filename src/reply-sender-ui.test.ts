@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { replyDrafts, sendsInFlight } from './reply-drafts';
-import { useReplySender } from './reply-sender-ui';
+import { refusedAwayNote } from './reply-sender';
+import { QuickReply, useReplySender } from './reply-sender-ui';
+import { fakeEvent, theElement } from './switcher/test-elements';
 import { renderHook } from './test-utils/render-hook';
 
 const target = (sessionId = 's') => ({ sessionId, project: '/p' });
@@ -122,5 +124,57 @@ describe('a forgotten draft that went along', () => {
     await Promise.resolve();
     expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the second draft'));
     vi.restoreAllMocks();
+  });
+});
+
+describe('a refusal whose reply box is closed', () => {
+  const refused = { ok: false, via: 'not-found', message: 'No Ghostty tab has ttys003; nothing was sent.' };
+  /** The box under a row: ↩ sends what it holds. */
+  const quick = async () => {
+    const notify = vi.fn();
+    const h = await renderHook((p: Parameters<typeof QuickReply>[0]) => QuickReply(p), { target: { ...target(), title: 'checkout' }, onClose: vi.fn(), notify });
+    const box = theElement(h.current, (e) => e.type === 'textarea');
+    await h.run(() => box.props.onKeyDown({ ...fakeEvent(), key: 'Enter', nativeEvent: {} }));
+    expect(deliverReply).toHaveBeenCalledTimes(1);
+    return { h, notify };
+  };
+  const settle = async (r: unknown) => {
+    answer(r);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  it('is said in a banner that stays, and the text is kept', async () => {
+    const { h, notify } = await quick();
+    await h.unmount();
+    await settle(refused);
+    expect(notify.mock.calls).toEqual([['Not sent to “checkout”: No Ghostty tab has ttys003; nothing was sent. Your text is still in its reply box.', true]]);
+    expect(replyDrafts.get('s')).toBe('yes');
+  });
+
+  it('is not said twice: an open box shows it itself, also one opened meanwhile', async () => {
+    const open = await quick();
+    await open.h.run(() => answer(refused));
+    expect(open.notify).not.toHaveBeenCalled();
+    deliverReply.mockClear();
+    const first = await quick();
+    await first.h.unmount();
+    const second = await box();
+    await second.run(() => answer(refused));
+    expect(second.current.outcome).toMatchObject({ ok: false });
+    expect(first.notify).not.toHaveBeenCalled();
+  });
+
+  it('a reply that went out says nothing', async () => {
+    const { h, notify } = await quick();
+    await h.unmount();
+    await settle({ ok: true, via: 'x', message: 'Sent' });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('one that may have arrived is not called "not sent"', () => {
+    expect(refusedAwayNote('checkout', { ok: false, via: 'background-unconfirmed', message: 'Not confirmed — look before you send it again' })).toBe('Your reply to “checkout”: Not confirmed — look before you send it again. Your text is still in its reply box.');
+    expect(refusedAwayNote('checkout', { ok: false, via: 'error', message: 'No answer after 30 s. The text may have arrived all the same.' })).toMatch(/^Your reply to “checkout”: No answer/);
+    expect(refusedAwayNote(undefined, null)).toBe('Your reply to “the session”: The request failed. Your text is still in its reply box.');
+    expect(refusedAwayNote('checkout', { ok: true, via: 'x', message: 'Sent' })).toBeNull();
   });
 });

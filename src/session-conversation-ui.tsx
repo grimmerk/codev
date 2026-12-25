@@ -47,7 +47,7 @@ import {
   trimOldest,
 } from './session-panel/panel-view';
 import { readPanelSetting } from './session-panel/panel-layout';
-import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, isAttachVia, refusedAwayNote, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -459,7 +459,7 @@ export const SessionConversation: FC<{
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
   /** The switcher's banner, for something to say after ⌘O was closed. */
-  notify?: (message: string) => void;
+  notify?: (message: string, stays?: boolean) => void;
 }> = ({ target, onClose, panel, handleRef, onToPanel, notify }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
@@ -894,7 +894,12 @@ export const SessionConversation: FC<{
   // What was typed while the reply was on its way stays (textAfterSent).
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
-    if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
+    if (!alive.current) {
+      if (sender.answeredElsewhere()) return undefined;
+      if (panelRef.current) return panelRef.current.onAnsweredAway(target, result);
+      const refused = refusedAwayNote(target.title, result);
+      return refused ? notify?.(refused, true) : undefined;
+    }
     if (result?.ok) {
       setReply((cur) => textAfterSent(cur, sent));
       stickToBottom.current = true;
