@@ -29,6 +29,10 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import { isQuoting } from './quote-reply/quote-draft';
+import { QuoteLayer } from './quote-reply/QuoteLayer';
+import { addQuoteToBox, QUOTING_BOX } from './quote-reply/reply-box';
+import { textSelectedIn } from './quote-reply/selection';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
 import {
@@ -189,7 +193,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
         }}
       >
         <span style={{ width: '10px', flexShrink: 0, margin: '4px 0' }}>•</span>
-        <div style={{ minWidth: 0 }}>
+        <div data-quote-text style={{ minWidth: 0 }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -219,11 +223,13 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
-        <div style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
+        <div data-quote-text style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
       ) : (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-          {item.text}
-        </ReactMarkdown>
+        <div data-quote-text>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {item.text}
+          </ReactMarkdown>
+        </div>
       )}
     </div>
   );
@@ -689,7 +695,8 @@ export const SessionConversation: FC<{
         cursor.current.end = tail.end;
         if (tail.model) panelRef.current?.onModel(tail.model);
         const el = listRef.current;
-        stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        // Not while text is selected: it would move away under the pointer.
+        stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40 && !textSelectedIn(el);
         if (Object.keys(tail.results).length) setResults((r) => ({ ...r, ...tail.results }));
         if (tail.items.length) {
           setItems((cur) => {
@@ -744,7 +751,7 @@ export const SessionConversation: FC<{
   // The line takes its height from the list: whoever follows the end stays there.
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (el && stickToBottom.current && !landPending.current && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
+    if (el && stickToBottom.current && !landPending.current && !textSelectedIn(el) && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
   }, [running]);
 
   // The panel keeps a bounded number of turns. Only while it follows the
@@ -1172,6 +1179,9 @@ export const SessionConversation: FC<{
             </Fragment>
           )}
         </div>
+        {loadState === 'ready' && !target.expired && (
+          <QuoteLayer listRef={listRef} onQuote={(text) => replyRef.current && addQuoteToBox(replyRef.current, text)} />
+        )}
         {(newBelow > 0 || behind) && (
           <button
             onClick={() => {
@@ -1239,6 +1249,7 @@ export const SessionConversation: FC<{
               fontSize: FONT.md,
               fontFamily: 'inherit',
               outline: 'none',
+              ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
           <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
