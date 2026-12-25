@@ -949,6 +949,7 @@ function SwitcherApp() {
   // "Waiting for you", one card at a time (src/decide).
   const decide = useDecide({
     rows: waitingShown?.filter(isClaudeRow) ?? null,
+    items: waitingView.items,
     loading: waitingView.loading,
     error: waitingView.view ? null : waitingView.error,
     openList: () => {
@@ -971,7 +972,7 @@ function SwitcherApp() {
     },
     setAway: (item, on) => waitingView.setAway(item, on),
     openSession: (row) => openSessionRow(row),
-    notify: (message) => flashBanner(message),
+    openConversation: (row) => identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession)),
     restoreFocus: () => refocusRespectingLayers(),
   });
   const startMultiReply = (s?: ListViewSession | null) => {

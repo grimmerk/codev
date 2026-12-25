@@ -243,7 +243,7 @@ describe('useKeyboardLayers', () => {
   const paletteOpenRef = { current: false };
   const closePalette = vi.fn();
   const forceFocusOnInput = vi.fn();
-  type P = { details?: boolean; settings?: boolean; mode?: SwitcherMode };
+  type P = { details?: boolean; settings?: boolean; sendTo?: boolean; decide?: boolean; mode?: SwitcherMode };
   const useLayers = (p: P) =>
     useKeyboardLayers({
       identityUi: { hasOpenLayer: () => !!p.details } as any,
@@ -251,8 +251,8 @@ describe('useKeyboardLayers', () => {
       saveListPrompt: null,
       launchPicker: null,
       settingsOpen: !!p.settings,
-      sendToOpen: false,
-      decideOpen: false,
+      sendToOpen: !!p.sendTo,
+      decideOpen: !!p.decide,
       paletteOpenRef,
       paletteInputRef: { current: null },
       forceFocusOnInput,
@@ -268,6 +268,10 @@ describe('useKeyboardLayers', () => {
     await h.rerender({ settings: true });
     expect(owns()).toBe(true);
     await h.rerender({ details: true });
+    expect(owns()).toBe(true);
+    await h.rerender({ sendTo: true });
+    expect(owns()).toBe(true);
+    await h.rerender({ decide: true });
     expect(owns()).toBe(true);
     await h.rerender({});
     expect(owns()).toBe(false);
