@@ -65,6 +65,7 @@ describe('gitRemotes', () => {
     const inside = tmp();
     fs.mkdirSync(path.join(inside, '.git', 'objects'), { recursive: true });
     fs.writeFileSync(path.join(inside, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(inside, '.git', 'config'), '');
     const outside = tmp();
     const saved = process.env.PATH;
     process.env.PATH = bin;
@@ -87,6 +88,10 @@ describe('gitRemotes', () => {
       fakeGit('exec /bin/sleep 20');
       expect(gitRemotes(inside, 200)).toEqual(['git@example.com:acme/shop.git']);
       expect(warn).toHaveBeenCalledTimes(1);
+      // Another repository there now, or another address: what git said is not about it.
+      fs.writeFileSync(path.join(inside, '.git', 'config'), '[remote "origin"]\n\turl = git@example.com:someone/notes.git\n');
+      expect(gitRemotes(inside, 200)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(2);
       warn.mockRestore();
       fakeGit('exit 0');
       expect(readGitRemotes(inside, 30_000)).toEqual({ urls: [], answered: true });

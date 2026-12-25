@@ -965,6 +965,8 @@ export const scanInitialStatuses = async (
 export const cleanupStaleStatuses = (
   activeSessionIds: Set<string>,
   statusDir: string = STATUS_DIR,
+  /** When the look that found them began: a status written since can be a session's that look does not know. */
+  lookedAt = Infinity,
 ): void => {
   try {
     // A symlinked directory holds someone else's files (as on uninstall):
@@ -982,8 +984,10 @@ export const cleanupStaleStatuses = (
       if (!file.endsWith('.json')) continue;
       const sessionId = file.replace('.json', '');
       if (!activeSessionIds.has(sessionId)) {
+        const stale = path.join(statusDir, file);
+        if ((fs.statSync(stale, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) >= lookedAt) continue;
         console.log(`[session-status] cleanup: removing stale status file ${file}`);
-        try { fs.unlinkSync(path.join(statusDir, file)); } catch (err) {
+        try { fs.unlinkSync(stale); } catch (err) {
           console.error(`[session-status] cleanup: failed to delete ${file}:`, err);
         }
       }
