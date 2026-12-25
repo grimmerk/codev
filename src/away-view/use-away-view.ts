@@ -67,7 +67,7 @@ export const useAwayView = (
   /** The newest look, 0 when none is under way: what an older one answers is not shown. */
   const current = useRef(0);
   const looks = useRef(0);
-  const chooseTimer = useRef<ReturnType<typeof setTimeout>>();
+  const chooseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const onChange = (e: Event) => setChip((e as CustomEvent<boolean>).detail === true);
@@ -131,13 +131,29 @@ export const useAwayView = (
     setScanning(true);
     // From here on the look under way is an old one, and nothing else starts one.
     current.current = ++looks.current;
-    clearTimeout(chooseTimer.current);
-    chooseTimer.current = setTimeout(() => void look(), CHOOSE_MS);
+    if (chooseTimer.current) clearTimeout(chooseTimer.current);
+    chooseTimer.current = setTimeout(() => {
+      if (document.hidden) return dropChoice();
+      chooseTimer.current = null;
+      void look();
+    }, CHOOSE_MS);
   };
-  useEffect(() => () => clearTimeout(chooseTimer.current), []);
+  /** Left before the look of a chosen time began: none is made, and the next opening looks. */
+  const dropChoice = (): void => {
+    if (!chooseTimer.current) return;
+    clearTimeout(chooseTimer.current);
+    chooseTimer.current = null;
+    current.current = 0;
+    lastEnd.current = 0;
+    setScanning(false);
+  };
+  useEffect(() => {
+    if (!active) dropChoice();
+  }, [active]);
+  useEffect(() => () => void (chooseTimer.current && clearTimeout(chooseTimer.current)), []);
 
   const known = pulls && (!pullsError || Date.now() - pulls.at < KEEP_PULLS_MS) ? pulls : null;
-  const view: AwayView | null = active && report ? composeAway(report, known?.value.prs ?? null, showSeen || facts.searching) : null;
+  const view: AwayView | null = active && (report || known) ? composeAway(report, known?.value.prs ?? null, showSeen || facts.searching) : null;
   return {
     /** The chip is in the row of scopes (the setting), or the view is on. */
     showChip: chip || open,
@@ -167,12 +183,12 @@ export const useAwayView = (
 
 export type AwayViewState = ReturnType<typeof useAwayView>;
 
-export const awayEmptyMessage = (w: Pick<AwayViewState, 'loading' | 'error' | 'view'>, searching: boolean): string =>
+export const awayEmptyMessage = (w: Pick<AwayViewState, 'loading' | 'error' | 'report' | 'view'>, searching: boolean): string =>
   w.loading
     ? 'Reading what happened…'
     : searching
       ? 'Nothing that happened matches'
-      : w.error && !w.view
+      : w.error && !w.report
         ? 'It could not be read — the reason is above'
         : w.view && w.view.seen > 0
           ? 'Nothing else happened: in the others you have been, above'
