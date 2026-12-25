@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { compactedTo, EngineNews, engineOf } from './reply-engine';
+import { asksModel, compactedTo, EngineNews, engineOf } from './reply-engine';
 import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export type TranscriptItem =
@@ -289,7 +289,7 @@ export const itemsFromRecord = (
   });
   const engine = engineOf(r);
   const compacted = compactedTo(r);
-  return { items, results, ...(engine ? { engine } : {}), ...(compacted === undefined ? {} : { compactedTo: compacted }) };
+  return { items, results, ...(engine ? { engine } : {}), ...(compacted === undefined ? {} : { compactedTo: compacted }), ...(asksModel(r) ? { modelAsked: true as const } : {}) };
 };
 
 /**
@@ -334,7 +334,7 @@ const itemsFromLine = (
   if (clipped) return itemsFromOversizedHead(line.toString('utf-8'), length, offset);
   const text = line.toString('utf-8');
   // The record of a compaction has nothing to show, but says how large the context is now.
-  if (!mayHavePieces(text) && !text.includes('"compact_boundary"')) {
+  if (!mayHavePieces(text) && !text.includes('"compact_boundary"') && !text.includes('<command-name>/model<')) {
     return { items: [], results: {} };
   }
   try {
@@ -545,6 +545,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
         }
         // Backwards: a compaction met before the newest reply came after it.
         if (!news.engine && news.compactedTo === undefined && got.compactedTo !== undefined) news.compactedTo = got.compactedTo;
+        if (!news.engine && got.modelAsked) news.modelAsked = true;
         if (!news.engine && got.engine) news.engine = got.engine;
         // Read backwards, so a later read of the same call never overwrites.
         for (const [id, res] of Object.entries(got.results)) {
@@ -594,7 +595,9 @@ export const readTranscriptTail = (
         if (got.engine) {
           news.engine = got.engine;
           delete news.compactedTo;
+          delete news.modelAsked;
         }
+        if (got.modelAsked) news.modelAsked = true;
         if (got.compactedTo !== undefined) news.compactedTo = got.compactedTo;
       },
       chunkBytes,

@@ -26,6 +26,7 @@ const session = (pid: number, cpu: number, over: Partial<SessionTreeLoad> = {}):
 });
 const report = (over: Partial<LoadReport> = {}): LoadReport => ({
   seconds: 5,
+  newPerSecond: 40,
   sessions: [session(10, 243), session(20, 12)],
   leftBehind: [],
   rest: { cpu: 80, rssKb: 9000 * MB, processes: 600, programs: [{ name: 'WindowServer', processes: 1, cpu: 60, rssKb: 90 * MB }] },
@@ -80,7 +81,7 @@ describe('RowLoad', () => {
 
 describe('LoadHeader', () => {
   const state = (over: Partial<SessionLoadState> = {}): SessionLoadState => ({
-    looking: true, reading: answer() as SessionLoadState['reading'], error: null, byPid: null, leftBehind: [],
+    looking: true, reading: answer() as SessionLoadState['reading'], error: null, byPid: null, leftBehind: [], newPrograms: null,
     heaviestFirst: false, order: null, setHeaviestFirst: vi.fn(), sortNow: vi.fn(), ...over,
   });
   const header = (over: Partial<SessionLoadState> = {}, onShow = vi.fn()) =>
@@ -97,6 +98,14 @@ describe('LoadHeader', () => {
     expect(textOf(node)).toContain('243%, vitest ×8');
     button(node, 'title of id-10')?.props.onClick();
     expect(onShow).toHaveBeenCalledWith(10);
+  });
+
+  it('many new programs have a line of their own; the usual few have none', () => {
+    const say = (newPrograms: number | null) => textOf(header({ newPrograms }));
+    expect(say(153)).toContain('about 150 new programs a second: their starts alone');
+    expect(say(92)).toContain('about 90 new programs a second');
+    expect(say(92)).not.toContain('slow the Mac');
+    expect(say(null)).not.toContain('new programs');
   });
 
   it('names nobody while no session uses a whole core', () => {
@@ -204,6 +213,17 @@ describe('useSessionLoad', () => {
     await seen(h, true);
     await h.run(() => vi.advanceTimersByTimeAsync(0));
     expect(h.current.order).toEqual([20, 10]);
+  });
+
+  it('new programs are told once there were many, and then stay on screen', async () => {
+    const h = await mount(true);
+    const next = async (newPerSecond: number) => {
+      read.mockImplementation(async () => answer(report({ newPerSecond })));
+      await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
+      return h.current.newPrograms;
+    };
+    // A busy Mac has around a hundred without any trouble.
+    expect([await next(149), await next(150), await next(60)]).toEqual([null, 150, 60]);
   });
 
   it('where ps takes long, it waits longer', async () => {

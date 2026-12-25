@@ -15,6 +15,7 @@ import {
   locateSessionTranscript,
   refreshSessionPreview,
 } from '../../claude-session-utility';
+import { coldTokensOf } from '../../cli/read-engine';
 import { isLiveTranscript } from '../../cli/session-identity';
 import { whatWentAlong } from '../../reply-went-along';
 import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
@@ -49,7 +50,11 @@ export const registerSessionExtrasIpc = (): void => {
     ipcMain.handle(channel, async (_event, target: unknown, text: unknown) => {
       const t = replyTargetOf(target);
       if (!t) return { ok: false, via: 'error', message: 'No session.' };
-      return act(t, typeof text === 'string' ? text : '');
+      const result = await act(t, typeof text === 'string' ? text : '');
+      if (channel !== 'preview-reply') return result;
+      const loc = locateSessionTranscript(t.sessionId, t.project ?? '', t.accountLabel);
+      const cold = isLiveTranscript(loc) ? coldTokensOf(loc.path, Date.now()) : null;
+      return cold === null ? result : { ...result, coldTokens: cold };
     });
   }
 

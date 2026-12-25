@@ -2,7 +2,7 @@
 import { CSSProperties, FC, ReactNode } from 'react';
 
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
-import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf } from './load-view';
+import { isHeavy, leftTip, mainProgram, MANY_NEW, newProgramsText, percent, restTip, size, sumOf } from './load-view';
 import type { SessionLoadState } from './use-session-load';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -67,6 +67,16 @@ export const LoadHeader: FC<{
           </Button>
         </span>
       </div>
+      {load.newPrograms !== null && (
+        // A line of its own: the one above has no room for it in a window of the usual width.
+        <div
+          data-tip="An estimate: how far macOS's process numbers moved between two looks. Most of them are gone before a look can show whose they are"
+          style={{ marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          <span style={load.newPrograms >= MANY_NEW ? { color: STATE.warn.text } : undefined}>{newProgramsText(load.newPrograms)}</span>
+          {load.newPrograms >= MANY_NEW ? ': their starts alone slow the Mac down' : ''}
+        </div>
+      )}
       {load.leftBehind.slice(0, 3).map((l) => (
         <div key={l.sessionId} data-tip={leftTip(l)} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
           <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, flexShrink: 0 }}>left behind</span>
