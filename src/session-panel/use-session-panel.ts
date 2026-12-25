@@ -37,6 +37,16 @@ export interface PanelRowLike {
   __liveOrphan?: boolean;
 }
 
+/**
+ * Is this the row of that session? Two accounts can have a session with one
+ * id: that is another one. A label that only one side has says nothing.
+ */
+export const isRowOf = (row: PanelRowLike | null | undefined, target: { sessionId: string; accountLabel?: string }): boolean =>
+  !!row &&
+  row.sessionId === target.sessionId &&
+  !row.__liveOrphan &&
+  (!row.accountLabel || !target.accountLabel || row.accountLabel === target.accountLabel);
+
 export interface SessionPanelState<Row> {
   /** The setting is on: the button and the key exist. */
   enabled: boolean;
@@ -189,9 +199,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
 
   const showSession = (target: ConversationHandle['target']) => {
     const id = target.sessionId;
-    // Two accounts can have a session with one id: that is another one.
-    const isIt = (r?: Row | null) =>
-      !!r && r.sessionId === id && !r.__liveOrphan && (!r.accountLabel || !target.accountLabel || r.accountLabel === target.accountLabel);
+    const isIt = (r?: Row | null) => isRowOf(r, target);
     if (visible && next.id === id && isIt(row)) return;
     const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
     if (index < 0) {

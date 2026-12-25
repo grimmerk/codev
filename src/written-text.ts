@@ -47,9 +47,9 @@ const LOW = /[\udc00-\udfff]/;
 /**
  * The text after one edit. `undone`: by undo or redo, which can bring a paste
  * back in small pieces. `pasted`: what a paste or a drop put in, when the box
- * says so. Pure.
+ * says so. `own`: words of CodeV's, which are no paste. Pure.
  */
-export const edited = (was: Written, next: string, undone = false, pasted = ''): Written => {
+export const edited = (was: Written, next: string, undone = false, pasted = '', own = false): Written => {
   if (next === was.text) return was;
   let from = 0;
   const most = Math.min(was.text.length, next.length);
@@ -84,7 +84,7 @@ export const edited = (was: Written, next: string, undone = false, pasted = ''):
     }
   }
   const added = next.slice(from, newTo);
-  if (!inside && added && (isLong(added) || (undone && was.foreign.length > 0))) foreign.push([from, newTo]);
+  if (!inside && !own && added && (isLong(added) || (undone && was.foreign.length > 0))) foreign.push([from, newTo]);
   return { text: next, foreign: joined(foreign) };
 };
 
@@ -100,19 +100,24 @@ export const createWrittenStore = (max = 50) => {
     if (byBox.size > max) byBox.delete(byBox.keys().next().value as string);
   };
   const get = (box: string): Written => byBox.get(box) ?? NOTHING;
+  /** What a paste or a drop is about to put into a box. */
+  let coming = { box: '', text: '' };
   return {
     get,
+    /** For a box's `onPaste` and `onDrop`, which come before its `onChange`. */
+    pasting: (box: string, text: string): void => void (coming = { box, text }),
     /** For a box's `onChange`. */
-    note: (box: string, next: string, inputType?: string, data?: string | null): void =>
-      put(
-        box,
-        edited(
-          get(box),
-          next,
-          inputType === 'historyUndo' || inputType === 'historyRedo',
-          inputType === 'insertFromPaste' || inputType === 'insertFromDrop' ? (data ?? '').replace(/\r\n?/g, '\n') : '',
-        ),
-      ),
+    note: (box: string, next: string, inputType?: string, data?: string | null): void => {
+      const said = inputType === 'insertFromPaste' || inputType === 'insertFromDrop' ? data : '';
+      const pasted = (coming.box === box && coming.text) || said || '';
+      coming = { box: '', text: '' };
+      put(box, edited(get(box), next, inputType === 'historyUndo' || inputType === 'historyRedo', pasted.replace(/\r\n?/g, '\n')));
+    },
+    /** CodeV adds words of its own (the path of a picture): however long, they are no paste. Called before the box changes. */
+    own: (box: string, was: string, next: string): void => {
+      const w = get(box);
+      if (w.text === was) put(box, edited(w, next, false, '', true));
+    },
     /** CodeV itself puts a text into the box, and knows what is in it. Called before the box changes. */
     set: put,
     /** The foreign parts of `text`; undefined when it is not the text that was written in this box. */
