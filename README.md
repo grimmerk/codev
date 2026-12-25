@@ -272,6 +272,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is. A session whose transcript only CodeV's transcript archive still has is restored first (see *Keeping transcripts past Claude Code's cleanup*) |
 | `codev session loops [<title \| id>] [--pending]` | Sessions, of every account, whose self-paced `/loop` has not gone on: why, when the next wake-up was due, its `/loop …` command, and `restartPrompt`, the text to submit to start it again. `state` is `pending` (stopped), `waiting` (its process is still running and will wake) or `resume-scheduled` (a scheduled message with the key `resume:<session id>` will continue it); `--pending` prints only the stopped ones |
 | `codev session waiting [--ended <days>] [--pretty [--all] [--context]]` | The sessions that wait for **you**, of every account: a permission prompt or question tool, a question asked in plain text (Chinese or English), a usage limit, or another error — with the question, the text around it, and since when. Running sessions, plus background sessions Claude Code reports as blocked, also when their process is gone; `--ended 3` adds the ones that ended with a question in the last 3 days. A session that is working, or that got a prompt since, is not listed. `--pretty` prints two lines per item, newest first with the unsure ones last, and folds what is older than 2 days into one line (`--all` lists it, `--context` adds the surrounding text); the JSON has everything, longest wait first, with counts per kind. The plain-text part is a rule, not a model: about 94% right when it lists one, and it misses about one question in six ([`docs/session-waiting-design.md`](docs/session-waiting-design.md)) |
+| `codev session now [--since <time>] [--only <parts>] [--no-network] [--pretty]` | One look at everything: who waits for you, what stopped, works or finished since your last break and what it **did**, your pull requests, your usage limits, this machine — see [One look at everything](#one-look-at-everything) |
 | `codev session suggest [--setting \| --query <text>]` | Files and sessions for an `@` in the Claude Code prompt — see [Sessions in the `@` menu](#sessions-in-the--menu-of-claude-code-opt-in) |
 | `codev session archive [--dry-run]` | Copy every transcript idle for 7+ days into CodeV's transcript archive — the same run the Settings toggle does in the background, so it works without the app. `--dry-run` prints counts and a projected size and writes nothing |
 
@@ -343,6 +344,56 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 | Projects tab: `⌥⌘+Enter` | Pick the account for a new session (`⌘+Enter` stays instant, under the global default). Account override applies to external terminals (iTerm2, Terminal.app, Ghostty, cmux — **cmux included**, since CodeV launches with an explicit `CLAUDE_CONFIG_DIR` and never goes through the shell dispatcher, which is what cmux's own `claude` wrapper replaces ([#161](https://github.com/grimmerk/codev/issues/161))); VS Code ([#121](https://github.com/grimmerk/codev/issues/121)) and the embedded Term tab ignore it |
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
+
+### One look at everything
+
+`codev session now --pretty` answers "what is going on?" in at most 40 lines; without `--pretty` it is JSON, for a session that coordinates others.
+
+```
+Since 07:39 (3 h 51 min, your last message before the last break)
+WAITS FOR YOU 1
+  release notes · home · 35 min
+    ▸ Shall I publish it, or do you want to read it first?
+WORKING 1
+  api review · work · 12 min · 2 commits
+FINISHED 1
+  invoice totals · home · 1 h 5 min · 98 tests passed, 3 commits, #12 opened
+    says: The rounding is fixed in one place now, and both reports use it.
+PULL REQUESTS 2 open, 1 merged since then
+  acme/shop#11 red: test, 2 open threads · Retry a failed payment
+  acme/shop#12 checks passed, CodeRabbit: rate-limited · Round invoice totals once
+  acme/shop#9 merged · Read both date formats
+USAGE home: 5 h 42% until 14:00, week 19% until 12-31 09:00
+MACHINE load 12.4 on 10 cores · swap 1.2 GB
+```
+
+- **Since when.** Your last message, in any session, before your last break of half an hour or more. `--since 8h`, `--since 07:30` or a date gives another time, at most 7 days back.
+- **Facts and words are kept apart.** Tests, commits and pull requests are what Claude Code recorded about the commands that ran; `says` is the session's own words. A test run counts as passed only when its own summary says so, and no test file failed to load.
+- **Pull requests** come from GitHub through [`gh`](https://cli.github.com) and your login there: your own ones, open and lately touched, or merged since then. A review bot that only reports "rate limited" is not called a review, whatever its tick looks like. `--no-network` leaves them out.
+- **A part that could not be read is `null`, with the reason in `warnings`** ("not known" in `--pretty`), never an empty list.
+- The answer names your private repositories: do not paste it where others read. [How it works](docs/session-now-design.md).
+
+**Usage limits** (optional). Claude Code tells your limits only to its [status line](https://code.claude.com/docs/en/statusline) and to mods, so something has to write them down. Put this at the top of your status-line script and use `$input` below it:
+
+```sh
+input=$(cat)
+( umask 077; d=~/.config/codev/usage; id=${input#*\"session_id\":\"}; id=${id%%\"*}
+  case $id in ''|*[!0-9a-f-]*) ;; *) mkdir -p "$d" && printf %s "$input" > "$d/.$id" && mv "$d/.$id" "$d/$id.json" ;; esac )
+```
+
+Any other program can write there too, one file per account, named after the account in CodeV:
+
+```json
+{ "version": 1, "at": "2026-12-25T08:00:00Z", "windows": [{ "kind": "five_hour", "percent": 42, "resetsAt": "2026-12-25T14:00:00Z" }] }
+```
+
+A reading over 30 minutes old is marked as old, and one past its reset is dropped. Files older than 8 days are not read; you can delete them at any time.
+
+**Shared locks and pauses** (optional). When your sessions agreed on a lock file for heavy work, or on a file that means "pause", name them in `~/.config/codev/now.json`, and `now` says who has the lock and for how long:
+
+```json
+{ "locks": [{ "name": "heavy work", "path": "~/locks/heavy.lock" }], "holds": [{ "name": "no builds", "path": "~/locks/PAUSE" }] }
+```
 
 ### Codex accounts
 

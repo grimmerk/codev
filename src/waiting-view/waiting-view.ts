@@ -2,6 +2,7 @@
  * "Waiting for you" in the Sessions tab: what `codev session waiting` found,
  * as rows. Pure; the state is in use-waiting-view.ts.
  */
+import { OLD_MS } from '../cli/now';
 import type { ListViewSession } from '../session-list-view';
 import { compileQuery, hasFullText, parseQuery } from '../session-search';
 import { limitReset } from './usage-limit';
@@ -22,8 +23,8 @@ export interface WaitingItem extends WaitingRaw {
 
 export type WaitingAnswer = { ok: true; items: WaitingItem[]; warnings: string[] } | { ok: false; message: string };
 
-/** Older ones are folded: of the questions the author answered, 98.5% had their answer within two days. */
-export const OLD_MS = 2 * 24 * 60 * 60 * 1000;
+/** Older ones are folded; `codev session now` has the same rule. */
+export { OLD_MS };
 
 /** One session of one account: two accounts can each have a job with the same session id. */
 export const itemKey = (i: Pick<WaitingRaw, 'session'>): string => `${i.session.account}/${i.session.sessionId}`;
