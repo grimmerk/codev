@@ -34,15 +34,23 @@ export const usePullStates = (
   const [known, setKnown] = useState<{ at: number; byKey: Map<string, AwayPull> } | null>(null);
   const busy = useRef(false);
   const lastTry = useRef(0);
+  // A window that was never shown does not call itself hidden: nobody has seen a badge yet.
+  // Another tab is a sign of life too: `shownKey` counts only on the Sessions tab.
+  const atStart = useRef(facts);
+  const seen = useRef(false);
+  if (facts.shownKey !== atStart.current.shownKey || facts.onSessionsTab !== atStart.current.onSessionsTab) seen.current = true;
 
   useEffect(() => {
-    const onChange = (e: Event) => setOn((e as CustomEvent<boolean>).detail === true);
+    const onChange = (e: Event) => {
+      seen.current = true; // turned on in this window
+      setOn((e as CustomEvent<boolean>).detail === true);
+    };
     window.addEventListener(PULL_SETTING_EVENT, onChange);
     return () => window.removeEventListener(PULL_SETTING_EVENT, onChange);
   }, []);
 
   useEffect(() => {
-    if (!on || !facts.onSessionsTab || document.hidden || busy.current || Date.now() - lastTry.current < ASK_AGAIN_MS) return;
+    if (!on || !seen.current || !facts.onSessionsTab || document.hidden || busy.current || Date.now() - lastTry.current < ASK_AGAIN_MS) return;
     busy.current = true;
     lastTry.current = Date.now();
     void ask(SINCE)

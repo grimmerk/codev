@@ -57,6 +57,13 @@ describe('listBeforeRestart', () => {
   it('is the last one after a crash: nothing was closed one by one', () => {
     expect(offered([list('last', 3, 3), list('full', 6, 11)], { shutdownAt: null })).toBe('last');
   });
+  it('is the fullest around the last one when nobody can say whether there was a shutdown', () => {
+    const lists = [list('closing', 3, 3), list('full', 6, 11), list('older', 90, 8)];
+    const unknown = (starts: Start[]) => listBeforeRestart(lists, { bootAt: BOOT, starts }, NOW)?.id;
+    expect(unknown([])).toBe('full');
+    // An answer without this start in it is none.
+    expect(unknown([{ at: BOOT - 9000 * MIN, shutdownAt: null }])).toBe('full');
+  });
   it('restarted twice in a row, it goes by the restart that closed them', () => {
     const lists = [list('closing', 20, 3), list('full', 240, 11)];
     const more = [{ at: BOOT - 15 * MIN, shutdownAt: BOOT - 17 * MIN }, { at: BOOT - 9000 * MIN, shutdownAt: BOOT - 9001 * MIN }];
@@ -106,8 +113,8 @@ describe('useBeforeRestart', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-  const mount = async (over: { restart?: Restart | null; running?: Set<string> | null; lists?: SessionList[] } = {}) => {
-    let props = { lists: over.lists ?? [list('last', 40, 3), list('older', 90, 5)], running: over.running === undefined ? new Set(['s0']) : over.running, expired: {} as Record<string, true> };
+  const mount = async (over: { restart?: Restart | null; running?: Set<string> | null; lists?: SessionList[]; used?: Record<string, number> } = {}) => {
+    let props = { lists: over.lists ?? [list('last', 40, 3), list('older', 90, 5)], running: over.running === undefined ? new Set(['s0']) : over.running, expired: {} as Record<string, true>, usedAt: (id: string) => over.used?.[id] ?? 0, shownKey: 0 };
     const h = await renderHook((p: typeof props) => useBeforeRestart(async () => (over.restart === undefined ? RESTART : over.restart), p), props);
     const set = async (next: Partial<typeof props>) => {
       props = { ...props, ...next };
@@ -128,6 +135,16 @@ describe('useBeforeRestart', () => {
     await set({ running: new Set() });
     expect(missing()).toEqual(['s2']);
     expect((await mount({ running: new Set() })).missing()).toEqual(['s2']);
+  });
+  it('a session that was used since is not missing, also when it ran while nobody looked', async () => {
+    expect((await mount({ used: { s1: BOOT + MIN, s2: BOOT - MIN } })).missing()).toEqual(['s2']);
+  });
+  it('goes when the backups were turned off meanwhile', async () => {
+    const now: Parameters<typeof mount>[0] = {};
+    const { missing, set } = await mount(now);
+    now.restart = null;
+    await set({ shownKey: 1 });
+    expect(missing()).toBeNull();
   });
   it('is over when nothing is left, and does not come back', async () => {
     const { missing, set } = await mount();

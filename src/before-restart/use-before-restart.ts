@@ -36,6 +36,10 @@ export const useBeforeRestart = (
     lists: readonly SessionList[];
     /** Null until it was looked at: then nothing is said, rather than "none is open". */
     running: ReadonlySet<string> | null;
+    /** When a session last got a message, epoch ms; 0 when not known. One used since ran since, also when nobody saw it. */
+    usedAt: (sessionId: string) => number;
+    /** Changes when the window comes back: the backups may have been turned off meanwhile. */
+    shownKey: unknown;
     expired: Readonly<Record<string, true>>;
   },
 ): {
@@ -50,7 +54,7 @@ export const useBeforeRestart = (
   const latest = useRef<Offered | null>(null);
   useEffect(() => {
     getRestart().then(setRestart, () => undefined); // an offer less
-  }, []);
+  }, [facts.shownKey]);
 
   const save = (next: Offered): void => {
     setStored(next);
@@ -68,7 +72,7 @@ export const useBeforeRestart = (
     : mine
       ? (Date.now() - restart.bootAt <= OFFER_MS && facts.lists.find((l) => l.id === mine.listId)) || null
       : listBeforeRestart(facts.lists, restart, Date.now());
-  const opened = new Set([...(mine?.opened ?? []), ...(list && facts.running ? list.members.map((m) => m.sessionId).filter((id) => facts.running?.has(id)) : [])]);
+  const opened = new Set([...(mine?.opened ?? []), ...(list && restart && facts.running ? list.members.map((m) => m.sessionId).filter((id) => facts.running?.has(id) || facts.usedAt(id) > restart.bootAt) : [])]);
   const missing = list ? notOpenYet(list, opened, facts.expired) : [];
 
   // What was seen is remembered: which backup, and what of it has run.

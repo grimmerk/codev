@@ -1212,10 +1212,15 @@ function SwitcherApp() {
       mode,
       modeRef,
     });
-  /** The live chip. From the room it leads to the same sessions as rows. */
+  /** The live chip. From the room, or a list that lies above that scope, it leads to the running sessions as rows, also when the scope was on under it. */
   const toggleLive = () => {
-    if (room.active) switchRoom(false)();
-    if (!room.active || !liveOnly) toggleLiveOnly();
+    const above = room.active || waitingView.active || awayView.active;
+    waitingView.leave();
+    awayView.leave();
+    if (room.active) room.leave();
+    if (above) resetSelection();
+    if (above && liveOnly) refreshLiveReport();
+    else toggleLiveOnly();
   };
   // Who runs: asked again after a look, and when a session was registered or signed off.
   const registeredWho = withPeople ? Object.keys(registered.last.current.names).sort().join(' ') : '';
@@ -1270,6 +1275,8 @@ function SwitcherApp() {
   const beforeRestart = useBeforeRestart(() => window.electronAPI.getRestart(), {
     lists: sessionLists,
     running: liveReport ? liveSessionIds() : null,
+    usedAt: (id) => allSessions.find((s) => s.sessionId === id)?.lastTimestamp ?? 0,
+    shownKey: loopsAsked,
     expired: expiredSessions,
   });
 
