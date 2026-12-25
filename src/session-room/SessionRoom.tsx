@@ -19,6 +19,8 @@ export interface SessionRoomProps {
   people: RoomPerson[];
   /** It is known who runs. Not before the first live report, nor when it could not be read. */
   counted: boolean;
+  /** The conversation (⌘O) lies over it. */
+  covered: boolean;
   /** The place of a person in the rows ↑ ↓ go through; -1 while a search leaves it out. */
   indexOf: (p: RoomPerson) => number;
   /** The one ↩ opens: marked. */
@@ -81,8 +83,10 @@ const headOf = (p: RoomPerson): number => (p.is.pose === 'asleep' ? 16 : standOf
 /** Where an animal is on screen: what is hovered and clicked. */
 const boxOf = (p: RoomPerson, at: Place, plan: RoomPlan): CSSProperties => {
   const stand = standOf(p.is.pose);
+  // Many at the desk stand close: a click must not open the neighbour.
+  const front = Math.min(25, plan.frontSlot / plan.scale - 1);
   const [x, y, w, h] =
-    stand === 'front' ? [at.x - 11, at.y - 27, 25, plan.desk.y - at.y + 27] : stand === 'hatch' ? [at.x - 9, at.y - 26, 18, 26] : [at.x - 14, at.y - 21, 28, 27];
+    stand === 'front' ? [at.x - (front * 11) / 25, at.y - 27, front, plan.desk.y - at.y + 27] : stand === 'hatch' ? [at.x - 9, at.y - 26, 18, 26] : [at.x - 14, at.y - 21, 28, 27];
   const k = plan.scale;
   return { position: 'absolute', left: x * k, top: y * k, width: w * k, height: h * k };
 };
@@ -193,10 +197,12 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'counted' | 'lookedAt' | 'unl
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, counted, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
+  const { people, counted, covered, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { front, seen } = useAttention();
+  const attention = useAttention();
+  const seen = attention.seen && !covered;
+  const front = attention.front && !covered;
   const minute = useMinute(seen);
   const [hovered, setHovered] = useState<string | null>(null);
   const firstMinute = useRef(minute);
@@ -236,7 +242,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       quiet: allQuiet(people.map((p) => p.is), counted && lookedAt > 0 && !unlooked && !error && !warnings.length),
     },
     minute,
-    front,
+    { front, seen },
   );
 
   const shown = byKey.get(hovered ?? '') ?? byKey.get(pickedKey ?? '');

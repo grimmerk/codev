@@ -733,6 +733,7 @@ function SwitcherApp() {
   const room = useSessionRoom(waitingApi, {
     onSessionsTab: mode === 'sessions',
     changeKey: String(loopsAsked),
+    covered: identityUi.conversationOpen,
     stops: stopsOf(sessionStatuses, statusEntries, registered.last.current.names),
     otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting'].filter(Boolean),
   });
@@ -1779,6 +1780,7 @@ function SwitcherApp() {
             <SessionRoom
               people={roomPeople(roomRows, roomFacts, Date.now())}
               counted={!!liveReport}
+              covered={identityUi.conversationOpen}
               indexOf={(p) => roomIndexes.get(p.key) ?? -1}
               selectedKey={roomKeyAt(selectedSessionIndex)}
               pickedKey={expandedIndex === selectedSessionIndex ? roomKeyAt(expandedIndex) : null}
