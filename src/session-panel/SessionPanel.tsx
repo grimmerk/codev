@@ -13,6 +13,7 @@ import type { TurnState } from '../cli/session-turn';
 import { countUse } from '../count-use';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
+import type { SendToSource } from '../send-to/send-to';
 import type { ReplyResult } from '../session-reply';
 import { buttonStyle, chipStyle, ChipVariant, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { DIVIDER_WIDTH, MIN_PANEL_WIDTH } from './panel-layout';
@@ -64,6 +65,7 @@ export const SessionPanel: FC<{
   onOpenSession: () => void;
   onHide: () => void;
   onShowSession: (sessionId: string) => void;
+  onSendTo: (text: string, source: SendToSource) => void;
   undelivered: Undelivered[];
   setUndelivered: SessionPanelState<unknown>['setUndelivered'];
   scrollerRef: ConversationPanelHost['scrollerRef'];
@@ -242,6 +244,7 @@ export const SessionPanel: FC<{
                   background: target.background,
                 }}
                 onClose={props.focusList}
+                onSendTo={props.onSendTo}
                 panel={{
                   working: info.status === 'working',
                   lastPrompt: info.lastPrompt,

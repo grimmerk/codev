@@ -46,6 +46,21 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 
 Claude Code marks longer pasted text, so that instructions in it are not taken for the person's ([`session-detail-view-design.md`](session-detail-view-design.md), "Paste, then Enter"). The words of the session itself need no such mark when you quote them back, and a reply with several quotes would always have it. So a quote goes in as typed text only when the session said it. A longer quote of a tool's output, of another session's message or of one of your own messages (which can hold a pasted web page) is remembered like a paste, and keeps the mark.
 
+## To another session
+
+**To…** beside **Quote**, or `t`, takes the selected text to another session. It opens a list of sessions (search by title, folder or account; the last ones chosen first, then the running ones), and `↩` puts the text into *that* session's reply draft and goes there, in the side panel or in `⌘O`, wherever you were:
+
+```
+From the "Widget importer" session: "the old flag stays for a week" 
+```
+
+The cursor stands behind it for your own words. Nothing is sent. It is an item like a quote: with something in the draft already it becomes the next number.
+
+- **By title**, because that is the name by which one session finds another, and the way people write it by hand (`the "…" session`).
+- **Between two accounts** the list says so on the row you are on, and a line over the reply box names both until the reply is sent or emptied. It warns and does not stop you.
+- **The words are another session's**, so a longer text keeps Claude Code's mark, as above.
+- At most 12,000 characters.
+
 ## Undo
 
 A quote is one step of the box's own undo, also when it gives the first quote its number: `⌘Z` takes back the quote, a second one the answer before it. For that the text has to enter the box the way typing does (`document.execCommand('insertText')`); setting the value from React empties the undo history. The command is deprecated, and nothing has replaced it for a text field.
@@ -92,3 +107,4 @@ It never sends. The reply goes out with `↩` as before, through the one reply p
 | `src/cli/open-questions.ts` | What was asked, one entry per question; pure |
 | `src/open-questions-service.ts` | Reads the transcript for it, in slices |
 | `src/open-questions/` | The block, its state, its setting |
+| `src/send-to/` | "To…": what is written, the picker, going there |

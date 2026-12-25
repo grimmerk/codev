@@ -35,9 +35,10 @@ import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from '.
 import { pastedText, rememberPastes } from './pasted-text';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
-import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
+import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { replyDrafts, sendsInFlight } from './reply-drafts';
+import { draftNotes, replyDrafts, sendsInFlight } from './reply-drafts';
+import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
   cutPrompt,
@@ -466,7 +467,9 @@ export const SessionConversation: FC<{
   handleRef?: MutableRefObject<ConversationHandle | null>;
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
-}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
+  /** Selected text for the reply of another session (send-to/). */
+  onSendTo?: (text: string, source: SendToSource) => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel, onSendTo }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -480,6 +483,13 @@ export const SessionConversation: FC<{
   const [findAt, setFindAt] = useState(0);
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
+  const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
+  // Said about this draft: over with it.
+  useEffect(() => {
+    if (reply.trim() || !draftNote) return;
+    draftNotes.clear(target.sessionId);
+    setDraftNote('');
+  }, [reply, draftNote]);
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
@@ -614,14 +624,14 @@ export const SessionConversation: FC<{
     // The panel is shown by moving in the list: the keys stay there.
     if (inPanel) return;
     // No reply box to type in for an expired session: Find takes the keys.
-    setTimeout(() => (target.expired ? findRef : replyRef).current?.focus(), 0);
+    setTimeout(() => (target.expired ? findRef.current?.focus() : focusAtEnd(replyRef.current)), 0);
   }, [load]);
 
   // `r` in the list, or "Reply here": the panel's box takes the keys.
   const replyRequest = panel?.replyRequest ?? 0;
   useEffect(() => {
     if (!replyRequest) return;
-    replyRef.current?.focus();
+    focusAtEnd(replyRef.current);
     panelRef.current?.onReplyFocused();
   }, [replyRequest]);
 
@@ -1243,7 +1253,8 @@ export const SessionConversation: FC<{
               countUse('quote.text');
               quote([text]);
             }}
-            onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
+            onSendTo={onSendTo && ((text) => onSendTo(text, { sessionId: target.sessionId, title: target.title ?? '', accountLabel: target.accountLabel }))}
+            onTooLong={(max) => setNotice(`Too much to quote: at most ${max.toLocaleString('en')} characters.`)}
           />
         )}
         {(newBelow > 0 || behind) && (
@@ -1276,6 +1287,11 @@ export const SessionConversation: FC<{
           />
         )}
         {outcome && <ReplyOutcomeLine outcome={outcome} />}
+        {draftNote && reply.trim() && (
+          <div role="note" style={{ fontSize: FONT.sm, marginBottom: '4px', color: STATE.warn.text }}>
+            ⚠ {draftNote}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
