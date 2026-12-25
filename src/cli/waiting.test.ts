@@ -261,6 +261,7 @@ describe('parseAgents', () => {
         id: 'b1',
         state: 'blocked',
         cwd: '/p',
+        name: 'x',
         accountLabel: 'main',
       },
     ]);
