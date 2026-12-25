@@ -30,14 +30,42 @@ export interface Written {
 /** Does Claude Code perhaps mark text of this size? Below, a terminal shows it like typed text too. */
 export const isLong = (text: string): boolean => text.length > 400 || text.split('\n').length > 3;
 
-/** The text after one edit. `undone`: by undo or redo, which can bring a paste back in small pieces. Pure. */
-export const edited = (was: Written, next: string, undone = false): Written => {
+/** Foreign parts that touch are one: apart, each could be too short for the mark. */
+const joined = (spans: Span[]): Span[] => {
+  const out: Span[] = [];
+  for (const [a, b] of spans.filter(([from, to]) => to > from).sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+};
+
+const HIGH = /[\ud800-\udbff]/;
+const LOW = /[\udc00-\udfff]/;
+
+/**
+ * The text after one edit. `undone`: by undo or redo, which can bring a paste
+ * back in small pieces. `pasted`: what a paste or a drop put in, when the box
+ * says so. Pure.
+ */
+export const edited = (was: Written, next: string, undone = false, pasted = ''): Written => {
   if (next === was.text) return was;
   let from = 0;
   const most = Math.min(was.text.length, next.length);
   while (from < most && was.text[from] === next[from]) from++;
   let same = 0;
   while (same < most - from && was.text[was.text.length - 1 - same] === next[next.length - 1 - same]) same++;
+  // Not between the two halves of a character.
+  if (from > 0 && HIGH.test(next[from - 1])) from--;
+  if (same > 0 && LOW.test(next[next.length - same])) same--;
+  // A paste over a text that begins or ends like it: what they share came in too.
+  for (let at = Math.max(0, next.length - same - pasted.length); pasted && at <= from; at++) {
+    if (!next.startsWith(pasted, at)) continue;
+    from = at;
+    same = Math.min(same, next.length - at - pasted.length);
+    break;
+  }
   const oldTo = was.text.length - same;
   const newTo = next.length - same;
   const moved = newTo - oldTo;
@@ -57,21 +85,36 @@ export const edited = (was: Written, next: string, undone = false): Written => {
   }
   const added = next.slice(from, newTo);
   if (!inside && added && (isLong(added) || (undone && was.foreign.length > 0))) foreign.push([from, newTo]);
-  return { text: next, foreign: foreign.filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]) };
+  return { text: next, foreign: joined(foreign) };
 };
 
 const NOTHING: Written = { text: '', foreign: [] };
 
-export const createWrittenStore = () => {
+/** `max`: as many as there are drafts (reply-drafts.ts); the one written longest ago goes first. */
+export const createWrittenStore = (max = 50) => {
   const byBox = new Map<string, Written>();
+  const put = (box: string, written: Written): void => {
+    byBox.delete(box);
+    if (!written.text) return;
+    byBox.set(box, written);
+    if (byBox.size > max) byBox.delete(byBox.keys().next().value as string);
+  };
   const get = (box: string): Written => byBox.get(box) ?? NOTHING;
   return {
     get,
     /** For a box's `onChange`. */
-    note: (box: string, next: string, inputType?: string): void =>
-      void byBox.set(box, edited(get(box), next, inputType === 'historyUndo' || inputType === 'historyRedo')),
+    note: (box: string, next: string, inputType?: string, data?: string | null): void =>
+      put(
+        box,
+        edited(
+          get(box),
+          next,
+          inputType === 'historyUndo' || inputType === 'historyRedo',
+          inputType === 'insertFromPaste' || inputType === 'insertFromDrop' ? (data ?? '').replace(/\r\n?/g, '\n') : '',
+        ),
+      ),
     /** CodeV itself puts a text into the box, and knows what is in it. Called before the box changes. */
-    set: (box: string, written: Written): void => void byBox.set(box, written),
+    set: put,
     /** The foreign parts of `text`; undefined when it is not the text that was written in this box. */
     foreignIn: (box: string, text: string): Span[] | undefined => {
       const w = get(box);
@@ -82,7 +125,7 @@ export const createWrittenStore = () => {
       const w = get(box);
       if (w.text === left) return;
       const cut = w.text.length - left.length;
-      byBox.set(
+      put(
         box,
         left && w.text.endsWith(left)
           ? { text: left, foreign: w.foreign.map(([a, b]): Span => [Math.max(0, a - cut), b - cut]).filter(([a, b]) => b > a) }
