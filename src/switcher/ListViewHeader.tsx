@@ -39,7 +39,7 @@ export interface ListViewHeaderProps {
   openListMembers: (
     members: SessionListMember[],
     loops: readonly LoopToRestart[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   setArmedOpenKey: Dispatch<SetStateAction<string | null>>;
   keepList: (id: string) => Promise<void>;
   closeList: () => void;
