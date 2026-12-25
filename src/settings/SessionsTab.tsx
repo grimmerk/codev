@@ -16,6 +16,8 @@ import {
 } from '../sessions-open-scope';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
 import { CodexSessionsSetting } from './CodexSessionsSetting';
+import { AwaySetting } from '../away-view/AwaySetting';
+import { PullStateSetting } from '../pull-state/PullStateSetting';
 import { WaitingSetting } from '../waiting-view/WaitingSetting';
 import { OpenQuestionsSetting } from '../open-questions/OpenQuestionsSetting';
 import {
@@ -115,6 +117,8 @@ export const SessionsTab = ({
       <CodexSessionsSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <WaitingSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <OpenQuestionsSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <AwaySetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <PullStateSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
         Session Preview — the lines under each row's title
       </div>
@@ -530,8 +534,8 @@ export const SessionsTab = ({
       <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
         Saves the running sessions (both accounts, background ones too) as a list under Sessions → 🗂 →
         Auto backups, a minute after the set changes, every 15 minutes and when CodeV quits. An unchanged set
-        is not saved again; the newest 10 are kept. Open one to reopen what was running after a crash or a
-        reboot; "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
+        is not saved again; the newest 10 are kept. After a restart of the Mac, a line above the list offers
+        to reopen what was running before it; after a crash, open one here. "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
         still edits your saved lists.
       </div>
     </div>

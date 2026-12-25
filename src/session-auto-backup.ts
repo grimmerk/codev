@@ -144,20 +144,21 @@ export const autoBackupName = (at: Date, count: number): string =>
 /**
  * Add one auto list: skipped (`saved: false`, store unchanged) when its set
  * equals the reference set (see `referenceKey`), otherwise prepended, and the
- * auto lists past `keep` dropped, oldest first.
+ * auto lists past `keep` dropped, oldest first, but for `protectedId`.
  */
 export const withAutoBackup = (
   auto: AutoLists,
   list: SessionList,
   keep: number = AUTO_BACKUP_KEEP,
+  /** Stays whatever its age: the set from before a restart, while it is offered (before-restart.ts). */
+  protectedId?: string,
 ): { lists: AutoLists; saved: boolean } => {
   if (referenceKey(auto) === runningSetKey(list.members)) {
     return { lists: auto, saved: false };
   }
   const entry: SessionList = { ...list, kind: 'auto' };
-  const next = [entry, ...auto.lists.filter((l) => l.id !== entry.id)].slice(
-    0,
-    Math.max(1, keep),
+  const next = [entry, ...auto.lists.filter((l) => l.id !== entry.id)].filter(
+    (l, i) => i < Math.max(1, keep) || l.id === protectedId,
   );
   return { lists: { ...auto, version: 1, lists: next }, saved: true };
 };

@@ -163,6 +163,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   keepSessionList: (id: string) => ipcRenderer.invoke('keep-session-list', id),
   getSessionAutoBackupEnabled: () => ipcRenderer.invoke('get-session-auto-backup-enabled'),
+  getRestart: () => ipcRenderer.invoke('get-restart'),
   setSessionAutoBackupEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
   getSessionNames: () => ipcRenderer.invoke('get-session-names'),
@@ -181,6 +182,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   usageReadings: () => ipcRenderer.invoke('usage-readings'),
   limitStops: (sessions: unknown) => ipcRenderer.invoke('limit-stops', sessions),
   setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
+  // "Since you were away" (src/away-view)
+  awaySessions: (since: string | null) => ipcRenderer.invoke('away-report', 'sessions', since),
+  awayPulls: (since: string | null) => ipcRenderer.invoke('away-report', 'prs', since),
 
   // Claude Code session APIs
   getClaudeSessions: (limit?: number) => ipcRenderer.invoke('get-claude-sessions', limit),

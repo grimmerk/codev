@@ -8,6 +8,7 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { ListViewSession } from '../session-list-view';
+import type { AwayViewState } from '../away-view/use-away-view';
 import type { WaitingViewState } from '../waiting-view/use-waiting-view';
 import type { SessionList } from '../session-lists';
 import { FONT, LINE, STATE, TEXT } from '../ui-tokens';
@@ -36,6 +37,8 @@ export interface SessionScopeChipsProps {
   liveCount: number;
   waitingCount: number;
   waitingView: WaitingViewState;
+  /** "Since you were away" (src/away-view). */
+  awayView: Pick<AwayViewState, 'showChip' | 'active' | 'toggle'>;
   sessionSearchValue: string;
   toggleWaitingScope: () => void;
   memoryWarning: { critical: boolean; label: string; detail: string } | null;
@@ -77,6 +80,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     liveCount,
     waitingCount,
     waitingView,
+    awayView,
     sessionSearchValue,
     toggleWaitingScope,
     memoryWarning,
@@ -192,6 +196,25 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
           style={waitingView.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
         >
           for you
+        </span>
+      )}
+      {awayView.showChip && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={awayView.active}
+          data-tip={awayView.active ? 'Show every session again' : 'What your sessions did since your last break, and what became of your pull requests'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={awayView.toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              awayView.toggle();
+            }
+          }}
+          style={awayView.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+        >
+          while away
         </span>
       )}
       {/* Stays while its own filter is on, so the click that turned
@@ -313,7 +336,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
             count next to a filtered list reads as a bug. */}
         {/* Rows folded under a project header count as listed (#153
             folds are a view, not a filter), and the fold is named. */}
-        {waitingView.active
+        {waitingView.active || awayView.active
           ? `${displayedSessions.length} listed`
           : listViewActive && viewingList
           ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`

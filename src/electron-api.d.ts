@@ -341,6 +341,8 @@ interface IElectronAPI {
   /** Turn an auto backup into a manual list (out of rotation). */
   keepSessionList: (id: string) => Promise<{ ok: boolean; error?: string; lists?: { lists: SessionListRecord[] } }>;
   getSessionAutoBackupEnabled: () => Promise<boolean>;
+  /** When this Mac started and was shut down before (src/before-restart); null with the backups off. */
+  getRestart: () => Promise<import('./before-restart/before-restart').Restart | null>;
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)
@@ -415,6 +417,9 @@ interface IElectronAPI {
   /** What `codev session waiting` finds, with what the user put away marked. */
   waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
   setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
+  /** What happened since a time (`8h`, `07:30`; null: the last break), from `codev session now`. */
+  awaySessions: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwaySessions>>;
+  awayPulls: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwayPulls>>;
   getClaudeSessions: (limit?: number) => Promise<any>;
   searchClaudeSessions: (query: string) => Promise<{
     sessions: any[];

@@ -229,6 +229,7 @@ describe('SessionScopeChips', () => {
       liveCount: 3,
       waitingCount: 0,
       waitingView: { showChip: false, active: false } as Parameters<typeof SessionScopeChips>[0]['waitingView'],
+      awayView: { showChip: false, active: false, toggle: vi.fn() },
       sessionSearchValue: '',
       toggleWaitingScope: vi.fn(),
       memoryWarning: null as any,

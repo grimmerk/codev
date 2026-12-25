@@ -68,6 +68,8 @@ export interface ListViewSession {
   __codex?: unknown;
   /** In "Waiting for you": what this session asks (waiting-view/waiting-view.ts). */
   __waiting?: unknown;
+  /** In "Since you were away": what it did (away-view/away-view.ts). */
+  __away?: unknown;
   /** Process facts carried by a synthetic live row (its own process, not a lookup by id). */
   __live?: LiveRowInfo;
   /** A second process on a session the list already shows (a resumed copy, a /branch pair). */
@@ -172,7 +174,7 @@ export interface BuildListViewArgs {
   /** Saved-list scope (issue #145). */
   viewingList?: SessionList | null;
   /**
-   * "Waiting for you" is open: its rows, already in order and filtered by the
+   * "Waiting for you" or "Since you were away" is open: its rows, already in order and filtered by the
    * search. It stands above every other scope and is composed like a saved
    * list: these rows and nothing else.
    */
