@@ -25,6 +25,7 @@
  * which is what keeps CodeV's per-account session attribution working.
  */
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -88,6 +89,38 @@ export const memoryProjectRoot = (cwd: string): string => {
   return start;
 };
 
+const readText = (file: string): string | null => {
+  try {
+    return fs.readFileSync(file, 'utf-8');
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * `memoryProjectRoot` without starting git, for a caller that has to answer
+ * at once: Apple's `/usr/bin/git` took 0.4 s on a busy Mac (2026-12-25). It
+ * reads what git's own search reads: the nearest `.git`, and for a linked
+ * worktree the common dir it names. Null when only git can tell (inside a
+ * git dir or a bare repository). memory-dir.test.ts holds it to git's answer.
+ */
+export const memoryProjectRootByFiles = (cwd: string): string | null => {
+  const start = realPath(path.resolve(cwd));
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    if (readText(path.join(dotGit, 'HEAD')) !== null) return dir;
+    // A linked worktree or a submodule: a file that names its git dir.
+    const named = /^gitdir: (.+?)\r?\n?$/.exec(readText(dotGit) ?? '');
+    if (named) {
+      const gitDir = path.resolve(dir, named[1]);
+      const common = readText(path.join(gitDir, 'commondir'));
+      return path.dirname(realPath(common === null ? gitDir : path.resolve(gitDir, common.trim())));
+    }
+    if (readText(path.join(dir, 'HEAD')) !== null && fs.existsSync(path.join(dir, 'objects'))) return null;
+    if (dir === path.dirname(dir)) return start;
+  }
+};
+
 /**
  * Absolute path → the `projects/` directory name Claude Code uses for it.
  *
@@ -108,11 +141,11 @@ export const memorySlug = (root: string): string =>
   root.replace(/[^a-zA-Z0-9]/g, '-');
 
 /** The anchor account's memory directory for the project `cwd` belongs to. */
-export const anchorMemoryDir = (anchorDir: string, cwd: string): string =>
+export const anchorMemoryDir = (anchorDir: string, cwd: string, root = memoryProjectRoot(cwd)): string =>
   path.join(
     anchorDir,
     'projects',
-    memorySlug(memoryProjectRoot(cwd)),
+    memorySlug(root),
     'memory',
   );
 

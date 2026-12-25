@@ -23,6 +23,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { CLAUDE_NOTES_VAR } from './codex-claude-notes';
+
 export const SERVER_NAME = 'codev';
 
 /** What the table says: how Codex starts the server, and which tools need no prompt. */
@@ -340,6 +342,8 @@ export interface CodexMcpStatus {
    */
   oldForm: boolean;
   approvedTools: string[];
+  /** The thread is told where Claude's notes on its repository are. */
+  claudeNotes: boolean;
   /** `enabled = false` in our table. */
   disabled: boolean;
   foreign: string | null;
@@ -370,6 +374,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
     args: [],
     oldForm: false,
     approvedTools: [],
+    claudeNotes: false,
     disabled: false,
     foreign: scan.foreign,
   };
@@ -384,7 +389,10 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
       if (sub.length === 0) {
         st.installed = true;
         if (key[0] === 'command') st.command = parseStringArray(value)[0] ?? null;
-        if (key[0] === 'args') st.args = parseStringArray(value);
+        if (key[0] === 'args') {
+          st.args = parseStringArray(value);
+          st.claudeNotes = st.args.includes(`${CLAUDE_NOTES_VAR}=1`);
+        }
         if (key[0] === 'env' && value.includes(RUN_AS_NODE)) st.oldForm = true;
         if (key[0] === 'enabled' && /^false\b/.test(value)) st.disabled = true;
       } else if (sub.length === 1 && sub[0] === 'env') {
@@ -534,11 +542,18 @@ export const codevMcpSpec = (o: {
   execPath: string;
   isElectron: boolean;
   approve: boolean;
+  /** Point threads at Claude's notes on their repository (codex-claude-notes.ts). */
+  claudeNotes?: boolean;
 }): McpServerSpec | null => {
   const approvedTools = o.approve ? [...DEFAULT_APPROVED_TOOLS] : [];
   const withEnv = (asNode: boolean, words: string[]): McpServerSpec => ({
     command: '/usr/bin/env',
-    args: [...(asNode ? [`${RUN_AS_NODE}=1`] : []), `CODEV_CODEX_HOME=${o.home}`, ...words],
+    args: [
+      ...(asNode ? [`${RUN_AS_NODE}=1`] : []),
+      `CODEV_CODEX_HOME=${o.home}`,
+      ...(o.claudeNotes ? [`${CLAUDE_NOTES_VAR}=1`] : []),
+      ...words,
+    ],
     approvedTools,
   });
   if (!o.self && o.appPath) {

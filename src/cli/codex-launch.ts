@@ -20,11 +20,11 @@ import { shellQuote } from './shell-quote';
 
 /**
  * The project's remote URLs, origin first, the way the shell helper lists
- * them. Empty outside a git repository, without remotes, or when git fails
- * or takes longer than a second.
+ * them. `answered` is false when git was stopped after a second or could not
+ * be started: then an empty list does not mean "no remotes".
  */
-export function gitRemotes(dir: string): string[] {
-  if (!dir) return [];
+export function readGitRemotes(dir: string): { urls: string[]; answered: boolean } {
+  if (!dir) return { urls: [], answered: true };
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
   const env = { ...process.env };
@@ -37,6 +37,7 @@ export function gitRemotes(dir: string): string[] {
   ]) {
     delete env[k];
   }
+  let answered = true;
   const run = (args: string[]): string => {
     try {
       return execFileSync('git', ['-C', dir, ...args], {
@@ -45,7 +46,9 @@ export function gitRemotes(dir: string): string[] {
         timeout: 1000,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-    } catch {
+    } catch (e) {
+      // An exit status is an answer: not a repository, no such remote.
+      if (typeof (e as { status?: unknown }).status !== 'number') answered = false;
       return '';
     }
   };
@@ -55,8 +58,11 @@ export function gitRemotes(dir: string): string[] {
       .split('\n')
       .map((l) => l.split(/\s+/)[1] || ''),
   ].filter(Boolean);
-  return [...new Set(urls)];
+  return { urls: [...new Set(urls)], answered };
 }
+
+/** The remotes alone: empty also when git did not answer. */
+export const gitRemotes = (dir: string): string[] => readGitRemotes(dir).urls;
 
 /**
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the
@@ -65,7 +71,8 @@ export function gitRemotes(dir: string): string[] {
  * unknown `launch` or `explicit` label does throw. `launch` is the
  * session's `--codex` (row 4 of #265), which the generated shell refuses the
  * same way; `explicit` is a per-command choice (row 2), which exists only
- * here (asked by `which --explicit`), not in the shell.
+ * here (asked by `which --explicit`), not in the shell. `remotesUnknown`: git
+ * did not answer, so a work-organisation rule may have been missed.
  */
 export function codexChoiceForLaunch(
   claudeLabel: string | undefined,
@@ -73,7 +80,7 @@ export function codexChoiceForLaunch(
   launch?: string,
   reg?: CodexRegistryFields,
   explicit?: string,
-): CodexChoice {
+): CodexChoice & { remotesUnknown?: true } {
   let r: CodexRegistryFields;
   try {
     r = reg || readRegistry();
@@ -88,12 +95,14 @@ export function codexChoiceForLaunch(
     return { account: undefined, why: 'none' };
   }
   const hasOrgs = Object.keys(r.codexOrgs || {}).length > 0;
-  const choice = chooseCodexAccount(r, {
+  const remotes = hasOrgs ? readGitRemotes(projectPath) : { urls: [], answered: true };
+  const choice: ReturnType<typeof codexChoiceForLaunch> = chooseCodexAccount(r, {
     claudeLabel,
     launch,
     explicit,
-    remotes: hasOrgs ? gitRemotes(projectPath) : [],
+    remotes: remotes.urls,
   });
+  if (!remotes.answered) choice.remotesUnknown = true;
   // Exported as the realpath, as accounts.sh does.
   // (choice is a fresh object; its account is copied, not the registry's.)
   if (choice.account) {

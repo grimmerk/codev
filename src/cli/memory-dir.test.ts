@@ -6,6 +6,7 @@ import * as path from 'path';
 import {
   anchorMemoryDir,
   memoryProjectRoot,
+  memoryProjectRootByFiles,
   memorySettingsJson,
   memoryShellHelper,
   memorySlug,
@@ -68,6 +69,36 @@ describe('memoryProjectRoot', () => {
 
   it('falls back to the directory itself outside a repository', () => {
     expect(memoryProjectRoot(plain)).toBe(plain);
+  });
+});
+
+describe('memoryProjectRootByFiles: the same root as git gives, without git', () => {
+  it('in a repository, its folders, a linked worktree, a submodule, a repository with its git dir elsewhere, and none', () => {
+    const inWorktree = path.join(worktree, 'src');
+    fs.mkdirSync(inWorktree, { recursive: true });
+    const outer = path.join(base, 'outer');
+    fs.mkdirSync(outer);
+    git(outer, 'init', '-q');
+    git(outer, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', repo, 'inner');
+    const apart = path.join(base, 'apart');
+    fs.mkdirSync(apart);
+    git(apart, 'init', '-q', `--separate-git-dir=${path.join(base, 'elsewhere.git')}`);
+    const link = path.join(base, 'link-to-sub');
+    fs.symlinkSync(subdir, link);
+    const nested = path.join(plain, 'a', 'b');
+    fs.mkdirSync(nested, { recursive: true });
+    for (const cwd of [repo, subdir, worktree, inWorktree, outer, path.join(outer, 'inner'), apart, link, plain, nested]) {
+      expect(memoryProjectRootByFiles(cwd), `cwd=${cwd}`).toBe(memoryProjectRoot(cwd));
+    }
+  }, 60_000); // some twenty runs of git, slow on a busy Mac
+
+  it('leaves a bare repository and the inside of a git dir to git', () => {
+    const bare = path.join(base, 'bare.git');
+    fs.mkdirSync(bare);
+    git(bare, 'init', '-q', '--bare');
+    for (const cwd of [bare, path.join(bare, 'refs'), path.join(repo, '.git')]) {
+      expect(memoryProjectRootByFiles(cwd), `cwd=${cwd}`).toBeNull();
+    }
   });
 });
 

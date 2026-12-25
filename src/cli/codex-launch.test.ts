@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes } from './codex-launch';
+import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes, readGitRemotes } from './codex-launch';
 
 const tempDirs: string[] = [];
 const tmp = (): string => {
@@ -57,6 +57,25 @@ describe('gitRemotes', () => {
       else process.env.GIT_CEILING_DIRECTORIES = savedC;
     }
     expect(gitRemotes('')).toEqual([]);
+  });
+
+  it('a git that does not answer is not "no remotes"', () => {
+    const bin = tmp();
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    fakeGit('exec /bin/sleep 20');
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      expect(readGitRemotes('/tmp')).toEqual({ urls: [], answered: false });
+      const reg = {
+        codexAccounts: [{ label: 'main', home: bin }, { label: 'work', home: bin }],
+        codexOrgs: { acme: 'work' },
+        accounts: [{ label: 'me', defaultCodex: 'main' }],
+      };
+      expect(codexChoiceForLaunch('me', '/tmp', undefined, reg)).toMatchObject({ why: 'default', remotesUnknown: true });
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 });
 

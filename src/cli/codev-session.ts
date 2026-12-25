@@ -38,6 +38,7 @@ import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { CLAUDE_NOTES_VAR, claudeNotesFor } from './codex-claude-notes';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
@@ -46,6 +47,7 @@ import { readRunningCodexThreads } from './codex-running';
 import { readCodexMessages, readCodexSessions } from './codex-sessions';
 import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { runSuggestMain } from './codev-suggest';
+import { anchorMemoryDir, memoryProjectRootByFiles } from './memory-dir';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -2220,6 +2222,34 @@ const captureSend = async (
   return { code, out, err };
 };
 
+/** Claude's notes on this process's folder, for the Codex home it serves (codex-claude-notes.ts). */
+const claudeNotesHere = (): string | null => {
+  const folder = process.cwd();
+  let reg: ReturnType<typeof manager.readRegistry> | null = null;
+  try {
+    reg = manager.readRegistry();
+  } catch {
+    // unreadable: which account the folder belongs to is not known
+  }
+  const file = claudeNotesFor({
+    home: process.env.CODEV_CODEX_HOME && resolveCodexHome(process.env.CODEV_CODEX_HOME),
+    defaultHome: resolveCodexHome(path.join(os.homedir(), '.codex')),
+    registered: reg && getCodexAccounts(reg).length,
+    // The default Claude account's rule, not CLAUDE_CONFIG_DIR's: Codex's daemon
+    // keeps the variables of whatever started it first.
+    chosenHome: () => {
+      const choice = reg && codexChoiceForLaunch(manager.resolveDefaultLabel(reg), folder, undefined, reg);
+      // A work-organisation rule may have been missed: not known, so not this one.
+      return choice && !choice.remotesUnknown ? choice.account?.home : undefined;
+    },
+    // Codex does not wait for a slow server: `codex exec` then starts without the tools.
+    memoryDir: () => anchorMemoryDir(registryAnchorDir(), folder, memoryProjectRootByFiles(folder) ?? undefined),
+    isFile: (f) => fs.existsSync(f),
+  });
+  const home = os.homedir() + path.sep;
+  return file && file.startsWith(home) ? `~/${file.slice(home.length)}` : file;
+};
+
 /**
  * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
  * stdout carries protocol messages only; diagnostics go to stderr, which
@@ -2267,6 +2297,7 @@ export const runMcpMain = async (): Promise<number> => {
     realpath: realPathOrSelf,
     cwd: () => process.cwd(),
     env: process.env,
+    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: claudeNotesHere } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);

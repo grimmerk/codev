@@ -88,13 +88,18 @@ Usage:
                                      session's launch choice; --explicit: a
                                      per-command choice (the patched plugin's);
                                      --json: one object for programs
-  codev account codex mcp install <label> | --home H [--no-approve] [--self]
+  codev account codex mcp install <label> | --home H [--no-approve] [--claude-notes] [--self]
                                      Let that Codex account's threads message
                                      Claude sessions and other Codex threads: writes
                                      one [mcp_servers.codev] table into its
                                      config.toml (backed up first; the rest of the
                                      file is kept as is), with the send tool
                                      pre-approved (--no-approve: Codex asks).
+                                     --claude-notes: also tell a thread where
+                                     Claude's memory index of its repository is
+                                     (read by Codex, so it goes to OpenAI); only
+                                     in folders that use this Codex account.
+                                     Run again without it to turn that off.
                                      --self: this CLI instead of the installed app
   codev account codex mcp remove <label> | --home H
                                      Take that table out again
@@ -286,8 +291,8 @@ function mcpTargets(
 /** `codev account codex mcp install|remove|status …`; returns the exit status. */
 export function runCodexMcpCli(args: string[]): number {
   const [cmd, ...rest] = args;
-  // --no-approve and --self shape what install writes; elsewhere they are errors.
-  const o = parseCodexOpts(rest, ['--home'], cmd === 'install' ? ['--no-approve', '--self'] : []);
+  // These shape what install writes; elsewhere they are errors.
+  const o = parseCodexOpts(rest, ['--home'], cmd === 'install' ? ['--no-approve', '--claude-notes', '--self'] : []);
   if ('error' in o) {
     console.error(`codex mcp: ${o.error}`);
     return 1;
@@ -314,12 +319,13 @@ export function runCodexMcpCli(args: string[]): number {
           : st.disabled
             ? 'installed but disabled (enabled = false)'
             : `installed — ${st.command} ${st.args.join(' ')}; ` +
-              (st.approvedTools.length ? `pre-approved: ${st.approvedTools.join(', ')}` : 'Codex asks before send');
+              (st.approvedTools.length ? `pre-approved: ${st.approvedTools.join(', ')}` : 'Codex asks before send') +
+              (st.claudeNotes ? "; names Claude's notes" : '');
       console.log(`  ${t.label}  ${tildify(t.home)}  ${state}`);
       if (st.oldForm && !st.foreign) {
         console.log(
           '    ! an old table: started by the ChatGPT app, it opens CodeV instead of the tools. Renew it:' +
-            `  codev account codex mcp install ${o.values['--home'] ? '--home ' : ''}${t.label}${st.approvedTools.length ? '' : ' --no-approve'}`,
+            `  codev account codex mcp install ${o.values['--home'] ? '--home ' : ''}${t.label}${st.approvedTools.length ? '' : ' --no-approve'}${st.claudeNotes ? ' --claude-notes' : ''}`,
         );
       }
     }
@@ -350,6 +356,7 @@ export function runCodexMcpCli(args: string[]): number {
     execPath: process.execPath,
     isElectron: Boolean(process.versions.electron),
     approve: !o.flags.has('--no-approve'),
+    claudeNotes: o.flags.has('--claude-notes'),
   });
   if (cmd === 'install' && !spec) {
     console.error('codex mcp install: cannot tell where the codev CLI is (run it from the CodeV app or the codev package)');
