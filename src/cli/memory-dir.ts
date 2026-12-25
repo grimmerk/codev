@@ -97,9 +97,10 @@ export const memoryProjectRoot = (cwd: string): string => {
   return start;
 };
 
+/** Only of a plain file: reading a named pipe would wait for ever, and this looks into every folder above. */
 const readText = (file: string): string | null => {
   try {
-    return fs.readFileSync(file, 'utf-8');
+    return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf-8') : null;
   } catch {
     return null;
   }
@@ -116,7 +117,7 @@ export const repositoryRootByFiles = (cwd: string): string | null | undefined =>
   for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
     const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
-    const isGitDir = (d: string) => readText(path.join(d, 'HEAD')) !== null && fs.existsSync(path.join(d, 'objects'));
+    const isGitDir = (d: string) => fs.existsSync(path.join(d, 'objects')) && readText(path.join(d, 'HEAD')) !== null;
     if (entry?.isDirectory()) return isGitDir(dotGit) ? dir : undefined;
     if (entry) {
       // A linked worktree or a submodule: a file that names its git dir.
