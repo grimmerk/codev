@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { followWindow, tellWhetherSeen, WINDOW_SEEN } from './window-seen';
+import { followWindow, LOOK_AFTER_BLUR_MS, tellWhetherSeen, WINDOW_SEEN } from './window-seen';
 
 const fakeWindow = () => {
   const state = { visible: false, minimized: false, destroyed: false };
@@ -14,18 +14,34 @@ const fakeWindow = () => {
 };
 
 describe('tellWhetherSeen', () => {
-  it('says each time the window comes or goes', () => {
-    const { window, last } = fakeWindow();
-    for (const [event, seen] of [['show', true], ['hide', false], ['restore', true], ['minimize', false]] as const) {
-      window.emit(event);
-      expect([event, ...(last() ?? [])]).toEqual([event, WINDOW_SEEN, seen]);
-    }
-  });
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
   it('a focus says so before anybody who listens to it does anything', () => {
     const { window, webContents } = fakeWindow();
     window.on('focus', () => webContents.send('window-focus'));
     window.emit('focus');
     expect(webContents.send.mock.calls).toEqual([[WINDOW_SEEN, true], ['window-focus']]);
+  });
+  it('looks after the focus is lost: gone, or only behind another window', () => {
+    const { state, window, last } = fakeWindow();
+    state.visible = true;
+    window.emit('blur');
+    vi.advanceTimersByTime(LOOK_AFTER_BLUR_MS[0]);
+    expect(last()).toEqual([WINDOW_SEEN, true]);
+    window.emit('blur');
+    state.visible = false;
+    vi.advanceTimersByTime(LOOK_AFTER_BLUR_MS[0]);
+    expect(last()).toEqual([WINDOW_SEEN, false]);
+  });
+  it('one that shrinks into the Dock is still there for a moment', () => {
+    const { state, window, last } = fakeWindow();
+    state.visible = true;
+    window.emit('blur');
+    vi.advanceTimersByTime(LOOK_AFTER_BLUR_MS[0]);
+    state.minimized = true;
+    vi.advanceTimersByTime(LOOK_AFTER_BLUR_MS[1]);
+    expect(last()).toEqual([WINDOW_SEEN, false]);
   });
   it('tells a page that loads how it is', () => {
     const { state, webContents, last } = fakeWindow();
@@ -34,14 +50,13 @@ describe('tellWhetherSeen', () => {
     state.visible = true;
     webContents.emit('did-finish-load');
     expect(last()).toEqual([WINDOW_SEEN, true]);
-    state.minimized = true;
-    webContents.emit('did-finish-load');
-    expect(last()).toEqual([WINDOW_SEEN, false]);
   });
   it('says nothing to a window that is gone', () => {
     const { state, window, webContents } = fakeWindow();
+    window.emit('blur');
     state.destroyed = true;
-    window.emit('hide');
+    window.emit('focus');
+    vi.runAllTimers();
     expect(webContents.send).not.toHaveBeenCalled();
   });
 });
