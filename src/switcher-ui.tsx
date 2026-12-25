@@ -101,7 +101,7 @@ import type { SendToSource } from './send-to/send-to';
 import { useSendTo } from './send-to/use-send-to';
 import { useDecide } from './decide/use-decide';
 import { SessionPanel } from './session-panel/SessionPanel';
-import { useSessionPanel } from './session-panel/use-session-panel';
+import { isRowOf, useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
@@ -884,7 +884,7 @@ function SwitcherApp() {
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
     rowFor: (t) =>
-      allSessions.find((s) => s.sessionId === t.sessionId) ??
+      allSessions.find((s) => isRowOf(s, t)) ??
       ({
         sessionId: t.sessionId,
         project: t.project,
@@ -950,6 +950,11 @@ function SwitcherApp() {
   const decide = useDecide({
     rows: waitingShown?.filter(isClaudeRow) ?? null,
     items: waitingView.items,
+    warnings: waitingView.warnings,
+    rowFor: (item) => {
+      const id = item.session.sessionId;
+      return waitingRows([item], [...allSessions, ...extraScopeSessions], () => ({ isActive: id in liveBySession, activePid: liveBySession[id]?.pid }))[0];
+    },
     loading: waitingView.loading,
     error: waitingView.view ? null : waitingView.error,
     openList: () => {

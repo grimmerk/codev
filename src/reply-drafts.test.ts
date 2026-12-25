@@ -8,7 +8,10 @@ describe('noteAfterEdit', () => {
     expect(noteAfterEdit('n', 'some words', 'deleteContentBackward')).toBe('Another account');
     expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
     expect(noteAfterEdit('n', ' ', 'insertText')).toBe('');
-    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('');
+    // A letter was typed; ⌘Z takes it away, and the next one brings the old words back.
+    expect(noteAfterEdit('n', 'x', 'historyUndo')).toBe('');
+    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
+    expect(noteAfterEdit('m', '', 'historyUndo')).toBe('');
   });
 });
 

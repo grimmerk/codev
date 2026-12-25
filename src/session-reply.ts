@@ -80,6 +80,11 @@ export interface ReplyTarget {
   project?: string;
   accountLabel?: string;
   /**
+   * `accountLabel` is meant exactly: when only another account runs a session
+   * with this id, nothing is sent (`runsElsewhere`).
+   */
+  exactAccount?: boolean;
+  /**
    * The `confirmKey` of the `confirm-busy` answer the person saw and chose
    * to send anyway. It confirms exactly that state; any other state asks
    * again.
@@ -702,6 +707,17 @@ export const procsOfTarget = (procs: LiveSession[], accountLabel: string | undef
   return accountLabel && mine.length ? mine : 'ambiguous';
 };
 
+/**
+ * The other account that alone runs a session with this id, when the target
+ * names its account on purpose. A row can be older than the account its
+ * session runs in now, so most callers follow the process (`procsOfTarget`);
+ * a card about a question that session asked in ITS account must not. Pure.
+ */
+export const runsElsewhere = (procs: LiveSession[], target: Pick<ReplyTarget, 'accountLabel' | 'exactAccount'>): string | null => {
+  if (!target.exactAccount || !target.accountLabel || !procs.length) return null;
+  return procs.every((p) => p.accountLabel && p.accountLabel !== target.accountLabel) ? procs[0].accountLabel! : null;
+};
+
 const sendBackground = async (
   deps: ReplyDeps,
   target: ReplyTarget,
@@ -842,6 +858,10 @@ const deliverNow = async (
       return { ok: false, via: 'ambiguous', message: 'Two accounts run a session with this id, and it is not clear which one is meant; nothing was sent.' };
     }
     procs = mine;
+    const elsewhere = runsElsewhere(procs, target);
+    if (elsewhere) {
+      return { ok: false, via: 'other-account', message: `A session with this id runs in the account “${elsewhere}”, and this is about the one in “${target.accountLabel}”; nothing was sent.` };
+    }
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:

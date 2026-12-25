@@ -9,6 +9,7 @@ import {
   appleScriptText,
   bracketedPaste,
   pasteParts,
+  runsElsewhere,
   buildGhosttyEnterScript,
   buildGhosttyPasteScript,
   buildITerm2EnterScript,
@@ -64,6 +65,21 @@ describe('checkReplyText', () => {
     expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
     expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
     expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('runsElsewhere', () => {
+  const run = (accountLabel?: string) => ({ pid: 1, accountLabel }) as any;
+
+  it('names the other account only when the target means its own, and nobody runs it there', () => {
+    const target = { accountLabel: 'main', exactAccount: true };
+    expect(runsElsewhere([run('side')], target)).toBe('side');
+    expect(runsElsewhere([run('side'), run('main')], target)).toBeNull();
+    expect(runsElsewhere([run(undefined)], target)).toBeNull();
+    expect(runsElsewhere([], target)).toBeNull();
+    // An old row of a session that has moved: the process counts.
+    expect(runsElsewhere([run('side')], { accountLabel: 'main' })).toBeNull();
+    expect(runsElsewhere([run('side')], { exactAccount: true })).toBeNull();
   });
 });
 

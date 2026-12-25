@@ -36,7 +36,10 @@ export const useReplyFiles = (
   const add = (box: HTMLTextAreaElement, files: readonly string[], problem: string | null = null) => {
     const good = files.filter(canBeNamed);
     if (good.length) {
-      insertAtCursor(box, nameFiles(good, box.value.slice(0, box.selectionStart), box.value.slice(box.selectionEnd)));
+      const [before, after] = [box.value.slice(0, box.selectionStart), box.value.slice(box.selectionEnd)];
+      const words = nameFiles(good, before, after);
+      writtenText.own(owner, box.value, before + words + after);
+      insertAtCursor(box, words);
       countUse('reply.file');
     }
     say(good.length < files.length ? 'A file’s name has a line break or a control character in it: rename the file first.' : problem);
@@ -68,7 +71,7 @@ export const useReplyFiles = (
       const good = known.filter(canBeNamed);
       if (!good.length) return;
       const next = draft + nameFiles(good, draft, '');
-      writtenText.note(owner, next);
+      writtenText.own(owner, draft, next);
       replyDrafts.set(owner, next);
       return;
     }
@@ -85,6 +88,7 @@ export const useReplyFiles = (
     /** For the box itself. */
     box: {
       onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => {
+        writtenText.pasting(owner, e.clipboardData.getData('text/plain'));
         const files = Array.from(e.clipboardData.files);
         const pictures = files.filter((file) => file.type.startsWith('image/'));
         if (!pictures.length) return;
@@ -101,6 +105,7 @@ export const useReplyFiles = (
         e.dataTransfer.dropEffect = 'copy';
       },
       onDrop: (e: DragEvent<HTMLTextAreaElement>) => {
+        writtenText.pasting(owner, e.dataTransfer.getData('text/plain'));
         const files = Array.from(e.dataTransfer.files);
         // A box that cannot be written in gets the event all the same.
         if (e.currentTarget.disabled || !files.length) return;
