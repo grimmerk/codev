@@ -285,9 +285,21 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     const by = (model: string) =>
       assistant([{ type: 'text', text: 'x' }], { message: { model, role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
     const file = write('m.jsonl', [by('claude-old'), by('claude-new'), by('<synthetic>')]);
-    expect(readTranscriptPage(file).model).toBe('claude-new');
-    expect(readTranscriptTail(file, 0).model).toBe('claude-new');
-    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).model).toBeUndefined();
+    expect(readTranscriptPage(file).engine).toEqual({ model: 'claude-new' });
+    expect(readTranscriptTail(file, 0).engine).toEqual({ model: 'claude-new' });
+    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).engine).toBeUndefined();
+  });
+
+  it('a compaction after the newest reply is told, one before it is not', () => {
+    const reply = assistant([{ type: 'text', text: 'x' }], { message: { model: 'claude-new', role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+    const compacted = JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { postTokens: 31000 } });
+    const after = write('c1.jsonl', [reply, compacted]);
+    const before = write('c2.jsonl', [compacted, reply]);
+    for (const read of [readTranscriptPage, (f: string) => readTranscriptTail(f, 0)]) {
+      expect(read(after)).toMatchObject({ engine: { model: 'claude-new' }, compactedTo: 31000 });
+      expect(read(before)).toMatchObject({ engine: { model: 'claude-new' } });
+      expect(read(before).compactedTo).toBeUndefined();
+    }
   });
 
   it('handles an empty file', () => {

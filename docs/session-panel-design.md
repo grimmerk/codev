@@ -35,6 +35,12 @@ The key is written in the panel's header, in its empty state and in the header o
 
 **A click selects instead of opening** because reading is what the panel is for. **Passing the mouse over a row no longer selects it** because the way from the list to the panel crosses other rows, and each would replace what you were about to read. Both apply only while the panel is shown.
 
+## Model, effort, context
+
+`EngineLine` shows what `engineOf` (`src/cli/reply-engine.ts`) finds in the newest reply on the page: `message.model`, the record's `effort`, and the tokens that reply had to read (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`), which is the context in use. The page and the tail poll carry it along, so it costs no extra look at the file. After a compaction it is the size that the compaction's own record names (`compactMetadata.postTokens`), until the next reply. A subagent's record and a message Claude Code wrote itself (`<synthetic>`) do not count.
+
+It is not a percentage: neither `model` nor `requestedModel` in the transcript says how large the context window is (in the transcripts looked at, Claude Code 2.1.35x).
+
 ## Which session is shown
 
 The list's selection is a position, and lists move: a turn ends, a refresh reorders, an answered session leaves `is:waiting`. A panel you type in must not change under you, so it follows the session (`followSelection` in `src/session-panel/panel-selection.ts`):
