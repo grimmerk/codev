@@ -156,6 +156,8 @@ export const useMultiReply = (api: MultiReplyApi) => {
     toggle,
     close,
     setText,
+    /** A paste or a drop is about to change the box (written-text.ts). */
+    pasting: (coming: string) => writtenText.pasting(MULTI_REPLY_BOX, coming),
     review,
     tick,
     send,
