@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { COATS, headOf, SPECIES } from './animals';
-import { Actor, createFilm, frameOf } from './film';
+import { Actor, boundsOf, createFilm, drawActor, frameOf } from './film';
 import { animalOf, readLooks, withLooks } from './looks';
 import { Pose } from './people';
 import { copyRect, hash, hex, Rect, surface } from './pixels';
@@ -64,6 +64,32 @@ describe('createFilm', () => {
     for (let t = 1; t <= 60; t++) painted += film.step(t).length;
     expect(painted / 60).toBeLessThan(15);
     expect(film.step(60)).toEqual([]);
+  });
+
+  it('no ear, paw or z is cut off: every animal fits its part in every frame', () => {
+    const { plan, scene } = stage(cast(6));
+    const blank = { ...scene, lightAt: () => [1, 1, 1] as const };
+    const all = { x: 0, y: 0, w: plan.w, h: plan.h };
+    for (const pose of POSES) {
+      const place = { x: 100, y: 70 };
+      const own = { ...plan, places: { a: place }, desk: { ...plan.desk, y: plan.h } };
+      const frames = new Map(Array.from({ length: 60 }, (_, t) => frameOf(pose, 5, t)).map((f) => [JSON.stringify(f), f]));
+      for (const species of SPECIES) {
+        const actor: Actor = { key: 'a', pose, look: { species, coat: 0, cloth: hex('#3f8f9b'), dungarees: false } };
+        const box = boundsOf(actor, own);
+        for (const frame of frames.values()) {
+          const s = surface(plan.w, plan.h);
+          drawActor(s, actor, own, blank, frame, all);
+          s.px.forEach((c, i) => {
+            const x = i % s.w;
+            const y = Math.floor(i / s.w);
+            if (c && (x < box.x || x >= box.x + box.w || y < box.y || y >= box.y + box.h)) {
+              throw new Error(`${species} ${pose} paints ${x - place.x},${y - place.y} outside its part`);
+            }
+          });
+        }
+      }
+    }
   });
 
   it('moves at all: each pose has more than one frame', () => {

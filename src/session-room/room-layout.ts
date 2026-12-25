@@ -72,7 +72,7 @@ export const FRONT_BODY = 27;
 export const BUBBLE_CSS = 44;
 const SIDE = 6;
 
-export const SCALES = [3, 2.5, 2, 1.5] as const;
+export const SCALES = [5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5] as const;
 
 interface Row {
   tables: { project: string; keys: string[] }[];

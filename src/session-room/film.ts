@@ -58,14 +58,14 @@ export const frameOf = (pose: Pose, seed: number, tick: number): Frame => {
 };
 
 /** Everything that can be painted for one animal. Tall enough for ears, a raised arm and a z. */
-const boundsOf = (a: Actor, plan: RoomPlan): Rect => {
+export const boundsOf = (a: Actor, plan: RoomPlan): Rect => {
   const p = plan.places[a.key];
   return a.pose === 'hand-up' || a.pose === 'stopped'
     ? { x: p.x - 12, y: p.y - 34, w: 28, h: 35 }
     : { x: p.x - 16, y: p.y - 27, w: 33, h: 36 };
 };
 
-const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, frame: Frame, clip: Rect): void => {
+export const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, frame: Frame, clip: Rect): void => {
   const { x, y } = plan.places[a.key];
   // Their own light: the lamp beside, a little from the screen.
   const at = scene.lightAt(x, y - 6);

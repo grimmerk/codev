@@ -69,10 +69,15 @@ describe('layoutRoom', () => {
   });
 
   it('is drawn as large as everybody fits, and grows only when nothing else helps', () => {
-    expect(layoutRoom(people(3), 800, 480).scale).toBe(SCALES[0]);
+    const few = layoutRoom(people(3), 800, 480);
     const crowd = layoutRoom(people(30), 800, 480);
-    expect(crowd.scale).toBeLessThan(SCALES[0]);
-    expect(crowd.h * crowd.scale).toBeLessThanOrEqual(480 + crowd.scale);
+    expect(crowd.scale).toBeLessThan(few.scale);
+    expect(few.scale).toBeLessThan(layoutRoom(people(3), 1600, 960).scale);
+    for (const p of [few, crowd]) expect(p.h * p.scale).toBeLessThanOrEqual(480);
+    // One step larger would not fit.
+    const larger = SCALES[SCALES.indexOf(crowd.scale as (typeof SCALES)[number]) - 1];
+    const forced = layoutRoom(people(30), 800, 480, [larger]);
+    expect(forced.h * forced.scale).toBeGreaterThan(480);
     const tooMany = layoutRoom(people(60), 420, 300);
     expect(tooMany.scale).toBe(SCALES[SCALES.length - 1]);
     expect(tooMany.h * tooMany.scale).toBeGreaterThan(300);
