@@ -251,6 +251,18 @@ describe('one resume of a stopped session at a time', () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it('also when its registration has no procStart: never a second process for a session that runs', async () => {
+    const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
+    const switchTo = vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });
+    ttyAnswer = 'ttys004\n';
+    const id = stopped();
+    const startedAt = Date.parse(`${START} UTC`) + 900;
+    register(PID + 11, { sessionId: id, kind: 'interactive', entrypoint: 'cli', procStart: undefined, startedAt });
+    await resume(id);
+    expect(switchTo).toHaveBeenCalledWith(PID + 11);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it('holds as long as a slow start-up takes, and ends soon once the process was seen', async () => {
     const launch = vi.spyOn(rexTerminal, 'launch').mockResolvedValue({});
     vi.spyOn(rexTerminal, 'switchTo').mockResolvedValue({ kind: 'switched' });

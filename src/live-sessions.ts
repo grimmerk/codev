@@ -20,15 +20,16 @@
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
-import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
 import { attachIdOf, branchedJobOriginalId, isBackgroundKind } from './background-session';
 import {
+  isClaudeCommand,
   isInteractiveRegistration,
   isLive,
   readAllRegistrations,
   readProcessesAsync,
+  RegisteredStart,
 } from './cli/session-self';
 
 export interface ClaudeProcess {
@@ -54,6 +55,8 @@ export interface SessionRegistration {
   entrypoint: string;
   /** `ps -o lstart=` of the process that wrote the file, UTC; '' when absent. */
   procStart: string;
+  /** Epoch ms when the file was made; 0 when absent. Decides without a `procStart` (`isLive`). */
+  startedAt: number;
   accountLabel: string;
   accountDir: string;
   /** The anchor (~/.claude) account shows no account badge. */
@@ -258,11 +261,6 @@ const NON_SESSION_FLAGS = new Set([
   '--helper',
 ]);
 
-const isClaudeBinary = (token: string): boolean =>
-  path.basename(token) === 'claude' ||
-  /\/share\/claude\/versions\/[^/]+$/.test(token) ||
-  /ClaudeCode\.app\/Contents\/MacOS\/claude$/.test(token);
-
 /**
  * A `claude` process that is (or could be) an interactive session.
  *
@@ -283,7 +281,7 @@ export const isSessionProcess = (p: ClaudeProcess): boolean =>
 /** The same rule on a bare command line (`ps` COMMAND column). */
 export const isSessionArgs = (args: string): boolean => {
   const tokens = args.split(/\s+/);
-  if (!tokens[0] || !isClaudeBinary(tokens[0])) return false;
+  if (!tokens[0] || !isClaudeCommand(tokens[0])) return false;
   const first = tokens[1];
   if (first && !first.startsWith('-') && NON_SESSION_SUBCOMMANDS.has(first)) {
     return false;
@@ -308,7 +306,7 @@ export const sessionIdFromArgs = (args: string): string | null => {
  */
 export const attachTargetOf = (args: string): string | null => {
   const tokens = args.trim().split(/\s+/);
-  if (!tokens[0] || !isClaudeBinary(tokens[0])) return null;
+  if (!tokens[0] || !isClaudeCommand(tokens[0])) return null;
   if (tokens[1] !== 'attach') return null;
   const target = tokens.slice(2).join(' ');
   return target && !target.startsWith('-') ? target : null;
@@ -374,9 +372,9 @@ const attachViewers = (procs: readonly ClaudeProcess[], live: LiveSession[]): vo
  *
  * A registration describes a process only when the shared rule says so
  * (`isLive` in `cli/session-self.ts`, the one the `codev session` CLI uses):
- * the pid is in the listing AND started when the file says. A leftover file
- * whose pid a later process now holds is therefore stale, and that process
- * is listed on its own facts (#175).
+ * the pid is in the listing AND is the process that wrote the file. A
+ * leftover file whose pid a later process now holds is therefore stale, and
+ * that process is listed on its own facts (#175).
  *
  * A process counts as live when a live registration names it, or when it is
  * a session process attached to a terminal. The tty requirement is what keeps
@@ -401,7 +399,7 @@ export const joinLiveSessions = (
   const liveRegs = new Set<SessionRegistration>();
   for (const r of sessionRegs) {
     const p = byPid.get(r.pid);
-    if (!p || !isLive(r, { pid: p.pid, startUtc: p.startUtc })) continue;
+    if (!p || !isLive(r, { pid: p.pid, startUtc: p.startUtc, command: p.args })) continue;
     liveRegs.add(r);
     if (!regByPid.has(r.pid)) regByPid.set(r.pid, r);
   }
@@ -484,6 +482,7 @@ export const readSessionRegistrations = (): SessionRegistration[] => {
     cwd: r.cwd,
     entrypoint: r.entrypoint || 'cli',
     procStart: r.procStart,
+    startedAt: r.startedAt,
     accountLabel: r.accountLabel,
     accountDir: r.accountDir,
     accountIsAnchor: anchorOf.get(r.accountDir),
@@ -502,7 +501,7 @@ export const readSessionRegistrations = (): SessionRegistration[] => {
 export const runningCheck = async (
   pids: number[],
   readProcesses: typeof readProcessesAsync = readProcessesAsync,
-): Promise<((reg: { pid: number; procStart: string }) => boolean) | null> => {
+): Promise<((reg: RegisteredStart) => boolean) | null> => {
   const { processes, failed } = await readProcesses([...new Set(pids)]);
   if (failed) return null;
   return (reg) => isLive(reg, processes.get(reg.pid));

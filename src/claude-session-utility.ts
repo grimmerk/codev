@@ -977,10 +977,10 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       readClaudeSessions(Number.MAX_SAFE_INTEGER).map((s) => s.sessionId),
     );
     // Which registered processes run: the rule the live report and the
-    // `codev session` CLI use (#175) — the pid runs AND started when its file
-    // says — asked of one `ps` for every registered pid. When `ps` cannot
-    // answer, fall back to "the pid exists" (what this used before) rather
-    // than reporting every session stopped.
+    // `codev session` CLI use (#175) — the pid runs AND is the process that
+    // wrote the file — asked of one `ps` for every registered pid. When `ps`
+    // cannot answer, fall back to "the pid exists" (what this used before)
+    // rather than reporting every session stopped.
     const registeredPids: number[] = [];
     for (const account of getScannableAccounts()) {
       try {
@@ -995,9 +995,13 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     if (!running && registeredPids.length > 0) {
       console.warn('[detect-active] process listing failed; using pid existence');
     }
-    const isRunning = (pid: number, procStart: unknown): boolean => {
+    const isRunning = (pid: number, file: { procStart?: unknown; startedAt?: unknown }): boolean => {
       if (running) {
-        return running({ pid, procStart: typeof procStart === 'string' ? procStart : '' });
+        return running({
+          pid,
+          procStart: typeof file.procStart === 'string' ? file.procStart : '',
+          startedAt: typeof file.startedAt === 'number' ? file.startedAt : 0,
+        });
       }
       try {
         process.kill(pid, 0);
@@ -1033,7 +1037,7 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
           }
 
           // Is this file's process the one running under the pid now?
-          if (!isRunning(pid, data.procStart)) {
+          if (!isRunning(pid, data)) {
             console.log(`[detect-active] PID ${pid} (${sessionId}) not running, skipping`);
             continue;
           }
@@ -1449,7 +1453,7 @@ export const terminalGoneRegistrationOf = async (
   if ((await terminalGoneSwitchDeps.psTty(pid)).trim() !== '??') return false;
   // Only a `??` pays for this second `ps`. Unanswered → not proven: switch as before.
   const running = await runningCheck([pid]);
-  return !!running && running({ pid, procStart: reg.procStart });
+  return !!running && running(reg);
 };
 
 export type AttachBackgroundResult =
@@ -1471,7 +1475,7 @@ export const attachBackgroundSession = async (
 ): Promise<AttachBackgroundResult> => {
   const bg = backgroundRegistrationOf(sessionId, pid);
   const running = bg ? await runningCheck([pid]) : null;
-  if (!bg || (running && !running({ pid, procStart: bg.procStart }))) {
+  if (!bg || (running && !running(bg))) {
     return {
       ok: false,
       reason: 'not-background',

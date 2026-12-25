@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isClaudeCommand,
   isLive,
   parsePsLine,
   ProcessInfo,
@@ -14,6 +15,9 @@ import {
 const ID_A = '11111111-aaaa-4aaa-8aaa-000000000001';
 const ID_B = '11111111-bbbb-4bbb-8bbb-000000000002';
 const START = 'Sun Nov  1 10:00:00 2026';
+/** `START` as a registration's `startedAt` has it. */
+const START_MS = Date.parse('2026-11-01T10:00:00.000Z');
+const MIN = 60_000;
 
 const proc = (over: Partial<ProcessInfo> = {}): ProcessInfo => ({
   pid: 800,
@@ -32,7 +36,7 @@ const reg = (over: Partial<Registration> = {}): Registration => ({
   status: 'busy',
   kind: 'interactive',
   entrypoint: 'cli',
-  startedAt: 1793527200000,
+  startedAt: START_MS,
   updatedAt: 1793527500000,
   messagingSocketPath: '/tmp/cc-socks/800.sock',
   jobId: '',
@@ -75,7 +79,7 @@ describe('proofFor', () => {
     expect(proofFor(stale, proc(), ID_A)).toBeNull();
   });
 
-  it('without a start time, only the environment naming the same session is proof', () => {
+  it('without a start time, a process that is not Claude Code needs the environment to name the same session', () => {
     const old = reg({ procStart: '' });
     expect(proofFor(old, proc({ command: '/bin/zsh' }), ID_A)).toBe('environment');
     expect(proofFor(old, proc({ command: '/bin/zsh' }), ID_B)).toBeNull();
@@ -83,9 +87,9 @@ describe('proofFor', () => {
   });
 
   it('a process merely being called claude is not proof: the file may be an earlier process’s', () => {
-    // An old-format file left by a session that exited; a NEW claude now has
-    // its pid. Nothing ties the two together, so it must not be believed.
-    const leftover = reg({ procStart: '' });
+    // A file left by a session that exited; a NEW claude now has its pid.
+    // It started after the file was made, so it must not be believed.
+    const leftover = reg({ procStart: '', startedAt: START_MS - MIN });
     for (const command of ['claude', '/usr/local/bin/claude', 'claude-code']) {
       expect(proofFor(leftover, proc({ command }), undefined)).toBeNull();
       expect(proofFor(leftover, proc({ command }), ID_B)).toBeNull();
@@ -93,6 +97,12 @@ describe('proofFor', () => {
     expect(
       resolveSelf([proc()], (pid) => (pid === 800 ? [leftover] : []), ID_B),
     ).toMatchObject({ ok: false, reason: 'not-in-session' });
+  });
+
+  it('without a start time, a claude older than the file is proof, whatever the environment names', () => {
+    const noStart = reg({ procStart: '', startedAt: START_MS + 40 * MIN });
+    expect(proofFor(noStart, proc(), undefined)).toBe('process-start');
+    expect(proofFor(noStart, proc(), ID_B)).toBe('process-start');
   });
 });
 
@@ -174,9 +184,58 @@ describe('which registrations are running', () => {
     expect(isLive(reg(), proc({ startUtc: 'Mon Nov 2 09:00:00 2026' }))).toBe(false);
     expect(isLive(reg(), undefined)).toBe(false);
     expect(isLive(reg(), proc({ pid: 801 }))).toBe(false);
-    // An older file with no start time cannot be tied to the process now
-    // holding the pid — even a claude one, which may be another session.
-    expect(isLive(reg({ procStart: '' }), proc())).toBe(false);
+    // A file that states a start is held to it, however the times compare.
+    expect(isLive(reg({ startedAt: START_MS + 40 * MIN }), proc({ startUtc: 'Sun Nov 1 09:59:59 2026' }))).toBe(false);
+  });
+
+  describe('isLive: a file with no procStart', () => {
+    const noStart = (startedAt: number) => reg({ procStart: '', startedAt });
+
+    it('is its process’s when a claude older than the file has the pid, by seconds or by hours', () => {
+      expect(isLive(noStart(START_MS + 700), proc())).toBe(true);
+      expect(isLive(noStart(START_MS + 5 * 60 * MIN), proc({ command: 'claude bg-spare' }))).toBe(true);
+      // `ps` shows whole seconds.
+      expect(isLive(noStart(START_MS), proc())).toBe(true);
+    });
+
+    it('is a leftover when the process started after the file was made', () => {
+      expect(isLive(noStart(START_MS - 3000), proc())).toBe(false);
+      expect(isLive(noStart(START_MS - 24 * 60 * MIN), proc({ command: 'claude bg-spare' }))).toBe(false);
+    });
+
+    it('is nobody’s when the process is not Claude Code, or there is none', () => {
+      expect(isLive(noStart(START_MS + MIN), proc({ command: '/bin/zsh' }))).toBe(false);
+      expect(isLive(noStart(START_MS + MIN), undefined)).toBe(false);
+      expect(isLive(noStart(START_MS + MIN), proc({ pid: 801 }))).toBe(false);
+    });
+
+    it('cannot be tied to a process without both times', () => {
+      expect(isLive(noStart(0), proc())).toBe(false);
+      expect(isLive(noStart(START_MS + MIN), proc({ startUtc: '' }))).toBe(false);
+    });
+  });
+
+  it('isClaudeCommand: `comm` and `args`, by name or by path', () => {
+    for (const c of [
+      'claude',
+      'claude bg-spare',
+      'claude --resume x',
+      './claude',
+      '/Users/dev/.local/bin/claude daemon run',
+      '/Users/dev/.local/share/claude/versions/2.1.358',
+      '/Users/dev/.local/share/claude/versions/2.1.358 --bg-spare /tmp/x.sock',
+      '/Users/dev/Library/Application Support/Claude/claude-code/2.1.358/claude.app/Contents/MacOS/claude --add-dir=/a/b',
+    ]) expect(isClaudeCommand(c), c).toBe(true);
+    for (const c of [
+      '',
+      '/bin/zsh',
+      'claude-code',
+      'vim claude',
+      '/usr/bin/less /Users/dev/bin/claude',
+      '/Applications/Claude.app/Contents/MacOS/Claude',
+      '/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper',
+      'node /Users/dev/.claude/plugins/x.js',
+    ]) expect(isClaudeCommand(c), c).toBe(false);
   });
 
   it('registrationFrom: a file that names no session is not one', () => {
