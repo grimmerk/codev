@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { engineOf, ReplyEngine } from './reply-engine';
+import { compactedTo, EngineNews, engineOf } from './reply-engine';
 import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export type TranscriptItem =
@@ -96,7 +96,7 @@ export interface ToolResultInfo {
   change?: FileChange;
 }
 
-export interface TranscriptPage {
+export interface TranscriptPage extends EngineNews {
   /** Oldest first. */
   items: TranscriptItem[];
   /** Tool results by `tool_use_id`. A result can arrive in a later read than its call. */
@@ -107,11 +107,9 @@ export interface TranscriptPage {
   end: number;
   /** Nothing earlier is left. */
   atStart: boolean;
-  /** What wrote the newest reply read, when one was. */
-  engine?: ReplyEngine;
 }
 
-export interface TranscriptTail {
+export interface TranscriptTail extends EngineNews {
   items: TranscriptItem[];
   results: Record<string, ToolResultInfo>;
   /** The new `end`. */
@@ -120,8 +118,6 @@ export interface TranscriptTail {
   reset: boolean;
   /** More than `maxGap` was appended: nothing was read; ask for the last page. */
   gap?: true;
-  /** What wrote the newest reply read, when one was. */
-  engine?: ReplyEngine;
 }
 
 /** Longer lines are not parsed (see rule 3). */
@@ -211,11 +207,9 @@ const resultText = (content: unknown): string => {
 };
 
 /** What one line gives a page. */
-interface LineItems {
+interface LineItems extends EngineNews {
   items: TranscriptItem[];
   results: Record<string, ToolResultInfo>;
-  /** Set on a reply that names its model. */
-  engine?: ReplyEngine;
 }
 
 /**
@@ -294,7 +288,8 @@ export const itemsFromRecord = (
     }
   });
   const engine = engineOf(r);
-  return engine ? { items, results, engine } : { items, results };
+  const compacted = compactedTo(r);
+  return { items, results, ...(engine ? { engine } : {}), ...(compacted === undefined ? {} : { compactedTo: compacted }) };
 };
 
 /**
@@ -338,7 +333,8 @@ const itemsFromLine = (
 ): LineItems => {
   if (clipped) return itemsFromOversizedHead(line.toString('utf-8'), length, offset);
   const text = line.toString('utf-8');
-  if (!mayHavePieces(text)) {
+  // The record of a compaction has nothing to show, but says how large the context is now.
+  if (!mayHavePieces(text) && !text.includes('"compact_boundary"')) {
     return { items: [], results: {} };
   }
   try {
@@ -534,7 +530,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
     let count = 0;
     let oldest = end;
     let sawPrompt = false;
-    let engine: ReplyEngine | undefined;
+    const news: EngineNews = {};
     const start = scanBackwardFrom(
       fd,
       end,
@@ -547,7 +543,9 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
           // A message sent while the turn ran is inside it, not its start.
           if (got.items.some((i) => i.kind === 'user' && !i.midTurn)) sawPrompt = true;
         }
-        if (!engine) engine = got.engine;
+        // Backwards: a compaction met before the newest reply came after it.
+        if (!news.engine && news.compactedTo === undefined && got.compactedTo !== undefined) news.compactedTo = got.compactedTo;
+        if (!news.engine && got.engine) news.engine = got.engine;
         // Read backwards, so a later read of the same call never overwrites.
         for (const [id, res] of Object.entries(got.results)) {
           if (!(id in results)) results[id] = res;
@@ -560,7 +558,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
     const items = groups.reverse().flat();
     const from = Math.min(start, oldest);
     const page: TranscriptPage = { items, results, start: from, end, atStart: from === 0 };
-    return engine ? { ...page, engine } : page;
+    return { ...page, ...news };
   } finally {
     fs.closeSync(fd);
   }
@@ -584,7 +582,7 @@ export const readTranscriptTail = (
     if (size - after > maxGap) return { items: [], results: {}, end: after, reset: true, gap: true };
     const items: TranscriptItem[] = [];
     const results: Record<string, ToolResultInfo> = {};
-    let engine: ReplyEngine | undefined;
+    const news: EngineNews = {};
     const end = scanForwardFrom(
       fd,
       after,
@@ -593,11 +591,15 @@ export const readTranscriptTail = (
         const got = itemsFromLine(line, lineStart, length, clipped);
         items.push(...got.items);
         Object.assign(results, got.results);
-        engine = got.engine ?? engine;
+        if (got.engine) {
+          news.engine = got.engine;
+          delete news.compactedTo;
+        }
+        if (got.compactedTo !== undefined) news.compactedTo = got.compactedTo;
       },
       chunkBytes,
     );
-    return { items, results, end, reset: false, ...(engine ? { engine } : {}) };
+    return { items, results, end, reset: false, ...news };
   } finally {
     fs.closeSync(fd);
   }

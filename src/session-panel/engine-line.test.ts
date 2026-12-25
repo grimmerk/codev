@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { engineOf } from '../cli/reply-engine';
+import { compactedTo, engineAfter, engineOf } from '../cli/reply-engine';
 import { textOf } from '../switcher/test-elements';
 import { EngineLine, shortModel, shortTokens } from './EngineLine';
 
@@ -31,6 +31,25 @@ describe('engineOf', () => {
     expect(engineOf(record({}, { model: '<synthetic>' }))).toBeNull();
     expect(engineOf(record({ type: 'user' }))).toBeNull();
     expect(engineOf(null)).toBeNull();
+  });
+});
+
+describe('a compaction', () => {
+  const was = { model: 'claude-opus-5-6', effort: 'high', contextTokens: 312_005 };
+  const boundary = (compactMetadata?: Record<string, unknown>) => ({ type: 'system', subtype: 'compact_boundary', compactMetadata });
+
+  it('says what it left', () => {
+    expect(compactedTo(boundary({ trigger: 'manual', preTokens: 312_005, postTokens: 31_000 }))).toBe(31_000);
+    expect(compactedTo(boundary())).toBeNull();
+    expect(compactedTo({ type: 'system', subtype: 'turn_duration' })).toBeUndefined();
+  });
+
+  it('changes the context and not the model; without a size no old one stays', () => {
+    expect(engineAfter(was, { compactedTo: 31_000 })).toEqual({ ...was, contextTokens: 31_000 });
+    expect(engineAfter(was, { compactedTo: null })).toEqual({ model: was.model, effort: was.effort });
+    expect(engineAfter(was, {})).toBe(was);
+    expect(engineAfter(null, { compactedTo: 5 })).toBeNull();
+    expect(engineAfter(was, { engine: { model: 'claude-new' } })).toEqual({ model: 'claude-new' });
   });
 });
 

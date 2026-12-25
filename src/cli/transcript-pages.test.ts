@@ -290,6 +290,18 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).engine).toBeUndefined();
   });
 
+  it('a compaction after the newest reply is told, one before it is not', () => {
+    const reply = assistant([{ type: 'text', text: 'x' }], { message: { model: 'claude-new', role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+    const compacted = JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { postTokens: 31000 } });
+    const after = write('c1.jsonl', [reply, compacted]);
+    const before = write('c2.jsonl', [compacted, reply]);
+    for (const read of [readTranscriptPage, (f: string) => readTranscriptTail(f, 0)]) {
+      expect(read(after)).toMatchObject({ engine: { model: 'claude-new' }, compactedTo: 31000 });
+      expect(read(before)).toMatchObject({ engine: { model: 'claude-new' } });
+      expect(read(before).compactedTo).toBeUndefined();
+    }
+  });
+
   it('handles an empty file', () => {
     const file = write('e.jsonl', [], false);
     expect(readTranscriptPage(file)).toEqual({ items: [], results: {}, start: 0, end: 0, atStart: true });

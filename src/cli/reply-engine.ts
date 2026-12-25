@@ -34,3 +34,29 @@ export const engineOf = (record: unknown): ReplyEngine | null => {
     ...(read ? { contextTokens: read } : {}),
   };
 };
+
+/**
+ * The size a compaction left the context at, from the record that marks one;
+ * null when it does not say, undefined for any other record.
+ */
+export const compactedTo = (record: unknown): number | null | undefined => {
+  const r = record as { type?: unknown; subtype?: unknown; compactMetadata?: { postTokens?: unknown } } | null;
+  if (r?.type !== 'system' || r.subtype !== 'compact_boundary') return undefined;
+  return tokens(r.compactMetadata?.postTokens) || null;
+};
+
+/** What a read of the transcript says of the engine. */
+export interface EngineNews {
+  engine?: ReplyEngine;
+  /** A compaction came after the newest reply that was read. */
+  compactedTo?: number | null;
+}
+
+const withContext = ({ contextTokens: _was, ...engine }: ReplyEngine, now: number | null): ReplyEngine =>
+  now ? { ...engine, contextTokens: now } : engine;
+
+/** What is known after the news; `was` null: nothing before it. */
+export const engineAfter = (was: ReplyEngine | null, news: EngineNews): ReplyEngine | null => {
+  const engine = news.engine ?? was;
+  return engine && news.compactedTo !== undefined ? withContext(engine, news.compactedTo) : engine;
+};
