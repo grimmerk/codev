@@ -252,6 +252,7 @@ describe('useKeyboardLayers', () => {
       launchPicker: null,
       settingsOpen: !!p.settings,
       sendToOpen: false,
+      decideOpen: false,
       paletteOpenRef,
       paletteInputRef: { current: null },
       forceFocusOnInput,
@@ -407,6 +408,7 @@ describe('command-context', () => {
       toggleSidePanel: vi.fn(),
       replyToSeveral: vi.fn(),
       showWaiting: vi.fn(),
+      decide: vi.fn(),
       ...over,
     } as unknown as CreateCommandActionsContext;
     return { c, ...createCommandActions(c) };

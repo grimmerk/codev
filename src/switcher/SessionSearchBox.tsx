@@ -98,7 +98,7 @@ export interface SearchBoxContext {
   pinnedOnlyActive: boolean;
   listViewActive: boolean;
   /** "Waiting for you" is open (src/waiting-view). */
-  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; leave: () => void };
+  waiting?: { setAway: (item: WaitingItem, on: boolean) => void; decide: (from: WaitingItem) => void; leave: () => void };
 }
 
 /** Everything SessionSearchBox reads, in one object. */
@@ -268,18 +268,24 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
         // take it back. No ⌥D: it is another app's global shortcut (Bob's
         // "translate selection"), and such a key never gets here.
         const waitingItem = held ? undefined : (displayedSessions[selectedSessionIndex]?.__waiting as WaitingItem | undefined);
-        if (
-          waiting &&
-          rowKeyActs('d', {
+        const waitingKey = (letter: 'd' | 'a') =>
+          !!waiting &&
+          rowKeyActs(letter, {
             e: keyLike,
             searchText: sessionSearchValue,
             selectedIndex: selectedSessionIndex,
             pickedByKeyboard: keyboardIndexRef.current === selectedSessionIndex,
             actsOn: !!waitingItem,
-          })
-        ) {
+          });
+        if (waitingKey('d')) {
           e.preventDefault();
           if (!e.repeat) waiting.setAway(waitingItem, !waitingItem.putAway);
+          return;
+        }
+        // `a`, by the same rule: one card at a time (src/decide), from this row on.
+        if (waitingKey('a')) {
+          e.preventDefault();
+          if (!e.repeat) waiting.decide(waitingItem);
           return;
         }
         if (e.key === 'Escape' && waiting && !sessionSearchValue) {

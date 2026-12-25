@@ -29,6 +29,13 @@ export const questionsLabel = (questions: readonly OpenQuestion[]): string => {
   return sure ? `${count(sure)}, ${maybe} more maybe answered` : `${count(maybe)}, maybe answered`;
 };
 
+/**
+ * What ⌘1 to ⌘9 put into the reply. In decide mode a question with choices is
+ * answered by one of them, so they have the numbers. Pure.
+ */
+export const quotesByKey = (questions: readonly OpenQuestion[], deciding: boolean): string[] =>
+  questions.flatMap((q) => (deciding && q.options?.length ? q.options : [q.quote])).slice(0, 9);
+
 export const OpenQuestions: FC<{
   questions: readonly OpenQuestion[];
   /** The reply as it stands: what it quotes already has a ✓. */
@@ -36,10 +43,16 @@ export const OpenQuestions: FC<{
   unfolded: boolean;
   onFold: () => void;
   onQuote: (quotes: string[]) => void;
-}> = ({ questions, draft, unfolded, onFold, onQuote }) => {
+  /** On a card of decide mode: always open, larger, the choices with a number. */
+  deciding?: boolean;
+}> = ({ questions, draft, unfolded: opened, onFold, onQuote, deciding = false }) => {
   if (!questions.length) return null;
   const isQuoted = (quote: string) => draft.includes(`"${quote}"`);
+  const unfolded = opened || deciding;
+  const keys = quotesByKey(questions, deciding);
+  const size = deciding ? FONT.md : FONT.sm;
   const left = questions.filter((q) => !q.maybeAnswered && !isQuoted(q.quote));
+  const numberOf = (quote: string): number | undefined => keys.indexOf(quote) + 1 || undefined;
   // A press here must not take the focus out of the reply box.
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -60,11 +73,12 @@ export const OpenQuestions: FC<{
         <button
           aria-expanded={unfolded}
           onMouseDown={keepFocus}
-          onClick={onFold}
-          title={unfolded ? 'Fold the list' : 'What this session asked since your last message'}
-          style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', padding: '1px 0', fontFamily: 'inherit', color: STATE.warn.text, fontSize: FONT.sm, cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+          onClick={deciding ? undefined : onFold}
+          title={deciding ? undefined : unfolded ? 'Fold the list' : 'What this session asked since your last message'}
+          style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', padding: '1px 0', fontFamily: 'inherit', color: STATE.warn.text, fontSize: FONT.sm, cursor: deciding ? 'default' : 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
         >
-          {unfolded ? '▾' : '▸'} {questionsLabel(questions)}
+          {deciding ? '' : unfolded ? '▾ ' : '▸ '}
+          {questionsLabel(questions)}
           {!unfolded && <span style={{ color: HINT_TEXT_COLOR }}> · {questions[questions.length - 1].text}</span>}
         </button>
         {left.length > 1 && (
@@ -78,21 +92,22 @@ export const OpenQuestions: FC<{
           {questions.map((q, i) => (
             <li key={`${q.since}:${i}:${q.quote}`} onMouseDown={keepFocus} style={{ padding: '3px 6px', opacity: q.maybeAnswered ? 0.65 : 1 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-                <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{i + 1}</span>
+                <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{deciding ? numberOf(q.quote) : i + 1}</span>
                 <span
                   title={`${q.text}${q.maybeAnswered ? '\n\nAnother session wrote here after this was asked: it may be answered.' : ''}`}
-                  style={{ flex: 1, minWidth: 0, color: TEXT.body, wordBreak: 'break-word', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                  style={{ flex: 1, minWidth: 0, color: deciding ? TEXT.primary : TEXT.body, fontSize: size, wordBreak: 'break-word', display: '-webkit-box', WebkitLineClamp: deciding ? 4 : 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
                 >
                   {q.text}
                 </span>
-                {quoteButton(q.quote, 'the question', i < 9 ? i + 1 : undefined)}
+                {quoteButton(q.quote, 'the question', numberOf(q.quote))}
               </div>
               {q.options?.map((option, n) => (
                 <div key={n} style={{ display: 'flex', alignItems: 'baseline', gap: '6px', padding: '2px 0 0 20px' }}>
-                  <span title={option} style={{ flex: 1, minWidth: 0, color: TEXT.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {deciding && <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{numberOf(option)}</span>}
+                  <span title={option} style={{ flex: 1, minWidth: 0, color: deciding ? TEXT.body : TEXT.secondary, fontSize: size, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {option}
                   </span>
-                  {quoteButton(option, 'this choice')}
+                  {quoteButton(option, 'this choice', numberOf(option))}
                 </div>
               ))}
             </li>

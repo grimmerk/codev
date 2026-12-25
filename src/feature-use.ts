@@ -19,6 +19,8 @@ export const FEATURES = [
   'quote.question', // an open question, or a choice, put into a reply
   'quote.all', // all open questions at once
   'quote.handover', // text of one session put into the reply of another
+  'decide.open', // "One at a time", from the list "for you"
+  'reply.decide', // a reply sent from one of its cards
   'reply.file', // a picture pasted, or files dropped, into a reply
   'questions.list', // the list of open questions seen unfolded, once per conversation
   'conversation.open', // ⌘O
