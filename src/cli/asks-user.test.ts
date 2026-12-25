@@ -101,6 +101,7 @@ describe('findAsk: not asking', () => {
     ['a request only if you want it', '如果要換格式，請你決定後再開新的討論。'],
     ["somebody else's question", '客戶問我們要不要先退費？'],
     ['nothing needed', '目前沒有需要你處理的事。'],
+    ['nothing waits', '下一步是等客戶回覆，目前沒有事項等你決定。'],
     ['agreed before', '照你同意的方案改完了。'],
     ['later', '做完後會請你確認。'],
     ['a greeting', '嗨！有什麼需要處理的嗎？'],

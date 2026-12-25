@@ -135,6 +135,7 @@ export const kindLabel = (i: WaitingItem): string => {
     case 'prompt':
       return 'at a prompt';
     case 'question':
+      if (i.detail?.recap) return 'asks, says its recap';
       return typeof later === 'number' ? `asked, ${later} automatic turn${later === 1 ? '' : 's'} ago` : 'asks';
     case 'usage-limit':
       return 'usage limit';
