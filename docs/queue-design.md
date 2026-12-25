@@ -1,0 +1,137 @@
+# One heavy command at a time: `codev queue`
+
+Ten agents on one laptop all run the type check, the full tests and the build. Each is fine alone; together they push the Mac into swap, and every one takes many times as long. `codev queue run -- <command>` makes them take turns.
+
+This was a shell script first. It was rewritten five times in one day, because each version failed in use in a way that nobody had thought of. The rules below are those failures.
+
+Contents: [1. What must hold](#1-what-must-hold) (table) · [2. How it works](#2-how-it-works) (diagram: the life of a job) · [3. Turns](#3-turns) · [4. The files](#4-the-files) · [5. When something dies, stops or fails](#5-when-something-dies-stops-or-fails) · [6. The command stays as it is](#6-the-command-stays-as-it-is) · [7. Measurements](#7-measurements) · [8. Why not something that exists](#8-why-not-something-that-exists) · [9. For other programs](#9-for-other-programs) · [10. Limits](#10-limits)
+
+## 1. What must hold
+
+| Rule | What happened without it |
+| --- | --- |
+| A dead holder never blocks. | A lock without an owner stopped everybody for minutes. |
+| Waiting starts no process and costs no CPU. | Waiters that looked again and again with small programs made the load they were waiting out. |
+| A preference never becomes starvation. | "This project first" kept another one waiting for 39 minutes. |
+| A job shows since when it **waits** and since when it **runs**, and `--max` counts only the second. | A holder was blamed for 27 minutes that it had spent waiting. |
+| A pause has an end. | A "do not start anything" flag was forgotten by the one who set it. |
+| A job that runs too long is shown, not killed. | A job was stopped for nothing. |
+
+## 2. How it works
+
+There is no daemon, and the CodeV app need not run. One folder and the kernel's file lock are all.
+
+```
+ codev queue run -- yarn test
+   │
+   ① writes its job file and locks it ................ "waits since"
+   │
+   ② is it my turn, and is there a place? ── no ──► ③ sleeps: watches the file `bell`,
+   │        ▲                                          and every 5 s asks the kernel
+   │        └──────────────────────────────────────── whether the holder still lives
+   │ yes
+   ④ takes a place (a lock) and notes the time ....... "runs since", --max counts from here
+   │
+   ⑤ runs the command as its child, waits for it
+   │
+   ⑥ removes the job file, frees the place, rings the bell, ends as the command ended
+```
+
+**The kernel's lock from Node.** Node has no `flock`. On macOS, `open(2)` takes a flag that opens and locks in one step (`O_EXLOCK`), and Node hands flags on as they are: no native module, no helper process, and it is the same lock `lockf(1)` takes. Linux has no such flag; there `flock(1)` locks a descriptor it is given, and `/proc/locks` says who holds what. All of it is in `src/cli/kernel-lock.ts`.
+
+**Why locks and not process ids.** A process id in a file says who held it once. The process may be gone, and the number may belong to another program by now. The kernel frees a lock at the moment its process ends, however it ends.
+
+**Why `/tmp` and not `~/.config/codev`.** A sandbox keeps a program out of the home. Codex's `workspace-write` sandbox lets it write in `/tmp`, so a Codex thread stands in the same line as everything else (measured). `$TMPDIR` would not do: it is another folder in some sandboxes. Anybody can write in `/tmp`, so the folder is made with mode 0700 and is refused when it is a link, belongs to another user or can be written by others.
+
+## 3. Turns
+
+Every job has a **class**: its repository, unless `--class` says otherwise. All worktrees of a repository are one class.
+
+1. The next turn goes to the class that has waited longest: since its last turn, or since its oldest job came, whichever is later.
+2. Within a class, the oldest job goes first.
+3. `--first` goes before the others, but never twice in a row while another one waits.
+
+Three jobs of one project therefore do not stand behind thirty of another. And nobody can be passed for ever: a class that has just had a turn is behind every one that waits at that moment, and a class that is new counts from its arrival, not from the beginning of time. (The first version of rule 1 took "never had a turn" as the longest wait of all. A stream of new classes would then have passed an old one for ever; there is a test for it.)
+
+**More than one at a time.** `--slots 2` says "I may run beside one other". The smallest number among those that run and the one that wants to start counts, so a job without `--slots` is really alone. A small job does not slip past a large one that waits for room.
+
+**Pauses.** `hold --for 30m --reason "…"` keeps new jobs from starting, of everybody or of one class; what runs goes on. Pauses have names, so that one session does not end the pause of another by accident.
+
+## 4. The files
+
+`/tmp/codev-queue-<user id>`, or `$CODEV_QUEUE_DIR`:
+
+| File | What it is |
+| --- | --- |
+| `<time>-<pid>-<random>.job` | One job, waiting or running, locked by its `codev queue run`. Lines of JSON: the job, then `{"runsSince"}`, then `{"commandPid","at"}`. Lines are only ever added, and a line without its end is not read. |
+| `place-1` … `place-8` | Locked while a job runs, one each. |
+| `mutex` | Locked for the moment in which somebody takes a place. |
+| `turns.json` | When each class had its last turn; a day old is forgotten. |
+| `<name>.hold` | A pause: who, why, since when, until when. |
+| `bell` | Touched when something changed. Waiters watch it (`kqueue` on macOS). |
+
+A job's file holds the program's name and never its arguments, which can contain a password. Nothing is kept after a job: there is no history.
+
+## 5. When something dies, stops or fails
+
+| What | What happens |
+| --- | --- |
+| A waiter is killed, also with `kill -9` | Its lock is gone, so it is not in line any more; the next one to look removes its file. |
+| The holder's whole group is killed with `kill -9` | Nobody rings. Waiters notice within 5 s. |
+| Only the `codev queue run` of a holder is killed; its command goes on | The command keeps its place (`orphan` in the JSON) until it ends. Whether the process with that number still is that command is checked by its start time. |
+| A waiter is stopped (Ctrl-Z) when its turn comes | After 3 s the next one goes. The stopped one keeps its rank for later. |
+| The Mac sleeps | All stand still and go on together. A job shows the time by the clock; `--kill` counts only time awake. |
+| The disk is full | Job files cannot be written: the order is lost, one at a time still holds, because locks need no disk space. |
+| The folder cannot be used (a read-only sandbox, somebody else's folder) | The command runs at once, and a line on stderr says so. The queue is a help and never the reason why work stops. |
+| A job calls `codev queue run` itself | The inner one goes on at once; otherwise it would wait for itself. |
+| The command leaves a server behind | It does not hold the place: the lock is not handed on to the command. |
+
+## 6. The command stays as it is
+
+It gets this process's own stdin, stdout and stderr, so nothing passes through here. It stays in the same process group, so Ctrl-C, Ctrl-Z and a `kill` of the group reach it as without the queue; other signals sent to `codev queue run` are handed on. On a terminal Ctrl-C is **not** handed on: the command has it already, and many programs take a second one for "stop at once". The exit status is the command's own, and when a signal ended the command, the same signal ends `codev queue run`. What the queue has to say goes to stderr: one line when a job begins to wait, one when its turn comes.
+
+Statuses of its own: 75 when `--wait` is over (as `lockf`), 124 when `--kill` stopped the command (as `timeout`), 126 and 127 for a program that cannot be started or found (as a shell), 2 for a wrong option.
+
+`--nice` runs the command under `taskpolicy -c utility` on macOS (nice 10 elsewhere). It is an option because it also slows the command down when nobody is at the Mac. It is not called "background", which an agent would read as "detached".
+
+## 7. Measurements
+
+On a busy MacBook (load average 30 to 130), Node 24:
+
+| What | Result |
+| --- | --- |
+| 30 waiters for 20 s, looking every 2 s | 0.19 s of CPU together, 0.9% of one core. They look every 5 s now. |
+| One waiter's memory | 12 to 16 MB (`footprint`), 14 MB for the app's own binary as Node |
+| 30 short jobs in a row | 0.15 s from one to the next |
+| 30 waiters, 3 of them killed with `kill -9`, 2 with `kill` | no overlap, every other job ran exactly once |
+| 14 jobs, all processes stopped and continued 40 times at random moments | no overlap, every job ran exactly once |
+| Ctrl-C and Ctrl-Z / `fg` in a real terminal (zsh) | the same as without the queue |
+
+The full disk was simulated (every write fails with `ENOSPC` inside the process), not tried on a real one.
+
+## 8. Why not something that exists
+
+If one command at a time is all you need, `lockf -k /tmp/heavy.lock yarn test` does it, is part of macOS, and costs almost nothing. What it does not do is why this exists. Each line was tried or read in the source on 2026-12-25:
+
+| Tool | What it does well | What was missing here |
+| --- | --- | --- |
+| `lockf` (macOS), `flock` (Linux) | One at a time, by the kernel. No setup. | Nobody sees who runs or waits; no turns between projects, no pause. `lockf`: a waiter that is stopped blocks all behind it; a `kill` does not reach the command; after `kill -9` the next one starts beside the command that still runs. |
+| [`nq`](https://github.com/leahneukirchen/nq) | Kernel locks, no daemon, no polling. | Strictly by arrival. Detaches: the command's output goes to a file and its status is asked for separately. |
+| [`pueue`](https://github.com/Nukesor/pueue) | Groups, parallel jobs, pauses, a good display. | A daemon that must run and that runs the commands, so they leave the agent's shell and sandbox. |
+| [`agent-task-queue`](https://github.com/block/agent-task-queue) | The same purpose. As an MCP server it answers the agent within 30 s and lets it ask again, so a long wait never meets a tool's time limit. macOS and Linux, SQLite. | By arrival within a queue, and "best effort" between queues: no turns, no pause. Looks once a second. Stops a job after 20 minutes unless told otherwise, and kills a command whose parent died. Its command `tq` prints its own lines into stdout. |
+| `sem` (GNU parallel) | A counting semaphore for shell scripts. | Not tried. |
+
+## 9. For other programs
+
+`codev queue` prints JSON; a program in this repository can call `readQueue(queueDir(env, uid), Date.now())` and `queueJson` from `src/cli/queue-cli.ts` instead. Reading changes nothing and starts no process. (One exception: for a command whose `codev queue run` was killed, one `ps` asks whether it is still the same one.)
+
+## 10. Limits
+
+- A command runs without a turn when it does not go through `codev queue`. This is an agreement, not a guard.
+- One Mac, one user. Two users of one Mac have two queues.
+- Whoever empties the folder while a job runs ends the agreement for that job: waiters get in line again, and the next one may start beside it.
+- A process that is stopped in the millisecond in which it takes a place holds up the others until it goes on or is killed.
+- `nohup codev queue run …` protects the command once it runs, not the wait before it: a hang-up ends a waiter.
+- Claude Code ends a command in the foreground after a time limit, and a wait can take longer: let it run in the background (README).
+
+Source files: `src/cli/kernel-lock.ts` (the lock), `queue.ts` (rules and files), `queue-run.ts` (wait and run), `queue-cli.ts` (command line), `codev-queue.ts` (the app's entry).

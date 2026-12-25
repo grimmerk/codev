@@ -208,6 +208,27 @@ Three things learned from a night of cursor stutter on a 32GB machine running ~4
 - **Exclude two folders from Spotlight** (System Settings → Spotlight → Search Privacy; press `⌘⇧.` in the file picker to show hidden folders, or `⌘⇧G` and type the path): `~/Library/Application Support/Claude` — Claude Desktop writes gigabytes of IndexedDB churn there and Spotlight re-indexes it ([anthropics/claude-code#43390](https://github.com/anthropics/claude-code/issues/43390), 12GB on the reference machine) — and `~/.claude`, where every running session appends to its transcript. Both showed up as `mds_stores` at 50–100% of a core.
 - **A compositor that has run for weeks is a suspect of its own.** With every app closed the stutter remained until a restart; `WindowServer` was at 1.2GB and 30–80% CPU after 37 days of uptime. If nothing in Activity Monitor explains a stutter, restart before debugging further.
 
+#### One heavy command at a time
+
+Several agents that start the type check, the full tests and a build at the same moment make each of them slow, and the Mac with them. `codev queue run` lets heavy commands take turns, for every terminal, every Claude Code account, Codex and your own shell:
+
+```sh
+codev queue run -- yarn test          # waits for its turn, then runs; output and exit status are the command's own
+codev queue --pretty                  # who runs, who waits, since when
+codev queue hold --for 30m --reason "recording a demo"    # nothing new starts until then
+codev queue release
+```
+
+The turns go round the projects: a few jobs of one repository do not stand behind dozens of another (`--class <word>` groups them otherwise, `--first` goes before the others at most every second turn). `--max 10m` says how long a job should take, and `codev queue` shows when it takes longer; only with `--kill` is it stopped. `--slots 2` lets two run beside each other, `--nice` gives way to what you do yourself, `--wait 5m` gives up when no turn came. There is no daemon, CodeV need not run, and a waiting job costs about 14 MB of memory and almost no CPU. When a job is killed, its place is free. `codev queue help` has the rest.
+
+**Tell your agents.** Claude Code has the `codev` function in its shell. One line in `CLAUDE.md`:
+
+> Run every build, full type check and full test run as `codev queue run -- <command>`, in the background (`run_in_background`): it waits until no other heavy command runs on this Mac. Do not start it a second time while it waits; `codev queue --pretty` shows who runs.
+
+In the background, because Claude Code ends a command in the foreground after a time limit, and a wait can take longer. Codex, `make` and scripts do not have the function: `codev queue install` writes a program `codev-queue` to `~/.local/bin`, and the line for `AGENTS.md` says `codev-queue run -- <command>`. Codex's `workspace-write` sandbox may use the queue; in a read-only sandbox a command runs without a turn, and says so.
+
+**Is there something simpler?** If one at a time is all you need, macOS has it: `lockf -k /tmp/heavy.lock yarn test`. CodeV adds the turns between projects, the view of who runs and waits, the pauses, and it stays right when a waiter is stopped or a holder is killed while its command goes on. If your agents work best through MCP, look at [`agent-task-queue`](https://github.com/block/agent-task-queue), made for the same purpose. How they compare, and how the queue works: [`docs/queue-design.md`](docs/queue-design.md).
+
 ### Multi-Account Support (Claude Code)
 
 Run multiple Claude Code accounts (e.g. personal + work) on one machine. Each account gets its own config dir (via `CLAUDE_CONFIG_DIR`); the default account stays at `~/.claude` untouched. The Sessions tab aggregates sessions from every account (non-default ones get a purple account badge), and each session always resumes under the account it belongs to.

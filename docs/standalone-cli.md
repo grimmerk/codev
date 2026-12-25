@@ -13,9 +13,10 @@ Contents
 
 ## 1. What it is
 
-The `codev` command has two groups of subcommands:
+The `codev` command has three groups of subcommands:
 
 - `codev session …` finds, describes, reads and resumes Claude Code sessions, across every account.
+- `codev queue …` lets heavy commands take turns ([`queue-design.md`](queue-design.md)).
 - `codev account …` manages the multi-account registry (`~/.config/codev/accounts.json`) and the shell integration generated from it (`~/.config/codev/accounts.sh`).
 
 Until now it shipped only inside `CodeV.app`. The app compiles `src/cli/*.ts` into `Contents/Resources/cli/`, and the `codev()` shell function in `accounts.sh` runs those files with the app binary acting as Node (`ELECTRON_RUN_AS_NODE=1`). So a person who does not run the app, or runs it on a machine where they never added a second account (no registry, so no `accounts.sh`), had no `codev` command.
@@ -52,9 +53,9 @@ The bundle is built as CommonJS on purpose: webpack then translates `require.mai
 
 ## 3. What the standalone package does differently
 
-`src/cli/codev.ts` routes exactly as the `codev()` function in `accounts.sh`: `codev session <cmd> …` goes to the session CLI without the word `session`, and anything else goes to the account CLI with the arguments as given. Two things differ, both because a program is not a shell function:
+`src/cli/codev.ts` routes exactly as the `codev()` function in `accounts.sh`: `codev session <cmd> …` goes to the session CLI without the word `session`, `codev queue …` to the queue without the word `queue`, and anything else goes to the account CLI with the arguments as given. Two things differ, both because a program is not a shell function:
 
-1. **Top-level help and version.** `codev`, `codev help`, `-h` and `--help` print an overview of both groups (the shell function passes them to the account CLI), and `codev --version` prints the package version.
+1. **Top-level help and version.** `codev`, `codev help`, `-h` and `--help` print an overview of all groups (the shell function passes them to the account CLI), and `codev --version` prints the package version.
 2. **`codev session resume`.** The session CLI's `resume` does not start Claude Code. It prints the resume command (`cd '<project>' && … claude --resume <id>`) on stdout, and the shell function evaluates it, so `claude` becomes a child of the user's own shell. A program cannot change its parent shell's directory or run a command in it, so the standalone `codev` keeps the same contract — the command on stdout, nothing else — and the user evaluates it:
 
    ```sh
