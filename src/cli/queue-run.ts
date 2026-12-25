@@ -19,15 +19,18 @@ import {
   Hold,
   Job,
   MAX_SLOTS,
+  mayStart,
   mutexFile,
   note,
   openQueueDir,
+  Outlook,
   outlook,
   placeFile,
   processExists,
   QueueState,
   readQueue,
   ring,
+  slotsInUse,
   takePlace,
 } from './queue';
 import { formatDuration } from './turn-lines';
@@ -60,6 +63,8 @@ export type Ended = { code: number } | { signal: NodeJS.Signals };
 const LOOK_MS = 5000;
 /** How long a job whose turn it is may take before the next one goes. */
 export const GRACE_MS = 3000;
+/** How long the queue's folder may fail before a job stops waiting for it. */
+const PATIENCE_MS = 10_000;
 
 const FORWARDED: NodeJS.Signals[] = [
   'SIGINT',
@@ -130,6 +135,8 @@ const alarm = (dir: string) => {
   watch();
   return {
     ringNow,
+    /** The file is a new one. */
+    watch,
     /** True when it was woken early. */
     sleep: (ms: number): Promise<boolean> =>
       new Promise((resolve) => {
@@ -152,17 +159,33 @@ const alarm = (dir: string) => {
 const blockers = (
   dir: string,
   s: QueueState,
-  hold: Hold | undefined,
+  { hold, before }: Outlook,
+  me: Job,
 ): (() => boolean)[] => {
   if (hold) return [() => Date.now() < hold.until && fs.existsSync(hold.file)];
   const still = s.running.map((r) =>
     r.orphan ? () => processExists(r.commandPid) : () => isLocked(r.file),
   );
+  // There is room for this one, but not for one before it: that one may go away as well.
+  if (mayStart(me.slots, slotsInUse(s)))
+    still.push(...before.map((t) => () => isLocked(t.file)));
   if (!s.unknown) return still;
   const places = Array.from({ length: MAX_SLOTS }, (_, i) =>
     placeFile(dir, i + 1),
   ).filter(isLocked);
   return [...still, ...places.map((p) => () => isLocked(p))];
+};
+
+const common = (dir: string): string[] => [
+  mutexFile(dir),
+  bellFile(dir),
+  ...Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(dir, i + 1)),
+];
+
+/** The folder with all that every job needs. With the files there, a disk that fills up later stops nobody. */
+const prepare = (o: RunOptions): void => {
+  openQueueDir(o.dir, o.uid);
+  for (const f of common(o.dir)) fs.closeSync(fs.openSync(f, 'a', 0o600));
 };
 
 interface Turn {
@@ -183,19 +206,25 @@ const waitForTurn = async (
   let lastFree = 0;
   let tries = 0;
   let told = false;
+  let failingSince: number | undefined;
   const leftToWait = () =>
     o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began);
-  while (!stopped()) {
+
+  /** One look, and the sleep after it. True: the place is ours. */
+  const look = async (): Promise<boolean> => {
     const now = Date.now();
     // Someone emptied the folder, or a cleaner did: get in line again, as old as before.
     if (turn.ticket && !fs.existsSync(turn.ticket.file)) {
-      unlock(turn.ticket.fd);
-      turn.ticket = undefined;
-      openQueueDir(dir, o.uid);
+      prepare(o);
+      const old = turn.ticket.fd;
       turn.ticket = enter(dir, job);
+      unlock(old);
+      bell.watch();
     }
     const state = readQueue(dir, now, true);
-    const { ahead, hold, free } = outlook(state, job, now);
+    const seen = outlook(state, job, now);
+    const { hold, free } = seen;
+    const ahead = seen.before.length;
     if (free) {
       const t = mono();
       // A gap means that this process itself stood still (a stopped job, a closed lid): count again.
@@ -208,13 +237,13 @@ const waitForTurn = async (
       if (place !== null) {
         turn.place = place;
         if (told) say(o, `your turn after ${formatDuration(mono() - began)}`);
-        return 'mine';
+        return true;
       }
     } else {
       freeSince = undefined;
       tries = 0;
     }
-    if (leftToWait() <= 0) return 'stopped';
+    if (leftToWait() <= 0) return false;
     if (!told && (!free || ahead > 0)) {
       told = true;
       say(o, waitingLine(state, ahead, hold, now));
@@ -226,9 +255,9 @@ const waitForTurn = async (
         ? GRACE_MS - ((mono() - freeSince) % GRACE_MS) + 50
         : Math.min(1000, (20 + Math.random() * 20) * 2 ** tries++);
       await bell.sleep(Math.min(leftToWait(), pause));
-      continue;
+      return false;
     }
-    const still = blockers(dir, state, hold);
+    const still = blockers(dir, state, seen, job);
     let woken = false;
     while (
       !woken &&
@@ -244,6 +273,20 @@ const waitForTurn = async (
           hold ? Math.max(1, hold.until - Date.now()) : Infinity,
         ),
       );
+    return false;
+  };
+
+  while (!stopped()) {
+    try {
+      if (await look()) return 'mine';
+      failingSince = undefined;
+    } catch (e) {
+      // A very busy Mac runs out of open files for a moment. Not a reason to run beside another job.
+      failingSince ??= mono();
+      if (mono() - failingSince > PATIENCE_MS) throw e;
+      await bell.sleep(500);
+    }
+    if (leftToWait() <= 0) return 'stopped';
   }
   return 'stopped';
 };
@@ -311,7 +354,7 @@ const stopTree = async (pid: number, patienceMs = 10_000): Promise<void> => {
 const onPath = (program: string): boolean =>
   (program.includes('/')
     ? [program]
-    : (process.env.PATH ?? '')
+    : (process.env.PATH ?? '/usr/bin:/bin')
         .split(':')
         .map((d) => path.join(d || '.', program))
   ).some((f) => {
@@ -329,6 +372,26 @@ const commandEnv = (inside: string | undefined): NodeJS.ProcessEnv => {
   if (process.versions.electron) delete env.ELECTRON_RUN_AS_NODE;
   if (inside) env[INSIDE_ENV] = inside;
   return env;
+};
+
+/**
+ * Call `then` after `ms` in which this process could run. Node's clock goes on
+ * while the Mac sleeps, and a job must not be stopped for a closed lid: one
+ * step counts for two seconds at most. Returns how to call it off.
+ */
+const afterAwake = (ms: number, then: () => void): (() => void) => {
+  let left = ms;
+  let last = mono();
+  let timer: NodeJS.Timeout;
+  const step = () => {
+    const now = mono();
+    left -= Math.min(now - last, 2000);
+    last = now;
+    if (left <= 0) then();
+    else timer = setTimeout(step, Math.min(left, 1000));
+  };
+  timer = setTimeout(step, Math.min(left, 1000));
+  return () => clearTimeout(timer);
 };
 
 type Forward = (signal: NodeJS.Signals) => void;
@@ -389,17 +452,14 @@ const runCommand = (
       note(turn.ticket.fd, { commandPid: child.pid, at: Date.now() });
 
     let stopping: Promise<void> | undefined;
-    const over = o.job.maxMs
-      ? setTimeout(
-          () => {
-            say(
-              o,
-              `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`,
-            );
-            if (o.kill) stopping = stopTree(child.pid);
-          },
-          Math.min(o.job.maxMs, 2 ** 31 - 1),
-        )
+    const stopWatching = o.job.maxMs
+      ? afterAwake(o.job.maxMs, () => {
+          say(
+            o,
+            `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`,
+          );
+          if (o.kill) stopping = stopTree(child.pid);
+        })
       : undefined;
     // On a terminal, Ctrl-C and Ctrl-\ go to the whole group: the command has it
     // already, and many programs take a second one for "at once".
@@ -409,7 +469,7 @@ const runCommand = (
       child.kill(signal);
     });
     child.on('exit', (code, signal) => {
-      clearTimeout(over);
+      stopWatching?.();
       if (stopping) void stopping.then(() => resolve({ code: OVER_TIME }));
       else resolve(signal ? { signal } : { code });
     });
@@ -421,8 +481,27 @@ export const insideJob = (dir: string, value: string | undefined): boolean => {
   if (!pid) return false;
   // No file: it was a full disk, and the process that waited is all there is to ask.
   if (!file) return processExists(Number(pid));
-  if (path.dirname(file) !== path.resolve(dir)) return false;
-  return readQueue(dir, Date.now()).running.some((t) => t.file === file);
+  if (path.dirname(file) !== dir) return false;
+  // Nothing runs in a job that still waits, so its lock is enough: whether the
+  // file could say that it runs is another question (a full disk).
+  return (
+    isLocked(file) ||
+    readQueue(dir, Date.now()).running.some((t) => t.file === file)
+  );
+};
+
+/** Too many open files, in this process or on the whole Mac, is over in a moment. */
+const patiently = async (work: () => void): Promise<void> => {
+  const end = mono() + PATIENCE_MS;
+  for (;;) {
+    try {
+      return work();
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (!['EMFILE', 'ENFILE'].includes(code) || mono() > end) throw e;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
 };
 
 const reason = (e: unknown): string =>
@@ -469,18 +548,12 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
     turn.ticket = turn.place = undefined;
   };
 
-  const common = [
-    mutexFile(o.dir),
-    bellFile(o.dir),
-    ...Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(o.dir, i + 1)),
-  ];
   let touching: NodeJS.Timeout | undefined;
   try {
-    if (insideJob(o.dir, process.env[INSIDE_ENV]))
+    // No such program: it says so now, not after an hour in line.
+    if (!onPath(o.command[0]) || insideJob(o.dir, process.env[INSIDE_ENV]))
       return done(await runCommand(o, undefined, setForward));
-    openQueueDir(o.dir, o.uid);
-    // May we write here at all? And with all of them there, a disk that fills up later stops nobody.
-    for (const f of common) fs.closeSync(fs.openSync(f, 'a', 0o600));
+    await patiently(() => prepare(o));
   } catch (e) {
     say(
       { ...o, quiet: false },
@@ -501,7 +574,7 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
     // macOS removes files from /tmp that nobody touched for three days.
     touching = setInterval(() => {
       const now = new Date();
-      for (const f of [turn.ticket?.file, ...common])
+      for (const f of [turn.ticket?.file, ...common(o.dir)])
         if (f) fs.utimes(f, now, now, () => undefined);
     }, 6 * 3600_000);
     touching.unref();
@@ -513,7 +586,8 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
         { ...o, quiet: false },
         `the queue broke (${reason(e)}); running without a turn`,
       );
-      result = 'mine';
+      leave();
+      return done(await runCommand(o, undefined, setForward));
     }
     bell.close();
     if (result === 'stopped') {

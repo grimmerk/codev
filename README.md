@@ -221,11 +221,20 @@ codev queue release
 
 The turns go round the projects: a few jobs of one repository do not stand behind dozens of another (`--class <word>` groups them otherwise, `--first` goes before the others at most every second turn). `--max 10m` says how long a job should take, and `codev queue` shows when it takes longer; only with `--kill` is it stopped. `--slots 2` lets two run beside each other, `--nice` gives way to what you do yourself, `--wait 5m` gives up when no turn came. There is no daemon, CodeV need not run, and a waiting job costs about 14 MB of memory and almost no CPU. When a job is killed, its place is free. `codev queue help` has the rest.
 
-**Tell your agents.** Claude Code has the `codev` function in its shell. One line in `CLAUDE.md`:
+**Set it up once.** `codev` is a function that only your own shells have, and only with [more than one account](#multi-account-support-claude-code). This writes the same command as a small program, `codev-queue`, to `~/.local/bin`, for everything else: Codex, `make`, scripts, and Claude Code with one account.
 
-> Run every build, full type check and full test run as `codev queue run -- <command>`, in the background (`run_in_background`): it waits until no other heavy command runs on this Mac. Do not start it a second time while it waits; `codev queue --pretty` shows who runs.
+```sh
+ELECTRON_RUN_AS_NODE=1 /Applications/CodeV.app/Contents/MacOS/CodeV \
+  /Applications/CodeV.app/Contents/Resources/cli/codev-queue.js install
+```
 
-In the background, because Claude Code ends a command in the foreground after a time limit, and a wait can take longer. Codex, `make` and scripts do not have the function: `codev queue install` writes a program `codev-queue` to `~/.local/bin`, and the line for `AGENTS.md` says `codev-queue run -- <command>`. Codex's `workspace-write` sandbox may use the queue; in a read-only sandbox a command runs without a turn, and says so.
+(`codev queue install` does the same where you have the function or the [CLI without the app](#install-the-cli-without-the-app).)
+
+**Tell your agents.** One line in `CLAUDE.md` or `AGENTS.md`:
+
+> Run every build, full type check and full test run as `codev-queue run -- <command>`: it waits until no other heavy command runs on this Mac. Do not start it a second time while it waits; `codev-queue --pretty` shows who runs.
+
+For Claude Code add "in the background (`run_in_background`)": it ends a command in the foreground after a time limit, and a wait can take longer. Codex's `workspace-write` sandbox may use the queue; in a read-only sandbox a command runs without a turn, and says so.
 
 **Is there something simpler?** If one at a time is all you need, macOS has it: `lockf -k /tmp/heavy.lock yarn test`. CodeV adds the turns between projects, the view of who runs and waits, the pauses, and it stays right when a waiter is stopped or a holder is killed while its command goes on. If your agents work best through MCP, look at [`agent-task-queue`](https://github.com/block/agent-task-queue), made for the same purpose. How they compare, and how the queue works: [`docs/queue-design.md`](docs/queue-design.md).
 

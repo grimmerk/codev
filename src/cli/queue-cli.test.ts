@@ -311,9 +311,13 @@ describe('the installed program', () => {
     );
   });
 
-  it('says so when CodeV has moved', () => {
-    expect(() =>
-      run(`${launcher('/gone/CodeV', '/gone/codev-queue.js', true)}`),
-    ).toThrow(/CodeV has moved/);
+  it('still runs the command when CodeV is not where it was', () => {
+    const gone = launcher('/gone/CodeV', '/gone/codev-queue.js', true);
+    const command = ['sh', '-c', 'echo "ran:$1"', 'sh', '--name'];
+    expect(run(gone, 'run', '--', ...command)).toBe('ran:--name\n');
+    expect(
+      run(gone, 'run', '--max', '5m', '--kill', '--name=x', ...command),
+    ).toBe('ran:--name\n');
+    expect(() => run(gone, '--pretty')).toThrow(/CodeV is not where it was/);
   });
 });

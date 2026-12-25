@@ -109,6 +109,9 @@ export const parseOptions = (
   return { values, rest: argv.slice(i) };
 };
 
+/** The options of `run` that have a value; the launcher needs them too. */
+const RUN_VALUES = ['--name', '--class', '--max', '--wait', '--slots'];
+
 export interface QueueEnv {
   env: Record<string, string | undefined>;
   cwd: string;
@@ -121,11 +124,12 @@ export const runOptions = (
   argv: readonly string[],
   at: QueueEnv,
 ): RunOptions | { error: string } => {
-  const parsed = parseOptions(
-    argv,
-    ['--name', '--class', '--max', '--wait', '--slots'],
-    ['--kill', '--first', '--nice', '--quiet'],
-  );
+  const parsed = parseOptions(argv, RUN_VALUES, [
+    '--kill',
+    '--first',
+    '--nice',
+    '--quiet',
+  ]);
   if ('error' in parsed) return parsed;
   const { values, rest: command } = parsed;
   if (!command.length)
@@ -285,7 +289,11 @@ export const queueText = (s: QueueState, now: number): string => {
 
 const MARK = 'Written by "codev queue install"';
 
-/** `codev-queue`, a program of its own: `codev` is a function that only the user's own shells have. Pure. */
+/**
+ * `codev-queue`, a program of its own: `codev` is a function that only the
+ * user's own shells have, and only with more than one account. When CodeV is
+ * not where it was, `run` still runs the command. Pure.
+ */
 export const launcher = (
   execPath: string,
   script: string,
@@ -301,8 +309,20 @@ export const launcher = (
   return `#!/bin/sh
 # codev queue, for shells without the codev function. ${MARK}.
 if [ ! -x ${shellQuote(execPath)} ] || [ ! -f ${shellQuote(script)} ]; then
-  echo "codev-queue: CodeV has moved; run codev queue install again" >&2
-  exit 127
+  echo "codev-queue: CodeV is not where it was; run its \\"queue install\\" again" >&2
+  [ "$1" = run ] || exit 127
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      ${RUN_VALUES.join(' | ')}) shift; [ $# -gt 0 ] && shift ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || exit 2
+  echo "codev-queue: running without a turn" >&2
+  exec "$@"
 fi
 exec ${electron ? 'env ELECTRON_RUN_AS_NODE=1 ' : ''}${args} "$@"
 `;

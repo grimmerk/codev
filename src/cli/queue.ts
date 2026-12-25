@@ -160,8 +160,8 @@ export const holdFor = (
     .sort((a, b) => b.until - a.until)[0];
 
 export interface Outlook {
-  /** Jobs that go before this one. */
-  ahead: number;
+  /** The jobs that go before this one. */
+  before: Ticket[];
   hold?: Hold;
   /** It, and every job before it, could start now: only the turn decides. */
   free: boolean;
@@ -178,13 +178,15 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
     s.turns,
     now,
   );
-  const ahead = order.findIndex((t) => t.id === me.id);
+  const before = order.slice(
+    0,
+    order.findIndex((t) => t.id === me.id),
+  ) as Ticket[];
   const used = slotsInUse(s);
   return {
-    ahead,
+    before,
     hold,
-    free:
-      !hold && order.slice(0, ahead + 1).every((t) => mayStart(t.slots, used)),
+    free: !hold && [...before, me].every((t) => mayStart(t.slots, used)),
   };
 };
 
@@ -198,22 +200,27 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
 export const queueDir = (
   env: Record<string, string | undefined>,
   uid: number,
-): string => env[QUEUE_DIR_ENV] || path.join('/tmp', `codev-queue-${uid}`);
+): string => path.resolve(env[QUEUE_DIR_ENV] || `/tmp/codev-queue-${uid}`);
 
 /**
- * Make the folder, or make sure that it is ours: /tmp is everybody's, and a
- * folder with this name could be there before us. Throws when it is not.
+ * /tmp is everybody's, and a folder with this name could be there before us,
+ * with another user's words in it. Throws when it is not safely ours.
  */
+const checkQueueDir = (dir: string, uid: number): void => {
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
+  if (st.uid !== uid) throw new Error(`${dir} belongs to another user`);
+  if (st.mode & 0o022) throw new Error(`others may write in ${dir}`);
+};
+
+/** Make the folder, or make sure that it is ours. Throws when it is not. */
 export const openQueueDir = (dir: string, uid: number): void => {
   try {
     fs.mkdirSync(dir, { mode: 0o700 });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
-  const st = fs.lstatSync(dir);
-  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
-  if (st.uid !== uid) throw new Error(`${dir} belongs to another user`);
-  if (st.mode & 0o022) throw new Error(`others may write in ${dir}`);
+  checkQueueDir(dir, uid);
 };
 
 const JOB = '.job';
@@ -358,7 +365,7 @@ const readTurns = (dir: string): Turns => {
 /**
  * What the folder says now. With `sweep`, the files of jobs that are gone and
  * of holds that ended are removed on the way. A folder that is not there is
- * an empty queue; one that cannot be read throws.
+ * an empty queue; one that cannot be read, or is not safely ours, throws.
  */
 export const readQueue = (
   dir: string,
@@ -374,6 +381,7 @@ export const readQueue = (
   };
   let names: string[];
   try {
+    checkQueueDir(dir, process.getuid());
     names = fs.readdirSync(dir).sort();
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return state;
@@ -388,7 +396,8 @@ export const readQueue = (
     if (name.endsWith(HOLD)) {
       const hold = readHold(file);
       if (hold && hold.until > now) state.holds.push(hold);
-      else if (hold) remove(file);
+      // Not at once: the same name may just now get a new end.
+      else if (hold && hold.until < now - 3600_000) remove(file);
     } else if (/^place-\d+$/.test(name)) {
       if (isLocked(file)) locked++;
     } else if (name.endsWith(JOB)) {
@@ -464,8 +473,8 @@ export const takePlace = (
   try {
     const now = Date.now();
     const state = readQueue(dir, now, true);
-    const { free, ahead } = outlook(state, me, now);
-    if (!free || ahead > overtake) return null;
+    const { free, before } = outlook(state, me, now);
+    if (!free || before.length > overtake) return null;
     let place: number | null = null;
     for (let n = 1; place === null && n <= MAX_SLOTS; n++)
       place = tryLock(placeFile(dir, n));

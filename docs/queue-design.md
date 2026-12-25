@@ -76,19 +76,20 @@ A job's file holds the program's name and never its arguments, which can contain
 
 | What | What happens |
 | --- | --- |
-| A waiter is killed, also with `kill -9` | Its lock is gone, so it is not in line any more; the next one to look removes its file. |
+| A waiter is killed, also with `kill -9` | Its lock is gone, so it is not in line any more; the next one to look removes its file. Those behind it notice within 5 s. |
 | The holder's whole group is killed with `kill -9` | Nobody rings. Waiters notice within 5 s. |
 | Only the `codev queue run` of a holder is killed; its command goes on | The command keeps its place (`orphan` in the JSON) until it ends. Whether the process with that number still is that command is checked by its start time. |
 | A waiter is stopped (Ctrl-Z) when its turn comes | After 3 s the next one goes. The stopped one keeps its rank for later. |
-| The Mac sleeps | All stand still and go on together. A job shows the time by the clock; `--kill` counts only time awake. |
-| The disk is full | Job files cannot be written: the order is lost, one at a time still holds, because locks need no disk space. |
-| The folder cannot be used (a read-only sandbox, somebody else's folder) | The command runs at once, and a line on stderr says so. The queue is a help and never the reason why work stops. |
+| The Mac sleeps | All stand still and go on together. A job shows the time by the clock, and `--wait` goes by the clock; `--kill` counts only the time in which the queue could run (Node's own clock goes on during sleep, so it counts in steps of a second and takes none of them for more than two). |
+| The disk is full | Job files cannot be written: the order is lost, one at a time still holds, because locks need no disk space. One gap: a command whose `codev queue run` is killed with `kill -9` meanwhile cannot be known, so the next one starts beside it. |
+| The folder fails for a moment (too many open files) | A job tries again for 10 s, then it runs without a turn and says so. |
+| The folder cannot be used (a read-only sandbox, somebody else's folder) | The command runs at once, and a line on stderr says so. The queue is a help and never the reason why work stops. The installed `codev-queue` does the same when CodeV is not where it was. |
 | A job calls `codev queue run` itself | The inner one goes on at once; otherwise it would wait for itself. |
 | The command leaves a server behind | It does not hold the place: the lock is not handed on to the command. |
 
 ## 6. The command stays as it is
 
-It gets this process's own stdin, stdout and stderr, so nothing passes through here. It stays in the same process group, so Ctrl-C, Ctrl-Z and a `kill` of the group reach it as without the queue; other signals sent to `codev queue run` are handed on. On a terminal Ctrl-C is **not** handed on: the command has it already, and many programs take a second one for "stop at once". The exit status is the command's own, and when a signal ended the command, the same signal ends `codev queue run`. What the queue has to say goes to stderr: one line when a job begins to wait, one when its turn comes.
+It gets this process's own stdin, stdout and stderr, so nothing passes through here. It stays in the same process group, so Ctrl-C, Ctrl-Z and a `kill` of the group reach it as without the queue. INT, TERM, HUP, QUIT, USR1 and USR2 sent to `codev queue run` alone are handed on. On a terminal Ctrl-C is **not** handed on: the command has it already, and many programs take a second one for "stop at once". A `kill` of the whole group does reach the command twice, once by itself and once handed on, because Node cannot tell who else got a signal. The exit status is the command's own. When INT, TERM, HUP or KILL ended the command, the same signal ends `codev queue run`; for any other signal the status is 128 + its number, as a shell reports it. What the queue has to say goes to stderr: one line when a job begins to wait, one when its turn comes.
 
 Statuses of its own: 75 when `--wait` is over (as `lockf`), 124 when `--kill` stopped the command (as `timeout`), 126 and 127 for a program that cannot be started or found (as a shell), 2 for a wrong option.
 
@@ -101,7 +102,7 @@ On a busy MacBook (load average 30 to 130), Node 24:
 | What | Result |
 | --- | --- |
 | 30 waiters for 20 s, looking every 2 s | 0.19 s of CPU together, 0.9% of one core. They look every 5 s now. |
-| One waiter's memory | 12 to 16 MB (`footprint`), 14 MB for the app's own binary as Node |
+| One waiter's memory | 12 to 17 MB (`footprint`), 14 MB for the app's own binary as Node |
 | 30 short jobs in a row | 0.15 s from one to the next |
 | 30 waiters, 3 of them killed with `kill -9`, 2 with `kill` | no overlap, every other job ran exactly once |
 | 14 jobs, all processes stopped and continued 40 times at random moments | no overlap, every job ran exactly once |
@@ -131,7 +132,10 @@ If one command at a time is all you need, `lockf -k /tmp/heavy.lock yarn test` d
 - One Mac, one user. Two users of one Mac have two queues.
 - Whoever empties the folder while a job runs ends the agreement for that job: waiters get in line again, and the next one may start beside it.
 - A process that is stopped in the millisecond in which it takes a place holds up the others until it goes on or is killed.
-- `nohup codev queue run …` protects the command once it runs, not the wait before it: a hang-up ends a waiter.
+- Signals that the caller ignores are not ignored by the command, because Node resets them. So `nohup codev queue run -- x` does not protect `x`; `codev queue run -- nohup x` does, but a hang-up still ends the wait before it.
+- Only stdin, stdout and stderr are handed on. `codev queue run -- cat <(x)` finds no such file (put it into `bash -c '…'`), and a `make` started from a `make` runs its own jobs one at a time. Queue the outer `make`.
+- `kill -9` of `codev queue run` in the few milliseconds between the start of the command and the line with its process id: the next job does not know of the command and starts beside it.
+- `--kill` stops what the command had started when its time was over. A process that is started in the same moment can escape.
 - Claude Code ends a command in the foreground after a time limit, and a wait can take longer: let it run in the background (README).
 
 Source files: `src/cli/kernel-lock.ts` (the lock), `queue.ts` (rules and files), `queue-run.ts` (wait and run), `queue-cli.ts` (command line), `codev-queue.ts` (the app's entry).

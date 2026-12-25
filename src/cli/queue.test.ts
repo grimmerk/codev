@@ -171,21 +171,21 @@ describe('mayStart: who may run beside whom', () => {
 });
 
 describe('outlook: what one job waits for', () => {
+  const seen = (s: QueueState, me: Job, now = 10) => {
+    const { before, free, hold } = outlook(s, me, now);
+    return { ahead: before.length, free, hold };
+  };
   const [a, b] = [ticket('a', 1), ticket('b', 2)];
 
   it('tells the first that it is free, and the second how many go before it', () => {
     const s = state({ waiting: [a, b] });
-    expect(outlook(s, a, 10)).toMatchObject({ ahead: 0, free: true });
-    expect(outlook(s, b, 10)).toMatchObject({ ahead: 1, free: true });
+    expect(seen(s, a, 10)).toMatchObject({ ahead: 0, free: true });
+    expect(seen(s, b, 10)).toMatchObject({ ahead: 1, free: true });
   });
 
   it('is not free while one runs, also one nothing is known about', () => {
-    expect(outlook(state({ waiting: [a], running: [b] }), a, 10).free).toBe(
-      false,
-    );
-    expect(outlook(state({ waiting: [a], unknown: 1 }), a, 10).free).toBe(
-      false,
-    );
+    expect(seen(state({ waiting: [a], running: [b] }), a, 10).free).toBe(false);
+    expect(seen(state({ waiting: [a], unknown: 1 }), a, 10).free).toBe(false);
   });
 
   it('does not let a job pass one that waits for more room', () => {
@@ -195,12 +195,12 @@ describe('outlook: what one job waits for', () => {
       waiting: [alone, small],
       running: [ticket('c', 0, { slots: 2, runsSince: 5 })],
     });
-    expect(outlook(s, small, 10).free).toBe(false);
-    expect(outlook({ ...s, waiting: [small] }, small, 10).free).toBe(true);
+    expect(seen(s, small, 10).free).toBe(false);
+    expect(seen({ ...s, waiting: [small] }, small, 10).free).toBe(true);
   });
 
   it('counts a job whose file could not be written', () => {
-    expect(outlook(state({ waiting: [a] }), b, 10)).toMatchObject({
+    expect(seen(state({ waiting: [a] }), b, 10)).toMatchObject({
       ahead: 1,
       free: true,
     });
@@ -215,18 +215,18 @@ describe('outlook: what one job waits for', () => {
     ...more,
   });
   it('holds everybody, or one class only, until the end of the hold', () => {
-    expect(
-      outlook(state({ waiting: [a, b], holds: [hold()] }), a, 10).free,
-    ).toBe(false);
-    expect(
-      outlook(state({ waiting: [a, b], holds: [hold()] }), a, 20).free,
-    ).toBe(true);
+    expect(seen(state({ waiting: [a, b], holds: [hold()] }), a, 10).free).toBe(
+      false,
+    );
+    expect(seen(state({ waiting: [a, b], holds: [hold()] }), a, 20).free).toBe(
+      true,
+    );
     const s = state({ waiting: [a, b], holds: [hold({ class: 'a' })] });
-    expect(outlook(s, a, 10)).toMatchObject({
+    expect(seen(s, a, 10)).toMatchObject({
       free: false,
       hold: { class: 'a' },
     });
-    expect(outlook(s, b, 10)).toMatchObject({ free: true, ahead: 0 }); // `a` is not before it now
+    expect(seen(s, b, 10)).toMatchObject({ free: true, ahead: 0 }); // `a` is not before it now
   });
 
   it('names the hold that ends last', () => {
@@ -269,6 +269,7 @@ describe('the files', () => {
       '/tmp/codev-queue-501',
     );
     expect(queueDir({ CODEV_QUEUE_DIR: '/q' }, 501)).toBe('/q');
+    expect(queueDir({ CODEV_QUEUE_DIR: 'q' }, 501)).toBe(path.resolve('q'));
   });
 
   it('shows a job as waiting, then as running since its start and not since it came', () => {
@@ -348,6 +349,13 @@ describe('the files', () => {
       class: 'a',
     });
     expect(parseTicket(`${line}\n{"runsSi`, '/f').runsSince).toBeUndefined();
+  });
+
+  it('reads nothing from a folder in which others may write', () => {
+    const d = temp();
+    setHold(d, { name: 'x', reason: '', since: 1, until: 100 });
+    fs.chmodSync(d, 0o777);
+    expect(() => readQueue(d, 50)).toThrow('others may write');
   });
 
   it('is empty where there is no folder', () => {

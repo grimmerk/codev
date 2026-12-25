@@ -85,6 +85,13 @@ const world = () => {
   const cli = path.join(build, 'codev-queue.js');
   const state = () => queueJson(readQueue(q, Date.now()), Date.now());
 
+  /** Change Node's `fs` in every `codev queue` that starts from now on. */
+  const preload = (script: string) => {
+    const file = path.join(dir, 'preload.js');
+    fs.writeFileSync(file, `const fs = require('fs');\n${script}`);
+    environment.NODE_OPTIONS = `--require ${file}`;
+  };
+
   const start = (
     args: string[],
     more: { env?: NodeJS.ProcessEnv; input?: string } = {},
@@ -125,6 +132,15 @@ const world = () => {
     q,
     cli,
     environment,
+    /** From the moment that $D/full is there: no byte and no new file. What exists can be opened and locked. */
+    fullDisk: () =>
+      preload(`const full = () => fs.existsSync(process.env.D + '/full');
+        const fail = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
+        const { openSync, writeSync, writeFileSync } = fs;
+        fs.openSync = (f, ...a) => (a[0] !== 'r' && full() && !fs.existsSync(f) ? fail() : openSync(f, ...a));
+        fs.writeSync = (fd, ...a) => (fd > 2 && full() ? fail() : writeSync(fd, ...a));
+        fs.writeFileSync = (...a) => (full() ? fail() : writeFileSync(...a));`),
+    preload,
     state,
     finished,
     run: (...args: string[]) => start(['run', ...args]),
@@ -356,6 +372,39 @@ describe('codev queue run: one at a time', () => {
     });
   });
 
+  test('knows a run inside a run also with a folder given as a relative path', async ({
+    finished,
+    cli,
+  }) => {
+    const inner = `"${process.execPath}" "${cli}" run --wait 1s -- echo inside`;
+    expect(
+      await finished(['run', '--', 'sh', '-c', inner], {
+        env: { CODEV_QUEUE_DIR: 'q' },
+      }),
+    ).toMatchObject({ stdout: 'inside\n', status: 0 });
+  });
+
+  test('knows a run inside a run also when the job could not note that it runs', async ({
+    run,
+    running,
+    waiting,
+    at,
+    go,
+    cli,
+    fullDisk,
+  }) => {
+    fullDisk();
+    run('--name', 'one', ...HOLD);
+    await running('one');
+    const inner = `"${process.execPath}" "${cli}" run --wait 5s -- echo inside`;
+    const outer = run('--name', 'two', '--', 'sh', '-c', inner);
+    await waiting(1);
+    fs.writeFileSync(at('full'), '');
+    go();
+    expect((await outer.ended).code).toBe(0);
+    await until('the inner one ran', () => outer.stdout() === 'inside\n');
+  });
+
   test('takes a run for one inside only while that job runs', async ({
     run,
     running,
@@ -390,6 +439,93 @@ describe('codev queue run: one at a time', () => {
     expect((await finished(['run', '--wait', '1s', '--', 'true'])).status).toBe(
       75,
     );
+  });
+});
+
+describe('codev queue run: when something goes wrong', () => {
+  test('waits on after an error that passes, and does not run beside another job', async ({
+    run,
+    running,
+    isThere,
+    go,
+    preload,
+  }) => {
+    const first = run('--name', 'one', ...HOLD);
+    await running('one');
+    preload(`let left = 3;
+      const { readdirSync } = fs;
+      fs.readdirSync = (...a) => {
+        if (left-- > 0) throw Object.assign(new Error('ENFILE: file table overflow'), { code: 'ENFILE' });
+        return readdirSync(...a);
+      };`);
+    const second = run('--name', 'two', '--', 'sh', '-c', 'echo > "$D/two"');
+    await until('it waits', () =>
+      second.stderr().includes('waiting for a turn'),
+    );
+    expect(second.stderr()).not.toContain('without a turn');
+    expect(isThere('two')).toBe(false);
+    go();
+    await first.ended;
+    expect((await second.ended).code).toBe(0);
+  });
+
+  test('is not kept back by a killed waiter that wanted more room', async ({
+    run,
+    running,
+    waiting,
+    isThere,
+  }) => {
+    run('--name', 'one', '--slots', '2', ...HOLD);
+    await running('one');
+    const alone = run('--name', 'alone', '--', 'true');
+    await waiting(1);
+    const small = run(
+      '--name',
+      'small',
+      '--slots',
+      '2',
+      '--',
+      'sh',
+      '-c',
+      'echo > "$D/small"',
+    );
+    await until('it waits behind that one', () =>
+      small.stderr().includes('1 job goes first'),
+    );
+    expect(isThere('small')).toBe(false);
+    alone.kill('SIGKILL');
+    expect((await small.ended).code).toBe(0); // while `one` still runs
+  });
+
+  test('says at once that there is no such program, not after the wait', async ({
+    run,
+    running,
+    finished,
+  }) => {
+    run('--name', 'one', ...HOLD);
+    await running('one');
+    expect((await finished(['run', '--', 'nosuch'])).status).toBe(127);
+  });
+
+  test('gets in line again when somebody empties the folder', async ({
+    run,
+    running,
+    waiting,
+    q,
+    state,
+    go,
+  }) => {
+    const first = run('--name', 'one', ...HOLD);
+    await running('one');
+    const second = run('--name', 'two', ...HOLD);
+    await waiting(1);
+    const [{ waitsSince }] = state().waiting;
+    fs.rmSync(q, { recursive: true });
+    // `one` cannot be known any more, so `two` runs; but it is in line, as old as before.
+    expect((await running('two')).waitsSince).toBe(waitsSince);
+    go();
+    expect((await first.ended).code).toBe(0);
+    expect((await second.ended).code).toBe(0);
   });
 });
 
@@ -468,19 +604,41 @@ describe('codev queue run: times', () => {
     at,
     isThere,
   }) => {
-    const r = run(
-      '--max',
-      '4s',
-      '--kill',
-      '--',
-      'sh',
-      '-c',
-      'sh -c \'echo $$ > "$D/child"; while :; do sleep 0.1; done\'; echo > "$D/after"',
-    );
-    expect((await r.ended).code).toBe(124);
+    // A very busy machine may need longer than the first --max to start both shells.
+    for (const max of ['3s', '10s', '30s']) {
+      const r = run(
+        '--max',
+        max,
+        '--kill',
+        '--',
+        'sh',
+        '-c',
+        'sh -c \'echo $$ > "$D/child"; while :; do sleep 0.1; done\'; echo > "$D/after"',
+      );
+      expect((await r.ended).code).toBe(124);
+      if (isThere('child')) break;
+    }
     const child = Number(fs.readFileSync(at('child'), 'utf-8'));
     expect(() => process.kill(child, 0)).toThrow('ESRCH');
     expect(isThere('after')).toBe(false);
+  });
+
+  test('does not count the time in which it could not run, as while the Mac sleeps', async ({
+    run,
+    running,
+    isThere,
+    go,
+  }) => {
+    const r = run('--name', 'one', '--max', '8s', '--kill', ...HOLD);
+    await running('one');
+    r.kill('SIGSTOP');
+    await new Promise((done) => setTimeout(done, 9000));
+    r.kill('SIGCONT');
+    await new Promise((done) => setTimeout(done, 300));
+    expect(r.stderr()).toBe('');
+    expect(isThere('go')).toBe(false);
+    go();
+    expect((await r.ended).code).toBe(0);
   });
 
   test('starts nothing during a pause, and goes on when it is released', async ({
@@ -533,20 +691,9 @@ describe('codev queue run where there can be no queue', () => {
     state,
     go,
     at,
-    environment,
+    fullDisk,
   }) => {
-    // No byte and no new file from the moment that $D/full is there; what exists can be opened and locked.
-    fs.writeFileSync(
-      at('full.js'),
-      `const fs = require('fs');
-      const full = () => fs.existsSync(process.env.D + '/full');
-      const fail = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
-      const { openSync, writeSync, writeFileSync } = fs;
-      fs.openSync = (f, ...a) => (a[0] !== 'r' && full() && !fs.existsSync(f) ? fail() : openSync(f, ...a));
-      fs.writeSync = (fd, ...a) => (fd > 2 && full() ? fail() : writeSync(fd, ...a));
-      fs.writeFileSync = (...a) => (full() ? fail() : writeFileSync(...a));`,
-    );
-    environment.NODE_OPTIONS = `--require ${at('full.js')}`;
+    fullDisk();
     const first = run('--name', 'one', ...HOLD);
     await running('one');
     const early = run(
