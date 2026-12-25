@@ -215,7 +215,7 @@ interface LineItems {
   items: TranscriptItem[];
   results: Record<string, ToolResultInfo>;
   /** Set on a reply that names its model. */
-  model?: string;
+  engine?: ReplyEngine;
 }
 
 /**
