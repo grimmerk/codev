@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addQuote, addQuotes, cleanQuote, editBetween, nextAnswer, withQuotes } from './quote-draft';
+import { addQuote, addQuotes, behindSent, cleanQuote, editBetween, nextAnswer, withQuotes } from './quote-draft';
 
 /** Quotes and answers typed one after another, as in the box. */
 const written = (...pairs: [quote: string, answer: string][]): string =>
@@ -8,6 +8,17 @@ const written = (...pairs: [quote: string, answer: string][]): string =>
     const { text, caret } = addQuote(draft, quote);
     return text.slice(0, caret) + answer + text.slice(caret);
   }, '');
+
+describe('behindSent', () => {
+  it('finds what was written behind a reply that is on its way, and loses no letter of it', () => {
+    expect(behindSent('yes\nmore', 'yes')).toEqual({ sent: 'yes\n', rest: 'more' });
+    expect(behindSent('yesno', 'yes')).toEqual({ sent: 'yes\n', rest: 'no' });
+    expect(behindSent('yes', 'yes')).toEqual({ sent: 'yes\n', rest: '' });
+    expect(behindSent('yes\n\n  more', 'yes').rest).toBe('\n  more');
+    expect(behindSent('no', 'yes')).toEqual({ sent: '', rest: 'no' });
+    expect(behindSent('yes')).toEqual({ sent: '', rest: 'yes' });
+  });
+});
 
 describe('cleanQuote', () => {
   it('drops blank lines and spaces around the text, and keeps the lines', () => {

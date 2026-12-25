@@ -40,6 +40,16 @@ export const replyDrafts = createDraftStore();
 export const draftNotes = createDraftStore();
 
 /**
+ * The note after an edit of a box that held `was`. It is about the words, so
+ * it is over when new ones are typed into the empty box, and not when ⌘Z
+ * brings the old ones back.
+ */
+export const noteAfterEdit = (sessionId: string, was: string, inputType?: string): string => {
+  if (!was.trim() && inputType !== 'historyUndo' && inputType !== 'historyRedo') draftNotes.clear(sessionId);
+  return draftNotes.get(sessionId);
+};
+
+/**
  * Replies on their way, by session. A box can go away while its reply is
  * being sent (a background session takes up to a minute) and another one open
  * for the same session, whose draft is still that text: it joins the reply

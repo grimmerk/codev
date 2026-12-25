@@ -50,11 +50,34 @@ describe('edited', () => {
     const w = type(START, 0, 0, LOG);
     const gone = type(w, 0, LOG.length, '');
     expect(show(type(gone, 0, 0, LOG, true))).toBe(`[${LOG}]`);
+    // Two parts that touch are one: apart, each would be too short for the mark.
     const part = type(w, 20, LOG.length, '');
-    expect(show(type(part, 20, 20, 'used\n12:0', true)).startsWith(`[${LOG.slice(0, 20)}`)).toBe(true);
-    expect(show(type(part, 20, 20, 'used\n12:0', true))).toContain('[used\n12:0]');
+    expect(type(part, 20, 20, LOG.slice(20), true).foreign).toEqual([[0, LOG.length]]);
     // Undoing one's own words marks nothing when nothing foreign is there.
     expect(type({ text: 'yes', foreign: [] }, 3, 3, ' and no', true).foreign).toEqual([]);
+  });
+
+  it('counts a paste whole when it begins or ends like the text it replaces', () => {
+    const old: Written = { text: '12:00 connect\n12:01 refused\nwhy?', foreign: [] };
+    expect(edited(old, LOG, false, LOG).foreign).toEqual([[0, LOG.length]]);
+    // Without its words only what differs can be seen: two line ends.
+    expect(edited(old, LOG).foreign).toEqual([]);
+    const text = `so: ${LOG}, right?`;
+    expect(show(edited({ text: 'so: 12 used, right?', foreign: [] }, text, false, LOG))).toBe(`so: [${LOG}], right?`);
+    // What the box says does not fit its text: the edit alone counts.
+    expect(show(edited({ text: 'ab', foreign: [] }, `a${LOG}b`, false, 'something else'))).toBe(`a[${LOG}]b`);
+    const s = createWrittenStore();
+    s.note('a', old.text);
+    s.note('a', LOG, 'insertFromPaste', LOG.replace(/\n/g, '\r\n'));
+    expect(s.foreignIn('a', LOG)).toEqual([[0, LOG.length]]);
+  });
+
+  it('never cuts a character in half', () => {
+    const paste = `😁${LOG}`;
+    expect(edited({ text: '😀', foreign: [] }, paste).foreign).toEqual([[0, paste.length]]);
+    // 😀 and 🤀 end in the same half.
+    const over = `${LOG}\ud83e\ude00`;
+    expect(edited({ text: '😀', foreign: [] }, over).foreign).toEqual([[0, over.length]]);
   });
 
   it('holds two blocks apart', () => {
@@ -88,6 +111,14 @@ describe('createWrittenStore', () => {
     // Something else than was written here: all of it is foreign.
     s.sent('a', 'other');
     expect(s.foreignIn('a', 'other')).toEqual([[0, 5]]);
+  });
+
+  it('keeps as many texts as there are drafts', () => {
+    const s = createWrittenStore(2);
+    for (const box of ['a', 'b', 'a', 'c']) s.note(box, `${s.get(box).text}x`);
+    expect([s.foreignIn('a', 'xx'), s.foreignIn('b', 'x'), s.foreignIn('c', 'x')]).toEqual([[], undefined, []]);
+    s.note('a', '');
+    expect(s.get('a')).toEqual({ text: '', foreign: [] });
   });
 
   it('CodeV\'s own insertion is known before the box reports it', () => {

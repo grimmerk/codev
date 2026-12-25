@@ -127,6 +127,15 @@ export const nextAnswer = (draft: string, caret: number, step: 1 | -1): number |
   return there[0] ?? null;
 };
 
+/**
+ * A draft that begins with a reply still on its way: that reply with its line
+ * end, and what was written behind it, on a line of its own or not. Pure.
+ */
+export const behindSent = (draft: string, onWay = ''): { sent: string; rest: string } => {
+  if (!onWay || !draft.startsWith(onWay)) return { sent: '', rest: draft };
+  return { sent: `${onWay}\n`, rest: draft.slice(onWay.length).replace(/^\n/, '') };
+};
+
 /** Does the draft hold a quote? Its box then grows with the text. Pure. */
 export const isQuoting = (draft: string): boolean => new RegExp(QUOTED.source, 'm').test(draft);
 

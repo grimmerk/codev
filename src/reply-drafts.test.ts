@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { createDraftStore } from './reply-drafts';
+import { createDraftStore, draftNotes, noteAfterEdit } from './reply-drafts';
+
+describe('noteAfterEdit', () => {
+  it('forgets the note with new words in an empty box, not when undo brings the old ones back', () => {
+    draftNotes.set('n', 'Another account');
+    expect(noteAfterEdit('n', 'some words', 'insertText')).toBe('Another account');
+    expect(noteAfterEdit('n', 'some words', 'deleteContentBackward')).toBe('Another account');
+    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
+    expect(noteAfterEdit('n', ' ', 'insertText')).toBe('');
+    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('');
+  });
+});
 
 describe('reply drafts', () => {
   it('gives a session back the text typed before the view closed', () => {
