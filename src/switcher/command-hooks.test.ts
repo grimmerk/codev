@@ -251,6 +251,7 @@ describe('useKeyboardLayers', () => {
       saveListPrompt: null,
       launchPicker: null,
       settingsOpen: !!p.settings,
+      sendToOpen: false,
       paletteOpenRef,
       paletteInputRef: { current: null },
       forceFocusOnInput,
