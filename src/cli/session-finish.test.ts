@@ -93,6 +93,26 @@ describe('finish', () => {
     expect((await finish(token)).answer?.done).toBe(false);
   });
 
+  it('a node_modules that is only a link is no loss, and does not stop git; another link is named', async () => {
+    write(dir, 'shared/b/index.js', 'b');
+    fs.symlinkSync(path.join(dir, 'shared'), path.join(wt, 'node_modules'));
+    fs.symlinkSync(path.join(dir, 'shared'), path.join(wt, 'other'));
+    expect((await finish()).answer?.uncommitted).toEqual(['other']);
+    fs.unlinkSync(path.join(wt, 'other'));
+    expect((await finish(undefined, { run: stops })).answer).toMatchObject({ done: true, removed: [wt] });
+    expect(read(dir, 'shared/b/index.js')).toBe('b');
+  });
+
+  it('an ignored folder of a build: named until the user says it is made again', async () => {
+    write(wt, 'notes/out/deep/x.js', 'x');
+    const r = await finish();
+    expect(r.answer?.ignoredFiles).toEqual(['notes/']);
+    expect((r.answer?.left as { text: string }[])[0].text).toContain(`codev.madeagain 'notes/'`);
+    git(repo, 'config', '--add', 'codev.madeagain', 'other/');
+    git(repo, 'config', '--add', 'codev.madeagain', 'notes/');
+    expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
+  });
+
   it('commits that no remote has; merged from exactly this commit they are safe', async () => {
     const head = commit(wt, 'a.txt', 'a');
     expect(kinds(await finish())).toEqual(['unpushed']);

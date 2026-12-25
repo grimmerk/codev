@@ -374,7 +374,7 @@ codev session finish "invoice export" --pretty
 codev session finish --list --pretty      # every worktree of this repository
 ```
 
-It names what is left: files not committed, commits no remote has, ignored files that exist only there (a changed `.env`), an open pull request, a question that waits for you. With nothing left it stops the session and removes the worktree. Otherwise it touches nothing and gives you a token; `--yes <token>` removes the worktree although this is left, and only while nothing has changed since. The branch and the conversation always stay. It works for sessions and worktrees you made in another way too.
+It names what is left: files not committed, commits no remote has, ignored files that exist only there (a changed `.env`), an open pull request, a question that waits for you. With nothing left it stops the session and removes the worktree. Otherwise it touches nothing and gives you a token; `--yes <token>` removes the worktree although this is left, and only while nothing has changed since. Name a build folder once, and it is not asked about again: `git config --add codev.madeagain cli-dist/`. The branch and the conversation always stay. It works for sessions and worktrees you made in another way too.
 
 **Let Claude Code or Codex use it.** One line for your `CLAUDE.md` or `AGENTS.md`:
 

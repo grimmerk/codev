@@ -64,7 +64,7 @@ It first says what is left, as kinds with a text:
 | Kind | `--yes` can answer it |
 |---|---|
 | `uncommitted`: changed and new files | yes |
-| `ignored-files`: files git ignores that no tool makes again. `git worktree remove` and Claude Code delete these without a word, for example a changed `.env`. Not named: `node_modules`, build output and caches by their usual names, a file that is as `start` copied it, and one the main checkout has just the same | yes |
+| `ignored-files`: files git ignores that no tool makes again. `git worktree remove` and Claude Code delete these without a word, for example a changed `.env`. Not named: `node_modules`, build output and caches by their usual names, what you say is made again (`git config --add codev.madeagain cli-dist/`, once per repository), a file that is as `start` copied it, and one the main checkout has just the same | yes |
 | `unpushed`: commits no remote has. Not when a pull request was merged from exactly this commit: after a squash merge the commits themselves are on no remote | yes |
 | `open-pull-request` | yes |
 | `waits-for-you`: a question or a permission prompt is open | yes |
@@ -72,6 +72,7 @@ It first says what is left, as kinds with a text:
 
 With nothing left: `claude stop`, a second look (the session could write until then), `git worktree remove` without `--force`, `claude rm`. Otherwise nothing is touched and the answer has a **token**. It stands for exactly the state that was described, sizes and times of the files included. `--yes <token>` goes on, and refuses when anything has changed since. A plain `--force` would be a yes to something nobody has looked at.
 
+- An untracked `node_modules` that is only a link to another folder is no work: the link is taken away first, since git would refuse because of it.
 - **Branches are never deleted.** A commit on a branch is not lost with its worktree, and deciding whether a branch is done is another question.
 - A source that fails is not an empty answer. git failing is an error; GitHub not answering gives `pullRequest: "unknown"` and a warning, and does not stop the removal, since an open pull request is no loss.
 - `finish` takes any session's title or id and any worktree folder, not only what `start` made.

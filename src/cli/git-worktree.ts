@@ -237,6 +237,12 @@ export interface Left {
   ignored: string[];
   /** Commits that no remote has, as far as this clone knows. */
   unpushed: number;
+  /**
+   * An untracked `node_modules` that is only a link to another folder (the
+   * rule `node_modules/` does not cover a link). Nothing is lost with it, but
+   * git will not remove a worktree that has one.
+   */
+  links: string[];
 }
 
 /**
@@ -250,11 +256,19 @@ const MADE_AGAIN = new Set([
   '.webpack', '.nyc_output', '.gradle', '.eslintcache', '.stylelintcache', '.yarn-integrity',
 ]);
 
-/** Does a tool make this ignored path again? Pure. */
-export const isMadeAgain = (p: string): boolean => {
+/**
+ * Does a tool make this ignored path again? `own`: what the user says so of,
+ * paths from the top of the repository (`git config --add codev.madeagain
+ * cli-dist/`). Pure.
+ */
+export const isMadeAgain = (p: string, own: string[] = []): boolean => {
   const parts = p.split('/').filter(Boolean);
   const last = parts[parts.length - 1] ?? '';
-  return parts.some((x) => MADE_AGAIN.has(x)) || /\.(tsbuildinfo|pyc)$/.test(last);
+  return (
+    parts.some((x) => MADE_AGAIN.has(x)) ||
+    /\.(tsbuildinfo|pyc)$/.test(last) ||
+    own.some((o) => p === o || (o.endsWith('/') && p.startsWith(o)))
+  );
 };
 
 /** A file's content as a short string; null for one that is not there or too big to be worth it. */
@@ -281,7 +295,7 @@ export const leftIn = async (
   main: string,
   copied: Record<string, string> = {},
 ): Promise<Left> => {
-  const [status, ignored, unpushed] = await Promise.all([
+  const [status, ignored, unpushed, own] = await Promise.all([
     git(
       dir,
       ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=none'],
@@ -289,15 +303,20 @@ export const leftIn = async (
     ),
     ignoredIn(git, dir),
     git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes']),
+    git(dir, ['config', '-z', '--get-all', 'codev.madeagain']),
   ]);
   if (status.code !== 0) throw new Error(`git status in ${dir}: ${gitSaid(status)}`);
-  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0 };
+  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [] };
   const items = status.stdout.split('\0');
   for (let i = 0; i < items.length; i++) {
     const l = items[i];
     if (l.startsWith('# branch.oid ')) left.head = l.slice(13);
     else if (l.startsWith('# branch.head ')) left.branch = l.slice(14) === '(detached)' ? '' : l.slice(14);
-    else if (l.startsWith('? ')) left.untracked.push(l.slice(2));
+    else if (l.startsWith('? ')) {
+      const f = l.slice(2);
+      const isLink = path.basename(f) === 'node_modules' && hashOf(path.join(dir, f))?.startsWith('link:');
+      (isLink ? left.links : left.untracked).push(f);
+    }
     else if (l.startsWith('1 ')) left.changed.push(l.split(' ').slice(8).join(' '));
     else if (l.startsWith('u ')) left.changed.push(l.split(' ').slice(10).join(' '));
     else if (l.startsWith('2 ')) {
@@ -306,8 +325,11 @@ export const leftIn = async (
     }
   }
   if (ignored === null) throw new Error(`git ls-files in ${dir} failed`);
+  const again = paths(own);
+  // git names a folder and then folders in it: the first says it all.
+  const inListed = (p: string) => ignored.some((x) => x !== p && x.endsWith('/') && p.startsWith(x));
   left.ignored = ignored.filter((p) => {
-    if (isMadeAgain(p)) return false;
+    if (inListed(p) || isMadeAgain(p, again)) return false;
     if (p.endsWith('/')) return true;
     const now = hashOf(path.join(dir, p));
     return now === null || (now !== copied[p] && now !== hashOf(path.join(main, p)));

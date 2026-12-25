@@ -37,6 +37,9 @@ as long as nothing has changed since.
               is touched.
   --dry-run   say what would be done; touch nothing.
 
+An ignored folder that a build makes again is asked about until you say so,
+once per repository: git config --add codev.madeagain <folder>/
+
 Never: the main checkout, a branch (its commits stay), a session that is working
 or one that runs in a terminal (close it there first). The conversation is kept:
 codev session resume finds it.
@@ -183,7 +186,7 @@ export const reasonsAgainst = (
     out.push({
       kind: 'ignored-files',
       yours: true,
-      text: `git ignores these, and they are only here: ${some(left.ignored)}`,
+      text: `git ignores these, and they are only here: ${some(left.ignored)} (if a build makes one again: git config --add codev.madeagain ${shellQuote(left.ignored[0])})`,
     });
   }
   // Merged from exactly this commit: a squash merge leaves the commits
@@ -462,6 +465,7 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
     }
     deps.progress(`removing ${first.worktree.path}`);
     try {
+      for (const l of second.left?.links ?? []) fs.unlinkSync(path.join(first.worktree.path, l));
       await removeWorktree(git, first.repo.main, first.worktree.path, first.reasons.some((r) => r.kind === 'uncommitted'));
     } catch (e) {
       return { code: 1, error: (e as Error).message };
