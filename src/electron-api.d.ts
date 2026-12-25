@@ -403,6 +403,8 @@ interface IElectronAPI {
   codexSessions: () => Promise<import('./codex-rows').CodexRowData[]>;
   /** Goes to its tab, or resumes it in a new one; a notice says why not. */
   openCodexSession: (sessionId: string, home: string) => void;
+  /** How much of each account's usage limits is used, when some program writes it down. */
+  usageReadings: () => Promise<import('./cli/usage-reading').UsageAnswer>;
   /** What `codev session waiting` finds, with what the user put away marked. */
   waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
   setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
