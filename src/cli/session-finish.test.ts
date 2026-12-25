@@ -258,7 +258,7 @@ describe('finish', () => {
     expect(await left()).toEqual([]);
     // Unfilled, and somebody wrote into its folder: git shows that nowhere.
     write(wt, 'lib/work.txt', 'x');
-    expect(git(wt, 'status', '--porcelain', '--ignored')).toBe('');
+    expect(git(wt, 'status', '--porcelain', '--ignored')).toBe('!! .env');
     expect(await left()).toEqual(['repository-inside']);
     fs.unlinkSync(path.join(wt, 'lib/work.txt'));
 

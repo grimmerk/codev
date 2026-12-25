@@ -64,25 +64,28 @@ It first says what is left, as kinds with a text:
 | Kind | `--yes` can answer it |
 |---|---|
 | `uncommitted`: changed and new files | yes |
-| `ignored-files`: files git ignores that no tool makes again. `git worktree remove` and Claude Code delete these without a word, for example a changed `.env`. Not named: `node_modules`, build output and caches by their usual names, what you say is made again (`git config --add codev.madeagain cli-dist/`, once per repository), a file that is as `start` copied it, and one the main checkout has just the same | yes |
+| `ignored-files`: files git ignores that no tool makes again. `git worktree remove` and Claude Code delete these without a word, for example a changed `.env`. Not named: `node_modules`, build output and caches by their usual names, what you say is made again (`git config --add codev.madeagain cli-dist/`, once per repository), a file the main checkout has just the same, and one that is as `start` copied it while the main checkout still has one there. A repository of its own in a build folder is named | yes |
 | `unpushed`: commits no remote has. Not when a pull request was merged from exactly this commit: after a squash merge the commits themselves are on no remote | yes |
 | `open-pull-request` | yes |
-| `waits-for-you`: a question or a permission prompt is open, also in a background session whose process Claude Code has ended | yes |
+| `waits-for-you`: a question or a permission prompt is open. Claude Code is asked too (`claude agents`): it ends the process of a background session nobody looks at, and the question stays | yes |
 | `other-session`: another background session is idle in the same worktree and would be stopped too | yes |
 | `in-progress`: a rebase, merge or the like is not finished; git keeps part of it, such as an autostash, with the worktree | yes |
-| `not-known`: Claude Code gave no answer about its background sessions | yes |
-| `working`, `in-a-terminal`, `locked` | no |
+| `only-in-log`: commits made at a detached `HEAD` and left again; only the worktree's own log of `HEAD` names them, and it is deleted with the worktree | yes |
+| `not-known`: Claude Code gave no answer about its background sessions | yes; not when the account of the session is not set up here |
+| `working` | no; yes when only Claude Code says so (between two turns of a loop, or a session that never came up) |
+| `in-a-terminal`, `locked` | no |
 | `worktree-inside`: another worktree lies inside this one | no |
-| `submodules`: filled submodules keep their commits in the worktree's own git folder, and they are not looked at | no |
+| `is-elsewhere`: the session has moved to another worktree since it began; that one comes first | no |
+| `repository-inside`: a submodule, filled or once filled, or a repository in a tracked folder. git says nothing of what is in it, and a submodule keeps its commits in the worktree's own git folder | no |
 
 Files marked `--skip-worktree` or `--assume-unchanged` count as uncommitted: git itself no longer says when they were changed.
 
-With nothing left: `claude stop`, a second look (the session could write until then), `git worktree remove` without `--force`, `claude rm`. Otherwise nothing is touched and the answer has a **token**. It stands for exactly the state that was described, sizes and times of the files included. `--yes <token>` goes on, and refuses when anything has changed since. A plain `--force` would be a yes to something nobody has looked at.
+With nothing left: `claude stop`, a look whether any program still runs in the folder (`lsof`; a command that a session began in the background outlives it), a second look at the files (the session could write until then), `git worktree remove` without `--force`, and `claude rm` for the sessions that worked in it. `claude rm` deletes a session's own worktree by looser rules, so it never runs for a session that is, or was, anywhere else. Otherwise nothing is touched and the answer has a **token**. It stands for exactly the state that was described, sizes and times of the files included. `--yes <token>` goes on, and refuses when anything has changed since. A plain `--force` would be a yes to something nobody has looked at.
 
 - An untracked `node_modules` that is only a link to another folder is no work: the link is taken away first, since git would refuse because of it.
 - **Branches are never deleted.** A commit on a branch is not lost with its worktree, and deciding whether a branch is done is another question.
 - A source that fails is not an empty answer. git failing is an error, and so is a process list that cannot be read (Codex's sandbox denies `ps`); GitHub not answering gives `pullRequest: "unknown"` and a warning, and does not stop the removal, since an open pull request is no loss.
-- `finish` takes any session's title or id and any worktree folder, not only what `start` made. A folder that `start` was pointed at without `--worktree` was there before the session: it goes only when the folder itself is named.
+- `finish` takes any session's title or id and any worktree folder, not only what `start` made. The title must be the whole one: a part of it only gets a list of what could be meant. A folder that `start` was pointed at without `--worktree` was there before the session: it goes only when the folder itself is named.
 - With more than 20,000 files that would be lost there is no token: they are too many to watch for a change.
 - `finish --list` says the same for every worktree of a repository and touches nothing. It asks GitHub once, for the pull requests of the signed-in user, the newest 300.
 
@@ -101,8 +104,10 @@ With nothing left: `claude stop`, a second look (the session could write until t
 ## 8. Limits
 
 - The dependencies are those of Node projects. For other languages the session starts without; their caches are shared between checkouts anyway.
-- A program that still runs in the worktree but is not a Claude Code session (a development server in a terminal) is not seen by `finish`.
-- Submodules are not filled, and a worktree with filled ones is not removed.
+- Without `lsof` a program that still runs in the worktree is not seen; a warning says so.
+- A repository inside `node_modules`, or deep in a build folder, is not looked for.
+- Between the second look and the removal lies a moment: a file git ignores that is written in it goes too.
+- Submodules are not filled, and a worktree with anything in one is not removed.
 - git 2.36 or newer.
 - Codex: `start` starts Claude Code sessions only.
 - Two programs that write `.claude.json` at the same moment: the last one wins, as between two Claude Code sessions. `--trust` reads its own entry back and says when it is gone.
