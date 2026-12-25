@@ -97,13 +97,13 @@ Statuses of its own: 75 when `--wait` is over (as `lockf`), 124 when `--kill` st
 
 ## 7. Measurements
 
-On a busy MacBook (load average 30 to 130), Node 24:
+On a busy MacBook (load average 30 to 180), Node 24:
 
 | What | Result |
 | --- | --- |
 | 30 waiters for 20 s, looking every 2 s | 0.19 s of CPU together, 0.9% of one core. They look every 5 s now. |
 | One waiter's memory | 12 to 17 MB (`footprint`), 14 MB for the app's own binary as Node |
-| 30 short jobs in a row | 0.15 s from one to the next |
+| 30 short jobs in a row | From the end of one to the start of the next: 0.15 s in one run; median 0.7 s with a load average above 130. Once 4 s, when the next in line got no CPU for 3 s and the one behind it went. |
 | 30 waiters, 3 of them killed with `kill -9`, 2 with `kill` | no overlap, every other job ran exactly once |
 | 14 jobs, all processes stopped and continued 40 times at random moments | no overlap, every job ran exactly once |
 | Ctrl-C and Ctrl-Z / `fg` in a real terminal (zsh) | the same as without the queue |
