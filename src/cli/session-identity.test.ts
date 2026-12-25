@@ -588,7 +588,7 @@ describe('resume command', () => {
   it('the CODEX_HOME prefix reaches claude in both forms', () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cx-resume-')));
     try {
-      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho "$CODEX_HOME"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/bash\necho "$CODEX_HOME"\n', { mode: 0o755 });
       for (const cmd of [
         formatResumeCommand(ID_A, null, '', '/h/a'),
         formatResumeCommand(ID_A, '/x', '', '/h/a'),
@@ -626,7 +626,7 @@ describe('resume command', () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      '#!/bin/sh\nprintf \'%s\\n\' "$CLAUDE_CONFIG_DIR" "$PWD" "$*"\n',
+      '#!/bin/bash\nprintf \'%s\\n\' "$CLAUDE_CONFIG_DIR" "$PWD" "$*"\n',
       { mode: 0o755 },
     );
 
@@ -672,7 +672,7 @@ describe('resume command', () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      '#!/bin/sh\nprintf \'%s\\n\' "${CLAUDE_CONFIG_DIR-<unset>}" "$PWD" "$*"\n',
+      '#!/bin/bash\nprintf \'%s\\n\' "${CLAUDE_CONFIG_DIR-<unset>}" "$PWD" "$*"\n',
       { mode: 0o755 },
     );
     const identity = resolveSessionIdentity({

@@ -11,6 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { SHELL } from './cli/shell-line';
 import {
   assistantTextOf,
   createLastAssistantReader,
@@ -50,14 +51,21 @@ const quoting = () =>
 const userTextQuoting = (text: string) =>
   JSON.stringify({ message: { content: [{ type: 'text', text }] }, note: '"type":"assistant"', type: 'user' });
 
-/** What the replaced pipeline answered for `file`. */
+/** What the replaced pipeline answered for `file`. Four programs: only where they themselves are asked. */
 const pipelineAnswer = (file: string): string => {
   const out = execFileSync(
-    '/bin/sh',
+    SHELL,
     ['-c', `tail -n 100 "$1" | grep '"type":"assistant"' | tail -1; true`, 'sh', file],
     { encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 },
   );
   return out.trim() ? assistantTextOf(out.trim()) : '';
+};
+
+/** The same in plain words, for many files. That it is the same is checked below. */
+const plainAnswer = (file: string): string => {
+  const lines = fs.readFileSync(file, 'utf-8').replace(/\n$/, '').split('\n').slice(-100);
+  const line = lines.filter((l) => l.includes('"type":"assistant"')).pop();
+  return line ? assistantTextOf(line) : '';
 };
 
 const inProcess = (file: string, chunk?: number, maxScan?: number): string => {
@@ -91,10 +99,9 @@ describe('findLastAssistantLine + assistantTextOf', () => {
       fs.writeFileSync(file, lines.join('\n') + (trailingNewline && lines.length ? '\n' : ''));
       // Small chunks, so lines cross chunk boundaries.
       const chunk = 1 + Math.floor(rand() * 5000);
-      expect(inProcess(file, chunk)).toBe(pipelineAnswer(file));
+      expect(inProcess(file, chunk)).toBe(plainAnswer(file));
+      if (n % 20 === 0) expect(plainAnswer(file)).toBe(pipelineAnswer(file));
     }
-    // Each case runs the real pipeline (three processes); on a loaded
-    // machine that is seconds, not milliseconds.
   }, 60_000);
 
   it('takes the last text block that is not blank, as the old code did', () => {

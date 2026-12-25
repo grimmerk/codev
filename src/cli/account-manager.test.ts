@@ -268,7 +268,7 @@ describe('generateAccountsSh', () => {
       writeFileSync(
         stub,
         [
-          '#!/bin/sh',
+          '#!/bin/bash',
           'cli=$(basename "$1"); shift',
           'case "$cli $*" in',
           // A resumable session: the command on stdout, chatter on stderr.

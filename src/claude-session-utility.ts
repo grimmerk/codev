@@ -143,6 +143,8 @@ import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
+import { execLine } from './cli/shell-line';
+import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
 import { loopLaunch, MemberLoop, stoppedLoopOf } from './member-loops';
@@ -670,19 +672,25 @@ export const entrypointIn = (text: string): string | undefined =>
 /** What each transcript said last time: shown while a read of it gets no answer. */
 const lastTranscriptInfo = new Map<string, Awaited<ReturnType<typeof readVSCodeSessionFromJSONL>>>();
 
+/** The lines of a transcript that hold a prompt or a tool result. */
+const countUserLines = createLineCounter('"type":"user"');
+
+/** Null when the file could not be read: that is not an empty one. */
+const orNull = <T>(read: Promise<T>): Promise<T | null> => read.catch((): null => null);
+
 /**
- * Read VS Code / Claude Desktop session info using head/tail (async, parallel).
- * Single tail read extracts both last user prompt AND last assistant message,
+ * Read VS Code / Claude Desktop session info from both ends of the transcript,
+ * in this process (transcript-ends.ts: a busy Mac starts programs slowly).
+ * One read of the end gives both last user prompt AND last assistant message,
  * avoiding duplicate reads with loadLastAssistantResponses().
  */
 const readVSCodeSessionFromJSONL = async (
   sessionId: string,
   cwdOrJsonlPath: string,
-  execPromise: (cmd: string) => Promise<string | null>,
   isJsonlPath = false,
   projectsDir = getProjectsDir(),
-  // `messageCount` costs a whole-file `grep -c`; a caller that does not use
-  // it passes false and gets 0.
+  // `messageCount` reads the whole file the first time; a caller that does not
+  // use it passes false and gets 0.
   countUserRecords = true,
 ): Promise<{
   firstUserMessage: string;
@@ -703,23 +711,18 @@ const readVSCodeSessionFromJSONL = async (
 
   if (!fs.existsSync(jsonlPath)) return result;
 
-  // Parallel: head for first prompt, tail for last prompt + assistant, grep -c for count.
-  // Each read is capped in bytes under the callers' 1 MiB exec maxBuffer: a
-  // pasted image makes one line hundreds of KB, and an overflowing read
-  // returned nothing at all — no prompts, no cwd, and a timestamp of 0 that
-  // sorted the session out of the list. A line cut by the cap fails to parse
-  // and is skipped like any other bad line.
-  const [headOutput, tailOutput, countOutput] = await Promise.all([
-    execPromise(`head -n 20 "${jsonlPath}" | head -c 1000000`),
-    execPromise(`tail -n 100 "${jsonlPath}" | tail -c 1000000`),
-    countUserRecords
-      ? execPromise(`grep -c '"type":"user"' "${jsonlPath}" 2>/dev/null`)
-      : Promise.resolve(''),
+  // The start for the first prompt, the end for the last prompt and answer.
+  // Both are capped in bytes: a pasted image makes one line hundreds of KB. A
+  // line cut by the cap fails to parse and is skipped like any other bad line.
+  const [headOutput, tailOutput, count] = await Promise.all([
+    orNull(firstLines(jsonlPath, 20, 1_000_000)),
+    orNull(lastLines(jsonlPath, 100, 1_000_000)),
+    countUserRecords ? orNull(countUserLines(jsonlPath)) : Promise.resolve(0),
   ]);
 
   // No answer from one of them is not an empty transcript: the row would lose
   // its text, and with a time of 0 its place in the list.
-  const answered = headOutput !== null && tailOutput !== null && countOutput !== null;
+  const answered = headOutput !== null && tailOutput !== null && count !== null;
   const known = lastTranscriptInfo.get(jsonlPath);
   const headLines = (headOutput ?? '').split('\n').filter(Boolean);
   const tailLines = (tailOutput ?? '').split('\n').filter(Boolean);
@@ -727,7 +730,7 @@ const readVSCodeSessionFromJSONL = async (
   result.firstUserMessage = parseUserMessageFromLines(headLines);
   result.lastUserMessage = parseUserMessageFromLines(tailLines, true);
   result.lastAssistantMessage = parseAssistantMessageFromLines(tailLines);
-  result.messageCount = parseInt((countOutput ?? '').trim(), 10) || 0;
+  result.messageCount = count ?? 0;
 
   // Extract actual cwd from JSONL entries (head lines have it in user/assistant messages)
   for (const line of headLines) {
@@ -757,7 +760,7 @@ const readVSCodeSessionFromJSONL = async (
       const { lastUserMessage, lastAssistantMessage, lastTimestamp } = known;
       Object.assign(result, { lastUserMessage, lastAssistantMessage, lastTimestamp });
     }
-    if (countOutput === null) result.messageCount = known.messageCount;
+    if (count === null) result.messageCount = known.messageCount;
   }
   // Also a part of it: the next look may get no answer at all.
   lastTranscriptInfo.set(jsonlPath, result);
@@ -778,7 +781,7 @@ const CLOSED_VSCODE_CACHE_TTL_MS = 30000; // 30s — less frequent than active d
 /**
  * Scan ~/.claude/projects/ for closed VS Code and Claude Desktop sessions —
  * the entrypoints that never reach history.jsonl.
- * Reads first 4KB of each JSONL to check entrypoint, then uses head/tail
+ * Reads first 4KB of each JSONL to check entrypoint, then both its ends
  * to extract first/last user prompt (shared algorithm with loadLastAssistantResponses).
  * A transcript whose first line outgrows 4KB (a pasted image) has no
  * entrypoint in that slice; those few are asked with `grep -m1` instead.
@@ -860,14 +863,14 @@ export const scanClosedVSCodeSessions = async (
     }
   });
 
-  // Phase 2: Read first/last prompt + assistant for each session using head/tail (parallel)
+  // Phase 2: Read first/last prompt + assistant for each session (parallel)
   // Uses readVSCodeSessionFromJSONL (shared with active session detection)
   const sessions: ClaudeSession[] = [];
   const promises = vsCodeFiles.map(async ({ sessionId, cwd, jsonlPath, entrypoint }) => {
     // For scanned files (not from hooks index), pass jsonlPath directly to avoid lossy cwd decode
     const useJsonlPath = !vsCodeIndex.has(sessionId);
     const info = await readVSCodeSessionFromJSONL(
-      sessionId, useJsonlPath ? jsonlPath : cwd, execPromise, useJsonlPath,
+      sessionId, useJsonlPath ? jsonlPath : cwd, useJsonlPath,
     );
     // Use actual cwd from JSONL content, fall back to hooks index cwd
     const actualCwd = info.cwd || cwd;
@@ -918,7 +921,6 @@ const rowFromRegistration = async (
     updatedAt?: number;
   },
   account: CodevAccount,
-  execPromise: (cmd: string) => Promise<string | null>,
 ): Promise<ClaudeSession> => {
   const base = sessionFromRegistration(reg, account);
   // The shared resolver (#171): the cwd's own slug first, then any slug.
@@ -929,7 +931,6 @@ const rowFromRegistration = async (
     ? await readVSCodeSessionFromJSONL(
         reg.sessionId,
         transcript.path,
-        execPromise,
         true,
         undefined,
         // The row's count is `promptCount` (below), so the transcript's is
@@ -1005,7 +1006,6 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
   // one id (a resumed copy), and two rows with one id collide as React keys.
   const rowFromRegistrationIds = new Set<string>();
 
-  const execPromise = (cmd: string) => shellAnswer(cmd, 3000);
   let failed = false;
   /** One transcript that cannot be read costs its row the text, not the whole look. */
   const unreadable = (sessionId: string) => (err: unknown) => {
@@ -1096,11 +1096,11 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
             // cwd guess handed its pid to an unrelated closed CLI session.
             activeMap.set(sessionId, pid);
             exactPids.add(pid);
-            // Queue async JSONL read (head/tail in parallel)
+            // Queue the read of its transcript
             const startedAt = data.startedAt;
             vscodeReadPromises.push(
               readVSCodeSessionFromJSONL(
-                sessionId, cwd, execPromise, false, getProjectsDir(account.dir),
+                sessionId, cwd, false, getProjectsDir(account.dir),
               ).catch(unreadable(sessionId)).then((info) => {
                 vscodeSessions.push({
                   sessionId,
@@ -1144,7 +1144,6 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
                     updatedAt: data.updatedAt,
                   },
                   account,
-                  execPromise,
                 ).then(
                   (row) => {
                     vscodeSessions.push(row);
@@ -1160,7 +1159,7 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
       }
     }
 
-    // Read VS Code session JSONLs in parallel (head/tail)
+    // Read VS Code session JSONLs in parallel
     if (vscodeReadPromises.length > 0) {
       await Promise.all(vscodeReadPromises);
     }
@@ -1892,7 +1891,7 @@ const openSessionUnguarded = async (
  * Otherwise, open a new tab and run claude --resume
  */
 /**
- * Refresh session preview: reads tail -n 100 to extract both last user message
+ * Refresh session preview: reads the last 100 lines to extract both last user message
  * and last assistant message in a single read. Used by status handler for
  * real-time updates without duplicate file reads.
  */
@@ -1910,7 +1909,7 @@ export const refreshSessionPreview = async (
     if (!fs.existsSync(jsonlPath)) return;
 
     // No answer: the row keeps what it shows.
-    const output = await shellAnswer(`tail -n 100 "${jsonlPath}"`, 5000, 10 * 1024 * 1024);
+    const output = await orNull(lastLines(jsonlPath, 100, 10 * 1024 * 1024));
     if (!output?.trim()) return;
 
     const lines = output.split('\n').filter(Boolean);
@@ -1970,7 +1969,7 @@ export const runCommandInTerminal = (
   terminalMode: string = 'tab',
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
   // One osascript launch as a promise: the script file is removed either
   // way, and an error REJECTS, so a caller that counts launches (`open N`)
   // learns about a failure instead of counting it as opened.
@@ -2440,7 +2439,7 @@ export const openSessionInITerm2 = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // tty and title, in the order the pid's provenance calls for (see
@@ -3508,7 +3507,7 @@ export const openSessionInGhostty = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive) {
     // tty and title in the order the pid's provenance calls for (see
@@ -3559,7 +3558,7 @@ export const openSessionInTerminalApp = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // Same two keys and the same provenance rule as the iTerm2 switch.
@@ -3608,7 +3607,7 @@ export const openSessionInCmux = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
@@ -3803,7 +3802,7 @@ export const hiddenResumeLine = (
  * (`cd <project> && <resume command> '<prompt>'`, the resume command from
  * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
  * a fresh private temp directory, and the terminal is given only
- * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `bash '<that file>'`. The script deletes its directory before it resumes.
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
@@ -3851,10 +3850,10 @@ const resumeWithPromptUnguarded = async (
   }
   fs.writeFileSync(
     file,
-    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    `#!/bin/bash\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
     { mode: 0o600 },
   );
-  const command = `sh ${shellQuote(file)}`;
+  const command = `bash ${shellQuote(file)}`;
   try {
     if (terminalApp === 'codev') {
       if (!runInCodev || !(await runInCodev(command))) {

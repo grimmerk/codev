@@ -6,6 +6,8 @@
  */
 import * as os from 'os';
 
+import { execLine } from './shell-line';
+
 /** A program that hangs must still be given up on. */
 const MOST = 8;
 
@@ -36,9 +38,7 @@ export const answerOf = (error: unknown, stdout: unknown): string | null => {
  */
 export const shellAnswer = (line: string, ms: number, maxBuffer = 1024 * 1024): Promise<string | null> =>
   new Promise((resolve) => {
-    // Looked up at the call, as its callers did: tests put their own `exec` there.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    require('child_process').exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error: unknown, stdout: unknown) =>
+    execLine(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error: unknown, stdout: unknown) =>
       resolve(Number((error as { code?: unknown } | null)?.code) >= 126 ? null : answerOf(error, stdout)),
     );
   });
