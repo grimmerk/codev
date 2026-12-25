@@ -165,7 +165,7 @@ export const selectionAfterReset = (searchText: string): number => (searchText !
 export const textAfterSent = (current: string, sent: string): string => {
   if (current === sent) return '';
   const added = current.startsWith(`${sent}\n`) ? current.slice(sent.length + 1) : '';
-  return isQuoting(added.split('\n')[0]) ? added : current;
+  return isQuoting(added) ? added : current;
 };
 
 /**

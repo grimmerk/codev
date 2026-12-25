@@ -5,7 +5,7 @@
  */
 import { CSSProperties } from 'react';
 
-import { addQuote, editBetween } from './quote-draft';
+import { addQuote, behindSent, editBetween } from './quote-draft';
 
 /** Longer than this nothing is quoted: the box takes seconds for a whole conversation. */
 export const MAX_QUOTE_CHARS = 4000;
@@ -32,8 +32,8 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
  * new one under it.
  */
 export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string, onWay = ''): void => {
-  const sent = onWay && box.value.startsWith(onWay) ? `${onWay}\n` : '';
-  const { text, caret } = addQuote(box.value.slice(sent.length), quote);
+  const { sent, rest } = behindSent(box.value, onWay);
+  const { text, caret } = addQuote(rest, quote);
   replaceText(box, sent + text, sent.length + caret);
 };
 

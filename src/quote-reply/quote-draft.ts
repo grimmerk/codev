@@ -75,6 +75,15 @@ export const addQuote = (draft: string, quote: string): { text: string; caret: n
   return { text, caret: text.length };
 };
 
+/**
+ * A draft that begins with a reply still on its way: that reply with its line
+ * end, and what was written behind it, on a line of its own or not. Pure.
+ */
+export const behindSent = (draft: string, onWay = ''): { sent: string; rest: string } => {
+  if (!onWay || !draft.startsWith(onWay)) return { sent: '', rest: draft };
+  return { sent: `${onWay}\n`, rest: draft.slice(onWay.length).replace(/^\n/, '') };
+};
+
 /** Does the draft hold a quote? Its box then grows with the text. Pure. */
 export const isQuoting = (draft: string): boolean => /^(?:\d{1,3}[.)、]\s?)?"/m.test(draft);
 
