@@ -32,6 +32,8 @@ export interface ReplySenderTarget {
   sessionId: string;
   project: string;
   accountLabel?: string;
+  /** ReplyTarget.exactAccount */
+  exactAccount?: boolean;
   /** A background session with no viewer (IdentityTarget.background): wording only. */
   background?: boolean;
 }
@@ -148,7 +150,7 @@ export const useReplySender = (
       setOutcome(null);
       try {
         const result = await window.electronAPI.deliverReply(
-          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
+          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, exactAccount: target.exactAccount, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
           text,
         );
         // Before the alive check: a reply sent after the box closed is still
@@ -171,7 +173,7 @@ export const useReplySender = (
         if (alive.current) setSending(false);
       }
     },
-    [target.sessionId, target.project, target.accountLabel],
+    [target.sessionId, target.project, target.accountLabel, target.exactAccount],
   );
 
   /** Attach the background session the pending refusal names; the reply stays in the box. */

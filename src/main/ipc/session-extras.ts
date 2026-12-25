@@ -32,6 +32,7 @@ export const registerSessionExtrasIpc = (): void => {
       // The resume path embeds it in launch commands (see isSafeLaunchPath).
       project: project && isSafeLaunchPath(project) ? project : undefined,
       accountLabel: str(t.accountLabel),
+      exactAccount: t.exactAccount === true,
       // The state the person confirmed (a confirmKey), never a bare `true`.
       confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,

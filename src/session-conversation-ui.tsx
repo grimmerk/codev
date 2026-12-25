@@ -29,8 +29,10 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import type { OpenQuestion } from './cli/open-questions';
 import { countUse } from './count-use';
-import { OpenQuestions } from './open-questions/OpenQuestions';
+import { wentOn } from './decide/decide-queue';
+import { OpenQuestions, quotesByKey } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
 import { isCovered, QuoteLayer } from './quote-reply/QuoteLayer';
@@ -56,7 +58,7 @@ import {
   trimOldest,
 } from './session-panel/panel-view';
 import { readPanelSetting } from './session-panel/panel-layout';
-import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -68,6 +70,8 @@ export interface ConversationTarget {
   sessionId: string;
   project: string;
   accountLabel?: string;
+  /** The account is meant: a session with the same id in another one is not this session. */
+  exactAccount?: boolean;
   title?: string;
   /**
    * Not running, and its transcript is gone from every account and from the
@@ -83,6 +87,26 @@ export interface ConversationTarget {
   jumpTo?: JumpTo;
   /** A background session with no viewer (IdentityTarget.background): wording only. */
   background?: boolean;
+}
+
+/** What decide mode gives the conversation on its card (src/decide). */
+export interface DecidingHost {
+  /** What the session waits for, for when the transcript shows nothing more exact; null: nothing that can be quoted. */
+  question: OpenQuestion | null;
+  /** When it asked, epoch ms; 0: unknown. */
+  since: number;
+  /** The session does not wait for this any more: a sentence, or null. */
+  over: string | null;
+  /** No reply from here: why. */
+  closed?: string;
+  /** A key or a click since the card came. A ↩ without one was meant for the card before. */
+  isTouched: () => boolean;
+  /** The reply is on its way. */
+  onSending: () => void;
+  /** ↩ was pressed, and it is being looked at whether the session went on. */
+  onChecking: (on: boolean) => void;
+  /** The card went away meanwhile, and the reply was not sent: why. */
+  onHeld: (why: string) => void;
 }
 
 /** What the side panel gives the conversation it shows (src/session-panel). */
@@ -109,6 +133,8 @@ export interface ConversationPanelHost {
   scrollerRef: MutableRefObject<HTMLDivElement | null>;
   /** Where ⌘O was read when it handed over to the panel; taken once. */
   placeRef: MutableRefObject<ReadingPlace | null>;
+  /** The host is a card of decide mode, not the side panel. */
+  deciding?: DecidingHost;
 }
 
 /** The open ⌘O view, for the key that moves it to the side panel. */
@@ -129,8 +155,9 @@ const MAX_JUMP_PAGES = 400;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
 const POLL_MS = 1500;
-/** A double ↩ is over by then. */
-const SECOND_PRESS_MS = 600;
+const AT_PROMPT = 'It waits at a prompt: answer that in its terminal';
+/** A question that just came on screen is not answered by a key that was on its way. A double ↩ is over by then. */
+const READ_FIRST_MS = 600;
 /** While new messages arrive, the memory list is asked for again at most this often. */
 const MEMORY_REFRESH_MS = 20_000;
 
@@ -505,6 +532,8 @@ export const SessionConversation: FC<{
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const findRef = useRef<HTMLInputElement | null>(null);
   const cursor = useRef({ start: 0, end: 0 });
+  /** The end of the transcript when the view opened. */
+  const openedEnd = useRef<number | null>(null);
   const stickToBottom = useRef(true);
   /** Where it stayed, at the end then, because text was selected; the scrollTop. */
   const heldAt = useRef<number | null>(null);
@@ -606,6 +635,7 @@ export const SessionConversation: FC<{
       setResults(got.page.results);
       setAtStart(got.page.atStart);
       cursor.current = { start: got.page.start, end: got.page.end };
+      openedEnd.current ??= got.page.end;
       stickToBottom.current = true;
       if (got.page.model) panelRef.current?.onModel(got.page.model);
       setNewBelow(0);
@@ -783,6 +813,10 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
+  /** Decide mode: why no reply goes out from this card. Claude Code's own word on a prompt counts, also with the hooks off. */
+  const closed = panel?.deciding && (panel.deciding.closed ?? (turn.state === 'waiting' ? AT_PROMPT : undefined));
+  const closedRef = useRef(closed);
+  closedRef.current = closed;
   // What it asked since the last message: read again when the user wrote or a
   // turn ended, and not for each step of a running turn. The next turn can
   // follow at once, so an ended one shows by its own line, not by `running`.
@@ -793,6 +827,7 @@ export const SessionConversation: FC<{
   const { questions, answered } = useOpenQuestions(
     path && !fromArchive && !target.expired ? path : null,
     `${lastSaid((i) => i.kind === 'user' || i.kind === 'turn')} ${running ? '' : lastSaid(isReply)}`,
+    panel?.deciding?.question,
   );
   const [unfolded, setUnfolded] = useState(readUnfolded);
   const foldQuestions = () => {
@@ -801,8 +836,9 @@ export const SessionConversation: FC<{
   };
   /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
   const quote = (quotes: string[], own = true) =>
-    replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
-  const listShown = unfolded && questions.length > 0;
+    !closedRef.current && replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+  const isDeciding = !!panel?.deciding;
+  const listShown = !isDeciding && unfolded && questions.length > 0;
   useEffect(() => {
     if (listShown) countUse('questions.list');
   }, [listShown]);
@@ -965,7 +1001,7 @@ export const SessionConversation: FC<{
 
   // What was typed while the reply was on its way stays (textAfterSent).
   const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
-    if (result?.ok) countUse(inPanel ? 'reply.panel' : 'reply.conversation');
+    if (result?.ok) countUse(isDeciding ? 'reply.decide' : inPanel ? 'reply.panel' : 'reply.conversation');
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     // Someone selecting the next words to quote keeps the selection and the
@@ -988,21 +1024,79 @@ export const SessionConversation: FC<{
     const at = document.activeElement;
     const layer = at?.closest('[role="dialog"], [role="menu"], [data-command-palette]');
     if (layer && !layer.contains(replyRef.current)) return;
-    if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
+    if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel], [data-decide]')) return;
     replyRef.current?.focus();
+  };
+  // Decide mode: why ↩ asks before it sends, what a yes does, and since when that is on screen.
+  const [asksFirst, setAsksFirst] = useState<{ why: string; go: () => void; at: number } | null>(null);
+  const checking = useRef(false);
+  /** Counts the looks; Cancel, Esc and an edit end the one under way. */
+  const attempt = useRef(0);
+  const [isChecking, setIsChecking] = useState(false);
+  /** Look once more whether the session went on; then `go`, or say why not. */
+  const lookThen = (deciding: DecidingHost, go: () => void) => {
+    if (checking.current || closedRef.current) return;
+    checking.current = true;
+    const mine = ++attempt.current;
+    setIsChecking(true);
+    deciding.onChecking(true);
+    // The polls can be behind: a hidden window does not read.
+    const look = path
+      ? Promise.all([
+          window.electronAPI.transcriptTail(path, cursor.current.end, PANEL_MAX_GAP),
+          window.electronAPI.sessionTurn(target.sessionId, path),
+        ]).catch((): null => null)
+      : null;
+    void Promise.race([look, new Promise<null>((done) => setTimeout(() => done(null), 2000))]).then((seen) => {
+      checking.current = false;
+      setIsChecking(false);
+      deciding.onChecking(false);
+      if (attempt.current !== mine) return;
+      const [tail, now] = seen ?? [null, null];
+      if (now?.state === 'waiting') {
+        setTurn(now); // which closes the box
+        if (!alive.current) deciding.onHeld(AT_PROMPT);
+        return;
+      }
+      const why =
+        wentOn([...items, ...(tail?.items ?? [])], { since: deciding.since, end: openedEnd.current }) ??
+        (tail?.gap || tail?.reset ? 'It has gone on since this card opened.' : deciding.over) ??
+        (tail ? null : 'CodeV could not look whether it has gone on meanwhile.');
+      if (!alive.current) deciding.onHeld(why ?? 'the view was closed');
+      else if (why) setAsksFirst({ why, go, at: Date.now() });
+      else go();
+    });
+  };
+  const sendNow = () => {
+    setAsksFirst(null);
+    if (closedRef.current) return;
+    panelRef.current?.onReplyEdited();
+    void sender.send(reply).then(afterSend(reply));
+    panelRef.current?.deciding?.onSending();
   };
   const send = () => {
     // In the panel a blank or repeated Enter must not read as an answer.
     if (target.expired || !reply.trim() || sending || files.saving) return;
-    panelRef.current?.onReplyEdited();
-    void sender.send(reply).then(afterSend(reply));
+    const deciding = panelRef.current?.deciding;
+    if (!deciding) return sendNow();
+    if (!asksFirst) return lookThen(deciding, sendNow);
+    // A second ↩ pressed before the question could be read is not its answer.
+    if (Date.now() - asksFirst.at > READ_FIRST_MS) asksFirst.go();
   };
-  const confirmPending = () => {
-    if (files.saving) return;
+  const confirmNow = () => {
+    setAsksFirst(null);
+    if (closedRef.current) return;
     // Attaching sends nothing: its null is not a failed reply.
     const attaching = !!pending && isAttachVia(pending.via);
     const after = afterSend(reply);
     void sender.confirmPending(reply).then((r) => (attaching && !alive.current ? undefined : after(r)));
+    if (!attaching) panelRef.current?.deciding?.onSending();
+  };
+  const confirmPending = () => {
+    if (files.saving) return;
+    const deciding = panelRef.current?.deciding;
+    if (deciding && pending && !isAttachVia(pending.via)) lookThen(deciding, confirmNow);
+    else confirmNow();
   };
 
   // Hidden without memsaga, and for a session it recorded nothing for.
@@ -1095,16 +1189,21 @@ export const SessionConversation: FC<{
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
-        const nth = unfolded && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? questions[Number(e.key) - 1] : undefined;
+        // Esc belongs to the input method while it composes: it takes back the letters.
+        if (e.key === 'Escape' && isImeKey({ keyCode: e.keyCode, isComposing: (e.nativeEvent as KeyboardEvent).isComposing })) return;
+        const nth = (unfolded || isDeciding) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? quotesByKey(questions, isDeciding)[Number(e.key) - 1] : undefined;
         if (nth) {
           e.preventDefault();
-          if (!reply.includes(`"${nth.quote}"`)) quoteQuestions([nth.quote]);
+          if (!reply.includes(`"${nth}"`)) quoteQuestions([nth]);
           return;
         }
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
-          if (pending) sender.cancelPending();
+          // Takes a question back, and with it a yes that is still being looked at.
+          if (asksFirst || pending) attempt.current++;
+          if (asksFirst) setAsksFirst(null);
+          else if (pending) sender.cancelPending();
           else onClose();
           return;
         }
@@ -1295,17 +1394,31 @@ export const SessionConversation: FC<{
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
 
-      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} />
+      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} deciding={isDeciding} />
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
-        {pending && (
+        {pending && !asksFirst && !closed && (
           <ReplyPendingBar
             pending={pending}
-            sending={sending || files.saving}
+            sending={sending || isChecking || files.saving}
             onConfirm={confirmPending}
-            onCancel={sender.cancelPending}
+            onCancel={() => {
+              attempt.current++;
+              sender.cancelPending();
+            }}
             onAttach={() => void sender.attachPending()}
+          />
+        )}
+        {asksFirst && !closed && (
+          <ReplyPendingBar
+            pending={{ ok: false, via: 'confirm-busy', message: asksFirst.why }}
+            sending={sending || files.saving}
+            onConfirm={asksFirst.go}
+            onCancel={() => {
+              setAsksFirst(null);
+              replyRef.current?.focus();
+            }}
           />
         )}
         {outcome && <ReplyOutcomeLine outcome={outcome} />}
@@ -1320,11 +1433,15 @@ export const SessionConversation: FC<{
             {...files.box}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
-            disabled={target.expired}
+            disabled={target.expired || !!closed}
             title={target.expired ? EXPIRED_HINT : undefined}
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
             placeholder={
-              inPanel && !target.expired
+              closed
+                ? closed
+                : isDeciding && !target.expired
+                ? 'Your answer… ↩ sends it · ⇧↩ new line · ⌘1–⌘9 quote what is asked above'
+                : inPanel && !target.expired
                 ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line'
                 : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
@@ -1332,6 +1449,8 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               keysGivenAt.current = 0;
+              attempt.current++;
+              if (checking.current) setNotice('Not sent: the text changed while CodeV looked at the session. ↩ sends it as it is now.');
               setReply(e.target.value);
               setDraftNote(noteAfterEdit(target.sessionId, reply, (e.nativeEvent as InputEvent).inputType));
               writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
@@ -1340,12 +1459,15 @@ export const SessionConversation: FC<{
               afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);
               // A confirmation was for the text as it was.
               if (pending) sender.cancelPending();
+              setAsksFirst(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
                 // Not a ↩ still held from what brought the keys here (a list, a dialog).
-                if (!e.repeat && Date.now() - keysGivenAt.current > SECOND_PRESS_MS) send();
+                if (e.repeat) return;
+                if (reply.trim() && panel?.deciding && !panel.deciding.isTouched()) setNotice('This text is from before. Press another key or click here, then ↩ sends it.');
+                else if (panel?.deciding || Date.now() - keysGivenAt.current > READ_FIRST_MS) send();
               } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
                 e.preventDefault();
               }
@@ -1364,13 +1486,17 @@ export const SessionConversation: FC<{
               ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
-          <button onClick={() => send()} disabled={sending || files.saving || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
-            {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
+          <button onClick={() => send()} disabled={sending || isChecking || files.saving || !reply.trim() || target.expired || !!closed} style={{ ...navButton, padding: '6px 12px' }}>
+            {sending || isChecking ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
+            : closed
+              ? 'What was typed here before is kept.'
+            : isDeciding
+              ? `${target.background ? BACKGROUND_REPLY_HINT : 'Typed into the session’s terminal, as from ⌘O.'} The next card comes at once.`
             : inPanel
               ? target.background
                 ? BACKGROUND_REPLY_HINT
