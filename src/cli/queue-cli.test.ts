@@ -188,12 +188,28 @@ describe('codev queue: what is shown', () => {
   it('reads well', () => {
     expect(queueText(state, 520_000)).toBe(
       [
-        'Pause    class c, 3m 0s more · lead: a build',
-        'Runs     a · yarn · for 2m 0s (waited 6m 40s) · OVER its 1m 0s',
-        'Waits  1 b · yarn · for 5m 20s · first',
-        'Waits  2 c · yarn · for 7m 0s · paused',
+        'PAUSED  class c, 3m 0s more · lead: a build',
+        '',
+        'RUNS  for    waited  who  program  class',
+        '      2m 0s  6m 40s  a    yarn     a      OVER its --max of 1m 0s',
+        '',
+        'WAITS  for     who  program  class',
+        '    1  5m 20s  b    yarn     b      first',
+        '    2  7m 0s   c    yarn     c      paused by lead',
       ].join('\n'),
     );
+    // A name in Chinese takes two columns per character.
+    const [, first, second] = queueText(
+      {
+        ...state,
+        running: [],
+        holds: [],
+        waiting: [ticket('結帳', {}), ticket('shop', { waitsSince: 1 })],
+      },
+      60_000,
+    ).split('\n');
+    expect(first).toBe('    1  1m 0s  結帳  yarn     結帳');
+    expect(second).toBe('    2  1m 0s  shop  yarn     shop');
     expect(
       queueText({ ...state, running: [], waiting: [], holds: [] }, 1),
     ).toBe('Nothing runs, nothing waits.');

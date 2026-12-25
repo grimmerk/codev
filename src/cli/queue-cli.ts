@@ -247,42 +247,90 @@ export const queueJson = (s: QueueState, now: number) => {
   };
 };
 
+/** Columns a terminal uses: Chinese, Japanese and Korean characters and emoji take two. */
+const width = (s: string): number =>
+  Array.from(s).reduce(
+    (n, c) =>
+      n +
+      (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/u.test(
+        c,
+      )
+        ? 2
+        : 1),
+    0,
+  );
+
+/** Rows as columns, two spaces apart; the last cell of a row is not padded. Pure. */
+const table = (rows: readonly string[][]): string[] => {
+  const widths = rows[0].map((_, i) =>
+    Math.max(...rows.map((r) => width(r[i]))),
+  );
+  return rows.map((r) =>
+    r
+      .map((cell, i) => cell + ' '.repeat(widths[i] - width(cell) + 2))
+      .join('')
+      .trimEnd(),
+  );
+};
+
 /** `codev queue --pretty`. Pure. */
 export const queueText = (s: QueueState, now: number): string => {
-  const what = (t: Ticket) =>
-    `${t.name} · ${t.program}${t.class === t.name ? '' : ` · ${t.class}`}`;
-  const lines: string[] = [];
-  for (const h of s.holds) {
-    const whom = h.class ? `class ${h.class}` : 'nothing new starts';
-    lines.push(
-      `Pause    ${whom}, ${formatDuration(h.until - now)} more · ${h.name}${h.reason ? `: ${h.reason}` : ''}`,
+  const about = (t: Ticket) => [t.name, t.program, t.class];
+  const blocks: string[][] = [];
+  if (s.holds.length)
+    blocks.push(
+      s.holds.map(
+        (h) =>
+          `PAUSED  ${h.class ? `class ${h.class}` : 'nothing new starts'}, ${formatDuration(h.until - now)} more · ${h.name}${h.reason ? `: ${h.reason}` : ''}`,
+      ),
     );
+  if (s.running.length || s.unknown) {
+    const rows = s.running.map((t) => {
+      const ran = now - t.runsSince;
+      const notes = [
+        ...(t.maxMs && ran > t.maxMs
+          ? [`OVER its --max of ${formatDuration(t.maxMs)}`]
+          : []),
+        ...(t.orphan
+          ? [`its codev was killed, process ${t.commandPid} goes on`]
+          : []),
+      ];
+      const waited = t.runsSince - t.waitsSince;
+      return [
+        '',
+        formatDuration(ran),
+        waited < 1000 ? '-' : formatDuration(waited),
+        ...about(t),
+        notes.join(' · '),
+      ];
+    });
+    const head = ['RUNS', 'for', 'waited', 'who', 'program', 'class', ''];
+    blocks.push([
+      ...(rows.length ? table([head, ...rows]) : ['RUNS']),
+      ...(s.unknown
+        ? [
+            `      ${s.unknown} more, about which nothing could be written (is the disk full?)`,
+          ]
+        : []),
+    ]);
   }
-  for (const t of s.running) {
-    const ran = now - t.runsSince;
-    const over =
-      t.maxMs && ran > t.maxMs ? ` · OVER its ${formatDuration(t.maxMs)}` : '';
-    const waited =
-      t.runsSince - t.waitsSince >= 1000
-        ? ` (waited ${formatDuration(t.runsSince - t.waitsSince)})`
-        : '';
-    const orphan = t.orphan
-      ? ` · its codev was killed, pid ${t.commandPid} goes on`
-      : '';
-    lines.push(
-      `Runs     ${what(t)} · for ${formatDuration(ran)}${waited}${over}${orphan}`,
+  const line = lineOf(s, now);
+  if (line.length)
+    blocks.push(
+      table([
+        ['WAITS', 'for', 'who', 'program', 'class', ''],
+        ...line.map((t, i) => [
+          String(i + 1).padStart(5),
+          formatDuration(now - t.waitsSince),
+          ...about(t),
+          t.hold ? `paused by ${t.hold.name}` : t.first ? 'first' : '',
+        ]),
+      ]),
     );
-  }
-  if (s.unknown)
-    lines.push(
-      `Runs     ${s.unknown} more, about which nothing could be written (is the disk full?)`,
-    );
-  lineOf(s, now).forEach((t, i) => {
-    lines.push(
-      `Waits ${String(i + 1).padStart(2)} ${what(t)} · for ${formatDuration(now - t.waitsSince)}${t.first ? ' · first' : ''}${t.hold ? ' · paused' : ''}`,
-    );
-  });
-  return lines.join('\n') || 'Nothing runs, nothing waits.';
+  return (
+    blocks.map((b) => b.join('\n')).join('\n\n') ||
+    'Nothing runs, nothing waits.'
+  );
 };
 
 // ---------------------------------------------------------------- install
