@@ -59,7 +59,7 @@ describe('moveDots', () => {
   it('a pulse and a blink are seen to move, with no more than four pictures a second', () => {
     const p = page();
     const stop = moveDots(p.doc, { onlyInFront: true });
-    for (const move of ['working', 'waiting']) {
+    for (const move of ['working', 'waiting', 'asking']) {
       const seen = looks(p.add(move), 5000);
       expect(seen.length).toBeGreaterThan(8);
       expect(seen.length).toBeLessThanOrEqual(20);
@@ -86,7 +86,7 @@ describe('moveDots', () => {
   it('the pill never has the focus, and moves all the same', () => {
     const p = page();
     p.set({ focus: false }, 'blur');
-    const dot = p.add('waiting');
+    const dot = p.add('asking');
     const stop = moveDots(p.doc, { onlyInFront: false });
     expect(looks(dot, 3000).length).toBeGreaterThan(5);
     stop();
@@ -119,5 +119,10 @@ describe('dotFrame', () => {
     expect(Math.min(...run('waiting'))).toBeLessThan(Math.min(...run('working')));
     expect(run('waiting').filter((o) => o === 1)).toHaveLength(2);
     expect(run('working').filter((o) => o === 1)).toHaveLength(1);
+    // The pill's keeps the depth and the period it had: 0.35, and 1.6 seconds.
+    const pill = Array.from({ length: 5 }, (_, t) => dotFrame('asking', t).opacity);
+    expect(Math.min(...pill)).toBe(0.35);
+    expect(dotFrame('asking', 5)).toEqual(dotFrame('asking', 0));
+    expect(Math.abs(5 * DOT_TICK_MS - 1600)).toBeLessThan(50);
   });
 });

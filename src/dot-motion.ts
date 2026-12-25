@@ -13,7 +13,8 @@
  * No Electron, no React: the notch pill's page uses it too.
  */
 
-export type DotMove = 'working' | 'waiting';
+/** `asking`: the dot of the notch pill, always on screen, so quieter than the one in the list. */
+export type DotMove = 'working' | 'waiting' | 'asking';
 
 /** Eight ticks are one pulse of 2.5 seconds. */
 export const DOT_TICK_MS = 312;
@@ -25,9 +26,10 @@ export interface DotFrame {
 
 const REST: DotFrame = { opacity: 1, scale: 1 };
 
-/** How a dot looks at a tick. A pulse breathes in eight steps; a blink takes four, and goes further down. */
+/** How a dot looks at a tick. A pulse breathes in eight steps; a blink takes four, and goes further down; the pill's takes five (1.6 s). */
 export const dotFrame = (move: DotMove, tick: number): DotFrame => {
   if (move === 'waiting') return { opacity: [1, 0.6, 0.2, 0.6][tick % 4], scale: 1 };
+  if (move === 'asking') return { opacity: [1, 0.72, 0.35, 0.35, 0.72][tick % 5], scale: 1 };
   const up = Math.cos((tick % 8) * (Math.PI / 4));
   return { opacity: 0.7 + 0.3 * up, scale: 0.925 + 0.075 * up };
 };
