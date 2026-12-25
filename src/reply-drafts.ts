@@ -36,6 +36,18 @@ export const createDraftStore = (max = 50): DraftStore => {
 
 export const replyDrafts = createDraftStore();
 
+/** Boxes that show a draft, for a change that did not come from them. */
+const boxes = new Set<(sessionId: string) => void>();
+
+/** For a mounted box: `reread` is called when CodeV has added to a draft. Returns the way out. */
+export const onDraftAdded = (reread: (sessionId: string) => void): (() => void) => {
+  boxes.add(reread);
+  return () => void boxes.delete(reread);
+};
+
+/** CodeV added to the draft of a session that has no box here: one that is open somewhere else shows it. */
+export const draftAdded = (sessionId: string): void => boxes.forEach((reread) => reread(sessionId));
+
 /** What the person should know about a draft that CodeV put together, shown over its box (send-to/). */
 export const draftNotes = createDraftStore();
 
