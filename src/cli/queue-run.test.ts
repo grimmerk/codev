@@ -635,6 +635,7 @@ describe('codev queue run: when something goes wrong', () => {
     running,
     waiting,
     q,
+    at,
     state,
     go,
   }) => {
@@ -643,7 +644,8 @@ describe('codev queue run: when something goes wrong', () => {
     const second = run('--name', 'two', ...HOLD);
     await waiting(1);
     const [{ waitsSince }] = state().waiting;
-    fs.rmSync(q, { recursive: true });
+    // In one step: file by file, `two` would make them again meanwhile.
+    fs.renameSync(q, at('gone'));
     // `one` cannot be known any more, so `two` runs; but it is in line, as old as before.
     expect((await running('two')).waitsSince).toBe(waitsSince);
     go();
