@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { createDraftStore, draftNotes, noteAfterEdit } from './reply-drafts';
+import { createDraftStore, draftAdded, draftNotes, noteAfterEdit, onDraftAdded } from './reply-drafts';
+
+describe('draftAdded', () => {
+  it('tells the boxes that are open, and no longer one that is gone', () => {
+    const told: string[] = [];
+    const [a, b] = [onDraftAdded((id) => told.push(`a ${id}`)), onDraftAdded((id) => told.push(`b ${id}`))];
+    draftAdded('x');
+    a();
+    draftAdded('y');
+    b();
+    draftAdded('z');
+    expect(told).toEqual(['a x', 'b x', 'b y']);
+  });
+});
 
 describe('noteAfterEdit', () => {
   it('forgets the note with new words in an empty box, not when undo brings the old ones back', () => {

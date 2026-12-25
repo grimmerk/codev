@@ -254,8 +254,21 @@ const PART_CHARS = 400;
 /** Typed text of more parts than this is one paste: nobody typed that. */
 const MAX_PARTS = 60;
 
+/**
+ * Where typed text is cut besides: before the last letter of `.png` and the
+ * other kinds of pictures at the end of a word.
+ *
+ * Claude Code looks for the paths of pictures in each paste, for files dropped
+ * on the terminal. With one on a line of its own the paste is handled later,
+ * and an Enter that comes 150 ms after it is lost: the reply stays in the
+ * terminal's box (measured with 2.1.358 on a busy Mac, 2026-12-25). In two
+ * pastes it is text like any other, and Claude opens the file.
+ */
+const PICTURE_END = /\.(?:pn|jpe?|gi|web)(?=[gfp]["']?(?:\s|$))/gi;
+
 /** Typed text in pieces that are recorded as typed. */
 const typedParts = (text: string): string[] => {
+  const cuts = new Set(Array.from(text.matchAll(PICTURE_END), (m) => m.index + m[0].length));
   const parts: string[] = [];
   let part = '';
   let ends = 0;
@@ -264,8 +277,10 @@ const typedParts = (text: string): string[] => {
     part = '';
     ends = 0;
   };
+  let at = 0;
   for (const ch of text) {
-    if (part.length + ch.length > PART_CHARS) flush();
+    if (part.length + ch.length > PART_CHARS || cuts.has(at)) flush();
+    at += ch.length;
     part += ch;
     if (ch === '\n' && ++ends === PART_LINE_ENDS) flush();
   }

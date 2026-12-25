@@ -11,15 +11,30 @@ import { addQuotes, behindSent, editBetween, nextAnswer, withQuotes } from './qu
 /** Longer than this nothing is quoted: the box takes seconds for a whole conversation. */
 export const MAX_QUOTE_CHARS = 4000;
 
+/** `text` in place of what is selected in the box, which has the keys. */
+const typeInto = (box: HTMLTextAreaElement, text: string): void => {
+  // Deprecated and without a successor: nothing else writes to the undo history.
+  if (document.activeElement === box && document.execCommand('insertText', false, text)) return;
+  box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
+/**
+ * Words at the cursor, as one step of undo that touches nothing beside them.
+ * Something that arrives a moment later must not take the keys from where they
+ * are now: then the box only gets the words, and its undo ends there.
+ */
+export const insertAtCursor = (box: HTMLTextAreaElement, words: string): void => {
+  typeInto(box, words);
+  // On with the next word, behind the space that was there already.
+  if (!words.endsWith(' ')) box.setSelectionRange(box.selectionEnd + 1, box.selectionEnd + 1);
+};
+
 export const replaceText = (box: HTMLTextAreaElement, text: string, caret: number): void => {
   const { start, end, insert } = editBetween(box.value, text);
   box.focus();
   box.setSelectionRange(start, end);
-  // Deprecated and without a successor: nothing else writes to the undo history.
-  if (!document.execCommand('insertText', false, insert)) {
-    box.setRangeText(insert, start, end);
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  typeInto(box, insert);
   box.setSelectionRange(caret, caret);
   // Once the box has its new height: a cursor at the end is in sight.
   setTimeout(() => {

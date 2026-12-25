@@ -36,7 +36,8 @@ import { isQuoting } from './quote-reply/quote-draft';
 import { isCovered, QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { draftNotes, noteAfterEdit, replyDrafts, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
@@ -488,10 +489,12 @@ export const SessionConversation: FC<{
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
+  useEffect(() => onDraftAdded((id) => id === target.sessionId && setReply(replyDrafts.get(id))), [target.sessionId]);
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
   const { sending, pending, outcome } = sender;
+  const files = useReplyFiles(target.sessionId, sender.failed);
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
   const [memory, setMemory] = useState<MemoryChangesResult | null>(null);
@@ -990,11 +993,12 @@ export const SessionConversation: FC<{
   };
   const send = () => {
     // In the panel a blank or repeated Enter must not read as an answer.
-    if (target.expired || !reply.trim() || sending) return;
+    if (target.expired || !reply.trim() || sending || files.saving) return;
     panelRef.current?.onReplyEdited();
     void sender.send(reply).then(afterSend(reply));
   };
   const confirmPending = () => {
+    if (files.saving) return;
     // Attaching sends nothing: its null is not a failed reply.
     const attaching = !!pending && isAttachVia(pending.via);
     const after = afterSend(reply);
@@ -1298,7 +1302,7 @@ export const SessionConversation: FC<{
         {pending && (
           <ReplyPendingBar
             pending={pending}
-            sending={sending}
+            sending={sending || files.saving}
             onConfirm={confirmPending}
             onCancel={sender.cancelPending}
             onAttach={() => void sender.attachPending()}
@@ -1313,8 +1317,7 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
-            onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
-            onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
+            {...files.box}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
@@ -1361,7 +1364,7 @@ export const SessionConversation: FC<{
               ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
-          <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
+          <button onClick={() => send()} disabled={sending || files.saving || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
             {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>

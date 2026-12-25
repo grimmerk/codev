@@ -130,6 +130,21 @@ describe('createWrittenStore', () => {
     expect(s.get('a')).toEqual({ text: '', foreign: [] });
   });
 
+  it('takes no words of CodeV\'s for a paste, and leaves a paste around them one', () => {
+    const s = createWrittenStore();
+    const paths = `Image: /a/${'x'.repeat(250)}.png Image: /b/${'y'.repeat(250)}.png `;
+    s.note('a', 'see ');
+    s.own('a', 'see ', `see ${paths}`);
+    s.note('a', `see ${paths}`, 'insertText');
+    expect(s.foreignIn('a', `see ${paths}`)).toEqual([]);
+    // Nothing is known about another text.
+    s.own('a', 'other', `other ${paths}`);
+    expect(s.foreignIn('a', `other ${paths}`)).toBeUndefined();
+    s.note('b', LOG);
+    s.own('b', LOG, `${LOG.slice(0, 5)}${paths}${LOG.slice(5)}`);
+    expect(s.foreignIn('b', `${LOG.slice(0, 5)}${paths}${LOG.slice(5)}`)).toEqual([[0, LOG.length + paths.length]]);
+  });
+
   it('CodeV\'s own insertion is known before the box reports it', () => {
     const s = createWrittenStore();
     const quote = `"${LOG}" `;

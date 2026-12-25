@@ -103,6 +103,20 @@ describe('pasteParts', () => {
     }
   });
 
+  it('never pastes the path of a picture whole: Claude Code would take it for a dropped file, and lose the Enter', () => {
+    expect(pasteParts('Image: /a/b.png look', [])).toEqual(['Image: /a/b.pn', 'g look']);
+    expect(pasteParts('see\n/a/b.JPEG\n"/a/c.webp"', [])).toEqual(['see\n/a/b.JPE', 'G\n"/a/c.web', 'p"']);
+    // Not a path's end: nothing to cut.
+    expect(pasteParts('the .png files, a.pngx and .giff', [])).toEqual(['the .pn', 'g files, a.pngx and .giff']);
+    const path = '/Users/me/Desktop/a shot.png';
+    for (let n = 0; n <= 820; n++) {
+      const text = `${'x'.repeat(n)}\n${path}\nImage: ${path} `;
+      const parts = pasteParts(text, []);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) expect(part).not.toMatch(/\.png["']?(?:\s|$)/);
+    }
+  });
+
   it('never cuts a character in half', () => {
     const parts = pasteParts(`x${'😀'.repeat(500)}`, []);
     expect(parts.length).toBeGreaterThan(1);

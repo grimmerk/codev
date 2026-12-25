@@ -547,6 +547,10 @@ interface IElectronAPI {
   showFeatureUse: () => Promise<boolean>;
   /** What the session asked since the user last wrote to it, oldest first; null when refused or failed. */
   openQuestions: (file: string) => Promise<import('./cli/open-questions').OpenQuestion[] | null>;
+  /** Where a pasted or dropped file is; empty when it is not a file on this Mac. */
+  pathForFile: (file: File) => string;
+  /** Save a picture from the clipboard for a reply that names it (reply-images/reply-image.ts). */
+  saveReplyImage: (bytes: Uint8Array) => Promise<import('./reply-images/reply-image').SavedImage>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,

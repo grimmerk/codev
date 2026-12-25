@@ -22,7 +22,8 @@ import {
   textAfterSent,
 } from './reply-sender';
 import { countUse } from './count-use';
-import { draftNotes, noteAfterEdit, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { writtenText } from './written-text';
@@ -56,6 +57,8 @@ export interface ReplySender {
   /** Attach the pending refusal's background session in a new tab (the reply stays in the box). */
   attachPending: () => Promise<void>;
   cancelPending: () => void;
+  /** Something about the box did not work: said where a send says it. Null takes it back. */
+  failed: (message: string | null) => void;
   /** After a send whose box has gone away: another open box showed the answer. */
   answeredElsewhere: () => boolean;
 }
@@ -215,6 +218,7 @@ export const useReplySender = (
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
+  const failed = useCallback((message: string | null) => setOutcome(message ? { ok: false, via: 'error', message } : null), []);
   return {
     sending,
     slow,
@@ -224,6 +228,7 @@ export const useReplySender = (
     confirmPending,
     attachPending,
     cancelPending,
+    failed,
     answeredElsewhere: () => elsewhereRef.current,
   };
 };
@@ -296,6 +301,8 @@ export const QuickReply: FC<{
 }> = ({ target, onClose }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
   const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
+  const files = useReplyFiles(target.sessionId, sender.failed);
+  useEffect(() => onDraftAdded((id) => id === target.sessionId && setText(replyDrafts.get(id))), [target.sessionId]);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));
@@ -321,7 +328,7 @@ export const QuickReply: FC<{
       {sender.pending && (
         <ReplyPendingBar
           pending={sender.pending}
-          sending={sender.sending}
+          sending={sender.sending || files.saving}
           onConfirm={() => void sender.confirmPending(text).then(afterSend(text))}
           onCancel={sender.cancelPending}
           onAttach={() => void sender.attachPending()}
@@ -334,8 +341,7 @@ export const QuickReply: FC<{
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
-          onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
-          onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
+          {...files.box}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
@@ -368,7 +374,7 @@ export const QuickReply: FC<{
               else onClose();
             } else if (action === 'send') {
               e.preventDefault();
-              if (e.repeat) return;
+              if (e.repeat || files.saving) return;
               void sender.send(text).then(afterSend(text));
             }
           }}
@@ -387,7 +393,7 @@ export const QuickReply: FC<{
         />
         <button
           onClick={() => void sender.send(text).then(afterSend(text))}
-          disabled={sender.sending || !text.trim()}
+          disabled={sender.sending || files.saving || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >
           {sender.sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
