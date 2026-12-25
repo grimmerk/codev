@@ -1665,7 +1665,9 @@ function SwitcherApp() {
         />
       ) : mode !== 'terminal' && (mode === 'sessions' ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 15px 0' }}>
+          {/* The chips that find no room go on a second line: with all of them on, a
+              narrow window would leave the search box no width at all. */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 8px', margin: '10px 15px 0' }}>
             {/* The box keeps one width (review P6): `by match` and
                 `save list…` sit INSIDE its right end while they apply,
                 instead of reserving width beside it — which made the
