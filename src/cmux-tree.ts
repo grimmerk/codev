@@ -35,6 +35,12 @@ export interface CmuxWorkspace {
   surfaces: CmuxSurface[];
 }
 
+/** Where a surface is, in the ids the cmux CLI takes. */
+export interface CmuxPlace {
+  workspace: string;
+  surface: string;
+}
+
 const NODE_RE = /^[\s│├└─┬┼┤┐┘┌]*(window|workspace|pane|surface) ((?:window|workspace|pane|surface):\d+)(.*)$/;
 
 /** The tty field of one surface line's tail (the text after its id). */
@@ -56,6 +62,8 @@ export const parseCmuxTree = (text: string): CmuxWorkspace[] => {
     const [, kind, id, rest] = m;
     // The id must be of the node's own kind (`surface surface:3`).
     if (!id.startsWith(`${kind}:`)) continue;
+    // No program runs in these, whatever their title says.
+    if (kind === 'surface' && /^\s*\[(browser|markdown)\]/.test(rest)) continue;
     if (kind === 'workspace') {
       out.push({ wsId: id, surfaces: [] });
     } else if (kind === 'surface' && out.length > 0) {
@@ -72,7 +80,7 @@ const devTty = (tty: string): string => (tty.startsWith('/dev/') ? tty : `/dev/$
 export const findCmuxSurfaceByTty = (
   tree: string,
   tty: string,
-): { workspace: string; surface: string } | null => {
+): CmuxPlace | null => {
   const want = devTty(tty);
   for (const ws of parseCmuxTree(tree)) {
     for (const s of ws.surfaces) {
@@ -80,4 +88,37 @@ export const findCmuxSurfaceByTty = (
     }
   }
   return null;
+};
+
+/** A tab's title is `title`, or that after the one sign Claude Code puts in front (`✳ api`). */
+const isTitled = (tabTitle: string, title: string): boolean =>
+  tabTitle === title ||
+  tabTitle.replace(/^[^\p{L}\p{N}\s]\uFE0F?\s+/u, '') === title;
+
+/**
+ * The surface a running session is in, or null: then nothing is known, and a
+ * guess would show some other session.
+ *
+ * - The tty of its process decides (`tty`, null when it is not known).
+ * - cmux knows a surface's tty only once its shell integration has reported it
+ *   (zsh and bash, cmux 0.63 and later). So a surface without one can be the
+ *   session's: its title then has to be exactly the session's, `api` and not
+ *   `api tests`, and only one surface may have it. A surface with another tty
+ *   is never it.
+ */
+export const findSessionSurface = (
+  tree: string,
+  tty: string | null,
+  title: string | undefined,
+): (CmuxPlace & { by: 'tty' | 'title' }) | null => {
+  const at = tty ? findCmuxSurfaceByTty(tree, tty) : null;
+  if (at) return { ...at, by: 'tty' };
+  const wanted = title?.trim();
+  if (!wanted) return null;
+  const titled = parseCmuxTree(tree).flatMap((ws) =>
+    ws.surfaces
+      .filter((s) => !(tty && s.tty) && isTitled(s.title, wanted))
+      .map((s) => ({ workspace: ws.wsId, surface: s.surfaceId })),
+  );
+  return titled.length === 1 ? { ...titled[0], by: 'title' } : null;
 };

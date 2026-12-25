@@ -9,10 +9,10 @@
  *   tty matches no tab, and title / cwd would raise another session's.
  *
  * Synthetic state on disk: one account whose `sessions/<pid>.json` files are
- * invented. `child_process.exec` and `execFileSync` are replaced, so no
- * osascript runs and the clipboard is never written; terminal detection is a
- * spy. The pids and paths name nothing on this machine, so even an
- * unreplaced script could match no tab.
+ * invented. `child_process.exec`, `execFile` and `execFileSync` are replaced,
+ * so no osascript runs, no IDE is opened and the clipboard is never written;
+ * terminal detection is a spy. The pids and paths name nothing on this
+ * machine, so even an unreplaced script could match no tab.
  */
 import * as fs from 'fs';
 import { createRequire } from 'module';
@@ -28,10 +28,15 @@ const hoisted = vi.hoisted(() => {
     home,
     accountDir: '',
     detectCalls: [] as number[],
+    // 'unknown' keeps the configured terminal: CodeV's own Term tab, a
+    // callback, never a real terminal app.
+    terminal: 'unknown',
     // What the mocked process read sees: the start time per pid (absent →
     // not running), and whether `ps` fails outright.
     starts: new Map<number, string>(),
     psFails: false,
+    /** The whole process list (`ps -axo pid=,ppid=,lstart=,comm=`). */
+    listing: '',
   };
 });
 
@@ -51,6 +56,10 @@ vi.mock('./cli/session-self', async (importOriginal) => {
       );
       return { processes, failed: false };
     },
+    sharedProcessListing: async () => ({
+      stdout: hoisted.listing,
+      error: null as null,
+    }),
   };
 });
 
@@ -76,9 +85,7 @@ vi.mock('./terminal-detect', async (importOriginal) => {
     ...actual,
     resolveSwitchTerminal: async (pid: number) => {
       hoisted.detectCalls.push(pid);
-      // 'unknown' keeps the configured terminal: CodeV's own Term tab, a
-      // callback, never a real terminal app.
-      return { terminal: 'unknown', src: 'ps' as const };
+      return { terminal: hoisted.terminal, src: 'ps' as const };
     },
   };
 });
@@ -92,14 +99,17 @@ import {
   openSessionListMembers,
   RESUME_OPENING_MESSAGE,
   resumeSessionWithPrompt,
+  switchToTabOf,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
+import { IDEMode } from './ide-enum';
 import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
   setSwitchKilledListener,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
+import { updateCurrentIDEMode } from './vscode-based-ide-utility';
 
 // The module object the code under test reaches with `require`.
 const childProcess = createRequire(__filename)('child_process');
@@ -112,6 +122,8 @@ const PID_VS = 930002;
 let notices: string[];
 let pbcopies: unknown[];
 let execs: string[];
+/** The arguments of each `open`: an IDE, a link to a session. */
+let opened: string[][];
 let execAnswer: (cmd: string) => string;
 let ttyAnswer: string;
 let ttyAsked: number[];
@@ -131,11 +143,14 @@ beforeEach(() => {
   fs.rmSync(hoisted.home, { recursive: true, force: true });
   fs.mkdirSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
   hoisted.detectCalls.length = 0;
+  hoisted.terminal = 'unknown';
   hoisted.starts.clear();
   hoisted.psFails = false;
+  hoisted.listing = '';
   notices = [];
   pbcopies = [];
   execs = [];
+  opened = [];
   execAnswer = () => '';
   ttyAnswer = '??';
   ttyAsked = [];
@@ -144,6 +159,13 @@ beforeEach(() => {
     pbcopies.push(args);
     return '';
   });
+  // Never answers, so what follows an opened IDE does not run either.
+  vi.spyOn(childProcess, 'execFile').mockImplementation(((
+    _file: string,
+    args: string[],
+  ) => {
+    opened.push(args);
+  }) as never);
   vi.spyOn(childProcess, 'exec').mockImplementation(((cmd: string, ...rest: unknown[]) => {
     execs.push(cmd);
     const cb = rest.find((a) => typeof a === 'function') as
@@ -190,6 +212,113 @@ describe('a switch script that finds no tab for a running session', () => {
     expect(pbcopies).toEqual([]);
     expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
     expect(notices[0]).toMatch(/cmux is running.*socket mode/);
+  });
+});
+
+describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
+  const TREE = [
+    '├── workspace workspace:1 "one"',
+    '│   └── surface surface:1 [terminal] "✳ api tests" tty=ttys011',
+    '└── workspace workspace:2 "two"',
+    '    └── surface surface:2 [terminal] "✳ api" tty=ttys012',
+  ].join('\n');
+  /** What was done to cmux, in order: its commands that show a tab, and `activate`. */
+  const shown = () =>
+    execs.flatMap((c) =>
+      c.includes('to activate')
+        ? ['activate']
+        : (/(?:select-workspace|focus-panel) .*/.exec(c) ?? []),
+    );
+  const TO_API = [
+    'select-workspace --workspace workspace:2',
+    'focus-panel --panel surface:2 --workspace workspace:2',
+    'activate',
+  ];
+  const go = async (title?: string) => {
+    await openSessionInCmux(SID, hoisted.home, true, PID, title, 'work');
+    await vi.waitFor(
+      () =>
+        expect(shown().includes('activate') || notices.length > 0).toBe(true),
+      { timeout: 10_000 },
+    );
+  };
+
+  beforeEach(() => {
+    execAnswer = (cmd) => (cmd.includes('tree --all') ? TREE : '');
+  });
+
+  it("goes to the tab with the session's tty, not to the first one whose title contains its title", async () => {
+    ttyAnswer = 'ttys012\n';
+    await go('api');
+    expect(shown()).toEqual(TO_API);
+    expect(notices).toEqual([]);
+  });
+
+  it('no tab has the tty: brings nothing forward, and says so', async () => {
+    ttyAnswer = 'ttys099\n';
+    await go('api');
+    expect(shown()).toEqual([]);
+    expect(notices).toEqual([
+      expect.stringMatching(/tab in cmux, so nothing was switched/),
+    ]);
+    // Neither the folder nor the project's name is asked for.
+    expect(execs.filter((c) => c.includes('/bin/cmux'))).toEqual([
+      expect.stringContaining('tree --all'),
+    ]);
+  });
+
+  it('cmux knows no tty: the one tab with exactly the title, or none', async () => {
+    ttyAnswer = 'ttys012\n';
+    execAnswer = (cmd) =>
+      cmd.includes('tree --all') ? TREE.replace(/ tty=\S+/g, '') : '';
+    await go('api');
+    expect(shown()).toEqual(TO_API);
+    execs = [];
+    await go('test');
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('the tty of a process that was only guessed to be this session does not count', async () => {
+    fs.rmSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(hoisted.accountDir, 'history.jsonl'),
+      JSON.stringify({
+        display: 'hello',
+        pastedContents: {},
+        timestamp: Date.now(),
+        project: hoisted.home,
+        sessionId: SID,
+      }) + '\n',
+    );
+    execAnswer = (cmd) =>
+      cmd.startsWith('ps aux')
+        ? `me ${PID} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude`
+        : cmd.startsWith('lsof')
+          ? `n${hoisted.home}`
+          : cmd.includes('tree --all')
+            ? TREE
+            : '';
+    invalidateSessionCache();
+    expect((await detectActiveSessions()).activeMap.get(SID)).toBe(PID);
+    execs = [];
+    ttyAnswer = 'ttys011\n';
+    await go('no such tab');
+    invalidateSessionCache();
+    expect(ttyAsked).toEqual([]);
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('a `claude attach` viewer or a Codex tab is found by its tty too (#238)', async () => {
+    hoisted.terminal = 'cmux';
+    ttyAnswer = 'ttys012\n';
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('switched');
+    expect(shown()).toEqual(TO_API);
+    execs = [];
+    ttyAnswer = 'ttys099\n';
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+    expect(shown()).toEqual([]);
   });
 });
 
@@ -424,6 +553,38 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
     notices = [];
     await expect(openSession(stopped(), hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work')).rejects.toThrow();
     expect(notices).toEqual(['Opening in Rex…', expect.stringMatching(/Rex could not open a tab: Rex is not installed/)]);
+  });
+});
+
+describe('a running session of the Claude Code extension', () => {
+  it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
+    // The entrypoint of its registration: known once sessions were looked at.
+    invalidateSessionCache();
+    await detectActiveSessions();
+    /** `↩` on the session, with its process under this app as `ps` lists it. */
+    const go = async (settings: IDEMode, app: string) => {
+      const main = `/Applications/${app}.app/Contents`;
+      const rows = [
+        `500 1 ${START} ${main}/MacOS/${app}`,
+        `501 500 ${START} ${main}/Frameworks/Helper.app/Contents/MacOS/Helper`,
+        `${PID_VS} 501 ${START} /u/extensions/claude-code/native-binary/claude`,
+      ];
+      hoisted.listing = app ? rows.join('\n') : '';
+      updateCurrentIDEMode(settings);
+      opened = [];
+      await openSession(VS, '/w/api', true, PID_VS, 'iterm2', 'tab');
+      return opened;
+    };
+    // By the lock files no IDE has the project open, so this only brings the
+    // window forward: the IDE restores its tabs itself.
+    const code = [['-b', 'com.microsoft.VSCode', '/w/api']];
+    const cursor = [['-b', 'com.todesktop.230313mzl4w4u92', '/w/api']];
+    expect(await go(IDEMode.Cursor, 'Visual Studio Code')).toEqual(code);
+    expect(await go(IDEMode.VSCode, 'Cursor')).toEqual(cursor);
+    // `ps` gave no answer: the one of Settings.
+    expect(await go(IDEMode.Cursor, '')).toEqual(cursor);
+    updateCurrentIDEMode(IDEMode.VSCode);
+    invalidateSessionCache();
   });
 });
 

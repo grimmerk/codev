@@ -319,7 +319,7 @@ flowchart TB
   TITLE1["cwd / tab-title guess<br/>title → tty → nothing raised"]
   KEYS["terminal-switch.ts builds the AppleScript<br/>tty: ps -o tty= vs tty of session / tab<br/>title: the /rename title vs name of session / custom title of tab<br/>no title → tty only"]
   GH["Ghostty<br/>tty and title in pid order → cwd → not found: banner, nothing copied<br/>tty needs a Ghostty tip build (ghostty 11922, issue 63)"]
-  CM["cmux<br/>cmux tree --all: title → surface tty → cwd → project name"]
+  CM["cmux<br/>cmux tree --all: surface tty → one exact title (tty not known) → banner"]
   RX["Rex<br/>REX_BLOCK of the process: that pane, or a banner"]
   VS["VS Code — registration says claude-vscode<br/>focus the window, then the URI handler"]
   CV["CodeV<br/>switch to the Term tab"]
@@ -615,7 +615,7 @@ Session-related settings are only visible when in Sessions mode (fixes popup int
 |----------|--------|--------|--------|----------------|
 | iTerm2 ✅ | `ps` + `lsof` + tty | Exact pid: TTY match → title fallback; guessed pid: title → TTY (PR #152) | AppleScript: new tab/window + execute | No restriction |
 | Ghostty ✅ | `ps` + parent tree | Tip build: TTY and title in pid-provenance order → cwd fallback. Stable 1.3.x: title → cwd | AppleScript: `new tab`/`new window` with `surface configuration` | No restriction |
-| cmux ✅ | `ps` + `lsof` | Title match → surface TTY → cwd fallback → project name fallback (surface-level) | `cmux new-workspace --cwd --command` | Requires socket `automation`/`allowAll` |
+| cmux ✅ | `ps` + `lsof` | Surface TTY → for a surface whose TTY cmux does not know, one exact title → banner, no guess (surface-level) | `cmux new-workspace --cwd --command` | Requires socket `automation`/`allowAll` |
 | Terminal.app ✅ | `ps` + tty | Same order rule as iTerm2 | AppleScript: new tab/window + execute | No restriction |
 | Rex ✅ | `ps` + parent tree (its server owns the terminals) | The pane in the process's `REX_BLOCK`, nothing else | Rex's CLI: new tab, then the command typed into it | Going to a tab needs Rex's *Remote Control* setting, unless Rex shows one session with one tab |
 | Custom | — | — | User command template / clipboard | — |
@@ -676,7 +676,7 @@ Cross-reference: match PID TTY against terminal tab TTYs (iTerm2: `tty of sessio
 | `claude` or `claude -r` (picker), `/rename`'d but not yet exited | Yes (but detection wrong without cross-ref) | Cross-reference fixes detection ✓ → Title match ✓ | Detection wrong → may click wrong item |
 | `claude` or `claude -r` (picker), never `/rename`'d | No | **Unsolvable** | cwd fallback ✗ |
 
-**Key difference**: iTerm2 and Terminal.app have TTY matching — first when the pid is exact, as the fallback when it was guessed (see "Switch matching order" under iTerm2 integration) — so when detection has the correct PID they can switch correctly even without a custom title (e.g., `claude -r <uuid>` without `/rename`). Ghostty has the same TTY matching on tip builds (#63); stable Ghostty (1.3.1 and earlier) lacks a per-terminal TTY, so there a session without a custom title in a shared cwd still falls back to cwd matching and may switch to the wrong tab. cmux also lacks native TTY in AppleScript, but compensates via its `tree --all` CLI which exposes per-surface TTY for cross-reference.
+**Key difference**: iTerm2 and Terminal.app have TTY matching — first when the pid is exact, as the fallback when it was guessed (see "Switch matching order" under iTerm2 integration) — so when detection has the correct PID they can switch correctly even without a custom title (e.g., `claude -r <uuid>` without `/rename`). Ghostty has the same TTY matching on tip builds (#63); stable Ghostty (1.3.1 and earlier) lacks a per-terminal TTY, so there a session without a custom title in a shared cwd still falls back to cwd matching and may switch to the wrong tab. cmux also lacks native TTY in AppleScript, but its `tree --all` CLI exposes a per-surface TTY (v0.63+); since 2026-12 the switch goes by that first and has no cwd fallback, so the last column holds for stable Ghostty only.
 
 **Detection with `sessions/` (v1.0.44+)**: every case is resolved by the registration's own sessionId — against history.jsonl, or, for an id history does not list yet, by a row built from the registration (#149). The "unsolvable" case (no `/rename` + same cwd) is limited to old Claude Code without `sessions/`.
 
@@ -744,12 +744,15 @@ cmux CLI communicates via Unix socket (`/tmp/cmux.sock`). By default, only proce
 
 **Recommended:** Ask user to set `automation` or `allowAll` mode in cmux Settings. Security impact is minimal — only local processes on the same machine can connect.
 
-**Switch strategy for cmux (two-layer, surface-level):**
+**Switch strategy for cmux (surface-level; `findSessionSurface` in `src/cmux-tree.ts`):**
 1. Single `cmux tree --all` call → parse workspace→surface structure
-2. **Layer 1 — Title match**: match `/rename` custom title against surface titles in tree output
-3. **Layer 2 — CWD fallback**: parallel `sidebar-state` queries for cwd/focused_cwd, then project name match in surface titles
+2. **TTY match**: the tty of the session's process against each surface's `tty=`. Not for a guessed pid, whose tty can be another session's
+3. **One exact title**, only for a surface whose tty is not known: cmux learns it from its shell integration (zsh, bash; v0.63+), so an older cmux and some tabs have none. The surface's title must be the session's title and nothing more (the sign Claude Code puts in front, `✳`, aside), and only one surface may have it. A surface with another tty never counts
 4. Switch: `select-workspace` first (must be active), then `focus-panel --panel surface:N` to switch tab
-5. If socket access denied, or cmux is not running (`tree --all` prints nothing): a banner says cmux did not answer and to check that it runs and that its socket mode allows automation (`CMUX_NO_ANSWER_MESSAGE`). No resume command is copied: the session may still be running, and a second process must not write its transcript.
+5. **Not found** — nothing is brought forward, and the same banner as in the other terminals says so (`noteSwitchMissed`)
+6. If socket access denied, or cmux is not running (`tree --all` prints nothing): a banner says cmux did not answer and to check that it runs and that its socket mode allows automation (`CMUX_NO_ANSWER_MESSAGE`). No resume command is copied: the session may still be running, and a second process must not write its transcript.
+
+Until 1.0.105 the title came first, and the first surface that *contained* it was taken: `↩` on a session `api` could open the tab `api tests` although the tty of the right one was in the same tree. With no match it went on to the folder (`sidebar-state`) and to the project's name in a title, which find some tab of that folder, not this session's (#245). A `claude attach` viewer and a Codex TUI in cmux are found by their tty and nothing else (`switchToTabOf`, #238).
 
 **Key discovery:** `focus-panel` silently no-ops on non-active workspaces — must `select-workspace` first to make the workspace active, then `focus-panel` to switch the tab within it.
 
@@ -821,7 +824,7 @@ A server is never started for a switch or a reply (`--autostart=false`). Not don
 - Open/resume in iTerm2, Ghostty, or cmux
 - iTerm2: three-layer switch (title → TTY → fallback)
 - Ghostty: two-layer switch (title → cwd fallback) — superseded in 2026-10 by tty matching on Ghostty tip builds (#63)
-- cmux: two-layer switch (title → cwd fallback, surface-level)
+- cmux: two-layer switch (title → cwd fallback, surface-level) — superseded in 2026-12 by tty matching (see cmux Integration Details)
 - Default Tab, Launch Terminal, Launch Mode, Session Preview settings
 - 1.5-3 line layout with color-coded elements
 - Non-blocking SWR loading with stable active state via `useRef`
@@ -1017,7 +1020,7 @@ Any failure in the timing code is swallowed and the switch runs as before.
 | `listings` | Since 1.0.100. The process listings that terminal detection ran since the app started, as the counters stood when this record was built: `{ "n": …, "failed": …, "last": … }`. `n` is the listings attempted (badges and switches together; the cross-reference too, before it was removed), `failed` how many of them gave no usable listing, and `last` the latest failure, `{ "reason": …, "ms": …, "path": … }`, or `null` when there has been none. `reason` is `timeout`, `error <code or signal>`, `error unknown` (an error with neither a code nor a signal) or `empty`; `ms` is how long that listing ran, from the call to its callback, in whole ms (a `timeout` that ran much longer than its 2 s or 10 s is the main process's event loop having been blocked, not a slow `ps`); `path` is who asked: `badge` or `switch` (`crossref` in records written before the cross-reference was removed). The figures describe the app run, not this switch: a record whose `detectSrc` is `cache` still carries them. Read from memory, with no spawn and no disk access. A line without the field was written before 1.0.100. |
 | `tool` | What ran the switch: `osascript`, `cmux-cli`, `open` (VS Code, Claude Desktop) or `pty` (the embedded terminal). |
 | `untimed` | True when no command was started and awaited, so there is no exit to time to: `ms.run`, `ms.main` and `ms.total` are `null`; `ms.returned` and the earlier steps are kept. That is the whole rule. In practice it is mostly the paths with tool `open` or `pty`, which hand the switch over and return at once (VS Code, for one, then waits 500 ms before its own command). It is also a terminal launch that failed before its command started, for example when the script file could not be written; such a record is `untimed` with tool `osascript` and `ok` false. The log exists to measure terminal switching; these records are there to be counted, not timed. |
-| `branch` | Which key found the tab: `tty`, `title`, `cwd`, `project-name` (cmux), `none` (the script ran and matched nothing); for a resume `new-tab`, `new-window` or `new-workspace`; `deep-link`, `embedded`. `null` means unknown, for example a script that failed. |
+| `branch` | Which key found the tab: `tty`, `title`, `cwd`, `project-name` (cmux, until 1.0.105), `none` (the script ran and matched nothing); for a resume `new-tab`, `new-window` or `new-workspace`; `deep-link`, `embedded`. `null` means unknown, for example a script that failed. |
 | `order`, `hasTitle` | Which key the script tried first (`tty-first` or `title-first`), and whether it had a title block at all. |
 | `killed` | True when the command exited only because its timeout killed it (10 s for the Ghostty switch, 5 s otherwise) (`error.killed` in the callback). `ms.run`, `ms.main` and `ms.total` are then real waits and stay numeric, but they are not the time of a switch; `top` is recorded as for a slow switch. **Only the `osascript` paths that run with a timeout set it**: the resume launches of iTerm2, Ghostty and Terminal.app, and the Ghostty and Terminal.app switches. The iTerm2 switch runs without a timeout (a hang there ends as `timedOut`). **The cmux switch and the cmux resume never set it**, so `killed: false` on a cmux record does not mean its command was not killed; a cmux resume whose launch command was killed shows as `ok` false with a `ms.run` of about 5 s or more. The other fields of a killed record depend on the path: `branch` is `null` for a killed switch (the script printed nothing), but a killed resume keeps the `new-tab` or `new-window` it was asked for. The summary leaves a killed record out of its percentiles because of `killed` itself, not because of `ok` or `branch`. |
 | `ok`, `timedOut` | `ok` is false when the launch was rejected, and on a record with `killed` true (the writer sets it so, also when `openSession` had already returned successfully, as it does on a switch to a running session). `timedOut` is true when the command had not reported an exit after 15 s. The record then says only what was measured: `ms.run`, `ms.main` and `ms.total` are `null` (15 s is when the record was closed, not how long anything took), the earlier steps and `ms.returned` are kept, and `top` is recorded as for a slow switch. |

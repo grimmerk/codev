@@ -25,7 +25,8 @@ export interface RenderedHook<P, R> {
   unmount: () => Promise<void>;
 }
 
-const fakeContainer = () => {
+/** What `createRoot` needs, for components that render no element. */
+export const fakeContainer = (): Element => {
   const node: Record<string, unknown> = {
     nodeType: 1,
     nodeName: 'DIV',

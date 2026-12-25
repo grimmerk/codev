@@ -258,11 +258,19 @@ async function deleteVSCodeBasedIDEEntry(
   }
 }
 
-/** Get bundle ID for the current IDE (VS Code or Cursor) */
-export const getCurrentIDEBundleId = (): string => {
-  return currentIDEMode === IDEMode.VSCode
-    ? 'com.microsoft.VSCode'
-    : 'com.todesktop.230313mzl4w4u92';
+/** The IDE of Settings → General → IDE. */
+export const getCurrentIDEMode = (): IDEMode => currentIDEMode;
+
+/**
+ * What `open` takes to reach an IDE: its bundle ID, and the scheme of its
+ * links. Each app registers its own scheme only (`CFBundleURLSchemes`).
+ */
+export const IDE_APPS: Record<IDEMode, { bundleId: string; scheme: string }> = {
+  [IDEMode.VSCode]: { bundleId: 'com.microsoft.VSCode', scheme: 'vscode' },
+  [IDEMode.Cursor]: {
+    bundleId: 'com.todesktop.230313mzl4w4u92',
+    scheme: 'cursor',
+  },
 };
 
 export const openVSCodeBasedIDE = (
