@@ -54,7 +54,7 @@ export const AwayHeader: FC<{ away: AwayViewState; showWaiting: () => void; open
   const at = report ? Date.parse(report.at) : 0;
   const from = report ? Date.parse(report.since) : 0;
   const pulls = view?.pulls ?? [];
-  const sum = report && view ? summaryWords(report, view) : '';
+  const sum = view ? summaryWords(report, view) : '';
   return (
     // `contents`: the first line stays in place while the rows scroll. The rest
     // scrolls away with them: it can be higher than the list leaves room for.

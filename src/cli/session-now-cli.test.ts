@@ -49,6 +49,13 @@ const run = async (argv: string[], over: Partial<NowCliDeps> = {}, answers: Reco
 const ids = (l: { sessionId: string }[]) => l.map((s) => s.sessionId);
 
 describe('codev session now', () => {
+  it('two processes of one session: the one that asks is the one to answer', async () => {
+    const live = { sessions: [row('one', { sendTo: 'first' }), row('one', { sendTo: 'second' })] };
+    const items = [{ kind: 'question', text: 'Which one?', since: iso(NOW - HOUR), session: row('one', { sendTo: 'second' }) }];
+    const { json } = await run([], {}, { 'list --live': live, waiting: { items } });
+    expect(json.sessions.waiting).toEqual([expect.objectContaining({ sessionId: 'one', sendTo: 'second' })]);
+  });
+
   it('looks back to the last break unless told', async () => {
     expect((await run([])).json).toMatchObject({ since: iso(NOW - 3 * HOUR), sinceWhy: 'last-break' });
     expect((await run(['--since', '90m'])).json).toMatchObject({ since: iso(NOW - 1.5 * HOUR), sinceWhy: 'asked' });
@@ -93,6 +100,11 @@ describe('codev session now', () => {
       expect(json.sessions.waiting).toEqual([]);
       expect(json.warnings.join(' ')).toContain('claude not found');
       expect(json.warnings.join(' ')).toContain('could not be told');
+    });
+    it('who waits, but a Codex thread says so itself', async () => {
+      const thread = row('thread', { account: 'default', codexHome: '/h', status: 'active', activeFlags: ['waitingOnApproval'] });
+      const { json } = await run([], {}, { waiting: new Error('claude not found'), 'list --codex': { sessions: [thread] } });
+      expect(json.sessions.waiting).toEqual([expect.objectContaining({ sessionId: 'thread', asks: expect.objectContaining({ text: 'waits for your approval' }) })]);
     });
     it('Codex', async () => {
       const { json } = await run([], {}, { 'list --codex': new Error('no daemon') });

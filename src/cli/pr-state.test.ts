@@ -37,6 +37,10 @@ describe('botVerdict', () => {
     ['Review cancelled — Result: Cancelled - Pull request is closed', 'skipped'],
     ['Review skipped', 'skipped'],
     ['No files could be reviewed', 'skipped'],
+    ['Review completed — 0 files reviewed', 'skipped'],
+    ['Reviewed 0 files', 'skipped'],
+    ['Reviewed 10 files, 0 issues found', 'reviewed'],
+    ['10 files reviewed', 'reviewed'],
     ['This commit was not reviewed', 'skipped'],
     ['AI review completed with 0 reviews', 'skipped'],
     ['Review in progress', 'pending'],
@@ -66,6 +70,8 @@ describe('checksOf', () => {
     const early = { startedAt: at(6), completedAt: at(5) };
     expect(checksOf(rollup(run('test', 'FAILURE', early), run('test', 'SKIPPED'))).ci).toMatchObject({ state: 'failed', failed: ['test'] });
     expect(checksOf(rollup(run('test', 'SKIPPED'), run('test', 'FAILURE', early))).ci.state).toBe('failed');
+    // Every one skipped: nothing passed.
+    expect(checksOf(rollup(run('test', 'SKIPPED'), run('lint', 'SKIPPED'))).ci.state).toBe('none');
     const push = { checkSuite: { app: { slug: 'github-actions' }, workflowRun: { event: 'push', workflow: { name: 'CI' } } } };
     expect(checksOf(rollup(run('test', 'FAILURE', early), run('test', 'SUCCESS', push))).ci.state).toBe('failed');
   });

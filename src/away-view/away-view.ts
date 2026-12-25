@@ -79,13 +79,13 @@ export interface AwayView {
 
 const ms = (t: string | null | undefined): number => (t ? Date.parse(t) || 0 : 0);
 
-/** What gets a row, in order. Pure. */
-export const composeAway = (a: AwaySessions, pulls: readonly AwayPull[] | null, showSeen: boolean): AwayView => {
-  const since = ms(a.since);
+/** What gets a row, in order. Without the half of the sessions the pull requests are still there. Pure. */
+export const composeAway = (a: AwaySessions | null, pulls: readonly AwayPull[] | null, showSeen: boolean): AwayView => {
+  const since = ms(a?.since);
   const view: AwayView = { sections: [], earlier: 0, seen: 0, pulls: null, openPulls: 0 };
   for (const name of SECTIONS) {
     const items: AwayItem[] = [];
-    for (const s of a.sessions?.[name] ?? []) {
+    for (const s of a?.sessions?.[name] ?? []) {
       const time = ms(s.asks?.since) || ms(s.facts?.lastTurnEnd) || ms(s.lastActivity);
       // Without a time it may be new: shown.
       // "Waiting for you" has no Codex threads: theirs stay here, whatever their age.
@@ -103,7 +103,10 @@ export const composeAway = (a: AwaySessions, pulls: readonly AwayPull[] | null, 
   }
   if (pulls) {
     view.openPulls = pulls.filter((p) => p.state === 'open').length;
-    view.pulls = pulls.filter((p) => p.changes.length > 0);
+    // An older answer, kept while GitHub cannot be asked, can hold what happened before this time.
+    view.pulls = pulls
+      .map((p) => ({ ...p, changes: p.changes.filter((c) => !c.at || ms(c.at) >= since) }))
+      .filter((p) => p.changes.length > 0);
   }
   return view;
 };
@@ -171,6 +174,8 @@ const pullNotes = (i: AwayItem, pulls: readonly AwayPull[] | null): string[] =>
 
 /** The facts of a row, short. Pure. */
 export const rowFacts = (i: AwayItem, pulls: readonly AwayPull[] | null): string[] => [
+  // Only of a Codex thread: whether it is at rest or at work could not be told.
+  ...(i.live === null ? ['not known whether it still runs'] : []),
   ...factPhrases(i.facts && { ...i.facts, prs: [] }),
   ...pullNotes(i, pulls),
 ];
@@ -198,8 +203,8 @@ export const standWords = (p: AwayPull): string[] => {
 };
 
 /** The sentence in the header. Pure. */
-export const summaryWords = (a: AwaySessions, v: AwayView): string => {
-  const all = SECTIONS.flatMap((n) => a.sessions?.[n] ?? []);
+export const summaryWords = (a: AwaySessions | null, v: AwayView): string => {
+  const all = SECTIONS.flatMap((n) => a?.sessions?.[n] ?? []);
   const commits = new Set(all.flatMap((s) => (s.facts?.commits ?? []).map((c) => (c as { sha?: string }).sha))).size;
   const merged = v.pulls?.filter((p) => p.changes.some((c) => c.what === 'merged')).length ?? 0;
   const red = v.pulls?.filter((p) => p.changes.some((c) => c.what === 'red')).length ?? 0;

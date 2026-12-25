@@ -60,6 +60,16 @@ describe('composeAway', () => {
     expect(composeAway(report({}), [changed, pull(2)], false)).toMatchObject({ pulls: [{ number: 1 }], openPulls: 1 });
   });
 
+  it('has the pull requests without the sessions, and only what happened since the time', () => {
+    const merged = pull(1, { state: 'merged', changes: [{ what: 'merged', at: iso(5) }] });
+    const red = pull(2, { changes: [{ what: 'red', at: iso(1) }, { what: 'commented', at: iso(6), by: 'ana' }] });
+    expect(composeAway(null, [merged, red], false)).toMatchObject({ sections: [], pulls: [{ number: 1 }, { number: 2 }] });
+    // An older answer under a newer time: what lies before it is no news.
+    const v = composeAway(report({}), [merged, red], false);
+    expect(v.pulls?.map((p) => [p.number, p.changes.map((c) => c.what)])).toEqual([[2, ['red']]]);
+    expect(summaryWords(null, v)).toBe('1 went red');
+  });
+
   it('reads what the command prints', () => {
     const f: SessionFacts = { turns: 1, lastTurnEnd: NOW - HOUR, commits: [{ sha: 'a1', branch: 'x', at: NOW - HOUR }], pushes: 1, prs: [{ url: pull(7).url, number: 7, actions: ['created'], at: NOW - HOUR }], tests: { runner: 'vitest', result: 'passed', summary: '3 passed (3)', at: NOW - HOUR, editedAfter: false }, files: 2, wroteAt: 0, didAt: NOW - HOUR, says: { text: 'Done.', recap: true, at: NOW - HOUR }, partial: false };
     const s: NowSession = { agent: 'claude', sessionId: 'a', title: 'A', account: 'home', projectPath: '/p', live: true, background: false, status: 'idle', lastActivity: NOW - HOUR, sendTo: null, facts: f };
@@ -108,6 +118,10 @@ describe('rows', () => {
 });
 
 describe('the words on a row', () => {
+  it('a Codex thread whose state could not be told does not read as finished', () => {
+    const [i] = composeAway(report({ finished: [session('c', { agent: 'codex', live: null, facts: null })] }), null, false).sections[0].items;
+    expect(rowFacts(i, null)).toEqual(['not known whether it still runs']);
+  });
   const item = (over: Partial<AwaySession> = {}): AwayItem => ({ ...session('a', over), section: 'finished', time: NOW - HOUR });
   const opened = { url: pull(7).url, number: 7, actions: ['created'] };
 
@@ -232,6 +246,37 @@ describe('useAwayView', () => {
     await h.run(() => answers[0][1]({ ok: true, value: report({ finished: [session('wrong')] }) }));
     expect(shape(h.current.view!)).toEqual([['finished', ['right']]]);
     expect(h.current.scanning).toBe(false);
+  });
+
+  it('a time chosen and the view left at once: nobody is asked, and the next opening asks', async () => {
+    const { h, sessions, pulls } = await mount();
+    await h.run(() => h.current.show());
+    await h.run(() => h.current.choose('4h'));
+    await h.run(() => h.current.leave());
+    await h.run(() => vi.advanceTimersByTimeAsync(2 * CHOOSE_MS));
+    expect([sessions.mock.calls.length, pulls.mock.calls.length, h.current.scanning]).toEqual([1, 1, false]);
+    await h.run(() => h.current.show());
+    expect(sessions.mock.calls.map(([since]) => since)).toEqual([null, '4h']);
+  });
+
+  it('nobody is asked for a chosen time while the window is hidden', async () => {
+    const { h, sessions, set } = await mount();
+    await h.run(() => h.current.show());
+    await h.run(() => h.current.choose('4h'));
+    vi.stubGlobal('document', { hidden: true });
+    await h.run(() => vi.advanceTimersByTimeAsync(2 * CHOOSE_MS));
+    expect(sessions).toHaveBeenCalledTimes(1);
+    vi.stubGlobal('document', { hidden: false });
+    await set({ shownKey: 1 });
+    expect(sessions).toHaveBeenLastCalledWith('4h');
+  });
+
+  it('shows the pull requests when only the sessions could not be read', async () => {
+    const changed = pull(1, { changes: [{ what: 'red', at: iso(1) }] });
+    const { h } = await mount({ sessions: async () => ({ ok: false, message: 'timed out' }), pulls: async () => ({ ok: true, value: { prs: [changed], warnings: [] } }) });
+    await h.run(() => h.current.show());
+    expect(h.current).toMatchObject({ error: 'timed out', view: { sections: [], pulls: [{ number: 1 }] } });
+    expect(awayEmptyMessage(h.current, false)).toMatch(/could not be read/);
   });
 
   it('drops an answer of the old time that comes right after the click', async () => {
