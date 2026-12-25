@@ -85,8 +85,10 @@ export const programKey = (p: Pick<LoadProcess, 'pid' | 'start' | 'comm'>): stri
 const isClaude = (comm: string): boolean => /(^|\/)claude(\s|$)/.test(comm);
 
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|perl|java|sh|bash|zsh)$/i;
-/** Options of those that take the next word. */
-const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '-W', '-X', '-o', '-O', '+O']);
+/** Options of those that take the next word; Python's `-O` takes none. */
+const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '-W', '-X']);
+const SHELL = /(^|\/)-?(sh|bash|zsh)$/;
+const SHELL_WITH_VALUE = new Set(['-o', '+o', '-O', '+O']);
 const PLAIN_NAME = /^(index|main|cli|bin|run|server|start)$/;
 
 /**
@@ -95,14 +97,15 @@ const PLAIN_NAME = /^(index|main|cli|bin|run|server|start)$/;
  * to read, never the arguments: those can hold secrets.
  */
 export const scriptName = (command: string): string | null => {
-  const words = command.trim().split(/\s+/).slice(1);
+  const [program, ...words] = command.trim().split(/\s+/);
+  const withValue = SHELL.test(program) ? SHELL_WITH_VALUE : WITH_VALUE;
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     // What follows is code, or (`sh -s`) the arguments of a script nobody names.
     if (/^-([a-zA-Z]*[ceps]|[cep]\S+|-(eval|print)(=.*)?)?$/.test(word)) return null;
     if (word === 'run' && /(^|\/)(bun|deno)\s/.test(command)) continue;
     if (word === '-m') return words[i + 1] ?? null;
-    if (WITH_VALUE.has(word)) i++;
+    if (withValue.has(word)) i++;
     if (word.startsWith('-')) continue;
     const parts = word.split('/').filter(Boolean);
     const last = (parts[parts.length - 1] ?? '').replace(/\.[cm]?[jt]s$/, '');
@@ -222,12 +225,13 @@ const DRIVEN = / --(headless|remote-debugging-(port|pipe)|user-data-dir)\b/;
 
 /**
  * The session one process's environment names, from `ps eww -o command=`: null
- * also for an installed app, unless a program drives it.
+ * also for an installed app, unless a program drives it. The last one counts:
+ * an argument can hold these words too, and the environment stands behind them.
  */
 export const sessionInEnvironment = (comm: string, commandAndEnvironment: string): string | null =>
   INSTALLED_APP.test(comm) && !DRIVEN.test(commandAndEnvironment)
     ? null
-    : / CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?: |$)/.exec(commandAndEnvironment)?.[1] ?? null;
+    : [...commandAndEnvironment.matchAll(/ CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?= |$)/g)].pop()?.[1] ?? null;
 
 type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
 
