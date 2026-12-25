@@ -55,6 +55,12 @@ export const BACKGROUND_REPLY_HINT =
 export const sendingLabel = (slow: boolean): string =>
   slow ? 'Sending… (a background session takes ~8 s)' : 'Sending…';
 
+/** Said when the message Claude got held more than the reply. Pure. */
+export const wentAlongNote = (extra: string, max = 160): string => {
+  const line = Array.from(extra.replace(/\s+/g, ' ').trim());
+  return `Text that was waiting in its input box went along, in the same message: “${line.length > max ? `${line.slice(0, max - 1).join('')}…` : line.join('')}”`;
+};
+
 export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
 
 export const replyStep = (result: ReplyResult): ReplyStep =>

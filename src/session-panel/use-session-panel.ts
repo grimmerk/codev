@@ -27,7 +27,7 @@ export interface Undelivered {
   sessionId: string;
   title: string;
   message: string;
-  /** It may have arrived: do not say that it was not sent. */
+  /** It arrived, or may have: do not say that it was not sent. */
   unsure: boolean;
 }
 

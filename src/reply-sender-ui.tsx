@@ -20,6 +20,7 @@ import {
   sendingLabel,
   SLOW_SEND_MS,
   textAfterSent,
+  wentAlongNote,
 } from './reply-sender';
 import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
@@ -41,6 +42,8 @@ export interface ReplySender {
   pending: ReplyResult | null;
   /** The last answer, shown under the box. */
   outcome: ReplyResult | null;
+  /** Said under the answer when a forgotten draft in the session went along with the reply. */
+  note: string | null;
   /**
    * Send `text`; resolves with the answer, or null when nothing was sent.
    * On `ok` the caller sets its box to `textAfterSent(box, text)`.
@@ -68,6 +71,8 @@ export const useReplySender = (
   target: ReplySenderTarget,
   /** A reply another box had sent arrived: the caller's text loses it (`textAfterSent`). */
   onJoinedDelivered: (sent: string) => void,
+  /** The same note for a box that has gone away, or moved on to another reply. */
+  onNoteAway?: (note: string) => void,
 ): ReplySender => {
   const [sending, setSending] = useState(() => sendsInFlight.has(target.sessionId));
   const [slow, setSlow] = useState(false);
@@ -81,6 +86,11 @@ export const useReplySender = (
   }, [sending]);
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  /** When the reply the box speaks of was sent. */
+  const sentAtRef = useRef(0);
+  const onNoteAwayRef = useRef(onNoteAway);
+  onNoteAwayRef.current = onNoteAway;
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -92,6 +102,8 @@ export const useReplySender = (
   useEffect(() => {
     setPending(null);
     setOutcome(null);
+    setNote(null);
+    sentAtRef.current = 0;
   }, [target.sessionId]);
   const sendingRef = useRef(false);
   const elsewhereRef = useRef(false);
@@ -141,6 +153,9 @@ export const useReplySender = (
       };
       setSending(true);
       setOutcome(null);
+      setNote(null);
+      const sentAt = Date.now();
+      sentAtRef.current = sentAt;
       try {
         const result = await window.electronAPI.deliverReply(
           { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
@@ -151,6 +166,18 @@ export const useReplySender = (
         if (result.ok) replyDrafts.set(target.sessionId, textAfterSent(replyDrafts.get(target.sessionId), text));
         settle(result);
         if (alive.current) show(result);
+        if (result.ok && result.typed) {
+          window.electronAPI
+            .replyWentAlong({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel }, text, sentAt)
+            .then(
+              (extra) => {
+                if (!extra) return;
+                if (alive.current && sentAtRef.current === sentAt) setNote(wentAlongNote(extra));
+                else onNoteAwayRef.current?.(wentAlongNote(extra));
+              },
+              () => undefined, // not known: nothing is said
+            );
+        }
         return result;
       } catch (err) {
         settle(null);
@@ -213,6 +240,7 @@ export const useReplySender = (
     slow,
     pending,
     outcome,
+    note,
     send,
     confirmPending,
     attachPending,
@@ -268,11 +296,16 @@ export const ReplyPendingBar: FC<{
   </div>
 );
 
-/** ✓ or ✗ and the answer's sentence. */
-export const ReplyOutcomeLine: FC<{ outcome: ReplyResult }> = ({ outcome }) => (
+/** ✓ or ✗ and the answer's sentence, and what else went out. */
+export const ReplyOutcomeLine: FC<{ outcome: ReplyResult; note?: string | null }> = ({ outcome, note }) => (
   <div style={{ fontSize: FONT.sm, marginBottom: '4px', color: outcome.ok ? STATE.live.text : STATE.danger.text }}>
     {outcome.ok ? '✓ ' : '✗ '}
     {outcome.message}
+    {note && (
+      <div role="status" style={{ color: STATE.warn.text, wordBreak: 'break-word' }}>
+        ⚠ {note}
+      </div>
+    )}
   </div>
 );
 
@@ -317,7 +350,7 @@ export const QuickReply: FC<{
           onAttach={() => void sender.attachPending()}
         />
       )}
-      {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} />}
+      {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} note={sender.note} />}
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}

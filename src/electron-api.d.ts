@@ -550,6 +550,16 @@ interface IElectronAPI {
     target: import('./session-reply').ReplyTarget,
     text: string,
   ) => Promise<import('./session-reply').ReplyResult>;
+  /**
+   * Text that was waiting in the session's input box and went out with the
+   * reply sent at `sentAt`; '' when there was none, null when the message was
+   * not seen in time (reply-went-along.ts).
+   */
+  replyWentAlong: (
+    target: import('./session-reply').ReplyTarget,
+    text: string,
+    sentAt: number,
+  ) => Promise<string | null>;
   /** What `deliverReply` would answer now; nothing is typed, sent or started. */
   previewReply: (
     target: import('./session-reply').ReplyTarget,

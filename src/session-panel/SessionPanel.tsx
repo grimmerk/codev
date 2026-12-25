@@ -10,7 +10,7 @@
 import { FC, useEffect, useRef, useState } from 'react';
 
 import type { TurnState } from '../cli/session-turn';
-import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
+import { ConversationPanelHost, ConversationTarget, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
 import type { ReplyResult } from '../session-reply';
 import { buttonStyle, chipStyle, ChipVariant, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
@@ -97,17 +97,13 @@ export const SessionPanel: FC<{
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);
-  const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
-    if (result?.ok) return;
+  const keep = (to: ConversationTarget, message: string, unsure: boolean) =>
     setUndelivered((list) => [
       ...list.filter((u) => u.sessionId !== to.sessionId),
-      {
-        sessionId: to.sessionId,
-        title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8),
-        message: result?.message ?? 'the request failed',
-        unsure: result?.via === 'background-unconfirmed',
-      },
+      { sessionId: to.sessionId, title: to.title || to.project.split('/').pop() || to.sessionId.slice(0, 8), message, unsure },
     ]);
+  const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
+    if (!result?.ok) keep(to, result?.message ?? 'the request failed', result?.via === 'background-unconfirmed');
   };
   const dismiss = (sessionId: string) =>
     setUndelivered((list) => (list.some((u) => u.sessionId === sessionId) ? list.filter((u) => u.sessionId !== sessionId) : list));
@@ -244,6 +240,7 @@ export const SessionPanel: FC<{
                   onModel: (name) => setModel({ id: shownKey, name }),
                   onTurn: (state) => setTurn({ id: shownKey, state }),
                   onAnsweredAway,
+                  onNoteAway: (to, note) => keep(to, note, true),
                   onReplyEdited: () => dismiss(target.sessionId),
                   scrollerRef: props.scrollerRef,
                   placeRef: props.placeRef,

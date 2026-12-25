@@ -118,7 +118,7 @@ export interface ReplyResult {
    * the same text again could deliver it twice.
    */
   maybeDelivered?: true;
-  /** From `previewReply`: it would be typed into the session's input box, behind whatever is in it. */
+  /** It went into the session's input box, behind whatever was in it; from `previewReply`: it would. */
   typed?: true;
 }
 
@@ -905,7 +905,7 @@ const deliverNow = async (
     /** The Enter went in: whatever was in the input box is submitted. */
     const sentNow = (): ReplyResult => {
       leftovers.delete(leftoverKey);
-      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).` };
+      return { ok: true, via: plan.app === 'driven' ? plan.terminal : app, message: `Sent to ${placeName(plan)} (${tty}).`, typed: true };
     };
     /** The text is in the input box; until the Enter, the next reply must ask. */
     const pastedNow = (): void => void leftovers.add(leftoverKey);
