@@ -1125,8 +1125,8 @@ function SwitcherApp() {
   });
 
   // After a restart of the Mac: what ran before it (src/before-restart).
-  const beforeRestart = useBeforeRestart(() => window.electronAPI.getBootTime(), {
-    lists: autoLists,
+  const beforeRestart = useBeforeRestart(() => window.electronAPI.getRestart(), {
+    lists: sessionLists,
     running: liveReport ? liveSessionIds() : null,
     expired: expiredSessions,
   });
@@ -1696,8 +1696,11 @@ function SwitcherApp() {
               offer={beforeRestart.offer}
               // The list comes up as well: its rows turn green one by one, and it says what could not be opened.
               reopen={() => {
-                openList(beforeRestart.offer.list.id);
-                void openListMembers(beforeRestart.offer.missing, []);
+                const { list, missing } = beforeRestart.offer;
+                // Not offered again: a slow start is no reason for a second one. The list has its own button.
+                beforeRestart.markOpened(missing.map((m) => m.sessionId));
+                openList(list.id);
+                void openListMembers(missing, []);
               }}
               look={() => openList(beforeRestart.offer.list.id)}
               dismiss={beforeRestart.dismiss}

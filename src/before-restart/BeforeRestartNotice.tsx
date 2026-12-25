@@ -15,15 +15,20 @@ const Button: FC<{ onClick: () => void; children: ReactNode; color?: string; tip
 const two = (n: number): string => String(n).padStart(2, '0');
 /** `09:12`, whatever the language of the Mac: the sentence around it is English. */
 const clock = (t: number): string => `${two(new Date(t).getHours())}:${two(new Date(t).getMinutes())}`;
+/** With the day in front when it is not today. */
+const when = (t: number, now: number): string => {
+  const d = new Date(t);
+  return d.toDateString() === new Date(now).toDateString() ? clock(t) : `${two(d.getMonth() + 1)}-${two(d.getDate())} ${clock(t)}`;
+};
 
-export const BeforeRestartNotice: FC<{ offer: BeforeRestart; reopen: () => void; look: () => void; dismiss: () => void }> = ({ offer, reopen, look, dismiss }) => {
+export const BeforeRestartNotice: FC<{ offer: BeforeRestart; reopen: () => void; look: () => void; dismiss: () => void; now?: number }> = ({ offer, reopen, look, dismiss, now = Date.now() }) => {
   const { list, missing, bootAt } = offer;
   const n = missing.length;
   return (
     <div data-before-restart style={{ margin: '4px 15px 0', display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap', color: TEXT.secondary, fontSize: FONT.sm }}>
-      <span data-tip={`From the automatic backup of ${new Date(list.createdAt).toLocaleString()}`}>
-        {`${list.members.length} session${list.members.length === 1 ? ' was' : 's were'} running before this Mac restarted at ${clock(bootAt)}`}
-        {n < list.members.length ? `, ${n} of them not open yet` : ''}
+      <span data-tip="From CodeV's automatic backups: written when the running sessions change, so an older one is still right when nothing changed. What you closed yourself before the restart is offered too">
+        {`${list.members.length} session${list.members.length === 1 ? ' was' : 's were'} running at the backup of ${when(Date.parse(list.createdAt), now)}, before this Mac restarted (${when(bootAt, now)})`}
+        {n < list.members.length ? `; ${n} not opened since` : ''}
       </span>
       <Button onClick={reopen} color={ACCENT.text} tip={`Resumes ${n === 1 ? 'it' : `all ${n}`} under the account of each, one every 0.7 s; background sessions in the background. A stopped /loop is not restarted`}>
         {`Reopen ${n}`}
