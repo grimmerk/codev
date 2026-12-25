@@ -50,7 +50,7 @@ const GIT_DISCOVERY_VARS = [
  * `GIT_DIR` is not an unset one, git reads it as "the git dir is ''" and fails,
  * which would send every lookup down the working-directory fallback.
  */
-const envWithoutGitDiscovery = (): NodeJS.ProcessEnv => {
+export const envWithoutGitDiscovery = (): NodeJS.ProcessEnv => {
   const env = { ...process.env };
   for (const k of GIT_DISCOVERY_VARS) delete env[k];
   return env;

@@ -285,6 +285,8 @@ export interface BackgroundAgent {
   id: string;
   state: string;
   cwd: string;
+  /** What it is called; '' when it has no name. */
+  name?: string;
   accountLabel: string;
 }
 
@@ -309,6 +311,7 @@ export const parseAgents = (
       id: str(r.id),
       state: str(r.state),
       cwd: str(r.cwd),
+      ...(str(r.name) ? { name: str(r.name) } : {}),
       accountLabel,
     }));
 };
