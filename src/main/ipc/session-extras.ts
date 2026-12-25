@@ -16,7 +16,10 @@ import {
 } from '../../claude-session-utility';
 import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
+import type { Span } from '../../written-text';
 import { loadProjectBranches } from '../project-branches';
+
+const isSpan = (s: unknown): s is Span => Array.isArray(s) && s.length === 2 && s.every(Number.isInteger);
 
 export const registerSessionExtrasIpc = (): void => {
   const replyTargetOf = (target: unknown): ReplyTarget | null => {
@@ -32,6 +35,7 @@ export const registerSessionExtrasIpc = (): void => {
       // The state the person confirmed (a confirmKey), never a bare `true`.
       confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
+      foreign: Array.isArray(t.foreign) && t.foreign.every(isSpan) ? t.foreign : undefined,
     };
   };
   // The same target, checked the same way: what a reply would meet, and the reply.

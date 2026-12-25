@@ -53,6 +53,7 @@ import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './cli/turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -1203,6 +1204,8 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
+            onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
+            onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
@@ -1217,6 +1220,7 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               setReply(e.target.value);
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
               // A confirmation was for the text as it was.
