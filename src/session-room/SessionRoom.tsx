@@ -7,7 +7,7 @@ import { CSSProperties, FC, MouseEvent, ReactNode, useEffect, useLayoutEffect, u
 
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { CLOTHS, LOOKS_KEY, LooksStore, readLooks, withLooks } from './looks';
-import { allQuiet, headline, standOf } from './room-facts';
+import { allQuiet, bubbleText, headline, standOf } from './room-facts';
 import { BUBBLE_CSS, layoutRoom, Place, RoomPlan, SCALES } from './room-layout';
 import { chairOrder, daysOf, lookOf, RoomPerson } from './room-people';
 import { TABLE_FRONT, TABLE_TOP } from './scene';
@@ -330,7 +330,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
           {people
             .filter((p) => p.is.pose === 'hand-up' && p !== shown && indexOf(p) >= 0)
             .map((p) => (
-              <Bubble key={p.key} text={p.is.ask ?? ''} width={Math.min(200, Math.floor(plan.frontSlot) - 10)} at={plan.places[p.key]} plan={plan} />
+              <Bubble key={p.key} text={bubbleText(p.is.ask ?? '')} width={Math.min(200, Math.floor(plan.frontSlot) - 10)} at={plan.places[p.key]} plan={plan} />
             ))}
           {[...people]
             .sort((a, b) => plan.places[a.key].y - plan.places[b.key].y)

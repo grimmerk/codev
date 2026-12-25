@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WaitingItem } from '../waiting-view/waiting-view';
-import { allQuiet, DONE_MS, headline, itemFor, poseOf, PoseFacts, PoseResult, span, standOf } from './room-facts';
+import { allQuiet, bubbleText, DONE_MS, headline, itemFor, poseOf, PoseFacts, PoseResult, span, standOf } from './room-facts';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
 const MIN = 60_000;
@@ -134,6 +134,15 @@ describe('words', () => {
     const unsure = is({ item: item('unsure', 5) });
     expect(line(['asleep'], true, [unsure])).toBe('1 may need you · 1 idle');
     expect(allQuiet([unsure], true)).toBe(false);
+  });
+
+  it('a bubble shows the question at the end of a long line, not what comes before it', () => {
+    expect(bubbleText('Done. The badge now reads the cart from the store, so it cannot be stale. Shall I open the pull request?')).toBe('… Shall I open the pull request?');
+    expect(bubbleText('兩個版本都完成了，測試也都通過，畫面和原本一樣，效能也沒有變差，文件也更新了，另外也把舊的設定檔整理好了。要先合併第一個嗎？')).toBe('… 要先合併第一個嗎？');
+    // Short, or no question at its end: as it is.
+    expect(bubbleText('Done. Shall I open it?')).toBe('Done. Shall I open it?');
+    const plain = 'Both are ready. Tell me which of the two layouts you want to keep, and I remove the other one.';
+    expect(bubbleText(plain)).toBe(plain);
   });
 
   it('places: a raised hand at the desk, a usage limit at the hatch', () => {

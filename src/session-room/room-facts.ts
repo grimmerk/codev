@@ -116,6 +116,17 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   return { pose: 'reading', words: 'running; what it does is not known', since };
 };
 
+/**
+ * What fits in a bubble: a long line often ends in the question, and two
+ * lines of it would show everything but that.
+ */
+export const bubbleText = (ask: string, room = 60): string => {
+  if (Array.from(ask).length <= room) return ask;
+  const sentences = ask.split(/(?<=[.!?])\s+|(?<=[。！？])/).filter((s) => s.trim());
+  const last = sentences[sentences.length - 1]?.trim() ?? '';
+  return sentences.length > 1 && /[?？][)）"”」]?$/.test(last) ? `… ${last}` : ask;
+};
+
 /** The item of one session: by account and id, or by id when the row does not know its account. */
 export const itemFor = (items: readonly WaitingItem[], sessionId: string, account: string | undefined): WaitingItem | undefined =>
   account

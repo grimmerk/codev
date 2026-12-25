@@ -91,7 +91,16 @@ All of it is drawn for CodeV in code: heads as rows of letters (`animals.ts`), f
 
 The scene is painted again when a lamp, a place or the minute changes: 5 to 30 ms.
 
-MEASURED_TABLE
+Measured in the packaged app with made-up sessions, half of them at work; a window of 900 × 640, on screen but fully transparent; 10 to 15 seconds each, load average about 75. All processes of the app together, in percent of one core:
+
+| | 10 sessions | 30 sessions |
+| --- | --- | --- |
+| The live list, window in front | 8.8 | 9.8 |
+| The room, window in front | 3.0 | 3.5 |
+| The room, another window in front | 1.7 | 1.3 |
+| The room, window hidden | 0.5 | 0.5 |
+
+The list costs more because the dots of working sessions pulse with a CSS animation, which the browser draws at the full rate of the screen (not proved: the room has no such dot, and nothing else in the list moves). Memory: 30 to 45 MB more than with the list. Not in the table: a look (§ 3), which is a process of its own, and what macOS spends on showing the window.
 
 `prefers-reduced-motion` stops the clock of the film as a window behind others does.
 
