@@ -2405,7 +2405,8 @@ const nowDeps = (io: CliIo): NowCliDeps => {
     },
     facts: (file, since) => readSessionFacts(file, since),
     pulls: (since, now) => readPulls(since, now),
-    usage: (now) => readUsage(accounts, { now }),
+    // A Codex home can have readings there too; they name it by its folder.
+    usage: (now) => readUsage([...accounts, ...reachableCodexHomes().map((h) => ({ label: `Codex ${h.label}`, dir: h.home }))], { now }),
     machine: (now) => readMachine(holdsFile(process.env, os.homedir()), now),
   };
 };
