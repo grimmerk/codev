@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { createDraftStore } from './reply-drafts';
+import { createDraftStore, draftNotes, noteAfterEdit } from './reply-drafts';
+
+describe('noteAfterEdit', () => {
+  it('forgets the note with new words in an empty box, not when undo brings the old ones back', () => {
+    draftNotes.set('n', 'Another account');
+    expect(noteAfterEdit('n', 'some words', 'insertText')).toBe('Another account');
+    expect(noteAfterEdit('n', 'some words', 'deleteContentBackward')).toBe('Another account');
+    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
+    expect(noteAfterEdit('n', ' ', 'insertText')).toBe('');
+    // A letter was typed; ⌘Z takes it away, and the next one brings the old words back.
+    expect(noteAfterEdit('n', 'x', 'historyUndo')).toBe('');
+    expect(noteAfterEdit('n', '', 'historyUndo')).toBe('Another account');
+    expect(noteAfterEdit('m', '', 'historyUndo')).toBe('');
+    // ⌘⇧Z brings back what was typed last: it neither takes a note away nor finds an old one.
+    expect(noteAfterEdit('n', '', 'historyRedo')).toBe('Another account');
+    expect(noteAfterEdit('n', '', 'insertText')).toBe('');
+    expect(noteAfterEdit('n', '', 'historyRedo')).toBe('');
+  });
+});
 
 describe('reply drafts', () => {
   it('gives a session back the text typed before the view closed', () => {

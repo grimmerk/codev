@@ -18,6 +18,7 @@ export const FEATURES = [
   'quote.text', // selected text put into a reply
   'quote.question', // an open question, or a choice, put into a reply
   'quote.all', // all open questions at once
+  'quote.handover', // text of one session put into the reply of another
   'questions.list', // the list of open questions seen unfolded, once per conversation
   'conversation.open', // ⌘O
   'conversation.hit', // the conversation opened at a search hit

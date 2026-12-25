@@ -33,10 +33,11 @@ import { countUse } from './count-use';
 import { OpenQuestions } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
-import { QuoteLayer } from './quote-reply/QuoteLayer';
-import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
+import { isCovered, QuoteLayer } from './quote-reply/QuoteLayer';
+import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { replyDrafts, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, replyDrafts, sendsInFlight } from './reply-drafts';
+import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
   cutPrompt,
@@ -114,6 +115,8 @@ export interface ConversationHandle {
   target: ConversationTarget;
   place: () => ReadingPlace | null;
   hasDraft: () => boolean;
+  /** Another dialog is open over it, and has the keys. */
+  isCovered: () => boolean;
   /** Say something in the view itself: it covers the switcher's own notices. */
   notify: (message: string) => void;
   close: () => void;
@@ -125,6 +128,8 @@ const MAX_JUMP_PAGES = 400;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
 const POLL_MS = 1500;
+/** A double ↩ is over by then. */
+const SECOND_PRESS_MS = 600;
 /** While new messages arrive, the memory list is asked for again at most this often. */
 const MEMORY_REFRESH_MS = 20_000;
 
@@ -466,7 +471,9 @@ export const SessionConversation: FC<{
   handleRef?: MutableRefObject<ConversationHandle | null>;
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
-}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
+  /** Selected text for the reply of another session (send-to/). */
+  onSendTo?: (text: string, source: SendToSource) => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel, onSendTo }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -480,6 +487,7 @@ export const SessionConversation: FC<{
   const [findAt, setFindAt] = useState(0);
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
+  const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
@@ -614,14 +622,28 @@ export const SessionConversation: FC<{
     // The panel is shown by moving in the list: the keys stay there.
     if (inPanel) return;
     // No reply box to type in for an expired session: Find takes the keys.
-    setTimeout(() => (target.expired ? findRef : replyRef).current?.focus(), 0);
+    setTimeout(() => (target.expired ? findRef.current?.focus() : focusAtEnd(replyRef.current)), 0);
   }, [load]);
 
+  /**
+   * When the box was given the keys, with a draft in it: a second ↩ pressed
+   * for the list or the dialog before it must not send that. 0: something was
+   * typed since.
+   */
+  const keysGivenAt = useRef(Date.now());
   // `r` in the list, or "Reply here": the panel's box takes the keys.
   const replyRequest = panel?.replyRequest ?? 0;
   useEffect(() => {
     if (!replyRequest) return;
-    replyRef.current?.focus();
+    // "To…" may have written to the draft while this box stood open.
+    const draft = replyDrafts.get(target.sessionId);
+    setDraftNote(draftNotes.get(target.sessionId));
+    if (draft && draft !== replyRef.current?.value) {
+      setReply(draft);
+      setTimeout(() => replyRef.current?.setSelectionRange(draft.length, draft.length), 0);
+    }
+    focusAtEnd(replyRef.current);
+    keysGivenAt.current = Date.now();
     panelRef.current?.onReplyFocused();
   }, [replyRequest]);
 
@@ -961,6 +983,8 @@ export const SessionConversation: FC<{
     if (selecting) return;
     // Not out of a dialog or the search box the person went on to meanwhile.
     const at = document.activeElement;
+    const layer = at?.closest('[role="dialog"], [role="menu"], [data-command-palette]');
+    if (layer && !layer.contains(replyRef.current)) return;
     if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
     replyRef.current?.focus();
   };
@@ -1049,6 +1073,7 @@ export const SessionConversation: FC<{
         });
       },
       hasDraft: () => !!reply.trim(),
+      isCovered: () => !!listRef.current && isCovered(listRef.current),
       notify: setNotice,
       close: onClose,
     };
@@ -1246,7 +1271,8 @@ export const SessionConversation: FC<{
               countUse('quote.text');
               quote([text], own);
             }}
-            onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
+            onSendTo={onSendTo && ((text) => onSendTo(text, { sessionId: target.sessionId, title: target.title ?? '', accountLabel: target.accountLabel }))}
+            onTooLong={(max) => setNotice(`Too much to quote: at most ${max.toLocaleString('en')} characters.`)}
           />
         )}
         {(newBelow > 0 || behind) && (
@@ -1279,6 +1305,11 @@ export const SessionConversation: FC<{
           />
         )}
         {outcome && <ReplyOutcomeLine outcome={outcome} />}
+        {draftNote && reply.trim() && (
+          <div role="note" style={{ fontSize: FONT.sm, marginBottom: '4px', color: STATE.warn.text }}>
+            ⚠ {draftNote}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
@@ -1297,7 +1328,9 @@ export const SessionConversation: FC<{
                 : 'Reply to this session… (Enter sends, ⇧Enter new line; select text above and press q to quote it)'
             }
             onChange={(e) => {
+              keysGivenAt.current = 0;
               setReply(e.target.value);
+              setDraftNote(noteAfterEdit(target.sessionId, reply, (e.nativeEvent as InputEvent).inputType));
               writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
@@ -1308,7 +1341,8 @@ export const SessionConversation: FC<{
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
-                send();
+                // Not a ↩ still held from what brought the keys here (a list, a dialog).
+                if (!e.repeat && Date.now() - keysGivenAt.current > SECOND_PRESS_MS) send();
               } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
                 e.preventDefault();
               }

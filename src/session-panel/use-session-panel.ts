@@ -33,8 +33,19 @@ export interface Undelivered {
 
 export interface PanelRowLike {
   sessionId?: string;
+  accountLabel?: string;
   __liveOrphan?: boolean;
 }
+
+/**
+ * Is this the row of that session? Two accounts can have a session with one
+ * id: that is another one. A label that only one side has says nothing.
+ */
+export const isRowOf = (row: PanelRowLike | null | undefined, target: { sessionId: string; accountLabel?: string }): boolean =>
+  !!row &&
+  row.sessionId === target.sessionId &&
+  !row.__liveOrphan &&
+  (!row.accountLabel || !target.accountLabel || row.accountLabel === target.accountLabel);
 
 export interface SessionPanelState<Row> {
   /** The setting is on: the button and the key exist. */
@@ -63,6 +74,8 @@ export interface SessionPanelState<Row> {
   /** Counts the requests to reply; 0 before the first. */
   replyRequest: number;
   requestReply: () => void;
+  /** Show a session, also one that the list does not, with the keys in its reply box. */
+  replyTo: (target: ConversationHandle['target']) => void;
   replyFocused: () => void;
   /** Kept here, not in the panel: a refusal must outlive hiding it. */
   undelivered: Undelivered[];
@@ -133,7 +146,15 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   let next = NOTHING_SHOWN;
   let row: Row | null = null;
   if (visible) {
-    const ids = rows.map((r) => (r.__liveOrphan ? null : r.sessionId || null));
+    // Two accounts can have a session with one id. The shown one keeps its key,
+    // and the other's row gets one of its own: a held session never becomes it.
+    const last = lastRowRef.current;
+    const shownId = shownRef.current.id;
+    const ids = rows.map((r) => {
+      if (r.__liveOrphan || !r.sessionId) return null;
+      if (!shownId || last?.sessionId !== r.sessionId) return r.sessionId;
+      return !r.accountLabel || !last.accountLabel || r.accountLabel === last.accountLabel ? shownId : `${r.accountLabel}/${r.sessionId}`;
+    });
     const was = keepRef.current ? { ...shownRef.current, scope } : shownRef.current;
     next = followSelection(was, {
       index: selectedIndex,
@@ -176,23 +197,26 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     setShownStored(!shown);
   };
 
+  const showSession = (target: ConversationHandle['target']) => {
+    const id = target.sessionId;
+    const isIt = (r?: Row | null) => isRowOf(r, target);
+    if (visible && next.id === id && isIt(row)) return;
+    const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
+    if (index < 0) {
+      shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };
+      lastRowRef.current = opts.rowFor(target);
+    }
+    opts.pickedIndexRef.current = index;
+    opts.setSelectedIndex(index);
+    if (index >= 0) opts.reveal(index);
+  };
+
   const takeConversation = () => {
     const view = opts.conversationRef.current;
     if (!view) return;
     if (!layout.fits) return view.notify(tooNarrowMessage(windowWidth));
-    const id = view.target.sessionId;
     placeRef.current = view.place();
-    if (!visible || next.id !== id) {
-      const isIt = (r?: Row) => !!r && r.sessionId === id && !r.__liveOrphan;
-      const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
-      if (index < 0) {
-        shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };
-        lastRowRef.current = opts.rowFor(view.target);
-      }
-      opts.pickedIndexRef.current = index;
-      opts.setSelectedIndex(index);
-      if (index >= 0) opts.reveal(index);
-    }
+    showSession(view.target);
     if (!shown) setShownStored(true);
     const draft = view.hasDraft();
     view.close();
@@ -206,7 +230,7 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
   keysRef.current = (e) => {
     if (!opts.onSessionsTab) return;
     const isToggle = e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p';
-    if (isToggle && opts.conversationRef.current) {
+    if (isToggle && opts.conversationRef.current && !opts.conversationRef.current.isCovered()) {
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) takeConversation();
@@ -280,6 +304,10 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     },
     replyRequest,
     requestReply: () => setReplyRequest(Date.now()),
+    replyTo: (target) => {
+      showSession(target);
+      setReplyRequest(Date.now());
+    },
     replyFocused: () => setReplyRequest(0),
     undelivered,
     setUndelivered,

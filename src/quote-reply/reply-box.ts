@@ -48,6 +48,15 @@ export const addQuotesToBox = (
   replaceText(textarea, sent + text, sent.length + caret);
 };
 
+/** The keys go to the box, behind the draft it opened with; where the cursor was put since then, it stays. */
+export const focusAtEnd = (box: HTMLTextAreaElement | null): void => {
+  if (!box) return;
+  box.focus();
+  if (box.selectionStart !== 0 || box.selectionEnd !== 0 || !box.value) return;
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollTop = box.scrollHeight;
+};
+
 /**
  * Undoing a quote that gave the first one its number selects the whole
  * draft, as it was selected for the edit: the next letter would replace it.

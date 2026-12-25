@@ -7,43 +7,51 @@
 import { FC, MutableRefObject, useEffect, useRef, useState } from 'react';
 
 import { FONT, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, SURFACE, TEXT } from '../ui-tokens';
+import { MAX_SEND_TO_CHARS } from '../send-to/send-to';
 import { MAX_QUOTE_CHARS } from './reply-box';
 import { selectedQuote, selectionEnd } from './selection';
 
-/** `q` alone, also while a keyboard layout without Latin letters is on. */
-export const isQuoteKey = (
+/** A letter alone, also while a keyboard layout without Latin letters is on. */
+export const isPlainKey = (
+  letter: string,
   e: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>,
 ): boolean => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return false;
-  // `Q` without Shift: Caps Lock is on.
-  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'q' : e.code === 'KeyQ';
+  // A capital without Shift: Caps Lock is on.
+  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === letter : e.code === `Key${letter.toUpperCase()}`;
 };
 
 /** A menu, a dialog or the palette is open over the conversation: the keys are its own. */
-const isCovered = (list: HTMLElement): boolean => {
+export const isCovered = (list: HTMLElement): boolean => {
   const layers = document.querySelectorAll('[role="dialog"], [role="menu"], [data-command-palette]');
   return layers.length > 0 && !layers[layers.length - 1].contains(list);
 };
 
-const BUTTON = { width: 74, height: 24, gap: 4 };
+const BUTTON = { width: 134, height: 24, gap: 4 };
 
 export const QuoteLayer: FC<{
   /** The scrolling list. */
   listRef: MutableRefObject<HTMLDivElement | null>;
   /** `own`: the session said it itself; else others may have written it (a tool's output, a pasted message). */
   onQuote: (text: string, own: boolean) => void;
-  /** More was selected than can be quoted. */
-  onTooLong: () => void;
-}> = ({ listRef, onQuote, onTooLong }) => {
+  /** For another session's reply (send-to/); missing: no such button. */
+  onSendTo?: (text: string) => void;
+  /** More was selected than can be taken. */
+  onTooLong: (max: number) => void;
+}> = ({ listRef, onQuote, onSendTo, onTooLong }) => {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
-  const quoteRef = useRef<() => boolean>(() => false);
-  quoteRef.current = () => {
-    const quote = listRef.current ? selectedQuote(listRef.current, MAX_QUOTE_CHARS) : null;
+  /** False when nothing is selected: the key is not ours then. */
+  const takeRef = useRef<(to: 'reply' | 'session') => boolean>(() => false);
+  takeRef.current = (to) => {
+    if (to === 'session' && !onSendTo) return false;
+    const max = to === 'reply' ? MAX_QUOTE_CHARS : MAX_SEND_TO_CHARS;
+    const quote = listRef.current ? selectedQuote(listRef.current, max) : null;
     if (!quote) return false;
-    if (quote === 'too long') onTooLong();
+    if (quote === 'too long') onTooLong(max);
     else {
       setAt(null);
-      onQuote(quote.text, quote.own);
+      if (to === 'reply') onQuote(quote.text, quote.own);
+      else onSendTo?.(quote.text);
     }
     return true;
   };
@@ -74,8 +82,9 @@ export const QuoteLayer: FC<{
     };
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (!isQuoteKey(e) || t?.closest?.('input, textarea, select, [contenteditable]') || isCovered(list)) return;
-      if (!quoteRef.current()) return;
+      const to = isPlainKey('q', e) ? 'reply' : isPlainKey('t', e) ? 'session' : null;
+      if (!to || t?.closest?.('input, textarea, select, [contenteditable]') || isCovered(list)) return;
+      if (!takeRef.current(to)) return;
       e.preventDefault();
       e.stopPropagation();
     };
@@ -98,34 +107,37 @@ export const QuoteLayer: FC<{
   }, []);
 
   if (!at) return null;
-  return (
+  const button = (label: string, key: string, title: string, to: 'reply' | 'session') => (
     <button
-      data-quote-button
+      {...{ [to === 'reply' ? 'data-quote-button' : 'data-send-to-button']: true }}
       tabIndex={-1}
-      title="Add the selected text to your reply, as the next quote (q)"
+      title={title}
       // The press must leave the selection as it is.
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() => quoteRef.current()}
+      onClick={() => takeRef.current(to)}
+      style={{ height: '100%', padding: '0 8px', display: 'flex', alignItems: 'center', gap: '6px', background: 'transparent', border: 'none', color: TEXT.primary, fontSize: FONT.sm, cursor: 'pointer', whiteSpace: 'nowrap' }}
+    >
+      {label} <span style={{ color: RAISED_HINT_TEXT_COLOR }}>{key}</span>
+    </button>
+  );
+  return (
+    <div
       style={{
         position: 'absolute',
         left: at.left,
         top: at.top,
         height: BUTTON.height,
-        padding: '0 8px',
         display: 'flex',
-        alignItems: 'center',
-        gap: '6px',
         background: SURFACE.raised,
         border: `1px solid ${LINE.strong}`,
         borderRadius: RADIUS.control,
-        color: TEXT.primary,
-        fontSize: FONT.sm,
-        cursor: 'pointer',
         userSelect: 'none',
         boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
       }}
     >
-      Quote <span style={{ color: RAISED_HINT_TEXT_COLOR }}>q</span>
-    </button>
+      {button('Quote', 'q', 'Add the selected text to your reply, as the next quote (q)', 'reply')}
+      {onSendTo && <span style={{ width: '1px', background: LINE.strong }} />}
+      {onSendTo && button('To…', 't', 'Put the selected text into the reply of another session (t). Nothing is sent.', 'session')}
+    </div>
   );
 };

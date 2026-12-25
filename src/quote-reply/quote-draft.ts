@@ -40,6 +40,9 @@ export const cleanQuote = (raw: string, shape: QuoteShape = {}): string => {
     .trimStart();
 };
 
+/** The start of an item that is a quote; one of another session names it first (send-to/send-to.ts). */
+const QUOTED = /^(?:\d{1,3}[.)、]\s?)?(?:From (?:the "[^"\n]*" session|session [0-9a-f]+): )?"/;
+
 /** `1. `, `2) `, `3、`: in Chinese often without a space. Not `1.5 GB`. */
 const ITEM = /^(\d{1,3})([.)、])(?!\d)(\s?)/;
 
@@ -48,7 +51,7 @@ const ITEM = /^(\d{1,3})([.)、])(?!\d)(\s?)/;
  * has numbers at the start of its lines, which are not the draft's own.
  */
 const withoutQuotedLines = (draft: string): string =>
-  draft.replace(/^(?:\d{1,3}[.)、]\s?)?"[^"]*"/gm, (quote) => quote.replace(/\n/g, ' '));
+  draft.replace(new RegExp(`${QUOTED.source}[^"]*"`, 'gm'), (quote) => quote.replace(/\n/g, ' '));
 
 /** The last number of the draft's own list and what stands behind it; null without a list. */
 const lastItem = (draft: string): { number: number; mark: string } | null => {
@@ -61,21 +64,24 @@ const lastItem = (draft: string): { number: number; mark: string } | null => {
 };
 
 /**
- * The draft with `quote` as its next item, and where the cursor goes: behind
- * it, where the answer is typed. Pure.
+ * The draft with `item` (`"the words" `) as its next one, and where the cursor
+ * goes: behind it, where the answer is typed. Pure.
  */
-export const addQuote = (draft: string, quote: string): { text: string; caret: number } => {
+export const addItem = (draft: string, item: string): { text: string; caret: number } => {
   // The space behind a quote that has no answer yet is where the answer goes.
   const before = draft.trimEnd() + (/" $/.test(draft) ? ' ' : '');
   const own = withoutQuotedLines(before);
   const last = lastItem(own);
-  let text = `"${quote}" `;
+  let text = item;
   if (last) text = `${before}\n${last.number + 1}${last.mark}${text}`;
   // One thing so far, a quote or a line of the person's own: item 1.
-  else if (before && (!own.includes('\n') || own.startsWith('"'))) text = `1. ${before}\n2. ${text}`;
+  else if (before && (!own.includes('\n') || QUOTED.test(own))) text = `1. ${before}\n2. ${text}`;
   else if (before) text = `${before}\n1. ${text}`;
   return { text, caret: text.length };
 };
+
+/** The same for a quote of the session itself. Pure. */
+export const addQuote = (draft: string, quote: string): { text: string; caret: number } => addItem(draft, `"${quote}" `);
 
 /** Several quotes at once; the cursor goes behind the first of them. Pure. */
 export const addQuotes = (draft: string, quotes: readonly string[]): { text: string; caret: number } => {
@@ -131,7 +137,7 @@ export const behindSent = (draft: string, onWay = ''): { sent: string; rest: str
 };
 
 /** Does the draft hold a quote? Its box then grows with the text. Pure. */
-export const isQuoting = (draft: string): boolean => /^(?:\d{1,3}[.)、]\s?)?"/m.test(draft);
+export const isQuoting = (draft: string): boolean => new RegExp(QUOTED.source, 'm').test(draft);
 
 /**
  * The one replacement that turns `before` into `after`: what the box gets as a

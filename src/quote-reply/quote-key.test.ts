@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { isQuoteKey } from './QuoteLayer';
+import { isPlainKey } from './QuoteLayer';
 
 const press = (key: string, code: string, over = {}) =>
-  isQuoteKey({ key, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, ...over });
+  isPlainKey('q', { key, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, ...over });
 
-describe('isQuoteKey', () => {
+describe('isPlainKey', () => {
   it('is q, wherever the layout has it', () => {
     expect(press('q', 'KeyQ')).toBe(true);
     expect(press('q', 'KeyA')).toBe(true); // AZERTY

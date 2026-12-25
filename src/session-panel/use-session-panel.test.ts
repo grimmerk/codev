@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '../test-utils/render-hook';
 import { PANEL_SETTING_EVENT, PANEL_SETTING_KEY, PANEL_SHOWN_KEY } from './panel-layout';
-import { useSessionPanel } from './use-session-panel';
+import { isRowOf, useSessionPanel } from './use-session-panel';
 
 type Row = { sessionId: string };
 const rows = (...ids: string[]): Row[] => ids.map((sessionId) => ({ sessionId }));
@@ -51,7 +51,7 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
     keysBlocked: () => blocked.current,
     searchBoxRef: { current: null },
     conversationRef: conversation,
-    rowFor: (t) => ({ sessionId: t.sessionId }),
+    rowFor: (t) => ({ sessionId: t.sessionId, ...(t.accountLabel ? { accountLabel: t.accountLabel } : {}) }),
     reveal: () => undefined,
     notify: (text) => said.push(text),
   }), props);
@@ -75,7 +75,41 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
   };
 };
 
+describe('isRowOf', () => {
+  it('goes by the id and, when both sides know it, the account', () => {
+    const target = { sessionId: 'x', accountLabel: 'main' };
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'main' }, target)).toBe(true);
+    expect(isRowOf({ sessionId: 'x' }, target)).toBe(true);
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'side' }, { sessionId: 'x' })).toBe(true);
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'side' }, target)).toBe(false);
+    expect(isRowOf({ sessionId: 'y', accountLabel: 'main' }, target)).toBe(false);
+    expect(isRowOf({ sessionId: 'x', __liveOrphan: true }, target)).toBe(false);
+    expect(isRowOf(null, target)).toBe(false);
+  });
+});
+
 describe('useSessionPanel', () => {
+  it('never takes the session of another account for the one it holds, though both have one id', async () => {
+    const [mine, theirs] = [{ sessionId: 'x', accountLabel: 'main' }, { sessionId: 'x', accountLabel: 'side' }];
+    const shown = () => (m.h.current.row as typeof mine | null)?.accountLabel;
+    const m = await mount({ rows: [...rows('a'), theirs], index: 0 });
+    m.conversation.current = { target: { sessionId: 'x', project: '', accountLabel: 'main' }, place: (): null => null, hasDraft: () => false, notify: vi.fn(), close: vi.fn() };
+    await m.h.run(() => m.h.current.takeConversation());
+    await m.to({ index: m.moves[m.moves.length - 1] });
+    expect([m.h.current.held, shown()]).toEqual([true, 'main']);
+    await m.to({ rows: [theirs, ...rows('a')] });
+    expect([m.h.current.held, shown()]).toEqual([true, 'main']);
+    await m.to({ rows: [theirs, mine, ...rows('a')] });
+    expect([m.h.current.held, shown()]).toEqual([false, 'main']);
+    // Chosen, the other one is shown, and stays when the list moves.
+    m.picked.current = 0;
+    await m.to({ index: 0 });
+    expect(shown()).toBe('side');
+    m.picked.current = 0;
+    await m.to({ rows: [mine, ...rows('a'), theirs] });
+    expect([m.h.current.held, shown()]).toEqual([false, 'side']);
+  });
+
   it('never shows another session, not for one render, when the list moves', async () => {
     const m = await mount({ rows: rows('a', 'b', 'c'), index: 1 });
     expect(m.h.current.row?.sessionId).toBe('b');
@@ -152,12 +186,20 @@ describe('useSessionPanel', () => {
     const open = (m: Awaited<ReturnType<typeof mount>>, sessionId: string, over = {}) => {
       const view = {
         target: { sessionId, project: '/p' }, place: () => place, hasDraft: () => false,
-        notify: vi.fn(), close: vi.fn(() => { m.conversation.current = null; }), ...over,
+        isCovered: () => false, notify: vi.fn(), close: vi.fn(() => { m.conversation.current = null; }), ...over,
       };
       m.conversation.current = view;
       m.blocked.current = true; // the view owns the keys
       return view;
     };
+    it('leaves the key to a dialog that is open over it', async () => {
+      const m = await mount({ rows: rows('a', 'b'), index: 0 });
+      const view = open(m, 'b', { isCovered: () => true });
+      await m.h.run(() => press());
+      expect(view.close).not.toHaveBeenCalled();
+      expect(m.h.current.replyRequest).toBe(0);
+    });
+
     /** The key, then the selection it asked for, as the switcher applies it. */
     const move = async (m: Awaited<ReturnType<typeof mount>>) => {
       await m.h.run(() => press());
@@ -247,5 +289,39 @@ describe('useSessionPanel', () => {
     stored.set(PANEL_SHOWN_KEY, '1');
     await m.h.run(() => fire(PANEL_SETTING_EVENT, { detail: true }));
     expect(m.h.current.visible).toBe(true);
+  });
+});
+
+describe('replyTo: from another session to this one', () => {
+  const T = '0000000t';
+  const go = async (rows: Row[], index: number, target: { sessionId: string; accountLabel?: string }) => {
+    const m = await mount({ rows, index });
+    // The selection the hook asks for is applied in the same render, as React
+    // does with two updates of one key press.
+    await m.h.run(() => {
+      m.h.current.replyTo({ project: '/p', ...target });
+      if (m.moves.length) void m.to({ index: m.moves[m.moves.length - 1] });
+    });
+    return m;
+  };
+
+  it('selects its row and asks for the keys', async () => {
+    const { h, moves } = await go([{ sessionId: 'a' }, { sessionId: T }], 0, { sessionId: T });
+    expect(moves).toEqual([1]);
+    expect(h.current.row?.sessionId).toBe(T);
+    expect(h.current.replyRequest).toBeGreaterThan(0);
+  });
+
+  it('shows one that the list does not', async () => {
+    const { h } = await go([{ sessionId: 'a' }], 0, { sessionId: T });
+    expect(h.current.row?.sessionId).toBe(T);
+    expect(h.current.held).toBe(true);
+  });
+
+  it('takes the row of the right account when two have a session with one id', async () => {
+    const rows = [{ sessionId: 'a' }, { sessionId: T, accountLabel: 'side' }, { sessionId: T, accountLabel: 'main' }] as Row[];
+    expect((await go(rows, 0, { sessionId: T, accountLabel: 'main' })).moves).toEqual([2]);
+    expect((await go(rows, 1, { sessionId: T, accountLabel: 'main' })).moves).toEqual([2]);
+    expect((await go(rows, 2, { sessionId: T, accountLabel: 'main' })).moves).toEqual([]);
   });
 });

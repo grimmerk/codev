@@ -22,7 +22,7 @@ import {
   textAfterSent,
 } from './reply-sender';
 import { countUse } from './count-use';
-import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { writtenText } from './written-text';
@@ -154,6 +154,7 @@ export const useReplySender = (
           const left = textAfterSent(replyDrafts.get(target.sessionId), text);
           replyDrafts.set(target.sessionId, left);
           writtenText.sent(target.sessionId, left);
+          if (!left.trim()) draftNotes.clear(target.sessionId);
         }
         settle(result);
         if (alive.current) show(result);
@@ -327,6 +328,9 @@ export const QuickReply: FC<{
         />
       )}
       {sender.outcome && <ReplyOutcomeLine outcome={sender.outcome} />}
+      {text.trim() && draftNotes.get(target.sessionId) && (
+        <div role="note" style={{ fontSize: FONT.sm, marginBottom: '4px', color: STATE.warn.text }}>⚠ {draftNotes.get(target.sessionId)}</div>
+      )}
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
@@ -338,6 +342,7 @@ export const QuickReply: FC<{
           placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
+            noteAfterEdit(target.sessionId, text, (e.nativeEvent as InputEvent).inputType);
             writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
             replyDrafts.set(target.sessionId, e.target.value);
             // A confirmation was for the text as it was.
@@ -363,6 +368,7 @@ export const QuickReply: FC<{
               else onClose();
             } else if (action === 'send') {
               e.preventDefault();
+              if (e.repeat) return;
               void sender.send(text).then(afterSend(text));
             }
           }}

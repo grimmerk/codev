@@ -96,8 +96,10 @@ import { TooltipLayer } from './switcher/TooltipLayer';
 import type {
   SwitcherMode,
 } from './switcher/types';
+import type { SendToSource } from './send-to/send-to';
+import { useSendTo } from './send-to/use-send-to';
 import { SessionPanel } from './session-panel/SessionPanel';
-import { useSessionPanel } from './session-panel/use-session-panel';
+import { isRowOf, useSessionPanel } from './session-panel/use-session-panel';
 import { createSearchFilters } from './switcher/search-filter';
 import { buildLiveRows } from './switcher/live-rows';
 import { memorySummaryOf } from './switcher/memory-summary';
@@ -526,6 +528,7 @@ function SwitcherApp() {
   const conversationToPanelRef = useRef<() => void>(() => undefined);
   // "Branched from" in the details (#142 C1) selects the parent's row.
   const showSessionRef = useRef<(sessionId: string) => boolean>(() => false);
+  const sendToRef = useRef<(text: string, source: SendToSource) => void>(() => undefined);
   const identityUi = useSessionIdentityUi({
     notify: flashBanner,
     restoreFocus: forceFocusOnInput,
@@ -537,6 +540,7 @@ function SwitcherApp() {
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
     onToPanel: () => conversationToPanelRef.current(),
+    onSendTo: (text, source) => sendToRef.current(text, source),
   });
 
   const updateWorkingPathUIAndList = async (path: string) => {
@@ -878,7 +882,7 @@ function SwitcherApp() {
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
     rowFor: (t) =>
-      allSessions.find((s) => s.sessionId === t.sessionId) ??
+      allSessions.find((s) => isRowOf(s, t)) ??
       ({
         sessionId: t.sessionId,
         project: t.project,
@@ -920,6 +924,26 @@ function SwitcherApp() {
     deliver: (target, text) => window.electronAPI.deliverReply(target, text),
   });
   const receiverOf = (s: ListViewSession | null | undefined) => receiverOfRow(s, { ...waitingTitles, ...customTitles }, expiredSessions);
+  // "To…" beside selected text (src/send-to): into the reply of another session.
+  const sendTo = useSendTo({
+    targets: () =>
+      // What the list shows now can be older than the sessions read at start.
+      [...displayedSessions, ...allSessions].flatMap((s) => {
+        const r = receiverOf(s);
+        return r ? [{ ...r, running: !!(s.isActive || liveBySession[s.sessionId]), lastTimestamp: s.lastTimestamp }] : [];
+      }),
+    showAccounts: isMultiAccountUI,
+    goTo: (t) => {
+      setQuickReply(null);
+      if (sessionPanel.visible && !identityUi.conversationOpen) return sessionPanel.replyTo(t);
+      const row =
+        allSessions.find((s) => s.sessionId === t.sessionId && (s.accountLabel ?? undefined) === t.accountLabel) ??
+        ({ sessionId: t.sessionId, project: t.project, accountLabel: t.accountLabel } as ListViewSession);
+      identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession));
+    },
+    restoreFocus: () => refocusRespectingLayers(),
+  });
+  sendToRef.current = sendTo.start;
   const startMultiReply = (s?: ListViewSession | null) => {
     setQuickReply(null);
     multiReply.start(receiverOf(s) ?? undefined);
@@ -1370,6 +1394,7 @@ function SwitcherApp() {
       saveListPrompt,
       launchPicker,
       settingsOpen,
+      sendToOpen: sendTo.isOpen,
       paletteOpenRef,
       paletteInputRef,
       forceFocusOnInput,
@@ -1888,6 +1913,7 @@ function SwitcherApp() {
                 setSelectedSessionIndex(index);
                 revealRow(index);
               }}
+              onSendTo={sendTo.start}
               undelivered={sessionPanel.undelivered}
               setUndelivered={sessionPanel.setUndelivered}
               scrollerRef={sessionPanel.scrollerRef}
@@ -1935,6 +1961,7 @@ function SwitcherApp() {
       ))}
       {/* Session copy menu + details overlay (top level, like the dialog below). */}
       {identityUi.layer}
+      {sendTo.layer}
       {/* Save-list dialog. Top level, outside the mode branches: it is opened
           from the Sessions tab, and a modal nested inside the Projects branch
           never renders there (the first live test found exactly that). */}
