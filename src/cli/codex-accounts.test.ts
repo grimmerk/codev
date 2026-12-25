@@ -491,7 +491,9 @@ const repository = (parent: string, url?: string): string => {
   return d;
 };
 
-describe('the generated claude launchers choose the Codex account (real shells)', () => {
+// Every test from here on starts real shells and git, which is seconds on a busy machine.
+// (The commands themselves have no limit, as in the user's shell.)
+describe('the generated claude launchers choose the Codex account (real shells)', { timeout: 60_000 }, () => {
   const HOME_ = os.homedir();
   const reg = (): Registry => ({
     version: 1,
@@ -607,22 +609,20 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       'https://git.example.com:8443/acme/repo.git',
       'https://github.com/acme/repo@v.git',
     ];
-    // One shell of each kind for all of them, each with a rule for that owner alone.
-    const dirs = urls.map((url) => {
-      const r = reg();
-      r.codexOrgs = { [remoteOwner(url)]: 'work' };
-      const { dir, repo } = setup(r);
-      return [dir, repo(url)];
-    });
-    const { dir, run } = setup();
-    const script = dirs
-      .map(([d, repo]) => `. "${d}/accounts.sh"; cd "${repo}"; _codev_codex_org_home; echo --`)
-      .join('\n');
+    // All of them as remotes of one repository, and an account of its own for
+    // each owner: then one call in each shell answers for every form.
+    const home = (url: string) => `/Users/someone/.codex-${[...new Set(urls.map(remoteOwner))].indexOf(remoteOwner(url))}`;
+    const r = reg();
+    r.codexAccounts = urls.map((url) => ({ label: `for-${remoteOwner(url)}`, home: home(url) }));
+    r.codexAccounts = r.codexAccounts.filter((a, n, all) => all.findIndex((b) => b.label === a.label) === n);
+    r.codexOrgs = Object.fromEntries(urls.map((url) => [remoteOwner(url), `for-${remoteOwner(url)}`]));
+    const { repo, run } = setup(r);
+    const d = repo();
+    fs.appendFileSync(path.join(d, '.git', 'config'), urls.map((url, n) => `[remote "r${n}"]\n\turl = ${url}\n`).join(''));
     for (const shell of ['zsh', 'bash']) {
-      const said = run(shell, dir, script).split('\n--\n');
-      expect(Object.fromEntries(urls.map((url, n) => [url, said[n]])), shell).toEqual(
-        Object.fromEntries(urls.map((url) => [url, '/Users/someone/.codex-work'])),
-      );
+      const said = run(shell, d, '_codev_codex_org_matches').trim().split('\n');
+      // `git remote -v` names each twice: for fetch and for push.
+      expect(said, shell).toEqual(urls.flatMap((url) => [`O:${home(url)}`, `O:${home(url)}`]));
     }
   });
 
@@ -806,7 +806,7 @@ describe('parseCodexOpts', () => {
 });
 
 describe('codev account codex which --json (throwaway HOME)', () => {
-  it('prints one object with the choice, for programs', async () => {
+  it('prints one object with the choice, for programs', { timeout: 60_000 }, async () => {
     const home = makeTempDir('codex-json-');
     const saved = process.env.HOME;
     process.env.HOME = home;
