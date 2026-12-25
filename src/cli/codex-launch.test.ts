@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes } from './codex-launch';
+import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes, readGitRemotes } from './codex-launch';
 
 const tempDirs: string[] = [];
 const tmp = (): string => {
@@ -58,6 +58,31 @@ describe('gitRemotes', () => {
     }
     expect(gitRemotes('')).toEqual([]);
   });
+
+  it('a git that does not answer, or fails inside a repository, is not "no remotes"', () => {
+    const bin = tmp();
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const inside = tmp();
+    fs.mkdirSync(path.join(inside, '.git', 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(inside, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const outside = tmp();
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    const answered = (dir: string, limitMs = 30_000) => readGitRemotes(dir, limitMs).answered;
+    try {
+      // A broken .git/config (128), missing developer tools (1).
+      for (const status of [128, 1]) {
+        fakeGit(`exit ${status}`);
+        expect([answered(inside), answered(outside)]).toEqual([false, true]);
+      }
+      fakeGit('exec /bin/sleep 20');
+      expect([answered(inside, 200), answered(outside, 200)]).toEqual([false, false]);
+      fakeGit('exit 0');
+      expect(readGitRemotes(inside, 30_000)).toEqual({ urls: [], answered: true });
+    } finally {
+      process.env.PATH = saved;
+    }
+  }, 60_000);
 });
 
 describe('codexChoiceForLaunch', () => {

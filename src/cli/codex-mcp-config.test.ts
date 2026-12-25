@@ -223,6 +223,18 @@ describe('codevMcpSpec', () => {
     });
     expect(codevMcpSpec({ ...base, self: true, argv1: 'src/cli/codev-account.ts' })).toBeNull();
   });
+
+  it('--claude-notes is a variable before the command (an older server ignores it), read back by status', () => {
+    const at = { ...base, self: false, appPath: '/Applications/CodeV.app', appExec: '/Applications/CodeV.app/Contents/MacOS/CodeV' };
+    const spec = codevMcpSpec({ ...at, claudeNotes: true });
+    expect(spec?.args.slice(0, 4)).toEqual([
+      'ELECTRON_RUN_AS_NODE=1', 'CODEV_CODEX_HOME=/Users/me/.codex', 'CODEV_CLAUDE_NOTES=1', '/Applications/CodeV.app/Contents/MacOS/CodeV',
+    ]);
+    const on = ok(installCodexMcp('', spec!));
+    expect(codexMcpStatus(on)).toMatchObject({ claudeNotes: true, servesHome: '/Users/me/.codex' });
+    // Installed again without it: off.
+    expect(codexMcpStatus(ok(installCodexMcp(on, codevMcpSpec(at)!))).claudeNotes).toBe(false);
+  });
 });
 
 describe('a caller that drops the env table (the ChatGPT desktop app)', () => {

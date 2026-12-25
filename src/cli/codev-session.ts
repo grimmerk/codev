@@ -38,6 +38,7 @@ import { execFileSync } from 'child_process';
 
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { CLAUDE_NOTES_VAR, claudeNotesFor } from './codex-claude-notes';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
@@ -2220,6 +2221,29 @@ const captureSend = async (
   return { code, out, err };
 };
 
+/** Claude's notes on this process's folder, for the Codex home it serves (codex-claude-notes.ts). */
+const claudeNotesHere = (log: (line: string) => void): string | null => {
+  let registry: ReturnType<typeof manager.readRegistry> | null = null;
+  try {
+    registry = manager.readRegistry();
+  } catch {
+    // claudeNotesFor says so
+  }
+  const notes = claudeNotesFor({
+    folder: process.cwd(),
+    home: process.env.CODEV_CODEX_HOME,
+    defaultHome: path.join(os.homedir(), '.codex'),
+    registry,
+    anchorDir: registryAnchorDir(),
+  });
+  if ('why' in notes) {
+    log(`Claude's notes are not named: ${notes.why}`);
+    return null;
+  }
+  const home = os.homedir() + path.sep;
+  return notes.file.startsWith(home) ? `~/${notes.file.slice(home.length)}` : notes.file;
+};
+
 /**
  * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
  * stdout carries protocol messages only; diagnostics go to stderr, which
@@ -2267,6 +2291,7 @@ export const runMcpMain = async (): Promise<number> => {
     realpath: realPathOrSelf,
     cwd: () => process.cwd(),
     env: process.env,
+    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: () => claudeNotesHere(log) } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);

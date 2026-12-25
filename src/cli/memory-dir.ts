@@ -25,6 +25,7 @@
  * which is what keeps CodeV's per-account session attribution working.
  */
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -88,6 +89,42 @@ export const memoryProjectRoot = (cwd: string): string => {
   return start;
 };
 
+/** Only of a plain file: reading a named pipe would wait for ever, and this looks into every folder above. */
+const readText = (file: string): string | null => {
+  try {
+    return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf-8') : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The root of the repository `cwd` is in (of a linked worktree: the main one's)
+ * as `memoryProjectRoot` gives it, without starting git, for a caller that has
+ * to answer at once: Apple's `/usr/bin/git` took 0.4 s on a busy Mac
+ * (2026-12-25). Null: in no repository. Undefined: only git can tell (a bare
+ * repository, the inside of a git dir, a `.git` that is not in order).
+ * memory-dir.test.ts holds it to git's answer.
+ */
+export const repositoryRootByFiles = (cwd: string): string | null | undefined => {
+  for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    const isGitDir = (d: string) => fs.existsSync(path.join(d, 'objects')) && readText(path.join(d, 'HEAD')) !== null;
+    if (entry?.isDirectory()) return isGitDir(dotGit) ? dir : undefined;
+    if (entry) {
+      // A linked worktree or a submodule: a file that names its git dir.
+      const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
+      const gitDir = named && path.resolve(dir, named[1]);
+      const common = gitDir && readText(path.join(gitDir, 'commondir'));
+      const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
+      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? path.dirname(real) : undefined;
+    }
+    if (isGitDir(dir)) return undefined;
+    if (dir === path.dirname(dir)) return null;
+  }
+};
+
 /**
  * Absolute path → the `projects/` directory name Claude Code uses for it.
  *
@@ -108,11 +145,11 @@ export const memorySlug = (root: string): string =>
   root.replace(/[^a-zA-Z0-9]/g, '-');
 
 /** The anchor account's memory directory for the project `cwd` belongs to. */
-export const anchorMemoryDir = (anchorDir: string, cwd: string): string =>
+export const anchorMemoryDir = (anchorDir: string, cwd: string, root = memoryProjectRoot(cwd)): string =>
   path.join(
     anchorDir,
     'projects',
-    memorySlug(memoryProjectRoot(cwd)),
+    memorySlug(root),
     'memory',
   );
 
