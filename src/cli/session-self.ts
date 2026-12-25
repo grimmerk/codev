@@ -9,7 +9,8 @@
  *   OWN account's config dir, so the directory the file is in names the
  *   account. `procStart` is the process start as `ps -o lstart=` prints it in
  *   UTC — an exact match proves the file belongs to the process now holding
- *   that pid, not to an earlier one that had the same number;
+ *   that pid, not to an earlier one that had the same number. It can be
+ *   missing (`isLive` says what decides then);
  * - a child process of the session also gets `CLAUDE_CODE_SESSION_ID` in its
  *   environment. It says nothing about the account, and whether it follows a
  *   `/branch` (which gives the same process a new session id) was not tested.
@@ -39,7 +40,7 @@ export interface Registration {
   pid: number;
   sessionId: string;
   cwd: string;
-  /** '' when the file has none (older Claude Code). */
+  /** '' when the file has none: an older Claude Code, or one whose `ps` gave no answer. */
   procStart: string;
   /** The session's name as Claude Code itself holds it; '' when unnamed. */
   name: string;
@@ -96,17 +97,11 @@ export const proofFor = (
   proc: ProcessInfo,
   envSessionId: string | undefined,
 ): SelfProof | null => {
-  if (reg.procStart) {
-    // The file states a start time: it either matches or it is someone else's.
-    return squash(reg.procStart) === squash(proc.startUtc)
-      ? 'process-start'
-      : null;
-  }
-  // An older registration has no start time. The process being called
-  // `claude` proves nothing — a leftover file of an earlier process whose pid
-  // a NEW claude now holds would pass that test and name the wrong session.
-  // Only the environment naming the same session ties it to this process.
-  if (envSessionId && reg.sessionId === envSessionId) return 'environment';
+  if (isLive(reg, proc)) return 'process-start';
+  // A file that states no start time, and a process that `isLive` cannot tie
+  // to it: only the environment naming the same session still can. A file
+  // that does state one is someone else's when it does not match.
+  if (!reg.procStart && envSessionId && reg.sessionId === envSessionId) return 'environment';
   return null;
 };
 
@@ -484,6 +479,24 @@ export const readProcessesAsync = async (
 };
 
 /**
+ * Does a command column of `ps` name Claude Code? Takes `comm` and `args`:
+ * `claude`, its helpers' titles (`claude bg-spare`), and the program by its
+ * path (`…/bin/claude`, `…/share/claude/versions/2.1.358`), in which a folder
+ * can have a space (`Application Support`). Pure.
+ */
+export const isClaudeCommand = (command: string): boolean =>
+  /^(?:\S*\/|\/(?:[^/]*[^\s/]\/)+)?(?:claude|share\/claude\/versions\/[^\s/]+)(?=\s|$)/.test(command);
+
+/** The part of a registration that says which process wrote it. */
+export type RegisteredStart = Pick<Registration, 'pid' | 'procStart' | 'startedAt'>;
+
+/**
+ * `ps` cuts a start to the whole second, so the writer's never looks later
+ * than its file; this much is for a clock that was set back in between.
+ */
+const START_SLACK_MS = 2000;
+
+/**
  * Is the process this registration describes still running? Pure.
  *
  * THE rule for "running" — the `codev session` CLI and the app's Sessions
@@ -492,17 +505,28 @@ export const readProcessesAsync = async (
  *
  * The pid being alive is not enough: pids are reused, and a leftover file of
  * a dead session would then pass for a running one. The registration's
- * `procStart` must match the process's start exactly. An older file without
- * one is NOT counted: the process being a `claude` executable proves nothing
- * when another session may hold the reused pid — the same rule as `proofFor`,
- * which `self` can still satisfy through the environment.
+ * `procStart` must match the process's start exactly.
+ *
+ * A file can lack it: Claude Code asks `ps` for it at the start, and on a
+ * very busy Mac that gave nothing (2.1.358, measured 2026-12-26; the running
+ * session was then missing everywhere). The process is the registered one
+ * when it is a Claude Code process that started BEFORE the file was made
+ * (`startedAt`): whoever is given the pid later starts later. Before, not
+ * "at about the same time": a background session can run in a process that
+ * had waited for hours as a spare. With neither time in the file nothing
+ * ties the two together, and it does not count.
  */
 export const isLive = (
-  reg: Pick<Registration, 'pid' | 'procStart'>,
-  proc: Pick<ProcessInfo, 'pid' | 'startUtc'> | undefined,
+  reg: RegisteredStart,
+  proc: Pick<ProcessInfo, 'pid' | 'startUtc' | 'command'> | undefined,
 ): boolean => {
   if (!proc || proc.pid !== reg.pid) return false;
-  return !!reg.procStart && squash(reg.procStart) === squash(proc.startUtc);
+  if (reg.procStart) return squash(reg.procStart) === squash(proc.startUtc);
+  return (
+    reg.startedAt > 0 &&
+    isClaudeCommand(proc.command) &&
+    Date.parse(`${squash(proc.startUtc)} UTC`) <= reg.startedAt + START_SLACK_MS
+  );
 };
 
 /**

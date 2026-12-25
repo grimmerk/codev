@@ -55,6 +55,7 @@ const register = (
   sessionId: string,
   procStart?: string,
   entrypoint = 'cli',
+  startedAt?: string,
 ) => {
   fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
   fs.writeFileSync(
@@ -64,6 +65,7 @@ const register = (
       sessionId,
       cwd: '/work/repo',
       ...(procStart === undefined ? {} : { procStart }),
+      ...(startedAt === undefined ? {} : { startedAt: Date.parse(startedAt) }),
       kind: 'interactive',
       entrypoint,
     }),
@@ -74,11 +76,15 @@ const register = (
 const running = new Map<number, string>([
   [701, START], // its file matches → running
   [702, LATER], // its file says START: a later process holds the pid
-  [704, START], // its file has no procStart
+  [704, START], // its file has no procStart and no startedAt
   [705, START], // filed under BOTH accounts, only the work file matches
   [706, START], // a running session with no file at all
   [707, START], // a `claude -p` one-shot: registered, but not a session to list
+  [708, START], // no procStart; the file was made 40 minutes later → running
+  [709, LATER], // no procStart; the process started after the file was made
+  [710, START], // no procStart; older than the file, but another program
 ]);
+const commands = new Map<number, string>([[708, 'claude bg-spare'], [710, '/usr/sbin/cupsd']]);
 register(hoisted.main, 701, id(1), START);
 register(hoisted.main, 702, id(2), START);
 register(hoisted.main, 703, id(3), START); // pid not running
@@ -86,11 +92,14 @@ register(hoisted.main, 704, id(4));
 register(hoisted.main, 705, id(51), LATER);
 register(hoisted.work, 705, id(52), START);
 register(hoisted.main, 707, id(7), START, 'sdk-cli');
+for (const pid of [708, 709, 710]) {
+  register(hoisted.main, pid, id(pid - 700), undefined, 'cli', '2026-12-08T01:40:00.000Z');
+}
 
 /** The table as the app's `ps -Ao pid=,rss=,tty=,etime=,lstart=,args=` prints it. */
 const appPs = (): string =>
   [...running]
-    .map(([pid, start]) => ` ${pid} 1000 ttys00${pid % 10}    00:10 ${start} claude -r`)
+    .map(([pid, start]) => ` ${pid} 1000 ttys00${pid % 10}    00:10 ${start} ${commands.get(pid) ?? 'claude'} -r`)
     .join('\n');
 
 /** The table as the CLI's `ps -o pid=,ppid=,lstart=,comm= -p …` answers. */
@@ -98,7 +107,7 @@ const cliProcesses = (pids: number[]): Map<number, ProcessInfo> =>
   new Map(
     pids
       .filter((pid) => running.has(pid))
-      .map((pid) => [pid, { pid, ppid: 1, startUtc: running.get(pid) as string, command: 'claude' }]),
+      .map((pid) => [pid, { pid, ppid: 1, startUtc: running.get(pid) as string, command: commands.get(pid) ?? 'claude' }]),
   );
 
 describe('one running rule for the Sessions tab and the CLI (#175)', () => {
@@ -116,11 +125,11 @@ describe('one running rule for the Sessions tab and the CLI (#175)', () => {
       .map((s) => s.sessionId as string)
       .sort();
 
-    expect(cli).toEqual([id(1), id(52)]);
+    expect(cli).toEqual([id(1), id(8), id(52)]);
     expect(app).toEqual(cli);
     // And what is not running is stale on the app side, every file of it.
     expect(report.staleRegistrations.map((r) => r.sessionId).sort()).toEqual(
-      [id(2), id(3), id(4), id(51)].sort(),
+      [id(2), id(3), id(4), id(9), id(10), id(51)].sort(),
     );
   });
 });
