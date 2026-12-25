@@ -210,6 +210,12 @@ const waitForTurn = async (
   const leftToWait = () =>
     o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began);
 
+  /** Sleep because all is as it should be: an error before it is over. */
+  const nap = (ms: number): Promise<boolean> => {
+    failingSince = undefined;
+    return bell.sleep(Math.min(leftToWait(), ms));
+  };
+
   /** One look, and the sleep after it. True: the place is ours. */
   const look = async (): Promise<boolean> => {
     const now = Date.now();
@@ -254,7 +260,7 @@ const waitForTurn = async (
       const pause = ahead
         ? GRACE_MS - ((mono() - freeSince) % GRACE_MS) + 50
         : Math.min(1000, (20 + Math.random() * 20) * 2 ** tries++);
-      await bell.sleep(Math.min(leftToWait(), pause));
+      await nap(pause);
       return false;
     }
     const still = blockers(dir, state, seen, job);
@@ -266,9 +272,8 @@ const waitForTurn = async (
       still.length &&
       still.every((there) => there())
     )
-      woken = await bell.sleep(
+      woken = await nap(
         Math.min(
-          leftToWait(),
           LOOK_MS,
           hold ? Math.max(1, hold.until - Date.now()) : Infinity,
         ),
@@ -279,7 +284,6 @@ const waitForTurn = async (
   while (!stopped()) {
     try {
       if (await look()) return 'mine';
-      failingSince = undefined;
     } catch (e) {
       // A very busy Mac runs out of open files for a moment. Not a reason to run beside another job.
       failingSince ??= mono();

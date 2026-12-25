@@ -469,6 +469,43 @@ describe('codev queue run: when something goes wrong', () => {
     expect((await second.ended).code).toBe(0);
   });
 
+  test('does not add up two errors that lie far apart', async ({
+    run,
+    running,
+    isThere,
+    at,
+    go,
+    preload,
+  }) => {
+    const first = run('--name', 'one', ...HOLD);
+    await running('one');
+    // One error at the first look, one more a minute later; the minute is only in the clock.
+    preload(`const later = () => fs.existsSync(process.env.D + '/later');
+      const fail = () => { throw Object.assign(new Error('ENFILE: file table overflow'), { code: 'ENFILE' }); };
+      const { readdirSync, openSync, writeFileSync } = fs;
+      const clock = process.hrtime.bigint;
+      process.hrtime.bigint = () => clock() + (later() ? 60_000_000_000n : 0n);
+      let [one, two] = [true, true];
+      fs.readdirSync = (...a) => (one ? ((one = false), fail()) : readdirSync(...a));
+      fs.openSync = (...a) => {
+        if (!two || !later()) return openSync(...a);
+        two = false;
+        writeFileSync(process.env.D + '/failed', '');
+        fail();
+      };`);
+    const second = run('--name', 'two', '--', 'sh', '-c', 'echo > "$D/two"');
+    await until('it waits', () =>
+      second.stderr().includes('waiting for a turn'),
+    );
+    fs.writeFileSync(at('later'), '');
+    await until('the second error', () => isThere('failed'));
+    await new Promise((done) => setTimeout(done, 1500));
+    expect(second.stderr()).not.toContain('without a turn');
+    go();
+    await first.ended;
+    expect((await second.ended).code).toBe(0);
+  });
+
   test('is not kept back by a killed waiter that wanted more room', async ({
     run,
     running,
