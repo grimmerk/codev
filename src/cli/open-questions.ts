@@ -87,7 +87,10 @@ export const listsIn = (lines: readonly string[]): List[] => {
     const indent = line.length - line.trimStart().length;
     const mark = fence || fenced ? null : MARK.exec(line);
     if (mark && (!list || indent <= list.indent + 1)) {
-      if (!list || indent < list.indent - 1) lists.push((list = { head, items: [], indent }));
+      if (!list || indent < list.indent - 1) {
+        list = { head, items: [], indent };
+        lists.push(list);
+      }
       list.items.push({ first: i, last: i });
     } else if (list && (mark || fenced || fence || indent > list.indent)) {
       list.items[list.items.length - 1].last = i;

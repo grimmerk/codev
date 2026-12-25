@@ -33,9 +33,9 @@ import { OpenQuestions } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
-import { addQuotesToBox, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
+import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { replyDrafts } from './reply-drafts';
+import { replyDrafts, sendsInFlight } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
 import {
   cutPrompt,
@@ -493,6 +493,8 @@ export const SessionConversation: FC<{
   const findRef = useRef<HTMLInputElement | null>(null);
   const cursor = useRef({ start: 0, end: 0 });
   const stickToBottom = useRef(true);
+  /** Where it stayed, at the end then, because text was selected; the scrollTop. */
+  const heldAt = useRef<number | null>(null);
   const busy = useRef(false); // one transcript request at a time
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
@@ -698,7 +700,11 @@ export const SessionConversation: FC<{
         if (tail.model) panelRef.current?.onModel(tail.model);
         const el = listRef.current;
         // Not while text is selected: it would move away under the pointer.
-        stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40 && !textSelectedIn(el);
+        // The next message after that is followed again, unless someone scrolled.
+        const stayed = !!el && heldAt.current !== null && Math.abs(el.scrollTop - heldAt.current) < 40;
+        const follows = !!el && (stayed || el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+        heldAt.current = follows && textSelectedIn(el) ? el.scrollTop : null;
+        stickToBottom.current = follows && heldAt.current === null;
         if (Object.keys(tail.results).length) setResults((r) => ({ ...r, ...tail.results }));
         if (tail.items.length) {
           setItems((cur) => {
@@ -765,7 +771,7 @@ export const SessionConversation: FC<{
     store(QUESTIONS_UNFOLDED_KEY, unfolded ? '0' : '1');
     setUnfolded(!unfolded);
   };
-  const quote = (quotes: string[]) => replyRef.current && addQuotesToBox(replyRef.current, quotes);
+  const quote = (quotes: string[]) => replyRef.current && addQuotesToBox(replyRef.current, quotes, sendsInFlight.get(target.sessionId)?.text);
   // What stands under the list (the Working line, the questions, a growing
   // reply) takes its height from it: whoever was at the end stays there.
   useEffect(() => {
@@ -923,9 +929,12 @@ export const SessionConversation: FC<{
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
+    // Someone selecting the next words to quote keeps the selection and the place.
+    const selecting = !!listRef.current && textSelectedIn(listRef.current);
     if (result?.ok) {
       answered();
       setReply((cur) => textAfterSent(cur, sent));
+      if (selecting) return;
       stickToBottom.current = true;
       if (panelRef.current) {
         scrollToBottom();
@@ -933,6 +942,7 @@ export const SessionConversation: FC<{
         if (!textAfterSent(replyDrafts.get(target.sessionId), sent).trim()) return panelRef.current.onLeave();
       }
     }
+    if (selecting) return;
     // Not out of a dialog or the search box the person went on to meanwhile.
     const at = document.activeElement;
     if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
@@ -1214,7 +1224,11 @@ export const SessionConversation: FC<{
           )}
         </div>
         {loadState === 'ready' && !target.expired && (
-          <QuoteLayer listRef={listRef} onQuote={(text) => quote([text])} />
+          <QuoteLayer
+            listRef={listRef}
+            onQuote={(text) => quote([text])}
+            onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
+          />
         )}
         {(newBelow > 0 || behind) && (
           <button
@@ -1256,7 +1270,7 @@ export const SessionConversation: FC<{
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
             placeholder={
               inPanel && !target.expired
-                ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line · select text above, q quotes it'
+                ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line'
                 : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
                 : 'Reply to this session… (Enter sends, ⇧Enter new line; select text above and press q to quote it)'
@@ -1265,6 +1279,7 @@ export const SessionConversation: FC<{
               setReply(e.target.value);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
+              afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);
               // A confirmation was for the text as it was.
               if (pending) sender.cancelPending();
             }}

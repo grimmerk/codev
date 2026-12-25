@@ -3,14 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { addQuote, addQuotes, cleanQuote, editBetween, nextAnswer } from './quote-draft';
 
 /** Quotes and answers typed one after another, as in the box. */
-const written = (...pairs: [quote: string, answer: string][]): string => {
-  const quotes: string[] = [];
-  return pairs.reduce((draft, [quote, answer]) => {
-    const { text, caret } = addQuote(draft, quote, quotes);
-    quotes.push(quote);
+const written = (...pairs: [quote: string, answer: string][]): string =>
+  pairs.reduce((draft, [quote, answer]) => {
+    const { text, caret } = addQuote(draft, quote);
     return text.slice(0, caret) + answer + text.slice(caret);
   }, '');
-};
 
 describe('cleanQuote', () => {
   it('drops blank lines and spaces around the text, and keeps the lines', () => {
@@ -21,8 +18,14 @@ describe('cleanQuote', () => {
     expect(cleanQuote('if (a) {\r\n  run();\r\n\r\n\tlog();\r\n}')).toBe('if (a) {\n  run();\n\tlog();\n}');
   });
 
-  it('puts a bar between table cells', () => {
+  it('drops only the indentation that all lines share', () => {
+    expect(cleanQuote('    if ready:\n        start()\n')).toBe('if ready:\n    start()');
+    expect(cleanQuote('\tif ok {\n\t\tstop()\n\t}')).toBe('if ok {\n\tstop()\n}');
+  });
+
+  it('puts a bar between table cells, and leaves code beside the table alone', () => {
     expect(cleanQuote('retry\tthree times\ntimeout\t30 s', { cells: true })).toBe('retry | three times\ntimeout | 30 s');
+    expect(cleanQuote('func run() {\n\tif ok {\n\t\tstop()\nretry\t3', { cells: true })).toBe('func run() {\n\tif ok {\n\t\tstop()\nretry | 3');
   });
 
   it('is empty for a selection of blanks', () => {
@@ -46,6 +49,12 @@ describe('addQuote', () => {
     expect(addQuote('4) as before', 'rename it').text).toBe('4) as before\n5) "rename it" ');
   });
 
+  it('knows a list written without spaces, and no list in a number', () => {
+    expect(addQuote('1、好\n2、可以', '檔名').text).toBe('1、好\n2、可以\n3、"檔名" ');
+    expect(addQuote('1.好', '檔名').text).toBe('1.好\n2."檔名" ');
+    expect(addQuote('1.5 GB is fine', 'the size').text).toBe('1. 1.5 GB is fine\n2. "the size" ');
+  });
+
   it('counts a line of the person\'s own as the first point', () => {
     expect(addQuote('mostly fine', 'rename it').text).toBe('1. mostly fine\n2. "rename it" ');
   });
@@ -64,6 +73,10 @@ describe('addQuote', () => {
     expect(written(['1. build\n2. test\n7. ship', 'skip 2'], ['when?', 'now'], ['who?', 'you'])).toBe(
       '1. "1. build\n2. test\n7. ship" skip 2\n2. "when?" now\n3. "who?" you',
     );
+  });
+
+  it('knows a quoted list also after it was shortened by hand', () => {
+    expect(addQuote('"2. test\n7. ship" skip', 'when?').text).toBe('1. "2. test\n7. ship" skip\n2. "when?" ');
   });
 
   it('keeps an answer of several lines with its quote', () => {
@@ -111,7 +124,7 @@ describe('nextAnswer', () => {
   it('does not stop at the numbers of a quoted list', () => {
     const list = '1. build\n2. test';
     const text = `1. "${list}" ok\n2. "b" `;
-    expect(nextAnswer(text, 0, 1, [list])).toBe(text.indexOf('\n2. "b"'));
+    expect(nextAnswer(text, 0, 1)).toBe(text.indexOf('\n2. "b"'));
   });
 });
 

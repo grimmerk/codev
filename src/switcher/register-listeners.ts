@@ -439,7 +439,12 @@ export const registerSwitcherListeners = (ctx: RegisterSwitcherListenersContext)
   // a half-written reply in the panel (the text stays there).
   window.electronAPI.onSwitcherOpened(() => {
     setTimeout(() => {
-      if (document.activeElement?.closest('[data-session-panel] textarea')) refocusRespectingLayers();
+      // Text left selected in the panel would do the same: `q`, the first
+      // letter of a search, quotes it into the reply box.
+      const selection = window.getSelection();
+      const selected = !!selection?.toString() && !!selection.anchorNode?.parentElement?.closest('[data-session-panel]');
+      if (selected) selection!.removeAllRanges();
+      if (selected || document.activeElement?.closest('[data-session-panel] textarea')) refocusRespectingLayers();
     }, 60);
   });
   window.electronAPI.onFocusWindow((_event: any) => {

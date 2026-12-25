@@ -20,56 +20,56 @@ export interface QuoteShape {
 }
 
 /**
- * Selected text as it goes between the quotation marks: no blank lines and no
- * spaces at the ends of lines. Indentation stays, for code. Pure.
+ * Selected text as it goes between the quotation marks: no blank lines, no
+ * spaces at the ends of lines, and no indentation that all lines share. What
+ * is left of it stays, for code. Pure.
  */
-export const cleanQuote = (raw: string, shape: QuoteShape = {}): string =>
-  raw
+export const cleanQuote = (raw: string, shape: QuoteShape = {}): string => {
+  const lines = raw
     .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
-    .replace(/\t/g, shape.cells ? ' | ' : '\t')
     .split('\n')
-    .map((line) => line.trimEnd())
-    .filter(Boolean)
+    // A tab at the start of a line is indentation, also beside a table.
+    .map((line) => (shape.cells ? line.replace(/(?<=[^\t])\t+/g, ' | ') : line).trimEnd())
+    .filter(Boolean);
+  const shared = Math.min(...lines.map((line) => line.length - line.trimStart().length));
+  return lines
+    .map((line) => line.slice(shared))
     .join('\n')
-    .trim();
+    .trimStart();
+};
 
-const ITEM = /^(\d+)([.)、])\s/;
+/** `1. `, `2) `, `3、`: in Chinese often without a space. Not `1.5 GB`. */
+const ITEM = /^(\d{1,3})([.)、])(?!\d)(\s?)/;
 
 /**
- * The draft, as long as it is, with each quote of several lines on one line:
- * a quoted list has numbers at the start of its lines, which are not the
- * draft's own.
+ * The draft, as long as it is, with each quote on one line: a quoted list
+ * has numbers at the start of its lines, which are not the draft's own.
  */
-const withoutQuotedLines = (draft: string, quotes: readonly string[]): string =>
-  quotes.filter((q) => q.includes('\n')).reduce((text, q) => text.split(q).join(q.replace(/\n/g, ' ')), draft);
+const withoutQuotedLines = (draft: string): string =>
+  draft.replace(/^(?:\d{1,3}[.)、]\s?)?"[^"]*"/gm, (quote) => quote.replace(/\n/g, ' '));
 
-/** The last number of the draft's own list and the mark behind it; null without a list. */
+/** The last number of the draft's own list and what stands behind it; null without a list. */
 const lastItem = (draft: string): { number: number; mark: string } | null => {
   let last: { number: number; mark: string } | null = null;
   for (const line of draft.split('\n')) {
     const m = ITEM.exec(line);
-    if (m && (!last || Number(m[1]) > last.number)) last = { number: Number(m[1]), mark: m[2] };
+    if (m && (!last || Number(m[1]) > last.number)) last = { number: Number(m[1]), mark: m[2] + m[3] };
   }
   return last;
 };
 
 /**
  * The draft with `quote` as its next item, and where the cursor goes: behind
- * it, where the answer is typed. `quotes` are the ones added before, so that
- * a number inside one of them is not taken for the draft's. Pure.
+ * it, where the answer is typed. Pure.
  */
-export const addQuote = (
-  draft: string,
-  quote: string,
-  quotes: readonly string[] = [],
-): { text: string; caret: number } => {
+export const addQuote = (draft: string, quote: string): { text: string; caret: number } => {
   // The space behind a quote that has no answer yet is where the answer goes.
   const before = draft.trimEnd() + (/" $/.test(draft) ? ' ' : '');
-  const own = withoutQuotedLines(before, quotes);
+  const own = withoutQuotedLines(before);
   const last = lastItem(own);
   let text = `"${quote}" `;
-  if (last) text = `${before}\n${last.number + 1}${last.mark} ${text}`;
+  if (last) text = `${before}\n${last.number + 1}${last.mark}${text}`;
   // One thing so far, a quote or a line of the person's own: item 1.
   else if (before && (!own.includes('\n') || own.startsWith('"'))) text = `1. ${before}\n2. ${text}`;
   else if (before) text = `${before}\n1. ${text}`;
@@ -77,13 +77,8 @@ export const addQuote = (
 };
 
 /** Several quotes at once; the cursor goes behind the first of them. Pure. */
-export const addQuotes = (
-  draft: string,
-  quotes: readonly string[],
-  before: readonly string[] = [],
-): { text: string; caret: number } => {
-  let text = draft;
-  quotes.forEach((quote, i) => (text = addQuote(text, quote, [...before, ...quotes.slice(0, i)]).text));
+export const addQuotes = (draft: string, quotes: readonly string[]): { text: string; caret: number } => {
+  const text = quotes.reduce((so, quote) => addQuote(so, quote).text, draft);
   const first = `"${quotes[0]}" `;
   return { text, caret: text.indexOf(first, draft.trimEnd().length) + first.length };
 };
@@ -92,8 +87,8 @@ export const addQuotes = (
  * Tab in a list: the end of the next item (`step` 1) or of the one before
  * (-1), where its answer is typed; null when there is none. Pure.
  */
-export const nextAnswer = (draft: string, caret: number, step: 1 | -1, quotes: readonly string[] = []): number | null => {
-  const lines = withoutQuotedLines(draft, quotes).split('\n');
+export const nextAnswer = (draft: string, caret: number, step: 1 | -1): number | null => {
+  const lines = withoutQuotedLines(draft).split('\n');
   const ends: number[] = [];
   let at = 0;
   for (const line of lines) {
@@ -107,7 +102,7 @@ export const nextAnswer = (draft: string, caret: number, step: 1 | -1, quotes: r
 };
 
 /** Does the draft hold a quote? Its box then grows with the text. Pure. */
-export const isQuoting = (draft: string): boolean => /^(?:\d+[.)、]\s)?"/m.test(draft);
+export const isQuoting = (draft: string): boolean => /^(?:\d{1,3}[.)、]\s?)?"/m.test(draft);
 
 /**
  * The one replacement that turns `before` into `after`: what the box gets as a

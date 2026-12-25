@@ -19,15 +19,17 @@ This is how people type it by hand in a terminal. Markdown's `>` was not taken: 
 
 | Case | What happens |
 | --- | --- |
-| The draft holds a list already | The next number, with the mark the list uses (`4)`) |
+| The draft holds a list already | The next number, with the mark the list uses (`4)`, `4、`) |
 | The draft holds one line of your own | It becomes item 1 |
 | The draft holds a longer text | It stays as it is, the list starts under it |
-| Nested points under an answer | They do not count |
-| The quote is itself a numbered list | Its numbers do not count: quotes of several lines are remembered and looked at as one line (`withoutQuotedLines`) |
+| Indented points under an answer | They do not count |
+| The quote is itself a numbered list | Its numbers do not count (`withoutQuotedLines`). A quotation mark inside such a quote ends it for this rule, and the next number can then be too high |
 | Several paragraphs | One line each, without blank lines |
-| Code | Line breaks and indentation stay |
+| Code | Line breaks and indentation stay, without what all lines share |
 | Table cells | ` \| ` between them |
-| A selection over two messages | What was said, without the names and times |
+| A selection over several messages | What was said, one line under the other: no names, times or tool calls. A question with choices counts as said |
+| A selection inside one tool call or note | As it is |
+| More than 4,000 characters | Nothing, and a word about it. Putting a whole conversation into the box takes seconds |
 
 Nothing is renumbered but the first quote, and nothing you typed is changed.
 
@@ -35,11 +37,16 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 
 - `q` works while text in the conversation is selected and no field has the focus. Selecting with the mouse takes the focus out of the reply box, so no letter you type can be taken for it. With a keyboard layout without Latin letters the physical key counts.
 - The **Quote** button stands at the end of the selection, never while the mouse button is down, and goes when the selection is gone or scrolled out of sight.
-- While text is selected the view does not follow new messages: it would move away under the pointer.
+- While text is selected the view does not follow new messages: it would move away under the pointer. It goes on with the next message after that.
+- A reply that is sent meanwhile leaves the selection, the place and the focus alone. A quote added while a reply is on its way stands under it in the box and is the next reply: when the first has arrived, only the new part is left (`textAfterSent`).
+- When the window is opened with its shortcut or icon, text left selected in the side panel is let go. What is typed next is a search, and one that begins with `q` would quote the old selection and end up in a session.
+- Not while a menu, a dialog or the palette is open over the conversation.
 
 ## Undo
 
 A quote is one step of the box's own undo, also when it gives the first quote its number: `⌘Z` takes back the quote, a second one the answer before it. For that the text has to enter the box the way typing does (`document.execCommand('insertText')`); setting the value from React empties the undo history. The command is deprecated, and nothing has replaced it for a text field.
+
+Giving the first quote its number replaces the draft from its first letter, so undoing it leaves the whole draft selected, and the next letter would replace it. The cursor is put at the end then (`afterUndo`).
 
 ## Open questions
 
