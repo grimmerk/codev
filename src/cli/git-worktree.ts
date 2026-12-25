@@ -21,7 +21,8 @@ export type Git = (dir: string, args: string[], timeoutMs?: number) => Promise<R
 export const gitWith =
   (run: Run, opts: { mayFetch?: boolean } = {}): Git =>
   (dir, args, timeoutMs = 60_000) =>
-    run('git', ['-C', dir, ...args], {
+    // fsmonitor can name a program of the repository's settings: not for a look.
+    run('git', ['-C', dir, '-c', 'core.fsmonitor=false', ...args], {
       timeoutMs,
       env: gitEnv(opts.mayFetch === true),
     });
@@ -288,8 +289,14 @@ export interface Left {
   inProgress: string[];
   /** git's own lines for the changed files, with the object ids: staging a part of a file changes nothing else. */
   entries: string[];
-  /** Submodules that are filled: their commits and files are in the worktree's own git folder. */
-  submodules: string[];
+  /**
+   * Repositories of their own inside it: submodules, and what somebody cloned
+   * or began in a tracked folder. git says nothing of what is in them, and a
+   * submodule keeps its commits in the worktree's own git folder.
+   */
+  repositories: string[];
+  /** Commits that only the worktree's own log of HEAD still names: it is deleted with the worktree. */
+  onlyInLog: string[];
 }
 
 /**
@@ -330,6 +337,34 @@ export const hashOf = (file: string): string | null => {
   }
 };
 
+/** The new commits a log of git names. */
+const loggedIn = (file: string): string[] =>
+  fs
+    .readFileSync(file, 'utf-8')
+    .split('\n')
+    .map((l) => l.split(' ')[1] ?? '')
+    .filter((c) => /^[0-9a-f]{40,64}$/.test(c));
+
+/**
+ * Commits made at a detached HEAD and left again, or on a branch that was
+ * deleted: no branch, tag or remote leads to them. What a branch's own log has
+ * is not meant (every rebase leaves such commits, and that log stays).
+ */
+const onlyInLog = async (git: Git, dir: string, ownDir: string): Promise<string[]> => {
+  const log = path.join(ownDir, 'logs', 'HEAD');
+  if (!fs.existsSync(log)) return [];
+  const common = path.resolve(ownDir, fs.readFileSync(path.join(ownDir, 'commondir'), 'utf-8').trim());
+  const heads = path.join(common, 'logs', 'refs', 'heads');
+  const kept = new Set(
+    fs.existsSync(heads) ? filesIn(heads, '.').flatMap((f) => loggedIn(path.join(heads, f))) : [],
+  );
+  const alone = [...new Set(loggedIn(log))].filter((c) => !kept.has(c)).slice(-500);
+  if (!alone.length) return [];
+  const r = await git(dir, ['rev-list', '--ignore-missing', '--max-count=100', ...alone, '--not', '--all']);
+  if (r.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(r)}`);
+  return r.stdout.split('\n').filter(Boolean);
+};
+
 /** What the user says a build makes again, for this repository or for all. */
 export const madeAgainIn = async (git: Git, dir: string): Promise<string[]> =>
   paths(await git(dir, ['config', '-z', '--get-all', 'codev.madeagain']));
@@ -359,7 +394,11 @@ const hasRepository = (dir: string, p: string): boolean => {
   if (!p.endsWith('/') || path.basename(p) === 'node_modules') return false;
   const at = path.join(dir, p);
   const has = (d: string) => fs.existsSync(path.join(d, '.git'));
-  return has(at) || fs.readdirSync(at, { withFileTypes: true }).some((e) => e.isDirectory() && has(path.join(at, e.name)));
+  const below = (d: string) =>
+    fs.existsSync(d) &&
+    fs.readdirSync(d, { withFileTypes: true }).some((e) => e.isDirectory() && has(path.join(d, e.name)));
+  // `pip install -e git+…` clones into `<venv>/src/<package>`, and people edit there.
+  return has(at) || below(at) || below(path.join(at, 'src'));
 };
 
 /** The files under a folder, relative to `dir`; links are not followed. */
@@ -391,10 +430,10 @@ export const leftIn = async (
       300_000,
     ),
     git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes']),
-    git(dir, ['ls-files', '-v', '-z']),
+    git(dir, ['ls-files', '-v', '-s', '-z']),
   ]);
   if (status.code !== 0) throw new Error(`git status in ${dir}: ${gitSaid(status)}`);
-  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [], inProgress: [], entries: [], submodules: [] };
+  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [], inProgress: [], entries: [], repositories: [], onlyInLog: [] };
   const ignored: string[] = [];
   const items = status.stdout.split('\0');
   for (let i = 0; i < items.length; i++) {
@@ -418,17 +457,31 @@ export const leftIn = async (
   if (hidden.code !== 0) throw new Error(`git ls-files in ${dir}: ${gitSaid(hidden)}`);
   // `git update-index --skip-worktree` or `--assume-unchanged`: git no longer
   // looks at such a file, and says nothing when it was changed.
+  const folders = new Set<string>();
+  const inside = new Set<string>();
+  const isFilled = (p: string) => {
+    try {
+      return fs.readdirSync(path.join(dir, p)).length > 0;
+    } catch {
+      return false; // not checked out
+    }
+  };
   for (const l of paths(hidden)) {
-    if (/^[a-zS] /.test(l) && fs.existsSync(path.join(dir, l.slice(2)))) left.changed.push(l.slice(2));
+    const tab = l.indexOf('\t'); // `H 100644 <object> 0<tab>path`
+    const p = l.slice(tab + 1);
+    if (/^[a-zS] /.test(l) && fs.existsSync(path.join(dir, p))) left.changed.push(p);
+    // A submodule, or a repository that was added like one. Its folder can be
+    // unfilled and still hold files: git shows them nowhere.
+    if (l.slice(2, 8) === '160000' && isFilled(p)) inside.add(p);
+    for (let d = path.posix.dirname(p); d !== '.' && !folders.has(d); d = path.posix.dirname(d)) folders.add(d);
   }
+  for (const d of folders) if (fs.existsSync(path.join(dir, d, '.git'))) inside.add(d);
   const ownDir = gitDirOf(dir);
   left.inProgress = UNFINISHED.filter(([f]) => fs.existsSync(path.join(ownDir, f))).map(([, what]) => what);
-  if (fs.existsSync(path.join(dir, '.gitmodules'))) {
-    const at = await git(dir, ['config', '-z', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']);
-    left.submodules = paths(at)
-      .map((l) => l.slice(l.indexOf('\n') + 1))
-      .filter((p) => fs.existsSync(path.join(dir, p, '.git')));
-  }
+  // Submodules that were filled once: their commits stay here after a deinit.
+  if (isFilled(path.relative(dir, path.join(ownDir, 'modules')))) inside.add(path.join(ownDir, 'modules'));
+  left.repositories = [...inside];
+  left.onlyInLog = await onlyInLog(git, dir, ownDir);
   // git names a folder and then folders in it: the first says it all.
   const inListed = (p: string) => ignored.some((x) => x !== p && x.endsWith('/') && p.startsWith(x));
   // With a bare repository there is no main checkout, and `main` is this very
@@ -436,7 +489,10 @@ export const leftIn = async (
   const other = fs.realpathSync(main) === fs.realpathSync(dir) ? null : main;
   const isLoss = (p: string): boolean => {
     const now = hashOf(path.join(dir, p));
-    return now === null || (now !== copied[p] && (!other || now !== hashOf(path.join(other, p))));
+    const there = other ? hashOf(path.join(other, p)) : null;
+    // As it was copied is enough only while the main checkout still has one:
+    // else this may be the last copy.
+    return now === null || there === null || (now !== there && now !== copied[p]);
   };
   left.ignored = ignored
     .filter((p) => !inListed(p) && (!isMadeAgain(p, madeAgain) || hasRepository(dir, p)))

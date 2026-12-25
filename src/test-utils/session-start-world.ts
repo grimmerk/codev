@@ -113,6 +113,7 @@ case "$1" in --bg) echo "backgrounded · ${ID} · helper";; esac`,
     );
     this.program('gh', `cat '${dir}/prs.json'`);
     this.program('matchapack', 'exit 1');
+    this.program('lsof', `cat '${dir}/lsof.out' 2>/dev/null || printf 'p1\\ncinit\\nn/\\n'`);
     this.env = { ...process.env, PATH: [path.join(dir, 'bin'), gitDir, process.env.PATH].filter(Boolean).join(path.delimiter) };
   }
 

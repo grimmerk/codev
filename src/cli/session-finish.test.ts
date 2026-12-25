@@ -186,7 +186,7 @@ describe('finish', () => {
       throw new Error('ps: Operation not permitted');
     };
     await expect(finish(undefined, { running })).rejects.toThrow(/not permitted/);
-    const r = await finish(undefined, { agents: async () => ({ agents: [], failed: [{ account: 'main', error: 'timed out' }] }) });
+    const r = await finish(undefined, { agents: async () => ({ agents: [], failed: [{ account: 'work', error: 'timed out' }] }) });
     expect(kinds(r)).toEqual(['not-known']);
     expect(fs.existsSync(wt)).toBe(true);
   });
@@ -242,10 +242,93 @@ describe('finish', () => {
     expect(await left()).toEqual(['ignored-files', 'worktree-inside']);
     git(repo, 'worktree', 'remove', path.join(wt, 'dist/inner'));
 
+  });
+
+  it('other repositories in it: submodules filled, unfilled or once filled, and one in a tracked folder', async () => {
+    const left = async () => kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()));
     git(wt, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', path.join(dir, 'origin.git'), 'lib');
     git(wt, 'commit', '-q', '-m', 'lib');
-    expect(await left()).toEqual(['unpushed', 'submodules']);
+    git(wt, 'push', '-q', 'origin', 'topic');
+    expect(await left()).toEqual(['repository-inside']);
     expect((await finish('000000000000', { run: stops })).answer?.token).toBeUndefined();
+    // Emptied again: its commits are still in the worktree's git folder.
+    git(wt, 'submodule', '--quiet', 'deinit', '-f', 'lib');
+    expect(await left()).toEqual(['repository-inside']);
+    fs.rmSync(path.join(git(wt, 'rev-parse', '--absolute-git-dir'), 'modules'), { recursive: true });
+    expect(await left()).toEqual([]);
+    // Unfilled, and somebody wrote into its folder: git shows that nowhere.
+    write(wt, 'lib/work.txt', 'x');
+    expect(git(wt, 'status', '--porcelain', '--ignored')).toBe('');
+    expect(await left()).toEqual(['repository-inside']);
+    fs.unlinkSync(path.join(wt, 'lib/work.txt'));
+
+    commit(wt, 'packages/x/a.js', 'x');
+    git(wt, 'push', '-q', 'origin', 'topic');
+    expect(await left()).toEqual([]);
+    git(wt, 'init', '-q', 'packages/x');
+    expect(await left()).toEqual(['repository-inside']);
+  });
+
+  it('the last copy of a copied file is a loss, though it never changed', async () => {
+    fs.unlinkSync(path.join(repo, '.env'));
+    expect((await finish()).answer?.ignoredFiles).toEqual(['.env']);
+  });
+
+  it("commits that only the worktree's own log names; not those a rebase leaves", async () => {
+    commit(wt, 'a.txt', 'a');
+    git(wt, 'commit', '-q', '--amend', '-m', 'again');
+    git(wt, 'push', '-q', 'origin', 'topic');
+    expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
+    git(wt, 'checkout', '-q', '--detach');
+    const lost = commit(wt, 'b.txt', 'b');
+    git(wt, 'checkout', '-q', 'topic');
+    const r = await finish();
+    expect(kinds(r)).toEqual(['only-in-log']);
+    expect((r.answer?.left as { text: string }[])[0].text).toContain(lost.slice(0, 9));
+  });
+
+  it('a session that has moved to another worktree is not ended from here, and claude rm never runs for it', async () => {
+    const own = path.join(repo, 'notes/worktrees/own');
+    git(repo, 'worktree', 'add', '-q', '-b', 'own', own);
+    write(own, 'note.md', 'x');
+    await w.start({ name: 'five', worktree: undefined });
+    fs.rmSync(path.join(dir, 'claude.log'));
+    w.live = [w.registration({ name: 'five', cwd: own })];
+    const r = await finish('x', { run: stops }, 'five');
+    expect(kinds(r)).toEqual(['is-elsewhere']);
+    expect((r.answer?.left as { text: string }[])[0].text).toContain(`finish '${own}'`);
+    expect(calls('claude')).toBe('');
+    // In the folder it was started in, it is just stopped: `claude rm` could delete a worktree of its own.
+    w.live = [w.registration({ name: 'five', cwd: repo })];
+    expect((await finish(undefined, { run: stops }, 'five')).answer).toMatchObject({ done: true, removed: [], stopped: ['five'] });
+    expect(calls('claude')).not.toContain('[rm]');
+  });
+
+  it('an idle session that Claude Code lists as working or blocked is not taken for a finished one', async () => {
+    expect(kinds(await finish(undefined, listed('working')))).toEqual(['working']);
+    expect(kinds(await finish(undefined, listed('blocked')))).toEqual(['waits-for-you']);
+    expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps(listed('done'))))).toEqual([]);
+  });
+
+  it('a program that still runs in it after the session is stopped keeps it; a shell alone does not', async () => {
+    write(dir, 'lsof.out', `p7\nczsh\nn${wt}\np8\ncnode\nn${wt}/src\np9\ncvim\nn/elsewhere\n`);
+    const r = await finish(undefined, { run: stops });
+    expect(r).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(/still runs in it \(node 8\)/) } });
+    expect(fs.existsSync(wt)).toBe(true);
+    write(dir, 'lsof.out', `p7\nczsh\nn${wt}\n`);
+    expect((await finish()).answer?.done).toBe(true);
+  });
+
+  it('a commit amended while the session is being stopped is not removed', async () => {
+    git(wt, 'checkout', '-q', '--detach');
+    commit(wt, 'a.txt', 'a');
+    const token = String((await finish()).answer?.token);
+    const run: FinishDeps['run'] = async (cmd, args, opts) => {
+      if (cmd === 'claude' && args[0] === 'stop') git(wt, 'commit', '-q', '--amend', '-m', 'better');
+      return stops(cmd, args, opts);
+    };
+    expect(await finish(token, { run })).toMatchObject({ code: 1, answer: { done: false } });
+    expect(fs.existsSync(wt)).toBe(true);
   });
 
   it('the worktree of a bare repository is compared with nothing, never with itself', async () => {
@@ -362,6 +445,9 @@ describe('finish', () => {
     const one = { sessionId: 's1', title: 'old work', account: 'main', cwd: `${repo}-old` };
     const r = await finish(undefined, { find: () => [one] }, 'old work');
     expect(r.answer).toMatchObject({ done: true, removed: [`${repo}-old`] });
+    // Part of a title is good enough to look something up, not to end it.
+    const part = await finish(undefined, { find: () => [one] }, 'old');
+    expect(part).toMatchObject({ code: 2, error: expect.stringMatching(/Did you mean: "old work"/) });
     const two = await finish(undefined, { find: () => [one, { ...one, sessionId: 's2' }] }, 'old work');
     expect(two).toMatchObject({ code: 2, error: expect.stringMatching(/s1 .*s2/) });
   });

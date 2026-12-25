@@ -94,7 +94,9 @@ export interface Reason {
     | 'other-session'
     | 'not-known'
     | 'in-progress'
-    | 'submodules'
+    | 'only-in-log'
+    | 'repository-inside'
+    | 'is-elsewhere'
     | 'worktree-inside'
     | 'uncommitted'
     | 'ignored-files'
@@ -171,6 +173,18 @@ export const pullRequestOf = (
 // The verdict
 // ---------------------------------------------------------------------------
 
+/** The linked worktree this folder is in, or null. By its `.git` alone, which is a file there. */
+const linkedTop = (dir: string): string | null => {
+  for (let d = real(dir); ; d = path.dirname(d)) {
+    try {
+      const st = fs.statSync(path.join(d, '.git'));
+      return st.isFile() && /\/worktrees\//.test(fs.readFileSync(path.join(d, '.git'), 'utf-8')) ? d : null;
+    } catch {
+      if (d === path.dirname(d)) return null;
+    }
+  }
+};
+
 const isInside = (dir: string, root: string): boolean => {
   const rel = path.relative(root, dir);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -213,24 +227,34 @@ export const sessionReasons = (
   });
 
 /**
- * Claude Code ends the process of a background session nobody looks at; what
- * it asked is still open then, and only `claude agents` knows. Pure.
+ * What Claude Code itself lists. It ends the process of a background session
+ * nobody looks at, and what that one asked is still open then. And a session
+ * that is idle by its registration can be in a loop, or wait for a command it
+ * began. `idle`: the ones with a process that is idle. Pure.
  */
-const asleepReasons = (asleep: Agent[], failed: { account: string; error: string }[]): Reason[] => [
-  ...asleep.flatMap((a): Reason[] => {
+const agentReasons = (
+  listed: Agent[],
+  idle: { sessionId: string }[],
+  failed: { account: string; error: string }[],
+): Reason[] => [
+  ...listed.flatMap((a): Reason[] => {
     const who = `"${a.name || a.id}"`;
     if (a.state === 'blocked') {
       return [{ kind: 'waits-for-you', yours: true, text: `${who} waits for you: Claude Code lists it as blocked` }];
     }
-    if (a.state === 'working') {
-      return [{ kind: 'working', yours: true, text: `${who} has no process, and Claude Code lists it as working: it is still coming up, or never did` }];
-    }
-    return [];
+    if (a.state !== 'working') return [];
+    return [{
+      kind: 'working',
+      yours: true,
+      text: idle.some((s) => s.sessionId === a.sessionId)
+        ? `${who} is between two turns, and Claude Code lists it as working: a loop, or a command it waits for`
+        : `${who} has no process, and Claude Code lists it as working: it is still coming up, or never did`,
+    }];
   }),
   ...failed.map((f): Reason => ({
     kind: 'not-known',
     yours: true,
-    text: `could not ask Claude Code whether a background session of ${f.account} waits for you: ${f.error}`,
+    text: `could not ask Claude Code whether a background session of ${f.account} works here or waits for you: ${f.error}`,
   })),
 ];
 
@@ -279,11 +303,18 @@ export const reasonsAgainst = (
   if (left.inProgress.length) {
     out.push({ kind: 'in-progress', yours: true, text: `${left.inProgress.join(' and ')} is not finished` });
   }
-  if (left.submodules.length) {
+  if (left.onlyInLog.length) {
     out.push({
-      kind: 'submodules',
+      kind: 'only-in-log',
+      yours: true,
+      text: `${count(left.onlyInLog.length, 'commit')} on no branch, named only by this worktree's own log: ${some(left.onlyInLog.map((c) => c.slice(0, 9)))}`,
+    });
+  }
+  if (left.repositories.length) {
+    out.push({
+      kind: 'repository-inside',
       yours: false,
-      text: `the submodules ${some(left.submodules)} are filled, and what is in them is not looked at: look there, then git worktree remove --force`,
+      text: `there are other repositories or submodules in it, and what is in them is not looked at: ${some(left.repositories)}. Look there, then git worktree remove --force`,
     });
   }
   if (inside.length) {
@@ -346,7 +377,11 @@ interface Target {
   unknownAccount?: boolean;
 }
 
-const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number; error: string } => {
+const resolveTarget = (
+  query: string,
+  deps: FinishDeps,
+  agents: Agent[],
+): Target | { code: number; error: string } => {
   const starts = listStarts(deps.startsDir);
   // By the folder: the label may have been changed since.
   const labelOf = (r: StartRecord) => deps.accounts.find((a) => real(a.dir) === real(r.accountDir))?.label;
@@ -367,7 +402,17 @@ const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number
     const r = starts.find((s) => real(s.cwd) === asPath);
     return r ? fromRecord(r, true) : { name: path.basename(asPath), record: null, dir: asPath, account: '', jobId: '', sessionId: '', byPath: true };
   }
-  const found = deps.find(query);
+  const all = deps.find(query);
+  // `find` also takes a part of a title. That is good enough to look something
+  // up, not to end it.
+  const q = query.trim().toLowerCase();
+  const found = all.filter((f) => f.title.trim().toLowerCase() === q || f.sessionId.toLowerCase().startsWith(q));
+  if (!found.length && all.length) {
+    return {
+      code: 2,
+      error: `no session is called exactly "${query}". Did you mean: ${all.slice(0, 5).map((f) => `"${f.title}" (${f.sessionId}, ${f.cwd})`).join(', ')}`,
+    };
+  }
   if (found.length > 1) {
     return {
       code: 2,
@@ -380,12 +425,13 @@ const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number
   if (r) return fromRecord(r);
   // A running one may have moved into a worktree since it began.
   const reg = deps.running().find((x) => x.sessionId === f.sessionId);
+  const agent = agents.find((x) => x.sessionId === f.sessionId);
   return {
     name: f.title || f.sessionId.slice(0, 8),
     record: null,
-    dir: reg?.cwd || f.cwd,
+    dir: reg?.cwd || agent?.cwd || f.cwd,
     account: f.account,
-    jobId: reg?.jobId ?? '',
+    jobId: reg?.jobId || agent?.id || '',
     sessionId: f.sessionId,
     byPath: false,
   };
@@ -411,6 +457,8 @@ interface Look {
   repo: Repo | null;
   /** The worktree that may be removed; null when the session has none of its own. */
   worktree: Worktree | null;
+  /** Its real path. */
+  place: string | null;
   left: Left | null;
   pr: PullRequest | null;
   prKnown: boolean;
@@ -447,11 +495,15 @@ const lookAt = async (
     (!!t.sessionId && s.sessionId === t.sessionId) || (!!t.jobId && s.jobId === t.jobId);
   // Everybody who works in it, not only the session that was named.
   const sessions = deps.running().filter((r) => isIt(r) || isIn(r.cwd));
-  const asleep = agents.agents.filter(
-    (a) =>
-      (isIt({ sessionId: a.sessionId, jobId: a.id }) || isIn(a.cwd)) &&
-      !sessions.some((s) => s.sessionId === a.sessionId),
-  );
+  const listed = agents.agents.filter((a) => isIt({ sessionId: a.sessionId, jobId: a.id }) || isIn(a.cwd));
+  const asleep = listed.filter((a) => !sessions.some((s) => s.sessionId === a.sessionId));
+  const idle = sessions.filter((s) => s.status === 'idle');
+  // It can have moved since it began: Claude Code puts a background session into
+  // a worktree of its own before its first edit, and `claude rm` deletes that one.
+  const elsewhere = [...sessions.filter(isIt), ...asleep.filter((a) => isIt({ sessionId: a.sessionId, jobId: a.id }))]
+    .filter((x) => x.cwd && !isIn(x.cwd))
+    .map((x) => linkedTop(x.cwd))
+    .find((top) => top && top !== linkedTop(t.dir));
   let left: Left | null = null;
   let pr: PullRequest | null = heard?.pr ?? null;
   let prKnown = heard?.prKnown ?? true;
@@ -473,13 +525,25 @@ const lookAt = async (
           text: `"${t.name}" runs under the account ${t.account} (${t.record?.accountDir}), which is not set up here, so nobody can say whether it still works: look there, then git worktree remove`,
         }]
       : []),
+    ...(elsewhere
+      ? [{
+          kind: 'is-elsewhere' as const,
+          yours: false,
+          text: `"${t.name}" works in another worktree now, ${elsewhere}: codev session finish ${shellQuote(elsewhere)} comes first`,
+        }]
+      : []),
     ...sessionReasons(sessions, isIt),
-    ...asleepReasons(asleep, agents.failed.filter((f) => !t.account || f.account === t.account)),
+    ...agentReasons(
+      listed.filter((a) => asleep.includes(a) || idle.some((s) => s.sessionId === a.sessionId)),
+      idle,
+      // Any account's session can be at work in a worktree.
+      agents.failed.filter((f) => worktree || !t.account || f.account === t.account),
+    ),
     ...(left && worktree && repo ? reasonsAgainst(left, pr, worktree, insideOf(repo, worktree)) : []),
   ];
   const print = left && worktree ? fingerprintOf(worktree.path, left) : '';
   return {
-    repo, worktree, left, pr, prKnown, sessions, asleep, reasons, warnings,
+    repo, worktree, place, left, pr, prKnown, sessions, asleep, reasons, warnings,
     token: print === null ? null : tokenFor(place ?? t.dir, left, reasons, print),
     print: print ?? '',
   };
@@ -502,25 +566,53 @@ const describe = (t: Target, l: Look): Record<string, unknown> => ({
 });
 
 /** Reasons that are about sessions: gone once they are stopped. */
-const ABOUT_SESSIONS = new Set<Reason['kind']>(['working', 'in-a-terminal', 'waits-for-you', 'other-session', 'not-known']);
+const ABOUT_SESSIONS = new Set<Reason['kind']>([
+  'working', 'in-a-terminal', 'waits-for-you', 'other-session', 'not-known', 'is-elsewhere',
+]);
+
+const SHELLS = /^-?(ba|z|da|fi|k|tc|c)?sh$/;
+
+/**
+ * Programs whose folder is in the worktree, asked after the sessions are
+ * stopped: a command that a session began in the background outlives it, and
+ * so does a development server. A shell alone does nothing; what it runs is
+ * listed too.
+ */
+const programsIn = async (place: string, deps: FinishDeps): Promise<{ programs: string[]; error?: string }> => {
+  const r = await deps.run('lsof', ['-a', '-u', String(process.getuid?.() ?? ''), '-d', 'cwd', '-Fpcn'], {
+    env: { ...deps.env, PATH: [deps.env.PATH, '/usr/sbin', '/usr/bin'].filter(Boolean).join(path.delimiter) },
+    timeoutMs: 30_000,
+  });
+  // lsof ends with 1 when it could not see everything; what it says is right.
+  if (!r.stdout) return { programs: [], error: r.stderr.trim().split('\n')[0] || 'lsof said nothing' };
+  const programs: string[] = [];
+  let pid = '';
+  let name = '';
+  for (const l of r.stdout.split('\n')) {
+    if (l[0] === 'p') pid = l.slice(1);
+    else if (l[0] === 'c') name = l.slice(1);
+    else if (l[0] === 'n' && isInside(l.slice(1), place) && !SHELLS.test(name)) programs.push(`${name} ${pid}`);
+  }
+  return { programs };
+};
 
 export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise<FinishResult> => {
   const git = gitWith(deps.run);
-  const target = resolveTarget(o.query, deps);
-  if ('code' in target) return target;
   const agents = await deps.agents();
+  const target = resolveTarget(o.query, deps, agents.agents);
+  if ('code' in target) return target;
   const first = await lookAt(git, target, deps, agents);
   const blocked = first.reasons.filter((r) => !r.yours);
   const agreed =
     first.reasons.length === 0 || (first.token !== null && o.yes === first.token && blocked.length === 0);
   const base = describe(target, first);
   // What `claude stop` and `claude rm` are told, by account.
-  const jobs = new Map<string, { account: string; name: string; asleep: boolean }>();
+  const jobs = new Map<string, { account: string; name: string; cwd: string; asleep: string | null }>();
   for (const s of first.sessions) {
-    if (s.jobId) jobs.set(s.jobId, { account: s.accountLabel, name: s.name || s.jobId, asleep: false });
+    if (s.jobId) jobs.set(s.jobId, { account: s.accountLabel, name: s.name || s.jobId, cwd: s.cwd, asleep: null });
   }
   for (const a of first.asleep) {
-    jobs.set(a.id, { account: a.accountLabel, name: a.name || a.id, asleep: true });
+    jobs.set(a.id, { account: a.accountLabel, name: a.name || a.id, cwd: a.cwd, asleep: a.state || 'asleep' });
   }
   if (!agreed || o.dryRun) {
     const askable = first.reasons.length > 0 && blocked.length === 0;
@@ -572,7 +664,11 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
   for (const [id, j] of jobs) {
     deps.progress(`stopping ${j.name}`);
     const r = await claude(j.account, ['stop', id]);
-    if (r.code !== 0) return { code: 1, error: `claude stop ${id}: ${said(r)}` };
+    if (r.code === 0) continue;
+    const why = `claude stop ${id}: ${said(r)}`;
+    // One with no process, and not about to get one, has nothing to be stopped.
+    if (!j.asleep || j.asleep === 'working') return { code: 1, error: why };
+    warnings.push(why);
   }
   const pids = first.sessions.map((s) => s.pid);
   for (let i = 0; pids.length; i++) {
@@ -583,10 +679,23 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
   }
 
   if (first.worktree && first.repo) {
+    const still = await programsIn(real(first.worktree.path), deps);
+    if (still.error) warnings.push(`could not look for programs that still run in it: ${still.error}`);
+    if (still.programs.length) {
+      return {
+        code: 1,
+        answer: {
+          ...base,
+          done: false,
+          note: `nothing was removed: a program still runs in it (${some(still.programs)}). End it, then try again`,
+          warnings,
+        },
+      };
+    }
     // The session could write until it was stopped: only what was described may go.
     const second = await lookAt(git, target, deps, { agents: [], failed: [] }, first);
     const work = (l: Look) =>
-      JSON.stringify([l.reasons.filter((r) => !ABOUT_SESSIONS.has(r.kind)).map((r) => r.text), l.print]);
+      JSON.stringify([l.left, l.reasons.filter((r) => !ABOUT_SESSIONS.has(r.kind)).map((r) => r.text), l.print]);
     if (work(second) !== work(first) || second.sessions.length) {
       return {
         code: 1,
@@ -609,13 +718,17 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
     }
     removed.push(first.worktree.path);
   }
-  // Out of `claude agents` too; the conversation stays.
-  if (target.jobId && !jobs.has(target.jobId)) {
-    jobs.set(target.jobId, { account: target.account, name: target.name, asleep: true });
-  }
-  for (const [id, j] of jobs) {
-    const r = await claude(j.account, ['rm', id]);
-    if (r.code !== 0) warnings.push(`claude rm ${id}: ${said(r)}`);
+  // Out of `claude agents` too; the conversation stays. `claude rm` deletes the
+  // session's own worktree, by looser rules than ours: only when that is gone.
+  if (removed.length) {
+    if (target.jobId && !jobs.has(target.jobId)) {
+      jobs.set(target.jobId, { account: target.account, name: target.name, cwd: removed[0], asleep: 'asleep' });
+    }
+    for (const [id, j] of jobs) {
+      if (!isInside(j.cwd, removed[0]) && !isInside(j.cwd, first.place ?? removed[0])) continue;
+      const r = await claude(j.account, ['rm', id]);
+      if (r.code !== 0) warnings.push(`claude rm ${id}: ${said(r)}`);
+    }
   }
   for (const s of listStarts(deps.startsDir)) {
     if ((target.record && sameName(s.name, target.record.name)) || (removed[0] && s.worktree?.path === removed[0])) {
@@ -671,7 +784,7 @@ export const listLeft = async (dir: string, deps: FinishDeps): Promise<FinishRes
   const asked = trees.length ? await pullRequests(deps, git, repo.top) : { known: true, list: [] };
   const warnings = [
     ...(asked.known ? [] : [`could not ask GitHub for pull requests: ${asked.error}`]),
-    ...asleepReasons([], failed).map((x) => x.text),
+    ...agentReasons([], [], failed).map((x) => x.text),
   ];
   const again = await madeAgainIn(git, repo.top);
   const rows: Record<string, unknown>[] = [];
@@ -687,13 +800,16 @@ export const listLeft = async (dir: string, deps: FinishDeps): Promise<FinishRes
       const made = starts.find((s) => s.worktree?.path === w.path);
       try {
         const left = await leftIn(git, w.path, repo.main, made?.copied, again);
-        const asleep = agents.filter(
-          (a) => a.cwd && isInside(real(a.cwd), real(w.path)) && !here.some((h) => h.sessionId === a.sessionId),
+        const idle = here.filter((h) => h.status === 'idle');
+        const listed = agents.filter(
+          (a) =>
+            a.cwd && isInside(real(a.cwd), real(w.path)) &&
+            (idle.some((h) => h.sessionId === a.sessionId) || !here.some((h) => h.sessionId === a.sessionId)),
         );
         const reasons = [
           // An idle session is said beside the row; `finish` itself then asks.
           ...sessionReasons(here, () => true),
-          ...asleepReasons(asleep, []),
+          ...agentReasons(listed, idle, []),
           ...reasonsAgainst(left, pullRequestOf(asked.list, left), w, insideOf(repo, w)),
         ];
         rows[i] = {

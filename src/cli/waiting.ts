@@ -319,8 +319,9 @@ export const parseAgents = (
 const hasJobs = (dir: string): boolean => {
   try {
     return fs.readdirSync(path.join(dir, 'jobs')).length > 0;
-  } catch {
-    return false;
+  } catch (e) {
+    // Only a folder that is not there says "none"; Claude Code is asked otherwise.
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 };
 
