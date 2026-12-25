@@ -38,6 +38,7 @@ import { QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
 import { draftNotes, replyDrafts, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
@@ -502,6 +503,7 @@ export const SessionConversation: FC<{
     panelRef.current ? panelRef.current.onNoteAway(target, note) : notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
   );
   const { sending, pending, outcome } = sender;
+  const files = useReplyFiles(target.sessionId, sender.failed);
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
   const [memory, setMemory] = useState<MemoryChangesResult | null>(null);
@@ -986,7 +988,7 @@ export const SessionConversation: FC<{
   };
   const send = () => {
     // In the panel a blank or repeated Enter must not read as an answer.
-    if (target.expired || !reply.trim() || sending) return;
+    if (target.expired || !reply.trim() || sending || files.saving) return;
     panelRef.current?.onReplyEdited();
     void sender.send(reply).then(afterSend(reply));
   };
@@ -1308,6 +1310,7 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
+            {...files.box}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
@@ -1352,7 +1355,7 @@ export const SessionConversation: FC<{
               ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
-          <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
+          <button onClick={() => send()} disabled={sending || files.saving || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
             {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>
