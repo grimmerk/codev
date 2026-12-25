@@ -28,6 +28,8 @@ export interface StartRecord {
   cwd: string;
   /** The main checkout of its repository; '' outside one. */
   repo: string;
+  /** What all its worktrees share (`Repo.shared`): without a main checkout, `repo` is just the one it was started from. */
+  shared: string;
   /** Null when the session was started in a folder that was there before. */
   worktree: { path: string; branch: string; commit: string } | null;
   /** Files copied by `.worktreeinclude` → their hash. */
