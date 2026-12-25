@@ -46,6 +46,10 @@ export const SessionPicker: FC<{
         role="dialog"
         aria-modal
         aria-label="Send the selected text to a session"
+        // The keys stay in the search field, wherever one clicks.
+        onMouseDown={(e) => {
+          if (e.target !== inputRef.current) e.preventDefault();
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           // Escape and Enter of an input method are its own.
@@ -94,7 +98,7 @@ export const SessionPicker: FC<{
               <span style={{ width: '58px', flexShrink: 0, textAlign: 'right', fontSize: FONT.xs, color: TEXT.secondary }}>{formatRelativeTime(t.lastTimestamp)}</span>
             </div>
           ))}
-          {!shown.length && <div style={{ padding: '14px 12px', fontSize: FONT.md, color: TEXT.secondary }}>No session has these words in its title, folder or account.</div>}
+          {!shown.length && <div style={{ padding: '14px 12px', fontSize: FONT.md, color: TEXT.secondary }}>No session that CodeV lists has these words in its title, folder or account.</div>}
         </div>
         <div style={{ padding: '6px 12px 8px', borderTop: `1px solid ${LINE.default}`, fontSize: FONT.sm, color: note ? STATE.warn.text : TEXT.secondary }}>
           {note ? `Another account: “${source.accountLabel}” → “${picked.accountLabel}”` : '↩ puts it into that session’s reply and goes there · nothing is sent · Esc'}

@@ -927,7 +927,8 @@ function SwitcherApp() {
   // "To…" beside selected text (src/send-to): into the reply of another session.
   const sendTo = useSendTo({
     targets: () =>
-      allSessions.flatMap((s) => {
+      // What the list shows now can be older than the sessions read at start.
+      [...displayedSessions, ...allSessions].flatMap((s) => {
         const r = receiverOf(s);
         return r ? [{ ...r, running: !!(s.isActive || liveBySession[s.sessionId]), lastTimestamp: s.lastTimestamp }] : [];
       }),
@@ -935,7 +936,9 @@ function SwitcherApp() {
     goTo: (t) => {
       setQuickReply(null);
       if (sessionPanel.visible && !identityUi.conversationOpen) return sessionPanel.replyTo(t);
-      const row = allSessions.find((s) => s.sessionId === t.sessionId && (s.accountLabel ?? undefined) === t.accountLabel);
+      const row =
+        allSessions.find((s) => s.sessionId === t.sessionId && (s.accountLabel ?? undefined) === t.accountLabel) ??
+        ({ sessionId: t.sessionId, project: t.project, accountLabel: t.accountLabel } as ListViewSession);
       identityUi.runAction('conversation', identityTargetOf(row, customTitles, expiredSessions, liveBySession));
     },
     restoreFocus: () => refocusRespectingLayers(),

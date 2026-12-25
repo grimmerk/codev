@@ -245,7 +245,8 @@ export const SessionPanel: FC<{
                   background: target.background,
                 }}
                 onClose={props.focusList}
-                onSendTo={props.onSendTo}
+                // By its title only: `info.title` can be a first prompt or a folder.
+                onSendTo={(text, source) => props.onSendTo(text, { ...source, title: target.fallbackTitle ?? '' })}
                 panel={{
                   working: info.status === 'working',
                   lastPrompt: info.lastPrompt,

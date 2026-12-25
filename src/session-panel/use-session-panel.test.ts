@@ -249,3 +249,37 @@ describe('useSessionPanel', () => {
     expect(m.h.current.visible).toBe(true);
   });
 });
+
+describe('replyTo: from another session to this one', () => {
+  const T = '0000000t';
+  const go = async (rows: Row[], index: number, target: { sessionId: string; accountLabel?: string }) => {
+    const m = await mount({ rows, index });
+    // The selection the hook asks for is applied in the same render, as React
+    // does with two updates of one key press.
+    await m.h.run(() => {
+      m.h.current.replyTo({ project: '/p', ...target });
+      if (m.moves.length) void m.to({ index: m.moves[m.moves.length - 1] });
+    });
+    return m;
+  };
+
+  it('selects its row and asks for the keys', async () => {
+    const { h, moves } = await go([{ sessionId: 'a' }, { sessionId: T }], 0, { sessionId: T });
+    expect(moves).toEqual([1]);
+    expect(h.current.row?.sessionId).toBe(T);
+    expect(h.current.replyRequest).toBeGreaterThan(0);
+  });
+
+  it('shows one that the list does not', async () => {
+    const { h } = await go([{ sessionId: 'a' }], 0, { sessionId: T });
+    expect(h.current.row?.sessionId).toBe(T);
+    expect(h.current.held).toBe(true);
+  });
+
+  it('takes the row of the right account when two have a session with one id', async () => {
+    const rows = [{ sessionId: 'a' }, { sessionId: T, accountLabel: 'side' }, { sessionId: T, accountLabel: 'main' }] as Row[];
+    expect((await go(rows, 0, { sessionId: T, accountLabel: 'main' })).moves).toEqual([2]);
+    expect((await go(rows, 1, { sessionId: T, accountLabel: 'main' })).moves).toEqual([2]);
+    expect((await go(rows, 2, { sessionId: T, accountLabel: 'main' })).moves).toEqual([]);
+  });
+});

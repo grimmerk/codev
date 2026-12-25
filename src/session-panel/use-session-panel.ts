@@ -33,6 +33,7 @@ export interface Undelivered {
 
 export interface PanelRowLike {
   sessionId?: string;
+  accountLabel?: string;
   __liveOrphan?: boolean;
 }
 
@@ -180,8 +181,10 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
 
   const showSession = (target: ConversationHandle['target']) => {
     const id = target.sessionId;
-    if (visible && next.id === id) return;
-    const isIt = (r?: Row) => !!r && r.sessionId === id && !r.__liveOrphan;
+    // Two accounts can have a session with one id: that is another one.
+    const isIt = (r?: Row | null) =>
+      !!r && r.sessionId === id && !r.__liveOrphan && (!r.accountLabel || !target.accountLabel || r.accountLabel === target.accountLabel);
+    if (visible && next.id === id && isIt(row)) return;
     const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
     if (index < 0) {
       shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };

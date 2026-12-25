@@ -971,6 +971,8 @@ export const SessionConversation: FC<{
     if (selecting) return;
     // Not out of a dialog or the search box the person went on to meanwhile.
     const at = document.activeElement;
+    const layer = at?.closest('[role="dialog"], [role="menu"], [data-command-palette]');
+    if (layer && !layer.contains(replyRef.current)) return;
     if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
     replyRef.current?.focus();
   };
@@ -1322,7 +1324,8 @@ export const SessionConversation: FC<{
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
-                send();
+                // Not a ↩ still held from what brought the keys here (a list, a dialog).
+                if (!e.repeat) send();
               } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
                 e.preventDefault();
               }
