@@ -618,6 +618,22 @@ describe('no answer is not "nothing runs"', () => {
       alive.delete(PID_B);
       expect([...(await detect()).activeMap]).toEqual([[CHILD, PID_A]]);
     });
+
+    it('a guess of a broken look does not give a known session another process', async () => {
+      listing();
+      alive.add(PID_A);
+      expect([...(await detect()).activeMap]).toEqual([[PARENT, PID_A]]);
+      hoisted.shell = (line) =>
+        line.startsWith('ps aux')
+          ? [PID_A, PID_B].map((pid) => `me ${pid} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude\n`).join('')
+          : line.startsWith(`lsof -p ${PID_A}`)
+            ? null
+            : line.startsWith('lsof')
+              ? `n${project}\n`
+              : '';
+      alive.add(PID_B);
+      expect([...(await detect()).activeMap]).toEqual([[PARENT, PID_A]]);
+    });
   });
 
   it('says when it began, also from its cache: a status written later is not stale', async () => {
