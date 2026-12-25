@@ -326,16 +326,6 @@ export const globalStyles = `
     50% { opacity: 0; }
   }
 
-  @keyframes statusPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.85); }
-  }
-
-  @keyframes statusBlink {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.2; }
-  }
-
 :root {
     color-scheme: dark;
   }
@@ -347,8 +337,8 @@ export const globalStyles = `
     margin: 0;
   }
 
-  /* The status dots pulse and blink; a user who asked the system for
-     reduced motion gets them still. */
+  /* A user who asked the system for reduced motion gets a still page (the
+     status dots: dot-motion.ts). */
   @media (prefers-reduced-motion: reduce) {
     * {
       animation: none !important;

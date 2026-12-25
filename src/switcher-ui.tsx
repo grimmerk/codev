@@ -78,6 +78,7 @@ import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking } from
 import { RoomRow } from './session-room/RoomRow';
 import { SessionRoom } from './session-room/SessionRoom';
 import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { moveDots } from './dot-motion';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -2266,6 +2267,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <TooltipLayer />
     </>,
   );
+  moveDots(document, { onlyInFront: true });
 
   console.log('SwitcherApp rendered');
 });
