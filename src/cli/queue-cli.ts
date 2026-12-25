@@ -23,6 +23,7 @@ import {
   Ticket,
 } from './queue';
 import { endLike, runInTurn, RunOptions } from './queue-run';
+import { SHELL } from './shell-line';
 import { shellQuote } from './shell-quote';
 import { formatDuration } from './turn-lines';
 
@@ -361,7 +362,7 @@ export const launcher = (
     .map(shellQuote)
     .join(' ');
   // Not /bin/sh where it can be helped: on a busy Mac it can take seconds to start, bash by its own name does not.
-  return `#!${fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'}
+  return `#!${SHELL}
 # codev queue, for shells without the codev function. ${MARK}.
 if [ ! -x ${shellQuote(execPath)} ] || [ ! -f ${shellQuote(script)} ]; then
   echo "codev-queue: CodeV is not where it was; run its \\"queue install\\" again" >&2
