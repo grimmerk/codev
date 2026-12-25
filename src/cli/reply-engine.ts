@@ -18,6 +18,12 @@ export interface ReplyEngine {
    * record names no lifetime.
    */
   cacheUntil?: number;
+  /**
+   * From when on nothing of it can be in the cache any more. Later than
+   * `cacheUntil` after a reply with the short lifetime: what it read may have
+   * been kept for an hour by a reply before it.
+   */
+  coldFrom?: number;
 }
 
 const MINUTE = 60_000;
@@ -60,7 +66,7 @@ export const engineOf = (record: unknown): ReplyEngine | null => {
     model,
     ...(typeof r?.effort === 'string' && r.effort ? { effort: r.effort } : {}),
     ...(read ? { contextTokens: read } : {}),
-    ...(lifetime && Number.isFinite(at) ? { cacheUntil: at + lifetime } : {}),
+    ...(lifetime && Number.isFinite(at) ? { cacheUntil: at + lifetime, coldFrom: at + LIFETIMES['1h'] } : {}),
   };
 };
 
@@ -79,18 +85,32 @@ export interface EngineNews {
   engine?: ReplyEngine;
   /** A compaction came after the newest reply that was read. */
   compactedTo?: number | null;
+  /** `/model` came after it: each model has a cache of its own. */
+  modelAsked?: true;
 }
 
+/** The record of a `/model` typed in the session, whatever was chosen then. */
+export const asksModel = (record: unknown): boolean => {
+  const r = record as { type?: unknown; message?: { content?: unknown } } | null;
+  return r?.type === 'user' && typeof r.message?.content === 'string' && r.message.content.includes('<command-name>/model<');
+};
+
+const withoutCache = ({ cacheUntil: _until, coldFrom: _from, ...engine }: ReplyEngine): ReplyEngine => engine;
+
 /** What was compacted is another text: what the cache holds of it is not known. */
-const withContext = ({ contextTokens: _was, cacheUntil: _of, ...engine }: ReplyEngine, now: number | null): ReplyEngine =>
-  now ? { ...engine, contextTokens: now } : engine;
+const withContext = (was: ReplyEngine, now: number | null): ReplyEngine => {
+  const { contextTokens: _was, ...engine } = withoutCache(was);
+  return now ? { ...engine, contextTokens: now } : engine;
+};
 
 /** What is known after the news; `was` null: nothing before it. */
 export const engineAfter = (was: ReplyEngine | null, news: EngineNews): ReplyEngine | null => {
   const engine = news.engine ?? was;
-  return engine && news.compactedTo !== undefined ? withContext(engine, news.compactedTo) : engine;
+  if (!engine) return null;
+  if (news.compactedTo !== undefined) return withContext(engine, news.compactedTo);
+  return news.modelAsked ? withoutCache(engine) : engine;
 };
 
 /** What the next message makes the model read anew: the context, once the cache is over. Null when that is not known, or not so. */
 export const coldTokens = (engine: ReplyEngine | null, now: number): number | null =>
-  engine?.cacheUntil !== undefined && engine.cacheUntil <= now ? engine.contextTokens ?? null : null;
+  engine?.coldFrom !== undefined && engine.coldFrom <= now ? engine.contextTokens ?? null : null;

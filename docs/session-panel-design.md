@@ -41,7 +41,7 @@ The key is written in the panel's header, in its empty state and in the header o
 
 It is not a percentage: neither `model` nor `requestedModel` in the transcript says how large the context window is (in the transcripts looked at, Claude Code 2.1.35x).
 
-**Prompt cache.** `cacheUntil` counts from the reply, since each use of a cache entry begins its time anew. The lifetime is the one of what that reply wrote (`usage.cache_creation`: five minutes or an hour), else the one that was asked for (`promptCacheRequested`); of two the shorter. No lifetime in the record, or nothing cached: nothing is shown. It is a fixed time and not a count of minutes, so nothing has to run and nobody is hurried; the line draws itself once more when the time is over. After a compaction nothing is claimed until the next reply.
+**Prompt cache.** `cacheUntil` counts from the reply, since each use of a cache entry begins its time anew. The lifetime is the one of what that reply wrote (`usage.cache_creation`: five minutes or an hour), else the one that was asked for (`promptCacheRequested`); of two the shorter. *Cold* is said only an hour after the reply, whatever its lifetime: what a reply with the short one read may be kept by a reply before it, so between the two nothing is claimed. No lifetime in the record, or nothing cached: nothing is shown. It is a fixed time and not a count of minutes, so nothing has to run and nobody is hurried; the line draws itself once more when the time is over. After a compaction or a `/model` nothing is claimed until the next reply.
 
 ## Which session is shown
 

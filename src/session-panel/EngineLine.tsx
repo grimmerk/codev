@@ -18,13 +18,17 @@ const clock = (t: number): string => {
 
 /** A fixed time, not a count of minutes: it stays true without being drawn again, and hurries nobody. */
 const cacheText = (engine: ReplyEngine, now: number): string | undefined =>
-  engine.cacheUntil === undefined ? undefined : engine.cacheUntil > now ? `cache until ${clock(engine.cacheUntil)}` : 'cache cold';
+  engine.cacheUntil !== undefined && engine.cacheUntil > now
+    ? `cache until ${clock(engine.cacheUntil)}`
+    : engine.coldFrom !== undefined && engine.coldFrom <= now
+      ? 'cache cold'
+      : undefined; // in between: some of it may still be there
 
 const cacheTip = (engine: ReplyEngine, now: number): string =>
-  engine.cacheUntil === undefined
+  !cacheText(engine, now)
     ? ''
-    : engine.cacheUntil > now
-      ? `\nUntil about ${clock(engine.cacheUntil)} the model reads most of this context from its cache; each reply begins that time anew.`
+    : (engine.cacheUntil ?? 0) > now
+      ? `\nUntil about ${clock(engine.cacheUntil ?? 0)} the model reads most of this context from its cache; each reply begins that time anew.`
       : '\nThe cache is over: the next message makes the model read all of this context anew.';
 
 export const EngineText: FC<{ engine: ReplyEngine; now: number }> = ({ engine, now }) => (
@@ -37,14 +41,18 @@ export const EngineText: FC<{ engine: ReplyEngine; now: number }> = ({ engine, n
   </span>
 );
 
-/** Draws itself once more, when the cache is over; no clock runs. */
-export const EngineLine: FC<{ engine: ReplyEngine }> = ({ engine }) => {
+/** Draws once more at each of these times that is still to come; no clock runs in between. */
+export const useDrawAgainAt = (...times: (number | undefined)[]): void => {
   const [, drawAgain] = useState(0);
-  const until = engine.cacheUntil;
   useEffect(() => {
-    if (until === undefined || until <= Date.now()) return undefined;
-    const timer = setTimeout(() => drawAgain((n) => n + 1), until - Date.now() + 500);
-    return () => clearTimeout(timer);
-  }, [until]);
+    const timers = times
+      .filter((t): t is number => t !== undefined && t > Date.now())
+      .map((t) => setTimeout(() => drawAgain((n) => n + 1), t - Date.now() + 500));
+    return () => timers.forEach(clearTimeout);
+  }, times);
+};
+
+export const EngineLine: FC<{ engine: ReplyEngine }> = ({ engine }) => {
+  useDrawAgainAt(engine.cacheUntil, engine.coldFrom);
   return <EngineText engine={engine} now={Date.now()} />;
 };

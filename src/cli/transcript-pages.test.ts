@@ -299,6 +299,9 @@ describe('readTranscriptPage / readTranscriptTail', () => {
       expect(read(after)).toMatchObject({ engine: { model: 'claude-new' }, compactedTo: 31000 });
       expect(read(before)).toMatchObject({ engine: { model: 'claude-new' } });
       expect(read(before).compactedTo).toBeUndefined();
+      const asked = write('m.jsonl', [reply, userText('<command-name>/model</command-name>')]);
+      expect(read(asked).modelAsked).toBe(true);
+      expect(read(write('m2.jsonl', [userText('<command-name>/model</command-name>'), reply])).modelAsked).toBeUndefined();
     }
   });
 
