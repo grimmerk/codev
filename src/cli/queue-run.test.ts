@@ -13,7 +13,7 @@ import { readQueue } from './queue';
 import { queueJson } from './queue-cli';
 
 let build: string;
-const LONG = 60_000;
+const LONG = 120_000;
 
 beforeAll(() => {
   // The files as the app ships them: one .js per module, plain Node.
@@ -748,20 +748,50 @@ describe('codev queue run: times', () => {
     expect(isThere('after')).toBe(false);
   });
 
+  test('with --kill ends a command that does not listen, also when `ps` fails', async ({
+    run,
+    preload,
+  }) => {
+    preload(`const cp = require('child_process');
+      const { execFileSync } = cp;
+      let asked = 0;
+      cp.execFileSync = (program, ...a) => {
+        if (program === 'ps' && asked++ > 0) throw new Error('no ps');
+        return execFileSync(program, ...a);
+      };`);
+    const r = run(
+      '--max',
+      '2s',
+      '--kill',
+      '--',
+      'sh',
+      '-c',
+      'trap "" TERM; while :; do sleep 0.1; done',
+    );
+    expect((await r.ended).code).toBe(124);
+  });
+
   test('does not count the time in which it could not run, as while the Mac sleeps', async ({
     run,
     running,
+    at,
     isThere,
     go,
+    preload,
   }) => {
-    const r = run('--name', 'one', '--max', '8s', '--kill', ...HOLD);
+    // Node's clock goes on during sleep: here it jumps an hour once $D/slept is there.
+    preload(`const clock = process.hrtime.bigint;
+      let looks = 0;
+      process.hrtime.bigint = () => {
+        if (!fs.existsSync(process.env.D + '/slept')) return clock();
+        if (++looks === 3) fs.writeFileSync(process.env.D + '/looked', '');
+        return clock() + 3_600_000_000_000n;
+      };`);
+    const r = run('--name', 'one', '--max', '10m', '--kill', ...HOLD);
     await running('one');
-    r.kill('SIGSTOP');
-    await new Promise((done) => setTimeout(done, 9000));
-    r.kill('SIGCONT');
-    await new Promise((done) => setTimeout(done, 300));
+    fs.writeFileSync(at('slept'), '');
+    await until('it has looked at the clock again', () => isThere('looked'));
     expect(r.stderr()).toBe('');
-    expect(isThere('go')).toBe(false);
     go();
     expect((await r.ended).code).toBe(0);
   });

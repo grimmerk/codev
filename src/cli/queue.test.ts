@@ -24,6 +24,7 @@ import {
   setHold,
   takePlace,
   Ticket,
+  Turns,
 } from './queue';
 
 const dirs: string[] = [];
@@ -52,7 +53,7 @@ const job = (
   waitsSince: number,
   more: Partial<Job> = {},
 ): Job => ({
-  id: `${waitsSince}-${++made}`,
+  id: `${waitsSince}-1-${String(++made).padStart(6, '0')}`,
   name: cls,
   class: cls,
   program: 'yarn',
@@ -74,6 +75,7 @@ const state = (s: Partial<QueueState>): QueueState => ({
   holds: [],
   turns: none,
   unknown: 0,
+  warnings: [],
   ...s,
 });
 const classes = (jobs: { class: string }[]): string =>
@@ -133,6 +135,31 @@ describe('inTurn: whose turn it is', () => {
     expect(classes(inTurn(jobs, { classes: {}, lastWasFirst: true }, 10))).toBe(
       'afafff',
     );
+  });
+
+  it('keeps a turn for the ordinary jobs of a class that keeps sending `first` ones', () => {
+    const turns: Turns = { classes: {}, firsts: {} };
+    let waiting = [job('a', 1), job('b', 2), job('a', 3, { first: true })];
+    const ran: string[] = [];
+    for (let now = 10; ran.length < 8; now += 10) {
+      const [next] = inTurn(waiting, turns, now);
+      waiting = waiting.filter((j) => j !== next);
+      ran.push(next.first ? `first ${next.class}` : next.class);
+      turns[next.first ? 'firsts' : 'classes'][next.class] = now;
+      turns.lastWasFirst = Boolean(next.first);
+      // `a` never runs out of `first` jobs, `b` never of ordinary ones.
+      waiting.push(job(next.class, now, { first: next.first }));
+    }
+    expect(ran).toEqual([
+      'first a',
+      'a',
+      'first a',
+      'b',
+      'first a',
+      'a',
+      'first a',
+      'b',
+    ]);
   });
 
   it('is not fooled by a clock that was set back', () => {
@@ -365,6 +392,31 @@ describe('the files', () => {
       holds: [],
       unknown: 0,
     });
+  });
+
+  it('notes the turn of a `first` job apart from the others', () => {
+    const d = temp();
+    const [a, b] = [job('a', 1, { first: true }), job('b', 2)];
+    for (const j of [a, b]) {
+      const { fd, file } = enter(d, j);
+      const place = takePlace(d, j, fd, 0);
+      unlock(place);
+      unlock(fd);
+      fs.unlinkSync(file);
+    }
+    const { classes, firsts } = readQueue(d, Date.now()).turns;
+    expect([Object.keys(classes), Object.keys(firsts)]).toEqual([['b'], ['a']]);
+  });
+
+  it('removes only files that it named itself, and says which pause it cannot read', () => {
+    const d = temp();
+    fs.writeFileSync(path.join(d, 'my notes.job'), 'mine');
+    fs.writeFileSync(path.join(d, 'broken.hold'), '{');
+    const { warnings } = readQueue(d, Date.now(), true);
+    expect(warnings).toEqual([
+      'broken.hold cannot be read, so it holds nothing',
+    ]);
+    expect(fs.readdirSync(d)).toEqual(['broken.hold', 'my notes.job']);
   });
 
   it('keeps one hold per name, whatever the name, and drops it at its end', () => {
