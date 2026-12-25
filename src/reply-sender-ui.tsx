@@ -23,6 +23,7 @@ import {
 } from './reply-sender';
 import { countUse } from './count-use';
 import { draftNotes, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
 import { writtenText } from './written-text';
@@ -56,6 +57,8 @@ export interface ReplySender {
   /** Attach the pending refusal's background session in a new tab (the reply stays in the box). */
   attachPending: () => Promise<void>;
   cancelPending: () => void;
+  /** Something about the box did not work: said where a send says it. Null takes it back. */
+  failed: (message: string | null) => void;
   /** After a send whose box has gone away: another open box showed the answer. */
   answeredElsewhere: () => boolean;
 }
@@ -215,6 +218,7 @@ export const useReplySender = (
   );
 
   const cancelPending = useCallback(() => setPending(null), []);
+  const failed = useCallback((message: string | null) => setOutcome(message ? { ok: false, via: 'error', message } : null), []);
   return {
     sending,
     slow,
@@ -224,6 +228,7 @@ export const useReplySender = (
     confirmPending,
     attachPending,
     cancelPending,
+    failed,
     answeredElsewhere: () => elsewhereRef.current,
   };
 };
@@ -296,6 +301,7 @@ export const QuickReply: FC<{
 }> = ({ target, onClose }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
   const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
+  const files = useReplyFiles(target.sessionId, sender.failed);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));
@@ -334,6 +340,7 @@ export const QuickReply: FC<{
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
+          {...files}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}

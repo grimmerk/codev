@@ -37,6 +37,7 @@ import { QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
 import { draftNotes, replyDrafts, sendsInFlight } from './reply-drafts';
+import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
@@ -494,6 +495,7 @@ export const SessionConversation: FC<{
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
   const { sending, pending, outcome } = sender;
+  const files = useReplyFiles(target.sessionId, sender.failed);
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
   const [memory, setMemory] = useState<MemoryChangesResult | null>(null);
@@ -1300,6 +1302,7 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
+            {...files}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}

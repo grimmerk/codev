@@ -61,6 +61,18 @@ The cursor stands behind it for your own words. Nothing is sent. It is an item l
 - **The words are another session's**, so a longer text keeps Claude Code's mark, as above.
 - At most 12,000 characters.
 
+## A picture
+
+Paste a picture into a reply box, or drop files on it: the reply names the file, `Image: /path/to/it.png `, and Claude opens it. A terminal takes text only, so there is nothing else to send. It works in `⌘O`, the side panel and the reply under a row; not in **Reply to several**.
+
+- **A file** (dropped, or copied in the Finder) is named where it is. CodeV does not read or copy it, so macOS has no reason to ask about the Desktop folder. Any other kind of file can be dropped too: `File: /path/to/build.log `.
+- **A picture that is only on the clipboard** (a screenshot with `⌃`, "Copy image" in a browser) is saved first: `~/.config/codev/reply-images/2026-12-25-114503.png`, readable by you alone. PNG, JPEG, GIF and WebP, at most 30 MB. Pictures older than 30 days, as long as Claude Code keeps a transcript by default, are removed when the next one is saved.
+- **Text wins.** Cells of a spreadsheet or a paragraph from an office program come with a picture of themselves; such a paste stays text.
+- **Why the word in front.** Claude Code takes a pasted path that stands alone for a dropped picture and turns it into `[Image #1]` a moment later. An Enter that comes before that is lost, and the reply stays in the terminal's box (measured with 2.1.358). With a word before it the path is plain text and Enter sends it. Names with spaces and Chinese, and the special space in macOS's own "Screenshot … AM.png", were read correctly.
+- Claude opens the file with its Read tool, so a session that asks before reading outside its project asks here too.
+
+Not built: a key for "the newest screenshot". CodeV would have to read the Desktop folder, and macOS asks the person for that.
+
 ## Undo
 
 A quote is one step of the box's own undo, also when it gives the first quote its number: `⌘Z` takes back the quote, a second one the answer before it. For that the text has to enter the box the way typing does (`document.execCommand('insertText')`); setting the value from React empties the undo history. The command is deprecated, and nothing has replaced it for a text field.
@@ -107,4 +119,5 @@ It never sends. The reply goes out with `↩` as before, through the one reply p
 | `src/cli/open-questions.ts` | What was asked, one entry per question; pure |
 | `src/open-questions-service.ts` | Reads the transcript for it, in slices |
 | `src/open-questions/` | The block, its state, its setting |
+| `src/reply-images/` | Pictures and files in a reply: how they are named, where a pasted one is saved |
 | `src/send-to/` | "To…": what is written, the picker, going there |
