@@ -156,7 +156,11 @@ case "$1" in --bg) echo "backgrounded · ${ID} · helper";; esac`,
         accounts: [this.main, this.work],
         defaultAccount: 'main',
         running: () => this.live,
-        registered: () => this.registration(),
+        // A session is there once our `claude` was asked for one and did not fail.
+        registered: () =>
+          this.calls('claude').includes('[--bg]') && !fs.existsSync(path.join(this.dir, 'claude.fails'))
+            ? this.registration()
+            : null,
         agents: async () => ({ agents: [], failed: [] }),
         sendToOf: () => 'uds:/tmp/x.sock',
         memorySettings: () => '',

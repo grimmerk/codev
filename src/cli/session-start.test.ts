@@ -274,7 +274,7 @@ describe('start', () => {
   it('claude ended by us may have started the session: nothing is taken back', async () => {
     const run: StartDeps['run'] = async (cmd, args, opts) =>
       cmd === 'claude' ? { code: -1, stdout: '', stderr: 'claude: took longer', timedOut: true } : runCommand(cmd, args, opts);
-    const r = await start({}, { run });
+    const r = await start({}, { run, registered: () => w.registration() });
     expect(r).toMatchObject({ code: 0, answer: { running: true, id: ID } });
     expect(worktrees()).toHaveLength(1);
     // A claude that is not there at all has started nothing.
@@ -286,8 +286,7 @@ describe('start', () => {
 
   it('claude that failed after it handed the session over: the worktree is not taken from under it', async () => {
     write(dir, 'claude.fails', 'killed');
-    const none = await start({}, { registered: () => null });
-    expect(none.code).toBe(1);
+    expect((await start()).code).toBe(1);
     nothingMade();
     const listed = await start({}, {
       registered: (_a, s) => (s.id ? null : w.registration()),
