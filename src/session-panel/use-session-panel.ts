@@ -29,6 +29,8 @@ export interface Undelivered {
   message: string;
   /** It arrived, or may have: do not say that it was not sent. */
   unsure: boolean;
+  /** Something to know about a reply that arrived; it never takes the place of a refusal. */
+  note?: true;
 }
 
 export interface PanelRowLike {

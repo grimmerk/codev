@@ -458,7 +458,9 @@ export const SessionConversation: FC<{
   handleRef?: MutableRefObject<ConversationHandle | null>;
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
-}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
+  /** The switcher's banner, for something to say after ⌘O was closed. */
+  notify?: (message: string) => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel, notify }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -475,7 +477,7 @@ export const SessionConversation: FC<{
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)), (note) =>
-    panelRef.current?.onNoteAway(target, note),
+    panelRef.current ? panelRef.current.onNoteAway(target, note) : notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
   );
   const { sending, pending, outcome } = sender;
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');

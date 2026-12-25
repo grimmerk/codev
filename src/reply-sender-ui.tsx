@@ -319,9 +319,13 @@ export const QuickReply: FC<{
   target: ReplySenderTarget & { title?: string };
   /** Esc, or the ✕: the host closes the box and puts focus back. */
   onClose: () => void;
-}> = ({ target, onClose }) => {
+  /** The switcher's banner, for something to say after the box was closed. */
+  notify?: (message: string) => void;
+}> = ({ target, onClose, notify }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
-  const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
+  const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)), (note) =>
+    notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
+  );
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));

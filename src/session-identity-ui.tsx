@@ -1018,6 +1018,7 @@ export const useSessionIdentityUi = (opts: {
           onClose={closeConversation}
           handleRef={conversationRef}
           onToPanel={onToPanel}
+          notify={notify}
         />
       )}
     </>
