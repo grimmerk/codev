@@ -179,8 +179,8 @@ export const PAGE_JS = `
   // loaded: the opened session's detail has arrived; nothing is sent before.
   // drafts: text typed and not sent, by session id. The box is one element for
   // every session, so leaving a session takes its text out of the box.
-  // pasted: sessions in whose box something long was pasted since the last
-  // reply. Claude Code marks such text, and a reply that holds it stays marked.
+  // pasted: sessions into whose draft something long came at once (noteEdit).
+  // Claude Code marks such text, and a reply that may hold it stays marked.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -444,6 +444,7 @@ export const PAGE_JS = `
     var box = $('replyText');
     if (state.id) { state.drafts[state.id] = box.value; box.value = ''; }
     if (id && state.drafts[id]) box.value = state.drafts[id];
+    seen = box.value;
     state.id = id; state.visit += 1; state.limit = PAGE; state.detailKey = ''; state.expired = false; state.loaded = false;
     $('listView').hidden = !!id;
     $('detailView').hidden = !id;
@@ -482,16 +483,15 @@ export const PAGE_JS = `
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var body = { id: id, text: text };
-    // Nothing long was pasted: Claude gets it as the person's own words.
+    // Typed throughout: Claude gets it as the person's own words.
     if (!state.pasted[id]) body.typed = true;
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
-      if (d.ok) delete state.pasted[id];
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
-        if (d.ok && state.drafts[id] === text) delete state.drafts[id];
+        if (d.ok && state.drafts[id] === text) { delete state.drafts[id]; delete state.pasted[id]; }
         return;
       }
       var ask = !d.ok && CONFIRM_OF[d.via];
@@ -503,9 +503,22 @@ export const PAGE_JS = `
       }
       clearPending();
       note.textContent = (d.ok ? 'Sent' : 'Not sent') + (d.via ? ' via ' + d.via : '') + (d.message || d.error ? ': ' + (d.message || d.error) : '');
-      if (d.ok) { $('replyText').value = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
+      if (d.ok) { $('replyText').value = ''; delete state.pasted[id]; seen = ''; autoGrow(); setTimeout(function () { loadDetail('poll'); }, 1500); }
     }).catch(function (err) { clearPending(); note.textContent = 'Not sent: ' + (err && err.message || err); })
       .then(function () { state.busy = false; setReplyState(); });
+  }
+
+  // What the box held at the last edit. Something long that came in with one
+  // edit was not typed: a paste, a drop, an undo that brings one back
+  // (the rule of src/written-text.ts).
+  var seen = '';
+  function noteEdit(now) {
+    var from = 0, same = 0, most = Math.min(seen.length, now.length);
+    while (from < most && seen[from] === now[from]) from++;
+    while (same < most - from && seen[seen.length - 1 - same] === now[now.length - 1 - same]) same++;
+    var added = now.slice(from, now.length - same);
+    if (added.length > 400 || added.split('\\n').length > 3) state.pasted[state.id] = true;
+    seen = now;
   }
 
   function autoGrow() {
@@ -527,15 +540,11 @@ export const PAGE_JS = `
     });
     $('replyText').addEventListener('input', function () {
       autoGrow();
+      noteEdit($('replyText').value);
       // An edited text is a new reply: it needs its own first tap.
       if (state.pending && $('replyText').value !== state.pending.text) {
         clearPending(); $('replyNote').textContent = '';
       }
-    });
-    // Kept until a reply is sent: undo brings a deleted paste back.
-    $('replyText').addEventListener('paste', function (e) {
-      var t = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
-      if (t.length > 400 || t.split('\\n').length > 3) state.pasted[state.id] = true;
     });
     $('replyForm').addEventListener('submit', function (e) {
       e.preventDefault();

@@ -159,31 +159,46 @@ const RESUME = { status: 409, data: { ok: false, via: 'confirm-resume', message:
 const SENT = { status: 200, data: { ok: true, via: 'iterm2', message: 'Sent to iTerm2 (ttys012).' } };
 
 describe('remote page: says whether the reply is the person\'s own words', () => {
-  const paste = (p: ReturnType<typeof loadPage>, text: string) => {
-    p.$('replyText').fire('paste', { clipboardData: { getData: () => text } });
-    p.type(text);
-  };
+  const LOG = 'a log\nof\nfour\nlines';
 
-  it('typed, or with a short paste: yes', async () => {
+  it('typed, or with something short put in: yes', async () => {
     const p = loadPage(() => SENT);
     await p.settle();
-    paste(p, 'one\ntwo');
+    for (const t of ['o', 'one', 'one\ntwo', 'one\ntwo\nthree', 'one\ntwo\nthree\nfour']) p.type(t);
     await p.submit();
     expect(p.posts[0].body.typed).toBe(true);
   });
 
-  it('with something long pasted into it: says nothing, until that reply was sent', async () => {
-    const p = loadPage((b) => (b.confirm === 'busy' ? SENT : p.posts.length < 2 ? BUSY : SENT));
+  it('with something long that came in at once: says nothing, until that reply was sent', async () => {
+    const p = loadPage(() => (p.posts.length < 2 ? BUSY : SENT));
     await p.settle();
-    paste(p, 'a log\nof\nfour\nlines');
+    p.type(`see ${LOG}`);
     await p.submit();
     expect(p.posts[0].body).not.toHaveProperty('typed');
-    p.type('a log, shortened');
+    p.type('see a log');
     await p.submit();
     expect(p.posts[1].body).not.toHaveProperty('typed');
     p.type('thanks');
     await p.submit();
     expect(p.posts[2].body.typed).toBe(true);
+  });
+
+  it('also when it came in while another reply was on its way, and the person went on', async () => {
+    let done: (r: typeof SENT) => void;
+    const p = loadPage(() => (p.posts.length < 2 ? (new Promise((r) => (done = r)) as never) : SENT));
+    await p.settle();
+    p.type('hi');
+    await p.submit();
+    p.type(LOG);
+    p.go(SID2);
+    await p.settle();
+    done!(SENT);
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    await p.submit();
+    expect(p.posts[1].body.text).toBe(LOG);
+    expect(p.posts[1].body).not.toHaveProperty('typed');
   });
 });
 
