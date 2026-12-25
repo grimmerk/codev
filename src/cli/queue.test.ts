@@ -1,0 +1,317 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { isLocked, lockedInodes, tryLock, unlock } from './kernel-lock';
+import {
+  enter,
+  Hold,
+  holdFor,
+  inTurn,
+  Job,
+  mayStart,
+  note,
+  openQueueDir,
+  outlook,
+  parseTicket,
+  placeFile,
+  queueDir,
+  QueueState,
+  readQueue,
+  removeHold,
+  repositoryName,
+  setHold,
+  takePlace,
+  Ticket,
+} from './queue';
+
+const dirs: string[] = [];
+const fds: number[] = [];
+const temp = (): string => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-')));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  fds.splice(0).forEach((fd) => {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // closed by the test
+    }
+  });
+  dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
+});
+
+let made = 0;
+const job = (cls: string, waitsSince: number, more: Partial<Job> = {}): Job => ({
+  id: `${waitsSince}-${++made}`,
+  name: cls,
+  class: cls,
+  program: 'yarn',
+  cwd: '/w',
+  pid: 1,
+  waitsSince,
+  slots: 1,
+  ...more,
+});
+const ticket = (cls: string, waitsSince: number, more: Partial<Ticket> = {}): Ticket => ({ ...job(cls, waitsSince), file: '/f', ...more });
+const none = { classes: {} };
+const state = (s: Partial<QueueState>): QueueState => ({ running: [], waiting: [], holds: [], turns: none, unknown: 0, ...s });
+const classes = (jobs: { class: string }[]): string => jobs.map((j) => j.class).join('');
+
+describe('inTurn: whose turn it is', () => {
+  it('goes by arrival within a class', () => {
+    const jobs = [job('a', 3), job('a', 1), job('a', 2)];
+    expect(inTurn(jobs, none, 10).map((j) => j.waitsSince)).toEqual([1, 2, 3]);
+  });
+
+  it('goes round the classes, so that a few jobs do not stand behind many', () => {
+    const jobs = [...Array(6)].map((_, i) => job('a', i)).concat(job('b', 100), job('b', 101));
+    expect(classes(inTurn(jobs, none, 200))).toBe('ababaaaa');
+  });
+
+  it('gives the turn to the class that has not had one for longest', () => {
+    const jobs = [job('a', 50), job('b', 60), job('c', 70)];
+    expect(classes(inTurn(jobs, { classes: { a: 90, b: 80, c: 95 } }, 100))).toBe('bac');
+  });
+
+  it('counts a class that is new from its arrival, not from the beginning of time', () => {
+    // `a` had a turn at 90 and waits since; whoever comes at 95 is behind it.
+    expect(classes(inTurn([job('a', 50), job('new', 95)], { classes: { a: 90 } }, 100))).toBe('anew');
+  });
+
+  it('starves nobody, however many new classes keep coming', () => {
+    // One place, one job per tick. A new class comes at every tick; `old` has one job.
+    const turns = { classes: { old: 5 } as Record<string, number> };
+    let waiting = [job('old', 1), job('x0', 2), job('x1', 3)];
+    let ran = 0;
+    for (let now = 10; waiting.some((j) => j.class === 'old'); now++, ran++) {
+      waiting.push(job(`n${now}`, now));
+      const [next] = inTurn(waiting, turns, now);
+      waiting = waiting.filter((j) => j !== next);
+      turns.classes[next.class] = now;
+      expect(ran).toBeLessThan(4);
+    }
+    expect(ran).toBeGreaterThan(0); // it was not simply first
+  });
+
+  it('lets `first` go first, but only every second turn while others wait', () => {
+    const jobs = [job('a', 1), job('a', 2), ...[3, 4, 5, 6].map((n) => job('f', n, { first: true }))];
+    expect(classes(inTurn(jobs, none, 10))).toBe('fafaff');
+    expect(classes(inTurn(jobs, { classes: {}, lastWasFirst: true }, 10))).toBe('afafff');
+  });
+
+  it('is not fooled by a clock that was set back', () => {
+    const jobs = [job('a', 10), job('b', 20)];
+    expect(classes(inTurn(jobs, { classes: { a: 999_999 } }, 30))).toBe('ba');
+    // `a` counts as served now, not in the far future: a job that comes later is behind it.
+    expect(classes(inTurn([job('a', 10), job('b', 40)], { classes: { a: 999_999 } }, 30))).toBe('ab');
+  });
+
+  it('never loses or repeats a job', () => {
+    const jobs = [...Array(40)].map((_, i) => job('abcde'[i % 5], (i * 7) % 40, i % 9 ? {} : { first: true }));
+    const order = inTurn(jobs, { classes: { a: 3, c: 30 }, lastWasFirst: true }, 50);
+    expect(new Set(order).size).toBe(40);
+  });
+});
+
+describe('mayStart: who may run beside whom', () => {
+  it('counts the numbers of both sides', () => {
+    expect(mayStart(1, [])).toBe(true);
+    expect(mayStart(1, [1])).toBe(false);
+    expect(mayStart(2, [1])).toBe(false); // the other one runs alone
+    expect(mayStart(1, [2])).toBe(false); // this one does
+    expect(mayStart(2, [2])).toBe(true);
+    expect(mayStart(3, [3, 2])).toBe(false);
+  });
+});
+
+describe('outlook: what one job waits for', () => {
+  const [a, b] = [ticket('a', 1), ticket('b', 2)];
+
+  it('tells the first that it is free, and the second how many go before it', () => {
+    const s = state({ waiting: [a, b] });
+    expect(outlook(s, a, 10)).toMatchObject({ ahead: 0, free: true });
+    expect(outlook(s, b, 10)).toMatchObject({ ahead: 1, free: true });
+  });
+
+  it('is not free while one runs, also one nothing is known about', () => {
+    expect(outlook(state({ waiting: [a], running: [b] }), a, 10).free).toBe(false);
+    expect(outlook(state({ waiting: [a], unknown: 1 }), a, 10).free).toBe(false);
+  });
+
+  it('does not let a job pass one that waits for more room', () => {
+    const alone = ticket('a', 1);
+    const small = ticket('b', 2, { slots: 2 });
+    const s = state({ waiting: [alone, small], running: [ticket('c', 0, { slots: 2, runsSince: 5 })] });
+    expect(outlook(s, small, 10).free).toBe(false);
+    expect(outlook({ ...s, waiting: [small] }, small, 10).free).toBe(true);
+  });
+
+  it('counts a job whose file could not be written', () => {
+    expect(outlook(state({ waiting: [a] }), b, 10)).toMatchObject({ ahead: 1, free: true });
+  });
+
+  const hold = (more: Partial<Hold> = {}): Hold => ({ name: 'h', reason: '', since: 0, until: 20, file: '/h', ...more });
+  it('holds everybody, or one class only, until the end of the hold', () => {
+    expect(outlook(state({ waiting: [a, b], holds: [hold()] }), a, 10).free).toBe(false);
+    expect(outlook(state({ waiting: [a, b], holds: [hold()] }), a, 20).free).toBe(true);
+    const s = state({ waiting: [a, b], holds: [hold({ class: 'a' })] });
+    expect(outlook(s, a, 10)).toMatchObject({ free: false, hold: { class: 'a' } });
+    expect(outlook(s, b, 10)).toMatchObject({ free: true, ahead: 0 }); // `a` is not before it now
+  });
+
+  it('names the hold that ends last', () => {
+    expect(holdFor('a', [hold(), hold({ until: 30, name: 'long' }), hold({ until: 99, class: 'b' })], 10).name).toBe('long');
+  });
+});
+
+describe('the files', () => {
+  it('makes a folder nobody else can look into, and refuses one that is not safe', () => {
+    const d = temp();
+    openQueueDir(path.join(d, 'q'), process.getuid());
+    expect(fs.statSync(path.join(d, 'q')).mode & 0o777).toBe(0o700);
+
+    fs.chmodSync(path.join(d, 'q'), 0o777);
+    expect(() => openQueueDir(path.join(d, 'q'), process.getuid())).toThrow('others may write');
+    fs.chmodSync(path.join(d, 'q'), 0o700);
+    expect(() => openQueueDir(path.join(d, 'q'), process.getuid() + 1)).toThrow('another user');
+    fs.symlinkSync(path.join(d, 'q'), path.join(d, 'link'));
+    expect(() => openQueueDir(path.join(d, 'link'), process.getuid())).toThrow('not a folder');
+  });
+
+  it('has one folder per user, whatever TMPDIR says', () => {
+    expect(queueDir({ TMPDIR: '/elsewhere' }, 501)).toBe('/tmp/codev-queue-501');
+    expect(queueDir({ CODEV_QUEUE_DIR: '/q' }, 501)).toBe('/q');
+  });
+
+  it('shows a job as waiting, then as running since its start and not since it came', () => {
+    const d = temp();
+    const j = job('a', Date.now() - 60_000);
+    const { fd, file } = enter(d, j);
+    fds.push(fd);
+    const [waits] = readQueue(d, Date.now()).waiting;
+    expect([waits.class, waits.waitsSince, waits.runsSince]).toEqual(['a', j.waitsSince, undefined]);
+    const place = takePlace(d, j, fd, 0);
+    fds.push(place);
+    const [run] = readQueue(d, Date.now()).running;
+    expect(run.waitsSince).toBe(j.waitsSince);
+    expect(Date.now() - run.runsSince).toBeLessThan(30_000);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('gives a place to nobody while it is taken, and to the next in turn afterwards', () => {
+    const d = temp();
+    const [a, b, c] = [job('a', 1), job('b', 2), job('c', 3)];
+    const [ta, tb] = [a, b].map((j) => enter(d, j));
+    fds.push(ta.fd, tb.fd);
+    expect(takePlace(d, b, tb.fd, 0)).toBeNull(); // `a` is first
+    const place = takePlace(d, a, ta.fd, 0);
+    expect(place).not.toBeNull();
+    expect(takePlace(d, b, tb.fd, 5)).toBeNull(); // taken, whatever may be passed
+    fs.unlinkSync(ta.file);
+    unlock(ta.fd);
+    unlock(place);
+    expect(takePlace(d, c, undefined, 0)).toBeNull(); // no file, but behind `b` all the same
+    fds.push(takePlace(d, b, tb.fd, 0));
+    expect(fds[fds.length - 1]).not.toBeNull();
+  });
+
+  it('counts a place in use although the job could not write that it runs', () => {
+    const d = temp();
+    fds.push(tryLock(placeFile(d, 3)));
+    expect(readQueue(d, Date.now()).unknown).toBe(1);
+    expect(takePlace(d, job('a', 1), undefined, 0)).toBeNull();
+  });
+
+  it('forgets a job whose process is gone, and removes its file only when sweeping', () => {
+    const d = temp();
+    const { fd, file } = enter(d, job('a', 1));
+    unlock(fd); // what the kernel does for a process that ends, however it ends
+    expect(readQueue(d, 10).waiting).toEqual([]);
+    expect(fs.existsSync(file)).toBe(true);
+    readQueue(d, 10, true);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('keeps the place of a command that outlives its killed codev, but not of a stranger with the same number', () => {
+    const d = temp();
+    const now = Date.now();
+    const started = now - Math.round(process.uptime() * 1000);
+    const [mine, reused] = [enter(d, job('a', 1)), enter(d, job('b', 2))];
+    note(mine.fd, { runsSince: started - 500 });
+    note(mine.fd, { commandPid: process.pid, at: started + 500 });
+    note(reused.fd, { runsSince: started - 3600_000 });
+    note(reused.fd, { commandPid: process.pid, at: started - 3599_000 });
+    unlock(mine.fd);
+    unlock(reused.fd);
+    expect(readQueue(d, now).running).toMatchObject([{ class: 'a', orphan: true }]);
+  });
+
+  it('reads no half-written line', () => {
+    const line = JSON.stringify(job('a', 1));
+    expect(parseTicket(line.slice(0, 20), '/f')).toBeNull();
+    expect(parseTicket(line, '/f')).toBeNull(); // no line end yet
+    expect(parseTicket(`${line}\n{"runsSi`, '/f')).toMatchObject({ class: 'a' });
+    expect(parseTicket(`${line}\n{"runsSi`, '/f').runsSince).toBeUndefined();
+  });
+
+  it('is empty where there is no folder', () => {
+    expect(readQueue('/nowhere/at/all', 1)).toMatchObject({ running: [], waiting: [], holds: [], unknown: 0 });
+  });
+
+  it('keeps one hold per name, whatever the name, and drops it at its end', () => {
+    const d = temp();
+    const hold = { name: 'team/web #1', reason: 'build', since: 1, until: 100 };
+    setHold(d, hold);
+    setHold(d, { ...hold, until: 200 });
+    setHold(d, { ...hold, name: 'other' });
+    expect(readQueue(d, 50).holds.map((h) => [h.name, h.until])).toEqual([['other', 100], ['team/web #1', 200]]);
+    expect(readQueue(d, 150, true).holds.map((h) => h.name)).toEqual(['team/web #1']);
+    removeHold(d, readQueue(d, 150).holds[0]);
+    expect(readQueue(d, 150).holds).toEqual([]);
+  });
+});
+
+describe('repositoryName: the default class', () => {
+  it('is the same for a repository, its folders and its worktrees', () => {
+    const d = temp();
+    const [main, tree] = [path.join(d, 'acme'), path.join(d, 'acme-topic')];
+    fs.mkdirSync(path.join(main, '.git/worktrees/topic'), { recursive: true });
+    fs.mkdirSync(path.join(main, 'src/deep'), { recursive: true });
+    fs.mkdirSync(tree);
+    fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${path.join(main, '.git/worktrees/topic')}\n`);
+    fs.writeFileSync(path.join(main, '.git/worktrees/topic/commondir'), '../..\n');
+    expect([main, path.join(main, 'src/deep'), tree].map(repositoryName)).toEqual(['acme', 'acme', 'acme']);
+  });
+
+  it('is the folder where there is no repository', () => {
+    const d = temp();
+    expect(repositoryName(d)).toBe(path.basename(d));
+  });
+});
+
+describe('the kernel lock', () => {
+  it('has one holder, and is free the moment that one lets go', () => {
+    const f = path.join(temp(), 'lock');
+    expect(isLocked(f)).toBe(false); // no such file
+    const fd = tryLock(f);
+    expect(isLocked(f)).toBe(true);
+    expect(tryLock(f)).toBeNull();
+    unlock(fd);
+    expect(isLocked(f)).toBe(false);
+    fds.push(tryLock(f));
+    expect(fds).not.toContain(null);
+  });
+
+  it('says why it cannot lock', () => {
+    expect(() => tryLock('/nowhere/at/all')).toThrow('ENOENT');
+  });
+
+  it('reads /proc/locks of Linux', () => {
+    const text = '1: FLOCK  ADVISORY  WRITE 708 08:01:1234 0 EOF\n2: POSIX  ADVISORY  WRITE 9 08:01:77 0 EOF\n3: FLOCK  ADVISORY  READ 9 00:2a:56 0 EOF\n';
+    expect([...lockedInodes(text)]).toEqual([1234, 56]);
+  });
+});

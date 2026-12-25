@@ -57,7 +57,7 @@ export interface RunOptions {
 export type Ended = { code: number } | { signal: NodeJS.Signals };
 
 /** How often a waiter looks whether those it waits for are still there. Only `kill -9` needs it: everything else rings. */
-const LOOK_MS = 2000;
+const LOOK_MS = 5000;
 /** How long a job whose turn it is may take before the next one goes. */
 export const GRACE_MS = 3000;
 
@@ -184,8 +184,10 @@ const waitForTurn = async (o: RunOptions, turn: Turn, bell: ReturnType<typeof al
       say(o, waitingLine(state, ahead, hold, now));
     }
     if (free) {
-      // Its turn is a matter of moments: a few looks, further and further apart.
-      await bell.sleep(Math.min(leftToWait(), 1000, (20 + Math.random() * 20) * 2 ** tries++));
+      // Ours, but somebody was looking at the same moment: again, further and further apart.
+      // Not ours: whoever is first takes it, or stands still, and then we may.
+      const pause = ahead ? GRACE_MS - ((mono() - freeSince) % GRACE_MS) + 50 : Math.min(1000, (20 + Math.random() * 20) * 2 ** tries++);
+      await bell.sleep(Math.min(leftToWait(), pause));
       continue;
     }
     const still = blockers(dir, state, hold);

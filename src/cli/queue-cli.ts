@@ -280,7 +280,7 @@ export const runQueueCli = (argv: readonly string[], at: QueueEnv, io: QueueIo):
       const name = word((p.values['--name'] as string) ?? defaultName) || defaultName;
       openQueueDir(dir, at.uid);
       setHold(dir, { name, ...(cls ? { class: cls } : {}), reason: word((p.values['--reason'] as string) ?? '', 200), since: at.now, until: at.now + ms });
-      io.out(`${cls ? `Class ${cls} pauses` : 'Nothing new starts'} for ${formatDuration(ms)}. To end it early: codev queue release --name ${shellQuote(name)}`);
+      io.out(`${cls ? `Class ${cls} pauses` : 'Nothing new starts'} for ${formatDuration(ms)}. To end it early: codev queue release --name ${/^[\w.-]+$/.test(name) ? name : shellQuote(name)}`);
       return 0;
     }
     case 'release': {

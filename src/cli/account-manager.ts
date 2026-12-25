@@ -497,7 +497,7 @@ export function generateAccountsSh(reg: Registry): string {
     L.push('# Tab completion for codev (zsh; needs compinit loaded).');
     L.push('_codev() {');
     L.push('  if (( CURRENT == 2 )); then');
-    L.push('    compadd account queue session');
+    L.push('    compadd account session queue');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "session" ]; then');
     L.push('    compadd list show view search self resume send threads help');
     L.push('  elif (( CURRENT == 3 )) && [ "${words[2]}" = "queue" ]; then');
