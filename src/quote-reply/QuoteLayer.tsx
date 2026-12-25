@@ -7,16 +7,22 @@
 import { FC, MutableRefObject, useEffect, useRef, useState } from 'react';
 
 import { FONT, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, SURFACE, TEXT } from '../ui-tokens';
+import { MAX_QUOTE_CHARS } from './reply-box';
 import { selectedQuote, selectionEnd } from './selection';
-
-export type QuoteBy = 'key' | 'button';
 
 /** `q` alone, also while a keyboard layout without Latin letters is on. */
 export const isQuoteKey = (
   e: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>,
 ): boolean => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return false;
-  return /^[a-z]$/i.test(e.key) ? e.key === 'q' : e.code === 'KeyQ';
+  // `Q` without Shift: Caps Lock is on.
+  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'q' : e.code === 'KeyQ';
+};
+
+/** A menu, a dialog or the palette is open over the conversation: the keys are its own. */
+const isCovered = (list: HTMLElement): boolean => {
+  const layers = document.querySelectorAll('[role="dialog"], [role="menu"], [data-command-palette]');
+  return layers.length > 0 && !layers[layers.length - 1].contains(list);
 };
 
 const BUTTON = { width: 74, height: 24, gap: 4 };
@@ -24,15 +30,20 @@ const BUTTON = { width: 74, height: 24, gap: 4 };
 export const QuoteLayer: FC<{
   /** The scrolling list. */
   listRef: MutableRefObject<HTMLDivElement | null>;
-  onQuote: (text: string, by: QuoteBy) => void;
-}> = ({ listRef, onQuote }) => {
+  onQuote: (text: string) => void;
+  /** More was selected than can be quoted. */
+  onTooLong: () => void;
+}> = ({ listRef, onQuote, onTooLong }) => {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
-  const quoteRef = useRef<(by: QuoteBy) => boolean>(() => false);
-  quoteRef.current = (by) => {
-    const text = listRef.current ? selectedQuote(listRef.current) : '';
-    if (!text) return false;
-    setAt(null);
-    onQuote(text, by);
+  const quoteRef = useRef<() => boolean>(() => false);
+  quoteRef.current = () => {
+    const text = listRef.current ? selectedQuote(listRef.current, MAX_QUOTE_CHARS) : '';
+    if (text === '') return false;
+    if (text === null) onTooLong();
+    else {
+      setAt(null);
+      onQuote(text);
+    }
     return true;
   };
 
@@ -62,8 +73,8 @@ export const QuoteLayer: FC<{
     };
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (!isQuoteKey(e) || t?.closest?.('input, textarea, select, [contenteditable]')) return;
-      if (!quoteRef.current('key')) return;
+      if (!isQuoteKey(e) || t?.closest?.('input, textarea, select, [contenteditable]') || isCovered(list)) return;
+      if (!quoteRef.current()) return;
       e.preventDefault();
       e.stopPropagation();
     };
@@ -93,7 +104,7 @@ export const QuoteLayer: FC<{
       title="Add the selected text to your reply, as the next quote (q)"
       // The press must leave the selection as it is.
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() => quoteRef.current('button')}
+      onClick={() => quoteRef.current()}
       style={{
         position: 'absolute',
         left: at.left,

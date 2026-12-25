@@ -7,6 +7,9 @@ import { CSSProperties } from 'react';
 
 import { addQuote, editBetween } from './quote-draft';
 
+/** Longer than this nothing is quoted: the box takes seconds for a whole conversation. */
+export const MAX_QUOTE_CHARS = 4000;
+
 export const replaceText = (box: HTMLTextAreaElement, text: string, caret: number): void => {
   const { start, end, insert } = editBetween(box.value, text);
   box.focus();
@@ -23,15 +26,29 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
   }, 0);
 };
 
-/** Quotes of several lines put in before; the newest 100. */
-const added: string[] = [];
+/**
+ * The next quote at the end of the draft, the cursor behind it. `onWay` is a
+ * reply that is being sent and still stands in the box: the quote begins a
+ * new one under it.
+ */
+export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string, onWay = ''): void => {
+  const sent = onWay && box.value.startsWith(onWay) ? `${onWay}\n` : '';
+  const { text, caret } = addQuote(box.value.slice(sent.length), quote);
+  replaceText(box, sent + text, sent.length + caret);
+};
 
-/** The next quote at the end of the draft, the cursor behind it. */
-export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string): void => {
-  const { text, caret } = addQuote(box.value, quote, added);
-  if (quote.includes('\n')) added.push(quote);
-  if (added.length > 100) added.shift();
-  replaceText(box, text, caret);
+/**
+ * Undoing a quote that gave the first one its number selects the whole
+ * draft, as it was selected for the edit: the next letter would replace it.
+ */
+export const afterUndo = (box: HTMLTextAreaElement, inputType: string | undefined): void => {
+  if (inputType !== 'historyUndo') return;
+  const settle = () => {
+    const end = box.value.length;
+    if (end > 0 && box.selectionStart === 0 && box.selectionEnd === end) box.setSelectionRange(end, end);
+  };
+  settle();
+  setTimeout(settle, 0);
 };
 
 /** The box while it holds quotes: as high as its text, wrapped lines too, up to a part of the window. */

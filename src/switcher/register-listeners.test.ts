@@ -275,6 +275,14 @@ describe('registerSwitcherListeners', () => {
       (document as any).activeElement = null;
       selection = { anchorNode: { parentElement: inPanel }, toString: () => 'copied' };
       expect(await show()).toBe(0);
+      // Asked for by its key: `q` of a search must not quote what is still selected.
+      const removeAllRanges = vi.fn();
+      selection = { anchorNode: { parentElement: inPanel }, toString: () => 'copied', removeAllRanges };
+      pushes.onSwitcherOpened(null);
+      vi.advanceTimersByTime(100);
+      expect(removeAllRanges).toHaveBeenCalledTimes(1);
+      expect(ctx.refocusRespectingLayers).toHaveBeenCalledTimes(1);
+      vi.mocked(ctx.refocusRespectingLayers).mockClear();
       // A caret left there selects nothing.
       selection = { anchorNode: { parentElement: inPanel }, toString: () => '' };
       expect(await show()).toBe(1);

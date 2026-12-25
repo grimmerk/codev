@@ -10,6 +10,7 @@ describe('isQuoteKey', () => {
     expect(press('q', 'KeyQ')).toBe(true);
     expect(press('q', 'KeyA')).toBe(true); // AZERTY
     expect(press('a', 'KeyQ')).toBe(false);
+    expect(press('Q', 'KeyQ')).toBe(true); // Caps Lock
   });
 
   it('is the physical key on a layout without Latin letters', () => {
