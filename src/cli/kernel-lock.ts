@@ -85,13 +85,22 @@ export const lockedInodes = (procLocks: string): Set<number> =>
     ].map((m) => Number(m[1])),
   );
 
+/** Throws when it is not there (a chroot): "cannot look" must not read as "not locked". */
+const readProcLocks = (): string => {
+  try {
+    return fs.readFileSync('/proc/locks', 'utf-8');
+  } catch (e) {
+    throw new Error(`cannot see who holds a lock: ${(e as Error).message}`);
+  }
+};
+
 /** Does any process hold the lock on `file`? False when there is no such file. */
 export const isLocked = (file: string): boolean => {
   try {
-    if (!byOpen)
-      return lockedInodes(fs.readFileSync('/proc/locks', 'utf-8')).has(
-        fs.statSync(file).ino,
-      );
+    if (!byOpen) {
+      const { ino } = fs.statSync(file);
+      return lockedInodes(readProcLocks()).has(ino);
+    }
     // Shared, so that two processes looking at the same moment do not take each other for the holder.
     fs.closeSync(
       fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_SHLOCK),

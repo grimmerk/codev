@@ -205,7 +205,16 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
 export const queueDir = (
   env: Record<string, string | undefined>,
   uid: number,
-): string => path.resolve(env[QUEUE_DIR_ENV] || `/tmp/codev-queue-${uid}`);
+): string => {
+  const dir = path.resolve(env[QUEUE_DIR_ENV] || `/tmp/codev-queue-${uid}`);
+  // /tmp and /private/tmp are one folder, and a job must know its own queue by
+  // either name. Not the last part: a link there is refused (checkQueueDir).
+  try {
+    return path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
+  } catch {
+    return dir;
+  }
+};
 
 /**
  * /tmp is everybody's, and a folder with this name could be there before us,
@@ -518,9 +527,18 @@ export const takePlace = (
 
 // ---------------------------------------------------------------- holds
 
-/** A hold's file: any name must do, also one with a slash. */
-const holdFile = (dir: string, name: string): string =>
-  path.join(dir, `${encodeURIComponent(name).slice(0, 200)}${HOLD}`);
+/**
+ * A hold's file: any name must do, also one with a slash. With a hash of the
+ * exact name, since `Team` and `team` are one file on most Macs, and long
+ * names are cut.
+ */
+const holdFile = (dir: string, name: string): string => {
+  const hash = crypto.createHash('sha256').update(name).digest('hex');
+  return path.join(
+    dir,
+    `${encodeURIComponent(name).slice(0, 80)}-${hash.slice(0, 12)}${HOLD}`,
+  );
+};
 
 /** Pause: nothing new starts until `until`. The same name again replaces the earlier one. */
 export const setHold = (dir: string, hold: Omit<Hold, 'file'>): void => {

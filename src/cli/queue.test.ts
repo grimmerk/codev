@@ -162,6 +162,13 @@ describe('inTurn: whose turn it is', () => {
     ]);
   });
 
+  it('lets the `first` jobs of different classes take turns among themselves', () => {
+    const jobs = ['a', 'a', 'a', 'b'].map((c, i) => job(c, i, { first: true }));
+    const turns = { classes: { b: 90 }, firsts: { a: 80 } };
+    // `b` had an ordinary turn after that of `a`, which does not count here.
+    expect(classes(inTurn(jobs, turns, 100))).toBe('baaa');
+  });
+
   it('is not fooled by a clock that was set back', () => {
     const jobs = [job('a', 10), job('b', 20)];
     expect(classes(inTurn(jobs, { classes: { a: 999_999 } }, 30))).toBe('ba');
@@ -293,10 +300,18 @@ describe('the files', () => {
 
   it('has one folder per user, whatever TMPDIR says', () => {
     expect(queueDir({ TMPDIR: '/elsewhere' }, 501)).toBe(
-      '/tmp/codev-queue-501',
+      path.join(fs.realpathSync('/tmp'), 'codev-queue-501'),
     );
     expect(queueDir({ CODEV_QUEUE_DIR: '/q' }, 501)).toBe('/q');
     expect(queueDir({ CODEV_QUEUE_DIR: 'q' }, 501)).toBe(path.resolve('q'));
+    // The same folder by another name; a link in the last place stays one, to be refused.
+    const d = temp();
+    fs.mkdirSync(path.join(d, 'real', 'q'), { recursive: true });
+    fs.symlinkSync(path.join(d, 'real'), path.join(d, 'link'));
+    fs.symlinkSync(path.join(d, 'real', 'q'), path.join(d, 'q-link'));
+    const of = (dir: string) => queueDir({ CODEV_QUEUE_DIR: dir }, 501);
+    expect(of(path.join(d, 'link', 'q'))).toBe(path.join(d, 'real', 'q'));
+    expect(of(path.join(d, 'q-link'))).toBe(path.join(d, 'q-link'));
   });
 
   it('shows a job as waiting, then as running since its start and not since it came', () => {
@@ -417,6 +432,20 @@ describe('the files', () => {
       'broken.hold cannot be read, so it holds nothing',
     ]);
     expect(fs.readdirSync(d)).toEqual(['broken.hold', 'my notes.job']);
+  });
+
+  it('keeps apart names that a file system takes for one', () => {
+    const d = temp();
+    const hold = { reason: '', since: 1, until: 100 };
+    const names = [
+      'Team',
+      'team',
+      `${'x'.repeat(300)}1`,
+      `${'x'.repeat(300)}2`,
+    ];
+    for (const name of names) setHold(d, { ...hold, name });
+    const held = readQueue(d, 50).holds.map((h) => h.name);
+    expect(held.sort()).toEqual([...names].sort());
   });
 
   it('keeps one hold per name, whatever the name, and drops it at its end', () => {
