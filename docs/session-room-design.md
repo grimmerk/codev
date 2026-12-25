@@ -54,17 +54,19 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 - A registration read before the dot changed is not used until the next read, so that a prompt raises the paw at once.
 - Without a registration, an item younger than a dot that says `working` counts: a turn that ends at a usage limit fires no hook.
 
-**A process that has just been started has ended no turn.** A resumed session says `idle` from its first seconds. The mug needs an `idle` that began more than a minute after the process.
+**When a turn ended.** Closing a dialog gives `idle` a new time in the registration. The hook wrote its own at the end of the turn, so the older of the two counts. A resumed session says `idle` from its first seconds; the mug needs an `idle` that began more than a minute after the process. Right after a turn the hook has spoken and the registration was read before that: the mug comes at once.
+
+**What nobody answered for two days** keeps no paw up ("Waiting for you" folds it as well). The animal sleeps, and its card still has the question.
 
 **A second process of the same session reads a book.** The status belongs to the session, not to the process, so nothing is known about which of the two works.
 
-**Who is in the room.** What the live report has now, not what the list still shows as running. In addition background sessions that wait for an answer although Claude Code has stopped their process: they need you as much as the others, and a reply starts them again.
+**Who is in the room.** What the live report has now, not what the list still shows as running. In addition background sessions that wait for an answer although Claude Code has stopped their process, for two days: they need you as much as the others, and a reply starts them again.
 
 ## 3. Who asks something
 
 The room uses the hook of "Waiting for you" (`use-waiting-view.ts`) in an instance of its own: `codev session waiting` in a separate process, at least 20 seconds apart, only while the room is open in a window on screen. One look took 1.0 to 1.5 seconds of processor time on the author's sessions, about as much as the animals need in half a minute; so the pause is twice that of the list.
 
-What starts a look is a session that *stops*: a new entry in `stopsOf` (idle, waiting, with the time). A session that begins to work starts none. Until the first look has ended, and when it failed, the line above the room does not say "nobody needs you", and the cat is not on the desk.
+What starts a look is a session that *stops*: a new entry in `stopsOf` (idle, waiting, with the time). A session that begins to work starts none. "Nobody needs you" stands above the room, and the cat lies on the desk, only when a look has ended, every account answered it, and no session "may need you" (Claude Code says so, and its text does not show for what).
 
 Who runs is asked again after a look, when a registration comes or goes, and once a minute, since a process that was killed leaves its file.
 
@@ -111,4 +113,5 @@ All in `src/session-room/`.
 - Nobody walks: an animal is at its new place at once. A walk would need a faster clock.
 - The thin row of the same animals above the list.
 - Folding: a room has no "older than two days" as "Waiting for you" has.
+- A turn that ends within a minute after its process was started shows no mug.
 - While you search, a background session that waits without a process stays dark, also when it matches.
