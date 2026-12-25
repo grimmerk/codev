@@ -62,7 +62,7 @@ import { receiverOfRow } from './multi-reply/multi-reply';
 import { MultiReplyBar } from './multi-reply/MultiReplyBar';
 import { useMultiReply } from './multi-reply/use-multi-reply';
 import { AwayHeader, AwayHeading } from './away-view/AwayHeader';
-import { AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
+import { awayDots, AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
 import { awayEmptyMessage, useAwayView } from './away-view/use-away-view';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
@@ -1475,7 +1475,7 @@ function SwitcherApp() {
     parsedSearch,
     jumpableMatches,
     statusEntries,
-    sessionStatuses: rowStatuses,
+    sessionStatuses: awayShown ? { ...rowStatuses, ...awayDots(awayShown) } : rowStatuses,
     sessionMarks,
     hiddenSet,
     searchHighlightWords,

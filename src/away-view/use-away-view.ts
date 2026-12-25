@@ -129,6 +129,8 @@ export const useAwayView = (
     setError(null);
     setPullsError(null);
     setScanning(true);
+    // From here on the look under way is an old one, and nothing else starts one.
+    current.current = ++looks.current;
     clearTimeout(chooseTimer.current);
     chooseTimer.current = setTimeout(() => void look(), CHOOSE_MS);
   };
