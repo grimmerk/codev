@@ -271,7 +271,7 @@ terminal set in Settings → Sessions, with the reply as its first prompt:
 builder every other resume uses (account, `CLAUDE_CONFIG_DIR`, memory redirect). The
 text never goes into an AppleScript or shell string of the launcher: the whole line is
 written to a script in a new private temp directory, and the terminal is given only
-`sh '<that script>'`. The script deletes its directory, then resumes. With VS Code as
+`bash '<that script>'`. The script deletes its directory, then resumes. With VS Code as
 the session terminal this is refused. With CodeV's Term tab, it is refused while a
 `claude` already runs there (the reply must not interrupt it), and unless the tab's own
 shell holds the foreground (④b's check, on the shell's pid) — an editor, a REPL or ssh

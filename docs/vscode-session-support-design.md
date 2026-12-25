@@ -89,6 +89,8 @@ Measured latency:
 
 ### Layer 6: Shared Algorithm (head/tail reads)
 
+_Since 2026-12-25 these reads happen in CodeV itself (`src/transcript-ends.ts`): the same lines, without starting `head`, `tail` or `grep`. On a Mac that starts programs slowly, ten rows took 32 s through programs and take 7 ms without._
+
 `readVSCodeSessionFromJSONL()` performs a single set of parallel reads:
 - `head -n 20` → first user prompt (via `parseUserMessageFromLines()`)
 - `tail -n 100` → last user prompt + last assistant message (via `parseUserMessageFromLines(lines, true)` + `parseAssistantMessageFromLines()`)
