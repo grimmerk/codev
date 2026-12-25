@@ -12,7 +12,9 @@ const Button: FC<{ onClick: () => void; children: ReactNode; color?: string; tip
   </button>
 );
 
-const clock = (t: number): string => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const two = (n: number): string => String(n).padStart(2, '0');
+/** `09:12`, whatever the language of the Mac: the sentence around it is English. */
+const clock = (t: number): string => `${two(new Date(t).getHours())}:${two(new Date(t).getMinutes())}`;
 
 export const BeforeRestartNotice: FC<{ offer: BeforeRestart; reopen: () => void; look: () => void; dismiss: () => void }> = ({ offer, reopen, look, dismiss }) => {
   const { list, missing, bootAt } = offer;
