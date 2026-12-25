@@ -52,7 +52,7 @@ const timeOf = (i: WaitingItem): number => (i.since ? Date.parse(i.since) : 0);
  * Whether a usage limit still holds. Its reset time decides when the text
  * says it for certain, else its age: a limit that ended is only an old stop.
  */
-const limitHolds = (i: WaitingItem, now: number): boolean => {
+export const limitHolds = (i: WaitingItem, now: number): boolean => {
   const at = limitReset(i.text, i.since ? Date.parse(i.since) : null)?.at ?? null;
   return at === null ? now - timeOf(i) <= OLD_MS : at > now;
 };
