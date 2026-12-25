@@ -119,6 +119,10 @@ export interface QueueEnv {
   now: number;
 }
 
+/** The program's name; for a whole shell line given as one word, only what it begins with. */
+const programName = (first: string): string =>
+  word(path.basename(fs.existsSync(first) ? first : first.split(/\s/)[0]));
+
 /** What `run …` asks for, or a sentence about what is wrong with it. Pure but for the look at .git. */
 export const runOptions = (
   argv: readonly string[],
@@ -154,7 +158,7 @@ export const runOptions = (
     name,
     class:
       word((values['--class'] as string) ?? repositoryName(at.cwd)) || name,
-    program: word(path.basename(command[0])),
+    program: programName(command[0]),
     cwd: at.cwd,
     pid: process.pid,
     ...(session ? { session } : {}),

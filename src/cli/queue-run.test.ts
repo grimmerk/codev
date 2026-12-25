@@ -482,17 +482,19 @@ describe('codev queue run: when something goes wrong', () => {
     // One error at the first look, one more a minute later; the minute is only in the clock.
     preload(`const later = () => fs.existsSync(process.env.D + '/later');
       const fail = () => { throw Object.assign(new Error('ENFILE: file table overflow'), { code: 'ENFILE' }); };
-      const { readdirSync, openSync, writeFileSync } = fs;
+      const { readdirSync, openSync, readFileSync, writeFileSync } = fs;
       const clock = process.hrtime.bigint;
       process.hrtime.bigint = () => clock() + (later() ? 60_000_000_000n : 0n);
       let [one, two] = [true, true];
-      fs.readdirSync = (...a) => (one ? ((one = false), fail()) : readdirSync(...a));
-      fs.openSync = (...a) => {
-        if (!two || !later()) return openSync(...a);
+      const once = (real) => (...a) => {
+        if (!two || !later()) return real(...a);
         two = false;
         writeFileSync(process.env.D + '/failed', '');
         fail();
-      };`);
+      };
+      fs.readdirSync = (...a) => (one ? ((one = false), fail()) : readdirSync(...a));
+      fs.openSync = once(openSync); // how macOS asks for a lock
+      fs.readFileSync = once(readFileSync); // and Linux`);
     const second = run('--name', 'two', '--', 'sh', '-c', 'echo > "$D/two"');
     await until('it waits', () =>
       second.stderr().includes('waiting for a turn'),
@@ -542,6 +544,90 @@ describe('codev queue run: when something goes wrong', () => {
     run('--name', 'one', ...HOLD);
     await running('one');
     expect((await finished(['run', '--', 'nosuch'])).status).toBe(127);
+  });
+
+  test('waits for a path that a job before it makes', async ({
+    run,
+    running,
+    waiting,
+    at,
+    go,
+  }) => {
+    run('--name', 'one', ...HOLD);
+    await running('one');
+    const second = run('--', './made', 'by one');
+    await waiting(1);
+    fs.writeFileSync(at('made'), '#!/bin/sh\necho "$1"\n', { mode: 0o755 });
+    go();
+    expect((await second.ended).code).toBe(0);
+    await until('it ran', () => second.stdout() === 'by one\n');
+  });
+
+  test('gets in line later when it could not at first', async ({
+    run,
+    running,
+    waiting,
+    finished,
+    state,
+    fullDisk,
+    at,
+  }) => {
+    run('--name', 'one', ...HOLD);
+    await running('one');
+    fullDisk();
+    fs.writeFileSync(at('full'), '');
+    const second = run('--name', 'two', '--', 'true');
+    await until('it says that it is not in line', () =>
+      second.stderr().includes('cannot get in line'),
+    );
+    expect(state().waiting).toEqual([]);
+    fs.rmSync(at('full'));
+    await finished(['hold', '--for', '1s']); // anything that rings
+    await waiting(1);
+    expect(state().waiting[0].name).toBe('two');
+  });
+
+  test('still runs one at a time when the folder is emptied and no file can be written', async ({
+    run,
+    running,
+    waiting,
+    fullDisk,
+    q,
+    at,
+    go,
+  }) => {
+    fullDisk();
+    const job = 'echo b >> "$D/log"; sleep 0.3; echo e >> "$D/log"';
+    const first = run('--name', 'one', ...HOLD);
+    await running('one');
+    const others = [1, 2, 3].map((n) =>
+      run('--name', `w${n}`, '--', 'sh', '-c', job),
+    );
+    await waiting(3);
+    for (const f of fs.readdirSync(q))
+      if (f.endsWith('.job')) fs.rmSync(path.join(q, f));
+    fs.writeFileSync(at('full'), '');
+    go();
+    expect((await first.ended).code).toBe(0);
+    for (const o of others) expect((await o.ended).code).toBe(0);
+    expect(fs.readFileSync(at('log'), 'utf-8')).toBe('b\ne\n'.repeat(3));
+  });
+
+  test('ends by a signal that comes while the folder fails, and runs nothing', async ({
+    run,
+    isThere,
+    preload,
+  }) => {
+    preload(`const { mkdirSync, writeFileSync } = fs;
+      fs.mkdirSync = () => {
+        writeFileSync(process.env.D + '/tried', '');
+        throw Object.assign(new Error('ENFILE: file table overflow'), { code: 'ENFILE' });
+      };`);
+    const r = run('--', 'sh', '-c', 'echo > "$D/ran"');
+    await until('it has tried', () => isThere('tried'));
+    r.kill('SIGTERM');
+    expect(await r.ended).toEqual({ code: null, signal: 'SIGTERM' });
+    expect(isThere('ran')).toBe(false);
   });
 
   test('gets in line again when somebody empties the folder', async ({

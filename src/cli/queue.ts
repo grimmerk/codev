@@ -376,13 +376,14 @@ export const readQueue = (
     running: [],
     waiting: [],
     holds: [],
-    turns: readTurns(dir),
+    turns: { classes: {} },
     unknown: 0,
   };
   let names: string[];
   try {
     checkQueueDir(dir, process.getuid());
     names = fs.readdirSync(dir).sort();
+    state.turns = readTurns(dir);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return state;
     throw e;

@@ -206,6 +206,7 @@ const waitForTurn = async (
   let lastFree = 0;
   let tries = 0;
   let told = false;
+  let toldNoFile = false;
   let failingSince: number | undefined;
   const leftToWait = () =>
     o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began);
@@ -216,17 +217,32 @@ const waitForTurn = async (
     return bell.sleep(Math.min(leftToWait(), ms));
   };
 
+  /** Have a file in line. Where none can be written the job waits all the same, and tries again. */
+  const getInLine = () => {
+    if (turn.ticket && fs.existsSync(turn.ticket.file)) return;
+    // Someone emptied the folder, or a cleaner did: in line again, as old as before.
+    if (turn.ticket) unlock(turn.ticket.fd);
+    turn.ticket = undefined;
+    if (!fs.existsSync(mutexFile(dir))) {
+      prepare(o);
+      bell.watch();
+    }
+    try {
+      turn.ticket = enter(dir, job);
+    } catch (e) {
+      if (!toldNoFile)
+        say(
+          o,
+          `cannot get in line (${reason(e)}); one at a time still holds, the order does not`,
+        );
+      toldNoFile = true;
+    }
+  };
+
   /** One look, and the sleep after it. True: the place is ours. */
   const look = async (): Promise<boolean> => {
     const now = Date.now();
-    // Someone emptied the folder, or a cleaner did: get in line again, as old as before.
-    if (turn.ticket && !fs.existsSync(turn.ticket.file)) {
-      prepare(o);
-      const old = turn.ticket.fd;
-      turn.ticket = enter(dir, job);
-      unlock(old);
-      bell.watch();
-    }
+    getInLine();
     const state = readQueue(dir, now, true);
     const seen = outlook(state, job, now);
     const { hold, free } = seen;
@@ -495,14 +511,18 @@ export const insideJob = (dir: string, value: string | undefined): boolean => {
 };
 
 /** Too many open files, in this process or on the whole Mac, is over in a moment. */
-const patiently = async (work: () => void): Promise<void> => {
+const patiently = async (
+  work: () => void,
+  stopped: () => boolean,
+): Promise<void> => {
   const end = mono() + PATIENCE_MS;
   for (;;) {
     try {
       return work();
     } catch (e) {
       const { code } = e as NodeJS.ErrnoException;
-      if (!['EMFILE', 'ENFILE'].includes(code) || mono() > end) throw e;
+      if (!['EMFILE', 'ENFILE'].includes(code) || mono() > end || stopped())
+        throw e;
       await new Promise((r) => setTimeout(r, 500));
     }
   }
@@ -535,8 +555,12 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
   };
   const setForward = (f: Forward) => {
     forward = f;
-    if (caught) f(caught);
   };
+  /** A signal that came before the command is for the wait: then there is no command. */
+  const runNow = async (withTurn?: Turn): Promise<Ended> =>
+    done(
+      caught ? { signal: caught } : await runCommand(o, withTurn, setForward),
+    );
   const turn: Turn = {};
   const leave = () => {
     if (turn.ticket) {
@@ -554,26 +578,26 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
 
   let touching: NodeJS.Timeout | undefined;
   try {
-    // No such program: it says so now, not after an hour in line.
-    if (!onPath(o.command[0]) || insideJob(o.dir, process.env[INSIDE_ENV]))
-      return done(await runCommand(o, undefined, setForward));
-    await patiently(() => prepare(o));
+    // No such program: it says so now, not after an hour in line. A path may
+    // be what a job before this one is making.
+    if (
+      (!o.command[0].includes('/') && !onPath(o.command[0])) ||
+      insideJob(o.dir, process.env[INSIDE_ENV])
+    )
+      return runNow();
+    await patiently(
+      () => prepare(o),
+      () => caught !== undefined,
+    );
   } catch (e) {
+    if (caught) return done({ signal: caught });
     say(
       { ...o, quiet: false },
       `no queue here (${reason(e)}); running without a turn`,
     );
-    return done(await runCommand(o, undefined, setForward));
+    return runNow();
   }
   try {
-    try {
-      turn.ticket = enter(o.dir, o.job);
-    } catch (e) {
-      say(
-        o,
-        `cannot get in line (${reason(e)}); one at a time still holds, the order does not`,
-      );
-    }
     bell = alarm(o.dir);
     // macOS removes files from /tmp that nobody touched for three days.
     touching = setInterval(() => {
@@ -586,12 +610,13 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
     try {
       result = await waitForTurn(o, turn, bell, () => caught !== undefined);
     } catch (e) {
+      if (caught) return done({ signal: caught });
       say(
         { ...o, quiet: false },
         `the queue broke (${reason(e)}); running without a turn`,
       );
       leave();
-      return done(await runCommand(o, undefined, setForward));
+      return runNow();
     }
     bell.close();
     if (result === 'stopped') {
@@ -603,7 +628,7 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
       );
       return done({ code: GAVE_UP });
     }
-    return done(await runCommand(o, turn, setForward));
+    return runNow(turn);
   } finally {
     clearInterval(touching);
     bell?.close();

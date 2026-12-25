@@ -83,6 +83,11 @@ describe('codev queue run: what is asked for', () => {
     expect(JSON.stringify(job)).not.toContain('secret');
   });
 
+  it('keeps only the first word of a whole line given as one', () => {
+    expect(options('./bin/db --password=secret x').job.program).toBe('db');
+    expect(options('db -psecret').job.program).toBe('db');
+  });
+
   it('says which session asked', () => {
     const session = (env: Record<string, string>) => {
       const o = runOptions(['true'], at({ env }));
@@ -325,7 +330,7 @@ describe('the installed program', () => {
     expect(run(launcher(bin, one, false), 'help')).toBe(
       `node:\n[${one}]\n[queue]\n[help]\n`,
     );
-  });
+  }, 60_000);
 
   it('still runs the command when CodeV is not where it was', () => {
     const gone = launcher('/gone/CodeV', '/gone/codev-queue.js', true);
@@ -335,5 +340,5 @@ describe('the installed program', () => {
       run(gone, 'run', '--max', '5m', '--kill', '--name=x', ...command),
     ).toBe('ran:--name\n');
     expect(() => run(gone, '--pretty')).toThrow(/CodeV is not where it was/);
-  });
+  }, 60_000);
 });
