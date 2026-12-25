@@ -2295,6 +2295,7 @@ export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<n
     }),
     finish: () => ({
       ...common,
+      pid: process.pid,
       cwd: process.cwd(),
       find: (query) =>
         showAll(query).map((s) => ({

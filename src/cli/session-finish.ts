@@ -80,6 +80,8 @@ export interface FinishDeps {
   startsDir: string;
   home: string;
   env: NodeJS.ProcessEnv;
+  /** This process. */
+  pid: number;
   cwd: string;
   sleep: (ms: number) => Promise<void>;
   progress: (line: string) => void;
@@ -488,6 +490,8 @@ const lookAt = async (
   const repo = fs.existsSync(t.dir) ? await repoOf(git, t.dir) : null;
   // One that was there before the session goes only when it is named itself.
   const standing = !!t.record && !t.record.worktree && !t.byPath;
+  // The folder can have been moved, and another repository be in its place.
+  const foreign = !!t.record?.repo && !!repo && real(t.record.repo) !== real(repo.main);
   const worktree = repo && !standing ? worktreeOf(repo, t.dir) : null;
   const place = worktree ? real(worktree.path) : null;
   const isIn = (cwd: string) => place !== null && !!cwd && isInside(real(cwd), place);
@@ -509,7 +513,7 @@ const lookAt = async (
   let prKnown = heard?.prKnown ?? true;
   if (worktree && repo) {
     const again = await madeAgainIn(git, worktree.path);
-    left = await leftIn(git, worktree.path, repo.main, t.record?.copied, again);
+    left = await leftIn(git, worktree.path, repo.main, foreign ? {} : t.record?.copied, again);
     if (left.branch && !heard) {
       const asked = await pullRequests(deps, git, worktree.path, left.branch);
       prKnown = asked.known;
@@ -523,6 +527,13 @@ const lookAt = async (
           kind: 'not-known' as const,
           yours: false,
           text: `"${t.name}" runs under the account ${t.account} (${t.record?.accountDir}), which is not set up here, so nobody can say whether it still works: look there, then git worktree remove`,
+        }]
+      : []),
+    ...(foreign && !t.byPath
+      ? [{
+          kind: 'is-elsewhere' as const,
+          yours: false,
+          text: `${t.dir} belongs to another repository now (${repo?.main}) than when "${t.name}" was started (${t.record?.repo})`,
         }]
       : []),
     ...(elsewhere
@@ -579,21 +590,36 @@ const SHELLS = /^-?(ba|z|da|fi|k|tc|c)?sh$/;
  * listed too.
  */
 const programsIn = async (place: string, deps: FinishDeps): Promise<{ programs: string[]; error?: string }> => {
-  const r = await deps.run('lsof', ['-a', '-u', String(process.getuid?.() ?? ''), '-d', 'cwd', '-Fpcn'], {
+  const r = await deps.run('lsof', ['-a', '-u', String(process.getuid?.() ?? ''), '-d', 'cwd', '-FpRcn'], {
     env: { ...deps.env, PATH: [deps.env.PATH, '/usr/sbin', '/usr/bin'].filter(Boolean).join(path.delimiter) },
     timeoutMs: 30_000,
   });
   // lsof ends with 1 when it could not see everything; what it says is right.
   if (!r.stdout) return { programs: [], error: r.stderr.trim().split('\n')[0] || 'lsof said nothing' };
-  const programs: string[] = [];
+  const parent = new Map<string, string>();
+  const inIt: { pid: string; name: string }[] = [];
   let pid = '';
   let name = '';
   for (const l of r.stdout.split('\n')) {
     if (l[0] === 'p') pid = l.slice(1);
+    else if (l[0] === 'R') parent.set(pid, l.slice(1));
     else if (l[0] === 'c') name = l.slice(1);
-    else if (l[0] === 'n' && isInside(l.slice(1), place) && !SHELLS.test(name)) programs.push(`${name} ${pid}`);
+    else if (l[0] === 'n' && isInside(l.slice(1), place) && !SHELLS.test(name)) inIt.push({ pid, name });
   }
-  return { programs };
+  const line = (of: string): string[] => {
+    const out: string[] = [];
+    for (let p: string | undefined = of; p && !out.includes(p); p = parent.get(p)) out.push(p);
+    return out;
+  };
+  // `finish .` from inside: this command, what it was started through, and the
+  // lsof it asks are no work.
+  const self = String(deps.pid);
+  const ours = new Set(line(self));
+  return {
+    programs: inIt
+      .filter((x) => !ours.has(x.pid) && !line(x.pid).includes(self))
+      .map((x) => `${x.name} ${x.pid}`),
+  };
 };
 
 export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise<FinishResult> => {
@@ -655,7 +681,8 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
   // git and GitHub took their time: a session that was idle may have been given work.
   const states = (l: Registration[]) => JSON.stringify(l.map((s) => [s.sessionId, s.status]).sort());
   const isStill = new Set(first.sessions.map((s) => s.pid));
-  if (states(deps.running().filter((r) => isStill.has(r.pid))) !== states(first.sessions)) {
+  // (By job too: one that had no process at the first look can have woken up.)
+  if (states(deps.running().filter((r) => isStill.has(r.pid) || jobs.has(r.jobId))) !== states(first.sessions)) {
     return {
       code: 1,
       answer: { ...base, done: false, note: 'a session in it has begun to work in the meantime: nothing was touched', warnings },
@@ -737,7 +764,10 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
     }
   }
   for (const s of listStarts(deps.startsDir)) {
-    if ((target.record && sameName(s.name, target.record.name)) || (removed[0] && s.worktree?.path === removed[0])) {
+    // With nothing removed the record stays: it says that this folder was there
+    // before the session. Without it the next `finish` would take it away.
+    const its = !!target.record && sameName(s.name, target.record.name);
+    if ((its && (removed.length || !fs.existsSync(s.cwd))) || (removed[0] && s.worktree?.path === removed[0])) {
       dropStart(deps.startsDir, s.name);
     }
   }

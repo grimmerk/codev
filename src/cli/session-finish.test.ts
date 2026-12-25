@@ -209,7 +209,13 @@ describe('finish', () => {
     git(repo, 'worktree', 'add', '-q', '-b', 'old', `${repo}-old`);
     await w.start({ name: 'visitor', repo: `${repo}-old`, worktree: undefined });
     w.live = [];
-    expect((await finish(undefined, {}, 'visitor')).answer).toMatchObject({ done: true, removed: [] });
+    // Also the second time, and by the id: the record says that it was there before.
+    const byId = { find: () => [{ sessionId: SESSION, title: 'visitor', account: 'main', cwd: `${repo}-old` }] };
+    git(repo, 'worktree', 'remove', '--force', wt);
+    await finish(undefined, {}, 'helper');
+    for (const as of ['visitor', SESSION, SESSION]) {
+      expect((await finish(undefined, byId, as)).answer).toMatchObject({ done: true, removed: [] });
+    }
     expect(fs.existsSync(`${repo}-old`)).toBe(true);
     expect((await finish(undefined, {}, `${repo}-old`)).answer).toMatchObject({ removed: [`${repo}-old`] });
   });
@@ -322,6 +328,43 @@ describe('finish', () => {
     expect((await finish(undefined, { run: stops, sleep })).answer?.done).toBe(true);
   });
 
+  it('finish . from inside the worktree does not take itself for a program that runs there', async () => {
+    fs.unlinkSync(path.join(dir, 'bin/lsof')); // the real one, and the real command
+    fs.mkdirSync(path.join(wt, 'src'));
+    const root = path.resolve(__dirname, '../..');
+    const cli = path.join(__dirname, 'codev-session.ts');
+    const env = { ...w.env, HOME: path.join(dir, 'home'), TS_NODE_COMPILER_OPTIONS: '{"module":"commonjs"}' };
+    delete (env as NodeJS.ProcessEnv).CLAUDE_CONFIG_DIR;
+    const r = await runCommand(path.join(root, 'node_modules/.bin/ts-node'), ['-T', cli, 'finish', '.'], { cwd: wt, env });
+    expect(r.stderr).toBe('');
+    expect(JSON.parse(r.stdout)).toMatchObject({ done: true, removed: [wt] });
+    expect(fs.existsSync(wt)).toBe(false);
+  });
+
+  it('a session that slept at the first look and wakes up is not stopped in its turn', async () => {
+    w.live = [];
+    const token = String((await finish(undefined, listed('blocked'))).answer?.token);
+    const run: FinishDeps['run'] = async (cmd, args, opts) => {
+      if (cmd === 'git' && args.includes('status')) w.live = [w.registration({ status: 'busy', pid: 99 })];
+      return stops(cmd, args, opts);
+    };
+    expect(await finish(token, { ...listed('blocked'), run })).toMatchObject({
+      code: 1, answer: { note: expect.stringMatching(/begun to work/) },
+    });
+    expect(calls('claude')).toBe('');
+  });
+
+  it('another repository in the place of the worktree is not the one that was started', async () => {
+    w.live = [];
+    fs.rmSync(wt, { recursive: true });
+    const other = path.join(dir, 'other');
+    git(dir, 'clone', '-q', path.join(dir, 'origin.git'), other);
+    git(other, 'worktree', 'add', '-q', '-b', 'theirs', wt);
+    const r = await finish('x');
+    expect(kinds(r)).toEqual(['is-elsewhere']);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
   it('a commit amended while the session is being stopped is not removed', async () => {
     git(wt, 'checkout', '-q', '--detach');
     commit(wt, 'a.txt', 'a');
@@ -349,6 +392,9 @@ describe('finish', () => {
   it('a repository of its own in a build folder is no build', async () => {
     write(wt, 'dist/x.js', 'x');
     git(wt, 'init', '-q', 'dist/pages');
+    expect((await finish()).answer?.ignoredFiles).toEqual(['dist/']);
+    fs.rmSync(path.join(wt, 'dist/pages'), { recursive: true });
+    git(wt, 'init', '-q', '--bare', 'dist/pages.git');
     expect((await finish()).answer?.ignoredFiles).toEqual(['dist/']);
   });
 

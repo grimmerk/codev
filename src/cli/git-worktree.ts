@@ -257,16 +257,17 @@ export const addWorktree = async (
 };
 
 /**
- * Take back a branch that was just made: only while it still is at the commit
- * it was made from, and git itself refuses one that a worktree has checked out.
+ * Take back a branch that was just made: not when a worktree has it checked
+ * out, and only while it is at the commit it was made from (git compares and
+ * deletes in one step).
  */
 export const dropBranch = async (
   git: Git,
   repo: string,
   at: { branch: string; commit: string },
 ): Promise<void> => {
-  if ((await commitOf(git, repo, `refs/heads/${at.branch}`)) !== at.commit) return;
-  await git(repo, ['branch', '-D', '--', at.branch]);
+  if ((await repoOf(git, repo))?.worktrees.some((w) => w.branch === at.branch)) return;
+  await git(repo, ['update-ref', '-d', `refs/heads/${at.branch}`, at.commit]);
 };
 
 /** Never with `--force` unless the caller has the user's yes: git refuses then what `leftIn` missed. */
@@ -379,11 +380,15 @@ const onlyInLog = async (git: Git, dir: string, ownDir: string): Promise<string[
   const kept = new Set(
     fs.existsSync(heads) ? filesIn(heads, '.').flatMap((f) => loggedIn(path.join(heads, f))) : [],
   );
-  const alone = [...new Set(loggedIn(log))].filter((c) => !kept.has(c)).slice(-500);
-  if (!alone.length) return [];
-  const r = await git(dir, ['rev-list', '--ignore-missing', '--max-count=100', ...alone, '--not', '--all']);
-  if (r.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(r)}`);
-  return r.stdout.split('\n').filter(Boolean);
+  const alone = [...new Set(loggedIn(log))].filter((c) => !kept.has(c));
+  const lost = new Set<string>();
+  // In parts: a command line has an end.
+  for (let i = 0; i < alone.length; i += 4000) {
+    const r = await git(dir, ['rev-list', '--ignore-missing', ...alone.slice(i, i + 4000), '--not', '--all']);
+    if (r.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(r)}`);
+    for (const c of r.stdout.split('\n')) if (c) lost.add(c);
+  }
+  return [...lost];
 };
 
 /** What the user says a build makes again, for this repository or for all. */
@@ -414,12 +419,24 @@ const UNFINISHED: [string, string][] = [
 const hasRepository = (dir: string, p: string): boolean => {
   if (!p.endsWith('/') || path.basename(p) === 'node_modules') return false;
   const at = path.join(dir, p);
-  const has = (d: string) => fs.existsSync(path.join(d, '.git'));
+  const has = (d: string) =>
+    fs.existsSync(path.join(d, '.git')) ||
+    ['HEAD', 'objects', 'refs'].every((f) => fs.existsSync(path.join(d, f))); // a bare one
   const below = (d: string) =>
     fs.existsSync(d) &&
     fs.readdirSync(d, { withFileTypes: true }).some((e) => e.isDirectory() && has(path.join(d, e.name)));
   // `pip install -e git+…` clones into `<venv>/src/<package>`, and people edit there.
   return has(at) || below(at) || below(path.join(at, 'src'));
+};
+
+/** Also a link that leads nowhere. */
+const isThere = (p: string): boolean => {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /** The files under a folder, relative to `dir`; links are not followed. */
@@ -490,7 +507,7 @@ export const leftIn = async (
   for (const l of paths(hidden)) {
     const tab = l.indexOf('\t'); // `H 100644 <object> 0<tab>path`
     const p = l.slice(tab + 1);
-    if (/^[a-zS] /.test(l) && fs.existsSync(path.join(dir, p))) left.changed.push(p);
+    if (/^[a-zS] /.test(l) && isThere(path.join(dir, p))) left.changed.push(p);
     // A submodule, or a repository that was added like one. Its folder can be
     // unfilled and still hold files: git shows them nowhere.
     if (l.slice(2, 8) === '160000' && isFilled(p)) inside.add(p);
