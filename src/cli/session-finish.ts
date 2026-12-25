@@ -254,7 +254,7 @@ export const reasonsAgainst = (
     out.push({
       kind: 'ignored-files',
       yours: true,
-      text: `git ignores these, and they are only here: ${some(left.ignored)} ${left.ignored.some((p) => p.endsWith('/')) ? ' (a folder that a build makes again: git config --add codev.madeagain <folder>/)' : ''}`,
+      text: `git ignores these, and they are only here: ${some(left.ignored)}${left.ignored.some((p) => p.endsWith('/')) ? ' (a folder that a build makes again: git config --add codev.madeagain <folder>/)' : ''}`,
     });
   }
   // Merged from exactly this commit: a squash merge leaves the commits

@@ -239,7 +239,7 @@ describe('finish', () => {
     fs.rmdirSync(path.join(own, 'rebase-merge'));
 
     git(repo, 'worktree', 'add', '-q', '-b', 'inner', path.join(wt, 'dist/inner'));
-    expect(await left()).toEqual(['worktree-inside']);
+    expect(await left()).toEqual(['ignored-files', 'worktree-inside']);
     git(repo, 'worktree', 'remove', path.join(wt, 'dist/inner'));
 
     git(wt, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', path.join(dir, 'origin.git'), 'lib');
