@@ -48,7 +48,7 @@ export const useNow = (everyMs = LOOK_EVERY_MS): number => {
  */
 export const useLimitStops = (
   read: (sessions: LimitQuestion[]) => Promise<Record<string, LimitStop>>,
-  sessions: readonly { sessionId: string; project: string; accountLabel?: string }[],
+  sessions: readonly { sessionId: string; project?: string; accountLabel?: string }[],
   replies: Record<string, string>,
   statuses: Record<string, string>,
   refreshKey: number,
@@ -62,7 +62,7 @@ export const useLimitStops = (
       return undefined;
     }
     let over = false;
-    read(asked.map(({ sessionId, project, accountLabel }) => ({ sessionId, project, accountLabel }))).then(
+    read(asked.map(({ sessionId, project = '', accountLabel }) => ({ sessionId, project, accountLabel }))).then(
       (answer) => {
         if (!over) setStops(answer);
       },
