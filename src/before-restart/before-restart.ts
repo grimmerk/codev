@@ -14,7 +14,7 @@ export interface Start {
 export interface Restart {
   /** The last start, to the second. */
   bootAt: number;
-  /** The starts `last` knows, the newest first; none when it could not be asked. */
+  /** The starts `last` knows, the newest first; none, or not this one, when it could not be asked. */
   starts: Start[];
 }
 
@@ -57,6 +57,10 @@ export const parseStarts = (out: string): Start[] => {
  * old it ever is. Without a shutdown (a crash) nothing was closed one by one,
  * and the last backup counts. Restarted twice with nothing opened in between,
  * the first of these restarts is the one that closed them.
+ *
+ * Whether there was a shutdown may not be known. Then the ten minutes before
+ * the last backup count: one too many can be left out with "Pick", but a thin
+ * last one would hide what is missing.
  */
 export const listBeforeRestart = <L extends Pick<SessionList, 'kind' | 'createdAt' | 'members'>>(lists: readonly L[], { bootAt, starts }: Restart, now: number): L | null => {
   if (!(bootAt > 0) || now < bootAt || now - bootAt > OFFER_MS) return null;
@@ -64,7 +68,8 @@ export const listBeforeRestart = <L extends Pick<SessionList, 'kind' | 'createdA
   const before = lists.filter((l) => l.kind === 'auto' && at(l) < bootAt && bootAt - at(l) <= OLDEST_MS).sort((a, b) => at(b) - at(a));
   if (!before.length) return null;
   const since = starts.filter((s) => s.at <= bootAt + MINUTE && s.at + MINUTE > at(before[0]));
-  const shutdownAt = since[since.length - 1]?.shutdownAt ?? null;
+  const known = starts.some((s) => Math.abs(s.at - bootAt) <= 2 * MINUTE);
+  const shutdownAt = known ? (since[since.length - 1]?.shutdownAt ?? null) : at(before[0]);
   if (shutdownAt === null || shutdownAt + MINUTE < at(before[0])) return before[0];
   const from = shutdownAt - CLOSING_MS;
   const trueThen = before.findIndex((l) => at(l) <= from);
