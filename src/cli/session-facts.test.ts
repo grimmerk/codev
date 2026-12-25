@@ -156,6 +156,7 @@ describe('testRunner', () => {
     ['yarn build', ''],
     ['npm install -D vitest', ''],
     ['npm view vitest version', ''],
+    ['install -m 755 ./tools/pytest /usr/local/bin/pytest', ''],
     ['yarn --cwd app add jest', ''],
     // A word like that in what is run, or behind the runner, is the name of a test.
     ['npx vitest run src/away-view/away-view.test.ts', 'vitest'],
