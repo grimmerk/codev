@@ -13,6 +13,7 @@ import {
   screen,
   systemPreferences,
 } from 'electron';
+import { execFile } from 'child_process';
 import settings from 'electron-settings';
 import {
   AI_MODEL_OPTIONS,
@@ -103,6 +104,7 @@ import {
   type AutoBackupReason,
   type AutoLists,
 } from './session-auto-backup';
+import { listBeforeRestart, parseStarts, type Restart } from './before-restart/before-restart';
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
 import { createRegistrationReader } from './answered-registrations';
@@ -3538,6 +3540,21 @@ ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
 
 // --- Auto backups of the running sessions (session-auto-backup.ts) ---
 
+/** When this Mac started, good to a second or two, and its starts before. Asked once: neither changes while CodeV runs. */
+let restart: Restart = { bootAt: Date.now() - os.uptime() * 1000, starts: [] };
+const restartKnown = new Promise<void>((resolve) => {
+  // Right after a start the Mac is busy: seconds are not enough, and the offer can wait. Cut off, its answer is not whole.
+  execFile('/usr/bin/last', ['-y', '-n', '20', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 60_000 }, (err, stdout) => {
+    restart = { ...restart, starts: err ? [] : parseStarts(stdout || '') };
+    resolve();
+  });
+});
+// Null with the backups off: what is in the store then may be of any day.
+ipcMain.handle('get-restart', async () => {
+  await restartKnown;
+  return (await settings.get('session-auto-backup')) !== false ? restart : null;
+});
+
 // Read once at startup and on every toggle, so the scheduler's checks stay
 // synchronous (the quit write cannot await the settings store).
 let autoBackupEnabled = false;
@@ -3568,9 +3585,11 @@ const saveAutoBackup = (members: SessionListMember[], reason: AutoBackupReason):
   // which would wake every window's store watcher every 15 minutes.
   const current = readAutoListsResult();
   if (current.known && !withAutoBackup(current.value, list).saved) return;
+  // Reopening what ran before a restart changes the set again and again: that backup must not rotate out meanwhile.
+  const offered = listBeforeRestart(current.value.lists, restart, now.getTime())?.id;
   let saved = false;
   const res = mutateAutoLists((prev) => {
-    const r = withAutoBackup(prev, list);
+    const r = withAutoBackup(prev, list, undefined, offered);
     saved = r.saved;
     return r.lists;
   });

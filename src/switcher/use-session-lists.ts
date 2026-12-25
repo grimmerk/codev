@@ -266,12 +266,13 @@ export const useSessionLists = (ctx: UseSessionListsContext) => {
   // Resume the members of a list that are not running (issue #145). The
   // main process staggers the launches and reports what it skipped; the
   // running set is re-read on return so the rows turn green as they register.
+  /** Resolves to whether they were launched; false when the whole set was refused. */
   const openListMembers = async (
     members: SessionListMember[],
     loops: readonly LoopToRestart[],
-  ) => {
+  ): Promise<boolean> => {
     setArmedOpenKey(null);
-    if (members.length === 0 || openingList) return;
+    if (members.length === 0 || openingList) return false;
     setOpeningList(true);
     try {
       const r = await window.electronAPI.openSessionListMembers(
@@ -286,8 +287,10 @@ export const useSessionLists = (ctx: UseSessionListsContext) => {
       );
       const notice = r?.error ?? (r ? openResultNotice(r) : null);
       if (notice) showListsNotice(notice);
+      return !!r && !r.error;
     } catch {
       showListsNotice('open failed');
+      return false;
     } finally {
       // Asked for once: a second open must be asked for again.
       setRestartLoops(false);

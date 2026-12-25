@@ -61,6 +61,8 @@ import { useCodexRows } from './switcher/use-codex-rows';
 import { receiverOfRow } from './multi-reply/multi-reply';
 import { MultiReplyBar } from './multi-reply/MultiReplyBar';
 import { useMultiReply } from './multi-reply/use-multi-reply';
+import { BeforeRestartNotice } from './before-restart/BeforeRestartNotice';
+import { useBeforeRestart } from './before-restart/use-before-restart';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
@@ -1122,6 +1124,15 @@ function SwitcherApp() {
     setListsExpanded,
   });
 
+  // After a restart of the Mac: what ran before it (src/before-restart).
+  const beforeRestart = useBeforeRestart(() => window.electronAPI.getRestart(), {
+    lists: sessionLists,
+    running: liveReport ? liveSessionIds() : null,
+    usedAt: (id) => allSessions.find((s) => s.sessionId === id)?.lastTimestamp ?? 0,
+    shownKey: loopsAsked,
+    expired: expiredSessions,
+  });
+
   useSessionListsSync({
     listsPushSeenRef,
     setListsStoreProblem,
@@ -1682,6 +1693,20 @@ function SwitcherApp() {
             pinsUndo={pinsUndo}
             undoUnpinAll={undoUnpinAll}
           />
+          {beforeRestart.offer && !listViewActive && !isSearchingSessions && (
+            <BeforeRestartNotice
+              offer={beforeRestart.offer}
+              // The list comes up as well: its rows turn green one by one, and it says what could not be opened.
+              reopen={() => {
+                const { list, missing } = beforeRestart.offer;
+                openList(list.id);
+                // Refused as a whole (the Term tab holds one session), they are offered again.
+                void openListMembers(missing, []).then((launched) => launched && beforeRestart.markOpened(missing.map((m) => m.sessionId)));
+              }}
+              look={() => openList(beforeRestart.offer.list.id)}
+              dismiss={beforeRestart.dismiss}
+            />
+          )}
           {/* `contents` without the panel: this box is then not there at all.
               Always the same element, so the list keeps its scroll position
               when the panel comes and goes. */}
