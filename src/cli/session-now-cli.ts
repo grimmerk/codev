@@ -160,7 +160,7 @@ const readSessions = async (
     add({ ...s, live: false, background: false, status: null, sendTo: null });
   }
   const asks: NowWaiting[] | null =
-    items?.map((i) => ({ kind: str(i.kind), text: str(i.text), since: ms(i.since), sessionId: str(i.session?.sessionId), account: str(i.session?.account) })) ?? null;
+    items?.map((i) => ({ kind: str(i.kind), text: str(i.text), since: ms(i.since), recap: i.detail?.recap === true, sessionId: str(i.session?.sessionId), account: str(i.session?.account) })) ?? null;
   for (const s of (Array.isArray(codex?.sessions) ? codex.sessions : []) as Json[]) {
     const lastActivity = ms(s.lastActivity);
     // `live` null: could not be told; the command says so in its warnings.

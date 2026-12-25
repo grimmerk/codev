@@ -8,7 +8,7 @@ import { isClaudeRow, ListViewSession } from '../session-list-view';
 import { textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
 import {
-  AwayItem, awayMatches, AwayPull, awayRows, AwaySession, AwaySessions, changeWords, composeAway, headingAt, isGood, isTrouble, rowFacts, standWords, summaryWords,
+  awayDots, AwayItem, awayMatches, AwayPull, awayRows, AwaySession, AwaySessions, changeWords, composeAway, headingAt, isGood, isTrouble, rowFacts, standWords, summaryWords,
 } from './away-view';
 import { AwayRowLines } from './AwayRowLines';
 import { AwayApi, awayEmptyMessage, CHOOSE_MS, FRESH_MS, KEEP_PULLS_MS, useAwayView } from './use-away-view';
@@ -91,6 +91,9 @@ describe('rows', () => {
     const [row] = awayRows(composed, [{ sessionId: 'c', accountLabel: 'home', projectName: 'x', project: '/x' }] as ListViewSession[], none);
     expect(row.__codex).toMatchObject({ sessionId: 'c', home: '/h/.codex', running: 'yes', status: 'needs-attention' });
     expect([isClaudeRow(row), row.isActive, !!row.__away]).toEqual([false, true, true]);
+    expect(awayDots([row, ...awayRows(v, [], none)])).toEqual({ c: 'needs-attention' });
+    const item = composed.sections[0].items[0];
+    expect([awayMatches(item, 'is:codex', { isLive: true }), awayMatches(v.sections[1].items[0], 'is:codex', { isLive: true })]).toEqual([true, false]);
   });
   it('has a heading over the first row of each section only', () => {
     const rows = awayRows(v, [], none);
@@ -220,6 +223,8 @@ describe('useAwayView', () => {
     await h.run(() => h.current.show());
     await h.run(() => h.current.choose('4h'));
     await h.run(() => h.current.choose('24h'));
+    // "Look again" meanwhile is the same look.
+    await h.run(() => h.current.refresh());
     await h.run(() => vi.advanceTimersByTimeAsync(CHOOSE_MS));
     // At once, not after the slow one; and only the last time clicked.
     expect(answers.map(([since]) => since)).toEqual([null, '24h']);
@@ -227,6 +232,15 @@ describe('useAwayView', () => {
     await h.run(() => answers[0][1]({ ok: true, value: report({ finished: [session('wrong')] }) }));
     expect(shape(h.current.view!)).toEqual([['finished', ['right']]]);
     expect(h.current.scanning).toBe(false);
+  });
+
+  it('drops an answer of the old time that comes right after the click', async () => {
+    let answer: (a: any) => void = () => undefined;
+    const { h } = await mount({ sessions: (since) => new Promise((r) => (since === null ? (answer = r) : undefined)) });
+    await h.run(() => h.current.show());
+    await h.run(() => h.current.choose('24h'));
+    await h.run(() => answer({ ok: true, value: report({ finished: [session('old time')] }) }));
+    expect([h.current.report, h.current.scanning]).toEqual([null, true]);
   });
 
   it('a window that comes back during a look starts no second one', async () => {
