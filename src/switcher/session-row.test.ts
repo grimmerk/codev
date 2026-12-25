@@ -158,15 +158,19 @@ describe('SessionRowDot', () => {
   it('is still when the terminal is gone, whatever the hook last said', () => {
     const running = row({ isActive: true });
     const sessionStatuses = { s1: 'needs-attention' };
-    expect(dot(running, { sessionStatuses }).props.style.animation).toContain(
-      'statusBlink',
-    );
+    expect(dot(running, { sessionStatuses }).props['data-moves']).toBe('waiting');
     const gone = dot(running, {
       sessionStatuses,
       liveBySession: { s1: live({ terminalGone: true }) },
     });
-    expect(gone.props.style.animation).toBeUndefined();
+    expect(gone.props['data-moves']).toBeUndefined();
     expect(gone.props['data-tip']).toContain('its terminal is closed');
+  });
+
+  it('moves while it works or waits, and is another element once it is idle', () => {
+    const at = (status: string) => dot(row({ isActive: true }), { sessionStatuses: { s1: status } });
+    expect(['working', 'needs-attention', 'idle'].map((s) => at(s).props['data-moves'])).toEqual(['working', 'waiting', undefined]);
+    expect(new Set(['working', 'needs-attention', 'idle'].map((s) => at(s).key)).size).toBe(3);
   });
 });
 

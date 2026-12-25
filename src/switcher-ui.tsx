@@ -64,6 +64,7 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
+import { moveDots } from './dot-motion';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -1974,6 +1975,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <TooltipLayer />
     </>,
   );
+  moveDots(document, { onlyInFront: true });
 
   console.log('SwitcherApp rendered');
 });

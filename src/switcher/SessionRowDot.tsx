@@ -6,6 +6,7 @@
  * (docs/refactor-split-plan.md, phase 4). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { DOT_LAYER, DotMove } from '../dot-motion';
 import { programStatusTip } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
 import { LINE, STATE, TEXT } from '../ui-tokens';
@@ -46,17 +47,18 @@ export const SessionRowDot = (props: SessionRowDotProps) => {
           : status === 'idle' ? STATE.live.text
           : status === 'needs-attention' ? STATE.attention.text
           : TEXT.hint; // no status data yet
-        const animation = status === 'working' ? 'statusPulse 2.5s ease-in-out infinite'
-          : status === 'needs-attention' ? 'statusBlink 1s ease-in-out infinite'
-          : 'none';
+        // Moved by one timer for the whole page (dot-motion.ts).
+        const moves: DotMove | undefined =
+          status === 'working' ? 'working' : status === 'needs-attention' ? 'waiting' : undefined;
         // Waiting and working are the two states that change by
         // themselves: a larger dot, found by size as well as hue.
         // Working is 8px too: it is the other state that moves.
-        const size = status === 'needs-attention' || status === 'working' ? '8px' : '6px';
-        return <span style={{
+        const size = moves ? '8px' : '6px';
+        // A new element for a new state: the timer leaves the last look on the old one.
+        return <span key={moves ?? 'still'} data-moves={moves} style={{
           width: size, height: size, borderRadius: '50%',
           backgroundColor: color, display: 'inline-block',
-          animation,
+          ...(moves ? DOT_LAYER : null),
         }} />;
       })()}
     </div>

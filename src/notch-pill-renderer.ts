@@ -3,6 +3,7 @@
  * and whether the pointer is over the pill. Text only, never markup — titles
  * and the program's line come from transcripts and terminals.
  */
+import { moveDots } from './dot-motion';
 import { createHoverReport, type PillView, topLine, waitedFor } from './notch-pill';
 import type { RequestCard } from './notch-pill-window';
 import {
@@ -314,7 +315,9 @@ const draw = (): void => {
   if (label) {
     // "● 2 need you · title": the dot blinks, the rest is plain text.
     const [dot, ...rest] = Array.from(label);
-    pill.append(el('span', 'dot', dot), document.createTextNode(rest.join('')));
+    const moving = el('span', 'dot', dot);
+    moving.dataset.moves = 'waiting';
+    pill.append(moving, document.createTextNode(rest.join('')));
     if (asking) pill.append(el('span', 'fold', folded ? ' ▸' : ' ▾'));
     pill.title = asking ? `${label} — click to ${folded ? 'show' : 'fold away'} the request` : label;
   }
@@ -372,6 +375,9 @@ window.addEventListener('blur', () => { pressed = false; });
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
 hit.addEventListener('mousemove', hover.move);
 hit.addEventListener('mouseleave', hover.leave);
+
+// The pill never has the focus, and is on screen as long as somebody waits.
+moveDots(document, { onlyInFront: false });
 
 window.electronAPI.notchPill.onState((next: PillView) => {
   view = next;
