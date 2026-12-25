@@ -76,7 +76,7 @@ export const OpenQuestions: FC<{
       {unfolded && (
         <ol style={{ listStyle: 'none', margin: '2px 0 3px', padding: 0, maxHeight: '28vh', overflowY: 'auto', background: SURFACE.list, borderRadius: RADIUS.control }}>
           {questions.map((q, i) => (
-            <li key={`${q.since}:${q.quote}`} style={{ padding: '3px 6px', opacity: q.maybeAnswered ? 0.65 : 1 }}>
+            <li key={`${q.since}:${i}:${q.quote}`} onMouseDown={keepFocus} style={{ padding: '3px 6px', opacity: q.maybeAnswered ? 0.65 : 1 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
                 <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{i + 1}</span>
                 <span
@@ -87,8 +87,8 @@ export const OpenQuestions: FC<{
                 </span>
                 {quoteButton(q.quote, 'the question', i < 9 ? i + 1 : undefined)}
               </div>
-              {q.options?.map((option) => (
-                <div key={option} style={{ display: 'flex', alignItems: 'baseline', gap: '6px', padding: '2px 0 0 20px' }}>
+              {q.options?.map((option, n) => (
+                <div key={n} style={{ display: 'flex', alignItems: 'baseline', gap: '6px', padding: '2px 0 0 20px' }}>
                   <span title={option} style={{ flex: 1, minWidth: 0, color: TEXT.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {option}
                   </span>

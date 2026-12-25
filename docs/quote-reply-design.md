@@ -56,16 +56,20 @@ A session asks something, then a background task ends or a wake-up fires, and it
 
 | The message has | Entries |
 | --- | --- |
-| A heading that asks for a decision, and a list or table right under it | Each item or row, whatever its words: the heading says that it waits |
-| A list in which an item asks | Each item that asks by itself |
-| A question at the end of a line, and a list right under it | The question, with the items as choices |
+| A title that asks for a decision ("## Waiting for you", "**等你決定**", "Please decide:") | Each item, table row or sub-heading in its section, whatever its words: the title says that they wait |
+| A list with the message's own question in it, or a list in which every item asks | Each item that asks by itself, nested ones too |
+| A question, or "choose one", at the end of a line, and a list right under it | The question, with the items as choices |
 | Anything else | One entry, as in `codev session waiting` |
 
 **Which turns count.** All since the last message of the *user*. `codev session waiting` stops at a message from another session too, because that may be the answer. Here such a message only marks what was asked before it: those entries are dimmed, are counted apart ("maybe answered"), and **Quote all** leaves them out. In a session that others report to, most questions would be gone otherwise.
 
-**A loop asks the same thing turn after turn.** Two rules keep the list short: a question asked again in slightly other words is listed once, where it was asked last (letter pairs, 60% shared); and a session's own list under such a heading replaces everything before it, since that is its statement of what is open.
+**A loop asks the same thing turn after turn.** Three rules keep the list short, all between turns and never inside one message:
 
-**What it gets wrong.** An item under a decision heading can be a plain statement. A question that became pointless in a later turn stays until you write. A question far above the end of a long message is not found (the last 1,500 characters count, as in `waiting`).
+- A question asked again in slightly other words is listed once, where it was asked last (letter pairs, 60% shared). Not when each names something the other does not: "folder A" and "folder B" are two questions.
+- About the same pull request or issue number, much looser wording counts as the same question.
+- A session's own list under a title that asks replaces everything before it, since that is its statement of what is open. A question with choices does not.
+
+**What it gets wrong.** An item under a decision title can be a plain statement. Of two questions in ordinary paragraphs only the last is found. A question that became pointless in a later turn stays until you write. A question far above the end of a long message is not found (the last 1,500 characters count, as in `waiting`), and of a very long message only the end is read.
 
 **Cost.** Read when a view opens and when something was said, not with each poll, and only when the file has grown. At most 8 MB back, half a megabyte at a time with other work between, because this runs in the app's main process (`src/open-questions-service.ts`).
 

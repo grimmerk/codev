@@ -244,7 +244,8 @@ export interface EarlierText {
  * there is no more to find.
  *
  * `sinceUser`: the last turn's text too, and back to what the USER wrote; a
- * message from another session only marks what was said before it. Pure.
+ * message from another session only marks what was said before it, and a
+ * compaction is passed over: long automatic work is what gets compacted. Pure.
  */
 export const createEarlierTextsVisitor = (sinceUser = false) => {
   const found: EarlierText[] = [];
@@ -290,6 +291,7 @@ export const createEarlierTextsVisitor = (sinceUser = false) => {
       for (const x of results) if (!x.is_error) through.add(x.tool_use_id);
       if (results.length > 0 || !(fromPeer(r) || endsTheWait(r, parts))) return false;
       close();
+      if (sinceUser && r.isCompactSummary) return false;
       return !startedByItself(r) && !onlyMarks(r);
     }
     if (r.type !== 'assistant') return false;
@@ -321,8 +323,8 @@ export const createEarlierTextsVisitor = (sinceUser = false) => {
 };
 
 /** `createEarlierTextsVisitor` over the end of a transcript; [] when it cannot be read. */
-export const readEarlierTexts = (file: string, maxBytes = 8 * 1024 * 1024, sinceUser = false): EarlierText[] => {
-  const v = createEarlierTextsVisitor(sinceUser);
+export const readEarlierTexts = (file: string, maxBytes = 8 * 1024 * 1024): EarlierText[] => {
+  const v = createEarlierTextsVisitor();
   try {
     scanLinesBackward(file, v.visit, 256 * 1024, maxBytes);
   } catch {

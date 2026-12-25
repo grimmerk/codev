@@ -78,9 +78,10 @@ export const addQuote = (draft: string, quote: string): { text: string; caret: n
 
 /** Several quotes at once; the cursor goes behind the first of them. Pure. */
 export const addQuotes = (draft: string, quotes: readonly string[]): { text: string; caret: number } => {
-  const text = quotes.reduce((so, quote) => addQuote(so, quote).text, draft);
-  const first = `"${quotes[0]}" `;
-  return { text, caret: text.indexOf(first, draft.trimEnd().length) + first.length };
+  const { text: one, caret } = addQuote(draft, quotes[0]);
+  const text = quotes.slice(1).reduce((so, quote) => addQuote(so, quote).text, one);
+  // The first gets its "1. " with the second.
+  return { text, caret: caret + (text.startsWith(one.trimEnd()) ? 0 : 3) };
 };
 
 /**

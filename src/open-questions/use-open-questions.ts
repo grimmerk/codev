@@ -34,8 +34,8 @@ export const useOpenQuestions = (
   said: string,
 ): {
   questions: OpenQuestion[];
-  /** A reply was sent: what was asked before it is answered, also before the transcript says so. */
-  answered: () => void;
+  /** A reply was sent at `at`: what was asked before is answered, also before the transcript says so. */
+  answered: (at: number) => void;
 } => {
   // Read when a view opens: a change in Settings counts from the next one.
   const [on] = useState(readQuestionsSetting);
@@ -54,6 +54,6 @@ export const useOpenQuestions = (
   }, [on, file, said]);
   return {
     questions: answeredAt ? asked.filter((q) => q.since > answeredAt) : asked,
-    answered: () => setAnsweredAt(Date.now()),
+    answered: setAnsweredAt,
   };
 };

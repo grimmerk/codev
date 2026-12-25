@@ -96,6 +96,7 @@ describe('addQuotes', () => {
     expect(at(addQuotes('', ['a', 'b', 'c']))).toBe('1. "a" ^\n2. "b" \n3. "c" ');
     expect(at(addQuotes('"x" ok', ['a', 'b']))).toBe('1. "x" ok\n2. "a" ^\n3. "b" ');
     expect(at(addQuotes('1. "a" no\n', ['a']))).toBe('1. "a" no\n2. "a" ^');
+    expect(at(addQuotes('"x" ', ['x']))).toBe('1. "x" \n2. "x" ^');
   });
 
   it('does not take the numbers of one of them for the draft\'s', () => {

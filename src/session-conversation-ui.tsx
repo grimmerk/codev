@@ -756,15 +756,16 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
-  // What it asked since the last message: read again when something was said,
-  // and not for each step of a running turn.
+  // What it asked since the last message: read again when the user wrote or a
+  // turn ended, and not for each step of a running turn. The next turn can
+  // follow at once, so an ended one shows by its own line, not by `running`.
   const lastSaid = (is: (i: TranscriptItem) => boolean): string => {
     for (let i = items.length - 1; i >= 0; i--) if (is(items[i])) return items[i].id;
     return '';
   };
   const { questions, answered } = useOpenQuestions(
     path && !fromArchive && !target.expired ? path : null,
-    `${lastSaid((i) => i.kind === 'user')} ${running ? 'running' : lastSaid(isReply)}`,
+    `${lastSaid((i) => i.kind === 'user' || i.kind === 'turn')} ${running ? '' : lastSaid(isReply)}`,
   );
   const [unfolded, setUnfolded] = useState(readUnfolded);
   const foldQuestions = () => {
@@ -926,7 +927,7 @@ export const SessionConversation: FC<{
   };
 
   // What was typed while the reply was on its way stays (textAfterSent).
-  const afterSend = (sent: string) => (result: ReplyResult | null) => {
+  const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     // Someone selecting the next words to quote keeps the selection and the
@@ -934,7 +935,7 @@ export const SessionConversation: FC<{
     const list = listRef.current;
     const selecting = !!list && (textSelectedIn(list) || list.matches(':active'));
     if (result?.ok) {
-      answered();
+      answered(sentAt);
       setReply((cur) => textAfterSent(cur, sent));
       if (selecting) return;
       stickToBottom.current = true;
@@ -1289,7 +1290,7 @@ export const SessionConversation: FC<{
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
                 send();
-              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
+              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
                 e.preventDefault();
               }
             }}
