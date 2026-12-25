@@ -265,10 +265,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
   sessionTurn: (sessionId: string, file: string) => ipcRenderer.invoke('session-turn', sessionId, file),
+  countUse: (name: string) => ipcRenderer.send('count-use', name),
+  getFeatureUse: () => ipcRenderer.invoke('get-feature-use'),
+  setFeatureUse: (on: boolean) => ipcRenderer.invoke('set-feature-use', on),
+  showFeatureUse: () => ipcRenderer.invoke('show-feature-use'),
+  openQuestions: (file: string) => ipcRenderer.invoke('open-questions', file),
   transcriptTail: (file: string, after: number, maxGap?: number) =>
     ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('deliver-reply', target, text),
+  replyWentAlong: (target: unknown, text: string, sentAt: number) =>
+    ipcRenderer.invoke('reply-went-along', target, text, sentAt),
   previewReply: (target: unknown, text: string) =>
     ipcRenderer.invoke('preview-reply', target, text),
   memsagaChanges: (sessionId: string) => ipcRenderer.invoke('memsaga-changes', sessionId),

@@ -36,6 +36,9 @@ export const createDraftStore = (max = 50): DraftStore => {
 
 export const replyDrafts = createDraftStore();
 
+/** What the person should know about a draft that CodeV put together, shown over its box (send-to/). */
+export const draftNotes = createDraftStore();
+
 /**
  * Replies on their way, by session. A box can go away while its reply is
  * being sent (a background session takes up to a minute) and another one open

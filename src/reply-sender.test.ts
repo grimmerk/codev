@@ -145,6 +145,9 @@ describe('quickReplyKey: the keys of the quick reply box', () => {
     expect(textAfterSent('fix the test', 'fix the test')).toBe('');
     expect(textAfterSent('fix the test\nand the docs', 'fix the test')).toBe('fix the test\nand the docs');
     expect(textAfterSent('', 'fix the test')).toBe('');
+    // A quote added meanwhile is the next reply.
+    expect(textAfterSent('fix the test\n"the old flag" keep it', 'fix the test')).toBe('"the old flag" keep it');
+    expect(textAfterSent('fix the test\n1. "a" yes\n2. "b" no', 'fix the test')).toBe('1. "a" yes\n2. "b" no');
   });
 
   it('letters, including r, are typed', () => {

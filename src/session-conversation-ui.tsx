@@ -30,7 +30,15 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
-import { replyDrafts } from './reply-drafts';
+import { countUse } from './count-use';
+import { OpenQuestions } from './open-questions/OpenQuestions';
+import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
+import { isQuoting } from './quote-reply/quote-draft';
+import { QuoteLayer } from './quote-reply/QuoteLayer';
+import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
+import { textSelectedIn } from './quote-reply/selection';
+import { draftNotes, replyDrafts, sendsInFlight } from './reply-drafts';
+import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
 import {
   cutPrompt,
@@ -54,6 +62,7 @@ import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './cli/turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -95,6 +104,8 @@ export interface ConversationPanelHost {
   onTurn: (state: TurnState['state']) => void;
   /** A send answered after the panel had moved on (null: it failed). */
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
+  /** Something to say about a reply that was sent, after the panel had moved on. */
+  onNoteAway: (target: ConversationTarget, note: string) => void;
   /** The reply was edited or sent again: what was said about the last one is over. */
   onReplyEdited: () => void;
   /** The scrolling element, for the keys that scroll it from the list. */
@@ -191,7 +202,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
         }}
       >
         <span style={{ width: '10px', flexShrink: 0, margin: '4px 0' }}>•</span>
-        <div style={{ minWidth: 0 }}>
+        <div data-quote-text="session" style={{ minWidth: 0 }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -221,11 +232,13 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
-        <div style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
+        <div data-quote-text="user" style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
       ) : (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-          {item.text}
-        </ReactMarkdown>
+        <div data-quote-text="session">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {item.text}
+          </ReactMarkdown>
+        </div>
       )}
     </div>
   );
@@ -458,7 +471,11 @@ export const SessionConversation: FC<{
   handleRef?: MutableRefObject<ConversationHandle | null>;
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
-}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
+  /** Selected text for the reply of another session (send-to/). */
+  onSendTo?: (text: string, source: SendToSource) => void;
+  /** The switcher's banner, for something to say after ⌘O was closed. */
+  notify?: (message: string) => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel, onSendTo, notify }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -472,9 +489,18 @@ export const SessionConversation: FC<{
   const [findAt, setFindAt] = useState(0);
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
+  const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
+  // Said about this draft: over with it.
+  useEffect(() => {
+    if (reply.trim() || !draftNote) return;
+    draftNotes.clear(target.sessionId);
+    setDraftNote('');
+  }, [reply, draftNote]);
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
-  const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
+  const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)), (note) =>
+    panelRef.current ? panelRef.current.onNoteAway(target, note) : notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
+  );
   const { sending, pending, outcome } = sender;
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
@@ -487,6 +513,8 @@ export const SessionConversation: FC<{
   const findRef = useRef<HTMLInputElement | null>(null);
   const cursor = useRef({ start: 0, end: 0 });
   const stickToBottom = useRef(true);
+  /** Where it stayed, at the end then, because text was selected; the scrollTop. */
+  const heldAt = useRef<number | null>(null);
   const busy = useRef(false); // one transcript request at a time
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
@@ -604,14 +632,14 @@ export const SessionConversation: FC<{
     // The panel is shown by moving in the list: the keys stay there.
     if (inPanel) return;
     // No reply box to type in for an expired session: Find takes the keys.
-    setTimeout(() => (target.expired ? findRef : replyRef).current?.focus(), 0);
+    setTimeout(() => (target.expired ? findRef.current?.focus() : focusAtEnd(replyRef.current)), 0);
   }, [load]);
 
   // `r` in the list, or "Reply here": the panel's box takes the keys.
   const replyRequest = panel?.replyRequest ?? 0;
   useEffect(() => {
     if (!replyRequest) return;
-    replyRef.current?.focus();
+    focusAtEnd(replyRef.current);
     panelRef.current?.onReplyFocused();
   }, [replyRequest]);
 
@@ -691,7 +719,12 @@ export const SessionConversation: FC<{
         cursor.current.end = tail.end;
         panelRef.current?.onEngine(tail, false);
         const el = listRef.current;
-        stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        // Not while text is selected: it would move away under the pointer.
+        // The next message after that is followed again, unless someone scrolled.
+        const stayed = !!el && heldAt.current !== null && Math.abs(el.scrollTop - heldAt.current) < 40;
+        const follows = !!el && (stayed || el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+        heldAt.current = follows && textSelectedIn(el) ? el.scrollTop : null;
+        stickToBottom.current = follows && heldAt.current === null;
         if (Object.keys(tail.results).length) setResults((r) => ({ ...r, ...tail.results }));
         if (tail.items.length) {
           setItems((cur) => {
@@ -743,11 +776,47 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
-  // The line takes its height from the list: whoever follows the end stays there.
-  useLayoutEffect(() => {
+  // What it asked since the last message: read again when the user wrote or a
+  // turn ended, and not for each step of a running turn. The next turn can
+  // follow at once, so an ended one shows by its own line, not by `running`.
+  const lastSaid = (is: (i: TranscriptItem) => boolean): string => {
+    for (let i = items.length - 1; i >= 0; i--) if (is(items[i])) return items[i].id;
+    return '';
+  };
+  const { questions, answered } = useOpenQuestions(
+    path && !fromArchive && !target.expired ? path : null,
+    `${lastSaid((i) => i.kind === 'user' || i.kind === 'turn')} ${running ? '' : lastSaid(isReply)}`,
+  );
+  const [unfolded, setUnfolded] = useState(readUnfolded);
+  const foldQuestions = () => {
+    store(QUESTIONS_UNFOLDED_KEY, unfolded ? '0' : '1');
+    setUnfolded(!unfolded);
+  };
+  /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
+  const quote = (quotes: string[], own = true) =>
+    replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+  const listShown = unfolded && questions.length > 0;
+  useEffect(() => {
+    if (listShown) countUse('questions.list');
+  }, [listShown]);
+  const quoteQuestions = (quotes: string[]) => {
+    countUse(quotes.length > 1 ? 'quote.all' : 'quote.question');
+    quote(quotes);
+  };
+  // What stands under the list (the Working line, the questions, a growing
+  // reply) takes its height from it: whoever was at the end stays there.
+  useEffect(() => {
     const el = listRef.current;
-    if (el && stickToBottom.current && !landPending.current && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
-  }, [running]);
+    if (!el) return;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const wasAtEnd = el.scrollHeight - el.scrollTop - height < 40;
+      height = el.clientHeight;
+      if (wasAtEnd && !landPending.current && !textSelectedIn(el)) scrollToBottom();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // The panel keeps a bounded number of turns. Only while it follows the
   // end: cutting above someone reading further up would move the text.
@@ -888,11 +957,18 @@ export const SessionConversation: FC<{
   };
 
   // What was typed while the reply was on its way stays (textAfterSent).
-  const afterSend = (sent: string) => (result: ReplyResult | null) => {
+  const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
+    if (result?.ok) countUse(inPanel ? 'reply.panel' : 'reply.conversation');
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
+    // Someone selecting the next words to quote keeps the selection and the
+    // place, also while the mouse button is still down.
+    const list = listRef.current;
+    const selecting = !!list && (textSelectedIn(list) || list.matches(':active'));
     if (result?.ok) {
+      answered(sentAt);
       setReply((cur) => textAfterSent(cur, sent));
+      if (selecting) return;
       stickToBottom.current = true;
       if (panelRef.current) {
         scrollToBottom();
@@ -900,8 +976,11 @@ export const SessionConversation: FC<{
         if (!textAfterSent(replyDrafts.get(target.sessionId), sent).trim()) return panelRef.current.onLeave();
       }
     }
+    if (selecting) return;
     // Not out of a dialog or the search box the person went on to meanwhile.
     const at = document.activeElement;
+    const layer = at?.closest('[role="dialog"], [role="menu"], [data-command-palette]');
+    if (layer && !layer.contains(replyRef.current)) return;
     if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel]')) return;
     replyRef.current?.focus();
   };
@@ -1007,6 +1086,12 @@ export const SessionConversation: FC<{
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
+        const nth = unfolded && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? questions[Number(e.key) - 1] : undefined;
+        if (nth) {
+          e.preventDefault();
+          if (!reply.includes(`"${nth.quote}"`)) quoteQuestions([nth.quote]);
+          return;
+        }
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
@@ -1174,6 +1259,17 @@ export const SessionConversation: FC<{
             </Fragment>
           )}
         </div>
+        {loadState === 'ready' && !target.expired && (
+          <QuoteLayer
+            listRef={listRef}
+            onQuote={(text, own) => {
+              countUse('quote.text');
+              quote([text], own);
+            }}
+            onSendTo={onSendTo && ((text) => onSendTo(text, { sessionId: target.sessionId, title: target.title ?? '', accountLabel: target.accountLabel }))}
+            onTooLong={(max) => setNotice(`Too much to quote: at most ${max.toLocaleString('en')} characters.`)}
+          />
+        )}
         {(newBelow > 0 || behind) && (
           <button
             onClick={() => {
@@ -1190,6 +1286,8 @@ export const SessionConversation: FC<{
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
 
+      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} />
+
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
         {pending && (
@@ -1201,7 +1299,12 @@ export const SessionConversation: FC<{
             onAttach={() => void sender.attachPending()}
           />
         )}
-        {outcome && <ReplyOutcomeLine outcome={outcome} />}
+        {outcome && <ReplyOutcomeLine outcome={outcome} note={sender.note} />}
+        {draftNote && reply.trim() && (
+          <div role="note" style={{ fontSize: FONT.sm, marginBottom: '4px', color: STATE.warn.text }}>
+            ⚠ {draftNote}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
@@ -1215,19 +1318,24 @@ export const SessionConversation: FC<{
                 ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line'
                 : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
-                : 'Reply to this session… (Enter sends, ⇧Enter new line)'
+                : 'Reply to this session… (Enter sends, ⇧Enter new line; select text above and press q to quote it)'
             }
             onChange={(e) => {
               setReply(e.target.value);
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
+              afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);
               // A confirmation was for the text as it was.
               if (pending) sender.cancelPending();
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
-                send();
+                // Not a ↩ still held from what brought the keys here (a list, a dialog).
+                if (!e.repeat) send();
+              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
+                e.preventDefault();
               }
             }}
             style={{
@@ -1241,6 +1349,7 @@ export const SessionConversation: FC<{
               fontSize: FONT.md,
               fontFamily: 'inherit',
               outline: 'none',
+              ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
           <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>

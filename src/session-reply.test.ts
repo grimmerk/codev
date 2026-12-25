@@ -8,6 +8,7 @@ import type { LiveSession } from './live-sessions';
 import {
   appleScriptText,
   bracketedPaste,
+  pasteParts,
   buildGhosttyEnterScript,
   buildGhosttyPasteScript,
   buildITerm2EnterScript,
@@ -63,6 +64,59 @@ describe('checkReplyText', () => {
     expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
     expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
     expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('pasteParts', () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. "point ${i + 1}" fine`).join('\n');
+  const LOG = ['12:00 connect to db-1', '12:01 refused', '12:02 retry in 5 s', '12:07 refused', '12:12 gave up'].join('\n');
+
+  it('is one paste when nobody says where the text comes from', () => {
+    expect(pasteParts(list(15))).toEqual([list(15)]);
+    expect(pasteParts('')).toEqual([]);
+  });
+
+  it('keeps typed text below what Claude Code marks as pasted, and loses nothing', () => {
+    expect(pasteParts('one\ntwo', [])).toEqual(['one\ntwo']);
+    expect(pasteParts('one\ntwo\nthree', [])).toEqual(['one\ntwo\n', 'three']);
+    for (const text of [list(15), `\n\n\n${list(4)}\n\n`, '這一句話比較長。'.repeat(200), 'z '.repeat(700), '  if (a) {\n\trun();\n  }\n']) {
+      const parts = pasteParts(text, []);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) {
+        expect(part.split('\n').length - 1).toBeLessThanOrEqual(2);
+        expect(part.length).toBeLessThanOrEqual(400);
+      }
+    }
+  });
+
+  it('leaves what came in at once in one paste, and takes the words around it apart', () => {
+    const text = `look at this:\n${LOG}\n${list(4)}`;
+    const from = text.indexOf(LOG);
+    expect(pasteParts(text, [[from, from + LOG.length]])).toEqual(['look at this:\n', LOG, '\n1. "point 1" fine\n', '2. "point 2" fine\n3. "point 3" fine\n', '4. "point 4" fine']);
+    const twice = `${LOG}\n\nand again\n${LOG}`;
+    expect(pasteParts(twice, [[0, LOG.length], [twice.length - LOG.length, twice.length]])).toEqual([LOG, '\n\n', 'and again\n', LOG]);
+  });
+
+  it('is one paste when what is said about the text does not fit it', () => {
+    for (const foreign of [[[0, 999]], [[5, 5]], [[-1, 4]], [[4, 2]], [[3, 9], [6, 12]], [[6, 9], [0, 3]]] as [number, number][][]) {
+      expect(pasteParts(list(4), foreign)).toEqual([list(4)]);
+    }
+  });
+
+  it('never cuts a character in half', () => {
+    const parts = pasteParts(`x${'😀'.repeat(500)}`, []);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+  });
+
+  it('is one paste for a text nobody typed', () => {
+    expect(pasteParts(list(300), [])).toEqual([list(300)]);
+  });
+
+  it('is one write for a terminal that takes bytes, and one command each for Ghostty', () => {
+    expect(bracketedPaste('a\nb\nc', [])).toBe('\x1b[200~a\nb\n\x1b[201~\x1b[200~c\x1b[201~');
+    const script = buildGhosttyPasteScript('ttys001', 'a\nb\nc', []);
+    expect(script).toContain('input text ("a" & (character id 10) & "b" & (character id 10)) to term\n          input text ("c") to term\n          return "pasted"');
   });
 });
 
@@ -558,6 +612,22 @@ describe('deliverReply', () => {
       maybeDelivered: true,
     });
     expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
+  it('Ghostty: a longer text goes in by several commands, and a failure between them makes the next reply ask', async () => {
+    let answer: () => Promise<string> = async () => {
+      throw new Error('timed out');
+    };
+    const deps = fakeDeps({ terminalOf: async () => 'ghostty', osascript: async (s) => (s.includes('input text') ? answer() : 'sent') });
+    const long = 'one\ntwo\nthree\nfour';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+    clearLeftovers();
+    // No such tab: nothing was pasted, and nothing is left.
+    answer = async () => 'not found';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ via: 'not-found' });
+    answer = async () => 'pasted';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: true });
   });
 
   it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {

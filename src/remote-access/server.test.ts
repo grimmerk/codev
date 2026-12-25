@@ -190,17 +190,17 @@ describe('remote server', () => {
     const { deps, port } = await setup();
     const r = await postReply(port, { id: ID, text: 'hello' });
     expect(r.status).toBe(200);
-    expect(deps.reply).toHaveBeenCalledWith(ID, 'hello', {});
+    expect(deps.reply).toHaveBeenCalledWith(ID, 'hello', {}, false);
   });
 
   it('passes the second tap through: confirm busy with its state, or resume, and nothing else', async () => {
     const { deps, port } = await setup();
     expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'working' })).status).toBe(200);
-    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'working' });
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'working' }, false);
     expect((await postReply(port, { id: ID, text: 'a', confirm: 'busy', state: 'needs-attention+command' })).status).toBe(200);
-    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'needs-attention+command' });
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', { busy: 'needs-attention+command' }, false);
     expect((await postReply(port, { id: ID, text: 'b', confirm: 'resume' })).status).toBe(200);
-    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'b', { resume: true });
+    expect(deps.reply).toHaveBeenLastCalledWith(ID, 'b', { resume: true }, false);
     for (const confirm of ['yes', true, 1, ['busy'], { busy: true }, 'BUSY', '']) {
       const r = await postReply(port, { id: ID, text: 'c', confirm });
       expect([confirm, r.status]).toEqual([confirm, 400]);
@@ -211,6 +211,14 @@ describe('remote server', () => {
       expect([state, r.status]).toEqual([state, 400]);
     }
     expect(deps.reply).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes the text for typed only when the page says so', async () => {
+    const { deps, port } = await setup();
+    for (const [typed, taken] of [[true, true], [undefined, false], ['true', false], [1, false]] as const) {
+      await postReply(port, { id: ID, text: 'a', typed });
+      expect(deps.reply).toHaveBeenLastCalledWith(ID, 'a', {}, taken);
+    }
   });
 
   it('a confirmation still needs the page header, like every POST', async () => {

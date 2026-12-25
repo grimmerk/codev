@@ -9,6 +9,7 @@ import { LAUNCH_TERMINALS } from '../launch-terminals';
 import { openFolderSelector } from '../switcher/electron-actions';
 import { SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from '../tab-order';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { FeatureUseSetting } from './FeatureUseSetting';
 import { labelStyle, rowStyle, selectStyle, THEME } from './styles';
 import type { useGeneralSettings } from './use-general-settings';
 
@@ -241,6 +242,7 @@ export const GeneralTab = ({
           </button>
         )}
       </div>
+      <FeatureUseSetting />
     </div>
   );
 };

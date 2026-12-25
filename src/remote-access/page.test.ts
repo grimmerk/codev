@@ -158,13 +158,57 @@ const BUSY = {
 const RESUME = { status: 409, data: { ok: false, via: 'confirm-resume', message: 'The session is not running. Resume it with this message as its first prompt?' } };
 const SENT = { status: 200, data: { ok: true, via: 'iterm2', message: 'Sent to iTerm2 (ttys012).' } };
 
+describe('remote page: says whether the reply is the person\'s own words', () => {
+  const LOG = 'a log\nof\nfour\nlines';
+
+  it('typed, or with something short put in: yes', async () => {
+    const p = loadPage(() => SENT);
+    await p.settle();
+    for (const t of ['o', 'one', 'one\ntwo', 'one\ntwo\nthree', 'one\ntwo\nthree\nfour']) p.type(t);
+    await p.submit();
+    expect(p.posts[0].body.typed).toBe(true);
+  });
+
+  it('with something long that came in at once: says nothing, until that reply was sent', async () => {
+    const p = loadPage(() => (p.posts.length < 2 ? BUSY : SENT));
+    await p.settle();
+    p.type(`see ${LOG}`);
+    await p.submit();
+    expect(p.posts[0].body).not.toHaveProperty('typed');
+    p.type('see a log');
+    await p.submit();
+    expect(p.posts[1].body).not.toHaveProperty('typed');
+    p.type('thanks');
+    await p.submit();
+    expect(p.posts[2].body.typed).toBe(true);
+  });
+
+  it('also when it came in while another reply was on its way, and the person went on', async () => {
+    let done: (r: typeof SENT) => void;
+    const p = loadPage(() => (p.posts.length < 2 ? (new Promise((r) => (done = r)) as never) : SENT));
+    await p.settle();
+    p.type('hi');
+    await p.submit();
+    p.type(LOG);
+    p.go(SID2);
+    await p.settle();
+    done!(SENT);
+    await p.settle();
+    p.go(SID);
+    await p.settle();
+    await p.submit();
+    expect(p.posts[1].body.text).toBe(LOG);
+    expect(p.posts[1].body).not.toHaveProperty('typed');
+  });
+});
+
 describe('remote page: replying needs a second tap when CodeV asks for one', () => {
   it('busy: first tap shows the risk and a "Send anyway" button; only that button sends it, confirmed', async () => {
     const p = loadPage((b) => (b.confirm === 'busy' ? SENT : BUSY));
     await p.settle();
     p.type('keep going');
     await p.submit();
-    expect(p.posts).toEqual([{ path: '/api/reply', body: { id: SID, text: 'keep going' } }]);
+    expect(p.posts).toEqual([{ path: '/api/reply', body: { id: SID, text: 'keep going', typed: true } }]);
     expect(p.$('replyConfirm').hidden).toBe(false);
     expect(p.$('replyRisk').textContent).toBe(BUSY.data.message);
     expect(p.$('replyConfirmBtn').textContent).toBe('Send anyway');
@@ -173,7 +217,7 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
 
     await p.confirm();
     // The confirmation names the state it was shown for.
-    expect(p.posts[1]).toEqual({ path: '/api/reply', body: { id: SID, text: 'keep going', confirm: 'busy', state: 'working' } });
+    expect(p.posts[1]).toEqual({ path: '/api/reply', body: { id: SID, text: 'keep going', typed: true, confirm: 'busy', state: 'working' } });
     expect(p.$('replyConfirm').hidden).toBe(true);
     expect(p.$('replyNote').textContent).toContain('Sent via iterm2');
     expect(p.$('replyText').value).toBe('');
@@ -201,7 +245,7 @@ describe('remote page: replying needs a second tap when CodeV asks for one', () 
     await p.confirm(); // a stale click does nothing
     expect(p.posts).toHaveLength(1);
     await p.submit();
-    expect(p.posts[1].body).toEqual({ id: SID, text: 'first, edited' });
+    expect(p.posts[1].body).toEqual({ id: SID, text: 'first, edited', typed: true });
   });
 
   it('the button re-checks the text itself: a change that fired no input event is not confirmed', async () => {
@@ -300,7 +344,7 @@ describe('remote page: a draft belongs to the session it was typed in', () => {
     await p.settle();
     p.type('for the second');
     await p.submit();
-    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'for the second' }]);
+    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'for the second', typed: true }]);
     // Sent: nothing to bring back there, and the first draft is untouched.
     p.go(SID);
     expect(p.$('replyText').value).toBe('for the first session');
@@ -338,7 +382,7 @@ describe('remote page: a draft belongs to the session it was typed in', () => {
     await p.settle();
     expect(p.$('replySend').disabled).toBe(false);
     await p.submit();
-    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'too early' }]);
+    expect(p.posts.map((x) => x.body)).toEqual([{ id: SID2, text: 'too early', typed: true }]);
   });
 });
 

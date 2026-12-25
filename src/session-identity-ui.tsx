@@ -36,6 +36,8 @@ import {
   markedRows,
   toggleMark,
 } from './detail-copy';
+import { countUse } from './count-use';
+import type { SendToSource } from './send-to/send-to';
 import { ConversationHandle, ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
@@ -637,8 +639,10 @@ export const useSessionIdentityUi = (opts: {
   showSession?: (sessionId: string) => boolean;
   /** Go on with the open conversation in the side panel (⇧⌘P). */
   onToPanel?: () => void;
+  /** Selected text of the conversation, for the reply of another session (send-to/). */
+  onSendTo?: (text: string, source: SendToSource) => void;
 }) => {
-  const { notify, restoreFocus, extraItems, showSession, onToPanel } = opts;
+  const { notify, restoreFocus, extraItems, showSession, onToPanel, onSendTo } = opts;
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -729,6 +733,7 @@ export const useSessionIdentityUi = (opts: {
   const openConversation = useCallback((target: IdentityTarget) => {
     setMenu(null);
     setOverlay(null);
+    countUse(target.jumpTo ? 'conversation.hit' : 'conversation.open');
     setConversation({
       sessionId: target.sessionId,
       project: target.project,
@@ -1018,6 +1023,8 @@ export const useSessionIdentityUi = (opts: {
           onClose={closeConversation}
           handleRef={conversationRef}
           onToPanel={onToPanel}
+          onSendTo={onSendTo}
+          notify={notify}
         />
       )}
     </>

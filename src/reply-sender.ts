@@ -10,6 +10,7 @@
  * The renderer only sends, and turns a refusal it can act on into a second,
  * explicit button.
  */
+import { isQuoting } from './quote-reply/quote-draft';
 import type { ReplyResult } from './session-reply';
 
 /**
@@ -54,6 +55,12 @@ export const BACKGROUND_REPLY_HINT =
  */
 export const sendingLabel = (slow: boolean): string =>
   slow ? 'Sending… (a background session takes ~8 s)' : 'Sending…';
+
+/** Said when the message Claude got held more than the reply. Pure. */
+export const wentAlongNote = (extra: string, max = 160): string => {
+  const line = Array.from(extra.replace(/\s+/g, ' ').trim());
+  return `Text that was waiting in its input box went along, in the same message: “${line.length > max ? `${line.slice(0, max - 1).join('')}…` : line.join('')}”`;
+};
 
 export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
 
@@ -158,8 +165,14 @@ export const selectionAfterReset = (searchText: string): number => (searchText !
  * The text the box should hold after `sent` was delivered: empty when it
  * still holds exactly what was sent, otherwise what the person typed while
  * the reply was on its way (it is not the reply, so it is not cleared).
+ * Quotes added meanwhile stand under the sent text (`addQuoteToBox`) and are
+ * the next reply alone: with it they would send it a second time.
  */
-export const textAfterSent = (current: string, sent: string): string => (current === sent ? '' : current);
+export const textAfterSent = (current: string, sent: string): string => {
+  if (current === sent) return '';
+  const added = current.startsWith(`${sent}\n`) ? current.slice(sent.length + 1) : '';
+  return isQuoting(added.split('\n')[0]) ? added : current;
+};
 
 /**
  * A key in the quick reply's box: Enter sends, ⇧Enter (or ⌥Enter) is a new

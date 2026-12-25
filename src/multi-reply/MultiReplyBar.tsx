@@ -160,7 +160,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
           aria-label="Reply to the ticked sessions"
           rows={Math.min(5, Math.max(1, text.split('\n').length))}
           placeholder="The same text for each of them… (Tab from the search box · ↩ reviews · then ⌘↩ sends · ⇧↩ new line · Esc leaves)"
-          onChange={(e) => multi.setText(e.target.value)}
+          onChange={(e) => multi.setText(e.target.value, (e.nativeEvent as InputEvent).inputType)}
           onKeyDown={(e) => {
             if (phase.name === 'review' && e.key === 'Enter' && !isImeKey({ ...e, isComposing: (e.nativeEvent as KeyboardEvent).isComposing })) {
               // ↩ alone does nothing more here: only ⌘↩ sends.

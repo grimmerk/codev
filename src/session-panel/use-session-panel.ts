@@ -27,12 +27,15 @@ export interface Undelivered {
   sessionId: string;
   title: string;
   message: string;
-  /** It may have arrived: do not say that it was not sent. */
+  /** It arrived, or may have: do not say that it was not sent. */
   unsure: boolean;
+  /** Something to know about a reply that arrived; it never takes the place of a refusal. */
+  note?: true;
 }
 
 export interface PanelRowLike {
   sessionId?: string;
+  accountLabel?: string;
   __liveOrphan?: boolean;
 }
 
@@ -63,6 +66,8 @@ export interface SessionPanelState<Row> {
   /** Counts the requests to reply; 0 before the first. */
   replyRequest: number;
   requestReply: () => void;
+  /** Show a session, also one that the list does not, with the keys in its reply box. */
+  replyTo: (target: ConversationHandle['target']) => void;
   replyFocused: () => void;
   /** Kept here, not in the panel: a refusal must outlive hiding it. */
   undelivered: Undelivered[];
@@ -176,23 +181,28 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     setShownStored(!shown);
   };
 
+  const showSession = (target: ConversationHandle['target']) => {
+    const id = target.sessionId;
+    // Two accounts can have a session with one id: that is another one.
+    const isIt = (r?: Row | null) =>
+      !!r && r.sessionId === id && !r.__liveOrphan && (!r.accountLabel || !target.accountLabel || r.accountLabel === target.accountLabel);
+    if (visible && next.id === id && isIt(row)) return;
+    const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
+    if (index < 0) {
+      shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };
+      lastRowRef.current = opts.rowFor(target);
+    }
+    opts.pickedIndexRef.current = index;
+    opts.setSelectedIndex(index);
+    if (index >= 0) opts.reveal(index);
+  };
+
   const takeConversation = () => {
     const view = opts.conversationRef.current;
     if (!view) return;
     if (!layout.fits) return view.notify(tooNarrowMessage(windowWidth));
-    const id = view.target.sessionId;
     placeRef.current = view.place();
-    if (!visible || next.id !== id) {
-      const isIt = (r?: Row) => !!r && r.sessionId === id && !r.__liveOrphan;
-      const index = isIt(rows[selectedIndex]) ? selectedIndex : rows.findIndex(isIt);
-      if (index < 0) {
-        shownRef.current = { index: -1, id, scope, held: true, heldIndex: Math.max(0, selectedIndex) };
-        lastRowRef.current = opts.rowFor(view.target);
-      }
-      opts.pickedIndexRef.current = index;
-      opts.setSelectedIndex(index);
-      if (index >= 0) opts.reveal(index);
-    }
+    showSession(view.target);
     if (!shown) setShownStored(true);
     const draft = view.hasDraft();
     view.close();
@@ -280,6 +290,10 @@ export const useSessionPanel = <Row extends PanelRowLike>(opts: {
     },
     replyRequest,
     requestReply: () => setReplyRequest(Date.now()),
+    replyTo: (target) => {
+      showSession(target);
+      setReplyRequest(Date.now());
+    },
     replyFocused: () => setReplyRequest(0),
     undelivered,
     setUndelivered,

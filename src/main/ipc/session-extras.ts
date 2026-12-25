@@ -12,11 +12,17 @@ import {
   isSafeLaunchPath,
   loadLastAssistantResponses,
   loadSessionEnrichment,
+  locateSessionTranscript,
   refreshSessionPreview,
 } from '../../claude-session-utility';
+import { isLiveTranscript } from '../../cli/session-identity';
+import { whatWentAlong } from '../../reply-went-along';
 import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
+import type { Span } from '../../written-text';
 import { loadProjectBranches } from '../project-branches';
+
+const isSpan = (s: unknown): s is Span => Array.isArray(s) && s.length === 2 && s.every(Number.isInteger);
 
 export const registerSessionExtrasIpc = (): void => {
   const replyTargetOf = (target: unknown): ReplyTarget | null => {
@@ -32,6 +38,7 @@ export const registerSessionExtrasIpc = (): void => {
       // The state the person confirmed (a confirmKey), never a bare `true`.
       confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
+      foreign: Array.isArray(t.foreign) && t.foreign.every(isSpan) ? t.foreign : undefined,
     };
   };
   // The same target, checked the same way: what a reply would meet, and the reply.
@@ -45,6 +52,21 @@ export const registerSessionExtrasIpc = (): void => {
       return act(t, typeof text === 'string' ? text : '');
     });
   }
+
+  // After a reply that was typed: did text waiting in the input box go along?
+  // Answers when the transcript shows the message, which can take a while.
+  ipcMain.handle('reply-went-along', async (_event, target: unknown, text: unknown, sentAt: unknown) => {
+    const t = replyTargetOf(target);
+    if (!t || typeof text !== 'string' || typeof sentAt !== 'number') return null;
+    try {
+      const loc = locateSessionTranscript(t.sessionId, t.project ?? '', t.accountLabel);
+      if (!isLiveTranscript(loc)) return null;
+      return await whatWentAlong(loc.path, text, sentAt, { sleep: (ms) => new Promise((done) => setTimeout(done, ms)), now: Date.now });
+    } catch (error) {
+      console.error('[reply-went-along]', error);
+      return null;
+    }
+  });
 
   ipcMain.handle('load-session-enrichment', async (_event, sessions: any[]) => {
     const { titles, branches, prLinks, recaps, expired, archived } = await loadSessionEnrichment(sessions);

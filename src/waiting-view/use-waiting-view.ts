@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 
+import { countUse } from '../count-use';
 import { composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
 
 export const WAITING_SETTING_KEY = 'codev-waiting-view';
@@ -82,6 +83,10 @@ export const useWaitingView = (
     lastEnd.current = Date.now();
     setScanning(false);
   };
+
+  useEffect(() => {
+    if (open) countUse('waiting.open');
+  }, [open]);
 
   const active = open && facts.onSessionsTab;
   const lastScope = useRef(facts.scopeKey);

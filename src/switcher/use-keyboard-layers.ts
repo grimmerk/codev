@@ -21,6 +21,8 @@ export interface UseKeyboardLayersContext {
   saveListPrompt: SaveListPrompt | null;
   launchPicker: { path: string; accounts: LaunchAccount[] } | null;
   settingsOpen: boolean;
+  /** The session picker of "To…" (send-to/). */
+  sendToOpen: boolean;
   paletteOpenRef: MutableRefObject<boolean>;
   paletteInputRef: RefObject<HTMLInputElement>;
   forceFocusOnInput: () => void;
@@ -36,6 +38,7 @@ export const useKeyboardLayers = (ctx: UseKeyboardLayersContext) => {
     saveListPrompt,
     launchPicker,
     settingsOpen,
+    sendToOpen,
     paletteOpenRef,
     paletteInputRef,
     forceFocusOnInput,
@@ -49,7 +52,7 @@ export const useKeyboardLayers = (ctx: UseKeyboardLayersContext) => {
   // their own): the ⌘G group picker / rename, the save-list dialog, the
   // account picker and Settings. Mirrored for the listeners registered once.
   const hostLayerOpenRef = useRef(false);
-  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen;
+  hostLayerOpenRef.current = !!groupPrompt || !!saveListPrompt || !!launchPicker || settingsOpen || sendToOpen;
   /**
    * ONE answer to "does an open layer own the keyboard?" — the right-click
    * menu, ⌘I details, ⌘O conversation, the palette, the ⌘G picker, the

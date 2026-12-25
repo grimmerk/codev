@@ -93,6 +93,7 @@ CodeV is an Electron menu bar app with three main features:
 - `src/cli-launch.ts` — A CLI command line that arrives as the app (no `ELECTRON_RUN_AS_NODE`): it exits, and a running CodeV ignores it; `src/window-front-log.ts` logs why the window came forward (pass a reason to `showSwitcherWindow`)
 - `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
 - `src/shortcut-defaults.ts` — Every global shortcut and its default
+- `src/feature-use.ts` — Opt-in count of feature use per day (names and numbers, local file); a new feature adds its name to `FEATURES` and calls `countUse(name)` (`src/count-use.ts`)
 - `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents
@@ -102,6 +103,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
+- `docs/quote-reply-design.md` — Quoting selected text into the reply draft (`q`): the form of the list, undo, what the button and key may take; the open questions above the reply box: which turns and words count
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)
 - `docs/session-waiting-design.md` — `codev session waiting`: which sessions wait for the user (prompt, plain-text question, usage limit), the text rule and its measured accuracy, the JSON and how kinds are added; § 10 the list in the Sessions tab
 - `docs/session-load-design.md` — What each session costs the Mac: CPU and memory of its whole process tree (`codev session load`, `stats` in the live view), whose a process is, what a look costs
