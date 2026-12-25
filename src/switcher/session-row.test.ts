@@ -364,11 +364,13 @@ describe('SessionRowReply', () => {
     );
   });
 
-  it('stopped by a usage limit: a mark, but not while it works or asks, nor in "Waiting for you"', () => {
-    const stop = { text: "You've hit your weekly limit", at: 0, resetAt: null as number | null };
-    const marked = (over: Record<string, unknown>, status?: string) =>
-      elementsOf(SessionRowBadges({ index: 0, session: row(over), rowContext: ctx({ limitStops: { s1: stop }, sessionStatuses: status ? { s1: status } : {} }) })).some((e) => e.type === StopBadge);
-    expect([marked({}), marked({}, 'idle'), marked({}, 'working'), marked({}, 'needs-attention')]).toEqual([true, true, false, false]);
+  it('stopped by a usage limit: a mark, until it works again; not in "Waiting for you"', () => {
+    const stop = { text: "You've hit your weekly limit", at: 1_000_000, resetAt: null as number | null };
+    const marked = (over: Record<string, unknown>, status?: string, second = 0) =>
+      elementsOf(SessionRowBadges({ index: 0, session: row(over), rowContext: ctx({ limitStops: { s1: stop }, statusEntries: status ? { s1: { status, timestamp: second } } : {} }) })).some((e) => e.type === StopBadge);
+    // No hook fires at a limit, so the file still says what was before it.
+    expect([marked({}), marked({}, 'working', 990), marked({}, 'needs-attention', 1010), marked({}, 'idle', 1010)]).toEqual([true, true, true, true]);
+    expect(marked({}, 'working', 1010)).toBe(false);
     expect(marked({ sessionId: 's2' })).toBe(false);
   });
 });

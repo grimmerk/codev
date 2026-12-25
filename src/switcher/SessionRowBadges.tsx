@@ -67,10 +67,13 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     searchWordsLower,
     setWaitingAway,
     limitStops,
-    sessionStatuses,
+    statusEntries,
   } = rowContext;
-  // "Waiting for you" says it itself; one that works or asks has gone on a moment ago.
-  const stop = session.__waiting || /^(working|needs-attention)$/.test(sessionStatuses[session.sessionId] ?? '') ? undefined : limitStops?.[session.sessionId];
+  // "Waiting for you" says it itself.
+  const stop = session.__waiting ? undefined : limitStops?.[session.sessionId];
+  // No hook tells of a limit: `working` from before it stays. A later one: it has gone on.
+  const status = statusEntries[session.sessionId];
+  const goneOn = !!stop && status?.status === 'working' && Number(status.timestamp) * 1000 > stop.at + 1000;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>
@@ -154,7 +157,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           expired
         </span>
       )}
-      {stop && <StopBadge stop={stop} />}
+      {stop && !goneOn && <StopBadge stop={stop} />}
       {/* A member whose /loop stopped. Not on a running
           one: whether its loop is alive is its own to say. */}
       {checklist?.tickableIds.has(session.sessionId) && stoppedLoops[session.sessionId] && (
