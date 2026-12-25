@@ -146,7 +146,10 @@ export const readUsage = (
   for (const name of names) {
     const file = path.join(dir, name);
     try {
-      const mtime = fs.statSync(file).mtimeMs;
+      const stat = fs.statSync(file);
+      // Reading a named pipe would wait for ever.
+      if (!stat.isFile()) continue;
+      const mtime = stat.mtimeMs;
       if (now - mtime > KEEP_MS) continue;
       const said = parseUsageFile(JSON.parse(fs.readFileSync(file, 'utf-8')));
       if (!said) {

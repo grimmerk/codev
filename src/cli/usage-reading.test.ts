@@ -86,6 +86,8 @@ describe('readUsage', () => {
     put('home.json', own(42, NOW));
     put('half.json', '{"version":1,"at"');
     put('other.json', { hello: 1 });
+    // No regular file is opened: a named pipe would never end.
+    fs.mkdirSync(path.join(dir, 'folder.json'));
     const { readings, warnings } = read();
     expect(readings).toHaveLength(1);
     expect(warnings.sort()).toEqual([

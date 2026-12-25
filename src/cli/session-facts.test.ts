@@ -155,6 +155,12 @@ describe('testRunner', () => {
     ['cat vitest.config.ts', ''],
     ['yarn build', ''],
     ['npm install -D vitest', ''],
+    ['npm view vitest version', ''],
+    ['yarn --cwd app add jest', ''],
+    // A word like that in what is run, or behind the runner, is the name of a test.
+    ['npx vitest run src/away-view/away-view.test.ts', 'vitest'],
+    ['npx vitest run view --reporter=dot', 'vitest'],
+    ['./add-env.sh pytest -k info', 'pytest'],
     ["cat > note.md <<'EOF'\nrun npm test first\nEOF", ''],
     ["python3 - <<EOF | npx vitest run\nx\nEOF", 'vitest'],
   ])('%s → %s', (command, runner) => expect(testRunner(command)).toBe(runner));
