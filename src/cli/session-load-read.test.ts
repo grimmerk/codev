@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+
+import { createLoadReader, LoadDeps } from './session-load-read';
+import type { Registration } from './session-self';
+
+const S1 = '11111111-aaaa-4aaa-8aaa-000000000001';
+const START = 'Tue Nov  3 07:06:18 2026';
+const line = (pid: number, ppid: number, mb: number, time: string, comm: string) => `${pid} ${ppid} ${mb * 1024} ${time} ${START} ${comm}`;
+const registration = (over: Partial<Registration> = {}) =>
+  ({ pid: 100, sessionId: S1, entrypoint: 'cli', procStart: START, accountLabel: 'main', ...over } as Registration);
+
+const setup = (listings: string[][], over: Partial<LoadDeps> = {}) => {
+  let clock = 0;
+  const calls: string[][] = [];
+  const read = createLoadReader({
+    ps: async (args) => {
+      calls.push(args);
+      if (args[0] === '-axo') return (listings.length > 1 ? listings.shift()! : listings[0]).join('\n');
+      return args[0] === 'eww'
+        ? ` 300 node /p/server.js SECRET=x CLAUDE_CODE_SESSION_ID=${S1}\n`
+        : ' 300 node /p/node_modules/.bin/vite --token secret\n';
+    },
+    registrations: () => [registration()],
+    clock: () => clock,
+    wait: async (ms) => {
+      clock += ms;
+    },
+    ...over,
+  });
+  return { read, calls, pass: (ms: number) => { clock += ms; } };
+};
+const LISTING = [line(100, 1, 200, '0:10.00', 'claude'), line(300, 1, 90, '0:01.00', 'node')];
+const LATER = [line(100, 1, 200, '0:10.10', 'claude'), line(300, 1, 90, '0:04.00', 'node')];
+
+describe('createLoadReader', () => {
+  it('two listings the first time, then one per reading; what is known of a process is not asked again', async () => {
+    const { read, calls, pass } = setup([LISTING, LATER]);
+    const first = await read();
+    expect(first.seconds).toBe(1.5);
+    expect(first.sessions[0]).toMatchObject({ sessionId: S1, processes: 2, adopted: 1 });
+    expect(first.sessions[0].programs[0]).toMatchObject({ name: 'vite', cpu: 200 });
+    expect(calls.map((c) => c[0])).toEqual(['-axo', '-axo', 'eww', '-o']);
+    pass(5000);
+    const second = await read();
+    expect(second.seconds).toBe(5);
+    expect(second.sessions[0].programs[0]).toMatchObject({ processes: 1, cpu: 0 });
+    expect(calls).toHaveLength(5);
+  });
+
+  it('nothing of an environment or an argument comes back', async () => {
+    const { read } = setup([LISTING, LATER]);
+    const r = await read();
+    expect(JSON.stringify({ ...r, registrations: [...r.registrations] })).not.toMatch(/SECRET|secret|token/);
+  });
+
+  it('after a pause it takes two again: an average over an hour is not now', async () => {
+    const { read, calls, pass } = setup([LISTING, LATER]);
+    await read();
+    pass(3_600_000);
+    expect((await read()).seconds).toBe(1.5);
+    expect(calls.filter((c) => c[0] === '-axo')).toHaveLength(4);
+  });
+
+  it('a registration counts only for the process that wrote it, and a one-shot run is no session', async () => {
+    const other = setup([LISTING], { registrations: () => [registration({ procStart: 'Mon Nov  2 01:00:00 2026' })] });
+    expect((await other.read()).sessions).toEqual([]);
+    const oneShot = setup([LISTING], { registrations: () => [registration({ entrypoint: 'sdk-cli' })] });
+    expect((await oneShot.read()).sessions).toEqual([]);
+  });
+
+  it('a listing that failed is an error, never "nothing runs"', async () => {
+    await expect(setup([[]]).read()).rejects.toThrow('ps listed no processes');
+    await expect(setup([LISTING], { ps: () => Promise.reject(new Error('stopped')) }).read()).rejects.toThrow('stopped');
+  });
+
+  it('when only the second question fails, the figures stay and the process is not in a session', async () => {
+    let listed = 0;
+    const { read } = setup([LISTING], {
+      ps: async (args) => {
+        if (args[0] !== '-axo') throw new Error('stopped');
+        return (listed++ ? LATER : LISTING).join('\n');
+      },
+    });
+    const r = await read();
+    expect(r.sessions[0]).toMatchObject({ processes: 1 });
+    expect(r.rest).toMatchObject({ processes: 1 });
+  });
+});

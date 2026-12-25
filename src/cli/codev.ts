@@ -28,8 +28,9 @@ declare const CODEV_CLI_VERSION: string | undefined;
 export const OVERVIEW = `codev — find, read and resume Claude Code sessions; manage accounts
 
 Usage:
-  codev session <command> …   list · show · view · self · resume · send ·
-                              scheduled · threads · mcp · suggest · help
+  codev session <command> …   list · show · view · self · resume · load ·
+                              send · scheduled · threads · mcp · suggest ·
+                              help
                               (codev session help for the details)
   codev account <command> …   list · add · default · remove · rename · share ·
                               unshare · share-memory · sync-settings ·
