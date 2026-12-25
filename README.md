@@ -257,6 +257,8 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | Command | What it does |
 | --- | --- |
 | `codev session list [--path <dir>] [--account <name>] [--live \| --not-live] [--all \| --limit N]` | Sessions, newest first. Without `--path` or `--live`: the newest 30, unless `--all` or `--limit N`. With either: **every** matching session, unless `--limit N`. `--path .` = sessions whose project is this directory. `--live` = only the sessions running now; `--not-live` = the rest |
+| `codev session start --name <name> --worktree <topic> (--brief <file> \| --prompt <text>) …` | Start a **background session that can work at once**: its own git worktree off the freshly fetched default branch, `node_modules` in place, under the right account. See [below](#start-a-session-that-can-work-at-once) |
+| `codev session finish <name \| id \| worktree folder>` / `--list` | What is left of a session's work, and its worktree removed when nothing would be lost; `--list` says it for every worktree of this repository |
 | `codev session show <title \| id>` | Title, full id, account, project path, transcript path and resume command of **every** matching session; with [memsaga](https://github.com/grimmerk/memsaga) set up, also how many commits it made for each (`memoryChanges`) |
 | `codev session view <title \| id> [--last N]` | The last N things the user and the assistant said (default 10; text only — no tool calls, tool results or thinking). After the last reply of a turn, how long it took and when it was done (`turnEnd`); while a turn runs, since when and its newest step (`working`) |
 | `codev session search <words> [--limit N]` | Sessions whose transcripts **said** these words (user and assistant text, every account), best match first, with snippets — the `text:` search of the Sessions tab. Every word must occur; `"quoted words"` must be adjacent. Refreshes the index first when its last update is over 5 minutes old (for at most 20 s) |
@@ -343,6 +345,44 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 | Projects tab: `⌥⌘+Enter` | Pick the account for a new session (`⌘+Enter` stays instant, under the global default). Account override applies to external terminals (iTerm2, Terminal.app, Ghostty, cmux — **cmux included**, since CodeV launches with an explicit `CLAUDE_CONFIG_DIR` and never goes through the shell dispatcher, which is what cmux's own `claude` wrapper replaces ([#161](https://github.com/grimmerk/codev/issues/161))); VS Code ([#121](https://github.com/grimmerk/codev/issues/121)) and the embedded Term tab ignore it |
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
+
+### Start a session that can work at once
+
+`claude --bg --worktree <name>` starts a background session in a worktree of its own, but without the project's dependencies, from the default branch, `HEAD` or a pull request only, and it reports success even when the session never comes up. `codev session start` does the whole job:
+
+```sh
+codev session start --name "invoice export" --worktree invoice-export \
+  --brief ~/briefs/invoice-export.md --permission-mode auto --dry-run --pretty
+```
+
+`--dry-run` shows each step and what stands in the way; without it:
+
+1. A new worktree beside the repository, `<repository>-invoice-export`, on a new branch `invoice-export` from the default branch as the remote has it now (`--from <ref>` begins elsewhere, `--branch` names the branch).
+2. The files your `.worktreeinclude` names are copied: Claude Code's own convention for files that git ignores, such as `.env.local`.
+3. `node_modules` is cloned from a checkout of the same repository that has exactly the same dependencies installed: seconds, and no disk space on APFS. When no checkout fits, the package manager's own frozen install runs (through [matchapack](https://github.com/grimmerk/matchapack) if you have it). `--deps none` skips this.
+4. `claude --bg` starts there, under `--account`, with your `--model`, `--effort` and `--permission-mode`. The first prompt tells the session to read the brief.
+5. It waits until the session is really up, and prints its id, how to message it, how to open it and how to finish it.
+
+A name that is in use is refused: no twin session starts. When a step fails, the worktree and the branch are taken back.
+
+**Trust.** Claude Code asks once per repository and account whether you trust it, since a trusted repository may run commands on your computer (hooks, MCP servers, allow rules). A background session has nobody who could answer, so `start` refuses a repository you have not trusted yet. Run `claude` there once, or add `--trust` to say yes in that call. New worktrees of a trusted repository need nothing.
+
+**When it is done:**
+
+```sh
+codev session finish "invoice export" --pretty
+codev session finish --list --pretty      # every worktree of this repository
+```
+
+It names what is left: files not committed, commits no remote has, ignored files that exist only there (a changed `.env`), an open pull request, a question that waits for you, a loop between two turns, and more. With nothing left it stops the session and removes the worktree. Otherwise it touches nothing and gives you a token; `--yes <token>` removes the worktree although this is left, and only while nothing has changed since. Name a build folder once, and it is not asked about again: `git config --add codev.madeagain cli-dist/`. The branch and the conversation always stay, and the answer has the command that opens the conversation again. It works for sessions and worktrees you made in another way too.
+
+**Let Claude Code or Codex use it.** One line for your `CLAUDE.md` or `AGENTS.md`:
+
+```
+To hand work to a new session, use `codev session start` (see --help) with a brief file, and `codev session finish <name>` when its pull request is merged. Never pass --trust or --yes without my word.
+```
+
+Design and measurements: [`docs/session-start-design.md`](docs/session-start-design.md).
 
 ### Codex accounts
 
