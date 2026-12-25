@@ -528,8 +528,8 @@ export const SessionsTab = ({
       <div style={{ padding: '0 16px 2px', fontSize: FONT.xs, color: HINT_TEXT_COLOR }}>
         Saves the running sessions (both accounts, background ones too) as a list under Sessions → 🗂 →
         Auto backups, a minute after the set changes, every 15 minutes and when CodeV quits. An unchanged set
-        is not saved again; the newest 10 are kept. Open one to reopen what was running after a crash or a
-        reboot; "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
+        is not saved again; the newest 10 are kept. After a restart of the Mac, a line above the list offers
+        to reopen what was running before it; after a crash, open one here. "keep" turns it into a saved list. Backups are kept in their own file, so an older CodeV build
         still edits your saved lists.
       </div>
     </div>
