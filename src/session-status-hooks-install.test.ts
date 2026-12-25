@@ -406,6 +406,17 @@ describe('cleanupStaleStatuses', () => {
     expect(fs.readdirSync(dir).sort()).toEqual(['.s2.456.tmp', '.vs-s3', 's3.json']);
   });
 
+  it('keeps a status written after the look that did not find its session', () => {
+    const dir = path.join(home, '.claude', 'codev-status');
+    fs.mkdirSync(dir, { recursive: true });
+    const lookedAt = Date.now() - 20_000;
+    fs.writeFileSync(path.join(dir, 'ended.json'), '{}');
+    fs.utimesSync(path.join(dir, 'ended.json'), lookedAt / 1000 - 5, lookedAt / 1000 - 5);
+    fs.writeFileSync(path.join(dir, 'just-begun.json'), '{}');
+    cleanupStaleStatuses(new Set(), dir, lookedAt);
+    expect(fs.readdirSync(dir)).toEqual(['just-begun.json']);
+  });
+
   it('deletes nothing through a symlinked status directory', () => {
     const elsewhere = path.join(home, 'elsewhere');
     const dir = path.join(home, '.claude', 'codev-status');

@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 
@@ -236,6 +237,9 @@ describe('codevMcpSpec', () => {
     expect(codexMcpStatus(footer)).toMatchObject({ claudeNotes: false, footer: true });
     // Codex does not hand these on, so a test instance or another folder must be in the command.
     const elsewhere = codevMcpSpec({ ...at, footer: true, storeEnv: { CODEV_INSTANCE: 'test', CODEV_USAGE_DIR: '/u' } })!;
+    // The server runs in each thread's folder, so not "./usage" of here.
+    const relative = codevMcpSpec({ ...at, footer: true, storeEnv: { CODEV_USAGE_DIR: 'usage' } })!;
+    expect(relative.args).toContain(`CODEV_USAGE_DIR=${path.resolve('usage')}`);
     expect(elsewhere.args.slice(2, 5)).toEqual(['CODEV_FOOTER=1', 'CODEV_INSTANCE=test', 'CODEV_USAGE_DIR=/u']);
     expect(codevMcpSpec({ ...at, storeEnv: { CODEV_INSTANCE: 'test' } })!.args.join()).not.toContain('CODEV_INSTANCE');
     // Installed again without it: off.

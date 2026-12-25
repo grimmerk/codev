@@ -89,10 +89,11 @@ export interface EngineNews {
   modelAsked?: true;
 }
 
-/** The record of a `/model` typed in the session, whatever was chosen then. */
+/** The record of a `/model` typed in the session, whatever was chosen then: a message, or a `system` record that holds the text itself. */
 export const asksModel = (record: unknown): boolean => {
-  const r = record as { type?: unknown; message?: { content?: unknown } } | null;
-  return r?.type === 'user' && typeof r.message?.content === 'string' && r.message.content.includes('<command-name>/model<');
+  const r = record as { type?: unknown; subtype?: unknown; content?: unknown; message?: { content?: unknown } } | null;
+  const text = r?.type === 'user' ? r.message?.content : r?.type === 'system' && r.subtype === 'local_command' ? r.content : null;
+  return typeof text === 'string' && text.includes('<command-name>/model<');
 };
 
 const withoutCache = ({ cacheUntil: _until, coldFrom: _from, ...engine }: ReplyEngine): ReplyEngine => engine;

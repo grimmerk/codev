@@ -31,7 +31,8 @@ describe('gitRemotes', () => {
       ['aaa', 'https://github.com/someone/fork'],
       ['origin', 'git@github.com:acme/service.git'],
     ]);
-    expect(gitRemotes(d)).toEqual([
+    // The limit is not what this is about.
+    expect(gitRemotes(d, 30_000)).toEqual([
       'git@github.com:acme/service.git',
       'https://github.com/someone/fork',
     ]);
@@ -41,7 +42,7 @@ describe('gitRemotes', () => {
     const saved = process.env.GIT_DIR;
     process.env.GIT_DIR = path.join(other, '.git');
     try {
-      expect(gitRemotes(d)[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(d, 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (saved === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = saved;
@@ -51,7 +52,7 @@ describe('gitRemotes', () => {
     const savedC = process.env.GIT_CEILING_DIRECTORIES;
     process.env.GIT_CEILING_DIRECTORIES = d;
     try {
-      expect(gitRemotes(path.join(d, 'sub'))[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(path.join(d, 'sub'), 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (savedC === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
       else process.env.GIT_CEILING_DIRECTORIES = savedC;
@@ -65,6 +66,7 @@ describe('gitRemotes', () => {
     const inside = tmp();
     fs.mkdirSync(path.join(inside, '.git', 'objects'), { recursive: true });
     fs.writeFileSync(path.join(inside, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(inside, '.git', 'config'), '');
     const outside = tmp();
     const saved = process.env.PATH;
     process.env.PATH = bin;
@@ -87,6 +89,10 @@ describe('gitRemotes', () => {
       fakeGit('exec /bin/sleep 20');
       expect(gitRemotes(inside, 200)).toEqual(['git@example.com:acme/shop.git']);
       expect(warn).toHaveBeenCalledTimes(1);
+      // Another repository there now, or another address: what git said is not about it.
+      fs.writeFileSync(path.join(inside, '.git', 'config'), '[remote "origin"]\n\turl = git@example.com:someone/notes.git\n');
+      expect(gitRemotes(inside, 200)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(2);
       warn.mockRestore();
       fakeGit('exit 0');
       expect(readGitRemotes(inside, 30_000)).toEqual({ urls: [], answered: true });

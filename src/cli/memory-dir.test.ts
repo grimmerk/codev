@@ -134,6 +134,13 @@ describe('repositoryRootByFiles: what git says, without git', () => {
     ];
     for (const cwd of cases) expect(repositoryRootByFiles(cwd), `cwd=${cwd}`).toBeUndefined();
   }, 30_000);
+
+  it('does not wait for a named pipe', () => {
+    const pipes = path.join(repo, 'pipes');
+    fs.mkdirSync(path.join(pipes, 'objects'), { recursive: true });
+    execFileSync('mkfifo', [path.join(pipes, 'HEAD')]);
+    expect(repositoryRootByFiles(pipes)).toBe(repo);
+  });
 });
 
 describe('the shell helper agrees with the TypeScript rule', () => {

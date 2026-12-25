@@ -302,6 +302,8 @@ describe('readTranscriptPage / readTranscriptTail', () => {
       const asked = write('m.jsonl', [reply, userText('<command-name>/model</command-name>')]);
       expect(read(asked).modelAsked).toBe(true);
       expect(read(write('m2.jsonl', [userText('<command-name>/model</command-name>'), reply])).modelAsked).toBeUndefined();
+      const local = { type: 'system', subtype: 'local_command', content: '<command-name>/model</command-name>', uuid: 'lc', timestamp: '2026-12-25T01:00:00.000Z' };
+      expect(read(write('m3.jsonl', [reply, JSON.stringify(local)])).modelAsked).toBe(true);
     }
   });
 
