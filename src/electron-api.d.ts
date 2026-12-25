@@ -341,6 +341,8 @@ interface IElectronAPI {
   /** Turn an auto backup into a manual list (out of rotation). */
   keepSessionList: (id: string) => Promise<{ ok: boolean; error?: string; lists?: { lists: SessionListRecord[] } }>;
   getSessionAutoBackupEnabled: () => Promise<boolean>;
+  /** When this Mac started, epoch ms (src/before-restart). */
+  getBootTime: () => Promise<number>;
   setSessionAutoBackupEnabled: (enabled: boolean) => Promise<boolean>;
 
   // Live claude processes (issue #94)

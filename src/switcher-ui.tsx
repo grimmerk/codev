@@ -65,6 +65,8 @@ import { AwayHeader, AwayHeading } from './away-view/AwayHeader';
 import { AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
 import { awayEmptyMessage, useAwayView } from './away-view/use-away-view';
 import { usePullStates } from './pull-state/use-pull-states';
+import { BeforeRestartNotice } from './before-restart/BeforeRestartNotice';
+import { useBeforeRestart } from './before-restart/use-before-restart';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
@@ -1158,6 +1160,13 @@ function SwitcherApp() {
     setListsExpanded,
   });
 
+  // After a restart of the Mac: what ran before it (src/before-restart).
+  const beforeRestart = useBeforeRestart(() => window.electronAPI.getBootTime(), {
+    lists: autoLists,
+    running: liveReport ? liveSessionIds() : null,
+    expired: expiredSessions,
+  });
+
   useSessionListsSync({
     listsPushSeenRef,
     setListsStoreProblem,
@@ -1725,6 +1734,18 @@ function SwitcherApp() {
             pinsUndo={pinsUndo}
             undoUnpinAll={undoUnpinAll}
           />
+          {beforeRestart.offer && !listViewActive && !isSearchingSessions && (
+            <BeforeRestartNotice
+              offer={beforeRestart.offer}
+              // The list comes up as well: its rows turn green one by one, and it says what could not be opened.
+              reopen={() => {
+                openList(beforeRestart.offer.list.id);
+                void openListMembers(beforeRestart.offer.missing, []);
+              }}
+              look={() => openList(beforeRestart.offer.list.id)}
+              dismiss={beforeRestart.dismiss}
+            />
+          )}
           {/* `contents` without the panel: this box is then not there at all.
               Always the same element, so the list keeps its scroll position
               when the panel comes and goes. */}

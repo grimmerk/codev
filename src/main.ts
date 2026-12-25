@@ -103,6 +103,7 @@ import {
   type AutoBackupReason,
   type AutoLists,
 } from './session-auto-backup';
+import { listBeforeRestart } from './before-restart/before-restart';
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
 import { createRegistrationReader } from './answered-registrations';
@@ -3538,6 +3539,10 @@ ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
 
 // --- Auto backups of the running sessions (session-auto-backup.ts) ---
 
+/** When this Mac started, epoch ms; good to a second or two. */
+const bootTime = (): number => Date.now() - os.uptime() * 1000;
+ipcMain.handle('get-boot-time', () => bootTime());
+
 // Read once at startup and on every toggle, so the scheduler's checks stay
 // synchronous (the quit write cannot await the settings store).
 let autoBackupEnabled = false;
@@ -3568,9 +3573,11 @@ const saveAutoBackup = (members: SessionListMember[], reason: AutoBackupReason):
   // which would wake every window's store watcher every 15 minutes.
   const current = readAutoListsResult();
   if (current.known && !withAutoBackup(current.value, list).saved) return;
+  // Reopening what ran before a restart changes the set again and again: that backup must not rotate out meanwhile.
+  const offered = listBeforeRestart(current.value.lists, bootTime(), now.getTime())?.id;
   let saved = false;
   const res = mutateAutoLists((prev) => {
-    const r = withAutoBackup(prev, list);
+    const r = withAutoBackup(prev, list, undefined, offered);
     saved = r.saved;
     return r.lists;
   });
