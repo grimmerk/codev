@@ -26,14 +26,16 @@ Status: `codev session load`, and `stats` in the live view of the Sessions tab. 
 | 3 | Its parent has ended, and its own environment names a session (`CLAUDE_CODE_SESSION_ID`) | Claude Code sets the variable for what it starts, and children inherit it |
 | 4 | Else it is *not in a session* | – |
 
-When rule 3 names a session that does not run, the process is **left behind**: a server or a browser that outlived the session that started it. These are listed on their own, with pids. The session can also still run under a new id (`/branch`, `/clear`), so the texts say "closed, or got a new id".
+When rule 3 names a session that does not run, the process is **left behind**: a server or a browser that outlived the session that started it. These are listed on their own, with pids. The texts say that the session "does not run now", and the tooltip that it may have got a new id (`/branch`, `/clear`).
 
 Details that matter:
 
 - macOS does not show the environment of its own programs (`/bin/bash`, `lockf`, `sleep`), so an orphaned shell stays *not in a session*, but the `node` it started is found. That is why everything below an orphan is asked and not only its top.
-- Below an app (`….app/`) nothing is asked: what runs in a terminal app's tabs is the person's own work.
+- **`open` gives its environment to the app it opens** (tried with a throwaway app: parent 1, and the variable is there). So a browser or a terminal that a session happened to open would count as that session's, with every tab in it. An installed app (`/Applications`, `/System/Applications`, `~/Applications`) therefore never belongs to a session, unless its command line shows that a program drives it (`--headless`, `--remote-debugging-…`, `--user-data-dir`). An app elsewhere, such as a test browser in a cache folder, goes by its environment.
+- Below an app nothing is asked: what runs in a terminal app's tabs is the person's own work.
+- A `tmux` server that a session started counts as the session's, with everything in it, also when the person uses it later.
 - Claude Code's background service (a `claude` without a parent) is not asked. It serves many sessions, so whichever started it says nothing.
-- One-shot runs (`claude -p`, the Agent SDK) are not sessions here, as in the rest of CodeV. They count for the session that started them.
+- One-shot runs (`claude -p`, the Agent SDK) are not sessions here, as in the rest of CodeV. They count for the session that started them, and so does what they left, as long as they run.
 
 ## 3. CPU and memory
 
@@ -41,7 +43,7 @@ Details that matter:
 
 **Memory** is the sum of resident sizes. Pages that several processes share are counted once for each, so a browser's sum is higher than what it really takes. macOS has a truer figure (`vmmap`, the "physical footprint"), but it takes seconds per process.
 
-**Names.** `programName` shows an app's helpers as the app and an interpreter as what it runs: `vitest`, `tsc`, `make-build.sh`. Only the script's name is taken from a command line, never its arguments; from an environment only the session id. Neither text is kept, logged or returned.
+**Names.** `programName` shows an app's helpers as the app and an interpreter as what it runs: `vitest`, `tsc`, `make-build.sh`. Only the script's name is taken from a command line, never its arguments; where a command line names no script (`sh -s`, `-c`, `--eval`), none is shown, since the next word could be a secret. From an environment only the session id is taken. Neither text is kept, logged or returned.
 
 ## 4. What a look costs
 
@@ -53,9 +55,9 @@ Measured 2026-12-25 with about 1,000 processes, 10 cores, load average 72 to 158
 | With command lines instead of names | 0.10 s | 0.35 s |
 | Only this user's processes | 0.09 s | 0.55 s |
 
-So one look is a tenth of a second of CPU. The first needs two listings, 1.5 s apart. A view that stays open pays for one listing each time. Command lines and environments are asked only for processes not seen before, and only for interpreters that use at least 2% of a core or 50 MB: a `ps -p` costs more than the whole listing.
+The first look needs two listings, 1.5 s apart; a view that stays open pays for one each time. Command lines and environments are asked with `ps -p`, which costs as much as the whole listing whatever the number of pids. So they are asked only once per program, and only for what weighs something: 2% of a core or 30 MB, for environments together with everything below it. A look therefore takes 0.1 s of CPU when nothing new of weight has started, and up to 0.3 s when something has.
 
-**Nothing runs while nobody looks.** In the app a look is taken every 5 s, only while the live view with `stats` is on screen; about 2% of one core. When a look takes long the Mac is busy, and the pause grows to seven times its length, at most 30 s.
+**Nothing runs while nobody looks.** In the app a look is taken every 5 s, only while the live view with `stats` is on screen: 2 to 6% of one core. Where `ps` is slow the Mac is busy, and the pause grows to seven times what `ps` took, at most 30 s. Measured at a load of 50 to 70: `ps` took 0.3 to 2 s per look, and the looks came every 6 to 16 s.
 
 ## 5. In the Sessions tab
 
@@ -63,8 +65,8 @@ So one look is a tenth of a second of CPU. The first needs two listings, 1.5 s a
 
 - Each row has `243% · 2.9 GB · 3h`: CPU, memory and uptime. From one whole core on the CPU is in the warning colour. The tooltip lists the programs, heaviest first.
 - A line above the rows has the sum of all sessions, everything else, the load average, and the heaviest session by name when it uses more than one core; a click goes to its row.
-- What closed sessions left running, when it is at least 5% of a core or 50 MB, with its pids in the tooltip.
-- *heaviest first* sorts the rows. **The order is taken once and then stays** while the figures change; *sort again*, or the window coming back, takes a new one. Rows that move by themselves would put another session under the key that is about to be pressed. The selected row keeps its session when the order changes.
+- What sessions that do not run now left behind, when it is at least 5% of a core or 50 MB, with its pids in the tooltip. A line that was shown stays while the view is open, because one that comes and goes would move every row.
+- *heaviest first* sorts the rows, in one list without project groups. A search keeps its own order, because its first row is the best match and `↩` opens it. **The order is taken once and then stays** while the figures change; *sort again*, or the window coming back, takes a new one. Rows that move by themselves would put another session under the key that is about to be pressed. The selected row keeps its session when the order changes.
 
 ## 6. Not done, and known limits
 

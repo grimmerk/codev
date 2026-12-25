@@ -737,6 +737,8 @@ function SwitcherApp() {
     () => window.electronAPI.sessionLoad(),
     mode === 'sessions' && liveOnly && liveStats && !viewingListId && !waitingView.active,
   );
+  // A search has its own order: its first row is the best match, and Enter opens it.
+  const loadOrder = isSearchingSessions ? null : sessionLoad.order;
   const steppedOnRef = useRef(false);
   const putWaitingAway = (item: WaitingItem, on: boolean) => {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
@@ -828,10 +830,10 @@ function SwitcherApp() {
     waitingRows: waitingShown,
     extraListSessions: extraScopeSessions,
     // By load there is one list: the heaviest is on top whatever its project.
-    groupByProject: groupByProject && !sessionLoad.order,
+    groupByProject: groupByProject && !loadOrder,
     collapsedProjects,
   });
-  const displayedSessions = orderRows(rowsByTime, sessionLoad.order, (s) => (s.__live || liveBySession[s.sessionId])?.pid);
+  const displayedSessions = orderRows(rowsByTime, loadOrder, (s) => (s.__live || liveBySession[s.sessionId])?.pid);
   const {
     checklist,
     loopsToRestart,
@@ -872,7 +874,7 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${sessionLoad.order?.join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${loadOrder?.join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -1649,8 +1651,12 @@ function SwitcherApp() {
             <SessionScopeChips
               searchHelpOpen={searchHelpOpen}
               setSearchHelpOpen={setSearchHelpOpen}
-              groupByProject={groupByProject}
-              toggleGroupByProject={toggleGroupByProject}
+              // One list by load has no groups: the chip says so, and brings them back.
+              groupByProject={groupByProject && !loadOrder}
+              toggleGroupByProject={() => {
+                if (loadOrder) sessionLoad.setHeaviestFirst(false);
+                if (!loadOrder || !groupByProject) toggleGroupByProject();
+              }}
               liveOnlyActive={liveOnlyActive}
               liveReport={liveReport}
               memorySummary={memorySummary}
@@ -1704,11 +1710,14 @@ function SwitcherApp() {
             {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
             {sessionLoad.looking && liveOnlyActive && (
               <LoadHeader
-                load={sessionLoad}
+                load={{ ...sessionLoad, order: loadOrder }}
                 titleOf={(id) => customTitles[id] || allSessions.find((s) => s.sessionId === id)?.projectName || id.slice(0, 8)}
                 onShow={(pid) => {
                   const index = displayedSessions.findIndex((s) => (s.__live || liveBySession[s.sessionId])?.pid === pid);
-                  if (index < 0) return;
+                  if (index < 0) {
+                    flashBanner('That session is not in the list now — clear the search, or unfold its project');
+                    return;
+                  }
                   keyboardIndexRef.current = index;
                   setSelectedSessionIndex(index);
                   revealRow(index);

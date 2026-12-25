@@ -173,9 +173,9 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
   // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
   // mouseenter Chromium fires on the row that slides under a still pointer.
   const selectedIdRef = useRef<string | null>(null);
-  /** In "Waiting for you" two accounts can have a session with one id. */
+  /** In "Waiting for you" two accounts can have a session with one id; in the live scope two processes can. */
   const identityOf = (s: ListViewSession | undefined): string | null =>
-    s?.__waiting ? `${s.accountLabel ?? ''}/${s.sessionId}` : s?.sessionId ?? null;
+    s?.__waiting ? `${s.accountLabel ?? ''}/${s.sessionId}` : s?.__liveExtra ? `${s.__live?.pid}/${s.sessionId}` : s?.sessionId ?? null;
   /** The index that id was read at: another one now is a choice, not a move. */
   const selectedAtRef = useRef(-1);
   const firstWaitingKeyRef = useRef(true);

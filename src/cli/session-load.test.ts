@@ -11,6 +11,7 @@ import {
   programName,
   scriptName,
   sessionInEnvironment,
+  weightyPids,
 } from './session-load';
 
 // `TZ=UTC LC_ALL=C ps -axo pid=,ppid=,rss=,time=,lstart=,comm=` on macOS; names and ids invented.
@@ -47,6 +48,8 @@ describe('names', () => {
     expect(programName('node (vitest 3)')).toBe('vitest');
     expect(programName('claude bg-spare')).toBe('claude');
     expect(programName('-/bin/zsh')).toBe('zsh');
+    // An app by the name of its folder only.
+    expect(programName('/opt/py/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python', 'train')).toBe('train');
   });
 
   it('an interpreter is what it runs, and never its arguments', () => {
@@ -58,6 +61,11 @@ describe('names', () => {
     expect(scriptName('/bin/zsh -c export KEY=secret; run')).toBeNull();
     expect(scriptName('node -e secret()')).toBeNull();
     expect(scriptName('-zsh')).toBeNull();
+    // Arguments of a script that comes on stdin; code in the option itself.
+    for (const c of ['sh -s - --token SECRET', 'bash -s -- --key SECRET', 'node --eval=f("x", SECRET)', 'python3 - SECRET', 'perl -e1 SECRET'])
+      expect(scriptName(c), c).toBeNull();
+    expect(scriptName('bash -o pipefail -c run SECRET')).toBeNull();
+    expect(scriptName('bun run dev')).toBe('dev');
     expect(programName('node', 'vitest')).toBe('vitest');
     expect(programName('git', 'vitest')).toBe('git');
     expect(programName('node', null)).toBe('node');
@@ -87,6 +95,8 @@ describe('whose a process is', () => {
     // The background service of Claude Code: whoever started it says nothing.
     line(700, 1, 60, '0:07.00', '/Users/me/.local/bin/claude'),
     line(701, 700, 60, '0:07.00', 'claude bg-spare'),
+    // A session whose terminal is gone is not asked whose it is.
+    line(800, 1, 60, '0:07.00', 'node'),
   );
   const env: Record<number, string> = { 300: S1, 401: GONE, 60: S2, 700: S2 };
   const owners = ownersOf(t, ROOTS, (pid) => env[pid] ?? null);
@@ -110,7 +120,7 @@ describe('whose a process is', () => {
   });
 
   it('asks only those that can say it: no system programs, no service of Claude Code, nothing under a session or an app', () => {
-    expect(pidsToAsk(t, ROOTS).sort((a, b) => a - b)).toEqual([50, 300, 301, 400, 401, 402, 500]);
+    expect(pidsToAsk(t, [...ROOTS, { pid: 800, sessionId: GONE }]).sort((a, b) => a - b)).toEqual([50, 300, 301, 400, 401, 402, 500]);
     expect([700, 701].map(who)).toEqual([null, null]);
   });
 
@@ -120,10 +130,35 @@ describe('whose a process is', () => {
   });
 
   it('the environment: a whole id, as Claude Code writes it', () => {
-    expect(sessionInEnvironment(`node x.js A=1 CLAUDE_CODE_SESSION_ID=${S1} B=2`)).toBe(S1);
-    expect(sessionInEnvironment(`node x.js CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
-    expect(sessionInEnvironment('node x.js OTHER_CLAUDE_CODE_SESSION_ID=1 A=1')).toBeNull();
-    expect(sessionInEnvironment('node CLAUDE_CODE_SESSION_ID=../../x')).toBeNull();
+    const inNode = (text: string) => sessionInEnvironment('node', text);
+    expect(inNode(`node x.js A=1 CLAUDE_CODE_SESSION_ID=${S1} B=2`)).toBe(S1);
+    expect(inNode(`node x.js CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
+    expect(inNode('node x.js OTHER_CLAUDE_CODE_SESSION_ID=1 A=1')).toBeNull();
+    expect(inNode('node CLAUDE_CODE_SESSION_ID=../../x')).toBeNull();
+  });
+
+  it('an installed app that a session opened is the person’s, unless a program drives it', () => {
+    const says = (comm: string, args = '') => sessionInEnvironment(comm, `${comm}${args} A=1 CLAUDE_CODE_SESSION_ID=${S1}`);
+    // `open` gives its environment to the app it opens (tried with a throwaway app).
+    expect(says('/Applications/A Browser.app/Contents/MacOS/A Browser')).toBeNull();
+    expect(says('/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal')).toBeNull();
+    expect(says('/Users/me/Applications/Term.app/Contents/MacOS/term')).toBeNull();
+    expect(says('/Applications/A Browser.app/Contents/MacOS/A Browser', ' --headless --user-data-dir=/tmp/x')).toBe(S1);
+    expect(says('/Users/me/Library/Caches/pw/A Browser for Testing.app/Contents/MacOS/A Browser')).toBe(S1);
+  });
+
+  it('what a one-shot run left goes to the session above that run, while it goes on', () => {
+    const ONE = '44444444-aaaa-4aaa-8aaa-000000000004';
+    const run = { pid: 110, sessionId: ONE };
+    const lines = [line(100, 1, 300, '1:00.00', 'claude'), line(300, 1, 70, '0:03.00', 'node')];
+    const kind = (rows: string[], oneShots: typeof ROOTS) => {
+      const o = ownersOf(table(...rows), ROOTS, () => ONE, oneShots).get(300);
+      return !o ? null : 'left' in o ? 'left' : o.root.pid;
+    };
+    expect(kind([...lines, line(110, 100, 200, '0:09.00', 'claude')], [run])).toBe(100);
+    // Started by hand: it is nobody's, but not left behind either.
+    expect(kind([...lines, line(110, 1, 200, '0:09.00', 'claude')], [run])).toBeNull();
+    expect(kind(lines, [run])).toBe('left');
   });
 });
 
@@ -174,6 +209,12 @@ describe('composeLoad', () => {
 
   it('a session that has ended since is not listed', () => {
     expect(composeLoad(before, now, [{ pid: 4242, sessionId: S1 }], { sessionOfPid: () => null }).sessions).toEqual([]);
+  });
+
+  it('a tree of many small processes is worth a question', () => {
+    const small = Array.from({ length: 5 }, (_, i) => line(31 + i, 30, 8, '0:00.10', 'helper'));
+    const s = at(1000, line(30, 1, 4, '0:00.10', 'browser'), ...small, line(40, 1, 5, '0:00.10', 'node'));
+    expect([...weightyPids(s, { ...s, at: 3000 })]).toEqual([30]);
   });
 
   it('names only interpreters that weigh something', () => {

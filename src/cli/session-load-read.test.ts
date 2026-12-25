@@ -47,6 +47,38 @@ describe('createLoadReader', () => {
     expect(calls).toHaveLength(5);
   });
 
+  it('a process that becomes another program (exec) is asked again', async () => {
+    const shell = line(300, 1, 90, '0:01.00', '/bin/bash');
+    const { read, calls, pass } = setup([[LISTING[0], shell], [LISTING[0], shell], LATER], {});
+    const first = await read();
+    expect(first.sessions[0].processes).toBe(2);
+    const before = calls.length;
+    pass(5000);
+    await read();
+    expect(calls.slice(before).map((c) => c[0])).toEqual(['-axo', 'eww', '-o']);
+  });
+
+  it('small helpers cost no question of their own', async () => {
+    const { read, calls } = setup([[LISTING[0], line(300, 1, 5, '0:01.00', 'node')]]);
+    await read();
+    expect(calls.map((c) => c[0])).toEqual(['-axo', '-axo']);
+  });
+
+  it('says how long ps took, without the wait between the listings', async () => {
+    let clock = 0;
+    const { read } = setup([LISTING, LATER], {
+      clock: () => clock,
+      wait: async (ms) => { clock += ms; },
+      ps: async (args) => {
+        clock += 400;
+        return args[0] === '-axo' ? LISTING.join('\n') : '';
+      },
+    });
+    // Two listings, and the two questions side by side.
+    expect((await read()).busyMs).toBeLessThanOrEqual(1600);
+    expect((await read()).busyMs).toBeLessThan(1500);
+  });
+
   it('nothing of an environment or an argument comes back', async () => {
     const { read } = setup([LISTING, LATER]);
     const r = await read();

@@ -2,7 +2,7 @@
 import { CSSProperties, FC, ReactNode } from 'react';
 
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
-import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf, worthTelling } from './load-view';
+import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf } from './load-view';
 import type { SessionLoadState } from './use-session-load';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, fontSize: FONT.sm, cursor: 'pointer', textDecoration: 'underline' };
@@ -27,12 +27,13 @@ export const LoadHeader: FC<{
   const program = top && mainProgram(top);
   return (
     <div data-load-header style={{ padding: '4px 10px 5px', borderBottom: `1px solid ${LINE.default}`, fontSize: FONT.sm, color: TEXT.secondary, fontVariantNumeric: 'tabular-nums' }}>
-      <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', alignItems: 'baseline' }}>
+      {/* One line whatever is in it: the rows below must not move while it changes. */}
+      <div style={{ display: 'flex', gap: '12px', whiteSpace: 'nowrap', alignItems: 'baseline' }}>
         {!report || !all ? (
           <span>{load.error ? '' : 'Measuring for two seconds…'}</span>
         ) : (
           <>
-            <span data-tip="CPU and memory of every running session with all it started. 100% is one core. Read every few seconds while this is on screen; one reading takes about 0.1 s of CPU.">
+            <span data-tip="CPU and memory of every running session with all it started. 100% is one core. Read every few seconds while this is on screen; one reading takes 0.1 to 0.3 s of CPU.">
               Sessions <span style={{ color: TEXT.primary }}>{percent(all.cpu)} · {size(all.rssKb)}</span>
             </span>
             <span data-tip={restTip(report)}>
@@ -50,7 +51,7 @@ export const LoadHeader: FC<{
             )}
           </>
         )}
-        <span style={{ marginLeft: 'auto', display: 'flex', gap: '10px' }}>
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: '10px', flexShrink: 0 }}>
           {load.heaviestFirst && !!load.order && (
             <Button tip="The rows stay where they are while the figures change; this sorts them again" onClick={load.sortNow}>sort again</Button>
           )}
@@ -62,11 +63,11 @@ export const LoadHeader: FC<{
           </Button>
         </span>
       </div>
-      {report && worthTelling(report).slice(0, 3).map((l) => (
+      {load.leftBehind.slice(0, 3).map((l) => (
         <div key={l.sessionId} data-tip={leftTip(l)} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
           <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, flexShrink: 0 }}>left behind</span>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {`${l.programs[0].name}${l.processes > 1 ? ` and ${l.processes - 1} more` : ''} · ${percent(l.cpu)} · ${size(l.rssKb)} · started by “${titleOf(l.sessionId)}”, which is closed`}
+            {`${l.programs[0].name}${l.processes > 1 ? ` and ${l.processes - 1} more` : ''} · ${percent(l.cpu)} · ${size(l.rssKb)} · started by “${titleOf(l.sessionId)}”, which does not run now`}
           </span>
         </div>
       ))}

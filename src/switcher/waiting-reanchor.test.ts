@@ -10,6 +10,10 @@ describe('useWaitingReanchor', () => {
   /** `work:a` is a row of "Waiting for you" of that account. */
   const row = (r: string) => (r.includes(':') ? { sessionId: r.split(':')[1], accountLabel: r.split(':')[0], __waiting: {} } : { sessionId: r });
   const mount = async (rows: string[], index: number) => {
+    const m = await mountRows(rows.map(row), index);
+    return { ...m, set: (next: string[], at?: number) => m.set(next.map(row), at) };
+  };
+  const mountRows = async (rows: any[], index: number) => {
     const keyboardIndexRef = { current: index };
     const stepOnRef = { current: false };
     const moves: number[] = [];
@@ -18,16 +22,16 @@ describe('useWaitingReanchor', () => {
       (p: typeof props) =>
         useWaitingReanchor({
           suppressHoverSelection: () => undefined,
-          displayedSessions: p.rows.map(row),
+          displayedSessions: p.rows,
           selectedSessionIndex: p.index,
           keyboardIndexRef,
           setSelectedSessionIndex: (i) => moves.push(i as number),
-          waitingKey: p.rows.join(','),
+          waitingKey: JSON.stringify(p.rows),
           stepOnRef,
         }),
       props,
     );
-    const set = async (next: string[], at = props.index) => {
+    const set = async (next: any[], at = props.index) => {
       props = { rows: next, index: at };
       await h.rerender(props);
     };
@@ -68,6 +72,17 @@ describe('useWaitingReanchor', () => {
     await m.set(['b', 'a', 'c']);
     await m.set(['b', 'c']); // later, and for another reason
     expect(m.keyboardIndexRef.current).toBe(-1);
+  });
+
+  it('a second process of one session is a row of its own', async () => {
+    const first = { sessionId: 'a' };
+    const second = { sessionId: 'a', __liveExtra: true, __live: { pid: 7 } };
+    const m = await mountRows([first, second], 0);
+    await m.set([second, first]);
+    expect(m.moves).toEqual([1]);
+    const n = await mountRows([first, second], 1);
+    await n.set([second, first]);
+    expect(n.moves).toEqual([0]);
   });
 
   it('two accounts with one session id are two rows', async () => {

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SessionTreeLoad } from '../cli/session-load';
-import { LoadAnswer, nextReadIn } from './load-view';
+import { LoadAnswer, nextReadIn, READ_EVERY_MS, worthTelling } from './load-view';
 
 export const LOAD_ORDER_KEY = 'codev-live-load-order';
 
@@ -28,6 +28,8 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
    * put another session under the key that is about to be pressed.
    */
   const [order, setOrder] = useState<number[] | null>(null);
+  /** Sessions whose leavings are on screen. */
+  const told = useRef(new Set<string>());
   const wantOrder = useRef(true);
   const heaviestFirstRef = useRef(heaviestFirst);
   heaviestFirstRef.current = heaviestFirst;
@@ -41,11 +43,11 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
       clearTimeout(timer);
       if (busy || document.hidden) return; // looks again when it is seen
       busy = true;
-      const from = performance.now();
       const answer = await read().catch((): LoadAnswer => ({ ok: false, message: 'the request failed' }));
       busy = false;
       if (over) return;
       if (answer.ok === true) {
+        for (const l of worthTelling(answer.report)) told.current.add(l.sessionId);
         setReading(answer);
         setError(null);
         if (wantOrder.current && heaviestFirstRef.current) {
@@ -53,7 +55,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
           setOrder(answer.report.sessions.map((s) => s.pid));
         }
       } else setError(answer.message); // the last figures stay, marked as old
-      timer = setTimeout(look, nextReadIn(performance.now() - from));
+      timer = setTimeout(look, answer.ok === true ? nextReadIn(answer.busyMs) : READ_EVERY_MS * 2);
     };
     const onSeen = () => {
       if (document.hidden) return;
@@ -71,6 +73,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
       setError(null);
       setOrder(null);
       wantOrder.current = true;
+      told.current.clear();
     };
   }, [looking]);
 
@@ -85,6 +88,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
     reading,
     error,
     byPid,
+    leftBehind: reading ? worthTelling(reading.report, told.current) : [],
     heaviestFirst,
     /** pids, the heaviest first; null: the list's own order. */
     order: looking && heaviestFirst ? order : null,

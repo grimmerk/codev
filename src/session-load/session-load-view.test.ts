@@ -31,7 +31,7 @@ const report = (over: Partial<LoadReport> = {}): LoadReport => ({
   rest: { cpu: 80, rssKb: 9000 * MB, processes: 600, programs: [{ name: 'WindowServer', processes: 1, cpu: 60, rssKb: 90 * MB }] },
   ...over,
 });
-const answer = (r: LoadReport = report()): LoadAnswer => ({ ok: true, report: r, loadAverage: 41.3, cores: 10 });
+const answer = (r: LoadReport = report(), busyMs = 300): LoadAnswer => ({ ok: true, report: r, busyMs, loadAverage: 41.3, cores: 10 });
 
 describe('words and order', () => {
   it('the tooltip names what a session runs, without what weighs nothing', () => {
@@ -63,6 +63,8 @@ describe('words and order', () => {
   it('small helpers of closed sessions are not worth a line', () => {
     const left = (cpu: number, mb: number) => ({ cpu, rssKb: mb * MB, processes: 1, programs: [], sessionId: 'x', pids: [1] });
     expect(worthTelling(report({ leftBehind: [left(0, 1), left(0, 160), left(9, 1)] }))).toHaveLength(2);
+    // Told once, it stays: a line that comes and goes moves the rows.
+    expect(worthTelling(report({ leftBehind: [left(0, 1)] }), new Set(['x']))).toHaveLength(1);
   });
 });
 
@@ -78,7 +80,7 @@ describe('RowLoad', () => {
 
 describe('LoadHeader', () => {
   const state = (over: Partial<SessionLoadState> = {}): SessionLoadState => ({
-    looking: true, reading: answer() as SessionLoadState['reading'], error: null, byPid: null,
+    looking: true, reading: answer() as SessionLoadState['reading'], error: null, byPid: null, leftBehind: [],
     heaviestFirst: false, order: null, setHeaviestFirst: vi.fn(), sortNow: vi.fn(), ...over,
   });
   const header = (over: Partial<SessionLoadState> = {}, onShow = vi.fn()) =>
@@ -104,8 +106,8 @@ describe('LoadHeader', () => {
 
   it('what a closed session left, with its pids', () => {
     const leftBehind = [{ cpu: 0, rssKb: 160 * MB, processes: 10, programs: [{ name: 'A Browser', processes: 10, cpu: 0, rssKb: 160 * MB }], sessionId: 'gone', pids: [7, 8] }];
-    const node = header({ reading: answer(report({ leftBehind })) as SessionLoadState['reading'] });
-    expect(textOf(node)).toContain('A Browser and 9 more · 0% · 160 MB · started by “title of gone”, which is closed');
+    const node = header({ leftBehind });
+    expect(textOf(node)).toContain('A Browser and 9 more · 0% · 160 MB · started by “title of gone”, which does not run now');
     expect(elementsOf(node).some((e) => String(e.props['data-tip']).includes('pid 7 8'))).toBe(true);
   });
 
@@ -196,10 +198,31 @@ describe('useSessionLoad', () => {
     await h.run(() => vi.advanceTimersByTimeAsync(0));
     expect(h.current.order).toEqual([10, 20]);
     read.mockImplementation(async () => answer(report({ sessions: [session(20, 300), session(10, 5)] })));
+    await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
+    expect(h.current.order).toEqual([10, 20]);
     await seen(h, false);
     await seen(h, true);
     await h.run(() => vi.advanceTimersByTimeAsync(0));
     expect(h.current.order).toEqual([20, 10]);
+  });
+
+  it('where ps takes long, it waits longer', async () => {
+    read.mockImplementation(async () => answer(report(), 2000));
+    const h = await mount(true);
+    await h.run(() => vi.advanceTimersByTimeAsync(13_000));
+    expect(read).toHaveBeenCalledTimes(1);
+    await h.run(() => vi.advanceTimersByTimeAsync(1500));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('what closed sessions left stays on screen once it was there', async () => {
+    const left = (cpu: number) => [{ cpu, rssKb: 1, processes: 1, programs: [{ name: 'server', processes: 1, cpu, rssKb: 1 }], sessionId: 'gone', pids: [7] }];
+    read.mockImplementation(async () => answer(report({ leftBehind: left(9) })));
+    const h = await mount(true);
+    await h.run(() => vi.advanceTimersByTimeAsync(0));
+    read.mockImplementation(async () => answer(report({ leftBehind: left(0) })));
+    await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
+    expect(h.current.leftBehind).toHaveLength(1);
   });
 
   it('a failed reading keeps the last figures and says so; the next good one clears it', async () => {
@@ -209,7 +232,7 @@ describe('useSessionLoad', () => {
     await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
     expect(h.current.error).toBe('ps was stopped');
     expect(h.current.byPid?.size).toBe(2);
-    await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
+    await h.run(() => vi.advanceTimersByTimeAsync(2 * READ_EVERY_MS));
     expect(h.current.error).toBeNull();
   });
 });

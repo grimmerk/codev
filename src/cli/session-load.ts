@@ -15,6 +15,8 @@
  *   ended (macOS gives it pid 1 as parent) belongs to a session only if its
  *   own environment says so (`CLAUDE_CODE_SESSION_ID`, which Claude Code sets
  *   for what it starts). Nothing is guessed: all others are `rest`.
+ * - `open` gives its environment to the app it opens. So an installed app that
+ *   names a session was opened for the person: their browser, their terminal.
  */
 
 export interface LoadProcess {
@@ -60,14 +62,15 @@ export const parseLoadTable = (out: string): LoadTable => {
   return table;
 };
 
-export const processKey = (p: Pick<LoadProcess, 'pid' | 'start'>): string => `${p.pid} ${p.start}`;
+/** One program in one process: `exec` keeps the pid and the start, and shows another environment. */
+export const programKey = (p: Pick<LoadProcess, 'pid' | 'start' | 'comm'>): string => `${p.pid} ${p.start} ${p.comm}`;
 
 /** Also `claude bg-spare`, the background service's processes. */
 const isClaude = (comm: string): boolean => /(^|\/)claude(\s|$)/.test(comm);
 
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|perl|java|sh|bash|zsh)$/i;
 /** Options of those that take the next word. */
-const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '-W', '-X']);
+const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '-W', '-X', '-o', '-O', '+O']);
 const PLAIN_NAME = /^(index|main|cli|bin|run|server|start)$/;
 
 /**
@@ -79,7 +82,9 @@ export const scriptName = (command: string): string | null => {
   const words = command.trim().split(/\s+/).slice(1);
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
-    if (/^-([a-zA-Z]*[cep]|-eval|-print)$/.test(word)) return null;
+    // What follows is code, or (`sh -s`) the arguments of a script nobody names.
+    if (/^-([a-zA-Z]*[ceps]|[cep]\S+|-(eval|print)(=.*)?)?$/.test(word)) return null;
+    if (word === 'run' && /(^|\/)(bun|deno)\s/.test(command)) continue;
     if (word === '-m') return words[i + 1] ?? null;
     if (WITH_VALUE.has(word)) i++;
     if (word.startsWith('-')) continue;
@@ -102,7 +107,8 @@ export const programName = (comm: string, script?: string | null): string => {
   if (isClaude(bare)) return 'claude';
   // The outermost bundle: a browser's helpers are the browser. Xcode's is also a folder of tools.
   const app = /(?:^|\/)([^/]+)\.app\/(?!Contents\/Developer\/)/.exec(bare);
-  if (app) return app[1];
+  // (Python on macOS is an app by its folder's name only.)
+  if (app && app[1] !== 'Python') return app[1];
   // `node (vitest 3)`: the program names itself.
   const own = /^node \((\S+).*\)$/.exec(bare);
   if (own) return own[1];
@@ -135,13 +141,18 @@ export interface SessionTreeLoad extends TreeLoad {
   adopted: number;
 }
 
+export interface LeftBehind extends TreeLoad {
+  sessionId: string;
+  pids: number[];
+}
+
 export interface LoadReport {
   /** Between the two listings. */
   seconds: number;
   /** Highest CPU first, then memory. */
   sessions: SessionTreeLoad[];
   /** Started by a session that does not run now (or has another id since). */
-  leftBehind: (TreeLoad & { sessionId: string; pids: number[] })[];
+  leftBehind: LeftBehind[];
   /** Every other process of this Mac. */
   rest: TreeLoad;
 }
@@ -187,9 +198,18 @@ export const pidsToAsk = (table: LoadTable, roots: readonly SessionRoot[]): numb
   return [...asked];
 };
 
-/** The session named in one process's environment, from `ps eww -o command=`. */
-export const sessionInEnvironment = (commandAndEnvironment: string): string | null =>
-  / CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?: |$)/.exec(commandAndEnvironment)?.[1] ?? null;
+const INSTALLED_APP = /^(\/System|\/Users\/[^/]+)?\/Applications\/.*\.app\//;
+/** Options a program gives a browser, and a person never does. */
+const DRIVEN = / --(headless|remote-debugging-(port|pipe)|user-data-dir)\b/;
+
+/**
+ * The session one process's environment names, from `ps eww -o command=`: null
+ * also for an installed app, unless a program drives it.
+ */
+export const sessionInEnvironment = (comm: string, commandAndEnvironment: string): string | null =>
+  INSTALLED_APP.test(comm) && !DRIVEN.test(commandAndEnvironment)
+    ? null
+    : / CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?: |$)/.exec(commandAndEnvironment)?.[1] ?? null;
 
 type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
 
@@ -198,10 +218,13 @@ export const ownersOf = (
   table: LoadTable,
   roots: readonly SessionRoot[],
   sessionOfPid: (pid: number) => string | null,
+  /** `claude -p` and the like: no sessions here, but they run. */
+  oneShots: readonly SessionRoot[] = [],
 ): Map<number, Owner> => {
   const byPid = new Map(roots.filter((r) => table.has(r.pid)).map((r) => [r.pid, r]));
   // Two processes can run one session: which of them started it is not known, the first stands for both.
   const byId = new Map([...byPid.values()].reverse().map((r) => [r.sessionId, r]));
+  const runs = new Map(oneShots.filter((r) => table.has(r.pid)).map((r) => [r.sessionId, r.pid]));
   const owners = new Map<number, Owner>();
   const ask = new Set(pidsToAsk(table, roots));
   const find = (pid: number): Owner => {
@@ -217,6 +240,8 @@ export const ownersOf = (
       const named = owner === null && ask.has(pid) ? sessionOfPid(pid) : null;
       const home = named && byId.get(named);
       if (home) owner = { root: home, adopted: true };
+      // Started by a one-shot run that goes on: whose that run is.
+      else if (named && runs.has(named)) owner = runs.get(named) === pid ? null : find(runs.get(named) as number);
       else if (named) owner = { left: named };
     }
     owners.set(pid, owner);
@@ -236,12 +261,29 @@ const share = (before: LoadSample, now: LoadSample, p: LoadProcess): number =>
   (usedMs(before.table, p) / Math.max(1, now.at - before.at)) * 100;
 
 /**
- * The interpreters worth asking what they run. Not every `sh`: asking costs
- * more than the listing itself, and most are gone before the answer.
+ * The pids worth a question of their own: those that weigh something together
+ * with all below them (a browser is many small processes). A `ps -p` costs as
+ * much as the whole listing, and on a busy Mac there are new small helpers at
+ * every look, most of them gone before the answer.
  */
+export const weightyPids = (before: LoadSample, now: LoadSample): Set<number> => {
+  const sums = new Map<number, { cpu: number; rssKb: number }>();
+  for (const p of now.table.values()) {
+    const cpu = share(before, now, p);
+    const seen = new Set<number>();
+    for (let q: LoadProcess | undefined = p; q && q.pid > 1 && !seen.has(q.pid); q = now.table.get(q.ppid)) {
+      seen.add(q.pid);
+      const sum = sums.get(q.pid) ?? { cpu: 0, rssKb: 0 };
+      sums.set(q.pid, { cpu: sum.cpu + cpu, rssKb: sum.rssKb + p.rssKb });
+    }
+  }
+  return new Set([...sums].filter(([, s]) => s.rssKb >= 30 * 1024 || s.cpu >= 2).map(([pid]) => pid));
+};
+
+/** The interpreters to ask what they run: only those that weigh something themselves. */
 export const pidsToName = (before: LoadSample, now: LoadSample): number[] =>
   [...now.table.values()]
-    .filter((p) => INTERPRETER.test(programName(p.comm)) && (p.rssKb >= 50 * 1024 || share(before, now, p) >= 2))
+    .filter((p) => INTERPRETER.test(programName(p.comm)) && (p.rssKb >= 30 * 1024 || share(before, now, p) >= 2))
     .map((p) => p.pid);
 
 const heavier = (a: { cpu: number; rssKb: number }, b: { cpu: number; rssKb: number }): number =>
@@ -254,12 +296,13 @@ export const composeLoad = (
   facts: {
     /** The session a process's environment names, for the pids of `pidsToAsk`. */
     sessionOfPid: (pid: number) => string | null;
+    oneShots?: readonly SessionRoot[];
     /** What an interpreter runs, for the pids of `pidsToName`. */
     scriptOf?: (pid: number) => string | null | undefined;
   },
   programLimit = 6,
 ): LoadReport => {
-  const owners = ownersOf(now.table, roots, facts.sessionOfPid);
+  const owners = ownersOf(now.table, roots, facts.sessionOfPid, facts.oneShots);
   const groups = new Map<string, { sum: TreeLoad; byName: Map<string, ProgramLoad>; adopted: number; pids: number[] }>();
   const groupOf = (key: string) => {
     let g = groups.get(key);

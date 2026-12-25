@@ -2,12 +2,14 @@
  * What the Sessions tab shows of a load reading (docs/session-load-design.md):
  * words, and the order of the rows. Pure; the reading is src/cli/session-load.ts.
  */
-import type { LoadReport, ProgramLoad, SessionTreeLoad, TreeLoad } from '../cli/session-load';
+import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad, TreeLoad } from '../cli/session-load';
 
 export type LoadAnswer =
   | {
       ok: true;
       report: LoadReport;
+      /** How long `ps` took for it. */
+      busyMs: number;
       /** One-minute load average, and the cores it is shared by. */
       loadAverage: number;
       cores: number;
@@ -16,8 +18,8 @@ export type LoadAnswer =
 
 /** From one reading to the next. */
 export const READ_EVERY_MS = 5000;
-/** A Mac that needs long for one reading is asked less often: at most 1/8 of the time goes to it. */
-export const nextReadIn = (tookMs: number): number => Math.min(30_000, Math.max(READ_EVERY_MS, tookMs * 7));
+/** A Mac on which `ps` takes long is asked less often: at most 1/8 of the time goes to it. */
+export const nextReadIn = (busyMs: number): number => Math.min(30_000, Math.max(READ_EVERY_MS, busyMs * 7));
 
 export const percent = (cpu: number): string => `${Math.round(cpu)}%`;
 export const size = (kb: number): string => (kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
@@ -51,13 +53,17 @@ export const mainProgram = (s: SessionTreeLoad): string | null => {
 export const sumOf = (sessions: readonly TreeLoad[]): { cpu: number; rssKb: number } =>
   sessions.reduce((sum, s) => ({ cpu: sum.cpu + s.cpu, rssKb: sum.rssKb + s.rssKb }), { cpu: 0, rssKb: 0 });
 
-/** What closed sessions left, when it is worth a line: small helpers are not. */
-export const worthTelling = (r: LoadReport): LoadReport['leftBehind'] =>
-  r.leftBehind.filter((l) => l.cpu >= 5 || l.rssKb >= 50 * 1024);
+/**
+ * What closed sessions left, when it is worth a line: small helpers are not.
+ * What was told once stays told (`told`, ids): a line that comes and goes moves
+ * every row below it.
+ */
+export const worthTelling = (r: LoadReport, told: ReadonlySet<string> = new Set()): LeftBehind[] =>
+  r.leftBehind.filter((l) => l.cpu >= 5 || l.rssKb >= 50 * 1024 || told.has(l.sessionId));
 
-export const leftTip = (l: LoadReport['leftBehind'][number]): string =>
+export const leftTip = (l: LeftBehind): string =>
   [
-    'Still running, although the session that started them is closed (or got a new id by /branch or /clear):',
+    'Still running, although the session that started them does not run now (or got a new id by /branch or /clear):',
     ...programLines(l),
     `pid ${l.pids.join(' ')}`,
   ].join('\n');

@@ -20,9 +20,11 @@ import {
   parseLoadTable,
   pidsToAsk,
   pidsToName,
-  processKey,
+  programKey,
   scriptName,
   sessionInEnvironment,
+  SessionRoot,
+  weightyPids,
 } from './session-load';
 
 /** A Mac under load answers late: 15 s, as for the live view's listing. */
@@ -38,7 +40,11 @@ export const runPs: RunPs = (args) =>
       args,
       { encoding: 'utf-8', timeout: PS_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } },
       // `ps -p` exits 1 when one of the pids has ended; what it printed is good.
-      (err, stdout) => (err && !(err.code === 1 && args.includes('-p')) ? reject(err) : resolve(stdout)),
+      (err, stdout) =>
+        !err || (err.code === 1 && args.includes('-p'))
+          ? resolve(stdout)
+          : // Not its own message: that is the whole command line.
+            reject(new Error(err.killed ? `ps did not answer within ${PS_TIMEOUT_MS / 1000} seconds` : `ps failed (${err.code ?? err.signal})`)),
     );
   });
 
@@ -61,12 +67,14 @@ export const realLoadDeps = (accounts: () => IdentityAccount[]): LoadDeps => ({
 export interface LoadReading extends LoadReport {
   /** The registration of each session in `sessions`, by its pid. */
   registrations: Map<number, Registration>;
+  /** How long `ps` took for it, without the wait between two listings. */
+  busyMs: number;
 }
 
 /** A sample younger than this gives percentages that jump. */
 export const MIN_SPAN_MS = 1500;
 /** One older than this says what was, not what is. */
-export const MAX_SPAN_MS = 20_000;
+export const MAX_SPAN_MS = 60_000;
 
 /**
  * Keeps the last listing, so that a view that asks every few seconds pays for
@@ -76,6 +84,16 @@ export const createLoadReader = (deps: LoadDeps) => {
   let last: LoadSample | null = null;
   const named = new Map<string, string | null>();
   const scripts = new Map<string, string | null>();
+
+  let busyMs = 0;
+  const timed = async <T>(work: () => Promise<T>): Promise<T> => {
+    const from = deps.clock();
+    try {
+      return await work();
+    } finally {
+      busyMs += deps.clock() - from;
+    }
+  };
 
   const sample = async (): Promise<LoadSample> => {
     const from = deps.clock();
@@ -99,40 +117,49 @@ export const createLoadReader = (deps: LoadDeps) => {
   };
 
   const forget = (table: LoadTable) => {
-    const alive = new Set([...table.values()].map(processKey));
+    const alive = new Set([...table.values()].map(programKey));
     for (const m of [named, scripts]) for (const k of m.keys()) if (!alive.has(k)) m.delete(k);
   };
 
   return async (): Promise<LoadReading> => {
+    busyMs = 0;
     let before = last;
-    if (!before || deps.clock() - before.at > MAX_SPAN_MS) before = await sample();
+    if (!before || deps.clock() - before.at > MAX_SPAN_MS) before = await timed(sample);
     const early = MIN_SPAN_MS - (deps.clock() - before.at);
     if (early > 0) await deps.wait(early);
-    const now = await sample();
+    const now = await timed(sample);
     last = now;
     forget(now.table);
 
     const registrations = new Map<number, Registration>();
+    const oneShots: SessionRoot[] = [];
     for (const r of deps.registrations()) {
-      const p = now.table.get(r.pid);
       // The start time proves that the file is this process's.
-      if (p && isInteractiveRegistration(r) && r.procStart.replace(/\s+/g, ' ').trim() === p.start) registrations.set(r.pid, r);
+      if (now.table.get(r.pid)?.start !== r.procStart.replace(/\s+/g, ' ').trim()) continue;
+      if (isInteractiveRegistration(r)) registrations.set(r.pid, r);
+      else oneShots.push({ pid: r.pid, sessionId: r.sessionId });
     }
     const roots = [...registrations.values()].map((r) => ({ pid: r.pid, sessionId: r.sessionId }));
 
-    const keyOf = (pid: number) => processKey(now.table.get(pid) ?? { pid, start: '' });
-    const toName = pidsToAsk(now.table, roots).filter((pid) => !named.has(keyOf(pid)));
+    const commOf = (pid: number) => now.table.get(pid)?.comm ?? '';
+    const keyOf = (pid: number) => programKey(now.table.get(pid) ?? { pid, start: '', comm: '' });
+    const weighty = weightyPids(before, now);
+    const toName = pidsToAsk(now.table, roots).filter((pid) => weighty.has(pid) && !named.has(keyOf(pid)));
     const toRead = pidsToName(before, now).filter((pid) => !scripts.has(keyOf(pid)));
-    await Promise.all([
-      ask(['eww', '-o', 'pid=,command='], toName, (pid, text) => named.set(keyOf(pid), sessionInEnvironment(text))),
-      ask(['-o', 'pid=,command='], toRead, (pid, text) => scripts.set(keyOf(pid), scriptName(text))),
-    ]);
+    await timed(() =>
+      Promise.all([
+        ask(['eww', '-o', 'pid=,command='], toName, (pid, text) => named.set(keyOf(pid), sessionInEnvironment(commOf(pid), text))),
+        ask(['-o', 'pid=,command='], toRead, (pid, text) => scripts.set(keyOf(pid), scriptName(text))),
+      ]),
+    );
     return {
       ...composeLoad(before, now, roots, {
         sessionOfPid: (pid) => named.get(keyOf(pid)) ?? null,
+        oneShots,
         scriptOf: (pid) => scripts.get(keyOf(pid)),
       }),
       registrations,
+      busyMs,
     };
   };
 };
