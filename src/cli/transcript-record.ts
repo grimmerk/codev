@@ -326,6 +326,9 @@ export const timeOfRecord = (record: unknown): string => {
   return str(r?.attachment?.timestamp) || str(r?.timestamp);
 };
 
+/** Claude Code's own words after a recap; "disable" until 2.1.35x. */
+export const withoutRecapHint = (recap: string): string => recap.replace(/\s*\((?:disable|turn off) recaps in \/config\)\s*$/, '');
+
 /** Everything one parsed record says, in order. Pure. */
 export const piecesOfRecord = (record: unknown): RecordPiece[] => {
   if (!record || typeof record !== 'object') return [];
@@ -345,7 +348,7 @@ export const piecesOfRecord = (record: unknown): RecordPiece[] => {
   if (r.type === 'system') {
     const text = str(r.content);
     if (r.subtype === 'away_summary') {
-      const recap = text.replace(/\s*\(disable recaps in \/config\)\s*$/, '').trim();
+      const recap = withoutRecapHint(text).trim();
       return recap ? [{ type: 'recap', text: recap }] : [];
     }
     if (r.subtype === 'turn_duration') {
