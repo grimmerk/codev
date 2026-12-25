@@ -53,7 +53,10 @@ export interface NowInputs {
   since: number;
   sinceWhy: SinceWhy;
   sessions: NowSession[] | null;
+  /** What `waiting` says of the Claude Code sessions; null when it did not answer. */
   waiting: NowWaiting[] | null;
+  /** The prompts of Codex threads, from the threads' own list. */
+  prompts?: NowWaiting[];
   prs: PullState[] | null;
   /** False: there are more pull requests than were read. */
   allPrs: boolean;
@@ -181,8 +184,8 @@ export const composeNow = (i: NowInputs): NowReport => {
   const warnings = [...i.warnings];
   let sessions: NowReport['sessions'] = null;
   if (i.sessions) {
-    if (!i.waiting) warnings.push('sessions: which of them wait for you could not be told, so none is listed as waiting');
-    const asked = new Map((i.waiting ?? []).map((w) => [keyOf(w), w]));
+    if (!i.waiting) warnings.push('sessions: which Claude Code sessions wait for you could not be told, so none of them is listed as waiting');
+    const asked = new Map([...(i.waiting ?? []), ...(i.prompts ?? [])].map((w) => [keyOf(w), w]));
     const groups: Record<NowGroup, NowItem[]> = { waiting: [], stopped: [], working: [], finished: [], idle: [], ended: [] };
     for (const s of i.sessions) {
       const w = asked.get(keyOf(s));

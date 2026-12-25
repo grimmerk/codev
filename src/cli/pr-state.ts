@@ -64,7 +64,7 @@ const REVIEW_STATUS = /^(coderabbit|cubic|devin review|greptile)/i;
  */
 export const botVerdict = (text: string): BotVerdict => {
   if (/rate.?limit|line limit|review limit|limit (was |has been )?reached|quota|out of credits/i.test(text)) return 'rate-limited';
-  if (/not needed|not reviewed|no (files|changes)[^.]* reviewed|could not (be )?review|with 0 reviews|skipped|cancel+ed|disabled|not enabled|paused|ignored|draft/i.test(text)) return 'skipped';
+  if (/not needed|not reviewed|\b(no|0|zero) (files|changes)[^.]* reviewed|reviewed (no|0|zero) (files|changes)|could not (be )?review|with 0 reviews|skipped|cancel+ed|disabled|not enabled|paused|ignored|draft/i.test(text)) return 'skipped';
   if (/in progress|queued|pending|waiting|started|running/i.test(text)) return 'pending';
   if (/review completed|completed analysis|reviewed|completed with \d+ reviews?|\d+ issues? found|no issues/i.test(text)) return 'reviewed';
   return 'unknown';
@@ -131,9 +131,9 @@ export const checksOf = (rollup: Json): Pick<PullState, 'ci' | 'bots'> => {
         ? 'running'
         : redUnseen
           ? 'unknown'
-          : checks.size
+          : all.length
             ? 'passed'
-            : 'none';
+            : 'none'; // also when every one was skipped: nothing looked at it
   // When it became so: a failure at its first red check, a pass at its last green one.
   const times = (failed.length ? failed : all).map((c) => c.at).filter(Boolean);
   const at = !times.length ? 0 : failed.length ? Math.min(...times) : Math.max(...times);

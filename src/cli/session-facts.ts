@@ -77,7 +77,9 @@ const bareCommand = (command: string): string =>
     .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');
 
 /** Commands that can name a runner and do not start it. */
-const NO_RUN = /^\s*(git|grep|rg|echo|printf|cat|sed|awk|ls|find|gh|which|pkill|pgrep|ps|head|tail|kill|code|open)\b|\b(install|add|remove|uninstall|upgrade|why|view|info|outdated)\b/;
+const NO_RUN = /^\s*(git|grep|rg|echo|printf|cat|sed|awk|ls|find|gh|which|pkill|pgrep|ps|head|tail|kill|code|open)\b/;
+/** `npm install vitest`: a word of its own in front of the runner. Behind it, it is a test file: `vitest run src/list-view`. */
+const NO_RUN_VERB = /\s(install|add|remove|uninstall|upgrade|why|view|info|outdated)\s/;
 
 /** The runner a command starts, or ''. A word in a quoted text or a file name is no run. Pure. */
 export const testRunner = (command: string): string => {
@@ -87,7 +89,7 @@ export const testRunner = (command: string): string => {
       /(?:^|[\s/])(vitest|jest|pytest|playwright test|cargo test|go test|swift test|rspec|phpunit|mocha)(?=\s|$)/.exec(part) ??
       // Options in between, with or without a value: `yarn --cwd app test`.
       /(?:^|\s)(npm|yarn|pnpm|bun)(?:\s+(?:run|--?\S+(?:\s+(?!test\b)[^\s-]\S*)?))*\s+(test(?::\S+)?)(?=\s|$)/.exec(part);
-    if (m) return m.slice(1).join(' ');
+    if (m && !NO_RUN_VERB.test(part.slice(0, m.index + 1))) return m.slice(1).join(' ');
   }
   return '';
 };

@@ -5,7 +5,7 @@
  * parsing, like the Codex commands. Reads only, stores nothing.
  */
 import {
-  BREAK_MS, composeNow, lastBreak, LONGEST_MS, NO_USAGE, NOW_PARTS, nowJson, NowPart, NowSession, NowWaiting, parseSince, renderNow, SinceWhy,
+  BREAK_MS, composeNow, lastBreak, LONGEST_MS, NO_USAGE, NOW_PARTS, NowInputs, nowJson, NowPart, NowSession, NowWaiting, parseSince, renderNow, SinceWhy,
 } from './now';
 import { PullAnswer } from './pr-state';
 import { MachineState } from './resources';
@@ -99,7 +99,7 @@ const readSessions = async (
   deps: NowCliDeps,
   since: number,
   warnings: string[],
-): Promise<{ sessions: NowSession[] | null; waiting: NowWaiting[] | null }> => {
+): Promise<Pick<NowInputs, 'sessions' | 'waiting' | 'prompts'>> => {
   const failed = (what: string) => (e: Error): null => {
     warnings.push(`${what}: ${e.message}`);
     return null;
@@ -113,9 +113,10 @@ const readSessions = async (
   const [live, waiting, codex] = await Promise.all([
     ask('sessions', ['list', '--live']).catch(failed('sessions')),
     ask('waiting', ['waiting']).catch(failed('waiting')),
-    ask('Codex threads', ['list', '--codex', '--limit', '60']).catch(failed('Codex threads')),
+    // All of them: one that waits at a prompt can be old. The command knows them all anyway.
+    ask('Codex threads', ['list', '--codex', '--all']).catch(failed('Codex threads')),
   ]);
-  if (!Array.isArray(live?.sessions)) return { sessions: null, waiting: null };
+  if (!Array.isArray(live?.sessions)) return { sessions: null, waiting: null, prompts: [] };
 
   const { found: recent, unread: closed } = deps.recent(since);
   for (const account of closed) warnings.push(`sessions: the transcripts of "${account}" could not be listed; sessions of it that ended are missing, and what the others did is null`);
@@ -151,6 +152,9 @@ const readSessions = async (
   // A background session waits with no process: only `waiting` knows it.
   const items: Json[] | null = Array.isArray(waiting?.items) ? waiting.items : null;
   for (const { session: s, since: asked } of items ?? []) {
+    // Two processes can run one session: the one that asks is the one to answer.
+    const known = sessions.find((x) => x.sessionId === str(s?.sessionId) && x.account === str(s?.account));
+    if (known && s?.sendTo) known.sendTo = s.sendTo;
     add({
       sessionId: str(s?.sessionId), title: str(s?.title), account: str(s?.account), projectPath: str(s?.projectPath), live: s?.live === true, background: s?.background === true,
       status: s?.status ?? null, lastActivity: ms(asked), sendTo: s?.sendTo ?? null,
@@ -161,6 +165,8 @@ const readSessions = async (
   }
   const asks: NowWaiting[] | null =
     items?.map((i) => ({ kind: str(i.kind), text: str(i.text), since: ms(i.since), recap: i.detail?.recap === true, sessionId: str(i.session?.sessionId), account: str(i.session?.account) })) ?? null;
+  /** What Codex threads ask comes with their list, whatever became of `waiting`. */
+  const prompts: NowWaiting[] = [];
   for (const s of (Array.isArray(codex?.sessions) ? codex.sessions : []) as Json[]) {
     const lastActivity = ms(s.lastActivity);
     // `live` null: could not be told; the command says so in its warnings.
@@ -173,12 +179,12 @@ const readSessions = async (
       status: s.status ?? null, lastActivity, sendTo: s.sendTo ?? null, codexHome: str(s.codexHome), facts: null,
     });
     if (Array.isArray(s.activeFlags) && s.activeFlags.length) {
-      asks?.push({ kind: 'prompt', text: s.activeFlags.includes('waitingOnUserInput') ? 'asks you something' : 'waits for your approval', since: lastActivity, sessionId, account });
+      prompts.push({ kind: 'prompt', text: s.activeFlags.includes('waitingOnUserInput') ? 'asks you something' : 'waits for your approval', since: lastActivity, sessionId, account });
     }
   }
   if (unread) warnings.push(`sessions: the transcripts of ${unread} could not be read; what they did is null`);
   if (part) warnings.push(`sessions: of ${part} only the last part was read; their counts may be too low`);
-  return { sessions, waiting: asks };
+  return { sessions, waiting: asks, prompts };
 };
 
 /** Run it; resolves to the exit status. Never rejects. */
@@ -211,7 +217,7 @@ export const runNowCli = async (argv: string[], deps: NowCliDeps): Promise<numbe
     // GitHub first: it is the slowest, and it is only waited for.
     const pulls = parts.has('prs') ? deps.pulls(since, at) : null;
     const machine = parts.has('machine') ? deps.machine(at) : null;
-    const local = parts.has('sessions') ? await readSessions(deps, since, warnings) : { sessions: null, waiting: null };
+    const local = parts.has('sessions') ? await readSessions(deps, since, warnings) : { sessions: null, waiting: null, prompts: [] };
     const usage = parts.has('usage') ? deps.usage(at) : null;
     const [p, m] = [await pulls, await machine];
     warnings.push(...(p?.warnings ?? []), ...(usage?.warnings ?? []), ...(m?.warnings ?? []));
