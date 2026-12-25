@@ -114,18 +114,24 @@ const readText = (file: string): string | null => {
  * memory-dir.test.ts holds it to git's answer.
  */
 export const repositoryRootByFiles = (cwd: string): string | null | undefined => {
+  const common = commonDirByFiles(cwd);
+  return common && path.dirname(common);
+};
+
+/** The git dir that all worktrees of that repository share, where its `config` is; null and undefined as above. */
+export const commonDirByFiles = (cwd: string): string | null | undefined => {
   for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
     const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
     const isGitDir = (d: string) => fs.existsSync(path.join(d, 'objects')) && readText(path.join(d, 'HEAD')) !== null;
-    if (entry?.isDirectory()) return isGitDir(dotGit) ? dir : undefined;
+    if (entry?.isDirectory()) return isGitDir(dotGit) ? dotGit : undefined;
     if (entry) {
       // A linked worktree or a submodule: a file that names its git dir.
       const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
       const gitDir = named && path.resolve(dir, named[1]);
       const common = gitDir && readText(path.join(gitDir, 'commondir'));
       const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
-      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? path.dirname(real) : undefined;
+      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? real : undefined;
     }
     if (isGitDir(dir)) return undefined;
     if (dir === path.dirname(dir)) return null;
