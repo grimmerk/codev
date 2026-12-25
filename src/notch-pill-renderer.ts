@@ -327,7 +327,7 @@ const draw = (): void => {
     // "● 2 need you · title": the dot blinks, the rest is plain text.
     const [dot, ...rest] = Array.from(label);
     const moving = el('span', 'dot', dot);
-    moving.dataset.moves = 'waiting';
+    moving.dataset.moves = 'asking';
     pill.append(moving, document.createTextNode(rest.join('')));
     if (asking) pill.append(el('span', 'fold', folded ? ' ▸' : ' ▾'));
     pill.title = asking ? `${label} — click to ${folded ? 'show' : 'fold away'} the request` : label;
