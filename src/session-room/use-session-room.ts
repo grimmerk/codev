@@ -88,7 +88,7 @@ export const useRegistered = () => {
 
 /** A look costs a second of processor time or more. The room stays open for long, so it looks half as often as the list. */
 export const ROOM_GAP_MS = 20_000;
-/** The thin row is there all the time. */
+/** The thin row is there all the time: less often while the window is behind others. */
 export const ROW_GAP_MS = 60_000;
 
 export const useSessionRoom = (
@@ -119,7 +119,7 @@ export const useSessionRoom = (
     if ((active || row) && hasNew(stops.current, facts.stops)) setStopped((n) => n + 1);
     stops.current = facts.stops;
   }, [facts.stops.join('|')]);
-  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: open ? ROOM_GAP_MS : ROW_GAP_MS });
+  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: open || document.hasFocus() ? ROOM_GAP_MS : ROW_GAP_MS });
   useEffect(() => {
     if (reads) asks.show();
     else asks.leave();
@@ -140,7 +140,13 @@ export const useSessionRoom = (
     lookedAt: asks.lookedAt,
     error: asks.error,
     warnings: asks.warnings,
-    show: () => setOpen(true),
+    show: () => {
+      setOpen(true);
+      // With the row the look is on already, and its last one may be old, or have failed.
+      if (row) asks.refresh();
+    },
+    /** "Waiting for you" put this question away, or took it back. */
+    markAway: asks.markAway,
     leave: () => setOpen(false),
   };
 };

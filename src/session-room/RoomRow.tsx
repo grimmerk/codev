@@ -17,8 +17,12 @@ export interface RoomRowProps {
   people: RoomPerson[];
   /** The session of the highlighted row of the list. */
   selectedKey: string | null;
-  /** Every account was asked who waits. */
+  /** Every account was asked who waits, after the last one stopped. */
   looked: boolean;
+  /** Why that is not known. */
+  trouble: string | null;
+  /** Set while "Reply to several" is on: who was chosen. */
+  chosen?: (p: RoomPerson) => boolean;
   onOpen: (e: MouseEvent, p: RoomPerson) => void;
   onMenu: (e: MouseEvent, p: RoomPerson) => void;
   onMinute: () => void;
@@ -27,7 +31,7 @@ export interface RoomRowProps {
 /** What the line at the right end needs. */
 const LINE_W = 170;
 
-export const RoomRow: FC<RoomRowProps> = ({ people, selectedKey, looked, onOpen, onMenu, onMinute }) => {
+export const RoomRow: FC<RoomRowProps> = ({ people, selectedKey, looked, trouble, chosen, onOpen, onMenu, onMinute }) => {
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { front, seen } = useAttention();
@@ -77,13 +81,18 @@ export const RoomRow: FC<RoomRowProps> = ({ people, selectedKey, looked, onOpen,
                 !
               </span>
             )}
+            {chosen?.(p) && (
+              <span aria-hidden data-room-chosen style={{ position: 'absolute', right: 0, top: 3, width: 11, height: 11, lineHeight: '11px', background: ACCENT.base, color: TEXT.onAccent, fontSize: '9px' }}>
+                ✓
+              </span>
+            )}
             {p.key === selectedKey && <span aria-hidden style={{ position: 'absolute', left: 3, right: 3, bottom: 0, height: 2, background: ACCENT.base }} />}
           </button>
         );
       })}
       {size && size.w - end > LINE_W && people.length > 0 && (
-        <div data-room-headline style={{ position: 'absolute', right: 12, top: 0, maxWidth: size.w - end - 24, lineHeight: `${23 * scale}px`, fontSize: FONT.sm, color: TEXT.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none' }}>
-          {headline(people.map((p) => p.is), looked).split(' · ').slice(0, 2).join(' · ')}
+        <div data-room-headline data-tip={trouble ?? undefined} style={{ position: 'absolute', right: 12, top: 0, maxWidth: size.w - end - 24, lineHeight: `${23 * scale}px`, fontSize: FONT.sm, color: trouble ? STATE.warn.text : TEXT.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {trouble ? 'could not look who asks' : headline(people.map((p) => p.is), looked).split(' · ').slice(0, 2).join(' · ')}
         </div>
       )}
       {shown && <Card p={shown} at={plan.places[shown.key]} plan={plan} viewTop={0} />}

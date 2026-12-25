@@ -128,15 +128,17 @@ describe('the thin row', () => {
   it('nobody moves when a paw goes up, and no ear, paw or z leaves the row', () => {
     expect(row(9, 800, () => 'asleep').plan).toEqual(row(9, 800, () => 'hand-up').plan);
     for (const pose of POSES) {
-      for (const species of SPECIES) {
+      // The tallest: ears, antlers, a round head.
+      for (const species of ['hare', 'deer', 'bear'] as const) {
         const { plan, scene } = row(1);
         const actor: Actor = { key: 's0', pose, look: { species, coat: 0, cloth: hex('#3f8f9b'), dungarees: false } };
         const { x, y } = plan.places.s0;
         // Painted on a surface with room above it: nothing may land there.
         const tall = { ...plan, h: ROW_ART_H + 20, places: { s0: { x, y: y + 20 } }, desk: { ...plan.desk, y: plan.desk.y + 20 } };
-        for (let t = 0; t < 60; t++) {
+        const frames = new Map(Array.from({ length: 60 }, (_, t) => frameOf(pose, 5, t)).map((f) => [JSON.stringify(f), f]));
+        for (const frame of frames.values()) {
           const s = surface(tall.w, tall.h);
-          drawActor(s, actor, tall, { ...scene, lightAt: () => [1, 1, 1] }, frameOf(pose, 5, t), { x: 0, y: 0, w: tall.w, h: tall.h });
+          drawActor(s, actor, tall, { ...scene, lightAt: () => [1, 1, 1] }, frame, { x: 0, y: 0, w: tall.w, h: tall.h });
           expect(s.px.subarray(0, 20 * tall.w).some((c) => c !== 0)).toBe(false);
         }
       }

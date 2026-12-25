@@ -762,6 +762,7 @@ function SwitcherApp() {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
     suppressHoverSelection();
     waitingView.setAway(item, on);
+    room.markAway(item, on); // the thin row is on screen meanwhile
   };
   /** Another list is under the selection, as with every scope. */
   const switchWaiting = (act: () => void) => () => {
@@ -1801,7 +1802,9 @@ function SwitcherApp() {
             <RoomRow
               people={roomPeople(roomRows, roomFacts, Date.now())}
               selectedKey={roomKeyAt(selectedSessionIndex)}
-              looked={room.lookedAt > 0 && !room.error && !room.warnings.length}
+              looked={room.lookedAt > 0 && !room.warnings.length && !stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
+              trouble={room.error ?? room.warnings[0] ?? null}
+              chosen={multiReplyRows ? (p) => multiReplyRows.has(p.row) : undefined}
               onOpen={openPerson}
               onMenu={openPersonMenu}
               onMinute={refreshLiveReport}

@@ -111,7 +111,8 @@ Settings → Sessions → **The room** → *Chip, and a thin row above the list*
 
 - **Nobody moves.** An animal raises its paw where it sits; places depend only on who is there (`planRow`).
 - The same poses, looks and order as in the room (`use-cast.ts`), and the same film; only the plan and the picture behind it are others (`row-scene.ts`).
-- It is there all the time, so it looks for questions at most once a minute instead of every 20 seconds.
+- It looks for questions as the room does, at least 20 seconds apart, but only once a minute while the window is behind others. When the room is opened from it, a look starts at once.
+- A question that is put away in "Waiting for you" takes the paw down in the same moment (`markAway`).
 - While the room is open the row is not there.
 
 ## 7. Files
