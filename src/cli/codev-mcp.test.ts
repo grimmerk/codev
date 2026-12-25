@@ -160,7 +160,7 @@ describe('what Codex shows of the instructions: the first line, 250 characters',
 describe('the footer', () => {
   const ask = (method: string, over: Partial<McpDeps>, params: Record<string, unknown> = {}) =>
     handleMessage({ jsonrpc: '2.0', id: 1, method, params }, deps(over)) as Promise<any>;
-  const on = { footer: () => undefined, env: { CODEV_CODEX_HOME: '/h/work' } };
+  const on = { footer: { account: 'work', onState: () => undefined }, env: { CODEV_CODEX_HOME: '/h/work' } };
 
   it('off: no resources, and no entry for /statusline', async () => {
     expect((await ask('initialize', {})).result.capabilities).toEqual({ tools: { listChanged: false } });
@@ -185,7 +185,7 @@ describe('the footer', () => {
   });
 
   it('limits that cannot be kept do not take the footer away; a snapshot without anything gives one too', async () => {
-    const broken = { ...on, footer: () => { throw new Error('disk full'); } };
+    const broken = { ...on, footer: { account: 'work', onState: () => { throw new Error('disk full'); } } };
     expect((await ask('resources/read', broken, { uri: 'ui://codev/footer' })).result.contents[0].text).toContain('"work"');
   });
 });

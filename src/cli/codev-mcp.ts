@@ -201,8 +201,8 @@ export interface McpDeps {
   env: Record<string, string | undefined>;
   /** Claude's notes on the thread's repository, `~` for the home folder; null: none, or not switched on. */
   claudeNotes?: () => string | null;
-  /** Set when this server draws the footer (codex-footer.ts); it sees each snapshot. */
-  footer?: (state: FooterState) => void;
+  /** Set when this server draws the footer (codex-footer.ts): the account's name in it, and who sees each snapshot. */
+  footer?: { account: string; onState: (state: FooterState) => void };
   log?: (line: string) => void;
 }
 
@@ -473,12 +473,11 @@ const footerResource = (params: Json, deps: McpDeps): Json => {
   const meta = (params._meta && typeof params._meta === 'object' ? params._meta : {}) as Json;
   const state = (meta[FOOTER_STATE_KEY] && typeof meta[FOOTER_STATE_KEY] === 'object' ? meta[FOOTER_STATE_KEY] : {}) as FooterState;
   try {
-    deps.footer?.(state);
+    deps.footer?.onState(state);
   } catch (e) {
     deps.log?.(`footer: ${(e as Error).message}`);
   }
-  const account = homeFromEnv(deps)?.label ?? 'codex';
-  return { contents: [{ uri: FOOTER_URI, mimeType: 'application/json', text: JSON.stringify(footerTree(state, account, Date.now())) }] };
+  return { contents: [{ uri: FOOTER_URI, mimeType: 'application/json', text: JSON.stringify(footerTree(state, deps.footer?.account ?? 'codex', Date.now())) }] };
 };
 
 /** The longest request line accepted (a message to send is text; 4 MiB is far above any). */

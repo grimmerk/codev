@@ -270,8 +270,11 @@ Whether a model acts on one such line has not been measured.
 |---|---|
 | Limits in yellow from 80%, red when reached, gone after their reset | An account can also have no limits at all: then none are shown |
 | Codex's own percentage of the context beside the tokens | It is not tokens divided by the window (Codex leaves out what every thread needs), so it is not computed here |
-| The limits also go into the usage folder that `usage-reading.ts` reads, as `codex<home>.json`, with the Codex home as `configDir` | Codex accounts then appear where Claude's do: the line above the Sessions list |
-| That file is written only when a figure is news, with the time it was **first** seen | Every open window sends its snapshot each second, an idle one with old numbers. Within one window use only grows, so the higher figure is the newer; a later reset is a newer window |
+| The limits also go into the usage folder that `usage-reading.ts` reads, as `codex-<folder>-<hash>.json`, with the Codex home as `configDir` | Codex accounts then appear where Claude's do: the line above the Sessions list |
+| That file always holds one whole snapshot | Its time is then true for every figure in it |
+| A snapshot counts at once when it goes on from the file (more used, or a later window), or when it has just changed; one that contradicts the file counts after three minutes in which nobody else wrote | Codex reads an account's limits anew at least once a minute in every open window (its source, 0.178 and 0.180), so figures are current unless that read fails. A lower figure is real after a new login in the same home or an early reset |
+| The same figures are written again every ten minutes, and the file is not looked at in between | A limit that stands still for days must not look like an old reading |
+| `CODEV_INSTANCE` and `CODEV_USAGE_DIR` go into the command when they are set at the installation | Codex does not hand its environment on to MCP servers |
 
 Tried with codex-cli 0.180 in a throwaway home without a login; the limits came from a small program between Codex and the server, since such a home has none.
 

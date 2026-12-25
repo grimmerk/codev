@@ -370,6 +370,7 @@ export function runCodexMcpCli(args: string[]): number {
     approve: !o.flags.has('--no-approve'),
     claudeNotes: o.flags.has('--claude-notes'),
     footer: o.flags.has('--footer'),
+    storeEnv: process.env,
   });
   if (cmd === 'install' && !spec) {
     console.error('codex mcp install: cannot tell where the codev CLI is (run it from the CodeV app or the codev package)');
