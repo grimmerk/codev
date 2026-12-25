@@ -26,6 +26,7 @@ const session = (pid: number, cpu: number, over: Partial<SessionTreeLoad> = {}):
 });
 const report = (over: Partial<LoadReport> = {}): LoadReport => ({
   seconds: 5,
+  newPerSecond: 40,
   sessions: [session(10, 243), session(20, 12)],
   leftBehind: [],
   rest: { cpu: 80, rssKb: 9000 * MB, processes: 600, programs: [{ name: 'WindowServer', processes: 1, cpu: 60, rssKb: 90 * MB }] },
@@ -97,6 +98,12 @@ describe('LoadHeader', () => {
     expect(textOf(node)).toContain('243%, vitest ×8');
     button(node, 'title of id-10')?.props.onClick();
     expect(onShow).toHaveBeenCalledWith(10);
+  });
+
+  it('many new programs are told, as an estimate; the usual few are not', () => {
+    const say = (newPerSecond: number | null) => textOf(header({ reading: answer(report({ newPerSecond })) as SessionLoadState['reading'] }));
+    expect(say(153)).toContain('about 150 new programs a second');
+    for (const few of [40, 99, null]) expect(say(few)).not.toContain('new programs');
   });
 
   it('names nobody while no session uses a whole core', () => {

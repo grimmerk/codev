@@ -55,6 +55,8 @@ export interface LoadDeps {
   /** ms, only forward. */
   clock: () => number;
   wait: (ms: number) => Promise<void>;
+  /** This process: the `ps` it starts is its child. */
+  pid?: number;
 }
 
 export const realLoadDeps = (accounts: () => IdentityAccount[]): LoadDeps => ({
@@ -62,6 +64,7 @@ export const realLoadDeps = (accounts: () => IdentityAccount[]): LoadDeps => ({
   registrations: () => readAllRegistrations(accounts()),
   clock: () => performance.now(),
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  pid: process.pid,
 });
 
 export interface LoadReading extends LoadReport {
@@ -100,7 +103,9 @@ export const createLoadReader = (deps: LoadDeps) => {
     const table = parseLoadTable(await deps.ps(LOAD_LISTING_ARGS));
     // `ps` lists at least itself.
     if (table.size === 0) throw new Error('ps listed no processes');
-    return { at: (from + deps.clock()) / 2, table };
+    // Others can run a `ps` too; this one is a child of ours, and the last of them.
+    const lister = Math.max(0, ...[...table.values()].filter((p) => p.ppid === deps.pid && /(^|\/)ps$/.test(p.comm)).map((p) => p.pid));
+    return { at: (from + deps.clock()) / 2, table, ...(lister ? { lister } : {}) };
   };
 
   /** `pid rest-of-line` for these pids. A failure leaves them unknown, to be asked again. */

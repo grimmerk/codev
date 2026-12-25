@@ -44,6 +44,15 @@ export const rowTip = (s: SessionTreeLoad): string =>
 export const restTip = (r: LoadReport): string =>
   ['Processes that no session started, as far as can be told', ...programLines(r.rest)].join('\n');
 
+/**
+ * Worth telling from here on. Many short programs slow a Mac down without any
+ * of them standing in a row: each costs its start, and is gone before a look.
+ */
+export const MANY_NEW = 100;
+/** `about 150 new programs a second`, in steps, since it is an estimate; null while there are few. */
+export const manyNewText = (perSecond: number | null): string | null =>
+  perSecond !== null && perSecond >= MANY_NEW ? `about ${Math.round(perSecond / 10) * 10} new programs a second` : null;
+
 /** The program that makes a session heavy, when it is not `claude` itself. */
 export const mainProgram = (s: SessionTreeLoad): string | null => {
   const p = s.programs[0];
