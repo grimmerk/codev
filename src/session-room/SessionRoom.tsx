@@ -6,11 +6,12 @@
 import { CSSProperties, FC, MouseEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { CLOTHS, LOOKS_KEY, LooksStore, readLooks, withLooks } from './looks';
+import { CLOTHS, LooksStore } from './looks';
 import { allQuiet, bubbleText, headline, standOf } from './room-facts';
 import { BUBBLE_CSS, layoutRoom, Place, RoomPlan, SCALES } from './room-layout';
-import { chairOrder, daysOf, lookOf, RoomPerson } from './room-people';
+import { daysOf, lookOf, RoomPerson } from './room-people';
 import { TABLE_FRONT, TABLE_TOP } from './scene';
+import { useCast } from './use-cast';
 import { useAttention, useMinute, useRoomFilm } from './use-room-film';
 
 export interface SessionRoomProps {
@@ -24,6 +25,8 @@ export interface SessionRoomProps {
   pickedKey: string | null;
   /** 0 until it was found out who asks something. */
   lookedAt: number;
+  /** A session has stopped since that look began: it may ask something. */
+  unlooked: boolean;
   error: string | null;
   warnings: string[];
   onHover: (e: MouseEvent, index: number) => void;
@@ -41,21 +44,6 @@ export interface SessionRoomProps {
 /** Colours of things in the picture, for the words on them. */
 const PAPER = '#efe6d3';
 const INK = '#2b2320';
-
-const storedLooks = (): LooksStore => {
-  try {
-    return readLooks(window.localStorage.getItem(LOOKS_KEY));
-  } catch {
-    return readLooks(null);
-  }
-};
-const storeLooks = (v: LooksStore): void => {
-  try {
-    window.localStorage.setItem(LOOKS_KEY, JSON.stringify(v));
-  } catch {
-    // Then the animals are dealt again next time.
-  }
-};
 
 const useSize = () => {
   const ref = useRef<HTMLDivElement>(null);
@@ -164,14 +152,14 @@ const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = 
   );
 };
 
-const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, lookedAt, error, warnings, onLeave, looks, width }) => {
+const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'unlooked' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, lookedAt, unlooked, error, warnings, onLeave, looks, width }) => {
   const accounts = [...new Set(people.map((p) => p.account).filter(Boolean))];
   const trouble = error ? `could not look who asks: ${error}` : warnings.length ? `not every account answered: ${warnings[0]}` : '';
   return (
     <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary, borderBottom: `1px solid ${LINE.default}`, whiteSpace: 'nowrap' }}>
       <span style={{ color: TEXT.primary, fontWeight: 600 }}>The room</span>
       <span data-room-headline style={{ overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: width < 560 ? 1 : 0 }}>
-        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length), !lookedAt && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
+        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length), (!lookedAt || unlooked) && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
       </span>
       {trouble && (
         <span data-tip={[error, ...warnings].filter(Boolean).join('\n')} style={{ color: STATE.warn.text, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -203,7 +191,7 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, indexOf, selectedKey, pickedKey, lookedAt, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
+  const { people, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { front, seen } = useAttention();
@@ -218,22 +206,8 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
     if (pickedKey) setHovered(null);
   }, [pickedKey]);
 
-  // Who is which animal, and who sits where: worked out from the last commit's
-  // answer in every render, and kept once this render is on screen.
-  const looksRef = useRef<LooksStore | null>(null);
-  looksRef.current ??= storedLooks();
-  const looks = withLooks(looksRef.current, people.map((p) => p.row.sessionId), people.map((p) => p.account).filter(Boolean));
-  const chairsRef = useRef<string[]>([]);
-  const chairs = chairOrder(chairsRef.current, people);
-  useLayoutEffect(() => {
-    chairsRef.current = chairs;
-    if (looks === looksRef.current) return;
-    looksRef.current = looks;
-    storeLooks(looks);
-  });
-
+  const { looks, seated } = useCast(people);
   const byKey = new Map(people.map((p) => [p.key, p]));
-  const seated = chairs.map((k) => byKey.get(k) as RoomPerson);
   // Whole device pixels only, or some art pixels would be wider than others.
   const dpr = window.devicePixelRatio || 1;
   const scales = SCALES.filter((s) => Number.isInteger(s * dpr));
@@ -257,7 +231,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       days: Object.fromEntries(people.filter((p) => daysOf(p) > 0).map((p) => [p.key, daysOf(p) >= 7 ? 7 : daysOf(p) >= 3 ? 3 : 1])),
       hatchClosed: people.some((p) => p.is.pose === 'stopped'),
       // Only when it was found out: the cat says that nobody asks.
-      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length),
+      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length),
     },
     minute,
     front,

@@ -66,13 +66,13 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 
 The room uses the hook of "Waiting for you" (`use-waiting-view.ts`) in an instance of its own: `codev session waiting` in a separate process, at least 20 seconds apart, only while the room is open in a window on screen. One look took 1.0 to 1.5 seconds of processor time on the author's sessions, about as much as the animals need in half a minute; so the pause is twice that of the list.
 
-What starts a look is a session that *stops*: a new entry in `stopsOf` (idle, waiting, with the time). A session that begins to work starts none. "Nobody needs you" stands above the room, and the cat lies on the desk, only when a look has ended, every account answered it, and no session "may need you" (Claude Code says so, and its text does not show for what).
+What starts a look is a session that *stops*: a new entry in `stopsOf` (idle, waiting, with the time). A session that begins to work starts none. "Nobody needs you" stands above the room, and the cat lies on the desk, only when a look has ended, no session has stopped since it began, every account answered it, and no session "may need you" (Claude Code says so, and its text does not show for what).
 
 Who runs is asked again after a look, when a registration comes or goes, and once a minute, since a process that was killed leaves its file.
 
 ## 4. Places, looks and names
 
-**Chairs do not move.** Each session has a chair at the table of its project and keeps it while it stands at the desk or at the hatch; the hatch has the same width whether anybody stands there or not. So a raised paw changes one animal, not the whole picture. A new session sits down after the others. A project gets one table while there is room; otherwise it goes on in the next row (`room-layout.ts`).
+**Chairs do not move.** Each session has a chair at the table of its project and keeps it while it stands at the desk or at the hatch; the hatch has the same width whether anybody stands there or not. So a raised paw changes one animal, not the whole picture. A new session sits down after the others, and the order outlives the view (the command palette takes it away for a moment). A project gets one table while there is room; otherwise it goes on in the next row (`room-layout.ts`).
 
 **The same animal every day.** Twelve animals in two coats. A session gets one from its id, or the next free one when a running session has it already, and keeps it (`codev-room-looks` in localStorage: session ids and numbers, at most 400). Colours of the clothes stand for accounts and are kept the same way. A Codex thread wears dungarees. Codex threads are there when Settings → **Codex sessions** is on, as in the list.
 
@@ -95,12 +95,12 @@ Measured in the packaged app with made-up sessions, half of them at work; a wind
 
 | | 10 sessions | 30 sessions |
 | --- | --- | --- |
-| The live list, window in front | 8.8 | 9.8 |
+| For comparison: the live list as it was then, window in front | 8.8 | 9.8 |
 | The room, window in front | 3.0 | 3.5 |
 | The room, another window in front | 1.7 | 1.3 |
 | The room, window hidden | 0.5 | 0.5 |
 
-The list costs more because the dots of working sessions pulse with a CSS animation, which the browser draws at the full rate of the screen (not proved: the room has no such dot, and nothing else in the list moves). Memory: 30 to 45 MB more than with the list. Not in the table: a look (§ 3), which is a process of its own, and what macOS spends on showing the window.
+The list cost more because its moving dots were CSS animations, which the browser draws at the full rate of the screen; with the dots still it cost 2.5. The room moves nothing by CSS for that reason. Memory: 30 to 45 MB more than with the list. Not in the table: a look (§ 3), which is a process of its own, and what macOS spends on showing the window.
 
 `prefers-reduced-motion` stops the clock of the film as a window behind others does.
 
@@ -112,6 +112,7 @@ The list costs more because the dots of working sessions pulse with a CSS animat
 | `room-facts.ts`, `room-people.ts` | from rows and facts to poses; pure |
 | `room-layout.ts`, `looks.ts` | who is where, who is which animal; pure |
 | `use-session-room.ts` | open or not, when to look |
+| `use-cast.ts` | who is which animal, and the order of the chairs, from render to render |
 | `use-room-film.ts` | canvas, clock, focus |
 | `SessionRoom.tsx`, `RoomSetting.tsx` | the view and its setting |
 

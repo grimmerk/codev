@@ -67,7 +67,7 @@ import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-vi
 import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { onlyRunning, personKey, roomPeople, stoppedButAsking } from './session-room/room-people';
 import { SessionRoom } from './session-room/SessionRoom';
-import { awaitsRead, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -1780,6 +1780,7 @@ function SwitcherApp() {
               selectedKey={roomKeyAt(selectedSessionIndex)}
               pickedKey={expandedIndex === selectedSessionIndex ? roomKeyAt(expandedIndex) : null}
               lookedAt={room.lookedAt}
+              unlooked={stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
               error={room.error}
               warnings={room.warnings}
               onHover={rowContext.hoverSelectRow}
@@ -1788,7 +1789,7 @@ function SwitcherApp() {
                 if (e.metaKey) openSessionRowModified(p.row, 'click');
                 else if (selectRowForPanel && e.detail < 2) {
                   if (index >= 0) selectRowForPanel(index);
-                  else flashBanner('The search leaves that session out — clear it to select it');
+                  else flashBanner('That session is not in the rows now; a double click opens it');
                 }
                 else if (multiReplyRows) multiReplyRows.toggle(p.row);
                 else openSessionRowByClick(p.row);

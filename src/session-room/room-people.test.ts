@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import { chairOrder, daysOf, lookOf, onlyRunning, PeopleFacts, personKey, roomPeople, stoppedButAsking } from './room-people';
-import { awaitsRead, hasNew, stopsOf } from './use-session-room';
+import { awaitsRead, hasNew, stoppedSince, stopsOf } from './use-session-room';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
 const sec = (minutesAgo: number) => NOW / 1000 - minutesAgo * 60;
@@ -126,6 +126,17 @@ describe('when the room looks, and when it closes', () => {
     expect(awaitsRead({ a: { timestamp: 100 } }, names, 100_500)).toBe(true);
     expect(awaitsRead({ a: { timestamp: 100 } }, names, 101_000)).toBe(false);
     expect(awaitsRead({ a: {}, b: { timestamp: 999 } }, names, 100_500)).toBe(false);
+  });
+
+  it('a look says nothing about a session that stopped after it began', () => {
+    const names = (status: string, statusAt: number) => ({ a: { name: '', startedAt: 1, status, statusAt } });
+    expect(stoppedSince({}, {}, names('idle', 5000), 6000)).toBe(false);
+    expect(stoppedSince({}, {}, names('idle', 7000), 6000)).toBe(true);
+    // One that began to work since asks nothing yet.
+    expect(stoppedSince({}, {}, names('busy', 7000), 6000)).toBe(false);
+    expect(stoppedSince({ b: 'idle' }, { b: { timestamp: 7 } }, {}, 6000)).toBe(true);
+    // The registration speaks where there is one: the entry may be from a scan.
+    expect(stoppedSince({ a: 'idle' }, { a: { timestamp: 9 } }, names('idle', 5000), 6000)).toBe(false);
   });
 
   it('one stop is one look, not one for each source', () => {
