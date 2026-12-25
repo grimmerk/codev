@@ -147,6 +147,20 @@ describe('useSessionLoad', () => {
   });
   const mount = (looking: boolean) => renderHook((p: { looking: boolean }) => useSessionLoad(read, p.looking), { looking });
 
+  it('reads nothing while something lies over the list, and goes on afterwards', async () => {
+    let covered = false;
+    const h = await renderHook(() => useSessionLoad(read, true, () => covered), {});
+    await h.run(() => vi.advanceTimersByTimeAsync(0));
+    expect(read).toHaveBeenCalledTimes(1);
+    covered = true;
+    await h.run(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(h.current.byPid?.get(10)?.cpu).toBe(243);
+    covered = false;
+    await h.run(() => vi.advanceTimersByTimeAsync(READ_EVERY_MS));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('reads nothing until somebody looks, then again every few seconds, and stops when they leave', async () => {
     const h = await mount(false);
     await h.run(() => vi.advanceTimersByTimeAsync(60_000));

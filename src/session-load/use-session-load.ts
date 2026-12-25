@@ -1,6 +1,6 @@
 /**
  * Reads the load of the sessions while somebody looks: the live scope with
- * `stats` on, in a window on screen. Otherwise nothing runs.
+ * `stats` on, in a window on screen. Otherwise nothing is read.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -19,7 +19,14 @@ const readOrderSetting = (): boolean => {
 
 type Reading = Extract<LoadAnswer, { ok: true }>;
 
-export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean) => {
+export const useSessionLoad = (
+  read: () => Promise<LoadAnswer>,
+  looking: boolean,
+  /** Something lies over the list (the palette, a conversation): the figures stay, and are not read again. */
+  covered: () => boolean = () => false,
+) => {
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
   const [reading, setReading] = useState<Reading | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [heaviestFirst, setHeaviestFirst] = useState(readOrderSetting);
@@ -42,6 +49,10 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
     const look = async () => {
       clearTimeout(timer);
       if (busy || document.hidden) return; // looks again when it is seen
+      if (coveredRef.current()) {
+        timer = setTimeout(look, READ_EVERY_MS);
+        return;
+      }
       busy = true;
       const answer = await read().catch((): LoadAnswer => ({ ok: false, message: 'the request failed' }));
       busy = false;

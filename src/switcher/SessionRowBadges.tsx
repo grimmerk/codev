@@ -185,6 +185,10 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // or two processes on one id would show one set.
         const live = session.__live || liveBySession[session.sessionId];
         if (!live) return null;
+        // By session too: this list can be older than the figures, and the
+        // number of a process that ended can be another session's by now.
+        const measured = loadByPid?.get(live.pid);
+        const load = measured?.sessionId === live.sessionId ? measured : undefined;
         // Figures only behind the `stats` toggle; the
         // warning below is not a figure and always shows.
         // The tty is for the app (window switching, #142)
@@ -192,10 +196,10 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // on something a person cannot act on.
         return (
           <>
-            {liveStats && loadByPid?.has(live.pid) && (
-              <RowLoad load={loadByPid.get(live.pid)} uptime={formatUptime(live.uptimeSec)} style={LIVE_INFO_STYLE} />
+            {liveStats && load && (
+              <RowLoad load={load} uptime={formatUptime(live.uptimeSec)} style={LIVE_INFO_STYLE} />
             )}
-            {liveStats && !loadByPid?.has(live.pid) && (
+            {liveStats && !load && (
               <span
                 style={LIVE_INFO_STYLE}
                 data-tip={`pid ${live.pid}${live.tty ? ` on ${live.tty}` : ' (no terminal)'} · resident memory · time since the process started`}
