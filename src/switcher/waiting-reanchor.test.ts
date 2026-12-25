@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '../test-utils/render-hook';
-import { useWaitingReanchor } from './use-row-selection';
+import { useQuickReplyGivesWay, useWaitingReanchor } from './use-row-selection';
 
 describe('useWaitingReanchor', () => {
   beforeEach(() => void vi.stubGlobal('window', {}));
@@ -99,4 +99,19 @@ describe('useWaitingReanchor', () => {
     await m.set(['new', 'main:a', 'work:a']);
     expect(m.moves).toEqual([1]);
   });
+});
+
+it('the quick reply closes when the panel or a conversation opens, and may be opened again after it', async () => {
+  vi.stubGlobal('window', {});
+  const set = vi.fn();
+  const h = await renderHook((on: boolean) => useQuickReplyGivesWay(on, set), false);
+  expect(set).not.toHaveBeenCalled();
+  await h.rerender(true);
+  expect(set.mock.calls).toEqual([[null]]);
+  await h.rerender(true);
+  await h.rerender(false);
+  expect(set).toHaveBeenCalledTimes(1);
+  await h.rerender(true);
+  expect(set).toHaveBeenCalledTimes(2);
+  vi.unstubAllGlobals();
 });

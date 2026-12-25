@@ -25,6 +25,17 @@ export interface UseRowSelectionContext {
   ignoreMouseEnterRef: MutableRefObject<boolean>;
 }
 
+/**
+ * Close the quick reply when the side panel or a conversation shows: both have
+ * their own box for the same draft, and the quick one never reads it again.
+ * Its reply on the way goes on; a refusal is said in the banner.
+ */
+export const useQuickReplyGivesWay = (toAnother: boolean, setQuickReply: (target: null) => void): void => {
+  useEffect(() => {
+    if (toAnother) setQuickReply(null);
+  }, [toAnother]);
+};
+
 /** What useWaitingReanchor reads from one render of SwitcherApp. */
 export interface UseWaitingReanchorContext {
   suppressHoverSelection: (ms?: number) => void;

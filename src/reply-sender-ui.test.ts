@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { replyDrafts, sendsInFlight } from './reply-drafts';
-import { refusedAwayNote } from './reply-sender';
+import { isOtherField, refusedAwayNote } from './reply-sender';
 import { QuickReply, useReplySender } from './reply-sender-ui';
 import { fakeEvent, theElement } from './switcher/test-elements';
 import { renderHook } from './test-utils/render-hook';
@@ -210,5 +210,49 @@ describe('a refusal whose reply box is closed', () => {
     expect(refusedAwayNote('checkout', { ok: false, via: 'error', message: 'No answer after 30 s. The text may have arrived all the same.' })).toMatch(/^Your reply to “checkout”: No answer/);
     expect(refusedAwayNote(undefined, null)).toBe('Your reply to “the session”: The request failed. Your text is still in its reply box.');
     expect(refusedAwayNote('checkout', { ok: true, via: 'x', message: 'Sent' })).toBeNull();
+  });
+});
+
+describe('the keys when the answer comes', () => {
+  /** An element: what it is, and the frames it stands in. */
+  const el = (tag: string, ...frames: string[]) => ({
+    matches: (of: string) => of.split(', ').includes(tag),
+    closest: (of: string) => (frames.includes(of) ? {} : null),
+  });
+  /** ↩ in the quick reply, then the keys go to `next`, then the answer: how often the box took them. */
+  const taken = async (next: (box: object, page: object) => unknown) => {
+    const page = el('body');
+    replyDrafts.set('s', 'yes');
+    const h = await renderHook((p: Parameters<typeof QuickReply>[0]) => QuickReply(p), { target: target(), onClose: vi.fn() });
+    const field = theElement(h.current, (e) => e.type === 'textarea');
+    const focus = vi.fn();
+    const here = Object.assign(el('textarea', '[data-quick-reply]'), { focus });
+    field.ref.current = here;
+    await new Promise((r) => setTimeout(r, 0)); // it takes them once when it opens
+    await h.run(() => field.props.onKeyDown({ ...fakeEvent(), key: 'Enter', nativeEvent: {} }));
+    focus.mockClear();
+    vi.stubGlobal('document', { body: page, activeElement: next(here, page) });
+    await h.run(() => answer({ ok: true, via: 'x', message: 'Sent' }));
+    return focus.mock.calls.length;
+  };
+
+  it('come to the quick reply while nobody has them, or it has them itself', async () => {
+    expect(await taken((box) => box)).toBe(1);
+    expect(await taken((_, page) => page)).toBe(1); // Send was clicked: a disabled button gives them up
+    expect(await taken(() => el('button', '[data-quick-reply]'))).toBe(1);
+  });
+
+  it('stay where the person types by then: the search box, another reply, a list', async () => {
+    expect(await taken(() => el('input'))).toBe(0);
+    expect(await taken(() => el('textarea', '[role="dialog"]'))).toBe(0);
+    expect(await taken(() => el('button', '[role="dialog"]'))).toBe(0);
+  });
+
+  it('Find in the conversation’s own dialog is another field; its buttons are not', () => {
+    const box = el('textarea') as unknown as Element;
+    expect(isOtherField(el('input') as unknown as Element, box)).toBe(true);
+    expect(isOtherField(box, box)).toBe(false);
+    expect(isOtherField(el('button') as unknown as Element, box)).toBe(false);
+    expect(isOtherField(null, box)).toBe(false);
   });
 });

@@ -169,6 +169,7 @@ import {
 } from './switcher/use-session-lists';
 import { useListChecklist } from './switcher/use-list-checklist';
 import {
+  useQuickReplyGivesWay,
   useRowSelection,
   useWaitingReanchor,
 } from './switcher/use-row-selection';
@@ -1044,9 +1045,8 @@ function SwitcherApp() {
     }
     sessionPanel.requestReply();
   };
-  useEffect(() => {
-    if (sessionPanel.visible) setQuickReply(null);
-  }, [sessionPanel.visible]);
+  // Nor under a conversation: it would keep its old text there, and send it a second time.
+  useQuickReplyGivesWay(sessionPanel.visible || identityUi.conversationOpen, setQuickReply);
   // "Reply to several" (src/multi-reply): off until ⌥X, the menu or the palette.
   const multiReply = useMultiReply({
     preview: (target, text) => window.electronAPI.previewReply(target, text),

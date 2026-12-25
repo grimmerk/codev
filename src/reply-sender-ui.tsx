@@ -13,6 +13,7 @@ import {
   confirmExtra,
   BACKGROUND_REPLY_HINT,
   isAttachVia,
+  keysStayWith,
   offersAttach,
   pendingActionLabel,
   quickReplyKey,
@@ -365,6 +366,8 @@ export const QuickReply: FC<{
       return;
     }
     if (result?.ok) setText((cur) => textAfterSent(cur, sent));
+    // The answer can take a minute: whoever types elsewhere by then keeps the keys.
+    if (keysStayWith(document.activeElement, boxRef.current, '[data-quick-reply]')) return;
     boxRef.current?.focus();
   };
 

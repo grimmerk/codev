@@ -59,7 +59,7 @@ import {
   trimOldest,
 } from './session-panel/panel-view';
 import { readPanelSetting } from './session-panel/panel-layout';
-import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, refusedAwayNote, sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, isOtherField, refusedAwayNote, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -1035,6 +1035,7 @@ export const SessionConversation: FC<{
     if (selecting) return;
     // Not out of a dialog or the search box the person went on to meanwhile.
     const at = document.activeElement;
+    if (isOtherField(at, replyRef.current)) return; // Find, in the same dialog
     const layer = at?.closest('[role="dialog"], [role="menu"], [data-command-palette]');
     if (layer && !layer.contains(replyRef.current)) return;
     if (panelRef.current && at && at !== document.body && !at.closest('[data-session-panel], [data-decide]')) return;

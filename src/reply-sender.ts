@@ -200,3 +200,10 @@ export const quickReplyKey = (e: KeyLike): 'send' | 'newline' | 'close' | 'type'
   // The same rule as the conversation view's reply box.
   return e.shiftKey || e.altKey ? 'newline' : 'send';
 };
+
+/** Is the person in a text field that is not this reply box? Its next words and their ↩ must stay there. */
+export const isOtherField = (at: Element | null, box: Element | null): boolean => !!at && at !== box && at.matches('input, textarea');
+
+/** Do the keys stay with whoever has them when an answer comes? Yes, unless nobody has them (Send was clicked) or the box's own `frame` does. */
+export const keysStayWith = (at: Element | null, box: Element | null, frame: string): boolean =>
+  !!at && at !== document.body && (isOtherField(at, box) || !at.closest(frame));
