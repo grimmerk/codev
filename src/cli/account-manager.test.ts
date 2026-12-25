@@ -321,6 +321,10 @@ describe('generateAccountsSh', () => {
         expect(run(shell, 'codev account list')).toBe(
           'PASS:codev-account.js:account list\n',
         );
+        expect(run(shell, 'codev queue run --name "a b" -- yarn test')).toBe(
+          'PASS:codev-queue.js:run --name a b -- yarn test\n',
+        );
+        expect(run(shell, 'codev queue')).toBe('PASS:codev-queue.js:\n');
       });
     }
   });
