@@ -64,6 +64,9 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
+import { LoadHeader } from './session-load/LoadHeader';
+import { orderRows } from './session-load/load-view';
+import { useSessionLoad } from './session-load/use-session-load';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -729,6 +732,14 @@ function SwitcherApp() {
       searching: isSearchingSessions,
     },
   );
+  // `stats` in the live scope (src/session-load): what each session uses, with all it started.
+  const sessionLoad = useSessionLoad(
+    () => window.electronAPI.sessionLoad(),
+    mode === 'sessions' && liveOnly && liveStats && !viewingListId && !waitingView.active,
+    () => paletteOpenRef.current || !!identityUi.conversationRef.current,
+  );
+  // A search has its own order: its first row is the best match, and Enter opens it.
+  const loadOrder = isSearchingSessions ? null : sessionLoad.order;
   const steppedOnRef = useRef(false);
   const putWaitingAway = (item: WaitingItem, on: boolean) => {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
@@ -777,7 +788,7 @@ function SwitcherApp() {
     visiblePinnedRows,
     pinSections,
     minorSessions,
-    displayedSessions,
+    displayedSessions: rowsByTime,
     minorFoldHeaderIndex,
     hiddenMinorCount,
     pinnedOnlyActive,
@@ -819,9 +830,11 @@ function SwitcherApp() {
     viewingList: waitingShown ? null : viewingList,
     waitingRows: waitingShown,
     extraListSessions: extraScopeSessions,
-    groupByProject,
+    // By load there is one list: the heaviest is on top whatever its project.
+    groupByProject: groupByProject && !loadOrder,
     collapsedProjects,
   });
+  const displayedSessions = orderRows(rowsByTime, loadOrder, (s) => (s.__live || liveBySession[s.sessionId])?.pid);
   const {
     checklist,
     loopsToRestart,
@@ -862,7 +875,8 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${loadOrder?.join(',') ?? ''}`,
+    searchText: sessionSearchValue,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -978,7 +992,7 @@ function SwitcherApp() {
   const displayedRssKb = liveOnlyActive
     ? displayedSessions.reduce((sum, s) => {
         const live = s.__live || liveBySession[s.sessionId];
-        return sum + (live?.rssKb ?? 0);
+        return sum + (sessionLoad.byPid?.get(live?.pid)?.rssKb ?? live?.rssKb ?? 0);
       }, 0)
     : 0;
   // Manually hidden sessions may be titled/long — keep the fold label honest.
@@ -1454,6 +1468,7 @@ function SwitcherApp() {
     archivedSessions,
     liveOnlyActive,
     liveStats,
+    loadByPid: sessionLoad.byPid,
     isSearchingSessions,
     prLinks,
     terminalApps,
@@ -1638,8 +1653,12 @@ function SwitcherApp() {
             <SessionScopeChips
               searchHelpOpen={searchHelpOpen}
               setSearchHelpOpen={setSearchHelpOpen}
-              groupByProject={groupByProject}
-              toggleGroupByProject={toggleGroupByProject}
+              // One list by load has no groups: the chip says so, and brings them back.
+              groupByProject={groupByProject && !loadOrder}
+              toggleGroupByProject={() => {
+                if (loadOrder) sessionLoad.setHeaviestFirst(false);
+                if (!loadOrder || !groupByProject) toggleGroupByProject();
+              }}
               liveOnlyActive={liveOnlyActive}
               liveReport={liveReport}
               memorySummary={memorySummary}
@@ -1691,6 +1710,22 @@ function SwitcherApp() {
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
             {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
+            {sessionLoad.looking && liveOnlyActive && (
+              <LoadHeader
+                load={{ ...sessionLoad, order: loadOrder }}
+                titleOf={(id) => customTitles[id] || allSessions.find((s) => s.sessionId === id)?.projectName || id.slice(0, 8)}
+                onShow={(pid) => {
+                  const index = displayedSessions.findIndex((s) => (s.__live || liveBySession[s.sessionId])?.pid === pid);
+                  if (index < 0) {
+                    flashBanner('That session is not in the list now — clear the search, or unfold its project');
+                    return;
+                  }
+                  keyboardIndexRef.current = index;
+                  setSelectedSessionIndex(index);
+                  revealRow(index);
+                }}
+              />
+            )}
             {listViewActive && viewingList && checklist && (
               <ListViewHeader
                 viewingList={viewingList}

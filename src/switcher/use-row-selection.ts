@@ -36,6 +36,8 @@ export interface UseWaitingReanchorContext {
   waitingKey: string;
   /** The selected row was taken off the list on purpose: the one that takes its place counts as picked. */
   stepOnRef?: MutableRefObject<boolean>;
+  /** The search as typed: when it changes with the rows, the selection is its own. */
+  searchText?: string;
 }
 
 /** The effects run in the order they always had: keyboard mark, quick reply, open row, pointer, search cleared. */
@@ -165,6 +167,7 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
     setSelectedSessionIndex,
     waitingKey,
     stepOnRef,
+    searchText = '',
   } = ctx;
 
   // A session starting or stopping to wait moves rows: in the live scope it
@@ -173,12 +176,13 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
   // different one, and Enter / ⌘O / ⌘D would act on it), and ignore the
   // mouseenter Chromium fires on the row that slides under a still pointer.
   const selectedIdRef = useRef<string | null>(null);
-  /** In "Waiting for you" two accounts can have a session with one id. */
+  /** In "Waiting for you" two accounts can have a session with one id; in the live scope two processes can. */
   const identityOf = (s: ListViewSession | undefined): string | null =>
-    s?.__waiting ? `${s.accountLabel ?? ''}/${s.sessionId}` : s?.sessionId ?? null;
+    s?.__waiting ? `${s.accountLabel ?? ''}/${s.sessionId}` : s?.__liveExtra ? `${s.__live?.pid}/${s.sessionId}` : s?.sessionId ?? null;
   /** The index that id was read at: another one now is a choice, not a move. */
   const selectedAtRef = useRef(-1);
   const firstWaitingKeyRef = useRef(true);
+  const searchedRef = useRef(searchText);
   // A LAYOUT effect: it runs before the reordered list is painted. As a
   // passive effect it ran after, and for one frame the selection bar and
   // highlight sat on whichever session had slid into the old index — the
@@ -191,6 +195,9 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
       return;
     }
     suppressHoverSelection();
+    // Typing in the search chose its own row, the best match: what the search
+    // left out or put in another order must not take the selection back.
+    if (searchedRef.current !== searchText) return;
     const id = selectedIdRef.current;
     const stepOn = !!stepOnRef?.current;
     if (stepOnRef) stepOnRef.current = false;
@@ -216,6 +223,7 @@ export const useWaitingReanchor = (ctx: UseWaitingReanchorContext) => {
   useEffect(() => {
     selectedIdRef.current = identityOf(displayedSessions[selectedSessionIndex]);
     selectedAtRef.current = selectedSessionIndex;
+    searchedRef.current = searchText;
     // For the render of the put-away alone: when no row moved, nothing used it.
     if (stepOnRef) stepOnRef.current = false;
   });

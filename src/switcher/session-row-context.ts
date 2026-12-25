@@ -9,6 +9,7 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { FullTextSessionMatch } from '../claude-session-utility';
+import type { SessionTreeLoad } from '../cli/session-load';
 import type { Checklist } from '../list-checklist';
 import type { MemberLoop } from '../member-loops';
 import type { RowDensity } from '../row-density';
@@ -70,6 +71,8 @@ export interface SessionRowContext {
   archivedSessions: Record<string, true>;
   liveOnlyActive: boolean;
   liveStats: boolean;
+  /** By pid, once measured (src/session-load); null while `stats` is off. */
+  loadByPid?: ReadonlyMap<number, SessionTreeLoad> | null;
   isSearchingSessions: boolean;
   prLinks: Record<string, { prNumber: number; prUrl: string }>;
   terminalApps: Record<string, string>;
