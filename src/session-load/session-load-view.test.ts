@@ -101,9 +101,10 @@ describe('LoadHeader', () => {
   });
 
   it('many new programs are told, as an estimate; the usual few are not', () => {
+    // (a busy Mac has around a hundred without any trouble)
     const say = (newPerSecond: number | null) => textOf(header({ reading: answer(report({ newPerSecond })) as SessionLoadState['reading'] }));
     expect(say(153)).toContain('about 150 new programs a second');
-    for (const few of [40, 99, null]) expect(say(few)).not.toContain('new programs');
+    for (const few of [40, 149, null]) expect(say(few)).not.toContain('new programs');
   });
 
   it('names nobody while no session uses a whole core', () => {
