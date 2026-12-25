@@ -7,6 +7,8 @@ import { ClipboardEvent, DragEvent, useRef, useState } from 'react';
 
 import { countUse } from '../count-use';
 import { insertAtCursor } from '../quote-reply/reply-box';
+import { replyDrafts } from '../reply-drafts';
+import { writtenText } from '../written-text';
 import { canBeNamed, isPassing, isPicture, nameFiles } from './name-files';
 
 /** Where the file is, when it will still be there in a minute. */
@@ -16,7 +18,7 @@ const pathOf = (file: File): string => {
 };
 
 export const useReplyFiles = (
-  /** Whose reply it is: when the box has moved on to another one, nothing is added. */
+  /** Whose reply it is (a session): what arrives after the box has moved on goes into this one's draft. */
   owner: string,
   /** Something went wrong, or (null) the last thing that did is over. */
   onFailed: (message: string | null) => void,
@@ -46,6 +48,7 @@ export const useReplyFiles = (
       add(box, paths);
       return;
     }
+    const at = { text: box.value, from: box.selectionStart, to: box.selectionEnd };
     setSaves((n) => n + 1);
     let problem: string | null = null;
     for (const [i, file] of files.entries()) {
@@ -59,7 +62,21 @@ export const useReplyFiles = (
       }
     }
     setSaves((n) => n - 1);
-    if (now.current === owner && box.isConnected) add(box, paths.filter(Boolean), problem);
+    const known = paths.filter(Boolean);
+    if (now.current !== owner || !box.isConnected) {
+      const draft = replyDrafts.get(owner);
+      const good = known.filter(canBeNamed);
+      if (!good.length) return;
+      const next = draft + nameFiles(good, draft, '');
+      writtenText.note(owner, next);
+      replyDrafts.set(owner, next);
+      return;
+    }
+    // Where it was pasted. When something was typed since then, at the cursor;
+    // and never in place of what was selected meanwhile.
+    if (box.value === at.text) box.setSelectionRange(at.from, at.to);
+    else if (box.selectionStart !== box.selectionEnd) box.setSelectionRange(box.selectionEnd, box.selectionEnd);
+    add(box, known, problem);
   };
 
   return {
