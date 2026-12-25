@@ -37,8 +37,10 @@ export const useOrderReanchor = (ctx: {
   /** The search and the scope: with another one the selection begins anew. */
   scope: string;
   suppressHoverSelection: () => void;
+  /** The selected row was taken off the list on purpose: the one that takes its place counts as picked. */
+  stepOnRef?: MutableRefObject<boolean>;
 }): void => {
-  const { rows, selectedIndex, setSelectedIndex, pickedIndexRef, scope, suppressHoverSelection } = ctx;
+  const { rows, selectedIndex, setSelectedIndex, pickedIndexRef, scope, suppressHoverSelection, stepOnRef } = ctx;
   const last = useRef<{ index: number; scope: string; row: Picked | null }>({ index: -1, scope, row: null });
   const isPicked = selectedIndex >= 0 && pickedIndexRef.current === selectedIndex;
   // Read only while a row is picked: the list can be long.
@@ -52,7 +54,12 @@ export const useOrderReanchor = (ctx: {
     }
     if (!isPicked || last.current.index !== selectedIndex || !last.current.row) return;
     const next = rowOf(rows, last.current.row);
-    if (next < 0 || next === selectedIndex) return;
+    if (next < 0) {
+      // It left the list: another session has its place, and nobody picked that one.
+      if (!stepOnRef?.current || !rows[selectedIndex]) pickedIndexRef.current = -1;
+      return;
+    }
+    if (next === selectedIndex) return;
     // Rows move under a pointer that stands still: that is no choice either.
     suppressHoverSelection();
     pickedIndexRef.current = next;
