@@ -7,6 +7,7 @@
  * (docs/refactor-split-plan.md, phase 4b). The moved code is
  * unchanged; what it used to close over arrives as one typed parameter.
  */
+import { useLayoutEffect, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import Highlighter from 'react-highlight-words';
 import Select from 'react-select';
@@ -96,6 +97,20 @@ export const ProjectSelect = (props: ProjectSelectProps) => {
     liveReport,
   } = projectSelectContext;
 
+  // The project that was highlighted when the box, empty, lost the focus: the
+  // highlight stays there when the window comes back (#108). null: the next
+  // focus goes to the first row, as when the tab opens.
+  const [kept, setKept] = useState<string | null>(null);
+  const highlighted = (): string | null =>
+    ref.current?.state.focusedOption?.value ?? null;
+  // The list is read again at each return. A project opened since has moved to
+  // its top, which is out of sight when the list was scrolled down.
+  useLayoutEffect(() => {
+    if (kept && highlighted() === kept) {
+      ref.current.focusedOptionRef?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [pathArray]);
+
   return (
     <Select
       filterOption={filterOptions}
@@ -111,7 +126,9 @@ export const ProjectSelect = (props: ProjectSelectProps) => {
       maxMenuHeight={500}
       inputValue={inputValue}
       value={selectedOptions}
-      openMenuOnFocus={true}
+      // To react-select, opening the menu means highlighting the first row.
+      openMenuOnFocus={!kept}
+      openMenuOnClick={false}
       placeholder="Search projects..."
       classNamePrefix="codev-select"
       onKeyDown={(evt) => {
@@ -155,7 +172,15 @@ export const ProjectSelect = (props: ProjectSelectProps) => {
         // Opening the palette unmounts this box; its blur must not wipe
         // the text that Esc in the palette comes back to.
         if (paletteOpenRef.current) return;
+        // Leaving empties the box. Where that ends a search, the list is
+        // another one, and starts at its first row.
+        if (meta?.action === 'input-blur') {
+          setKept(inputValue ? null : highlighted());
+        }
         if (meta?.action === 'input-change') {
+          // A search starts at its first match, not at a row kept from before.
+          if (kept && highlighted() === kept) ref.current.focusOption('first');
+          setKept(null);
           const change = interpretSearchBox(inputValue, evt);
           if (change.kind === 'command') {
             openPalette(change.query);
