@@ -14,9 +14,9 @@ import { getScannableAccounts } from './accounts';
 import { HiddenViewer, sendViaHiddenResume } from './background-reply';
 import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
-import { readRegistrations } from './cli/session-self';
 import { readTurnEvidence } from './cli/session-transcript';
 import { collectLiveSessions } from './live-sessions';
+import { hasOwnTranscript, processSays } from './reply-facts';
 import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
 import { resolveSwitchTerminal } from './terminal-detect';
@@ -115,13 +115,7 @@ export const createReplyDeps = (opts: {
     if (!(await opts.hooksEnabled())) return undefined;
     return readAllStatuses().get(sessionId) ?? undefined;
   },
-  registrationOf: async (proc) => {
-    // Another account can have the file of a dead process with the same pid.
-    const all = readRegistrations(getScannableAccounts(), proc.pid).filter((r) => !proc.accountLabel || r.accountLabel === proc.accountLabel);
-    // VS Code and Claude Desktop are not known to keep it right.
-    const says = all.find((r) => !r.entrypoint || r.entrypoint === 'cli');
-    return says ? { sessionId: says.sessionId, status: says.status, statusUpdatedAt: says.statusUpdatedAt } : null;
-  },
+  registrationOf: (proc) => processSays(getScannableAccounts(), proc),
   turnEvidence: async (sessionId, proc) => {
     const loc = locateSessionTranscript(sessionId, proc.cwd ?? '', proc.accountLabel);
     return isLiveTranscript(loc) ? readTurnEvidence(loc.path) : null;
@@ -136,15 +130,7 @@ export const createReplyDeps = (opts: {
   cmux: runCmux,
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
-  ownTranscript: async ({ sessionId, project, accountLabel, other }) => {
-    const dirOf = (label: string) => getScannableAccounts().find((a) => a.label === label)?.dir;
-    const fileOf = (label: string) => {
-      const loc = locateSessionTranscript(sessionId, project ?? '', label);
-      return isLiveTranscript(loc) && loc.accountDir === dirOf(label) ? fs.realpathSync(loc.path) : null;
-    };
-    const own = fileOf(accountLabel);
-    return own !== null && own !== fileOf(other);
-  },
+  ownTranscript: async (req) => hasOwnTranscript(getScannableAccounts(), req),
   sendToBackground: async ({ sessionId, proc, text }) => {
     const cwd = proc.cwd ?? '';
     const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);
