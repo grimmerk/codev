@@ -16,6 +16,20 @@ describe('registeredNames', () => {
   });
 });
 
+describe('the status beside the name', () => {
+  it('is that of the newest process, and absent where there is none to rely on', () => {
+    const at = (startedAt: number, status: string, statusUpdatedAt?: number) => ({ ...reg('a', 'x', startedAt), status, statusUpdatedAt });
+    expect(registeredNames([at(1, 'busy', 5), at(2, 'idle', 9)]).a).toEqual({ name: 'x', startedAt: 2, status: 'idle', statusAt: 9 });
+    expect(registeredNames([at(2, '', 9)]).a).toEqual({ name: 'x', startedAt: 2 });
+    expect(registeredNames([at(2, 'idle')]).a).toEqual({ name: 'x', startedAt: 2 });
+  });
+
+  it('a status that changes is no new name', () => {
+    const before = { a: { name: 'x', startedAt: 1, status: 'busy', statusAt: 1 } };
+    expect(changedNames(before, { a: { name: 'x', startedAt: 1, status: 'idle', statusAt: 2 } })).toBeNull();
+  });
+});
+
 describe('changedNames', () => {
   it('reports a rename and a first name, and nothing that merely exists', () => {
     expect(changedNames(names({ a: 'one', b: '', c: 'same' }), names({ a: 'two', b: 'named', c: 'same', d: 'new session' }))).toEqual({ a: 'two', b: 'named' });

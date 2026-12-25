@@ -15,6 +15,7 @@ import {
 } from '../../claude-session-utility';
 import { getScannableAccounts } from '../../accounts';
 import { readAllRegistrations } from '../../cli/session-self';
+import { speaks } from '../../cli/session-turn';
 import { registeredNames } from '../../live-names';
 import { collectLiveSessions } from '../../live-sessions';
 import {
@@ -29,6 +30,7 @@ import { mutateSessionLists } from '../../session-lists';
 import { readVSCodeIndex } from '../../session-status-hooks';
 import { noteLiveReport } from '../../switch-timing-log';
 import { detectTerminals } from '../../terminal-detect';
+import { pidAlive } from '../../term-program-status';
 import { stopTerminalGoneSession } from '../../terminal-gone';
 import type { BrowserWindow } from 'electron';
 
@@ -91,7 +93,9 @@ export const registerLiveSessionsIpc = (deps: LiveSessionsIpcDeps): void => {
   // What each session is called now, for a /rename while the list is on screen.
   ipcMain.handle('get-session-names', () => {
     try {
-      return registeredNames(readAllRegistrations(getScannableAccounts()));
+      // With the status only where the "Working" line believes it too, and
+      // not that of a process that died with its file left behind.
+      return registeredNames(readAllRegistrations(getScannableAccounts()).map((r) => (speaks(r) && pidAlive(r.pid) ? r : { ...r, status: '' })));
     } catch (err) {
       console.error('[live-sessions] names failed:', err);
       return {};

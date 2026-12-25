@@ -230,6 +230,7 @@ describe('SessionScopeChips', () => {
       waitingCount: 0,
       waitingView: { showChip: false, active: false } as Parameters<typeof SessionScopeChips>[0]['waitingView'],
       awayView: { showChip: false, active: false, toggle: vi.fn() },
+      room: { shown: false, active: false, toggle: vi.fn() },
       sessionSearchValue: '',
       toggleWaitingScope: vi.fn(),
       memoryWarning: null as any,
@@ -260,6 +261,17 @@ describe('SessionScopeChips', () => {
     const buttons = (tree: any) => elementsOf(tree).filter( (e) => e.type === SessionPanelButton);
     expect(buttons(setup().tree)).toHaveLength(0);
     expect(buttons(setup({ sessionPanel: panel({ enabled: true }) }).tree)).toHaveLength(1);
+  });
+
+  it('has no chip for the room unless it was asked for; the chip opens and closes it', () => {
+    const hidden = setup();
+    expect(elementsOf(hidden.tree).some((e: any) => textOf(e) === 'room')).toBe(false);
+    const toggle = vi.fn();
+    const { tree } = setup({ room: { shown: true, active: true, toggle } });
+    const chip = elementsOf(tree).find((e: any) => e.props?.role === 'button' && textOf(e) === 'room') as any;
+    expect(chip.props['aria-pressed']).toBe(true);
+    chip.props.onClick();
+    expect(toggle).toHaveBeenCalledTimes(1);
   });
 
   it('counts what is on screen in each scope', () => {

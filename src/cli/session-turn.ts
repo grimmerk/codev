@@ -132,4 +132,4 @@ export const turnState = (
 };
 
 /** VS Code and Claude Desktop are not known to keep the field right. */
-const speaks = (r: TurnRegistration): boolean => !!r.status && (!r.entrypoint || r.entrypoint === 'cli');
+export const speaks = (r: Pick<TurnRegistration, 'status' | 'entrypoint'>): boolean => !!r.status && (!r.entrypoint || r.entrypoint === 'cli');

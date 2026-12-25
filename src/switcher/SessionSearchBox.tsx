@@ -99,6 +99,8 @@ export interface SearchBoxContext {
   listViewActive: boolean;
   /** "Waiting for you" is open (src/waiting-view). */
   waiting?: { setAway: (item: WaitingItem, on: boolean) => void; leave: () => void };
+  /** Set while the room is open (src/session-room). */
+  leaveRoom?: () => void;
 }
 
 /** Everything SessionSearchBox reads, in one object. */
@@ -155,6 +157,7 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
     pinnedOnlyActive,
     listViewActive,
     waiting,
+    leaveRoom,
   } = searchBoxContext;
 
   return (
@@ -282,9 +285,10 @@ export const SessionSearchBox = (props: SessionSearchBoxProps) => {
           if (!e.repeat) waiting.setAway(waitingItem, !waitingItem.putAway);
           return;
         }
-        if (e.key === 'Escape' && waiting && !sessionSearchValue) {
+        if (e.key === 'Escape' && (waiting || leaveRoom) && !sessionSearchValue) {
           e.preventDefault();
-          waiting.leave();
+          if (waiting) waiting.leave();
+          else leaveRoom();
           return;
         }
         if (e.key === 'Escape') {

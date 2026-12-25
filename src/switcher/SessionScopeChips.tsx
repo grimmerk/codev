@@ -39,6 +39,8 @@ export interface SessionScopeChipsProps {
   waitingView: WaitingViewState;
   /** "Since you were away" (src/away-view). */
   awayView: Pick<AwayViewState, 'showChip' | 'active' | 'toggle'>;
+  /** The room (src/session-room): its chip is there when it was asked for in Settings, or while it is open. */
+  room: { shown: boolean; active: boolean; toggle: () => void };
   sessionSearchValue: string;
   toggleWaitingScope: () => void;
   memoryWarning: { critical: boolean; label: string; detail: string } | null;
@@ -81,6 +83,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     waitingCount,
     waitingView,
     awayView,
+    room,
     sessionSearchValue,
     toggleWaitingScope,
     memoryWarning,
@@ -217,6 +220,25 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
           while away
         </span>
       )}
+      {room.shown && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={room.active}
+          data-tip={room.active ? 'Show the list again' : 'Your running sessions as animals in a workshop: a lit lamp works, a raised paw needs you'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={room.toggle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              room.toggle();
+            }
+          }}
+          style={room.active ? SCOPE_CHIP_ACTIVE_STYLE : SCOPE_CHIP_STYLE}
+        >
+          room
+        </span>
+      )}
       {/* Stays while its own filter is on, so the click that turned
           it on can turn it off even after the last one was answered. */}
       {(waitingCount > 0 || sessionSearchValue.trim() === 'is:waiting') && (
@@ -336,7 +358,9 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
             count next to a filtered list reads as a bug. */}
         {/* Rows folded under a project header count as listed (#153
             folds are a view, not a filter), and the fold is named. */}
-        {waitingView.active || awayView.active
+        {room.active
+          ? `${displayedSessions.length} in the room`
+          : waitingView.active || awayView.active
           ? `${displayedSessions.length} listed`
           : listViewActive && viewingList
           ? `${listedCount} of ${viewingList.members.length} in list${foldedCount ? ` · ${foldedCount} folded` : ''}`
