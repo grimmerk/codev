@@ -2,56 +2,81 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AutoLists, withAutoBackup } from '../session-auto-backup';
 import type { SessionList } from '../session-lists';
+import { textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
-import { listBeforeRestart, notOpenYet, OFFER_MS } from './before-restart';
-import { useBeforeRestart } from './use-before-restart';
+import { listBeforeRestart, notOpenYet, OFFER_MS, parseShutdown, Restart } from './before-restart';
+import { BeforeRestartNotice } from './BeforeRestartNotice';
+import { OFFERED_KEY, useBeforeRestart } from './use-before-restart';
 
-const BOOT = Date.parse('2026-12-25T01:00:00Z');
 const MIN = 60_000;
+const HOUR = 60 * MIN;
+const BOOT = new Date(2026, 11, 25, 9, 12).getTime();
+const SHUTDOWN = BOOT - 2 * MIN;
 const NOW = BOOT + 5 * MIN;
+const RESTART: Restart = { bootAt: BOOT, shutdownAt: SHUTDOWN };
 const members = (n: number, prefix = 's') => Array.from({ length: n }, (_, k) => ({ sessionId: `${prefix}${k}`, project: '/p', projectName: 'p', pinned: false, lastTimestamp: 1 }));
-/** `minutes` before (or, negative, after) the restart. */
+/** `minutes` before (or, negative, after) the start of the Mac. */
 const list = (id: string, minutes: number, n: number, over: Partial<SessionList> = {}): SessionList => ({
   id, name: id, kind: 'auto', createdAt: new Date(BOOT - minutes * MIN).toISOString(), members: members(n), ...over,
 });
-const offered = (lists: SessionList[], now = NOW, boot = BOOT) => listBeforeRestart(lists, boot, now)?.id ?? null;
+const offered = (lists: SessionList[], restart: Partial<Restart> = {}, now = NOW) => listBeforeRestart(lists, { ...RESTART, ...restart }, now)?.id ?? null;
+
+describe('parseShutdown', () => {
+  const up = 'reboot time                                Sat Dec 19 2026 16:52\n';
+  it('is the shutdown right before the last start', () => {
+    expect(parseShutdown(`${up}shutdown time                              Sat Dec  5 2026 16:50\n\nwtmp begins …`)).toBe(new Date(2026, 11, 5, 16, 50).getTime());
+  });
+  it('is null after a crash: the line under the start is another start', () => {
+    expect(parseShutdown(`${up}${up}shutdown time                              Fri Dec 11 2026 21:37\n`)).toBeNull();
+    expect(parseShutdown('')).toBeNull();
+  });
+});
 
 describe('listBeforeRestart', () => {
   it('is the last backup from before the restart, whatever was written after it', () => {
     expect(offered([list('after', -3, 2), list('last', 40, 9), list('older', 300, 12)])).toBe('last');
   });
-  it('is not the thin one that was written while the Mac shut down', () => {
-    expect(offered([list('closing', 1, 3), list('full', 6, 11), list('older', 90, 14)])).toBe('full');
+  it('is not the thin one that was written while windows were closed for the shutdown', () => {
+    expect(offered([list('closing', 3, 3), list('full', 6, 11), list('older', 90, 8)])).toBe('full');
+    // The full one is as old as the last change of the set: hours, mostly.
+    expect(offered([list('closing', 3, 3), list('full', 240, 11), list('older', 300, 14)])).toBe('full');
   });
-  it('an old backup counts too when the set did not change since: a Mac can be off for days', () => {
-    expect(offered([list('friday', 3 * 24 * 60, 8)])).toBe('friday');
+  it('is the last one when the set was that small for longer than the closing takes', () => {
+    expect(offered([list('evening', 60, 3), list('day', 240, 11)])).toBe('evening');
+    // The Mac was off all night: the time of the shutdown counts, not that of the start.
+    expect(offered([list('evening', 700, 3), list('day', 900, 11)], { shutdownAt: BOOT - 695 * MIN })).toBe('day');
+    expect(offered([list('evening', 720, 3), list('day', 900, 11)], { shutdownAt: BOOT - 695 * MIN })).toBe('evening');
   });
-  it('offers nothing a day later, without a restart, or from a list of the user', () => {
+  it('is the last one after a crash: nothing was closed one by one', () => {
+    expect(offered([list('last', 3, 3), list('full', 6, 11)], { shutdownAt: null })).toBe('last');
+  });
+  it('offers nothing a day later, without a restart, from a list of the user, or from weeks ago', () => {
     const lists = [list('last', 40, 9)];
-    expect(offered(lists, BOOT + OFFER_MS + 1)).toBeNull();
-    expect(offered(lists, NOW, 0)).toBeNull();
+    expect(offered(lists, {}, BOOT + OFFER_MS + 1)).toBeNull();
+    expect(offered(lists, { bootAt: 0 })).toBeNull();
     expect(offered([list('mine', 40, 9, { kind: undefined })])).toBeNull();
     expect(offered([list('after', -3, 2)])).toBeNull();
+    expect(offered([list('old', 8 * 24 * 60, 9)])).toBeNull();
+    expect(offered([list('friday', 3 * 24 * 60, 9)])).toBe('friday');
   });
 });
 
 describe('the backup that is offered', () => {
-  it('does not rotate out while its sessions are opened one after another', () => {
-    let store: AutoLists = { version: 1, lists: [list('before', 40, 9)] };
+  it('does not rotate out while its sessions are opened one after another, the full one behind a thin one either', () => {
+    let store: AutoLists = { version: 1, lists: [list('closing', 3, 2), list('before', 240, 9)] };
     for (let n = 1; n <= 15; n++) {
-      const next = list(`new${n}`, -n, n);
-      store = withAutoBackup(store, next, 10, listBeforeRestart(store.lists, BOOT, NOW)?.id).lists;
+      store = withAutoBackup(store, list(`new${n}`, -n, n), 10, listBeforeRestart(store.lists, RESTART, NOW)?.id).lists;
     }
     expect(store.lists.map((l) => l.id)).toEqual([...Array.from({ length: 10 }, (_, k) => `new${15 - k}`), 'before']);
     // Later it goes like any other.
-    store = withAutoBackup(store, list('new16', -16, 16), 10, listBeforeRestart(store.lists, BOOT, BOOT + 2 * OFFER_MS)?.id).lists;
+    store = withAutoBackup(store, list('new16', -16, 16), 10, listBeforeRestart(store.lists, RESTART, BOOT + 2 * OFFER_MS)?.id).lists;
     expect(store.lists).toHaveLength(10);
     expect(store.lists.some((l) => l.id === 'before')).toBe(false);
   });
 });
 
 describe('notOpenYet', () => {
-  it('leaves out what runs and what cannot be resumed', () => {
+  it('leaves out what ran since and what cannot be resumed', () => {
     expect(notOpenYet(list('a', 1, 4), new Set(['s0']), { s2: true }).map((m) => m.sessionId)).toEqual(['s1', 's3']);
   });
 });
@@ -67,27 +92,77 @@ describe('useBeforeRestart', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-  const mount = async (boot = BOOT, running: Set<string> | null = new Set(['s0'])) => {
-    const props = { lists: [list('last', 40, 3)], running, expired: {} as Record<string, true> };
-    const h = await renderHook((p: typeof props) => useBeforeRestart(async () => boot, p), props);
-    return { h, set: (over: Partial<typeof props>) => h.rerender({ ...props, ...over }) };
+  const mount = async (over: { restart?: Restart | null; running?: Set<string> | null; lists?: SessionList[] } = {}) => {
+    let props = { lists: over.lists ?? [list('last', 40, 3), list('older', 90, 5)], running: over.running === undefined ? new Set(['s0']) : over.running, expired: {} as Record<string, true> };
+    const h = await renderHook((p: typeof props) => useBeforeRestart(async () => (over.restart === undefined ? RESTART : over.restart), p), props);
+    const set = async (next: Partial<typeof props>) => {
+      props = { ...props, ...next };
+      await h.rerender(props);
+    };
+    return { h, set, missing: () => h.current.offer?.missing.map((m) => m.sessionId) ?? null };
   };
 
-  it('offers what is not open yet, and is gone when everything runs again', async () => {
-    const { h, set } = await mount();
-    expect(h.current.offer?.missing.map((m) => m.sessionId)).toEqual(['s1', 's2']);
-    await set({ running: new Set(['s0', 's1', 's2']) });
-    expect(h.current.offer).toBeNull();
+  it('offers what did not run since', async () => {
+    const { missing, set } = await mount();
+    expect(missing()).toEqual(['s1', 's2']);
+    await set({ running: new Set(['s0', 's1']) });
+    expect(missing()).toEqual(['s2']);
   });
-  it('says nothing before it has looked at what runs', async () => {
-    expect((await mount(BOOT, null)).h.current.offer).toBeNull();
+  it('a session that ran and was closed again is not missing, also after a new start of CodeV', async () => {
+    const { missing, set } = await mount();
+    await set({ running: new Set(['s0', 's1']) });
+    await set({ running: new Set() });
+    expect(missing()).toEqual(['s2']);
+    expect((await mount({ running: new Set() })).missing()).toEqual(['s2']);
+  });
+  it('is over when nothing is left, and does not come back', async () => {
+    const { missing, set } = await mount();
+    await set({ running: new Set(['s0', 's1', 's2']) });
+    expect(missing()).toBeNull();
+    await set({ running: new Set() });
+    expect(missing()).toBeNull();
+    expect((await mount({ running: new Set() })).missing()).toBeNull();
+  });
+  it('what was asked to open is not offered again while it starts', async () => {
+    const { h, missing, set } = await mount();
+    await h.run(() => h.current.markOpened(['s1', 's2']));
+    expect(missing()).toBeNull();
+    await set({ running: new Set(['s0']) });
+    expect(missing()).toBeNull();
+  });
+  it('never offers another backup in its place: kept, it is still the one; deleted, there is none', async () => {
+    const { missing, set } = await mount();
+    await set({ lists: [list('last', 40, 3, { kind: undefined }), list('older', 90, 5)] });
+    expect(missing()).toEqual(['s1', 's2']);
+    await set({ lists: [list('older', 90, 5)] });
+    expect(missing()).toBeNull();
+  });
+  it('says nothing before it has looked at what runs, or with the backups off', async () => {
+    expect((await mount({ running: null })).missing()).toBeNull();
+    expect((await mount({ restart: null })).missing()).toBeNull();
+    expect(stored.has(OFFERED_KEY)).toBe(false);
   });
   it('stays away for this restart once put away, also when CodeV starts again; not for the next one', async () => {
-    const { h } = await mount();
+    const { h, missing } = await mount();
     await h.run(() => h.current.dismiss());
-    expect(h.current.offer).toBeNull();
-    expect((await mount(BOOT + 3000)).h.current.offer).toBeNull(); // the same start, measured again
-    vi.setSystemTime(NOW + 60 * MIN);
-    expect((await mount(BOOT + 60 * MIN)).h.current.offer).not.toBeNull();
+    expect(missing()).toBeNull();
+    // The same start, measured again.
+    expect((await mount({ restart: { ...RESTART, bootAt: BOOT + 3000 } })).missing()).toBeNull();
+    const next = BOOT + 3 * HOUR;
+    vi.setSystemTime(next + MIN);
+    expect((await mount({ restart: { bootAt: next, shutdownAt: next - MIN } })).missing()).not.toBeNull();
+  });
+  it('is over after a day', async () => {
+    await mount();
+    vi.setSystemTime(BOOT + OFFER_MS + 1);
+    expect((await mount()).missing()).toBeNull();
+  });
+});
+
+describe('the line', () => {
+  it('says of which backup it is, with the day when it was another one', () => {
+    const offer = { list: list('l', 15 * 60, 11), missing: members(8), bootAt: BOOT };
+    const text = textOf(BeforeRestartNotice({ offer, reopen: () => undefined, look: () => undefined, dismiss: () => undefined, now: NOW }));
+    expect(text).toContain('11 sessions were running at the backup of 12-24 18:12, before this Mac restarted (09:12); 8 not opened since');
   });
 });

@@ -115,14 +115,14 @@ On fresh sessions that had not declined before, the command alone worked in 6 of
 <a id="decisions"></a>
 ## After a restart
 
-`src/before-restart/`. When the Mac started less than 24 hours ago, the Sessions tab offers the backup from before the start, with one press to open what is not open yet.
+`src/before-restart/`. When the Mac started less than 24 hours ago, the Sessions tab offers a backup from before the start, with one press to open what did not run since. It needs the automatic backups to be on.
 
-- **Which backup.** The newest one written before the start of the Mac. But while a Mac shuts down, the terminals close one after another, and a backup written meanwhile holds only what is left. So of the backups in the ten minutes up to the newest one, the fullest counts.
-- **Its age does not matter.** A backup is written when the set changes, so one of three days ago is right when nothing changed since. Its time is in the tooltip.
+- **Which backup.** A backup is written when the running set changes. So the one written while windows were being closed for the shutdown holds only what was left by then, and the full one is as old as the last change before that: hours, mostly. Of the sets there were in the last ten minutes before the shutdown, the fullest counts: the backups written in them, and the one that was true when they began. The time of the shutdown is from `last -y -n 2 reboot`. When the line under the last start is no shutdown, the Mac crashed, nothing was closed one by one, and the last backup counts. None older than 7 days.
+- **It cannot know what was closed on purpose.** An empty set is never written, and somebody may close eight sessions and restart five minutes later. So the line names the backup and its time ("11 sessions were running at the backup of 12-24 17:48, before this Mac restarted (09:12)"), and **Pick** shows the list with its tick boxes.
+- **One restart, one backup.** Which one, what of it has run since, and whether it is done with are kept in the window's storage. So the offer does not turn into an older backup when this one is kept or deleted, and a session that was reopened and closed again is not missing.
+- **No second copy of a session.** Nothing is offered before the running sessions were looked at. What the button was pressed for is not offered again, however long it takes to start; the list has its own `▶ open` for what failed. The launches go the way of the saved lists, which look again at what runs before each one.
 - **It does not rotate out** while it is offered. Reopening a dozen sessions changes the running set again and again, and ten new backups would push it away within the hour.
-- **Nothing is said before the running sessions were looked at**: else every session would count as missing for a moment, and a press would open second copies.
-- **One press, though it starts many processes.** The number is on the button, and the press comes from a line that is there only after a restart. **Pick** is for everything else.
-- **Put away** counts for one restart: the start time is stored, and compared with five minutes of slack, because it is measured anew each time.
+- **One press, though it starts many processes.** The number is on the button, and the line is there only after a restart. **✕** puts it away for this one.
 
 ## Decisions
 
