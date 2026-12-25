@@ -7,6 +7,8 @@
  */
 
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 
 import { readRegistry } from './account-manager';
 import {
@@ -57,28 +59,48 @@ export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: s
       return '';
     }
   };
-  // One call: `origin	<url> (fetch)`, … Origin first, whatever its place in the config.
+  // One call: `origin	<url> (fetch)`, … Origin's first address before all others,
+  // then git's order, as the generated shell functions have it.
   const lines = run(['remote', '-v'])
     .split('\n')
     .map((l) => l.split(/\s+/))
     .filter((w) => w[1]);
-  const urls = [...lines.filter((w) => w[0] === 'origin'), ...lines.filter((w) => w[0] !== 'origin')].map((w) => w[1]);
+  const urls = [...lines.filter((w) => w[0] === 'origin').slice(0, 1), ...lines].map((w) => w[1]);
   return { urls: [...new Set(urls)], answered };
 }
 
-const lastRemotes = new Map<string, string[]>();
+const lastRemotes = new Map<string, { urls: string[]; config: string }>();
+
+/** Changes when the repository's config does, so with its remotes; '' when that cannot be told. */
+const configStamp = (dir: string): string => {
+  try {
+    const root = repositoryRootByFiles(dir);
+    if (!root) return '';
+    const file = path.join(root, '.git', 'config');
+    const { ino, mtimeMs, size } = fs.statSync(file);
+    return `${file} ${ino} ${mtimeMs} ${size}`;
+  } catch {
+    return '';
+  }
+};
 
 /**
- * The remotes alone. A git that does not answer gives the ones it gave before;
- * without any, an owner rule may be missed, and that is said on stderr.
+ * The remotes alone. A git that does not answer gives the ones it gave before,
+ * as long as the config is the same file still: whose repository it is decides
+ * which account gets the session. Without any, an owner rule may be missed,
+ * and that is said on stderr.
  */
 export const gitRemotes = (dir: string, limitMs?: number): string[] => {
+  const config = configStamp(dir);
   const { urls, answered } = readGitRemotes(dir, limitMs);
-  if (answered) lastRemotes.set(dir, urls);
-  else if (!lastRemotes.has(dir)) {
-    console.warn(`git did not say whose repository ${dir} is, so a rule for its owner may not have been applied`);
+  if (answered) {
+    lastRemotes.set(dir, { urls, config });
+    return urls;
   }
-  return answered ? urls : lastRemotes.get(dir) ?? urls;
+  const last = lastRemotes.get(dir);
+  if (last && config && last.config === config) return last.urls;
+  console.warn(`git did not say whose repository ${dir} is, so a rule for its owner may not have been applied`);
+  return urls;
 };
 
 /**

@@ -117,8 +117,11 @@ export interface ViewerNotShown {
  * a second on a quiet machine, over ten on one short of memory.
  */
 export const VIEWER_OPEN_MS = 30_000;
-/** Longer than any look at the running processes takes. */
-export const SEEN_MS = 5_000;
+/**
+ * Longer than a look at the running processes may take (`readProcessesAsync`:
+ * 10 s): one that began before the launch must still find the claim.
+ */
+export const SEEN_MS = 12_000;
 
 /**
  * Never two viewers from a double click: the first open of a session claims

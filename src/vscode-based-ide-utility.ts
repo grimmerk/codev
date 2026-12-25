@@ -413,8 +413,9 @@ export const detectActiveIDEProjects = async (): Promise<Set<string>> => {
   end if
 end tell`;
 
-  const output = await shellAnswer(`osascript -e '${script.replace(/'/g, "'\\''")}'`, 3000);
-  // No answer is not "no window is open".
+  // osascript ends with 1 when System Events did not let it look: 126 makes
+  // that no answer. No answer is not "no window is open".
+  const output = await shellAnswer(`osascript -e '${script.replace(/'/g, "'\\''")}' || exit 126`, 3000);
   if (output === null) return cachedActiveIDEFolders ?? new Set();
   if (!output.trim()) {
     cachedActiveIDEFolders = new Set();

@@ -177,6 +177,8 @@ export interface ActiveSessionResult {
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
   /** The look failed; this is an older one, or a part. A session missing here may well run. */
   incomplete?: true;
+  /** When the look began (ms): what started since is not in it. */
+  lookedAt?: number;
 }
 
 // Cache for parsed sessions to avoid re-reading history.jsonl on every keystroke
@@ -210,6 +212,7 @@ const ACTIVE_CACHE_TTL_MS = 5000;
 /** The last look that saw everything; `invalidateSessionCache` does not clear it. */
 let lastGoodActive: (ActiveSessionResult & { guessed: Set<number> }) | null = null;
 let cachedIncomplete = false;
+let cachedLookedAt = 0;
 /** The look that is under way: whoever asks meanwhile waits for it, instead of a second one beside it. */
 let activeLook: Promise<ActiveSessionResult> | null = null;
 
@@ -717,7 +720,6 @@ const readVSCodeSessionFromJSONL = async (
   // its text, and with a time of 0 its place in the list.
   const answered = headOutput !== null && tailOutput !== null && countOutput !== null;
   const known = lastTranscriptInfo.get(jsonlPath);
-  if (!answered && known) return known;
   const headLines = (headOutput ?? '').split('\n').filter(Boolean);
   const tailLines = (tailOutput ?? '').split('\n').filter(Boolean);
 
@@ -747,7 +749,16 @@ const readVSCodeSessionFromJSONL = async (
       }
     } catch {}
   }
-  if (answered) lastTranscriptInfo.set(jsonlPath, result);
+  if (!answered && known) {
+    // What did answer is newer than what was known; the rest stays.
+    if (headOutput === null) Object.assign(result, { firstUserMessage: known.firstUserMessage, cwd: known.cwd });
+    if (tailOutput === null) {
+      const { lastUserMessage, lastAssistantMessage, lastTimestamp } = known;
+      Object.assign(result, { lastUserMessage, lastAssistantMessage, lastTimestamp });
+    }
+    if (countOutput === null) result.messageCount = known.messageCount;
+  }
+  if (answered || known) lastTranscriptInfo.set(jsonlPath, result);
   return result;
 };
 
@@ -968,6 +979,7 @@ export const detectActiveSessions = (): Promise<ActiveSessionResult> => {
       activeMap: cachedActiveMap,
       vscodeSessions: cachedVSCodeSessions || [],
       entrypoints: cachedEntrypoints || new Map(),
+      lookedAt: cachedLookedAt,
       ...(cachedIncomplete ? { incomplete: true as const } : {}),
     });
   }
@@ -980,7 +992,7 @@ export const detectActiveSessions = (): Promise<ActiveSessionResult> => {
 };
 
 const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
-
+  const lookedAt = Date.now();
   const activeMap = new Map<string, number>();
   // Pids whose registration named a session we know: exact, not guessed.
   const exactPids = new Set<number>();
@@ -1040,7 +1052,15 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
       const sessionsDir = path.join(account.dir, 'sessions');
       if (!fs.existsSync(sessionsDir)) continue;
       anySessionsDir = true;
-      const files = fs.readdirSync(sessionsDir).filter(f => /^\d+\.json$/.test(f));
+      let files: string[];
+      try {
+        files = fs.readdirSync(sessionsDir).filter(f => /^\d+\.json$/.test(f));
+      } catch (err) {
+        // The other accounts' sessions are still worth knowing.
+        console.error('[detect-active] cannot read', sessionsDir, err);
+        failed = true;
+        continue;
+      }
 
       for (const file of files) {
         try {
@@ -1144,26 +1164,33 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
     }
 
     // Fallback: if no account had a sessions/ dir (old Claude Code versions)
-    if (!anySessionsDir) {
-      failed = !(await detectActiveSessionsLegacy(activeMap, exactPids));
-    }
+    if (!anySessionsDir && !(await detectActiveSessionsLegacy(activeMap, exactPids))) failed = true;
   } catch (err) {
     failed = true;
     console.error('[detect-active] Error in detectActiveSessions:', err);
   }
 
   // Half a look would show running sessions as stopped (and a stopped one can
-  // be resumed a second time): the last whole one stands, less what has ended.
+  // be resumed a second time): the last whole one stands, less what has ended,
+  // and with what this one did find. A process that named its session now runs
+  // that one: after a /clear or /branch it is another than before.
   if (failed && lastGoodActive) {
     console.warn('[detect-active] no answer; keeping the last one');
     const { guessed, ...last } = lastGoodActive;
-    cachedActiveMap = new Map([...last.activeMap].filter(([, pid]) => pidExists(pid)));
-    cachedGuessedPids = guessed;
-    cachedVSCodeSessions = last.vscodeSessions.filter((s) => cachedActiveMap?.has(s.sessionId));
-    cachedEntrypoints = last.entrypoints;
+    const before = new Set(last.activeMap.values());
+    const found = [...activeMap].filter(([, pid]) => exactPids.has(pid) || !before.has(pid));
+    cachedActiveMap = new Map([
+      ...[...last.activeMap].filter(([, pid]) => pidExists(pid) && !exactPids.has(pid)),
+      ...found,
+    ]);
+    cachedGuessedPids = new Set([...guessed, ...found.map(([, pid]) => pid)].filter((pid) => !exactPids.has(pid)));
+    const rows = new Map([...last.vscodeSessions, ...vscodeSessions].map((s) => [s.sessionId, s]));
+    cachedVSCodeSessions = [...rows.values()].filter((s) => cachedActiveMap?.has(s.sessionId));
+    cachedEntrypoints = new Map([...last.entrypoints, ...entrypoints]);
+    cachedLookedAt = lookedAt;
     cachedIncomplete = true; // what began since is not in it
     activeCacheTimestamp = Date.now();
-    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints, incomplete: true };
+    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints, lookedAt, incomplete: true };
   }
   if (failed) return { activeMap, vscodeSessions, entrypoints, incomplete: true };
 
@@ -1180,10 +1207,11 @@ const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
   cachedVSCodeSessions = vscodeSessions;
   cachedEntrypoints = entrypoints;
   cachedIncomplete = false;
+  cachedLookedAt = lookedAt;
   // From its end: under load one look can take longer than the cache lasts.
   activeCacheTimestamp = Date.now();
   lastGoodActive = { activeMap, vscodeSessions, entrypoints, guessed: cachedGuessedPids };
-  return { activeMap, vscodeSessions, entrypoints };
+  return { activeMap, vscodeSessions, entrypoints, lookedAt };
 };
 
 /**

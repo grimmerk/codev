@@ -60,7 +60,8 @@ vi.mock('./cli/patience', async (importOriginal) => {
     ...actual,
     shellAnswer: (line: string, ms: number, max?: number) => {
       hoisted.lines.push(line);
-      if (hoisted.shell) return Promise.resolve(hoisted.shell(line));
+      const said = hoisted.shell?.(line); // undefined: ask the real shell
+      if (said !== undefined) return Promise.resolve(said);
       return hoisted.shellSilent ? Promise.resolve(null) : actual.shellAnswer(line, ms, max);
     },
   };
@@ -595,6 +596,49 @@ describe('no answer is not "nothing runs"', () => {
         hoisted.shell = answer;
       }
     });
+
+    it('what a broken look did find counts: a session begun since, and another one under the same process', async () => {
+      const processes = (...lines: [pid: number, args: string][]) => {
+        hoisted.shell = (line) =>
+          line.startsWith('ps aux')
+            ? lines.map(([pid, args]) => `me ${pid} 0.0 0.1 1 1 s004 S+ 10:00 0:01 ${args}\n`).join('')
+            : line.startsWith('lsof')
+              ? null
+              : '';
+        lines.forEach(([pid]) => alive.add(pid));
+      };
+      processes([PID_A, `claude --resume ${PARENT}`]);
+      expect([...(await detect()).activeMap]).toEqual([[PARENT, PID_A]]);
+      processes([PID_A, `claude --resume ${PARENT}`], [PID_B, `claude --resume ${OTHER}`], [PID_C, 'claude']);
+      const more = await detect();
+      expect(more.incomplete).toBe(true);
+      expect([...more.activeMap]).toEqual([[PARENT, PID_A], [OTHER, PID_B]]);
+      expect(isGuessedPid(PID_B)).toBe(false);
+      processes([PID_A, `claude --resume ${CHILD}`], [PID_C, 'claude']);
+      alive.delete(PID_B);
+      expect([...(await detect()).activeMap]).toEqual([[CHILD, PID_A]]);
+    });
+  });
+
+  it('says when it began, also from its cache: a status written later is not stale', async () => {
+    addHistory(historyLine(PARENT, 'a prompt', T0));
+    register(PID_A, PARENT);
+    const from = Date.now();
+    const { lookedAt } = await detect();
+    expect(lookedAt).toBeGreaterThanOrEqual(from);
+    expect((await detectActiveSessions()).lookedAt).toBe(lookedAt);
+  });
+
+  it('a count that is not known does not take back the newer words', async () => {
+    writeBranchChild('second prompt of the parent (Branch)');
+    register(PID_A, CHILD);
+    const before = (await detect()).vscodeSessions[0];
+    const said = { type: 'user', sessionId: CHILD, timestamp: new Date(T0 + 3600_000).toISOString(), message: { role: 'user', content: 'a third prompt' } };
+    fs.appendFileSync(path.join(accountDir, 'projects', slug(project), `${CHILD}.jsonl`), `${JSON.stringify(said)}\n`);
+    hoisted.shell = (line) => (line.startsWith('grep -c') ? null : undefined);
+    const after = (await detect()).vscodeSessions[0];
+    expect(after.lastUserMessage).toBe('a third prompt');
+    expect(after.messageCount).toBe(before.messageCount);
   });
 
   it('a running session that history does not list keeps its text while the transcript cannot be read', async () => {
