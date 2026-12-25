@@ -90,7 +90,7 @@ import {
 } from './pending-loop';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
 import { readPulls } from './pr-github';
-import { readMachine } from './resources';
+import { holdsFile, readMachine } from './resources';
 import { readSessionFacts } from './session-facts';
 import { NowCliDeps, RecentTranscript, runNowCli } from './session-now-cli';
 import { readTranscriptPage } from './transcript-pages';
@@ -135,7 +135,7 @@ import {
 } from './transcript-search';
 import { refresh, suggestDirs, SuggestSession } from './suggest';
 import { readEarlierTexts, readTurnEnd } from './turn-end';
-import { readUsage, usageDir } from './usage-reading';
+import { readUsage } from './usage-reading';
 import { AgentsResult, readBackgroundAgents, Reported, Waiting, waitingOf } from './waiting';
 import {
   ARCHIVE_MIN_AGE_DAYS,
@@ -2406,8 +2406,7 @@ const nowDeps = (io: CliIo): NowCliDeps => {
     facts: (file, since) => readSessionFacts(file, since),
     pulls: (since, now) => readPulls(since, now),
     usage: (now) => readUsage(accounts, { now }),
-    // Beside the usage folder: both follow the instance.
-    machine: (now) => readMachine(path.join(path.dirname(usageDir(process.env, os.homedir())), 'now.json'), now),
+    machine: (now) => readMachine(holdsFile(process.env, os.homedir()), now),
   };
 };
 
