@@ -28,5 +28,6 @@ describe('an answer, and none', () => {
     expect(await shellAnswer('echo no | grep yes', 60_000)).toBe('');
     expect(await shellAnswer('sleep 30', 100)).toBeNull();
     expect(await shellAnswer('echo 12345678', 60_000, 4)).toBeNull();
+    expect(await shellAnswer('/no/such/program', 60_000)).toBeNull();
   }, 60_000);
 });

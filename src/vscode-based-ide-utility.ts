@@ -395,10 +395,14 @@ export const deleteRecentProjectRecord = async (path: string) => {
  */
 let cachedActiveIDEFolders: Set<string> | null = null;
 let activeIDECacheTimestamp = 0;
+let activeIDECacheMode: IDEMode | null = null;
 const ACTIVE_IDE_CACHE_TTL_MS = 5000;
 
 export const detectActiveIDEProjects = async (): Promise<Set<string>> => {
   const now = Date.now();
+  // The windows of the other IDE say nothing of this one.
+  if (activeIDECacheMode !== currentIDEMode) cachedActiveIDEFolders = null;
+  activeIDECacheMode = currentIDEMode;
   if (cachedActiveIDEFolders && (now - activeIDECacheTimestamp) < ACTIVE_IDE_CACHE_TTL_MS) {
     return cachedActiveIDEFolders;
   }
@@ -412,7 +416,11 @@ end tell`;
   const output = await shellAnswer(`osascript -e '${script.replace(/'/g, "'\\''")}'`, 3000);
   // No answer is not "no window is open".
   if (output === null) return cachedActiveIDEFolders ?? new Set();
-  if (!output.trim()) return new Set();
+  if (!output.trim()) {
+    cachedActiveIDEFolders = new Set();
+    activeIDECacheTimestamp = now;
+    return cachedActiveIDEFolders;
+  }
 
   const folderNames = new Set<string>();
   // Window titles can be: "folderName", "file — folderName", "file — folderName — IDE"

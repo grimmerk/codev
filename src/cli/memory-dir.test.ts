@@ -71,15 +71,14 @@ describe('memoryProjectRoot', () => {
     expect(memoryProjectRoot(plain)).toBe(plain);
   });
 
-  it('a git that does not answer is not "outside a repository"', () => {
+  it('needs no git for it: one that hangs or is broken moves no memory and holds up no launch', () => {
     const bin = path.join(base, 'bin');
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec /bin/sleep 20\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     const saved = process.env.PATH;
     process.env.PATH = bin;
     try {
-      // The memory of a session in a subfolder or a worktree stays the repository's.
-      expect([subdir, worktree, plain].map((d) => memoryProjectRoot(d, 200))).toEqual([repo, repo, plain]);
+      expect([subdir, worktree, plain].map(memoryProjectRoot)).toEqual([repo, repo, plain]);
     } finally {
       process.env.PATH = saved;
     }
@@ -87,6 +86,9 @@ describe('memoryProjectRoot', () => {
 });
 
 describe('repositoryRootByFiles: what git says, without git', () => {
+  /** Git's own word, not `memoryProjectRoot`'s, which goes by the files. */
+  const gitRoot = (cwd: string) => path.dirname(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim());
+
   it('in a repository, its folders, a linked worktree, a submodule, a repository with its git dir elsewhere', () => {
     const inWorktree = path.join(worktree, 'src');
     fs.mkdirSync(inWorktree, { recursive: true });
@@ -100,7 +102,7 @@ describe('repositoryRootByFiles: what git says, without git', () => {
     const link = path.join(base, 'link-to-sub');
     fs.symlinkSync(subdir, link);
     for (const cwd of [repo, subdir, worktree, inWorktree, outer, path.join(outer, 'inner'), apart, link]) {
-      expect(repositoryRootByFiles(cwd), `cwd=${cwd}`).toBe(memoryProjectRoot(cwd));
+      expect(repositoryRootByFiles(cwd), `cwd=${cwd}`).toBe(gitRoot(cwd));
     }
   }, 60_000); // some twenty runs of git, slow on a busy Mac
 

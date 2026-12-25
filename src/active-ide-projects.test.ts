@@ -12,11 +12,14 @@ beforeEach(() => {
 
 describe('detectActiveIDEProjects', () => {
   it('an osascript that does not answer keeps the windows seen before; an empty answer means none', async () => {
-    answers.push('cart.ts \u2014 shop \u2014 Visual Studio Code\n', null, '');
+    answers.push('cart.ts \u2014 shop \u2014 Visual Studio Code\n', null, '', null);
     expect([...(await detectActiveIDEProjects())]).toEqual(['shop']);
     vi.advanceTimersByTime(60_000);
     expect([...(await detectActiveIDEProjects())]).toEqual(['shop']);
     vi.advanceTimersByTime(60_000);
+    expect([...(await detectActiveIDEProjects())]).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    // Closed is what was seen last.
     expect([...(await detectActiveIDEProjects())]).toEqual([]);
   });
 });

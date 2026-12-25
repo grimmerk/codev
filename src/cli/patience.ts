@@ -25,10 +25,15 @@ export const answerOf = (error: unknown, stdout: unknown): string | null => {
   return !killed && !signal && typeof code === 'number' ? '' : null;
 };
 
-/** A shell line's answer, waited for with patience. */
+/**
+ * A shell line's answer, waited for with patience. From 126 on it is the shell
+ * that speaks: it found no such program, or could not start one.
+ */
 export const shellAnswer = (line: string, ms: number, maxBuffer = 1024 * 1024): Promise<string | null> =>
   new Promise((resolve) => {
     // Looked up at the call, as its callers did: tests put their own `exec` there.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    require('child_process').exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error: unknown, stdout: unknown) => resolve(answerOf(error, stdout)));
+    require('child_process').exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error: unknown, stdout: unknown) =>
+      resolve(Number((error as { code?: unknown } | null)?.code) >= 126 ? null : answerOf(error, stdout)),
+    );
   });

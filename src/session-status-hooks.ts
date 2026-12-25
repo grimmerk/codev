@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getScannableAccounts, getProjectsDir } from './accounts';
+import { patience } from './cli/patience';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const STATUS_DIR = path.join(CLAUDE_DIR, 'codev-status');
@@ -873,7 +874,7 @@ export const scanInitialStatuses = async (
       // Use 15 lines (not 50) — large assistant messages can make 50 lines > 1MB,
       // exceeding execFile's maxBuffer and silently failing.
       // The last ~5-10 lines are usually system entries; assistant entry is typically within 15.
-      execFile('tail', ['-n', '15', filePath], { encoding: 'utf-8', timeout: 3000, maxBuffer: 5 * 1024 * 1024 }, (err: any, stdout: string) => {
+      execFile('tail', ['-n', '15', filePath], { encoding: 'utf-8', timeout: patience(3000), maxBuffer: 5 * 1024 * 1024 }, (err: any, stdout: string) => {
         if (err) console.error(`[session-status] tailFile error for ${path.basename(filePath)}:`, err.message || err);
         resolve(err ? '' : stdout);
       });

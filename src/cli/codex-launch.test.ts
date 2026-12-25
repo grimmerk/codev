@@ -76,7 +76,8 @@ describe('gitRemotes', () => {
         expect([answered(inside), answered(outside)]).toEqual([false, true]);
       }
       fakeGit('exec /bin/sleep 20');
-      expect([answered(inside, 200), answered(outside, 200)]).toEqual([false, false]);
+      // Outside a repository git is not needed for the answer.
+      expect([answered(inside, 200), answered(outside, 200)]).toEqual([false, true]);
       // The launch: what git said before, else a warning that a rule may be missed.
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       expect(gitRemotes(inside, 200)).toEqual([]);

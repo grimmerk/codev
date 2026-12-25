@@ -59,22 +59,28 @@ const envWithoutGitDiscovery = (): NodeJS.ProcessEnv => {
   return env;
 };
 
-/** The directory Claude Code keys this project's auto-memory on. */
-export const memoryProjectRoot = (cwd: string, limitMs = patience(3000)): string => {
+/**
+ * The directory Claude Code keys this project's auto-memory on: the main
+ * repository's root, or the folder itself outside a repository. Found without
+ * git wherever that is certain (`repositoryRootByFiles`): a launch waits for
+ * this, and a git that is slow or broken must not send the memory of a
+ * subfolder or a worktree to a place of its own.
+ */
+export const memoryProjectRoot = (cwd: string): string => {
   // Physical, not logical. Claude Code keys on `process.cwd()`, which resolves
   // symlinks, so a directory reached through one has to resolve the same way
   // here: measured 2026-09-19, a session whose shell sat in `/tmp` (a symlink
-  // to `private/tmp`) was filed under `-private-tmp`. The git branch below is
-  // already immune — `git rev-parse` reports a resolved path — so this only
-  // matters for the fallback, which is exactly where it used to differ.
+  // to `private/tmp`) was filed under `-private-tmp`.
   const start = realPath(path.resolve(cwd));
+  const root = repositoryRootByFiles(start);
+  if (root !== undefined) return root ?? start;
   try {
     const out = execFileSync(
       'git',
       ['-C', start, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
       {
         encoding: 'utf-8',
-        timeout: limitMs,
+        timeout: patience(1000),
         stdio: ['ignore', 'pipe', 'ignore'],
         // A launching shell that exports any of these would key the memory to
         // a different repository, or suppress discovery so the two
@@ -85,11 +91,8 @@ export const memoryProjectRoot = (cwd: string, limitMs = patience(3000)): string
     // `.../repo/.git` → `.../repo`. A linked worktree reports the MAIN
     // repository's git dir, which is exactly why worktrees share memory.
     if (out) return path.dirname(out);
-  } catch (e) {
-    // An exit status: not a repository, the directory itself is the key. No
-    // answer in time is not that: a session in a subfolder or a worktree would
-    // write its memory where nobody looks for it.
-    if (typeof (e as { status?: unknown }).status !== 'number') return repositoryRootByFiles(start) ?? start;
+  } catch {
+    // Not a repository (or no git) — the directory itself is the key.
   }
   return start;
 };
@@ -104,9 +107,8 @@ const readText = (file: string): string | null => {
 
 /**
  * The root of the repository `cwd` is in (of a linked worktree: the main one's)
- * as `memoryProjectRoot` gives it, without starting git, for a caller that has
- * to answer at once: Apple's `/usr/bin/git` took 0.4 s on a busy Mac
- * (2026-12-25). Null: in no repository. Undefined: only git can tell (a bare
+ * as git gives it, without starting git: Apple's `/usr/bin/git` took 0.4 s on a
+ * busy Mac (2026-12-25). Null: in no repository. Undefined: only git can tell (a bare
  * repository, the inside of a git dir, a `.git` that is not in order).
  * memory-dir.test.ts holds it to git's answer.
  */

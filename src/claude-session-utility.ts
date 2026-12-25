@@ -71,6 +71,7 @@ import {
   readProcessesAsync,
   readRegistrations,
   Registration,
+  runProcessListing,
   sharedProcessListing,
 } from './cli/session-self';
 import {
@@ -174,7 +175,7 @@ export interface ActiveSessionResult {
   // (never in history), and CLI sessions with no prompt there yet (#149).
   vscodeSessions: ClaudeSession[];
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
-  /** The look failed and nothing older was known: a session missing here may well run. */
+  /** The look failed; this is an older one, or a part. A session missing here may well run. */
   incomplete?: true;
 }
 
@@ -208,6 +209,9 @@ let activeCacheTimestamp = 0;
 const ACTIVE_CACHE_TTL_MS = 5000;
 /** The last look that saw everything; `invalidateSessionCache` does not clear it. */
 let lastGoodActive: (ActiveSessionResult & { guessed: Set<number> }) | null = null;
+let cachedIncomplete = false;
+/** The look that is under way: whoever asks meanwhile waits for it, instead of a second one beside it. */
+let activeLook: Promise<ActiveSessionResult> | null = null;
 
 // The history files as last read: a window open folds in only the lines
 // appended since (session-identity.ts), not every account's whole file.
@@ -228,6 +232,7 @@ export const invalidateSessionCache = () => {
   flushEnrichmentCache();
   cachedSessions = null;
   cachedActiveMap = null;
+  activeLook = null; // whoever asks next wants the state after this
   cachedGuessedPids = new Set();
   cachedVSCodeSessions = null;
   cachedEntrypoints = null;
@@ -872,7 +877,7 @@ export const scanClosedVSCodeSessions = async (
 
   cachedClosedVSCode = sessions;
   for (const s of sessions) knownTranscriptOnlyEntrypoints.set(s.sessionId, s.entrypoint as string);
-  closedVSCodeTimestamp = now;
+  closedVSCodeTimestamp = Date.now();
   return sessions.filter(s => !activeSessionIds.has(s.sessionId));
 };
 
@@ -957,15 +962,24 @@ const pidExists = (pid: number): boolean => {
   }
 };
 
-export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
-  const now = Date.now();
-  if (cachedActiveMap && (now - activeCacheTimestamp) < ACTIVE_CACHE_TTL_MS) {
-    return {
+export const detectActiveSessions = (): Promise<ActiveSessionResult> => {
+  if (cachedActiveMap && Date.now() - activeCacheTimestamp < ACTIVE_CACHE_TTL_MS) {
+    return Promise.resolve({
       activeMap: cachedActiveMap,
       vscodeSessions: cachedVSCodeSessions || [],
       entrypoints: cachedEntrypoints || new Map(),
-    };
+      ...(cachedIncomplete ? { incomplete: true as const } : {}),
+    });
   }
+  if (activeLook) return activeLook;
+  const look = lookForActiveSessions().finally(() => {
+    if (activeLook === look) activeLook = null;
+  });
+  activeLook = look;
+  return look;
+};
+
+const lookForActiveSessions = async (): Promise<ActiveSessionResult> => {
 
   const activeMap = new Map<string, number>();
   // Pids whose registration named a session we know: exact, not guessed.
@@ -979,6 +993,11 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
 
   const execPromise = (cmd: string) => shellAnswer(cmd, 3000);
   let failed = false;
+  /** One transcript that cannot be read costs its row the text, not the whole look. */
+  const unreadable = (sessionId: string) => (err: unknown) => {
+    console.error('[detect-active] cannot read the transcript of', sessionId, err);
+    return { firstUserMessage: '', lastUserMessage: '', lastAssistantMessage: '', lastTimestamp: 0, messageCount: 0, cwd: '' };
+  };
 
   try {
     // Primary: read ~/.claude/sessions/<PID>.json for direct PID → sessionId mapping.
@@ -1060,11 +1079,11 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
             vscodeReadPromises.push(
               readVSCodeSessionFromJSONL(
                 sessionId, cwd, execPromise, false, getProjectsDir(account.dir),
-              ).then((info) => {
+              ).catch(unreadable(sessionId)).then((info) => {
                 vscodeSessions.push({
                   sessionId,
-                  project: cwd,
-                  projectName: path.basename(cwd) || cwd,
+                  project: cwd || '',
+                  projectName: path.basename(cwd || '') || cwd || '',
                   firstUserMessage: info.firstUserMessage,
                   lastUserMessage: info.lastUserMessage,
                   lastAssistantMessage: info.lastAssistantMessage,
@@ -1104,9 +1123,12 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
                   },
                   account,
                   execPromise,
-                ).then((row) => {
-                  vscodeSessions.push(row);
-                }),
+                ).then(
+                  (row) => {
+                    vscodeSessions.push(row);
+                  },
+                  (err) => console.error('[detect-active] no row for', sessionId, err),
+                ),
               );
             }
           }
@@ -1139,8 +1161,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
     cachedGuessedPids = guessed;
     cachedVSCodeSessions = last.vscodeSessions.filter((s) => cachedActiveMap?.has(s.sessionId));
     cachedEntrypoints = last.entrypoints;
-    activeCacheTimestamp = now;
-    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints };
+    cachedIncomplete = true; // what began since is not in it
+    activeCacheTimestamp = Date.now();
+    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints, incomplete: true };
   }
   if (failed) return { activeMap, vscodeSessions, entrypoints, incomplete: true };
 
@@ -1156,7 +1179,9 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   );
   cachedVSCodeSessions = vscodeSessions;
   cachedEntrypoints = entrypoints;
-  activeCacheTimestamp = now;
+  cachedIncomplete = false;
+  // From its end: under load one look can take longer than the cache lasts.
+  activeCacheTimestamp = Date.now();
   lastGoodActive = { activeMap, vscodeSessions, entrypoints, guessed: cachedGuessedPids };
   return { activeMap, vscodeSessions, entrypoints };
 };
@@ -1553,9 +1578,10 @@ export const RESUME_OPENING_MESSAGE =
 const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
   if (!regs.length) return undefined;
-  // From a listing run now, as in `runningSessionIds`.
+  // A listing of its own, as in `runningSessionIds`: one already under way can be
+  // older than a session that has just registered, and would not have it.
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
-    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+    readProcessesAsync(pids, undefined, { listing: runProcessListing }),
   );
   return regs.find((r) => {
     if (check) return check(r);
@@ -3257,10 +3283,10 @@ const runningSessionIds = async (): Promise<Set<string>> => {
   const running = new Set<string>();
   const regs = readSessionRegistrations();
   // The shared rule (#175); when `ps` cannot answer, "the pid exists".
-  // Asked right before launching, so from a listing run now, not the shared
-  // one a window open may have run a moment ago.
+  // Asked right before launching, so from a listing begun now: neither the one
+  // a window open has run a moment ago nor one that is under way.
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
-    readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
+    readProcessesAsync(pids, undefined, { listing: runProcessListing }),
   );
   for (const reg of regs) {
     if (check) {

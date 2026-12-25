@@ -28,6 +28,8 @@ import { shellQuote } from './shell-quote';
  */
 export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: string[]; answered: boolean } {
   if (!dir) return { urls: [], answered: true };
+  // In no repository: git has nothing to add, and a launch waits for this.
+  if (repositoryRootByFiles(dir) === null) return { urls: [], answered: true };
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
   const env = { ...process.env };
@@ -41,7 +43,7 @@ export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: s
     delete env[k];
   }
   let answered = false;
-  const run = (args: string[], counts = false): string => {
+  const run = (args: string[]): string => {
     try {
       const out = execFileSync('git', ['-C', dir, ...args], {
         env,
@@ -49,20 +51,18 @@ export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: s
         timeout: limitMs,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-      if (counts) answered = true;
+      answered = true;
       return out;
-    } catch (e) {
-      // Outside a repository git fails, and that is an answer.
-      if (counts && typeof (e as { status?: unknown }).status === 'number') answered = repositoryRootByFiles(dir) === null;
+    } catch {
       return '';
     }
   };
-  const urls = [
-    run(['remote', 'get-url', 'origin']).trim(),
-    ...run(['remote', '-v'], true)
-      .split('\n')
-      .map((l) => l.split(/\s+/)[1] || ''),
-  ].filter(Boolean);
+  // One call: `origin	<url> (fetch)`, … Origin first, whatever its place in the config.
+  const lines = run(['remote', '-v'])
+    .split('\n')
+    .map((l) => l.split(/\s+/))
+    .filter((w) => w[1]);
+  const urls = [...lines.filter((w) => w[0] === 'origin'), ...lines.filter((w) => w[0] !== 'origin')].map((w) => w[1]);
   return { urls: [...new Set(urls)], answered };
 }
 

@@ -47,6 +47,8 @@ const hoisted = vi.hoisted(() => {
     // The look breaks off half way, and `head`/`tail` get no answer.
     lookBreaks: false,
     shellSilent: false,
+    /** Answers instead of the shell. */
+    shell: null as ((line: string) => string | null) | null,
     /** Every shell line of the look. */
     lines: [] as string[],
   };
@@ -58,6 +60,7 @@ vi.mock('./cli/patience', async (importOriginal) => {
     ...actual,
     shellAnswer: (line: string, ms: number, max?: number) => {
       hoisted.lines.push(line);
+      if (hoisted.shell) return Promise.resolve(hoisted.shell(line));
       return hoisted.shellSilent ? Promise.resolve(null) : actual.shellAnswer(line, ms, max);
     },
   };
@@ -110,6 +113,7 @@ import {
   invalidateSessionCache,
   isGuessedPid,
   loadSessionEnrichment,
+  scanClosedVSCodeSessions,
 } from './claude-session-utility';
 
 const PARENT = '11111111-aaaa-4aaa-8aaa-000000000001';
@@ -236,6 +240,7 @@ beforeEach(() => {
   hoisted.psFails = false;
   hoisted.lookBreaks = false;
   hoisted.shellSilent = false;
+  hoisted.shell = null;
   hoisted.lines = [];
   vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
     if (alive.has(pid)) return true;
@@ -508,12 +513,88 @@ describe('no answer is not "nothing runs"', () => {
     alive.delete(PID_B);
     const again = await detect();
     expect([...again.activeMap]).toEqual([[PARENT, PID_A]]);
-    expect(again.incomplete).toBeUndefined();
+    // What has begun since is not in it: nobody may tidy up by it, nor by its cached copy.
+    expect(again.incomplete).toBe(true);
+    expect((await detectActiveSessions()).incomplete).toBe(true);
 
     // The next whole look counts again.
     hoisted.lookBreaks = false;
     alive.delete(PID_A);
-    expect((await detect()).activeMap.size).toBe(0);
+    const whole = await detect();
+    expect(whole.activeMap.size).toBe(0);
+    expect(whole.incomplete).toBeUndefined();
+  });
+
+  it('one session whose transcript cannot be read does not hold back the others', async () => {
+    addHistory(historyLine(PARENT, 'a prompt', T0), historyLine(OTHER, 'another', T0));
+    register(PID_A, PARENT);
+    await detect();
+    // A registration without a folder: reading its transcript throws.
+    register(PID_C, VSCODE, { entrypoint: 'claude-vscode', cwd: undefined });
+    register(PID_B, OTHER);
+    const { activeMap, vscodeSessions, incomplete } = await detect();
+    expect([...activeMap.keys()].sort()).toEqual([PARENT, OTHER, VSCODE].sort());
+    expect(vscodeSessions.map((s) => s.sessionId)).toEqual([VSCODE]);
+    expect(incomplete).toBeUndefined();
+  });
+
+  it('a closed VS Code session stays in the list when its kind cannot be read again', async () => {
+    const dir = path.join(hoisted.home, '.claude', 'projects', 'p');
+    fs.mkdirSync(dir, { recursive: true });
+    // Its first line is longer than what is read for the kind, so grep is asked.
+    fs.writeFileSync(path.join(dir, `${VSCODE}.jsonl`), JSON.stringify({ type: 'user', pad: 'x'.repeat(5000) }) + '\n');
+    const scan = async (kind: string | null) => {
+      hoisted.shell = (line) => (line.startsWith('grep -m1') ? kind : '');
+      return (await scanClosedVSCodeSessions(new Set(), new Map())).map((s) => s.sessionId);
+    };
+    vi.useFakeTimers({ toFake: ['Date'], now: T0 });
+    try {
+      expect(await scan('"entrypoint":"claude-vscode"')).toEqual([VSCODE]);
+      vi.setSystemTime(T0 + 60_000);
+      expect(await scan(null)).toEqual([VSCODE]);
+      vi.setSystemTime(T0 + 120_000);
+      expect(await scan('')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('who asks while a look is under way waits for that one', async () => {
+    addHistory(historyLine(PARENT, 'a prompt', T0));
+    register(PID_A, PARENT);
+    invalidateSessionCache();
+    const [a, b] = await Promise.all([detectActiveSessions(), detectActiveSessions()]);
+    expect(a).toBe(b);
+  });
+
+  describe('old Claude Code, which registers nothing: only the process list tells', () => {
+    const listing = () => {
+      hoisted.shell = (line) =>
+        line.startsWith('ps aux') ? `me ${PID_A} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude\n` : line.startsWith('lsof') ? `n${project}\n` : '';
+    };
+    beforeEach(() => addHistory(historyLine(PARENT, 'a prompt', T0)));
+
+    it('a silent list says that it does not know', async () => {
+      hoisted.shell = () => null;
+      // Another test's whole look may be known: it is no process of this one.
+      expect((await detect()).incomplete).toBe(true);
+    });
+
+    it('a silent list, or a silent lsof, keeps the session and how it was found', async () => {
+      listing();
+      alive.add(PID_A);
+      expect((await detect()).activeMap.get(PARENT)).toBe(PID_A);
+      expect(isGuessedPid(PID_A)).toBe(true);
+      for (const silent of ['ps aux', 'lsof']) {
+        const answer = hoisted.shell;
+        hoisted.shell = (line) => (line.startsWith(silent) ? null : answer?.(line) ?? '');
+        const kept = await detect();
+        expect([...kept.activeMap], silent).toEqual([[PARENT, PID_A]]);
+        expect(kept.incomplete, silent).toBe(true);
+        expect(isGuessedPid(PID_A), silent).toBe(true);
+        hoisted.shell = answer;
+      }
+    });
   });
 
   it('a running session that history does not list keeps its text while the transcript cannot be read', async () => {
