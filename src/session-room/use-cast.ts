@@ -19,16 +19,20 @@ const storeLooks = (v: LooksStore): void => {
   }
 };
 
+/** The chairs as last seen. Not in the view: the command palette and another tab take the view away for a moment. */
+let chairsKept: string[] = [];
+
 export const useCast = (people: readonly RoomPerson[]): { looks: LooksStore; seated: RoomPerson[] } => {
   // Worked out from the last commit's answer in every render, and kept once
   // this render is on screen.
   const looksRef = useRef<LooksStore | null>(null);
   looksRef.current ??= storedLooks();
   const looks = withLooks(looksRef.current, people.map((p) => p.row.sessionId), people.map((p) => p.account).filter(Boolean));
-  const chairsRef = useRef<string[]>([]);
-  const chairs = chairOrder(chairsRef.current, people);
+  const chairs = chairOrder(chairsKept, people);
+  // Who came first is not known before the first live report.
+  const known = people.some((p) => p.uptime > 0);
   useLayoutEffect(() => {
-    chairsRef.current = chairs;
+    if (known) chairsKept = chairs;
     if (looks === looksRef.current) return;
     looksRef.current = looks;
     storeLooks(looks);

@@ -68,7 +68,7 @@ import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking } from './session-room/room-people';
 import { RoomRow } from './session-room/RoomRow';
 import { SessionRoom } from './session-room/SessionRoom';
-import { awaitsRead, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -1576,7 +1576,7 @@ function SwitcherApp() {
       if (index >= 0) {
         selectRowForPanel(index);
         revealRow(index);
-      } else flashBanner('That session is not in the list now — clear the search or the scope to select it');
+      } else flashBanner('That session is not in the rows now; a double click opens it');
     } else if (multiReplyRows) multiReplyRows.toggle(p.row);
     else openSessionRowByClick(p.row);
   };
@@ -1818,6 +1818,7 @@ function SwitcherApp() {
               selectedKey={roomKeyAt(selectedSessionIndex)}
               pickedKey={expandedIndex === selectedSessionIndex ? roomKeyAt(expandedIndex) : null}
               lookedAt={room.lookedAt}
+              unlooked={stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
               error={room.error}
               warnings={room.warnings}
               onHover={rowContext.hoverSelectRow}

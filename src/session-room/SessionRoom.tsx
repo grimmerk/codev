@@ -25,6 +25,8 @@ export interface SessionRoomProps {
   pickedKey: string | null;
   /** 0 until it was found out who asks something. */
   lookedAt: number;
+  /** A session has stopped since that look began: it may ask something. */
+  unlooked: boolean;
   error: string | null;
   warnings: string[];
   onHover: (e: MouseEvent, index: number) => void;
@@ -150,14 +152,14 @@ export const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: numbe
   );
 };
 
-const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, lookedAt, error, warnings, onLeave, looks, width }) => {
+const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'unlooked' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, lookedAt, unlooked, error, warnings, onLeave, looks, width }) => {
   const accounts = [...new Set(people.map((p) => p.account).filter(Boolean))];
   const trouble = error ? `could not look who asks: ${error}` : warnings.length ? `not every account answered: ${warnings[0]}` : '';
   return (
     <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary, borderBottom: `1px solid ${LINE.default}`, whiteSpace: 'nowrap' }}>
       <span style={{ color: TEXT.primary, fontWeight: 600 }}>The room</span>
       <span data-room-headline style={{ overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: width < 560 ? 1 : 0 }}>
-        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length), !lookedAt && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
+        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length), (!lookedAt || unlooked) && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
       </span>
       {trouble && (
         <span data-tip={[error, ...warnings].filter(Boolean).join('\n')} style={{ color: STATE.warn.text, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -189,7 +191,7 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, indexOf, selectedKey, pickedKey, lookedAt, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
+  const { people, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { front, seen } = useAttention();
@@ -229,7 +231,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       days: Object.fromEntries(people.filter((p) => daysOf(p) > 0).map((p) => [p.key, daysOf(p) >= 7 ? 7 : daysOf(p) >= 3 ? 3 : 1])),
       hatchClosed: people.some((p) => p.is.pose === 'stopped'),
       // Only when it was found out: the cat says that nobody asks.
-      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length),
+      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length),
     },
     minute,
     front,

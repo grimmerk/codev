@@ -42,6 +42,16 @@ export const stopsOf = (
   ...Object.entries(statuses).flatMap(([id, dot]) => (dot !== 'working' && !registered[id]?.status ? [`${id} ${dot} ${entries[id]?.timestamp ?? 0}`] : [])),
 ];
 
+/** A session stopped after the look began, so the look cannot know what it asks. */
+export const stoppedSince = (
+  statuses: Record<string, string>,
+  entries: Record<string, { timestamp?: number } | undefined>,
+  registered: SessionNames,
+  lookedAt: number,
+): boolean =>
+  Object.values(registered).some((r) => !!r.status && r.status !== 'busy' && (r.statusAt ?? 0) > lookedAt) ||
+  Object.entries(statuses).some(([id, dot]) => dot !== 'working' && !registered[id]?.status && (entries[id]?.timestamp ?? 0) * 1000 > lookedAt);
+
 /** A dot is newer than the last read of its session's registration (room-facts.ts does not use that one then). */
 export const awaitsRead = (entries: Record<string, { timestamp?: number } | undefined>, names: SessionNames, readAt: number): boolean =>
   Object.keys(names).some((id) => (entries[id]?.timestamp ?? 0) * 1000 + 1000 > readAt && !!entries[id]?.timestamp);
