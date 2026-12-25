@@ -24,6 +24,7 @@ beforeAll(() => {
     'queue',
     'queue-cli',
     'queue-run',
+    'shell-line',
     'shell-quote',
     'turn-lines',
   ]) {
