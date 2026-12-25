@@ -327,7 +327,7 @@ export const QuickReply: FC<{
       {sender.pending && (
         <ReplyPendingBar
           pending={sender.pending}
-          sending={sender.sending}
+          sending={sender.sending || files.saving}
           onConfirm={() => void sender.confirmPending(text).then(afterSend(text))}
           onCancel={sender.cancelPending}
           onAttach={() => void sender.attachPending()}
