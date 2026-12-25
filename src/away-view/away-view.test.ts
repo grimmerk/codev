@@ -4,14 +4,14 @@ import { readAwayPulls, readAwaySessions } from '../away-service';
 import { composeNow, nowJson, NowInputs, NowSession } from '../cli/now';
 import type { PullState } from '../cli/pr-state';
 import type { SessionFacts } from '../cli/session-facts';
-import type { ListViewSession } from '../session-list-view';
+import { isClaudeRow, ListViewSession } from '../session-list-view';
 import { textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
 import {
   AwayItem, awayMatches, AwayPull, awayRows, AwaySession, AwaySessions, changeWords, composeAway, headingAt, isGood, isTrouble, rowFacts, standWords, summaryWords,
 } from './away-view';
 import { AwayRowLines } from './AwayRowLines';
-import { AwayApi, awayEmptyMessage, FRESH_MS, useAwayView } from './use-away-view';
+import { AwayApi, awayEmptyMessage, CHOOSE_MS, FRESH_MS, KEEP_PULLS_MS, useAwayView } from './use-away-view';
 
 const NOW = Date.parse('2026-12-25T08:00:00Z');
 const HOUR = 3600_000;
@@ -82,6 +82,15 @@ describe('rows', () => {
     expect(rows.map((r) => [r.sessionId, r.accountLabel, r.projectName])).toEqual([['q', 'home', 'shop'], ['f', 'home', 'mine'], ['f', 'office', 'shop']]);
     // Not a row of "Waiting for you": `d` and ✓ must not act on it.
     expect(rows.every((r) => !r.__waiting && r.__away)).toBe(true);
+  });
+  it('a Codex thread is a Codex row, which no Claude action takes, and is not sent away to a list without it', () => {
+    const codex = session('c', { agent: 'codex', codexHome: '/h/.codex', status: 'active', facts: null, asks: { kind: 'prompt', text: 'waits for your approval', since: iso(9) } });
+    const composed = composeAway(report({ waiting: [codex] }), null, false);
+    expect([shape(composed), composed.earlier]).toEqual([[['waiting', ['c']]], 0]);
+    // Also when the list has a Claude row with that id.
+    const [row] = awayRows(composed, [{ sessionId: 'c', accountLabel: 'home', projectName: 'x', project: '/x' }] as ListViewSession[], none);
+    expect(row.__codex).toMatchObject({ sessionId: 'c', home: '/h/.codex', running: 'yes', status: 'needs-attention' });
+    expect([isClaudeRow(row), row.isActive, !!row.__away]).toEqual([false, true, true]);
   });
   it('has a heading over the first row of each section only', () => {
     const rows = awayRows(v, [], none);
@@ -204,18 +213,46 @@ describe('useAwayView', () => {
     expect([h.current.pulls, h.current.pullsError, h.current.scanning]).toEqual([null, 'not logged in', false]);
   });
 
-  it('never shows the answer for another time, and never looks twice at once', async () => {
+  it('never shows the answer for another time, and does not wait for it', async () => {
     const answers: [string | null, (a: any) => void][] = [];
     const sessions = vi.fn((since: string | null) => new Promise<any>((r) => answers.push([since, r])));
     const { h } = await mount({ sessions });
     await h.run(() => h.current.show());
+    await h.run(() => h.current.choose('4h'));
     await h.run(() => h.current.choose('24h'));
-    expect(sessions).toHaveBeenCalledTimes(1);
-    await h.run(() => answers[0][1]({ ok: true, value: report({ finished: [session('wrong')] }) }));
-    expect(h.current.report).toBeNull();
+    await h.run(() => vi.advanceTimersByTimeAsync(CHOOSE_MS));
+    // At once, not after the slow one; and only the last time clicked.
     expect(answers.map(([since]) => since)).toEqual([null, '24h']);
     await h.run(() => answers[1][1]({ ok: true, value: report({ finished: [session('right')] }) }));
+    await h.run(() => answers[0][1]({ ok: true, value: report({ finished: [session('wrong')] }) }));
     expect(shape(h.current.view!)).toEqual([['finished', ['right']]]);
+    expect(h.current.scanning).toBe(false);
+  });
+
+  it('a window that comes back during a look starts no second one', async () => {
+    const answers: ((a: any) => void)[] = [];
+    const sessions = vi.fn(() => new Promise<any>((r) => answers.push(r)));
+    const { h, set } = await mount({ sessions });
+    await h.run(() => h.current.show());
+    vi.setSystemTime(NOW + 2 * FRESH_MS);
+    await set({ shownKey: 1 });
+    await h.run(() => h.current.refresh());
+    await h.run(() => answers[0]({ ok: true, value: report({ finished: [session('a')] }) }));
+    expect(sessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('old pull requests say so when GitHub fails, and go after an hour', async () => {
+    let fail = false;
+    const { h } = await mount({ pulls: async () => (fail ? { ok: false, message: 'offline' } : { ok: true, value: { prs: [pull(1)], warnings: [] } }) });
+    await h.run(() => h.current.show());
+    expect([h.current.pulls?.length, h.current.pullsFrom]).toEqual([1, 0]);
+    fail = true;
+    vi.setSystemTime(NOW + KEEP_PULLS_MS / 2);
+    await h.run(() => h.current.refresh());
+    expect([h.current.pulls?.length, h.current.pullsFrom, h.current.pullsError]).toEqual([1, NOW, 'offline']);
+    vi.setSystemTime(NOW + KEEP_PULLS_MS + 1);
+    await h.run(() => h.current.refresh());
+    expect([h.current.pulls, h.current.view?.pulls, h.current.pullsFrom]).toEqual([null, null, 0]);
   });
 
   it('a look that fails keeps the last list and says so', async () => {
