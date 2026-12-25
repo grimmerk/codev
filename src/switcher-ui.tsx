@@ -69,6 +69,7 @@ import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking, whoIs
 import { RoomRow } from './session-room/RoomRow';
 import { SessionRoom } from './session-room/SessionRoom';
 import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { useWhoRuns } from './session-room/use-who-runs';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -731,10 +732,12 @@ function SwitcherApp() {
   );
   // The room (src/session-room): the running sessions as animals. A scope of
   // its own as well, over the rows of the live scope.
+  const [underPalette, setUnderPalette] = useState(false);
+  const roomCovered = identityUi.conversationOpen || underPalette;
   const room = useSessionRoom(waitingApi, {
     onSessionsTab: mode === 'sessions',
     changeKey: String(loopsAsked),
-    covered: identityUi.conversationOpen,
+    covered: roomCovered,
     stops: stopsOf(sessionStatuses, statusEntries, registered.last.current.names),
     otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting'].filter(Boolean),
   });
@@ -1137,11 +1140,11 @@ function SwitcherApp() {
     if (room.active) switchRoom(false)();
     if (!room.active || !liveOnly) toggleLiveOnly();
   };
-  // Who runs: asked again after a look, and when a session was registered or signed off.
-  const registeredWho = withPeople ? Object.keys(registered.last.current.names).sort().join(' ') : '';
-  useEffect(() => {
-    if (withPeople) refreshLiveReport();
-  }, [withPeople, room.lookedAt, registeredWho]);
+  useWhoRuns(refreshLiveReport, {
+    on: withPeople,
+    covered: roomCovered,
+    key: `${room.lookedAt} ${withPeople ? Object.keys(registered.last.current.names).sort().join(' ') : ''}`,
+  });
 
   const {
     openList,
@@ -1427,6 +1430,7 @@ function SwitcherApp() {
     setInputValue,
     forceFocusOnInput,
   });
+  useEffect(() => setUnderPalette(!!palette), [!!palette]);
   const { layerOwnsKeyboard, focusOpenLayer, refocusRespectingLayers } =
     useKeyboardLayers({
       identityUi,
