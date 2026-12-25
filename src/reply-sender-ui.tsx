@@ -340,7 +340,7 @@ export const QuickReply: FC<{
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
-          {...files}
+          {...files.box}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
@@ -372,7 +372,7 @@ export const QuickReply: FC<{
               else onClose();
             } else if (action === 'send') {
               e.preventDefault();
-              if (e.repeat) return;
+              if (e.repeat || files.saving) return;
               void sender.send(text).then(afterSend(text));
             }
           }}
@@ -391,7 +391,7 @@ export const QuickReply: FC<{
         />
         <button
           onClick={() => void sender.send(text).then(afterSend(text))}
-          disabled={sender.sending || !text.trim()}
+          disabled={sender.sending || files.saving || !text.trim()}
           style={{ ...replyButton, padding: '4px 10px' }}
         >
           {sender.sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}

@@ -1,82 +1,96 @@
 /**
- * Pasting a picture, or dropping files, on a reply box (reply-image.ts). The
- * box gets the file's path at its cursor, as one step of its undo.
+ * Pasting a picture, or dropping files, on a reply box. The box gets the
+ * file's path at its cursor, as one step of its undo. A picture that has no
+ * lasting file is saved first (reply-image.ts), which takes a few milliseconds.
  */
-import { ClipboardEvent, DragEvent, useRef } from 'react';
+import { ClipboardEvent, DragEvent, useRef, useState } from 'react';
 
 import { countUse } from '../count-use';
-import { replaceText } from '../quote-reply/reply-box';
-import { isPicture, withFiles } from './name-files';
+import { insertAtCursor } from '../quote-reply/reply-box';
+import { canBeNamed, isPassing, isPicture, nameFiles } from './name-files';
 
-const pathOf = (file: File): string => window.electronAPI.pathForFile(file) || '';
+/** Where the file is, when it will still be there in a minute. */
+const pathOf = (file: File): string => {
+  const path = window.electronAPI.pathForFile(file) || '';
+  return isPicture(path) && isPassing(path) ? '' : path;
+};
 
 export const useReplyFiles = (
   /** Whose reply it is: when the box has moved on to another one, nothing is added. */
   owner: string,
+  /** Something went wrong, or (null) the last thing that did is over. */
   onFailed: (message: string | null) => void,
 ) => {
   const now = useRef(owner);
   now.current = owner;
   const complained = useRef(false);
+  const [saves, setSaves] = useState(0);
+
   const say = (message: string | null) => {
     if (message || complained.current) onFailed(message);
     complained.current = !!message;
   };
 
-  const add = (box: HTMLTextAreaElement, files: readonly string[]) => {
-    const { text, caret } = withFiles(box.value, box.selectionStart, box.selectionEnd, files);
-    replaceText(box, text, caret);
-    say(null);
-    countUse('reply.file');
+  const add = (box: HTMLTextAreaElement, files: readonly string[], problem: string | null = null) => {
+    const good = files.filter(canBeNamed);
+    if (good.length) {
+      insertAtCursor(box, nameFiles(good, box.value.slice(0, box.selectionStart), box.value.slice(box.selectionEnd)));
+      countUse('reply.file');
+    }
+    say(good.length < files.length ? 'A file’s name has a line break or a control character in it: rename the file first.' : problem);
   };
 
-  const saveAndAdd = async (box: HTMLTextAreaElement, pictures: readonly File[]) => {
-    const mine = owner;
-    const saved: string[] = [];
-    let problem = '';
-    for (const picture of pictures) {
+  const take = async (box: HTMLTextAreaElement, files: readonly File[]) => {
+    const paths = files.map(pathOf);
+    if (paths.every(Boolean)) {
+      add(box, paths);
+      return;
+    }
+    setSaves((n) => n + 1);
+    let problem: string | null = null;
+    for (const [i, file] of files.entries()) {
+      if (paths[i]) continue;
       try {
-        const answer = await window.electronAPI.saveReplyImage(new Uint8Array(await picture.arrayBuffer()));
-        if (answer.ok === true) saved.push(answer.path);
+        const answer = await window.electronAPI.saveReplyImage(new Uint8Array(await file.arrayBuffer()));
+        if (answer.ok === true) paths[i] = answer.path;
         else problem = answer.message;
       } catch (error) {
         problem = `The picture was not saved: ${(error as Error).message}`;
       }
     }
-    if (now.current !== mine || !box.isConnected) return;
-    if (saved.length) add(box, saved);
-    say(problem || null);
+    setSaves((n) => n - 1);
+    if (now.current === owner && box.isConnected) add(box, paths.filter(Boolean), problem);
   };
 
   return {
-    onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => {
-      const pictures = Array.from(e.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-      if (!pictures.length) return;
-      // Copied in the Finder: the clipboard's text is only the file's name.
-      const paths = pictures.map(pathOf).filter(isPicture);
-      if (paths.length === pictures.length) {
+    /** A picture is on its way into the text: a reply sent now would go without it. */
+    saving: saves > 0,
+    /** For the box itself. */
+    box: {
+      onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => {
+        const files = Array.from(e.clipboardData.files);
+        const pictures = files.filter((file) => file.type.startsWith('image/'));
+        if (!pictures.length) return;
+        // Copied in the Finder: the clipboard's text is only the names.
+        const inFinder = files.every((file) => window.electronAPI.pathForFile(file));
+        // Cells or a paragraph copied from an office program bring a picture of themselves: the text is meant.
+        if (!inFinder && e.clipboardData.getData('text/plain').trim()) return;
         e.preventDefault();
-        add(e.currentTarget, paths);
-        return;
-      }
-      // Cells or a paragraph copied from an office program bring a picture of themselves: the text is meant.
-      if (e.clipboardData.getData('text/plain').trim()) return;
-      e.preventDefault();
-      void saveAndAdd(e.currentTarget, pictures);
-    },
-    onDragOver: (e: DragEvent<HTMLTextAreaElement>) => {
-      if (!e.dataTransfer.types.includes('Files')) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'copy';
-    },
-    onDrop: (e: DragEvent<HTMLTextAreaElement>) => {
-      const files = Array.from(e.dataTransfer.files);
-      if (!files.length) return;
-      e.preventDefault();
-      const paths = files.map(pathOf);
-      if (paths.every(Boolean)) add(e.currentTarget, paths);
-      // Dragged out of a web page: a picture without a file.
-      else void saveAndAdd(e.currentTarget, files);
+        void take(e.currentTarget, inFinder ? files : pictures);
+      },
+      onDragOver: (e: DragEvent<HTMLTextAreaElement>) => {
+        if (e.currentTarget.disabled || !e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      },
+      onDrop: (e: DragEvent<HTMLTextAreaElement>) => {
+        const files = Array.from(e.dataTransfer.files);
+        // A box that cannot be written in gets the event all the same.
+        if (e.currentTarget.disabled || !files.length) return;
+        e.preventDefault();
+        e.currentTarget.focus();
+        void take(e.currentTarget, files);
+      },
     },
   };
 };

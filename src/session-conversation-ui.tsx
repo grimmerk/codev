@@ -980,7 +980,7 @@ export const SessionConversation: FC<{
   };
   const send = () => {
     // In the panel a blank or repeated Enter must not read as an answer.
-    if (target.expired || !reply.trim() || sending) return;
+    if (target.expired || !reply.trim() || sending || files.saving) return;
     panelRef.current?.onReplyEdited();
     void sender.send(reply).then(afterSend(reply));
   };
@@ -1302,7 +1302,7 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
-            {...files}
+            {...files.box}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
@@ -1347,7 +1347,7 @@ export const SessionConversation: FC<{
               ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
-          <button onClick={() => send()} disabled={sending || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
+          <button onClick={() => send()} disabled={sending || files.saving || !reply.trim() || target.expired} style={{ ...navButton, padding: '6px 12px' }}>
             {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>
