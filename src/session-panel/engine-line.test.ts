@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { compactedTo, engineAfter, engineOf } from '../cli/reply-engine';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { readEngine } from '../cli/read-engine';
+import { coldTokens, compactedTo, engineAfter, engineOf } from '../cli/reply-engine';
 import { textOf } from '../switcher/test-elements';
-import { EngineLine, shortModel, shortTokens } from './EngineLine';
+import { EngineText, shortModel, shortTokens } from './EngineLine';
 
 /** The shape of a real assistant record (Claude Code 2.1.35x), values invented. */
 const record = (over: Record<string, unknown> = {}, message: Record<string, unknown> = {}) => ({
@@ -53,9 +58,56 @@ describe('a compaction', () => {
   });
 });
 
+describe('the prompt cache', () => {
+  const AT = new Date(2026, 11, 23, 13, 20).getTime();
+  const reply = (over: Record<string, unknown>, cache_creation?: Record<string, number>, usage: Record<string, unknown> = {}) =>
+    record({ timestamp: new Date(AT).toISOString(), ...over }, { usage: { input_tokens: 5, cache_read_input_tokens: 292_000, cache_creation_input_tokens: 0, cache_creation, ...usage } });
+  const minutes = (r: unknown) => {
+    const until = engineOf(r)?.cacheUntil;
+    return until === undefined ? undefined : (until - AT) / 60_000;
+  };
+
+  it('lasts as long as the record says, from the reply on; of two lifetimes the shorter', () => {
+    expect(minutes(reply({}, { ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 0 }))).toBe(60);
+    expect(minutes(reply({}, { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 900 }))).toBe(5);
+    expect(minutes(reply({}, { ephemeral_1h_input_tokens: 9, ephemeral_5m_input_tokens: 9 }))).toBe(5);
+    // It wrote nothing: what was asked for.
+    expect(minutes(reply({ promptCacheRequested: '1h' }, { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 }))).toBe(60);
+  });
+
+  it('claims nothing the record does not say', () => {
+    expect(minutes(reply({}))).toBeUndefined();
+    expect(minutes(reply({ promptCacheRequested: '2d' }))).toBeUndefined();
+    expect(minutes(reply({ promptCacheRequested: '1h' }, undefined, { cache_read_input_tokens: 0 }))).toBeUndefined();
+    expect(minutes(reply({ promptCacheRequested: '1h', timestamp: undefined }))).toBeUndefined();
+  });
+
+  it('a fixed time while it lasts, then cold; the tokens count only then', () => {
+    const engine = engineOf(reply({ promptCacheRequested: '1h' }));
+    const line = (now: number) => textOf(EngineText({ engine: engine!, now }));
+    expect(line(AT)).toBe('opus-5-6 · xhigh · 292k context · cache until 14:20');
+    expect(line(AT + 61 * 60_000)).toBe('opus-5-6 · xhigh · 292k context · cache cold');
+    expect([coldTokens(engine, AT), coldTokens(engine, AT + 61 * 60_000), coldTokens(null, AT)]).toEqual([null, 292_005, null]);
+    // A compacted context is another text.
+    expect(engineAfter(engine, { compactedTo: 31_000 })?.cacheUntil).toBeUndefined();
+  });
+
+  it('is read from the end of a transcript', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-')), 's.jsonl');
+    const write = (...l: unknown[]) => fs.writeFileSync(file, l.map((x) => JSON.stringify(x)).join('\n') + '\n');
+    const said = reply({ promptCacheRequested: '1h' });
+    write(said, record({ isSidechain: true }), { type: 'user' });
+    expect(readEngine(file)?.cacheUntil).toBe(AT + 3_600_000);
+    write(said, { type: 'system', subtype: 'compact_boundary', compactMetadata: { postTokens: 31_000 } });
+    expect(readEngine(file)).toEqual({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 31_000 });
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    expect(readEngine(file)).toBeNull();
+  });
+});
+
 describe('EngineLine', () => {
   it('shows what is known, and nothing for what is not', () => {
-    const line = (engine: Parameters<typeof EngineLine>[0]['engine']) => textOf(EngineLine({ engine }));
+    const line = (engine: Parameters<typeof EngineText>[0]['engine']) => textOf(EngineText({ engine, now: 0 }));
     expect(line({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 312_005 })).toBe('opus-5-6 · xhigh · 312k context');
     expect(line({ model: 'claude-haiku-5-5-20261101' })).toBe('haiku-5-5');
   });

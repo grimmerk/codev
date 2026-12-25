@@ -1,7 +1,7 @@
 /**
  * What wrote a reply: the model, its effort, and how much it had to read. From
  * one assistant record of a transcript, so it is true for that reply and costs
- * no further look. Pure.
+ * no further look. Pure: the window loads this too, so nothing here reads a file.
  */
 export interface ReplyEngine {
   model: string;
@@ -12,7 +12,31 @@ export interface ReplyEngine {
    * most part. The transcript does not say how much the model can take.
    */
   contextTokens?: number;
+  /**
+   * Until when the model provider keeps what that reply read, epoch ms: each
+   * use begins the time anew, so it counts from the reply. Absent when the
+   * record names no lifetime.
+   */
+  cacheUntil?: number;
 }
+
+const MINUTE = 60_000;
+/** The lifetimes there are, as the records name them. */
+const LIFETIMES: Record<string, number> = { '5m': 5 * MINUTE, '1h': 60 * MINUTE };
+
+/**
+ * How long the prompt of a reply stays in the cache, by its own record: the
+ * lifetime of what it wrote there, else the one that was asked for. Of two the
+ * shorter: nothing is claimed that may be gone. Undefined: not said, or
+ * nothing of it was in the cache at all.
+ */
+const cacheLifetime = (record: { promptCacheRequested?: unknown }, usage: Record<string, unknown> | undefined): number | undefined => {
+  if (!tokens(usage?.cache_read_input_tokens) && !tokens(usage?.cache_creation_input_tokens)) return undefined;
+  const written = usage?.cache_creation as Record<string, unknown> | undefined;
+  if (tokens(written?.ephemeral_5m_input_tokens)) return LIFETIMES['5m'];
+  if (tokens(written?.ephemeral_1h_input_tokens)) return LIFETIMES['1h'];
+  return typeof record.promptCacheRequested === 'string' ? LIFETIMES[record.promptCacheRequested] : undefined;
+};
 
 const tokens = (v: unknown): number => (typeof v === 'number' && v > 0 ? v : 0);
 
@@ -22,16 +46,21 @@ export const engineOf = (record: unknown): ReplyEngine | null => {
     type?: unknown;
     isSidechain?: unknown;
     effort?: unknown;
+    timestamp?: unknown;
+    promptCacheRequested?: unknown;
     message?: { model?: unknown; usage?: Record<string, unknown> };
   } | null;
   const model = r?.type === 'assistant' && !r.isSidechain ? r.message?.model : undefined;
   if (typeof model !== 'string' || !model || model.startsWith('<')) return null;
   const usage = r?.message?.usage;
   const read = tokens(usage?.input_tokens) + tokens(usage?.cache_read_input_tokens) + tokens(usage?.cache_creation_input_tokens);
+  const lifetime = cacheLifetime(r ?? {}, usage);
+  const at = typeof r?.timestamp === 'string' ? Date.parse(r.timestamp) : NaN;
   return {
     model,
     ...(typeof r?.effort === 'string' && r.effort ? { effort: r.effort } : {}),
     ...(read ? { contextTokens: read } : {}),
+    ...(lifetime && Number.isFinite(at) ? { cacheUntil: at + lifetime } : {}),
   };
 };
 
@@ -52,7 +81,8 @@ export interface EngineNews {
   compactedTo?: number | null;
 }
 
-const withContext = ({ contextTokens: _was, ...engine }: ReplyEngine, now: number | null): ReplyEngine =>
+/** What was compacted is another text: what the cache holds of it is not known. */
+const withContext = ({ contextTokens: _was, cacheUntil: _of, ...engine }: ReplyEngine, now: number | null): ReplyEngine =>
   now ? { ...engine, contextTokens: now } : engine;
 
 /** What is known after the news; `was` null: nothing before it. */
@@ -60,3 +90,7 @@ export const engineAfter = (was: ReplyEngine | null, news: EngineNews): ReplyEng
   const engine = news.engine ?? was;
   return engine && news.compactedTo !== undefined ? withContext(engine, news.compactedTo) : engine;
 };
+
+/** What the next message makes the model read anew: the context, once the cache is over. Null when that is not known, or not so. */
+export const coldTokens = (engine: ReplyEngine | null, now: number): number | null =>
+  engine?.cacheUntil !== undefined && engine.cacheUntil <= now ? engine.contextTokens ?? null : null;
