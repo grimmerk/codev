@@ -178,6 +178,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // "Waiting for you" (src/waiting-view)
   waitingList: () => ipcRenderer.invoke('waiting-list'),
   usageReadings: () => ipcRenderer.invoke('usage-readings'),
+  limitStops: (sessions: unknown) => ipcRenderer.invoke('limit-stops', sessions),
   setWaitingAway: (item: unknown, on: boolean) => ipcRenderer.invoke('waiting-set-away', item, on),
 
   // Claude Code session APIs

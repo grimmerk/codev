@@ -17,6 +17,7 @@ import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPreviewSettings } from '../session-preview';
 import type { ParsedQuery } from '../session-search';
+import type { LimitStop } from '../usage-line/usage-line';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import type { SearchHit } from './types';
 
@@ -83,6 +84,8 @@ export interface SessionRowContext {
   setExpandedHits: Dispatch<SetStateAction<Set<string>>>;
   recaps: Record<string, { text: string; at: string }>;
   assistantResponses: Record<string, string>;
+  /** Sessions that a usage limit has stopped (src/usage-line). */
+  limitStops?: Record<string, LimitStop>;
   rowDensity: RowDensity;
   /** "Waiting for you": put an item away, or take it back. */
   setWaitingAway?: (item: WaitingItem, on: boolean) => void;
