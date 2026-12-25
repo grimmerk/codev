@@ -9,10 +9,10 @@
  *   tty matches no tab, and title / cwd would raise another session's.
  *
  * Synthetic state on disk: one account whose `sessions/<pid>.json` files are
- * invented. `child_process.exec` and `execFileSync` are replaced, so no
- * osascript runs and the clipboard is never written; terminal detection is a
- * spy. The pids and paths name nothing on this machine, so even an
- * unreplaced script could match no tab.
+ * invented. `child_process.exec`, `execFile` and `execFileSync` are replaced,
+ * so no osascript runs, no IDE is opened and the clipboard is never written;
+ * terminal detection is a spy. The pids and paths name nothing on this
+ * machine, so even an unreplaced script could match no tab.
  */
 import * as fs from 'fs';
 import { createRequire } from 'module';
@@ -122,6 +122,8 @@ const PID_VS = 930002;
 let notices: string[];
 let pbcopies: unknown[];
 let execs: string[];
+/** The arguments of each `open`: an IDE, a link to a session. */
+let opened: string[][];
 let execAnswer: (cmd: string) => string;
 let ttyAnswer: string;
 let ttyAsked: number[];
@@ -148,6 +150,7 @@ beforeEach(() => {
   notices = [];
   pbcopies = [];
   execs = [];
+  opened = [];
   execAnswer = () => '';
   ttyAnswer = '??';
   ttyAsked = [];
@@ -156,6 +159,13 @@ beforeEach(() => {
     pbcopies.push(args);
     return '';
   });
+  // Never answers, so what follows an opened IDE does not run either.
+  vi.spyOn(childProcess, 'execFile').mockImplementation(((
+    _file: string,
+    args: string[],
+  ) => {
+    opened.push(args);
+  }) as never);
   vi.spyOn(childProcess, 'exec').mockImplementation(((cmd: string, ...rest: unknown[]) => {
     execs.push(cmd);
     const cb = rest.find((a) => typeof a === 'function') as
@@ -548,11 +558,6 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
 
 describe('a running session of the Claude Code extension', () => {
   it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
-    const opened: string[][] = [];
-    vi.spyOn(childProcess, 'execFile').mockImplementation(((
-      _file: string,
-      args: string[],
-    ) => opened.push(args)) as never);
     // The entrypoint of its registration: known once sessions were looked at.
     invalidateSessionCache();
     await detectActiveSessions();
@@ -566,7 +571,7 @@ describe('a running session of the Claude Code extension', () => {
       ];
       hoisted.listing = app ? rows.join('\n') : '';
       updateCurrentIDEMode(settings);
-      opened.length = 0;
+      opened = [];
       await openSession(VS, '/w/api', true, PID_VS, 'iterm2', 'tab');
       return opened;
     };
