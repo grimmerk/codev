@@ -44,9 +44,12 @@ const hoisted = vi.hoisted(() => {
     alive: new Set<number>(),
     starts: new Map<number, string>(),
     psFails: false,
-    // The look breaks off half way, and `head`/`tail` get no answer.
+    // The look breaks off half way; no transcript can be read, or only not counted.
     lookBreaks: false,
-    shellSilent: false,
+    unreadable: false,
+    uncounted: false,
+    /** Every transcript that was read whole for a count. */
+    counted: [] as string[],
     /** Answers instead of the shell. */
     shell: null as ((line: string) => string | null) | null,
     /** Every shell line of the look. */
@@ -61,8 +64,24 @@ vi.mock('./cli/patience', async (importOriginal) => {
     shellAnswer: (line: string, ms: number, max?: number) => {
       hoisted.lines.push(line);
       const said = hoisted.shell?.(line); // undefined: ask the real shell
-      if (said !== undefined) return Promise.resolve(said);
-      return hoisted.shellSilent ? Promise.resolve(null) : actual.shellAnswer(line, ms, max);
+      return said !== undefined ? Promise.resolve(said) : actual.shellAnswer(line, ms, max);
+    },
+  };
+});
+
+vi.mock('./transcript-ends', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./transcript-ends')>();
+  const unless = <T>(fails: boolean, read: () => Promise<T>): Promise<T> =>
+    fails ? Promise.reject(new Error('EMFILE: too many open files')) : read();
+  return {
+    firstLines: (...a: Parameters<typeof actual.firstLines>) => unless(hoisted.unreadable, () => actual.firstLines(...a)),
+    lastLines: (...a: Parameters<typeof actual.lastLines>) => unless(hoisted.unreadable, () => actual.lastLines(...a)),
+    createLineCounter: (word: string) => {
+      const count = actual.createLineCounter(word);
+      return (file: string) => {
+        hoisted.counted.push(file);
+        return unless(hoisted.unreadable || hoisted.uncounted, () => count(file));
+      };
     },
   };
 });
@@ -240,7 +259,9 @@ beforeEach(() => {
   hoisted.starts.clear();
   hoisted.psFails = false;
   hoisted.lookBreaks = false;
-  hoisted.shellSilent = false;
+  hoisted.unreadable = false;
+  hoisted.uncounted = false;
+  hoisted.counted = [];
   hoisted.shell = null;
   hoisted.lines = [];
   vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
@@ -480,7 +501,7 @@ describe('detectActiveSessions — a running session history does not list (#149
 
   it('the row from a registration reads no whole-file count; a VS Code row still does', async () => {
     // Every background session takes this path on every detection, and the
-    // row's count is promptCount, so the `grep -c` was discarded work.
+    // row's count is promptCount, so counting the transcript was discarded work.
     addHistory(historyLine(PARENT, 'the parent', T0));
     writeBranchChild('copied (Branch)');
     register(PID_A, CHILD);
@@ -492,9 +513,9 @@ describe('detectActiveSessions — a running session history does not list (#149
     const vs = vscodeSessions.find((s) => s.sessionId === VSCODE);
     expect(child).toMatchObject({ firstUserMessage: 'first prompt of the parent', messageCount: 0 });
     expect(vs).toMatchObject({ firstUserMessage: 'one', messageCount: 2 });
-    const counts = hoisted.lines.filter((c) => c.startsWith('grep -c'));
-    expect(counts.some((c) => c.includes(`${VSCODE}.jsonl`))).toBe(true);
-    expect(counts.some((c) => c.includes(`${CHILD}.jsonl`))).toBe(false);
+    expect(hoisted.counted.map((f) => path.basename(f))).toEqual([`${VSCODE}.jsonl`]);
+    // A busy Mac starts programs slowly: none is needed for a row.
+    expect(hoisted.lines).toEqual([]);
   });
 });
 
@@ -635,7 +656,7 @@ describe('no answer is not "nothing runs"', () => {
     const before = (await detect()).vscodeSessions[0];
     const said = { type: 'user', sessionId: CHILD, timestamp: new Date(T0 + 3600_000).toISOString(), message: { role: 'user', content: 'a third prompt' } };
     fs.appendFileSync(path.join(accountDir, 'projects', slug(project), `${CHILD}.jsonl`), `${JSON.stringify(said)}\n`);
-    hoisted.shell = (line) => (line.startsWith('grep -c') ? null : undefined);
+    hoisted.uncounted = true;
     const after = (await detect()).vscodeSessions[0];
     expect(after.lastUserMessage).toBe('a third prompt');
     expect(after.messageCount).toBe(before.messageCount);
@@ -647,7 +668,7 @@ describe('no answer is not "nothing runs"', () => {
     const before = (await detect()).vscodeSessions;
     expect(before[0].firstUserMessage).toBe('first prompt of the parent');
 
-    hoisted.shellSilent = true;
+    hoisted.unreadable = true;
     expect((await detect()).vscodeSessions).toEqual(before);
   });
 });

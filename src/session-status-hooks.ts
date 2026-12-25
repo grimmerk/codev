@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getScannableAccounts, getProjectsDir } from './accounts';
-import { patience } from './cli/patience';
+import { lastLines } from './transcript-ends';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const STATUS_DIR = path.join(CLAUDE_DIR, 'codev-status');
@@ -868,16 +868,11 @@ export const watchStatusDir = (
 export const scanInitialStatuses = async (
   activeSessions: { sessionId: string; project: string; accountDir?: string }[],
 ): Promise<Map<string, SessionStatus>> => {
-  const { execFile } = require('child_process');
   const tailFile = (filePath: string): Promise<string> =>
-    new Promise((resolve) => {
-      // Use 15 lines (not 50) — large assistant messages can make 50 lines > 1MB,
-      // exceeding execFile's maxBuffer and silently failing.
-      // The last ~5-10 lines are usually system entries; assistant entry is typically within 15.
-      execFile('tail', ['-n', '15', filePath], { encoding: 'utf-8', timeout: patience(3000), maxBuffer: 5 * 1024 * 1024 }, (err: any, stdout: string) => {
-        if (err) console.error(`[session-status] tailFile error for ${path.basename(filePath)}:`, err.message || err);
-        resolve(err ? '' : stdout);
-      });
+    // The last ~5-10 lines are usually system entries; assistant entry is typically within 15.
+    lastLines(filePath, 15, 5 * 1024 * 1024).catch((err) => {
+      console.error(`[session-status] tailFile error for ${path.basename(filePath)}:`, err.message || err);
+      return '';
     });
 
   const statuses = new Map<string, SessionStatus>();
