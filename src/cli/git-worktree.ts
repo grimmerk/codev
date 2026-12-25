@@ -267,7 +267,7 @@ export const dropBranch = async (
   at: { branch: string; commit: string },
 ): Promise<void> => {
   if ((await repoOf(git, repo))?.worktrees.some((w) => w.branch === at.branch)) return;
-  await git(repo, ['update-ref', '-d', `refs/heads/${at.branch}`, at.commit]);
+  await git(repo, ['update-ref', '--no-deref', '-d', `refs/heads/${at.branch}`, at.commit]);
 };
 
 /** Never with `--force` unless the caller has the user's yes: git refuses then what `leftIn` missed. */

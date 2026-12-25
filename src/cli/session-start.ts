@@ -770,6 +770,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
     sessionId: '',
     cwd: plan.cwd,
     repo: plan.repo?.main ?? '',
+    shared: plan.repo?.shared ?? '',
     worktree: plan.worktree
       ? { path: plan.worktree.path, branch: plan.worktree.branch, commit: plan.worktree.commit }
       : null,

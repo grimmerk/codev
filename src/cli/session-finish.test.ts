@@ -341,6 +341,30 @@ describe('finish', () => {
     expect(fs.existsSync(wt)).toBe(false);
   });
 
+  it('leaves out what carried this command, not an editor it was typed in', async () => {
+    const me = process.pid;
+    const lines = (editor: string) =>
+      `p${me}\nR70\ncnode\nn${wt}\np70\nR71\ncenv\nn${wt}\np71\nR72\nczsh\nn${wt}\np72\nR1\nc${editor}\nn${wt}\np90\nR${me}\nclsof\nn${wt}\n`;
+    write(dir, 'lsof.out', lines('nvim'));
+    expect((await finish(undefined, { run: stops })).answer?.note).toMatch(/still runs in it \(nvim 72\)/);
+    write(dir, 'lsof.out', lines('tmux: server'));
+    expect((await finish()).answer?.done).toBe(true);
+  });
+
+  it('started from one worktree of a bare repository, finished by its name', async () => {
+    const bare = path.join(dir, 'bare.git');
+    git(dir, 'clone', '-q', '--bare', path.join(dir, 'origin.git'), bare);
+    git(bare, 'worktree', 'add', '-q', '-b', 'one', path.join(dir, 'one'), 'main');
+    w.trust(bare);
+    expect((await w.start({ name: 'b', repo: path.join(dir, 'one'), worktree: 'two', from: 'main' })).code).toBe(0);
+    w.live = [];
+    const r = await finish('x', {}, 'b');
+    expect(kinds(r)).not.toContain('is-elsewhere');
+    expect((await finish(r.answer?.token as string | undefined, {}, 'b')).answer).toMatchObject({
+      done: true, removed: [path.join(dir, 'one-two')],
+    });
+  });
+
   it('a session that slept at the first look and wakes up is not stopped in its turn', async () => {
     w.live = [];
     const token = String((await finish(undefined, listed('blocked'))).answer?.token);
@@ -427,6 +451,8 @@ describe('finish', () => {
     w.live = [];
     expect(kinds(await finish('x', { accounts: [w.work] }))).toEqual(['not-known']);
     expect((await finish('x', { accounts: [w.work] })).answer?.token).toBeUndefined();
+    // The folder itself named: that is the user's to say.
+    expect((await finish('x', { accounts: [w.work] }, wt)).answer?.token).toMatch(/^[0-9a-f]{12}$/);
     const renamed = { ...w.main, label: 'home' };
     expect((await finish(undefined, { accounts: [renamed] })).answer).toMatchObject({ done: true, account: 'home' });
   });

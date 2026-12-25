@@ -73,7 +73,7 @@ It first says what is left, as kinds with a text:
 | `other-session`: another background session is idle in the same worktree and would be stopped too | yes |
 | `in-progress`: a rebase, merge or the like is not finished; git keeps part of it, such as an autostash, with the worktree | yes |
 | `only-in-log`: commits made at a detached `HEAD` and left again; only the worktree's own log of `HEAD` names them, and it is deleted with the worktree | yes |
-| `not-known`: Claude Code gave no answer about its background sessions | yes; not when the account of the session is not set up here |
+| `not-known`: Claude Code gave no answer about its background sessions | yes; when the account of the session is not set up here, only if the folder itself is named |
 | `working` | no; yes when only Claude Code says so (between two turns of a loop, or a session that never came up) |
 | `in-a-terminal`, `locked` | no |
 | `worktree-inside`: another worktree lies inside this one | no |

@@ -491,7 +491,7 @@ const lookAt = async (
   // One that was there before the session goes only when it is named itself.
   const standing = !!t.record && !t.record.worktree && !t.byPath;
   // The folder can have been moved, and another repository be in its place.
-  const foreign = !!t.record?.repo && !!repo && real(t.record.repo) !== real(repo.main);
+  const foreign = !!t.record?.shared && !!repo && real(t.record.shared) !== real(repo.shared);
   const worktree = repo && !standing ? worktreeOf(repo, t.dir) : null;
   const place = worktree ? real(worktree.path) : null;
   const isIn = (cwd: string) => place !== null && !!cwd && isInside(real(cwd), place);
@@ -525,7 +525,8 @@ const lookAt = async (
     ...(t.unknownAccount
       ? [{
           kind: 'not-known' as const,
-          yours: false,
+          // Who names the folder itself may say yes; a program in it still stops it.
+          yours: t.byPath,
           text: `"${t.name}" runs under the account ${t.account} (${t.record?.accountDir}), which is not set up here, so nobody can say whether it still works: look there, then git worktree remove`,
         }]
       : []),
@@ -581,6 +582,7 @@ const ABOUT_SESSIONS = new Set<Reason['kind']>([
   'working', 'in-a-terminal', 'waits-for-you', 'other-session', 'not-known', 'is-elsewhere',
 ]);
 
+const CARRIERS = /^(node|env|npx|yarn|time|login|tmux.*|screen)$/;
 const SHELLS = /^-?(ba|z|da|fi|k|tc|c)?sh$/;
 
 /**
@@ -611,13 +613,13 @@ const programsIn = async (place: string, deps: FinishDeps): Promise<{ programs: 
     for (let p: string | undefined = of; p && !out.includes(p); p = parent.get(p)) out.push(p);
     return out;
   };
-  // `finish .` from inside: this command, what it was started through, and the
-  // lsof it asks are no work.
+  // `finish .` from inside: this command, the lsof it asks and what only carried
+  // it here are no work. An editor with this terminal in it is.
   const self = String(deps.pid);
-  const ours = new Set(line(self));
+  const above = new Set(line(self));
   return {
     programs: inIt
-      .filter((x) => !ours.has(x.pid) && !line(x.pid).includes(self))
+      .filter((x) => !line(x.pid).includes(self) && !(above.has(x.pid) && CARRIERS.test(x.name)))
       .map((x) => `${x.name} ${x.pid}`),
   };
 };
