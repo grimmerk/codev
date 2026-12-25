@@ -12,8 +12,8 @@ Contents: [1. What must hold](#1-what-must-hold) (table) · [2. How it works](#2
 | --- | --- |
 | A dead holder never blocks. | A lock without an owner stopped everybody for minutes. |
 | Waiting starts no process and costs no CPU. | Waiters that looked again and again with small programs made the load they were waiting out. |
-| A preference never becomes starvation. | "This project first" kept another one waiting for 39 minutes. |
-| A job shows since when it **waits** and since when it **runs**, and `--max` counts only the second. | A holder was blamed for 27 minutes that it had spent waiting. |
+| A preference never becomes starvation. | "This project first" kept every other one waiting for more than half an hour. |
+| A job shows since when it **waits** and since when it **runs**, and `--max` counts only the second. | A holder was blamed for time that it had only waited. |
 | A pause has an end. | A "do not start anything" flag was forgotten by the one who set it. |
 | A job that runs too long is shown, not killed. | A job was stopped for nothing. |
 
