@@ -17,6 +17,7 @@ import {
 } from '../../cli/memsaga-changes';
 import { isLiveTranscript } from '../../cli/session-identity';
 import { materializeForView, viewCacheDir } from '../../cli/transcript-archive';
+import { createQuestionsReader } from '../../open-questions-service';
 import { readTurnState } from '../../session-turn-service';
 import {
   isReadableTranscriptFile,
@@ -32,6 +33,7 @@ export interface TranscriptsIpcDeps {
 
 export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
   const { transcriptAccountDirs } = deps;
+  const readQuestions = createQuestionsReader();
 
   ipcMain.handle(
     'transcript-open',
@@ -107,6 +109,18 @@ export const registerTranscriptsIpc = (deps: TranscriptsIpcDeps): void => {
       return await readTurnState(sessionId, file);
     } catch (error) {
       console.error('[session-turn]', error);
+      return null;
+    }
+  });
+
+  // What the session asked since the user last wrote to it: asked when a view
+  // opens and when something was said, not with each poll.
+  ipcMain.handle('open-questions', async (_event, file: unknown) => {
+    if (!isReadableTranscriptFile(file, transcriptAccountDirs())) return null;
+    try {
+      return await readQuestions(file);
+    } catch (error) {
+      console.error('[open-questions]', error);
       return null;
     }
   });

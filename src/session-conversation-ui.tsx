@@ -29,9 +29,11 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import { OpenQuestions } from './open-questions/OpenQuestions';
+import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
-import { addQuoteToBox, afterUndo, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
+import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
 import { replyDrafts, sendsInFlight } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
@@ -57,6 +59,7 @@ import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
 import { clockTime, newestStep, withoutRepeatedEnds, workingLine } from './cli/turn-lines';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ConversationTarget {
   sessionId: string;
@@ -193,7 +196,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
         }}
       >
         <span style={{ width: '10px', flexShrink: 0, margin: '4px 0' }}>•</span>
-        <div data-quote-text style={{ minWidth: 0 }}>
+        <div data-quote-text="session" style={{ minWidth: 0 }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -223,9 +226,9 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
-        <div data-quote-text style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
+        <div data-quote-text="user" style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
       ) : (
-        <div data-quote-text>
+        <div data-quote-text="session">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -754,8 +757,27 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
-  // What stands under the list (the Working line, a growing reply) takes its
-  // height from it: whoever was at the end stays there.
+  // What it asked since the last message: read again when the user wrote or a
+  // turn ended, and not for each step of a running turn. The next turn can
+  // follow at once, so an ended one shows by its own line, not by `running`.
+  const lastSaid = (is: (i: TranscriptItem) => boolean): string => {
+    for (let i = items.length - 1; i >= 0; i--) if (is(items[i])) return items[i].id;
+    return '';
+  };
+  const { questions, answered } = useOpenQuestions(
+    path && !fromArchive && !target.expired ? path : null,
+    `${lastSaid((i) => i.kind === 'user' || i.kind === 'turn')} ${running ? '' : lastSaid(isReply)}`,
+  );
+  const [unfolded, setUnfolded] = useState(readUnfolded);
+  const foldQuestions = () => {
+    store(QUESTIONS_UNFOLDED_KEY, unfolded ? '0' : '1');
+    setUnfolded(!unfolded);
+  };
+  /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
+  const quote = (quotes: string[], own = true) =>
+    replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+  // What stands under the list (the Working line, the questions, a growing
+  // reply) takes its height from it: whoever was at the end stays there.
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -908,7 +930,7 @@ export const SessionConversation: FC<{
   };
 
   // What was typed while the reply was on its way stays (textAfterSent).
-  const afterSend = (sent: string) => (result: ReplyResult | null) => {
+  const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     // Someone selecting the next words to quote keeps the selection and the
@@ -916,6 +938,7 @@ export const SessionConversation: FC<{
     const list = listRef.current;
     const selecting = !!list && (textSelectedIn(list) || list.matches(':active'));
     if (result?.ok) {
+      answered(sentAt);
       setReply((cur) => textAfterSent(cur, sent));
       if (selecting) return;
       stickToBottom.current = true;
@@ -1033,6 +1056,12 @@ export const SessionConversation: FC<{
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
+        const nth = unfolded && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? questions[Number(e.key) - 1] : undefined;
+        if (nth) {
+          e.preventDefault();
+          if (!reply.includes(`"${nth.quote}"`)) quote([nth.quote]);
+          return;
+        }
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
@@ -1203,7 +1232,9 @@ export const SessionConversation: FC<{
         {loadState === 'ready' && !target.expired && (
           <QuoteLayer
             listRef={listRef}
-            onQuote={(text) => replyRef.current && addQuoteToBox(replyRef.current, text, sendsInFlight.get(target.sessionId)?.text)}
+            onQuote={(text, own) => {
+              quote([text], own);
+            }}
             onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
           />
         )}
@@ -1223,6 +1254,8 @@ export const SessionConversation: FC<{
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
 
+      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={(quotes) => quote(quotes)} />
+
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
         {pending && (
@@ -1238,6 +1271,8 @@ export const SessionConversation: FC<{
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}
+            onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
+            onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
             value={reply}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
@@ -1252,6 +1287,7 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               setReply(e.target.value);
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
               afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);
@@ -1262,6 +1298,8 @@ export const SessionConversation: FC<{
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
                 send();
+              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
+                e.preventDefault();
               }
             }}
             style={{

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addQuote, behindSent, cleanQuote, editBetween } from './quote-draft';
+import { addQuote, addQuotes, behindSent, cleanQuote, editBetween, nextAnswer, withQuotes } from './quote-draft';
 
 /** Quotes and answers typed one after another, as in the box. */
 const written = (...pairs: [quote: string, answer: string][]): string =>
@@ -94,8 +94,69 @@ describe('addQuote', () => {
     expect(written(['a', 'first\nsecond'], ['b', 'ok'])).toBe('1. "a" first\nsecond\n2. "b" ok');
   });
 
-  it('leaves a quote without an answer as it is', () => {
-    expect(written(['a', ''], ['b', ''])).toBe('1. "a"\n2. "b" ');
+  it('keeps the space for an answer that comes later', () => {
+    expect(written(['a', ''], ['b', ''])).toBe('1. "a" \n2. "b" ');
+    expect(written(['a', 'yes  '], ['b', ''])).toBe('1. "a" yes\n2. "b" ');
+  });
+});
+
+describe('addQuotes', () => {
+  const at = ({ text, caret }: { text: string; caret: number }) => `${text.slice(0, caret)}^${text.slice(caret)}`;
+
+  it('puts the cursor behind the first of them', () => {
+    expect(at(addQuotes('', ['a', 'b', 'c']))).toBe('1. "a" ^\n2. "b" \n3. "c" ');
+    expect(at(addQuotes('"x" ok', ['a', 'b']))).toBe('1. "x" ok\n2. "a" ^\n3. "b" ');
+    expect(at(addQuotes('1. "a" no\n', ['a']))).toBe('1. "a" no\n2. "a" ^');
+    expect(at(addQuotes('"x" ', ['x']))).toBe('1. "x" \n2. "x" ^');
+  });
+
+  it('does not take the numbers of one of them for the draft\'s', () => {
+    expect(addQuotes('', ['7. x\n8. y', 'b']).text).toBe('1. "7. x\n8. y" \n2. "b" ');
+  });
+});
+
+describe('withQuotes', () => {
+  const LOG = 'a log\nof\nfour\nlines';
+  const after = (was: { text: string; foreign: [number, number][] }, quotes: string[], foreign?: string) => {
+    const w = withQuotes(was, addQuotes(was.text, quotes).text, 0, foreign);
+    return w.foreign.map(([a, b]) => w.text.slice(a, b));
+  };
+
+  it('keeps the foreign parts of the draft, also when the first item gets its number', () => {
+    expect(after({ text: `${LOG} why?`, foreign: [[0, LOG.length]] }, ['x'])).toEqual([LOG]);
+    expect(after({ text: `1. a\n2. ${LOG}\n`, foreign: [[8, 9 + LOG.length]] }, ['x', 'y'])).toEqual([LOG]);
+  });
+
+  it('marks a longer quote of what others wrote, and nothing of the session\'s own', () => {
+    expect(after({ text: '', foreign: [] }, [LOG])).toEqual([]);
+    expect(after({ text: '', foreign: [] }, [LOG], LOG)).toEqual([LOG]);
+    expect(after({ text: `${LOG} why?`, foreign: [[0, LOG.length]] }, [LOG], LOG)).toEqual([LOG, LOG]);
+    expect(after({ text: '', foreign: [] }, ['a few words'], 'a few words')).toEqual([]);
+  });
+});
+
+describe('nextAnswer', () => {
+  const draft = '1. "a" yes\n2. "b" \n3. "c" ';
+  const first = draft.indexOf('\n');
+  const second = draft.indexOf('\n', first + 1);
+
+  it('goes to the end of the next item, and back', () => {
+    expect(nextAnswer(draft, 0, 1)).toBe(first);
+    expect(nextAnswer(draft, first, 1)).toBe(second);
+    expect(nextAnswer(draft, second, 1)).toBe(draft.length);
+    expect(nextAnswer(draft, draft.length, -1)).toBe(second);
+  });
+
+  it('is nowhere after the last, before the first, or without a list', () => {
+    expect(nextAnswer(draft, draft.length, 1)).toBeNull();
+    expect(nextAnswer(draft, first, -1)).toBeNull();
+    expect(nextAnswer('"a" yes', 0, 1)).toBeNull();
+  });
+
+  it('does not stop at the numbers of a quoted list', () => {
+    const list = '1. build\n2. test';
+    const text = `1. "${list}" ok\n2. "b" `;
+    expect(nextAnswer(text, 0, 1)).toBe(text.indexOf('\n2. "b"'));
   });
 });
 

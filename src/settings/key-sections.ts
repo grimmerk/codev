@@ -47,6 +47,8 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
     where: '⌘O',
     rows: [
       { keys: 'q', label: 'Quote the Selected Text in the Reply (also in the Side Panel)' },
+      { keys: '⌘1 … ⌘9', label: 'Quote an Open Question (while Their List Is Open)' },
+      { keys: 'Tab / ⇧Tab', label: 'Next / Previous Answer in a Reply With Quotes' },
       { keys: '⌘F', label: 'Find' },
       { keys: '↩ / ⇧↩', label: 'Next / Previous Match (in Find)' },
       { keys: '↩', label: 'Send the Reply' },

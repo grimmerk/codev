@@ -42,7 +42,7 @@ const Question: FC<{ q: AskedQuestion; answer?: string; note?: string }> = ({ q,
             {q.header}
           </span>
         )}
-        <span data-quote-text>{q.question}</span>
+        <span data-quote-text="session">{q.question}</span>
         {q.multiSelect && <span style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR }}> (choose any)</span>}
       </div>
       {q.options.map((o, i) => {
@@ -50,7 +50,7 @@ const Question: FC<{ q: AskedQuestion; answer?: string; note?: string }> = ({ q,
         return (
           <div key={i} style={{ display: 'flex', gap: '6px', margin: '3px 0 0 4px', color: picked && !on ? HINT_TEXT_COLOR : TEXT.body }}>
             <span style={{ width: '16px', flexShrink: 0, color: on ? STATE.live.text : HINT_TEXT_COLOR }}>{on ? '✓' : `${i + 1}.`}</span>
-            <span data-quote-text>
+            <span data-quote-text="session">
               <span style={{ fontWeight: on ? 600 : 400, color: on ? STATE.live.text : undefined }}>{o.label}</span>
               {o.description && <span style={{ display: 'block', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>{o.description}</span>}
             </span>

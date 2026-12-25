@@ -242,6 +242,28 @@ describe('createEarlierTextsVisitor', () => {
     }
   });
 
+  it('since the user wrote: the last text too, and past other sessions, marking what came before them', () => {
+    const v = createEarlierTextsVisitor(true);
+    const peer = { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'done' } };
+    const queued = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer' }, prompt: 'done' } };
+    const human = starts('human', 'human');
+    const records = [says('0', 'before'), human, says('1', 'first?'), peer, says('2', 'second?'), task, queued, says('3', 'last')];
+    for (const r of [...records].reverse()) if (v.visit(JSON.stringify(r))) break;
+    expect(v.result().map((e) => [e.text, !!e.peerSince])).toEqual([['last', false], ['second?', true], ['first?', true]]);
+  });
+
+  it('since the user wrote: a compaction in between is nobody writing', () => {
+    const summary = { type: 'user', isCompactSummary: true, message: { content: 'so far' } };
+    const human = starts('human', 'human');
+    const read = (sinceUser: boolean) => {
+      const v = createEarlierTextsVisitor(sinceUser);
+      for (const r of [says('0', 'before'), human, says('1', 'asked?'), summary, says('2', 'last')].reverse()) if (v.visit(JSON.stringify(r))) break;
+      return v.result().map((e) => e.text);
+    };
+    expect(read(true)).toEqual(['last', 'asked?']);
+    expect(read(false)).toEqual([]);
+  });
+
   it('neither does it past what the person typed while a turn ran', () => {
     const typed = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: 'yes' } };
     const note = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'task-notification' }, prompt: 'done' } };

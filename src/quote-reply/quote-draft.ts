@@ -12,6 +12,7 @@
  * Pure: text in, text out. Putting it into the box is `replaceText`
  * (reply-box.ts).
  */
+import { isLong, Span, Written } from '../written-text';
 
 /** Tabs between the cells of a table, as a selection gives them. */
 export interface QuoteShape {
@@ -64,7 +65,8 @@ const lastItem = (draft: string): { number: number; mark: string } | null => {
  * it, where the answer is typed. Pure.
  */
 export const addQuote = (draft: string, quote: string): { text: string; caret: number } => {
-  const before = draft.trimEnd();
+  // The space behind a quote that has no answer yet is where the answer goes.
+  const before = draft.trimEnd() + (/" $/.test(draft) ? ' ' : '');
   const own = withoutQuotedLines(before);
   const last = lastItem(own);
   let text = `"${quote}" `;
@@ -73,6 +75,50 @@ export const addQuote = (draft: string, quote: string): { text: string; caret: n
   else if (before && (!own.includes('\n') || own.startsWith('"'))) text = `1. ${before}\n2. ${text}`;
   else if (before) text = `${before}\n1. ${text}`;
   return { text, caret: text.length };
+};
+
+/** Several quotes at once; the cursor goes behind the first of them. Pure. */
+export const addQuotes = (draft: string, quotes: readonly string[]): { text: string; caret: number } => {
+  const { text: one, caret } = addQuote(draft, quotes[0]);
+  const text = quotes.slice(1).reduce((so, quote) => addQuote(so, quote).text, one);
+  // The first gets its "1. " with the second.
+  return { text, caret: caret + (text.startsWith(one.trimEnd()) ? 0 : 3) };
+};
+
+/**
+ * What is known about a draft (written-text.ts) after quotes were added to it
+ * and it became `text`: its foreign parts stay foreign, three letters further
+ * on when the first item got its "1. " (at `from`). `foreign` is a quote that
+ * others wrote. Pure.
+ */
+export const withQuotes = (was: Written, text: string, from = 0, foreign?: string): Written => {
+  const kept = was.text.trimEnd().length;
+  const moved = text.startsWith(was.text.slice(0, kept)) ? 0 : 3;
+  const spans = was.foreign.map(([a, b]): Span => {
+    const end = Math.min(b, kept);
+    return [a >= from ? a + moved : a, end > from ? end + moved : end];
+  });
+  const at = foreign && isLong(foreign) ? text.lastIndexOf(`"${foreign}"`) + 1 : 0;
+  if (at > 0) spans.push([at, at + foreign!.length]);
+  return { text, foreign: spans.filter(([a, b]) => b > a) };
+};
+
+/**
+ * Tab in a list: the end of the next item (`step` 1) or of the one before
+ * (-1), where its answer is typed; null when there is none. Pure.
+ */
+export const nextAnswer = (draft: string, caret: number, step: 1 | -1): number | null => {
+  const lines = withoutQuotedLines(draft).split('\n');
+  const ends: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    if (ITEM.test(line) && at > 0) ends.push(at - 1);
+    at += line.length + 1;
+  }
+  ends.push(draft.length);
+  if (!lines.some((line) => ITEM.test(line))) return null;
+  const there = step === 1 ? ends.filter((e) => e > caret) : ends.filter((e) => e < caret).reverse();
+  return there[0] ?? null;
 };
 
 /**

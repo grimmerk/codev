@@ -102,7 +102,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
-- `docs/quote-reply-design.md` — Quoting selected text into the reply draft (`q`): the form of the list, undo, what the button and key may take
+- `docs/quote-reply-design.md` — Quoting selected text into the reply draft (`q`): the form of the list, undo, what the button and key may take; the open questions above the reply box: which turns and words count
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)
 - `docs/session-waiting-design.md` — `codev session waiting`: which sessions wait for the user (prompt, plain-text question, usage limit), the text rule and its measured accuracy, the JSON and how kinds are added; § 10 the list in the Sessions tab
 - `docs/session-suggest-design.md` — `codev session suggest`: sessions (and files) in Claude Code's `@` menu through its `fileSuggestion` setting; caches, ranking, the attached file, measurements

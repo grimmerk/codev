@@ -24,6 +24,7 @@ import {
 import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ReplySenderTarget {
   sessionId: string;
@@ -143,12 +144,16 @@ export const useReplySender = (
       setOutcome(null);
       try {
         const result = await window.electronAPI.deliverReply(
-          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
+          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
           text,
         );
         // Before the alive check: a reply sent after the box closed is still
         // sent. A draft typed while it was on its way is not this reply: kept.
-        if (result.ok) replyDrafts.set(target.sessionId, textAfterSent(replyDrafts.get(target.sessionId), text));
+        if (result.ok) {
+          const left = textAfterSent(replyDrafts.get(target.sessionId), text);
+          replyDrafts.set(target.sessionId, left);
+          writtenText.sent(target.sessionId, left);
+        }
         settle(result);
         if (alive.current) show(result);
         return result;
@@ -321,12 +326,15 @@ export const QuickReply: FC<{
       <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
         <textarea
           ref={boxRef}
+          onPaste={(e) => writtenText.pasting(target.sessionId, e.clipboardData.getData('text/plain'))}
+          onDrop={(e) => writtenText.pasting(target.sessionId, e.dataTransfer.getData('text/plain'))}
           value={text}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
           placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
+            writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
             replyDrafts.set(target.sessionId, e.target.value);
             // A confirmation was for the text as it was.
             if (sender.pending) sender.cancelPending();

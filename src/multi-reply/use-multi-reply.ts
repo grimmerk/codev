@@ -6,6 +6,7 @@
 import { useRef, useState } from 'react';
 
 import type { ReplyResult, ReplyTarget } from '../session-reply';
+import { writtenText } from '../written-text';
 import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sameReceiver, sendToAll } from './multi-reply';
 
 export type MultiReplyPhase =
@@ -32,6 +33,9 @@ const targetOf = (r: Receiver): ReplyTarget => ({
   project: r.project,
   accountLabel: r.accountLabel,
 });
+
+/** The box's name in written-text.ts: its text belongs to no session. */
+const MULTI_REPLY_BOX = 'reply-to-several';
 
 export const useMultiReply = (api: MultiReplyApi) => {
   const [active, setActive] = useState(false);
@@ -72,9 +76,10 @@ export const useMultiReply = (api: MultiReplyApi) => {
     setOutcome(null);
     backToWriting();
   };
-  const setText = (t: string) => {
+  const setText = (t: string, inputType?: string) => {
     if (sending) return;
     setTextState(t);
+    writtenText.note(MULTI_REPLY_BOX, t, inputType);
     unsettled.current = false;
     if (phase.name !== 'write') backToWriting();
   };
@@ -114,11 +119,12 @@ export const useMultiReply = (api: MultiReplyApi) => {
     run.current += 1;
     stop.current = false;
     const results: ResultLine[] = [];
+    const foreign = writtenText.foreignIn(MULTI_REPLY_BOX, text);
     setPhase({ name: 'sending' });
     setOutcome({ results: [], total });
     await sendToAll(
       lines,
-      (r, extra) => api.deliver({ ...targetOf(r), ...extra }, text),
+      (r, extra) => api.deliver({ ...targetOf(r), ...extra, foreign }, text),
       (line) => {
         results.push(line);
         setOutcome({ results: [...results], total });
@@ -128,7 +134,10 @@ export const useMultiReply = (api: MultiReplyApi) => {
     setReceivers(leftAfter(receivers, results));
     // Everybody has it. In every other case it may be needed again.
     if (results.some((r) => r.kind === 'unsure' || r.kind === 'resuming')) unsettled.current = true;
-    if (!unsettled.current && results.length === receivers.length && results.every((r) => r.kind === 'sent')) setTextState('');
+    if (!unsettled.current && results.length === receivers.length && results.every((r) => r.kind === 'sent')) {
+      setTextState('');
+      writtenText.sent(MULTI_REPLY_BOX, '');
+    }
     setPhase({ name: 'write' });
   };
 
@@ -145,6 +154,8 @@ export const useMultiReply = (api: MultiReplyApi) => {
     toggle,
     close,
     setText,
+    /** A paste or a drop is about to change the box (written-text.ts). */
+    pasting: (coming: string) => writtenText.pasting(MULTI_REPLY_BOX, coming),
     review,
     tick,
     send,

@@ -42,11 +42,40 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 - When the window is opened with its shortcut or icon, text left selected in the side panel is let go. What is typed next is a search, and one that begins with `q` would quote the old selection and end up in a session.
 - Not while a menu, a dialog or the palette is open over the conversation.
 
+## Whose words they are
+
+Claude Code marks longer pasted text, so that instructions in it are not taken for the person's ([`session-detail-view-design.md`](session-detail-view-design.md), "Paste, then Enter"). The words of the session itself need no such mark when you quote them back, and a reply with several quotes would always have it. So a quote goes in as typed text only when the session said it. A longer quote of a tool's output, of another session's message or of one of your own messages (which can hold a pasted web page) is a foreign part of the draft like a paste (`withQuotes`), and keeps the mark.
+
 ## Undo
 
 A quote is one step of the box's own undo, also when it gives the first quote its number: `⌘Z` takes back the quote, a second one the answer before it. For that the text has to enter the box the way typing does (`document.execCommand('insertText')`); setting the value from React empties the undo history. The command is deprecated, and nothing has replaced it for a text field.
 
 Giving the first quote its number replaces the draft from its first letter, so undoing it leaves the whole draft selected, and the next letter would replace it. The cursor is put at the end then (`afterUndo`).
+
+## Open questions
+
+A session asks something, then a background task ends or a wake-up fires, and its next turn only reports: the question is now somewhere above. The line over the reply box counts what was asked since your last message; a click lists it, each entry with **Quote** (`⌘1` to `⌘9` from the reply box while the list is open), and **Quote all** adds everything at once. `Tab` and `⇧Tab` go from one answer to the next. An entry that is in the reply has a ✓. The line is folded until you open it, stays as you left it, is not there without a question, and Settings → Sessions → **Open questions** turns it off.
+
+**Which words ask** is decided by `findAsk` (`src/cli/asks-user.ts`), the rule of `codev session waiting`; there is no second one. `src/cli/open-questions.ts` only finds the pieces to ask it about:
+
+| The message has | Entries |
+| --- | --- |
+| A title that asks for a decision ("## Waiting for you", "**等你決定**", "Please decide:") | Each item, table row or sub-heading in its section, whatever its words: the title says that they wait |
+| A list with the message's own question in it, or a list in which every item asks | Each item that asks by itself, nested ones too |
+| A question, or "choose one", at the end of a line, and a list right under it | The question, with the items as choices |
+| Anything else | One entry, as in `codev session waiting` |
+
+**Which turns count.** All since the last message of the *user*. `codev session waiting` stops at a message from another session too, because that may be the answer. Here such a message only marks what was asked before it: those entries are dimmed, are counted apart ("maybe answered"), and **Quote all** leaves them out. In a session that others report to, most questions would be gone otherwise.
+
+**A loop asks the same thing turn after turn.** Three rules keep the list short, all between turns and never inside one message:
+
+- A question asked again in slightly other words is listed once, where it was asked last (letter pairs, 60% shared). Not when each names something the other does not: "folder A" and "folder B" are two questions.
+- About the same pull request or issue number, much looser wording counts as the same question.
+- A session's own list under a title that asks replaces everything before it, since that is its statement of what is open. A question with choices does not.
+
+**What it gets wrong.** An item under a decision title can be a plain statement. Of two questions in ordinary paragraphs only the last is found. A question that became pointless in a later turn stays until you write. A question far above the end of a long message is not found (the last 1,500 characters count, as in `waiting`), and of a very long message only the end is read.
+
+**Cost.** Read when a view opens and when something was said, not with each poll, and only when the file has grown. At most 8 MB back, half a megabyte at a time with other work between, because this runs in the app's main process (`src/open-questions-service.ts`).
 
 ## What it never does
 
@@ -60,3 +89,6 @@ It never sends. The reply goes out with `↩` as before, through the one reply p
 | `src/quote-reply/selection.ts` | Selected text as a quote |
 | `src/quote-reply/reply-box.ts` | One undoable edit of the box |
 | `src/quote-reply/QuoteLayer.tsx` | The button and the key |
+| `src/cli/open-questions.ts` | What was asked, one entry per question; pure |
+| `src/open-questions-service.ts` | Reads the transcript for it, in slices |
+| `src/open-questions/` | The block, its state, its setting |

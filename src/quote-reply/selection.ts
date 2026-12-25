@@ -1,14 +1,16 @@
 /**
  * What is selected in a conversation, as a quote (docs/quote-reply-design.md).
  *
- * What somebody said has `data-quote-text`: the text of a message, a question
- * and its choices. Names, times and tool calls have not, so a selection over
- * several messages quotes only what was said. A selection inside one other
- * row (a tool call, a note) is quoted as it is.
+ * What somebody said has `data-quote-text`, with who said it (`session` or
+ * `user`): the text of a message, a question and its choices. Names, times and
+ * tool calls have not, so a selection over several messages quotes only what
+ * was said. A selection inside one other row (a tool call, a note) is quoted
+ * as it is.
  */
 import { cleanQuote } from './quote-draft';
 
 const SAID = '[data-quote-text]';
+const BY_SESSION = '[data-quote-text="session"]';
 const ROW = '[data-conv-item]';
 
 const rangeIn = (root: HTMLElement): Range | null => {
@@ -52,19 +54,26 @@ export const selectionEnd = (root: HTMLElement): DOMRect | null => {
 };
 
 /**
- * The selected words, ready to go between the quotation marks; '' when there
- * are none. Null when there are more than `max` characters: nobody means to
- * quote that, and putting it into the box would take seconds.
+ * The selected words, ready to go between the quotation marks; null when there
+ * are none. More than `max` characters are too long: nobody means to quote
+ * that, and putting it into the box would take seconds.
+ *
+ * `own`: all of it was said by the session itself. The user's own messages are
+ * not: they can hold a log or a web page that was pasted there.
  */
-export const selectedQuote = (root: HTMLElement, max: number): string | null => {
+export const selectedQuote = (root: HTMLElement, max: number): { text: string; own: boolean } | 'too long' | null => {
   const sel = window.getSelection();
   const parts = partsIn(root);
-  if (!sel || !parts.length) return '';
-  if (parts.reduce((n, part) => n + part.toString().length, 0) > max) return null;
+  if (!sel || !parts.length) return null;
+  if (parts.reduce((n, part) => n + part.toString().length, 0) > max) return 'too long';
+  const own = parts.every((part) => {
+    const at = part.commonAncestorContainer;
+    return !!(at instanceof Element ? at : at.parentElement)?.closest(BY_SESSION);
+  });
   const range = sel.getRangeAt(0).cloneRange();
   // Only a selection knows its text as it is shown (a range joins two
   // paragraphs without a space), so each part is selected in turn.
-  const quote = parts
+  const text = parts
     .map((part) => {
       sel.removeAllRanges();
       sel.addRange(part);
@@ -76,5 +85,5 @@ export const selectedQuote = (root: HTMLElement, max: number): string | null => 
     .join('\n');
   sel.removeAllRanges();
   sel.addRange(range);
-  return quote;
+  return text ? { text, own } : null;
 };

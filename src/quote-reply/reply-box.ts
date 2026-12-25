@@ -5,7 +5,8 @@
  */
 import { CSSProperties } from 'react';
 
-import { addQuote, behindSent, editBetween } from './quote-draft';
+import { edited, writtenText } from '../written-text';
+import { addQuotes, behindSent, editBetween, nextAnswer, withQuotes } from './quote-draft';
 
 /** Longer than this nothing is quoted: the box takes seconds for a whole conversation. */
 export const MAX_QUOTE_CHARS = 4000;
@@ -27,14 +28,24 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
 };
 
 /**
- * The next quote at the end of the draft, the cursor behind it. `onWay` is a
- * reply that is being sent and still stands in the box: the quote begins a
- * new one under it.
+ * The next quotes at the end of the draft, as one step of undo; the cursor
+ * behind the first of them. `onWay` is a reply that is being sent and still
+ * stands in the box: the quotes begin a new one under it. `box` is its name in
+ * written-text.ts, and `own` says that the session itself wrote the words.
  */
-export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string, onWay = ''): void => {
-  const { sent, rest } = behindSent(box.value, onWay);
-  const { text, caret } = addQuote(rest, quote);
-  replaceText(box, sent + text, sent.length + caret);
+export const addQuotesToBox = (
+  textarea: HTMLTextAreaElement,
+  quotes: readonly string[],
+  { box, own, onWay }: { box: string; own: boolean; onWay?: string },
+): void => {
+  const { sent, rest } = behindSent(textarea.value, onWay);
+  const { text, caret } = addQuotes(rest, quotes);
+  // Before the box changes: an insertion of this size would count as a paste.
+  const written = writtenText.get(box);
+  if (written.text === textarea.value) {
+    writtenText.set(box, withQuotes(edited(written, sent + rest), sent + text, sent.length, own ? undefined : quotes[0]));
+  }
+  replaceText(textarea, sent + text, sent.length + caret);
 };
 
 /**
@@ -49,6 +60,14 @@ export const afterUndo = (box: HTMLTextAreaElement, inputType: string | undefine
   };
   settle();
   setTimeout(settle, 0);
+};
+
+/** Tab and ⇧Tab from answer to answer; false when there is no other, and the key does what it always does. */
+export const goToAnswer = (box: HTMLTextAreaElement, step: 1 | -1): boolean => {
+  const at = nextAnswer(box.value, step === 1 ? box.selectionEnd : box.selectionStart, step);
+  if (at === null) return false;
+  box.setSelectionRange(at, at);
+  return true;
 };
 
 /** The box while it holds quotes: as high as its text, wrapped lines too, up to a part of the window. */
