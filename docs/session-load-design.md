@@ -13,7 +13,7 @@ Status: `codev session load`, and `stats` in the live view of the Sessions tab. 
 
 ## 1. The question
 
-"Why is my Mac slow, and which session is it?" The live view showed the memory of each `claude` process. That number hides the culprit: a session itself uses a few percent, while the tests, builds, browsers and servers it started use whole cores. In one reading on a busy Mac the heaviest session's `claude` used 20% of a core and its tree 341%, of which 280% was one set of browser processes.
+"Why is my Mac slow, and which session is it?" The live view showed the memory of each `claude` process. That number hides the culprit: a session itself uses a few percent, while the tests, builds, browsers and servers it started use whole cores.
 
 ## 2. Whose a process is
 

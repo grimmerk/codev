@@ -2,8 +2,8 @@
  * What each running session costs this Mac: CPU and memory of its `claude`
  * process and of everything below it (docs/session-load-design.md). Pure.
  *
- * The figure on `claude` alone hides the culprit: in one measured case it
- * said 3% while the tests and browsers the session had started used 242%.
+ * The figure on `claude` alone hides the culprit: it says a few percent while
+ * the tests and browsers the session has started use whole cores.
  *
  * - CPU is what the processes used BETWEEN two listings, not `ps`'s own
  *   `%cpu` (an average that decays, so a finished build looks busy). A process
