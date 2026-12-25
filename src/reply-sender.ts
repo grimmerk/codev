@@ -92,7 +92,7 @@ export interface KeyLike {
  * as the command palette's (`composing` in command-palette-ui.tsx):
  * `isComposing`, or `keyCode` 229.
  */
-export const isImeKey = (e: Pick<KeyLike, 'isComposing' | 'keyCode'>): boolean => !!e.isComposing || e.keyCode === 229;
+export const isImeKey = (e: Partial<KeyLike>): boolean => !!e.isComposing || e.keyCode === 229;
 
 /**
  * Does this key in the Sessions search box open the quick reply under the
