@@ -1,0 +1,206 @@
+/** `finish` against real git repositories, see test-utils/session-start-world.ts. */
+import * as fs from 'fs';
+import * as path from 'path';
+
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { commit, git, read, removeTemplate, World, write } from '../test-utils/session-start-world';
+import { runCommand } from './run-command';
+import { FinishDeps, finishSession, listLeft, parsePullRequests, pullRequestOf } from './session-finish';
+import { listStarts } from './session-starts';
+
+let w: World;
+let dir: string;
+let repo: string;
+afterAll(removeTemplate);
+
+const calls = (name: string): string => w.calls(name);
+const program = (name: string, body: string): void => w.program(name, body);
+const worktrees = (): string[] => w.worktrees();
+const finishDeps = (over: Partial<FinishDeps> = {}): FinishDeps => w.finishDeps(over);
+const finish = (yes?: string, over: Partial<FinishDeps> = {}, query = 'helper') =>
+  finishSession({ query, yes, dryRun: false }, finishDeps(over));
+const kinds = (r: { answer?: Record<string, unknown> }): string[] =>
+  ((r.answer?.left as { kind: string }[]) ?? []).map((l) => l.kind);
+
+describe('finish', () => {
+  let wt: string;
+  /** `claude stop` ends the process: its registration is gone. */
+  const stops: FinishDeps['run'] = async (cmd, args, opts) => {
+    if (cmd === 'claude' && args[0] === 'stop') w.live = [];
+    return runCommand(cmd, args, opts);
+  };
+  beforeEach(async () => {
+    w = new World();
+    ({ dir, repo } = w);
+    write(repo, '.env', 'MAIN=1');
+    await w.start();
+    wt = `${repo}-topic`;
+    w.live = [w.registration()];
+    fs.rmSync(path.join(dir, 'claude.log'));
+  });
+  afterEach(() => w.remove());
+  const github = (prs: object[]): void => {
+    git(repo, 'remote', 'add', 'github', 'https://github.com/acme/demo.git');
+    write(dir, 'prs.json', JSON.stringify(prs));
+  };
+  const pr = (over = {}) => ({
+    number: 7, url: 'https://github.com/acme/demo/pull/7', state: 'OPEN', isDraft: false,
+    headRefName: 'topic', headRefOid: git(wt, 'rev-parse', 'HEAD'), ...over,
+  });
+
+  it('nothing left: stops the session, removes the worktree, keeps the branch, frees the name', async () => {
+    write(wt, 'node_modules/b/index.js', 'made again by an install');
+    const r = await finish(undefined, { run: stops });
+    expect(r.answer).toMatchObject({ done: true, removed: [wt], stopped: ['helper'], branchKept: 'topic', left: [] });
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(git(repo, 'branch', '--list', 'topic')).toContain('topic');
+    expect(calls('claude')).toMatch(/\[stop\]\n\[1f0e2c9a\][^]*\[rm\]\n\[1f0e2c9a\]/);
+    expect(listStarts(path.join(dir, 'starts'))).toEqual([]);
+  });
+
+  it('uncommitted work: refused, and the token is a yes to exactly that state', async () => {
+    write(wt, 'draft.md', 'one');
+    write(wt, '.gitignore', 'node_modules/\n');
+    const r = await finish();
+    expect(r.code).toBe(1);
+    expect(kinds(r)).toContain('uncommitted');
+    expect(r.answer?.uncommitted).toEqual(expect.arrayContaining(['draft.md', '.gitignore']));
+    expect(calls('claude')).toBe('');
+    const token = String(r.answer?.token);
+    write(wt, 'draft.md', 'two!');
+    const stale = await finish(token, { run: stops });
+    expect(stale.answer).toMatchObject({ done: false, note: expect.stringMatching(/changed since/) });
+    expect(read(wt, 'draft.md')).toBe('two!');
+    const done = await finish(String(stale.answer?.token), { run: stops });
+    expect(done.answer).toMatchObject({ done: true, removed: [wt] });
+  });
+
+  it('files git ignores: only those that are nowhere else count', async () => {
+    write(wt, 'dist/out.js', 'x');
+    expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
+    // As it was copied, but the main checkout has another one now: still no loss.
+    write(repo, '.env', 'MAIN=2');
+    expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
+    write(wt, '.env', 'MINE=1');
+    write(wt, 'notes/idea.md', 'x');
+    const r = await finish();
+    expect(kinds(r)).toEqual(['ignored-files']);
+    expect(r.answer?.ignoredFiles).toEqual(['.env', 'notes/']);
+    const token = String(r.answer?.token);
+    write(wt, 'notes/idea.md', 'longer than before');
+    expect((await finish(token)).answer?.done).toBe(false);
+  });
+
+  it('commits that no remote has; merged from exactly this commit they are safe', async () => {
+    const head = commit(wt, 'a.txt', 'a');
+    expect(kinds(await finish())).toEqual(['unpushed']);
+    github([pr({ state: 'MERGED', headRefOid: 'f'.repeat(40) })]);
+    expect(kinds(await finish())).toEqual(['unpushed']);
+    write(dir, 'prs.json', JSON.stringify([pr({ state: 'MERGED', headRefOid: head })]));
+    expect((await finish(undefined, { run: stops })).answer).toMatchObject({
+      done: true, pullRequest: { number: 7, state: 'merged' },
+    });
+  });
+
+  it('an open pull request asks; GitHub not answering is no "there is none"', async () => {
+    github([pr({ isDraft: true })]);
+    const r = await finish();
+    expect(kinds(r)).toEqual(['open-pull-request']);
+    program('gh', 'echo "HTTP 502" >&2; exit 1');
+    const unknown = await finishSession({ query: 'helper', dryRun: true }, finishDeps());
+    expect(unknown.answer).toMatchObject({ pullRequest: 'unknown', warnings: [expect.stringMatching(/HTTP 502/)] });
+  });
+
+  it('a session that works, one in a terminal, or somebody else in the folder: no token helps', async () => {
+    for (const [other, kind] of [
+      [w.registration({ status: 'busy' }), 'working'],
+      [w.registration({ status: '' }), 'working'],
+      [w.registration({ jobId: '', kind: 'interactive' }), 'in-a-terminal'],
+      [w.registration({ sessionId: 'x', name: 'guest', status: 'busy', cwd: `${wt}/src` }), 'working'],
+    ] as const) {
+      w.live = [other];
+      fs.mkdirSync(`${wt}/src`, { recursive: true });
+      const r = await finish('000000000000', { run: stops });
+      expect(kinds(r)).toEqual([kind]);
+      expect(r.answer?.token).toBeUndefined();
+    }
+    expect(calls('claude')).toBe('');
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('a session that waits for you asks first, its process gone or not', async () => {
+    w.live = [w.registration({ status: 'waiting', waitingFor: 'permission prompt' })];
+    expect(kinds(await finish())).toEqual(['waits-for-you']);
+    w.live = [];
+    const r = await finish(undefined, { blocked: async () => true });
+    expect(kinds(r)).toEqual(['waits-for-you']);
+    expect((await finish(String(r.answer?.token), { blocked: async () => true })).answer?.done).toBe(true);
+  });
+
+  it('what the session wrote until it stopped is not removed', async () => {
+    const run: FinishDeps['run'] = async (cmd, args, opts) => {
+      if (cmd === 'claude' && args[0] === 'stop') write(wt, 'last-words.md', 'x');
+      return stops(cmd, args, opts);
+    };
+    const r = await finish(undefined, { run });
+    expect(r).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(/look again/) } });
+    expect(read(wt, 'last-words.md')).toBe('x');
+  });
+
+  it('git that cannot answer is an error, never "nothing left"', async () => {
+    const run: FinishDeps['run'] = async (cmd, args, opts) =>
+      cmd === 'git' && args.includes('status')
+        ? { code: 128, stdout: '', stderr: 'fatal: index file corrupt' }
+        : runCommand(cmd, args, opts);
+    await expect(finish(undefined, { run })).rejects.toThrow(/index file corrupt/);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('a folder of a worktree works as the name; the main checkout is never removed', async () => {
+    w.live = [];
+    expect((await finish(undefined, {}, './demo-topic')).answer).toMatchObject({ name: 'helper', removed: [wt] });
+    const r = await finish(undefined, {}, repo);
+    expect(r.answer).toMatchObject({ removed: [], note: expect.stringMatching(/stays/) });
+    expect(fs.existsSync(repo)).toBe(true);
+  });
+
+  it('a session this command did not start: found by its title, and refused when two have it', async () => {
+    git(repo, 'worktree', 'add', '-q', '-b', 'old', `${repo}-old`);
+    const one = { sessionId: 's1', title: 'old work', account: 'main', cwd: `${repo}-old` };
+    const r = await finish(undefined, { find: () => [one] }, 'old work');
+    expect(r.answer).toMatchObject({ done: true, removed: [`${repo}-old`] });
+    const two = await finish(undefined, { find: () => [one, { ...one, sessionId: 's2' }] }, 'old work');
+    expect(two).toMatchObject({ code: 2, error: expect.stringMatching(/s1 .*s2/) });
+  });
+
+  it('--list: every worktree with what is left, nothing touched', async () => {
+    git(repo, 'worktree', 'add', '-q', '-b', 'old', `${repo}-old`);
+    write(`${repo}-old`, 'draft.md', 'x');
+    git(repo, 'worktree', 'add', '-q', '-b', 'gone', `${repo}-gone`);
+    fs.rmSync(`${repo}-gone`, { recursive: true });
+    const r = await listLeft(wt, finishDeps());
+    const rows = r.answer?.worktrees as { path: string; free: boolean; left: { kind: string }[] }[];
+    expect(rows.map((x) => [path.basename(x.path), x.free, x.left.map((l) => l.kind)])).toEqual([
+      ['demo-topic', true, []],
+      ['demo-old', false, ['uncommitted']],
+      ['demo-gone', false, []],
+    ]);
+    expect(worktrees()).toHaveLength(3);
+  });
+});
+
+describe('pull requests', () => {
+  it('an open one counts before a merged one; a merged one only from this very commit', () => {
+    const row = (number: number, state: string, head: string) => ({
+      number, url: 'u', state, isDraft: false, headRefOid: head, headRefName: 'topic',
+    });
+    const list = parsePullRequests(JSON.stringify([row(1, 'MERGED', 'aa'), row(2, 'OPEN', 'bb'), row(3, 'CLOSED', 'aa')]));
+    expect(pullRequestOf(list, { branch: 'topic', head: 'aa' })?.number).toBe(2);
+    expect(pullRequestOf([list[0]], { branch: 'topic', head: 'aa' })?.number).toBe(1);
+    expect(pullRequestOf([list[0], list[2]], { branch: 'topic', head: 'cc' })).toBeNull();
+    expect(pullRequestOf(list, { branch: '', head: 'aa' })).toBeNull();
+    expect(() => parsePullRequests('{"message":"no"}')).toThrow();
+  });
+});

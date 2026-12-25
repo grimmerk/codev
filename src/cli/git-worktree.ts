@@ -88,10 +88,13 @@ export interface Repo {
 
 /** The repository `dir` is in, or null when it is in none. */
 export const repoOf = async (git: Git, dir: string): Promise<Repo | null> => {
-  const top = await git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel']);
+  // Side by side, here and below: on a busy Mac a process takes a second to start.
+  const [top, list] = await Promise.all([
+    git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel']),
+    git(dir, ['worktree', 'list', '--porcelain', '-z']),
+  ]);
   if (top.code !== 0) return null;
   const here = top.stdout.replace(/\n$/, '');
-  const list = await git(dir, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) throw new Error(`git worktree list: ${gitSaid(list)}`);
   const worktrees = parseWorktrees(list.stdout);
   const main = worktrees.find((w) => w.main && !w.bare);
@@ -152,6 +155,10 @@ export const fileAt = async (
   return r.code === 0 ? r.stdout : null;
 };
 
+/** What lies at the top of a commit; every git call is a process, so one question for all names. */
+export const rootFiles = async (git: Git, dir: string, commit: string): Promise<Set<string>> =>
+  new Set(paths(await git(dir, ['ls-tree', '-z', '--name-only', '--full-tree', commit])));
+
 /** NUL-separated paths as a list. */
 const paths = (r: RunResult): string[] => r.stdout.split('\0').filter(Boolean);
 
@@ -169,13 +176,11 @@ export const ignoredIn = async (git: Git, dir: string): Promise<string[] | null>
 export const includedFiles = async (git: Git, root: string): Promise<string[]> => {
   const rules = path.join(root, '.worktreeinclude');
   if (!fs.existsSync(rules)) return [];
-  const named = await git(root, [
-    'ls-files', '-z', '-o', '-i', `--exclude-from=${rules}`,
-    '--', '.', ':(exclude,glob)**/node_modules/**',
-  ]);
-  const ignored = await git(root, [
-    'ls-files', '-z', '-o', '-i', '--exclude-standard',
-    '--', '.', ':(exclude,glob)**/node_modules/**',
+  const list = (which: string) =>
+    git(root, ['ls-files', '-z', '-o', '-i', which, '--', '.', ':(exclude,glob)**/node_modules/**']);
+  const [named, ignored] = await Promise.all([
+    list(`--exclude-from=${rules}`),
+    list('--exclude-standard'),
   ]);
   if (named.code !== 0 || ignored.code !== 0) {
     throw new Error(`.worktreeinclude: ${gitSaid(named.code !== 0 ? named : ignored)}`);
@@ -276,11 +281,15 @@ export const leftIn = async (
   main: string,
   copied: Record<string, string> = {},
 ): Promise<Left> => {
-  const status = await git(
-    dir,
-    ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=none'],
-    300_000,
-  );
+  const [status, ignored, unpushed] = await Promise.all([
+    git(
+      dir,
+      ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+      300_000,
+    ),
+    ignoredIn(git, dir),
+    git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes']),
+  ]);
   if (status.code !== 0) throw new Error(`git status in ${dir}: ${gitSaid(status)}`);
   const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0 };
   const items = status.stdout.split('\0');
@@ -296,7 +305,6 @@ export const leftIn = async (
       i++; // the old name follows as an item of its own
     }
   }
-  const ignored = await ignoredIn(git, dir);
   if (ignored === null) throw new Error(`git ls-files in ${dir} failed`);
   left.ignored = ignored.filter((p) => {
     if (isMadeAgain(p)) return false;
@@ -306,9 +314,8 @@ export const leftIn = async (
   });
   // A repository without a commit yet has nothing to count.
   if (/^[0-9a-f]{40,64}$/.test(left.head)) {
-    const n = await git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
-    if (n.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(n)}`);
-    left.unpushed = Number(firstLine(n.stdout));
+    if (unpushed.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(unpushed)}`);
+    left.unpushed = Number(firstLine(unpushed.stdout));
   }
   return left;
 };

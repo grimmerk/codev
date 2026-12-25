@@ -33,6 +33,7 @@ import {
   removeWorktree,
   Repo,
   repoOf,
+  rootFiles,
 } from './git-worktree';
 import { Run } from './run-command';
 import { IdentityAccount, shellQuote } from './session-identity';
@@ -50,6 +51,7 @@ import {
   donorProblem,
   installCommand,
   Lock,
+  LOCK_NAMES,
   lockOf,
   recordOf,
 } from './worktree-deps';
@@ -385,9 +387,13 @@ const planDependencies = async (
   commit: string,
 ): Promise<DepsPlan> => {
   if (o.deps === 'none') return { how: 'none', why: '--deps none' };
+  const there = await rootFiles(git, repo.top, commit);
   const files = new Map<string, string | null>();
-  const names = ['package.json', 'npm-shrinkwrap.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
-  await Promise.all(names.map(async (f) => files.set(f, await fileAt(git, repo.top, commit, f))));
+  await Promise.all(
+    ['package.json', ...LOCK_NAMES]
+      .filter((f) => there.has(f))
+      .map(async (f) => files.set(f, await fileAt(git, repo.top, commit, f))),
+  );
   const lock = lockOf((f) => files.get(f) ?? null);
   if (!lock) {
     return {
@@ -502,7 +508,11 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
   if (o.worktree !== undefined && repo) {
     const folder = folderName(o.worktree);
     const branch = o.branch ?? o.worktree.trim();
-    if (!folder || !(await isBranchName(git, repo.top, branch))) {
+    const [isName, exists] = await Promise.all([
+      isBranchName(git, repo.top, branch),
+      branchExists(git, repo.top, branch),
+    ]);
+    if (!folder || !isName) {
       problems.push({
         kind: 'bad-name',
         text: folder
@@ -515,7 +525,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
     if (fs.existsSync(at) || repo.worktrees.some((w) => w.path === at)) {
       problems.push({ kind: 'worktree-exists', text: `${at} exists already` });
     }
-    if (await branchExists(git, repo.top, branch)) {
+    if (exists) {
       problems.push({
         kind: 'branch-exists',
         text: `the branch ${branch} exists already (--branch names another one; --from ${branch} begins at it)`,
@@ -533,11 +543,13 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
       does: `make ${at} on the new branch ${branch}, from ${base.from} (${base.commit.slice(0, 9)}${o.dryRun ? ', not fetched in a dry run' : ''})`,
       command: `git worktree add --no-track -b ${branch} ${at} ${base.commit.slice(0, 9)}`,
     });
-    plan.copy = await includedFiles(git, repo.main);
-    const copies = new Set(plan.copy);
-    plan.notCopied = ((await ignoredIn(git, repo.main)) ?? []).filter(
-      (p) => secretsLike(p) && !copies.has(p),
-    );
+    const [included, ignored, dependencies] = await Promise.all([
+      includedFiles(git, repo.main),
+      ignoredIn(git, repo.main),
+      planDependencies(git, o, deps, repo, base.commit),
+    ]);
+    plan.copy = included;
+    plan.notCopied = (ignored ?? []).filter((p) => secretsLike(p) && !included.includes(p));
     if (plan.copy.length) {
       steps.push({ step: 'files', does: `copy what .worktreeinclude names: ${plan.copy.join(', ')}` });
     }
@@ -549,8 +561,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
     if (fs.existsSync(path.join(repo.main, '.gitmodules'))) {
       warnings.push('the repository has submodules: their folders are empty in the worktree');
     }
-    plan.dependencies = await planDependencies(git, o, deps, repo, base.commit);
-    const d = plan.dependencies;
+    const d = (plan.dependencies = dependencies);
     if (d.how === 'cloned') {
       steps.push({ step: 'dependencies', does: `clone node_modules from ${d.donor}, which has exactly what ${d.lock?.file} says` });
     } else if (d.how === 'installed') {

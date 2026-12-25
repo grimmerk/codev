@@ -30,6 +30,8 @@ const LOCKFILES: [string, DepsKind][] = [
   ['bun.lockb', 'bun'],
 ];
 
+export const LOCK_NAMES = LOCKFILES.map(([file]) => file);
+
 export interface Lock {
   kind: DepsKind;
   /** Relative to the checkout. */
