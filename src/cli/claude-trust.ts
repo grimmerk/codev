@@ -46,6 +46,33 @@ export const isTrusted = (claudeJson: string, root: string): boolean => {
   );
 };
 
+const STALE_MS = 10_000;
+
+/**
+ * Claude Code's own lock on that file, a folder beside it, so that nothing is
+ * lost that a running session saves at the same moment. One that was left
+ * behind counts as free after ten seconds, as it does for Claude Code.
+ */
+const lock = (file: string, waitMs = 15_000): (() => void) => {
+  const at = `${file}.lock`;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(at);
+      return () => fs.rmSync(at, { recursive: true, force: true });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    try {
+      if (Date.now() - fs.statSync(at).mtimeMs > STALE_MS) fs.rmdirSync(at);
+    } catch {
+      // given back in the meantime
+    }
+    if (Date.now() > until) throw new Error(`${file} is being written by Claude Code (${at}): try again`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+};
+
 /**
  * Record the user's yes, as Claude Code's own dialog does: one key, everything
  * else in the file as it was. Only for a call in which the user said so.
@@ -55,8 +82,8 @@ export const writeTrust = (claudeJson: string, root: string): void => {
   const file = fs.realpathSync(claudeJson);
   const mode = fs.statSync(file).mode & 0o777;
   const tmp = `${file}.codev-${process.pid}.tmp`;
+  const unlock = lock(file);
   try {
-    // Read as late as possible: running sessions write this file too.
     const { all, projects } = projectsIn(fs.readFileSync(file, 'utf-8'));
     const entry = Object.prototype.hasOwnProperty.call(projects, root) ? projects[root] : {};
     all.projects = { ...projects, [root]: { ...entry, hasTrustDialogAccepted: true } };
@@ -65,6 +92,8 @@ export const writeTrust = (claudeJson: string, root: string): void => {
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
+  } finally {
+    unlock();
   }
   if (!isTrusted(claudeJson, root)) {
     throw new Error(`${claudeJson} was changed by another program at the same moment: try again`);

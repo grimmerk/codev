@@ -87,6 +87,14 @@ export interface Repo {
   top: string;
   /** The main checkout; `top` when the repository has none (a bare one). */
   main: string;
+  /**
+   * What Claude Code keeps the trust of its linked worktrees under: the main
+   * checkout, or without one (a bare repository, a submodule) the common git
+   * folder. Measured with 2.1.358.
+   */
+  shared: string;
+  /** Is `top` a linked worktree itself? */
+  linked: boolean;
   worktrees: Worktree[];
 }
 
@@ -97,20 +105,27 @@ export interface Repo {
 export const repoOf = async (git: Git, dir: string): Promise<Repo | null> => {
   // Side by side, here and below: on a busy Mac a process takes a second to start.
   const [top, list] = await Promise.all([
-    git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel']),
+    git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir', '--show-toplevel']),
     git(dir, ['worktree', 'list', '--porcelain', '-z']),
   ]);
   if (top.code !== 0) {
     if (/not a git repository/i.test(top.stderr)) return null;
     throw new Error(`git in ${dir}: ${gitSaid(top)}`);
   }
-  const here = top.stdout.replace(/\n$/, '');
+  const [common, own, ...rest] = top.stdout.replace(/\n$/, '').split('\n');
+  const here = rest.join('\n');
   if (list.code !== 0) throw new Error(`git worktree list: ${gitSaid(list)}`);
   const worktrees = parseWorktrees(list.stdout);
   const main = worktrees.find((w) => w.main && !w.bare);
   // A submodule's first entry is its git folder, not the checkout.
   const isCheckout = main && fs.existsSync(path.join(main.path, '.git'));
-  return { top: here, main: isCheckout ? main.path : here, worktrees };
+  return {
+    top: here,
+    main: isCheckout ? main.path : here,
+    shared: path.basename(common) === '.git' ? path.dirname(common) : common,
+    linked: common !== own,
+    worktrees,
+  };
 };
 
 /** `origin`, else the only remote there is; '' when that is not clear. */
@@ -137,7 +152,9 @@ export const fetchBranch = async (
   remote: string,
   branch: string,
 ): Promise<string | null> => {
-  const r = await git(dir, ['fetch', '--quiet', '--no-tags', remote, branch], 60_000);
+  // `a:b` would write another branch, and `--upload-pack=…` run a program.
+  if (!(await isBranchName(git, dir, branch))) return `"${branch}" is no name of a branch`;
+  const r = await git(dir, ['fetch', '--quiet', '--no-tags', '--', remote, `refs/heads/${branch}`], 60_000);
   return r.code === 0 ? null : gitSaid(r);
 };
 
@@ -167,6 +184,10 @@ export const rootFiles = async (git: Git, dir: string, commit: string): Promise<
   if (r.code !== 0) throw new Error(`git ls-tree: ${gitSaid(r)}`);
   return new Set(paths(r));
 };
+
+/** Which of these files a commit has. */
+export const filesAt = async (git: Git, dir: string, commit: string, files: string[]): Promise<string[]> =>
+  paths(await git(dir, ['ls-tree', '-z', '--name-only', '--full-tree', commit, '--', ...files]));
 
 /** NUL-separated paths as a list. */
 const paths = (r: RunResult): string[] => r.stdout.split('\0').filter(Boolean);

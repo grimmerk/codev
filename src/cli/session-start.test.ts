@@ -112,6 +112,10 @@ describe('start', () => {
     const at = commit(other, 'x', 'x');
     git(other, 'push', '-q', 'origin', 'theirs');
     expect((await start({ from: 'nowhere' })).problems?.map((p) => p.kind)).toEqual(['no-commit']);
+    // git would take these as "write this branch" and as an option.
+    for (const from of ['theirs:made', '--upload-pack=touch x']) {
+      expect((await start({ from })).problems?.map((p) => p.kind)).toEqual(['no-commit']);
+    }
     nothingMade();
     expect((await start({ from: 'theirs' })).code).toBe(0);
     expect(git(`${repo}-topic`, 'rev-parse', 'HEAD')).toBe(at);
@@ -142,6 +146,43 @@ describe('start', () => {
       projects: { '/x': { b: 2 }, [repo]: { c: 3, hasTrustDialogAccepted: true } },
     });
     expect(fs.statSync(path.join(dir, 'home/.claude.json')).mode & 0o777).toBe(0o600);
+  });
+
+  it('--trust waits for the lock Claude Code takes, and gives it back', async () => {
+    trust();
+    const lock = path.join(dir, 'home/.claude.json.lock');
+    fs.mkdirSync(lock);
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old); // left behind by one that died
+    expect((await start({ trust: true })).code).toBe(0);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('the home folder is never trusted, not with --trust either', async () => {
+    const before = read(dir, 'home/.claude.json');
+    const r = await start({ repo: path.join(dir, 'home'), worktree: undefined, trust: true });
+    expect(r).toMatchObject({ code: 1, error: expect.stringMatching(/your home folder/) });
+    expect(read(dir, 'home/.claude.json')).toBe(before);
+  });
+
+  it('without a main checkout the trust lies under the common git folder', async () => {
+    const bare = path.join(dir, 'bare.git');
+    git(dir, 'clone', '-q', '--bare', path.join(dir, 'origin.git'), bare);
+    git(bare, 'worktree', 'add', '-q', '-b', 'one', path.join(dir, 'one'), 'main');
+    trust(path.join(dir, 'one'));
+    expect((await start({ repo: path.join(dir, 'one') })).problems?.map((p) => p.kind)).toEqual(['not-trusted']);
+    trust(bare);
+    expect((await start({ repo: path.join(dir, 'one') })).code).toBe(0);
+  });
+
+  it('names what the commit brings along, not only what lies in the main checkout', async () => {
+    const other = path.join(dir, 'other');
+    execFileSync('git', ['clone', '-q', path.join(dir, 'origin.git'), other], { stdio: 'ignore' });
+    commit(other, '.mcp.json', '{}');
+    git(other, 'push', '-q', 'origin', 'main');
+    git(repo, 'fetch', '-q', 'origin');
+    trust();
+    expect((await start()).error).toMatch(/It has \.mcp\.json, as last fetched/);
   });
 
   it('started from a worktree, the trust of the main checkout counts', async () => {
@@ -241,6 +282,46 @@ describe('start', () => {
       cmd === 'claude' ? { code: -1, stdout: '', stderr: 'claude: not found' } : runCommand(cmd, args, opts);
     expect((await start({ name: 'b', worktree: 'b' }, { run: none })).code).toBe(1);
     expect(worktrees()).toHaveLength(1);
+  });
+
+  it('claude that failed after it handed the session over: the worktree is not taken from under it', async () => {
+    write(dir, 'claude.fails', 'killed');
+    const none = await start({}, { registered: () => null });
+    expect(none.code).toBe(1);
+    nothingMade();
+    const listed = await start({}, {
+      registered: (_a, s) => (s.id ? null : w.registration()),
+    });
+    expect(listed).toMatchObject({ code: 0, answer: { running: true } });
+    expect(worktrees()).toHaveLength(1);
+  });
+
+  it('a second call while the first still waits for its session, without a worktree', async () => {
+    let second: Promise<unknown> = Promise.resolve();
+    let asked = 0;
+    const r = await start({ worktree: undefined }, {
+      registered: () => (asked++ ? w.registration() : null),
+      sleep: async () => {
+        second = start({ worktree: undefined });
+        await second;
+      },
+    });
+    expect(r.code).toBe(0);
+    expect(await second).toMatchObject({ code: 1, problems: [{ kind: 'name-taken' }] });
+  });
+
+  it('a repository inside that .worktreeinclude names is left out; a clone inside another repository is said', async () => {
+    commit(repo, '.worktreeinclude', 'notes/\n');
+    git(repo, 'push', '-q', 'origin', 'main');
+    git(repo, 'init', '-q', 'notes/own');
+    write(repo, 'notes/own/x', 'x');
+    git(dir, 'init', '-q', '.');
+    const r = await start();
+    expect(r.code).toBe(0);
+    expect(r.answer?.warnings).toEqual([
+      expect.stringMatching(/lies inside another repository/),
+      expect.stringMatching(/notes\/own\/.*not copied/),
+    ]);
   });
 
   it('not seen running: said so, and nothing taken back', async () => {
@@ -360,6 +441,19 @@ describe('start, the dependencies', () => {
     const r = await start({ name: 'b', worktree: 'b' });
     expect(r.answer?.warnings).toEqual([expect.stringMatching(/packages\/web: not installed \(self is a link/)]);
     expect(fs.existsSync(path.join(`${repo}-b`, 'packages/web/node_modules'))).toBe(false);
+  });
+
+  it('a node_modules that a hook links is left alone: an install would empty the one behind it', async () => {
+    installed(repo);
+    write(repo, '.git/hooks/post-checkout', `#!/bin/bash\nln -s '${repo}/node_modules' node_modules\n`);
+    fs.chmodSync(path.join(repo, '.git/hooks/post-checkout'), 0o755);
+    for (const name of ['cloned', 'not']) {
+      if (name === 'not') fs.unlinkSync(path.join(repo, 'node_modules/.yarn-integrity'));
+      const r = await start({ name, worktree: name });
+      expect(r.answer?.dependencies).toMatchObject({ how: 'none', why: expect.stringMatching(/already/) });
+    }
+    expect(read(repo, 'node_modules/b/index.js')).toBe('b');
+    expect(calls('yarn')).toBe('');
   });
 
   it('installed when no checkout fits; an install that fails takes everything back', async () => {

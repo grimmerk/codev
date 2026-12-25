@@ -151,6 +151,11 @@ describe('donorProblem', () => {
     write('repo/packages/web/index.js', '');
     fs.symlinkSync('../packages/web', path.join(dir, 'repo/node_modules/web'));
     expect(problem()).toBeNull();
+    // Through another link: in a clone it could lead back here.
+    fs.symlinkSync('packages', path.join(dir, 'repo/ln'));
+    fs.symlinkSync('../ln/web', path.join(dir, 'repo/node_modules/web2'));
+    expect(problem()).toMatch(/web2/);
+    fs.unlinkSync(path.join(dir, 'repo/node_modules/web2'));
     write('mine/index.js', '');
     fs.mkdirSync(path.join(dir, 'repo/node_modules/@acme'));
     fs.symlinkSync(path.join(dir, 'mine'), path.join(dir, 'repo/node_modules/@acme/a'));

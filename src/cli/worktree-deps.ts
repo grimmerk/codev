@@ -173,7 +173,8 @@ const isRealDir = (p: string): boolean => {
 
 /**
  * Packages of a `node_modules` that are links to a folder outside `root`. An
- * absolute link counts too: in a clone it would lead back into this checkout.
+ * absolute link counts too, and one that goes through another link: in a clone
+ * they could lead back into this checkout.
  */
 export const linksOutside = (nodeModules: string, root: string): string[] => {
   const out: string[] = [];
@@ -183,15 +184,16 @@ export const linksOutside = (nodeModules: string, root: string): string[] => {
       const at = path.join(dir, e.name);
       if (e.isDirectory() && e.name.startsWith('@') && !prefix) look(at, `${e.name}/`);
       if (!e.isSymbolicLink()) continue;
-      if (path.isAbsolute(fs.readlinkSync(at))) {
-        out.push(prefix + e.name);
-        continue;
-      }
+      const link = fs.readlinkSync(at);
       let to: string;
       try {
         to = fs.realpathSync(at);
       } catch {
         continue; // leads nowhere: as useless in the clone as it is here
+      }
+      if (path.isAbsolute(link) || path.resolve(fs.realpathSync(dir), link) !== to) {
+        out.push(prefix + e.name);
+        continue;
       }
       const rel = path.relative(realRoot, to);
       if (rel.startsWith('..') || path.isAbsolute(rel)) out.push(prefix + e.name);
@@ -202,7 +204,7 @@ export const linksOutside = (nodeModules: string, root: string): string[] => {
 };
 
 /** Also a link that leads nowhere. */
-const exists = (p: string): boolean => {
+export const exists = (p: string): boolean => {
   try {
     fs.lstatSync(p);
     return true;

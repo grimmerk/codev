@@ -24,6 +24,7 @@ import {
   dropBranch,
   fetchBranch,
   fileAt,
+  filesAt,
   Git,
   gitWith,
   hashOf,
@@ -50,6 +51,7 @@ import {
 import {
   cloneNodeModules,
   donorProblem,
+  exists,
   installCommand,
   keepsRecord,
   linksOutside,
@@ -275,10 +277,15 @@ const TRUST_MEANS =
   'Its files may then run commands on your computer: hooks, MCP servers and the allow rules in its .claude folder.';
 
 /** Files of the repository that begin to count once it is trusted. */
-const bringsAlong = (root: string): string[] =>
-  ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'].filter((f) =>
-    fs.existsSync(path.join(root, f)),
-  );
+const BRINGS = ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'];
+
+/** The nearest folder above `dir` that is a repository's; by its `.git` alone. */
+const repositoryAbove = (dir: string): string | null => {
+  for (let d = path.dirname(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (d === path.dirname(d)) return null;
+  }
+};
 
 const whoHasTheName = async (
   o: StartOptions,
@@ -304,7 +311,8 @@ const whoHasTheName = async (
   }
   const made = readStart(deps.startsDir, o.name);
   if (made) {
-    const busy = made.state === 'starting' && deps.pidAlive(made.pid);
+    // Until its session has an id, the call that starts it is still waiting for it.
+    const busy = (made.state === 'starting' || !made.sessionId) && deps.pidAlive(made.pid);
     const where = made.worktree?.path ?? made.cwd;
     // Taken away by hand: only a worktree that is still there keeps the name.
     if (busy || (made.worktree && fs.existsSync(made.worktree.path))) {
@@ -442,13 +450,22 @@ const planDependencies = async (
 export const folderName = (topic: string): string =>
   topic.trim().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[-.]+|[-.]+$/g, '');
 
+const real = (p: string): string => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+};
+
 const isProblem = (x: object): x is Problem => 'kind' in x;
 
 const secretsLike = (p: string): boolean => /^\.env(\..+)?$/.test(path.basename(p));
 
 /** Look at everything; change nothing except, in a real start, what git has fetched. */
 export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> => {
-  const git = gitWith(deps.run, { mayFetch: !o.dryRun });
+  // Nothing may be fetched before the trust is certain: see `allowed` below.
+  const git = gitWith(deps.run);
   const problems: Problem[] = [];
   const warnings: string[] = [];
   const steps: Step[] = [];
@@ -499,16 +516,32 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
   // Trust: under the main checkout's root, which covers every worktree.
   if (plan.account) {
     const file = claudeJsonOf(plan.account, deps.home);
-    const root = repo?.main ?? fs.realpathSync(o.repo);
+    // (`native`: as the disk writes it, also when it was typed in another case.)
+    const root = !repo
+      ? fs.realpathSync.native(o.repo)
+      : o.worktree !== undefined || repo.linked || repo.shared === repo.main
+        ? repo.shared
+        : repo.top; // a submodule's own checkout
     let trusted = isTrusted(file, root);
     // Outside a repository a trusted folder covers the folders in it.
     for (let up = path.dirname(root); !repo && !trusted; up = path.dirname(up)) {
       trusted = isTrusted(file, up);
       if (up === path.dirname(up)) break;
     }
-    if (!trusted) {
-      const brings = bringsAlong(root);
-      const shown = brings.length ? ` It has ${brings.join(' and ')}.` : '';
+    if (root === real(deps.home)) {
+      problems.push({
+        kind: 'not-trusted',
+        text: `${root} is your home folder: Claude Code trusts it for one session at a time only, and starts no background session there. Name a project with --repo`,
+      });
+    } else if (!trusted) {
+      const brings = new Set(BRINGS.filter((f) => fs.existsSync(path.join(repo?.main ?? root, f))));
+      // The session gets the commit, not what the main checkout happens to have.
+      const seen = repo && o.worktree !== undefined ? await findBase(git, o, deps, repo, [], false) : null;
+      if (repo && seen && !isProblem(seen)) {
+        for (const f of await filesAt(git, repo.top, seen.commit, BRINGS)) brings.add(f);
+      }
+      const shown = brings.size ? ` It has ${[...brings].join(' and ')}${seen ? ', as last fetched' : ''}.` : '';
+      const what = repo ? `${root} and its worktrees are` : `${root} and every folder in it that is no repository of its own are`;
       if (!fs.existsSync(file)) {
         problems.push({
           kind: 'not-trusted',
@@ -518,7 +551,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
         plan.trustWrite = { file, root };
         steps.push({
           step: 'trust',
-          does: `record your yes (--trust) that ${root} and its worktrees are trusted by the account ${plan.account.label}. ${TRUST_MEANS}${shown}`,
+          does: `record your yes (--trust) that ${what} trusted by the account ${plan.account.label}. ${TRUST_MEANS}${shown}`,
         });
       } else {
         problems.push({
@@ -534,7 +567,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
   if (o.worktree !== undefined && repo) {
     const folder = folderName(o.worktree);
     const branch = o.branch ?? o.worktree.trim();
-    const [isName, exists] = await Promise.all([
+    const [isName, hasBranch] = await Promise.all([
       isBranchName(git, repo.top, branch),
       branchExists(git, repo.top, branch),
     ]);
@@ -548,10 +581,14 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
       return plan;
     }
     const at = path.join(path.dirname(repo.main), `${path.basename(repo.main)}-${folder}`);
-    if (fs.existsSync(at) || repo.worktrees.some((w) => w.path === at)) {
+    const outer = repositoryAbove(repo.main);
+    if (outer && outer !== real(deps.home)) {
+      warnings.push(`${at} lies inside another repository, ${outer}: its git will show the folder as new, and a package manager there may take it for a workspace`);
+    }
+    if (exists(at) || repo.worktrees.some((w) => w.path === at)) {
       problems.push({ kind: 'worktree-exists', text: `${at} exists already` });
     }
-    if (exists) {
+    if (hasBranch) {
       problems.push({
         kind: 'branch-exists',
         text: `the branch ${branch} exists already (--branch names another one; --from ${branch} begins at it)`,
@@ -569,11 +606,19 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
       does: `make ${at} on the new branch ${branch}, from ${base.from} (${base.commit.slice(0, 9)}${o.dryRun ? ', not fetched in a dry run' : ''})`,
       command: `git worktree add --no-track -b ${branch} ${at} ${base.commit.slice(0, 9)}`,
     });
-    const [included, ignored, dependencies] = await Promise.all([
+    // Refused anyway: nothing more is looked at. A dry run goes on, to show it all.
+    if (problems.length && !o.dryRun) return plan;
+    const allowed = gitWith(deps.run, { mayFetch: !o.dryRun });
+    const [listed, ignored, dependencies] = await Promise.all([
       includedFiles(git, repo.main),
       ignoredIn(git, repo.main),
-      planDependencies(git, o, deps, repo, base.commit),
+      planDependencies(allowed, o, deps, repo, base.commit),
     ]);
+    // git lists a repository inside as one folder.
+    const included = listed.filter((p) => !p.endsWith('/'));
+    if (included.length < listed.length) {
+      warnings.push(`.worktreeinclude names ${listed.filter((p) => p.endsWith('/')).join(', ')}, which is a repository of its own: not copied`);
+    }
     plan.copy = included;
     plan.notCopied = (ignored ?? []).filter((p) => secretsLike(p) && !included.includes(p));
     if (plan.copy.length) {
@@ -741,6 +786,12 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
     return { code: 1, error: text, problems: [{ kind: 'name-taken', text }], warnings };
   }
 
+  /** Is there a sign of the session, or nobody who could say that there is none? */
+  const mayRun = async (of: IdentityAccount, cwd: string): Promise<boolean> => {
+    if (deps.registered(of, { id: '', name: o.name, cwd })) return true;
+    const { agents, failed } = await deps.agents();
+    return failed.some((f) => f.account === of.label) || agents.some((a) => a.cwd === cwd && sameName(a.name, o.name));
+  };
   let made = false;
   const began = Date.now();
   const dependencies: Record<string, unknown> = {
@@ -756,7 +807,12 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
       made = true;
       record.copied = copyIncluded(plan.repo.main, plan.worktree.path, plan.copy, warnings);
       const d = plan.dependencies;
-      if (d.how === 'cloned' && d.donor && d.lock) {
+      if (d.how !== 'none' && exists(path.join(plan.worktree.path, 'node_modules'))) {
+        // Often a link to another checkout's: an install would empty that one.
+        dependencies.how = 'none';
+        dependencies.why = 'the worktree has a node_modules already, from the commit or from a hook of this repository';
+        warnings.push(`node_modules was left as it is: ${dependencies.why}`);
+      } else if (d.how === 'cloned' && d.donor && d.lock) {
         deps.progress(`cloning node_modules from ${d.donor}`);
         warnings.push(...(await cloneFrom(git, deps.run, d.donor, plan.worktree.path, d.lock)));
       } else if (d.how === 'installed' && d.command) {
@@ -788,7 +844,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
     record.id = backgroundedId(launched.stdout);
     // Ended by us after two minutes: it may have handed the session over before
     // that, so nothing is taken back and the wait below decides.
-    if (launched.code !== 0 && !record.id && !launched.timedOut) {
+    if (launched.code !== 0 && !record.id && !launched.timedOut && !(await mayRun(account, plan.cwd))) {
       throw new Error(`claude --bg: ${(launched.stderr.trim() || launched.stdout.trim() || `ended with ${launched.code}`)}`);
     }
   } catch (e) {

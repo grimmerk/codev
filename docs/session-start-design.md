@@ -42,6 +42,8 @@ A checkout of the same repository usually has the `node_modules` the new one nee
 - its package manager recorded an install of exactly this lockfile: `node_modules/.package-lock.json` for npm, `node_modules/.yarn-integrity` for Yarn 1. In a repository with many worktrees the main checkout itself often fails this test: somebody switched the branch and did not install;
 - no package is a link to a folder outside the checkout (`npm link`), and none is an absolute link. The worktree would silently work with somebody's local copy, or with the files of the checkout it was cloned from. The `node_modules` of a workspace that has one is left out, with a warning.
 
+When the new worktree has a `node_modules` already, from the commit or a hook that links one, nothing is done: an install would empty the folder behind the link.
+
 The main checkout is asked first, then the other worktrees. If none fits, the package manager's frozen install runs in the worktree, with its scripts, through [matchapack](https://github.com/grimmerk/matchapack) when that is on the `PATH` (it clones each package from a store). pnpm, Bun and later Yarns always go this way: they have a store of their own.
 
 **One clone per package.** Measured with a `node_modules` of 940 MB on a busy Mac (load about 100): `cp -Rc`, which clones each file, took 130 s; one `clonefile` call per package (about 1,100) took 4.5 s. One call for the whole folder is possible, but Apple advises against it for large trees. Node has no such call, so the perl that macOS brings along makes it; when that fails (another disk), `cp` does the work.
@@ -52,9 +54,9 @@ What a clone cannot know: a file that somebody put into `node_modules` by hand o
 
 Claude Code asks once per folder and account whether you trust it, because a trusted repository may run commands: hooks, MCP servers, allow rules. A background session has nobody who could answer, so it is not started.
 
-- Trust belongs to the root of the **main checkout** and covers its linked worktrees (documented; measured with 2.1.358 in a made-up home). So a new worktree of a repository you use needs nothing. A trusted folder above a repository does not count.
+- Trust belongs to the root of the **main checkout** and covers its linked worktrees (documented; measured with 2.1.358 in a made-up home). Without a main checkout (a bare repository, a submodule) it belongs to the common git folder. So a new worktree of a repository you use needs nothing. A trusted folder above a repository does not count.
 - Without trust `start` refuses, says what trust means, and names the files the repository would bring along. It never decides by itself, not even for a repository of your own.
-- `--trust` is the user's yes in that one call. It writes the one key Claude Code's documentation names (`projects["<root>"].hasTrustDialogAccepted`), and nothing else in the file. An agent that calls `start` can pass `--trust` too: the refusal tells it to ask first, and that is all CodeV can do about it.
+- `--trust` is the user's yes in that one call. It writes the one key Claude Code's documentation names (`projects["<root>"].hasTrustDialogAccepted`), and nothing else in the file, under the lock Claude Code itself takes for it. The home folder is refused: Claude Code never saves trust for it. An agent that calls `start` can pass `--trust` too: the refusal tells it to ask first, and that is all CodeV can do about it.
 - Nothing of the repository runs before the trust is there: no install script, no hook of `git worktree add`, and no fetch, since a repository's git settings can name a command for that.
 
 ## 6. `finish`
@@ -110,4 +112,3 @@ With nothing left: `claude stop`, a look whether any program still runs in the f
 - Submodules are not filled, and a worktree with anything in one is not removed.
 - git 2.36 or newer.
 - Codex: `start` starts Claude Code sessions only.
-- Two programs that write `.claude.json` at the same moment: the last one wins, as between two Claude Code sessions. `--trust` reads its own entry back and says when it is gone.
