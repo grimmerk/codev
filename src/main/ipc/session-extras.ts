@@ -32,6 +32,7 @@ export const registerSessionExtrasIpc = (): void => {
       // The state the person confirmed (a confirmKey), never a bare `true`.
       confirmBusy: str(t.confirmBusy),
       resumeIfNotRunning: t.resumeIfNotRunning === true,
+      pasted: Array.isArray(t.pasted) && t.pasted.every((b) => typeof b === 'string') ? t.pasted : undefined,
     };
   };
   // The same target, checked the same way: what a reply would meet, and the reply.

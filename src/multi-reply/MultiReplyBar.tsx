@@ -6,11 +6,12 @@
 import { FC, useEffect, useRef } from 'react';
 
 import { COMMAND_NOTE, isCommandText } from '../command-text';
+import { rememberPastes } from '../pasted-text';
 import { isImeKey, quickReplyKey } from '../reply-sender';
 import { replyButton } from '../reply-sender-ui';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { DRAFT_NOTE, planSummary, receiverKey, receiverLabel, resultSummary, typesIntoABox } from './multi-reply';
-import type { MultiReply } from './use-multi-reply';
+import { MULTI_REPLY_BOX, MultiReply } from './use-multi-reply';
 
 const line = { display: 'flex', alignItems: 'baseline', gap: '6px', fontSize: FONT.sm, padding: '1px 0' } as const;
 const name = { flexShrink: 0, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: TEXT.primary } as const;
@@ -156,6 +157,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
         <textarea
           ref={boxRef}
           value={text}
+          {...rememberPastes(MULTI_REPLY_BOX)}
           readOnly={phase.name === 'sending'}
           aria-label="Reply to the ticked sessions"
           rows={Math.min(5, Math.max(1, text.split('\n').length))}

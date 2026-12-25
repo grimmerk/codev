@@ -29,6 +29,7 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import { rememberPastes } from './pasted-text';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
 import {
@@ -1204,6 +1205,7 @@ export const SessionConversation: FC<{
           <textarea
             ref={replyRef}
             value={reply}
+            {...rememberPastes(target.sessionId)}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
             title={target.expired ? EXPIRED_HINT : undefined}
