@@ -270,7 +270,10 @@ export const waitingOf = (
   }
   // The recap looks further back than the last reply: "still waiting for you to
   // decide …", said some turns ago, after which the session only reported.
-  const recapped = end.recap ? questionIn({ text: end.recap, at: end.at }) : null;
+  // It is as old as the first turn after the last thing anybody wrote: with the
+  // time of the last turn, each one that starts by itself would make it new.
+  const at = before.length ? before[before.length - 1].at : end.at;
+  const recapped = end.recap ? questionIn({ text: end.recap, at }) : null;
   if (recapped) return { ...recapped, detail: { ...recapped.detail, recap: true } };
   if (state !== 'blocked') return null;
   const lines = end.text.trimEnd().split('\n');

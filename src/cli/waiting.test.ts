@@ -62,6 +62,9 @@ describe('waitingOf', () => {
   it('what only the recap says is still open: the last reply was a report', () => {
     const end = { ...text('兩個 PR 都沒有變化。'), recap: '稅率改好了。等你決定：舊欄位是否保留。' };
     expect(waitingOf(end, idle)).toMatchObject({ kind: 'question', text: '等你決定：舊欄位是否保留。', since: end.at, detail: { form: 'request', recap: true } });
+    // As old as the first turn after anybody wrote: turns that start by themselves do not make it new.
+    const reports = () => [{ text: '還是沒有變化。', at: end.at - 60_000 }, { text: '開始看著它們。', at: end.at - 7_200_000 }];
+    expect(waitingOf(end, idle, reports)?.since).toBe(end.at - 7_200_000);
     // Its own words first; and a recap that only reports asks nothing.
     expect(waitingOf({ ...text('要我合併嗎？'), recap: end.recap }, idle)?.detail).toEqual({ form: 'question' });
     expect(waitingOf({ ...end, recap: '稅率改好了，目前沒有事項等你決定。' }, idle)).toBeNull();

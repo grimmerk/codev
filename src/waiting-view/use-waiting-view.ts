@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 
-import { composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
+import { askOf, composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
 
 export const WAITING_SETTING_KEY = 'codev-waiting-view';
 export const WAITING_SETTING_EVENT = 'codev-waiting-view-changed';
@@ -121,7 +121,7 @@ export const useWaitingView = (
   }, [scanning, active]);
 
   /** This question of this session: a newer one of the same session is another. */
-  const isSame = (a: WaitingItem, b: WaitingItem) => itemKey(a) === itemKey(b) && a.kind === b.kind && a.since === b.since;
+  const isSame = (a: WaitingItem, b: WaitingItem) => itemKey(a) === itemKey(b) && askOf(a) === askOf(b) && a.since === b.since;
   const mark = (item: WaitingItem, putAway: boolean) =>
     setItems((list) => list?.map((i) => (isSame(i, item) ? { ...i, putAway } : i)) ?? null);
   /** Away until the session says something new, or back again. */
@@ -131,7 +131,7 @@ export const useWaitingView = (
     mark(item, on);
     // A look on its way may have read the store before this.
     if (busy.current) again.current = true;
-    void api.setAway({ key: itemKey(item), kind: item.kind, since: item.since }, on).catch(() => {
+    void api.setAway({ key: itemKey(item), kind: askOf(item), since: item.since }, on).catch(() => {
       mark(item, !on);
       setNote('Not saved, so it is back as it was');
     });
