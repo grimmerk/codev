@@ -555,6 +555,8 @@ export const codevMcpSpec = (o: {
   claudeNotes?: boolean;
   /** Offer a footer (codex-footer.ts). */
   footer?: boolean;
+  /** Where the installer's CodeV keeps its files, when that is not the usual place: Codex does not pass these on. */
+  storeEnv?: { CODEV_INSTANCE?: string; CODEV_USAGE_DIR?: string };
 }): McpServerSpec | null => {
   const approvedTools = o.approve ? [...DEFAULT_APPROVED_TOOLS] : [];
   const withEnv = (asNode: boolean, words: string[]): McpServerSpec => ({
@@ -564,6 +566,8 @@ export const codevMcpSpec = (o: {
       `CODEV_CODEX_HOME=${o.home}`,
       ...(o.claudeNotes ? [`${CLAUDE_NOTES_VAR}=1`] : []),
       ...(o.footer ? [`${FOOTER_VAR}=1`] : []),
+      ...(o.footer && o.storeEnv?.CODEV_INSTANCE ? [`CODEV_INSTANCE=${o.storeEnv.CODEV_INSTANCE}`] : []),
+      ...(o.footer && o.storeEnv?.CODEV_USAGE_DIR ? [`CODEV_USAGE_DIR=${o.storeEnv.CODEV_USAGE_DIR}`] : []),
       ...words,
     ],
     approvedTools,

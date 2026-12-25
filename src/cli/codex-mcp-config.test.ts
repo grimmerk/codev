@@ -234,6 +234,10 @@ describe('codevMcpSpec', () => {
     expect(codexMcpStatus(on)).toMatchObject({ claudeNotes: true, servesHome: '/Users/me/.codex' });
     const footer = ok(installCodexMcp(on, codevMcpSpec({ ...at, footer: true })!));
     expect(codexMcpStatus(footer)).toMatchObject({ claudeNotes: false, footer: true });
+    // Codex does not hand these on, so a test instance or another folder must be in the command.
+    const elsewhere = codevMcpSpec({ ...at, footer: true, storeEnv: { CODEV_INSTANCE: 'test', CODEV_USAGE_DIR: '/u' } })!;
+    expect(elsewhere.args.slice(2, 5)).toEqual(['CODEV_FOOTER=1', 'CODEV_INSTANCE=test', 'CODEV_USAGE_DIR=/u']);
+    expect(codevMcpSpec({ ...at, storeEnv: { CODEV_INSTANCE: 'test' } })!.args.join()).not.toContain('CODEV_INSTANCE');
     // Installed again without it: off.
     expect(codexMcpStatus(ok(installCodexMcp(on, codevMcpSpec(at)!))).claudeNotes).toBe(false);
   });

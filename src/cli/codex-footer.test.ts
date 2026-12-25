@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { createUsageKeeper, FooterState, footerTree, isNews, UsageFile, usageWindows } from './codex-footer';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { createUsageKeeper, FooterState, footerTree, UsageFile, usageWindows } from './codex-footer';
+import { readUsage } from './usage-reading';
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
 const NOW = at(23, 12);
@@ -40,14 +45,20 @@ describe('footerTree', () => {
     expect(colours(99, at(23, 11))).toEqual([]);
   });
 
+  it('a snapshot of another shape gives at least the account: Codex stops asking after an error', () => {
+    const odd = footerTree({ thread: { name: 5, workspace: { cwd: {} } } } as never, 'work', NOW);
+    expect(textOf(odd)).toBe('work');
+    expect(textOf(footerTree(state({}, [{ primary_limit: limit(1, 300, 9e18) }]), 'work', NOW))).toBe('work');
+  });
+
   it('only what Codex accepts: rows and columns with a gap, short text, no control characters', () => {
-    const tree = footerTree(state({ name: `a\u001b[31m\n${'界'.repeat(200)}` }, [general]), 'work', NOW);
+    const tree = footerTree(state({ name: `a\u001b[31m\n\u0085\u202e${'界'.repeat(200)}` }, [general]), 'work', NOW);
     for (const n of every(tree)) {
       expect(['col', 'row', 'text', 'badge', 'bold']).toContain(n.type);
       if (n.type === 'row' || n.type === 'col') expect(Number.isInteger(n.props.gap)).toBe(true);
     }
     const json = JSON.stringify(tree);
-    expect(json).not.toMatch(/\\u001b|\\n/);
+    expect(json).not.toMatch(/\\u001b|\\n|[\u0080-\u009f\u202e]/);
     expect(json.length).toBeLessThan(2000);
   });
 });
@@ -59,56 +70,123 @@ describe('usageWindows', () => {
       ['five_hour', 42.6, at(23, 14, 20)], ['seven_day', 85, at(26, 9)], ['seven_day_gpt_x_mini', 5, null],
     ]);
     expect(usageWindows({ account: { rate_limits: 'x' as never } })).toEqual([]);
-    expect(usageWindows(state({}, [{ primary_limit: limit(1, 43_200, null) }, null as never]))[0].kind).toBe('30_day');
+    const kind = (minutes: number | null) => usageWindows(state({}, [{ primary_limit: limit(1, minutes, null) }, null as never]))[0].kind;
+    expect([299, 10_079, 43_800, 60, null].map(kind)).toEqual(['five_hour', 'seven_day', '30_day', '1_hour', 'usage']);
   });
 });
 
-describe('createUsageKeeper: an idle thread sends old numbers every second', () => {
+describe('createUsageKeeper', () => {
   const setup = () => {
     let clock = NOW;
     let file: UsageFile | null = null;
-    let writes = 0;
-    const keeper = () =>
-      createUsageKeeper({ configDir: '/h/work', now: () => clock, read: () => file, write: (f) => { file = f; writes += 1; } });
-    return { keeper, file: () => file, writes: () => writes, pass: (ms: number) => { clock += ms; } };
+    const count = { reads: 0, writes: 0 };
+    let full = false;
+    const keeper = (configDir = '/h/work') =>
+      createUsageKeeper({
+        configDir,
+        now: () => clock,
+        read: () => { count.reads += 1; return file; },
+        write: (f) => {
+          if (full) throw new Error('disk full');
+          file = f;
+          count.writes += 1;
+        },
+      });
+    /** `seconds` of the same snapshot, one each second. */
+    const stay = (keep: (s: FooterState) => void, s: FooterState, seconds: number) => {
+      for (let i = 0; i < seconds; i++) { clock += 1000; keep(s); }
+    };
+    return { keeper, count, stay, percent: () => file?.windows[0].percent, file: () => file, now: () => clock, setFull: (on: boolean) => { full = on; } };
   };
-  const five = (percent: number, resets = at(23, 14)) => state({}, [{ ...general, primary_limit: limit(percent, 300, resets), secondary_limit: null }]);
+  const five = (percent: number, resets: number | null = at(23, 14)) => state({}, [{ ...general, primary_limit: limit(percent, 300, resets), secondary_limit: null }]);
 
-  it('keeps the first sight of a figure, not the time it was sent last', () => {
+  it('writes the first figures and each new one; the same ones only every ten minutes, without a look at the file', () => {
     const s = setup();
     const keep = s.keeper();
     keep(five(40));
     expect(s.file()).toEqual({ version: 1, at: new Date(NOW).toISOString(), configDir: '/h/work', windows: [{ kind: 'five_hour', percent: 40, resetsAt: new Date(at(23, 14)).toISOString() }] });
-    for (let i = 0; i < 100; i++) { s.pass(1000); keep(five(40)); }
-    expect(s.writes()).toBe(1);
+    s.stay(keep, five(40), 599);
+    expect(s.count).toEqual({ reads: 1, writes: 1 });
+    s.stay(keep, five(40), 1);
+    expect(s.count).toEqual({ reads: 2, writes: 2 });
+    expect(Date.parse(s.file()?.at ?? '')).toBe(s.now());
+    s.stay(keep, five(41), 1);
+    expect(s.percent()).toBe(41);
   });
 
-  it('a second, idle thread of the account does not put the older figure back', () => {
+  it('a window whose figures are behind the file waits, and does not put them back', () => {
     const s = setup();
-    s.keeper()(five(40));
-    const busy = s.keeper();
-    s.pass(60_000);
-    busy(five(55));
-    s.keeper()(five(40));
-    expect(s.file()?.windows[0].percent).toBe(55);
-    // The next window begins low, and is newer all the same.
-    busy(five(2, at(23, 19)));
-    expect(s.file()?.windows[0].percent).toBe(2);
     s.keeper()(five(55));
-    expect(s.file()?.windows[0].percent).toBe(2);
+    const behind = s.keeper();
+    s.stay(behind, five(40), 100);
+    expect(s.percent()).toBe(55);
+    expect(s.count.reads).toBeLessThan(15);
+    // Another window goes on writing: this one never settles.
+    const busy = s.keeper();
+    for (let p = 56; p < 62; p++) { s.stay(busy, five(p), 1); s.stay(behind, five(40), 60); }
+    expect(s.percent()).toBe(61);
   });
 
-  it('newer in one window and older in another: the newer of each', () => {
+  it('a figure that goes down counts: at once when it was seen to change, after some minutes when not', () => {
     const s = setup();
-    s.keeper()(state({}, [{ ...general, primary_limit: limit(50, 300, at(23, 14)), secondary_limit: limit(60, 10_080, at(26, 9)) }]));
-    s.keeper()(state({}, [{ ...general, primary_limit: limit(40, 300, at(23, 14)), secondary_limit: limit(61, 10_080, at(26, 9)) }]));
-    expect(Object.fromEntries((s.file()?.windows ?? []).map((w) => [w.kind, w.percent]))).toEqual({ five_hour: 50, seven_day: 61 });
+    const keep = s.keeper();
+    keep(five(100));
+    s.stay(keep, five(3), 1); // reset early
+    expect(s.percent()).toBe(3);
+    const other = setup();
+    other.keeper()(five(95, at(28, 9)));
+    // Another login in the same home: less, and another reset time.
+    const fresh = other.keeper();
+    other.stay(fresh, five(10, at(25, 9)), 170);
+    expect(other.percent()).toBe(95);
+    other.stay(fresh, five(10, at(25, 9)), 30);
+    expect(other.percent()).toBe(10);
+  });
+
+  it('the next window begins low and counts at once; a reset that shifts by seconds is the same window', () => {
+    const s = setup();
+    s.keeper()(five(90));
+    s.keeper()(five(2, at(23, 19)));
+    expect(s.percent()).toBe(2);
+    s.keeper()(five(1, at(23, 19) + 40_000));
+    expect(s.percent()).toBe(2);
+  });
+
+  it('a window without a reset time goes on growing', () => {
+    const s = setup();
+    s.keeper()(five(10, null));
+    s.keeper()(five(95, null));
+    expect(s.percent()).toBe(95);
+  });
+
+  it('a write that failed is tried again; the file of another home is not this one', () => {
+    const s = setup();
+    const keep = s.keeper();
+    s.setFull(true);
+    expect(() => keep(five(100))).toThrow('disk full');
+    s.setFull(false);
+    s.stay(keep, five(100), 11);
+    expect(s.percent()).toBe(100);
+    s.keeper('/h/other')(five(5));
+    expect(s.file()).toMatchObject({ configDir: '/h/other', windows: [{ percent: 5 }] });
   });
 
   it('an account without limits writes nothing', () => {
     const s = setup();
     s.keeper()(state());
-    expect(s.file()).toBeNull();
-    expect(isNews([], [])).toBe(false);
+    expect(s.count).toEqual({ reads: 0, writes: 0 });
+  });
+
+  it('usage-reading.ts reads what is written here', () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cx-usage-')));
+    const s = setup();
+    s.keeper(base)(state({}, [general]));
+    fs.writeFileSync(path.join(base, 'codex-x.json'), JSON.stringify(s.file()));
+    const { readings, warnings } = readUsage([{ label: 'Codex work', dir: base }], { dir: base, now: NOW + 60_000 });
+    fs.rmSync(base, { recursive: true, force: true });
+    expect(warnings).toEqual([]);
+    expect(readings?.map((r) => [r.account, r.kind, r.percent, r.resetsAt, r.stale])).toEqual([
+      ['Codex work', 'five_hour', 42.6, at(23, 14, 20), false], ['Codex work', 'seven_day', 85, at(26, 9), false],
+    ]);
   });
 });

@@ -50,10 +50,16 @@ export interface UsageWindow {
 
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-const kindOf = (minutes: number | null | undefined): string =>
-  minutes === 300 ? 'five_hour' : minutes === 10_080 ? 'seven_day' : !isNumber(minutes) ? 'usage' : minutes % 1440 === 0 ? `${minutes / 1440}_day` : `${Math.round(minutes / 60)}_hour`;
+/** Codex itself takes a window for five hours or a week when its length is within 5% of that. */
+const kindOf = (minutes: number | null | undefined): string => {
+  if (!isNumber(minutes) || minutes <= 0) return 'usage';
+  const near = (length: number) => Math.abs(minutes - length) <= length * 0.05;
+  if (near(300)) return 'five_hour';
+  if (near(10_080)) return 'seven_day';
+  return minutes >= 1440 ? `${Math.round(minutes / 1440)}_day` : `${Math.max(1, Math.round(minutes / 60))}_hour`;
+};
 
-/** The account's limits. Codex lists its general one first; those of single models carry their name. An account can have none. */
+/** The account's limits. Codex 0.180 sends one, the general one; another would carry its name. An account can have none. */
 export const usageWindows = (state: FooterState): UsageWindow[] =>
   (Array.isArray(state.account?.rate_limits) ? state.account?.rate_limits ?? [] : []).flatMap((limit, i) =>
     [limit?.primary_limit, limit?.secondary_limit].flatMap((w) =>
@@ -75,10 +81,10 @@ const row = (...children: (Node | false | undefined)[]): Node => ({
   props: { gap: 2, rowGap: 0, wrap: 'wrap' },
   children: children.filter((c): c is Node => !!c),
 });
-/** Control characters have no place in a terminal's footer; a name can be long. */
+/** Control characters and marks that turn the writing direction have no place in a footer; a name can be long. */
 const plain = (s: string, max: number): string => {
   // eslint-disable-next-line no-control-regex
-  const clean = [...s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()];
+  const clean = [...s.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim()];
   return clean.length > max ? `${clean.slice(0, max - 1).join('')}…` : clean.join('');
 };
 const thousands = (n: number): string => (n >= 1_000_000 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -100,7 +106,7 @@ const NAMES: Record<string, string> = { five_hour: '5h', seven_day: 'week' };
  *   [work]  invoice parser  019b7d6d  shop
  *   gpt-x high  context 20k (10%)  5h 42% → 14:20  week 61% → Thu 09:00
  */
-export const footerTree = (state: FooterState, account: string, now: number): Node => {
+const treeOf = (state: FooterState, account: string, now: number): Node => {
   const t = state.thread ?? {};
   const folder = t.workspace?.cwd?.split('/').filter(Boolean).pop();
   const context = t.usage?.context;
@@ -134,6 +140,15 @@ export const footerTree = (state: FooterState, account: string, now: number): No
   };
 };
 
+/** The footer; for a snapshot of another shape at least the account, since Codex stops asking after an error. */
+export const footerTree = (state: FooterState, account: string, now: number): Node => {
+  try {
+    return treeOf(state, account, now);
+  } catch {
+    return row({ type: 'badge', props: { color: 'info' }, children: [plain(account, 20) || 'codex'] });
+  }
+};
+
 export interface UsageFile {
   version: 1;
   at: string;
@@ -142,26 +157,35 @@ export interface UsageFile {
   windows: UsageWindow[];
 }
 
-const sameWindow = (a: UsageWindow, b: UsageWindow): boolean =>
-  a.kind === b.kind && Math.abs(Date.parse(a.resetsAt ?? '') - Date.parse(b.resetsAt ?? '')) < 60_000;
+/** A window open all day says the same: the file then gets a new time this often. */
+export const REFRESH_MS = 10 * 60_000;
+/** Figures the file does not agree with count after this long; Codex reads them anew at least once a minute. */
+export const SETTLED_MS = 3 * 60_000;
+const LOOK_AGAIN_MS = 10_000;
 
-/**
- * Does `mine` tell something that `there` does not? Every open thread of the
- * account sends its own snapshot each second, an idle one the numbers of an
- * hour ago. Within one window use only grows, so the higher figure is the
- * newer one; a window with a later reset is a newer window.
- */
-export const isNews = (mine: readonly UsageWindow[], there: readonly UsageWindow[]): boolean =>
-  mine.some((m) => {
-    const same = there.find((t) => sameWindow(m, t));
-    if (same) return m.percent > same.percent;
-    const other = there.find((t) => t.kind === m.kind);
-    return !other || Date.parse(m.resetsAt ?? '') > Date.parse(other.resetsAt ?? '');
+/** One moment's reset time can shift by seconds from one read to the next. */
+const sameReset = (a: UsageWindow, b: UsageWindow): boolean =>
+  a.resetsAt === b.resetsAt || Math.abs(Date.parse(a.resetsAt ?? '') - Date.parse(b.resetsAt ?? '')) < 5 * 60_000;
+const sameFigures = (a: readonly UsageWindow[], b: readonly UsageWindow[]): boolean =>
+  a.length === b.length && a.every((x) => b.some((y) => x.kind === y.kind && x.percent === y.percent && sameReset(x, y)));
+/** Nothing in `mine` is behind `there`: use only grows until a window's reset, and then a later one begins. */
+const goesOn = (mine: readonly UsageWindow[], there: readonly UsageWindow[]): boolean =>
+  mine.every((m) => {
+    const t = there.find((x) => x.kind === m.kind);
+    return !t || (sameReset(m, t) ? m.percent >= t.percent : Date.parse(m.resetsAt ?? '') > Date.parse(t.resetsAt ?? ''));
   });
 
 /**
- * Writes the limits of the snapshots to the account's file, only when they say
- * something new: `at` is then the time they were first seen, never a later one.
+ * Keeps the limits of the snapshots in the account's file: always a whole
+ * snapshot, so that its time is true for every figure in it.
+ *
+ * Codex reads the limits of an account anew at least once a minute in every
+ * open window (0.178 and 0.180), so the figures of a snapshot are current,
+ * unless that read fails: then a window goes on with old ones. A snapshot
+ * therefore counts at once when it goes on from what the file says, or when it
+ * has just changed; one that contradicts the file counts when it has stood for
+ * some minutes and no other window has written meanwhile. That is what a new
+ * login in the same home, or a limit reset early, looks like.
  */
 export const createUsageKeeper = (io: {
   configDir: string;
@@ -169,19 +193,37 @@ export const createUsageKeeper = (io: {
   write: (file: UsageFile) => void;
   now: () => number;
 }) => {
-  let last = '';
+  let said = '';
+  let since = 0;
+  let changed = false;
+  let notBefore = 0;
   return (state: FooterState): void => {
     const windows = usageWindows(state);
-    const said = JSON.stringify(windows);
-    // Once a second the same: nothing is read or written for that.
-    if (!windows.length || said === last) return;
-    last = said;
+    if (!windows.length) return;
+    const now = io.now();
+    const says = JSON.stringify(windows);
+    if (says !== said) {
+      changed = said !== '';
+      said = says;
+      since = now;
+      notBefore = 0;
+    }
+    // Asked once a second: the file is not, not even read.
+    if (now < notBefore) return;
+    notBefore = now + LOOK_AGAIN_MS;
     const file = io.read() as Partial<UsageFile> | null;
-    const there = Array.isArray(file?.windows) ? file?.windows ?? [] : [];
-    if (!isNews(windows, there)) return;
-    // Of each window the newer one: mine can be newer in one and older in another.
-    const kept = there.filter((t) => !windows.some((m) => m.kind === t.kind && isNews([m], [t])));
-    const news = windows.filter((m) => !kept.some((t) => t.kind === m.kind));
-    io.write({ version: 1, at: new Date(io.now()).toISOString(), configDir: io.configDir, windows: [...news, ...kept] });
+    const there = file?.configDir === io.configDir && Array.isArray(file.windows) ? file.windows : null;
+    const at = Date.parse(file?.at ?? '') || 0;
+    if (there && sameFigures(windows, there)) {
+      if (now - at < REFRESH_MS) {
+        notBefore = at + REFRESH_MS;
+        return;
+      }
+    } else if (there && !goesOn(windows, there) && !(changed && since > at) && !(now - since >= SETTLED_MS && now - at >= SETTLED_MS)) {
+      return;
+    }
+    // A write that fails throws, and is tried again after LOOK_AGAIN_MS.
+    io.write({ version: 1, at: new Date(now).toISOString(), configDir: io.configDir, windows });
+    notBefore = now + REFRESH_MS;
   };
 };
