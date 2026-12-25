@@ -65,7 +65,7 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { useWaitingView, WaitingApi, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
-import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking } from './session-room/room-people';
+import { onlyRunning, personKey, RoomPerson, roomPeople, stoppedButAsking, whoIsHere } from './session-room/room-people';
 import { RoomRow } from './session-room/RoomRow';
 import { SessionRoom } from './session-room/SessionRoom';
 import { awaitsRead, stoppedSince, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
@@ -734,6 +734,7 @@ function SwitcherApp() {
   const room = useSessionRoom(waitingApi, {
     onSessionsTab: mode === 'sessions',
     changeKey: String(loopsAsked),
+    covered: identityUi.conversationOpen,
     stops: stopsOf(sessionStatuses, statusEntries, registered.last.current.names),
     otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting'].filter(Boolean),
   });
@@ -915,7 +916,7 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    waitingKey: `${waitingKey}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${room.active ? whoIsHere([...runningRows, ...askingRows]) : ''}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -1562,6 +1563,8 @@ function SwitcherApp() {
   const roomReply =
     room.active && quickReply && displayedSessions.some((s) => sessionRowKey(s) === quickReply.rowKey) && (quickReplyShownRef.current = true) ? (
       <QuickReply
+        // One box for each session, as under the rows: an answer on its way must not land in the next one's.
+        key={quickReply.rowKey}
         target={{ ...quickReply, title: quickReply.fallbackTitle }}
         onClose={() => {
           setQuickReply(null);
@@ -1801,6 +1804,7 @@ function SwitcherApp() {
           {room.row && (
             <RoomRow
               people={roomPeople(roomRows, roomFacts, Date.now())}
+              covered={identityUi.conversationOpen}
               selectedKey={roomKeyAt(selectedSessionIndex)}
               looked={room.lookedAt > 0 && !room.warnings.length && !stoppedSince(sessionStatuses, statusEntries, registered.last.current.names, room.lookedAt)}
               trouble={room.error ?? room.warnings[0] ?? null}
@@ -1817,6 +1821,8 @@ function SwitcherApp() {
           {room.active && (
             <SessionRoom
               people={roomPeople(roomRows, roomFacts, Date.now())}
+              counted={!!liveReport}
+              covered={identityUi.conversationOpen}
               indexOf={(p) => roomIndexes.get(p.key) ?? -1}
               selectedKey={roomKeyAt(selectedSessionIndex)}
               pickedKey={expandedIndex === selectedSessionIndex ? roomKeyAt(expandedIndex) : null}

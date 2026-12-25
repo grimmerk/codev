@@ -59,7 +59,8 @@ export const useRoomFilm = (
   actors: readonly Actor[],
   ambience: Omit<Ambience, 'now'>,
   minute: number,
-  front: boolean,
+  /** `front`: it moves. `seen`: it is painted when something changes. */
+  { front, seen }: { front: boolean; seen: boolean },
   /** The room, or the thin row. */
   paint: (plan: RoomPlan, a: Ambience) => Scene = paintScene,
 ): void => {
@@ -70,7 +71,8 @@ export const useRoomFilm = (
   // Layout: the picture is there before the browser paints the labels over it.
   useLayoutEffect(() => {
     const ctx = canvasRef.current?.getContext('2d');
-    if (!ctx) return;
+    // Not seen: painted once, as it is then, when it is seen again.
+    if (!ctx || !seen) return;
     if (sceneRef.current?.key !== sceneKey) {
       sceneRef.current = { key: sceneKey, scene: paint(plan, { ...ambience, now: new Date(minute * 60_000) }) };
     }
@@ -81,7 +83,7 @@ export const useRoomFilm = (
     stepRef.current = () => {
       for (const r of film.step(tick())) ctx.putImageData(image, 0, 0, r.x, r.y, r.w, r.h);
     };
-  }, [sceneKey, actorsKey]);
+  }, [sceneKey, actorsKey, seen]);
   useEffect(() => {
     if (!front || !actors.length || reducedMotion()) return undefined;
     const timer = setInterval(() => stepRef.current(), TICK_MS);
