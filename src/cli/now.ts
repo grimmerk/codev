@@ -335,6 +335,9 @@ const clip = (s: string, max: number): string => {
   return points.length <= max ? points.join('') : `${points.slice(0, max - 1).join('')}…`;
 };
 
+/** Of a Codex thread whose state could not be read: it may be at rest or at work. */
+export const NOT_KNOWN_LIVE = 'not known whether it still runs';
+
 const HEADINGS: Record<NowGroup, string> = {
   waiting: 'WAITS FOR YOU', stopped: 'STOPPED', working: 'WORKING', finished: 'FINISHED', ended: 'ENDED', idle: 'IDLE',
 };
@@ -355,7 +358,7 @@ const sessionLines = (r: NowReport, room: Room, says: boolean): string[] => {
     out.push(`${HEADINGS[g]} ${fresh.length}${older ? ` + ${older} older` : ''}${g === 'idle' ? ', nothing new' : ''}`);
     for (const s of fresh.slice(0, room[g])) {
       const time = s.asks?.since || s.facts?.lastTurnEnd || s.lastActivity;
-      const facts = s.asks ? '' : factPhrases(s.facts).slice(0, 3).join(', ');
+      const facts = s.asks ? '' : s.live === null ? NOT_KNOWN_LIVE : factPhrases(s.facts).slice(0, 3).join(', ');
       out.push(`  ${[clip(s.title || '(no title)', 44), s.agent === 'codex' ? `codex ${s.account}` : s.account, time ? ageText(r.at - time) : '', facts].filter(Boolean).join(' · ')}`);
       if (s.asks) out.push(`    ▸ ${clip(s.asks.text, 110)}${s.asks.recap ? ' (says its recap)' : ''}`);
       else if (says && g === 'finished' && s.facts?.says) out.push(`    says: ${clip(s.facts.says.text, 110)}`);
