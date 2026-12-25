@@ -3543,8 +3543,9 @@ ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
 /** When this Mac started, good to a second or two, and its starts before. Asked once: neither changes while CodeV runs. */
 let restart: Restart = { bootAt: Date.now() - os.uptime() * 1000, starts: [] };
 const restartKnown = new Promise<void>((resolve) => {
-  execFile('/usr/bin/last', ['-y', '-n', '20', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 5000 }, (_err, stdout) => {
-    restart = { ...restart, starts: parseStarts(stdout || '') };
+  // Right after a start the Mac is busy: seconds are not enough, and the offer can wait. Cut off, its answer is not whole.
+  execFile('/usr/bin/last', ['-y', '-n', '20', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 60_000 }, (err, stdout) => {
+    restart = { ...restart, starts: err ? [] : parseStarts(stdout || '') };
     resolve();
   });
 });

@@ -1128,6 +1128,8 @@ function SwitcherApp() {
   const beforeRestart = useBeforeRestart(() => window.electronAPI.getRestart(), {
     lists: sessionLists,
     running: liveReport ? liveSessionIds() : null,
+    usedAt: (id) => allSessions.find((s) => s.sessionId === id)?.lastTimestamp ?? 0,
+    shownKey: loopsAsked,
     expired: expiredSessions,
   });
 
