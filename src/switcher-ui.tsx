@@ -70,6 +70,7 @@ import { useSessionLoad } from './session-load/use-session-load';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
+import { UsageLine, useUsageReadings } from './usage-line/UsageLine';
 import { createLatestGate } from './latest-gate';
 import { normalizeDefaultTab } from './default-tab';
 import {
@@ -719,6 +720,8 @@ function SwitcherApp() {
   const rowStatuses = codexById.size
     ? { ...sessionStatuses, ...Object.fromEntries([...codexById].flatMap(([id, c]) => (c.status ? [[id, c.status]] : []))) }
     : sessionStatuses;
+  // The accounts near a usage limit (src/usage-line).
+  const usageReadings = useUsageReadings(() => window.electronAPI.usageReadings(), mode === 'sessions');
   // "Waiting for you" (src/waiting-view): a scope of its own while it is open.
   const waitingView = useWaitingView(
     {
@@ -1707,6 +1710,7 @@ function SwitcherApp() {
             {/* A list being viewed: its header replaces every other zone. It
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
+            <UsageLine readings={usageReadings} now={Date.now()} />
             {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
             {sessionLoad.looking && liveOnlyActive && (
               <LoadHeader
