@@ -154,8 +154,6 @@ export const useWaitingView = (
     showChip: chip || open,
     active,
     view,
-    /** All of them, folded or not. */
-    items: active ? items : null,
     /** Nothing has been read yet. */
     loading: active && !items && !error,
     error,
@@ -165,6 +163,7 @@ export const useWaitingView = (
     checkedAt,
     /** When the look that found these items began: a session that changed since may say something else. */
     lookedAt,
+    /** All of them, folded or not, also while the list is not open. */
     items,
     folds,
     setFolds,

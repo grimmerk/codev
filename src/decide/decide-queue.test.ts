@@ -113,6 +113,12 @@ describe('follow', () => {
     expect(states(follow(startQueue([a, b]), [b, a]))).toEqual([['a', 'open'], ['b', 'open']]);
   });
 
+  it('calls nothing over when an account did not answer', () => {
+    const q = startQueue([a, b]);
+    expect(states(follow(q, [b], false))).toEqual([['a', 'open'], ['b', 'open']]);
+    expect(states(follow(follow(q, [b], false), [b]))).toEqual([['a', 'gone'], ['b', 'open']]);
+  });
+
   it('says so on the card on screen when it is over', () => {
     const q = follow(startQueue([a, b]), [b]);
     expect([on(q), cardAt(q)!.state, position(q)]).toEqual(['a', 'gone', { n: 1, of: 2 }]);

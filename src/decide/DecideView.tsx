@@ -30,17 +30,21 @@ export interface LostReply {
   key: string;
   title: string;
   problem: string;
-  /** It did arrive, and `problem` is what else went out with it. */
-  sent?: boolean;
+  /** It arrived; this is only something to know about it. */
+  note?: true;
+  /** It may have arrived all the same. */
+  unsure?: boolean;
 }
+
+/** What is said about a reply that came back. Sending one again that arrived would send it twice. */
+const cameBack = (title: string, r: { problem?: string; unsure?: boolean }): string =>
+  r.unsure ? `Your reply to “${title}” may have arrived: ${r.problem} Look there before you send it again.` : `Not sent to “${title}”: ${r.problem}`;
 
 export interface DecideActions {
   /** The reply of this card is on its way. */
   onSending: (card: Card) => void;
   /** It was not sent, and its card is gone: why. */
   onHeld: (card: Card, why: string) => void;
-  /** It arrived, and something else with it: a draft that lay in the session's input box. */
-  onNote: (card: Card, note: string) => void;
   /** It arrived while its card was on screen. */
   onSent: (card: Card) => void;
   onLater: () => void;
@@ -50,6 +54,8 @@ export interface DecideActions {
   onGoTo: (id: string) => void;
   onAgain: () => void;
   onNext: () => void;
+  /** Something to know about a reply that arrived: a forgotten draft went along. */
+  onNote: (card: Card, note: string) => void;
   onDismiss: (key: string) => void;
   onLeave: () => void;
 }
@@ -86,8 +92,8 @@ const LINE_STYLE: CSSProperties = { display: 'flex', gap: '8px', alignItems: 'ce
 
 const LostLine: FC<{ lost: LostReply; onDismiss: (key: string) => void; onShow?: (lost: LostReply) => void }> = ({ lost, onDismiss, onShow }) => (
   <div role="alert" style={{ ...LINE_STYLE, borderBottom: `1px solid ${LINE.subtle}` }}>
-    <span style={{ flex: 1, minWidth: 0 }}>{lost.sent ? `Your reply to “${lost.title}”: ${lost.problem}` : `Not sent to “${lost.title}”: ${lost.problem} Your text is kept.`}</span>
-    {onShow && !lost.sent && <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => onShow(lost)}>Show</button>}
+    <span style={{ flex: 1, minWidth: 0 }}>{lost.note ? `Your reply to “${lost.title}”: ${lost.problem}` : `${cameBack(lost.title, lost)} Your text is kept.`}</span>
+    {onShow && <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => onShow(lost)}>Show</button>}
     <button type="button" aria-label="Dismiss" style={{ ...buttonStyle('quiet'), padding: '0 5px' }} onMouseDown={(e) => e.preventDefault()} onClick={() => onDismiss(lost.key)}>✕</button>
   </div>
 );
@@ -104,7 +110,7 @@ const line: CSSProperties = { whiteSpace: 'nowrap', overflow: 'hidden', textOver
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-const End: FC<{ queue: Queue; loading: boolean; error: string | null; more: number; actions: DecideActions }> = ({ queue, loading, error, more, actions }) => {
+const End: FC<{ queue: Queue; loading: boolean; error: string | null; more: number; warning: string | null; actions: DecideActions }> = ({ queue, loading, error, more, warning, actions }) => {
   const n = (state: CardState) => count(queue, state);
   const main = useRef<HTMLButtonElement>(null);
   const fresh = n('open');
@@ -123,10 +129,11 @@ const End: FC<{ queue: Queue; loading: boolean; error: string | null; more: numb
   return (
     <div data-decide-end style={{ margin: 'auto', textAlign: 'center', padding: '0 24px', lineHeight: 1.8 }}>
       <div style={{ fontSize: FONT.display, fontWeight: 600 }}>
-        {loading ? 'Looking at every running session…' : fresh ? plural(fresh, 'more session asks something', 'more sessions ask something') : queue.cards.length ? 'That was all' : more > 0 ? 'Nothing new is waiting for you' : 'No session is waiting for you'}
+        {loading ? 'Looking at every running session…' : fresh ? plural(fresh, 'more session asks something', 'more sessions ask something') : queue.cards.length ? 'That was all' : error ? 'The list could not be read' : more > 0 ? 'Nothing new is waiting for you' : 'No session is waiting for you'}
       </div>
       {done.length > 0 && <div style={{ color: TEXT.secondary, fontSize: FONT.md }}>{done.join(' · ')}</div>}
-      {error && <div style={{ color: STATE.danger.text, fontSize: FONT.md }}>{`Could not look: ${error}`}</div>}
+      {error && <div style={{ color: STATE.danger.text, fontSize: FONT.md }}>{error}</div>}
+      {warning && <div style={{ color: STATE.warn.text, fontSize: FONT.md }}>{`Not everything could be looked at: ${warning}`}</div>}
       <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '10px' }}>
         {fresh > 0 && <button ref={main} type="button" style={primary} onClick={actions.onNext}>Go on ↩</button>}
         {!fresh && later > 0 && <button ref={main} type="button" style={primary} onClick={actions.onAgain}>{`Look at ${later === 1 ? 'it' : `the ${later}`} again ↩`}</button>}
@@ -142,12 +149,14 @@ export const DecideView: FC<{
   error: string | null;
   /** How many the list has, folded ones too. */
   more: number;
+  /** An account or a part of the list that could not be read. */
+  warning: string | null;
   lost: readonly LostReply[];
   info: (card: Card) => CardInfo;
   /** What was just sent, for a moment. */
   said: string | null;
   actions: DecideActions;
-}> = ({ queue, loading, error, more, lost, info, said, actions: given }) => {
+}> = ({ queue, loading, error, more, warning, lost, info, said, actions: given }) => {
   const card = cardAt(queue);
   // A ↩ that was meant for the last card must not send the draft of this one,
   // nor press its button.
@@ -316,13 +325,13 @@ export const DecideView: FC<{
       {lost.map((l) => <LostLine key={l.key} lost={l} onDismiss={actions.onDismiss} />)}
       {returned.map((c) => (
         <div key={c.id} role="alert" style={{ ...LINE_STYLE, borderBottom: `1px solid ${LINE.subtle}` }}>
-          <span style={{ flex: 1, minWidth: 0 }}>{`Not sent to “${titleOf(c)}”: ${c.problem}`}</span>
+          <span style={{ flex: 1, minWidth: 0 }}>{cameBack(titleOf(c), c)}</span>
           <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => actions.onGoTo(c.id)}>Go back</button>
         </div>
       ))}
       {card?.problem && (
         <div role="alert" style={{ padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
-          {`Your reply was not sent: ${card.problem}`}
+          {cameBack(titleOf(card), card)}
         </div>
       )}
       {isOver && (
@@ -345,7 +354,7 @@ export const DecideView: FC<{
       {card && facts ? (
         <SessionConversation
           key={`${card.id} ${visit.current.n}`}
-          target={facts.target}
+          target={{ ...facts.target, exactAccount: true }}
           onClose={actions.onLeave}
           panel={{
             working: facts.working,
@@ -357,7 +366,7 @@ export const DecideView: FC<{
             onEngine: () => undefined, // a card has no line for it
             onTurn: () => undefined,
             onAnsweredAway: () => undefined, // `onSending` follows the reply itself
-            onNoteAway: (_target, note) => actions.onNote(card, note),
+            onNoteAway: (_to, note) => actions.onNote(card, note),
             onReplyEdited: () => undefined,
             scrollerRef,
             placeRef,
@@ -374,7 +383,7 @@ export const DecideView: FC<{
           }}
         />
       ) : (
-        <End queue={queue} loading={loading} error={error} more={more} actions={actions} />
+        <End queue={queue} loading={loading} error={error} more={more} warning={warning} actions={actions} />
       )}
     </div>
   );

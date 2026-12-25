@@ -27,13 +27,13 @@ It does wait when the answer is likely to be a question: the session does not ru
 Speed must not send a word to the wrong place, so:
 
 - **A `↩` belongs to the card on which something was done.** On a new card `↩` does nothing until another key, a click or some text came. A double `↩` can therefore not send a draft that was kept there, and in the first 0.6 s it does not press a button either. A held `↩` counts only once.
-- **`↩` asks once when the session went on.** Before sending, the end of the transcript is read again (the view polls, and not while the window is hidden). If you wrote to the session after it asked, in its terminal or on the phone, or if it went on by itself while the card was open, or the list no longer has it, a line says so, with **Send anyway**. It also asks when the transcript could not be read within two seconds. A second `↩` within 0.6 s is not taken for the answer. The card cannot be left while this is looked at, normally for some milliseconds: a reply that was asked for is sent, or the card says why not.
+- **`↩` asks once when the session went on.** Before sending, the end of the transcript is read again (the view polls, and not while the window is hidden). If you wrote to the session after it asked, in its terminal or on the phone, or if it went on by itself while the card was open, or the list no longer has it, a line says so, with **Send anyway**. It also asks when the transcript could not be read within two seconds. **Resume with this message** goes the same way. At a prompt nothing is sent, by Claude Code's own word on its state, which does not need CodeV's hooks. A second `↩` within 0.6 s is not taken for the answer. The card cannot be left while this is looked at, normally for some milliseconds: a reply that was asked for is sent, or the card says why not.
 
 ## Keeping up with the list
 
 The list goes on being read while you decide (when a session's status changes, at least 10 s apart). `follow` keeps the queue in step:
 
-- What you are looking at is never replaced. When it is over, the card says so.
+- What you are looking at is never replaced. When it is over, the card says so. While an account does not answer, nothing is called over.
 - A new question of the same session takes the place of the old one on its card, unless that was answered: then it is a new card.
 - New sessions come last. After the last card they are offered, not shown. New is what the list did not have at the start, folded or hidden by the search: neither unfolding nor another search changes a round.
 
@@ -43,6 +43,6 @@ They are shown, with **Open the session**, and the reply box is off: text typed 
 
 ## Not done
 
-- **Two accounts with one session id.** Drafts and replies on their way are kept by session id. The second of the two is shown with its box off, until the first is answered.
+- **Two accounts with one session id.** Drafts and replies on their way are kept by session id. The second of the two is shown with its box off, until the first is answered. And a card's reply goes only to a process of its own account (`exactAccount`); elsewhere a reply follows the process, because a session can have moved to another account since its row was made.
 - **What changed since your last message** (commits, tests, pull requests) belongs under *You last wrote* in the header. *Since you were away* finds these facts; it is a separate change.
 - **To…** (text to another session) is not offered on a card: it would leave the round.

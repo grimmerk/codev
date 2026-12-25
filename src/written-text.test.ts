@@ -70,6 +70,15 @@ describe('edited', () => {
     s.note('a', old.text);
     s.note('a', LOG, 'insertFromPaste', LOG.replace(/\n/g, '\r\n'));
     expect(s.foreignIn('a', LOG)).toEqual([[0, LOG.length]]);
+    // The paste itself says it, whatever the edit is called; and only for the next edit of that box.
+    s.note('b', old.text);
+    s.pasting('b', LOG);
+    s.note('b', LOG);
+    expect(s.foreignIn('b', LOG)).toEqual([[0, LOG.length]]);
+    s.note('c', old.text);
+    s.pasting('d', LOG);
+    s.note('c', LOG);
+    expect(s.foreignIn('c', LOG)).toEqual([]);
   });
 
   it('never cuts a character in half', () => {
@@ -119,6 +128,21 @@ describe('createWrittenStore', () => {
     expect([s.foreignIn('a', 'xx'), s.foreignIn('b', 'x'), s.foreignIn('c', 'x')]).toEqual([[], undefined, []]);
     s.note('a', '');
     expect(s.get('a')).toEqual({ text: '', foreign: [] });
+  });
+
+  it('takes no words of CodeV\'s for a paste, and leaves a paste around them one', () => {
+    const s = createWrittenStore();
+    const paths = `Image: /a/${'x'.repeat(250)}.png Image: /b/${'y'.repeat(250)}.png `;
+    s.note('a', 'see ');
+    s.own('a', 'see ', `see ${paths}`);
+    s.note('a', `see ${paths}`, 'insertText');
+    expect(s.foreignIn('a', `see ${paths}`)).toEqual([]);
+    // Nothing is known about another text.
+    s.own('a', 'other', `other ${paths}`);
+    expect(s.foreignIn('a', `other ${paths}`)).toBeUndefined();
+    s.note('b', LOG);
+    s.own('b', LOG, `${LOG.slice(0, 5)}${paths}${LOG.slice(5)}`);
+    expect(s.foreignIn('b', `${LOG.slice(0, 5)}${paths}${LOG.slice(5)}`)).toEqual([[0, LOG.length + paths.length]]);
   });
 
   it('CodeV\'s own insertion is known before the box reports it', () => {
