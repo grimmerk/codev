@@ -13,6 +13,7 @@ Status: implemented as a CLI (`codev session send`, `codev session threads`, and
 - [7. Codex → Claude and the Codex sandbox](#7-codex--claude-and-the-codex-sandbox)
 - [7b. The codev MCP server for Codex](#7b-the-codev-mcp-server-for-codex)
   - [7c. Claude's notes for a Codex thread (opt-in)](#7c-claudes-notes-for-a-codex-thread-opt-in)
+  - [7d. A footer for the Codex window (opt-in)](#7d-a-footer-for-the-codex-window-opt-in)
 - [8. The envelope](#8-the-envelope)
 - [9. Which Codex account](#9-which-codex-account)
 - [10. Limits and out of scope](#10-limits-and-out-of-scope)
@@ -253,6 +254,26 @@ approval_mode = "approve"
 | The option is a variable in the command (`CODEV_CLAUDE_NOTES=1`), not an argument | An older CodeV refuses an unknown argument and would leave the thread without tools |
 
 Whether a model acts on one such line has not been measured.
+
+### 7d. A footer for the Codex window (opt-in)
+
+`codev account codex mcp install <label> --footer` lets the same server draw the footer of a Codex window. In a new window, `/statusline` → **Choose a status line provider** → **CodeV**. Nothing is chosen for the user, and CodeV writes nothing into `[tui]`.
+
+```
+ work   invoice parser  019b7d6d  shop
+ gpt-x high  context 20k (10%)  5h 83% → 14:20  week 61% → Sat 09:00
+```
+
+**How it works.** Codex offers this since 0.178 (its own guide: `codex-rs/skills/src/assets/samples/create-statusline/SKILL.md`). A tool with an entry `{"type": "statusline", "resourceUri": …}` can be chosen, and Codex then reads that resource about once a second, sending a snapshot of the thread with it: name, model, context, the account's limits. So the footer needs no process of its own and asks nobody. The entry sits on `whoami`; a tool of its own would only cost the model attention.
+
+| Rule | Why |
+|---|---|
+| Limits in yellow from 80%, red when reached, gone after their reset | An account can also have no limits at all: then none are shown |
+| Codex's own percentage of the context beside the tokens | It is not tokens divided by the window (Codex leaves out what every thread needs), so it is not computed here |
+| The limits also go into the usage folder that `usage-reading.ts` reads, as `codex<home>.json`, with the Codex home as `configDir` | Codex accounts then appear where Claude's do: the line above the Sessions list |
+| That file is written only when a figure is news, with the time it was **first** seen | Every open window sends its snapshot each second, an idle one with old numbers. Within one window use only grows, so the higher figure is the newer; a later reset is a newer window |
+
+Tried with codex-cli 0.180 in a throwaway home without a login; the limits came from a small program between Codex and the server, since such a home has none.
 
 ## 8. The envelope
 

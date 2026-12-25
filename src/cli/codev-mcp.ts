@@ -23,6 +23,7 @@
  * has the thread loaded.
  */
 
+import { FOOTER_META, FOOTER_STATE_KEY, FOOTER_URI, FooterState, footerTree } from './codex-footer';
 import type { CodexHome, CodexThread } from './session-send';
 import { codexAddress } from './session-send';
 
@@ -200,6 +201,8 @@ export interface McpDeps {
   env: Record<string, string | undefined>;
   /** Claude's notes on the thread's repository, `~` for the home folder; null: none, or not switched on. */
   claudeNotes?: () => string | null;
+  /** Set when this server draws the footer (codex-footer.ts); it sees each snapshot. */
+  footer?: (state: FooterState) => void;
   log?: (line: string) => void;
 }
 
@@ -420,7 +423,7 @@ export const handleMessage = async (msg: unknown, deps: McpDeps): Promise<Json |
         const asked = str(params.protocolVersion);
         return ok({
           protocolVersion: asked && SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0],
-          capabilities: { tools: { listChanged: false } },
+          capabilities: { tools: { listChanged: false }, ...(deps.footer ? { resources: {} } : {}) },
           serverInfo: { name: 'codev', title: 'CodeV', version: deps.version },
           instructions: mcpInstructions(notesOf(deps)),
         });
@@ -428,24 +431,54 @@ export const handleMessage = async (msg: unknown, deps: McpDeps): Promise<Json |
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: MCP_TOOLS });
+        return ok({ tools: toolsOf(deps) });
+      case 'resources/list':
+        if (!deps.footer) break;
+        return ok({ resources: [{ name: 'footer', uri: FOOTER_URI, mimeType: 'application/json' }] });
+      case 'resources/templates/list':
+        if (!deps.footer) break;
+        return ok({ resourceTemplates: [] });
+      case 'resources/read':
+        if (!deps.footer) break;
+        return params.uri === FOOTER_URI ? ok(footerResource(params, deps)) : rpcError(id, -32602, 'Unknown resource');
       case 'tools/call': {
         const name = str(params.name);
         if (!name) return rpcError(id, -32602, 'tools/call needs a tool name');
         const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Json;
         return ok(await callTool(name, args, params._meta, deps));
       }
-      default:
-        // Includes `server/discover`, which codex 0.178 sends before
-        // `initialize`; it goes on to initialize without it.
-        return rpcError(id, -32601, `Method not found: ${String(m.method)}`);
     }
+    // Includes `server/discover`, which codex 0.178 sends before
+    // `initialize`; it goes on to initialize without it.
+    return rpcError(id, -32601, `Method not found: ${String(m.method)}`);
   } catch (e) {
     deps.log?.(`${String(m.method)} failed: ${(e as Error).stack || e}`);
     return m.method === 'tools/call'
       ? ok(textResult(`codev: ${(e as Error).message}`, true))
       : rpcError(id, -32603, (e as Error).message);
   }
+};
+
+/**
+ * With the footer on, `whoami` carries it: one tool more would only cost the
+ * model attention. Its title is what `/statusline` lists.
+ */
+const toolsOf = (deps: McpDeps): readonly object[] =>
+  deps.footer
+    ? MCP_TOOLS.map((t) => (t.name === 'whoami' ? { ...t, title: 'CodeV: account, thread, model, context, limits', _meta: FOOTER_META } : t))
+    : MCP_TOOLS;
+
+/** The footer for the thread whose snapshot comes with the request. */
+const footerResource = (params: Json, deps: McpDeps): Json => {
+  const meta = (params._meta && typeof params._meta === 'object' ? params._meta : {}) as Json;
+  const state = (meta[FOOTER_STATE_KEY] && typeof meta[FOOTER_STATE_KEY] === 'object' ? meta[FOOTER_STATE_KEY] : {}) as FooterState;
+  try {
+    deps.footer?.(state);
+  } catch (e) {
+    deps.log?.(`footer: ${(e as Error).message}`);
+  }
+  const account = homeFromEnv(deps)?.label ?? 'codex';
+  return { contents: [{ uri: FOOTER_URI, mimeType: 'application/json', text: JSON.stringify(footerTree(state, account, Date.now())) }] };
 };
 
 /** The longest request line accepted (a message to send is text; 4 MiB is far above any). */

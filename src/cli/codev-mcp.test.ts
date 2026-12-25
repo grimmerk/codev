@@ -157,6 +157,39 @@ describe('what Codex shows of the instructions: the first line, 250 characters',
   });
 });
 
+describe('the footer', () => {
+  const ask = (method: string, over: Partial<McpDeps>, params: Record<string, unknown> = {}) =>
+    handleMessage({ jsonrpc: '2.0', id: 1, method, params }, deps(over)) as Promise<any>;
+  const on = { footer: () => undefined, env: { CODEV_CODEX_HOME: '/h/work' } };
+
+  it('off: no resources, and no entry for /statusline', async () => {
+    expect((await ask('initialize', {})).result.capabilities).toEqual({ tools: { listChanged: false } });
+    expect(JSON.stringify((await ask('tools/list', {})).result)).not.toContain('statusline');
+    expect((await ask('resources/read', {}, { uri: 'ui://codev/footer' })).error.code).toBe(-32601);
+  });
+
+  it('on: the same four tools, one of them with the entry, and the footer of the thread in the request', async () => {
+    expect((await ask('initialize', on)).result.capabilities.resources).toEqual({});
+    const { tools } = (await ask('tools/list', on)).result;
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(['send', 'sessions', 'threads', 'whoami']);
+    expect(tools.filter((t: { _meta?: unknown }) => t._meta)).toEqual([
+      expect.objectContaining({ name: 'whoami', _meta: { 'openai/ui': { entrypoints: [{ type: 'statusline', resourceUri: 'ui://codev/footer' }] } } }),
+    ]);
+    const state = { thread: { id: ID_A, name: 'invoice parser' } };
+    const { contents } = (await ask('resources/read', on, { uri: 'ui://codev/footer', _meta: { 'com.openai/codex-statusline-state': state } })).result;
+    expect(contents).toHaveLength(1);
+    expect(contents[0]).toMatchObject({ uri: 'ui://codev/footer', mimeType: 'application/json' });
+    expect(contents[0].text).toContain('invoice parser');
+    expect(contents[0].text).toContain('"work"');
+    expect((await ask('resources/read', on, { uri: 'ui://other' })).error.code).toBe(-32602);
+  });
+
+  it('limits that cannot be kept do not take the footer away; a snapshot without anything gives one too', async () => {
+    const broken = { ...on, footer: () => { throw new Error('disk full'); } };
+    expect((await ask('resources/read', broken, { uri: 'ui://codev/footer' })).result.contents[0].text).toContain('"work"');
+  });
+});
+
 describe('who is calling', () => {
   it('reads the thread from Codex’s _meta (turn metadata first), JSON string or object', () => {
     expect(threadIdFromMeta(codexMeta(ID_A))).toBe(ID_A);

@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { CLAUDE_NOTES_VAR } from './codex-claude-notes';
+import { FOOTER_VAR } from './codex-footer';
 
 export const SERVER_NAME = 'codev';
 
@@ -344,6 +345,8 @@ export interface CodexMcpStatus {
   approvedTools: string[];
   /** The thread is told where Claude's notes on its repository are. */
   claudeNotes: boolean;
+  /** The server offers a footer for `/statusline`. */
+  footer: boolean;
   /** The Codex home our table names; null: none. Another one than the file's own: a copied config.toml. */
   servesHome: string | null;
   /** `enabled = false` in our table. */
@@ -377,6 +380,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
     oldForm: false,
     approvedTools: [],
     claudeNotes: false,
+    footer: false,
     servesHome: null,
     disabled: false,
     foreign: scan.foreign,
@@ -395,6 +399,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
         if (key[0] === 'args') {
           st.args = parseStringArray(value);
           st.claudeNotes = st.args.includes(`${CLAUDE_NOTES_VAR}=1`);
+          st.footer = st.args.includes(`${FOOTER_VAR}=1`);
           st.servesHome = st.args.find((a) => a.startsWith('CODEV_CODEX_HOME='))?.slice('CODEV_CODEX_HOME='.length) ?? null;
         }
         if (key[0] === 'env' && value.includes(RUN_AS_NODE)) st.oldForm = true;
@@ -548,6 +553,8 @@ export const codevMcpSpec = (o: {
   approve: boolean;
   /** Point threads at Claude's notes on their repository (codex-claude-notes.ts). */
   claudeNotes?: boolean;
+  /** Offer a footer (codex-footer.ts). */
+  footer?: boolean;
 }): McpServerSpec | null => {
   const approvedTools = o.approve ? [...DEFAULT_APPROVED_TOOLS] : [];
   const withEnv = (asNode: boolean, words: string[]): McpServerSpec => ({
@@ -556,6 +563,7 @@ export const codevMcpSpec = (o: {
       ...(asNode ? [`${RUN_AS_NODE}=1`] : []),
       `CODEV_CODEX_HOME=${o.home}`,
       ...(o.claudeNotes ? [`${CLAUDE_NOTES_VAR}=1`] : []),
+      ...(o.footer ? [`${FOOTER_VAR}=1`] : []),
       ...words,
     ],
     approvedTools,
