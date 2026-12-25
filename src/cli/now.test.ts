@@ -184,6 +184,10 @@ describe('renderNow', () => {
     expect(lines.join('\n')).toContain('▸ Shall I publish it?');
     expect(lines.join('\n')).toMatch(/PULL REQUESTS 30 open[\s\S]*\+ \d+ more/);
   });
+  it('says of a Codex thread whose state is not known that it is not known', () => {
+    const out = renderNow(composeNow(inputs({ sessions: [session('t', { agent: 'codex', live: null, status: null, facts: null })] })));
+    expect(out.find((l) => l.includes('codex'))).toContain('not known whether it still runs');
+  });
   it('lists the pull requests with news or trouble, news first, and only counts the rest', () => {
     const merged = { state: 'merged' as const, mergedAt: NOW - HOUR };
     const out = renderNow(composeNow(inputs({
