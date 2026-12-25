@@ -63,6 +63,22 @@ describe('createLoadReader', () => {
     const { read } = setup([[...LISTING, ps(5000, 42), ps(9000, 7)], [...LATER, ps(5150, 42), ps(9999, 7)]], { pid: 42 });
     expect((await read()).newPerSecond).toBe(100);
     expect((await setup([LISTING, LATER]).read()).newPerSecond).toBeNull();
+    // A `ps` gets its number when it starts, however long it then takes.
+    let clock = 0;
+    const slow = [2000, 300];
+    const listings = [[...LISTING, ps(5000, 42)], [...LATER, ps(5350, 42)]];
+    const uneven = setup([], {
+      pid: 42,
+      clock: () => clock,
+      wait: async (ms) => { clock += ms; },
+      ps: async (args) => {
+        if (args[0] !== '-axo') return '';
+        clock += slow.shift() ?? 0;
+        return (listings.shift() ?? []).join('\n');
+      },
+    });
+    // The second began 2,000 + 500 ms after the first: 1,500 from the middle of one to the next.
+    expect((await uneven.read()).newPerSecond).toBe(140);
   });
 
   it('small helpers cost no question of their own', async () => {
