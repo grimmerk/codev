@@ -235,7 +235,7 @@ describe('accounts.sh — the Codex section', () => {
       fs.writeFileSync(
         path.join(bin, 'codex'),
         // One [..] per argument, so a split or joined argument shows.
-        '#!/bin/sh\nprintf "home=%s args=" "${CODEX_HOME:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
+        '#!/bin/bash\nprintf "home=%s args=" "${CODEX_HOME:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
         { mode: 0o755 },
       );
       const file = path.join(dir, 'accounts.sh');
@@ -524,7 +524,7 @@ describe('the generated claude launchers choose the Codex account (real shells)'
     fs.writeFileSync(
       path.join(bin, 'claude'),
       // One [..] per argument, so a split or joined argument shows.
-      '#!/bin/sh\nprintf "codex=%s config=%s args=" "${CODEX_HOME:-unset}" "${CLAUDE_CONFIG_DIR:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
+      '#!/bin/bash\nprintf "codex=%s config=%s args=" "${CODEX_HOME:-unset}" "${CLAUDE_CONFIG_DIR:-unset}"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n',
       { mode: 0o755 },
     );
     const file = path.join(dir, 'accounts.sh');
@@ -643,6 +643,23 @@ describe('the generated claude launchers choose the Codex account (real shells)'
     execFileSync('git', ['-C', d2, 'remote', 'add', 'zz', 'git@github.com:acme/x.git']);
     for (const shell of ['zsh', 'bash']) {
       expect(t.run(shell, d2, '_codev_codex_org_home')).toBe('/Users/someone/.codex\n');
+    }
+  });
+
+  it('an address with a broken byte does not hide the enforced rule of a later remote', { timeout: 60_000 }, () => {
+    const r = reg();
+    r.codexEnforcedOrgs = ['acme'];
+    const { repo, run } = setup(r);
+    const d = repo('https://github.com/someone/x');
+    const config = path.join(d, '.git', 'config');
+    const remotes = Buffer.concat([
+      Buffer.from('[remote "bad"]\n\turl = https://example.com/'),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('/x\n[remote "later"]\n\turl = git@github.com:Acme/x.git\n'),
+    ] as unknown as Uint8Array[]);
+    fs.appendFileSync(config, remotes as unknown as Uint8Array);
+    for (const shell of ['zsh', 'bash']) {
+      expect(run(shell, d, '_codev_codex_org_home', { LC_ALL: 'en_US.UTF-8' })).toBe('/Users/someone/.codex-work\n');
     }
   });
 

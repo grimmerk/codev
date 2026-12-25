@@ -84,7 +84,7 @@ describe('loadProjectBranches', () => {
   it('a git that does not answer leaves the branch as it was read before', async () => {
     const bin = path.join(root, 'bin');
     fs.mkdirSync(bin);
-    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
     const saved = process.env.PATH;
     process.env.PATH = bin;
     try {

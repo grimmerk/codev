@@ -23,7 +23,7 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 
 import { answerOf, patience } from './cli/patience';
-import { SHELL } from './cli/shell-line';
+import { SHELL, shellEnv } from './cli/shell-line';
 
 export const ASSISTANT_MARKER = '"type":"assistant"';
 /** How many lines from the end `tail -n` looked at. */
@@ -110,7 +110,7 @@ const viaPipeline = (file: string): Promise<string | null> =>
     execFile(
       SHELL,
       ['-c', `tail -n ${TAIL_LINES} "$1" | grep '${ASSISTANT_MARKER}' | tail -1`, 'sh', file],
-      { encoding: 'utf-8', timeout: patience(5000), maxBuffer: 10 * 1024 * 1024 },
+      { encoding: 'utf-8', timeout: patience(5000), maxBuffer: 10 * 1024 * 1024, env: shellEnv() },
       (err, stdout) => resolve(answerOf(err, stdout)),
     );
   });

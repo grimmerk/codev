@@ -515,7 +515,7 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('  local _u');
     L.push(
       // GIT_DIR and friends would point git at another repository.
-      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | awk '{print $2}'; } | tr '[:upper:]' '[:lower:]' |",
+      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | LC_ALL=C awk '{print $2}'; } | LC_ALL=C tr '[:upper:]' '[:lower:]' |",
     );
     L.push('  while IFS= read -r _u; do');
     L.push('    case "$_u" in');
@@ -538,18 +538,19 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('}');
     L.push('_codev_codex_org_home() {');
     // By the shell itself: a `claude` on a busy Mac waits for every program here.
-    L.push('  local _m _h _e= _o=');
-    L.push('  _m=$(_codev_codex_org_matches)');
-    L.push('  while IFS= read -r _h; do');
-    L.push('    case "$_h" in');
-    L.push('      E:*) [ -n "$_e" ] || _e="${_h#E:}" ;;');
-    L.push('      O:*) [ -n "$_o" ] || _o="${_h#O:}" ;;');
-    L.push('    esac');
-    L.push('  done <<CODEV_EOF');
-    L.push('$_m');
-    L.push('CODEV_EOF');
-    L.push('  _h="${_e:-$_o}"');
-    L.push('  [ -n "$_h" ] && echo "$_h"');
+    // A pipe and no here-document, which needs a file in the temp folder: where
+    // none can be written, an enforced rule would be skipped without a word.
+    L.push('  _codev_codex_org_matches | {');
+    L.push('    local _h _e= _o=');
+    L.push('    while IFS= read -r _h; do');
+    L.push('      case "$_h" in');
+    L.push('        E:*) [ -n "$_e" ] || _e="${_h#E:}" ;;');
+    L.push('        O:*) [ -n "$_o" ] || _o="${_h#O:}" ;;');
+    L.push('      esac');
+    L.push('    done');
+    L.push('    _h="${_e:-$_o}"');
+    L.push('    [ -z "$_h" ] || echo "$_h"');
+    L.push('  }');
     L.push('  return 0');
     L.push('}');
   }

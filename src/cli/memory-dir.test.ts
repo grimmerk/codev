@@ -74,7 +74,7 @@ describe('memoryProjectRoot', () => {
   it('needs no git for it: one that hangs or is broken moves no memory and holds up no launch', () => {
     const bin = path.join(base, 'bin');
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
     const saved = process.env.PATH;
     process.env.PATH = bin;
     try {

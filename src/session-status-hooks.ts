@@ -901,9 +901,11 @@ export const scanInitialStatuses = async (
 
     // Walk backwards to find last assistant message
     let status: SessionStatus = 'working';
+    let understood = false;
     for (let i = lines.length - 1; i >= 0; i--) {
       try {
         const entry = JSON.parse(lines[i]);
+        understood = true;
 
         // Check for pending AskUserQuestion
         if (entry.type === 'assistant' && entry.message?.content) {
@@ -940,7 +942,8 @@ export const scanInitialStatuses = async (
       } catch {}
     }
 
-    statuses.set(session.sessionId, status);
+    // Only the end of one huge record: that says nothing about the session.
+    if (understood) statuses.set(session.sessionId, status);
   }));
 
   const elapsed = Date.now() - startTime;

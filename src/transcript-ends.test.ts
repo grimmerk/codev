@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { SHELL } from './cli/shell-line';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 
 let dir: string;
@@ -70,7 +71,7 @@ describe('the ends of a transcript, and how many lines hold a word', () => {
       tail -n 100 "$f" | tail -c 9000 > "$f.tail"
       grep -c '${WORD}' "$f" > "$f.count"
     done; true`;
-    execFileSync('/bin/sh', ['-c', line, 'sh', ...files]);
+    execFileSync(SHELL, ['-c', line, 'sh', ...files]);
     for (const f of files) {
       const said = (what: string) => fs.readFileSync(`${f}.${what}`, 'utf-8');
       expect(await firstLines(f, 20, 9000)).toBe(said('head'));
@@ -91,6 +92,12 @@ describe('the ends of a transcript, and how many lines hold a word', () => {
   });
 });
 
+it('what is no file gives no answer, instead of a wait without end', async () => {
+  execFileSync('/usr/bin/mkfifo', [file]);
+  await expect(firstLines(file, 20, 100)).rejects.toThrow('not a file');
+  await expect(lastLines(dir, 20, 100)).rejects.toThrow('not a file');
+}, 60_000);
+
 describe('createLineCounter: a file that grows', () => {
   it('counts what is added, wherever the pieces were cut', async () => {
     const data = transcript(12).subarray(0, 60_000);
@@ -107,11 +114,23 @@ describe('createLineCounter: a file that grows', () => {
 
   it('reads only what is new', async () => {
     const count = createLineCounter(WORD);
-    fs.writeFileSync(file, `${WORD}\n${WORD}\n`);
+    const end = `${'end '.repeat(60)}\n`;
+    fs.writeFileSync(file, `${WORD}\n${WORD}\n${end}`);
     expect(await count(file)).toBe(2);
-    // Changed in place, which no transcript is: the old part is not read again.
-    fs.writeFileSync(file, `${'-'.repeat(WORD.length)}\n${'-'.repeat(WORD.length)}\n${WORD}\n`);
+    // Changed far before its end, which no transcript is: that part is not read again.
+    const other = '-'.repeat(WORD.length);
+    fs.writeFileSync(file, `${other}\n${other}\n${end}${WORD}\n`);
     expect(await count(file)).toBe(3);
+  });
+
+  it('begins again when the last lines were taken back and others written', async () => {
+    const count = createLineCounter(WORD);
+    const record = (id: number) => `{${WORD},"id":"${id}"}\n`;
+    fs.writeFileSync(file, record(1) + record(2) + record(3));
+    expect(await count(file)).toBe(3);
+    fs.truncateSync(file, record(1).length);
+    fs.appendFileSync(file, `{"id":"no word, and long enough to pass the old end of the file"}\n${record(4)}`);
+    expect(await count(file)).toBe(2);
   });
 
   it('begins again for a file that was replaced, or got shorter', async () => {

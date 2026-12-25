@@ -13,8 +13,12 @@
  */
 import * as fs from 'fs';
 
+import { patience } from './cli/patience';
+
 const CHUNK_BYTES = 64 * 1024;
 const NEWLINE = 10;
+/** A record ends in a time or an id, so its last bytes tell it from another. */
+const MARK_BYTES = 200;
 
 /** `length` bytes from `position`; fewer only at the end of the file. */
 const readAt = async (
@@ -37,17 +41,36 @@ const readAt = async (
   return buffer.subarray(0, filled);
 };
 
-const withFile = async <T>(
+/** A drive that is gone may never answer, and whoever waits for a look waits for this. */
+const LIMIT_MS = 10_000;
+
+const inTime = <T>(work: Promise<T>, path: string): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const limit = setTimeout(
+      () => reject(new Error(`no answer in time: ${path}`)),
+      patience(LIMIT_MS),
+    );
+    work.then(resolve, reject).finally(() => clearTimeout(limit));
+  });
+
+const withFile = <T>(
   path: string,
   read: (file: fs.promises.FileHandle) => Promise<T>,
-): Promise<T> => {
-  const file = await fs.promises.open(path, 'r');
-  try {
-    return await read(file);
-  } finally {
-    await file.close();
-  }
-};
+): Promise<T> =>
+  inTime(
+    (async () => {
+      // To open a named pipe is to wait for somebody who writes into it.
+      if (!(await fs.promises.stat(path)).isFile())
+        throw new Error(`not a file: ${path}`);
+      const file = await fs.promises.open(path, 'r');
+      try {
+        return await read(file);
+      } finally {
+        await file.close();
+      }
+    })(),
+    path,
+  );
 
 const textOf = (parts: Buffer[]): string =>
   Buffer.concat(parts as unknown as Uint8Array[]).toString('utf-8');
@@ -123,12 +146,15 @@ interface Count {
   counted: boolean;
   /** The end of what was read, which may hold the beginning of the word. */
   rest: Buffer;
+  /** The last bytes before `at`: still there when the file was only added to. */
+  mark: Buffer;
 }
 
 /**
  * `grep -c <word>`: how many lines hold the word. Transcripts only grow, so
  * the count of a file is kept and only what was added is read the next time;
- * a file that was replaced or got shorter is counted again.
+ * a file that was replaced, got shorter, or no longer has its old end where
+ * it was, is counted again.
  */
 export const createLineCounter = (word: string) => {
   const needle = Buffer.from(word) as unknown as Uint8Array;
@@ -141,10 +167,17 @@ export const createLineCounter = (word: string) => {
         before &&
         before.dev === dev &&
         before.ino === ino &&
-        before.at <= size;
+        before.at <= size &&
+        before.mark.equals(
+          (await readAt(
+            file,
+            before.mark.length,
+            before.at - before.mark.length,
+          )) as unknown as Uint8Array,
+        );
       const count: Count = goesOn
         ? { ...before }
-        : { dev, ino, at: 0, lines: 0, counted: false, rest: Buffer.alloc(0) };
+        : { dev, ino, at: 0, lines: 0, counted: false, rest: Buffer.alloc(0), mark: Buffer.alloc(0) };
       while (count.at < size) {
         const chunk = await readAt(
           file,
@@ -180,6 +213,8 @@ export const createLineCounter = (word: string) => {
               )) as unknown as Uint8Array,
         );
       }
+      const length = Math.min(MARK_BYTES, count.at);
+      count.mark = await readAt(file, length, count.at - length);
       kept.set(path, count);
       return count.lines;
     });

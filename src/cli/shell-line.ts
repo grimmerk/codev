@@ -15,6 +15,13 @@ import * as fs from 'fs';
 
 export const SHELL = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
 
+/** The environment for it: bash reads the file BASH_ENV names first, and what that prints would stand before the answer. `sh` does not. */
+export const shellEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
+  const rest = { ...env };
+  delete rest.BASH_ENV;
+  return rest;
+};
+
 type Done = (error: ExecException | null, stdout: string, stderr: string) => void;
 
 /** `child_process.exec`, in `SHELL`. */
@@ -22,5 +29,5 @@ export const execLine = (line: string, options?: (ExecOptions & { encoding?: 'ut
   const [given, callback] = typeof options === 'function' ? [{}, options] : [options ?? {}, done];
   // Looked up at the call, as its callers did: tests put their own `exec` there.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  return require('child_process').exec(line, { shell: SHELL, ...given }, callback);
+  return require('child_process').exec(line, { shell: SHELL, ...given, env: shellEnv(given.env) }, callback);
 };

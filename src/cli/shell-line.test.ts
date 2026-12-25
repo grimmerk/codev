@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -20,6 +21,12 @@ describe('execLine', () => {
       execLine('echo "$ONLY"; exit 3', { env: { ONLY: 'this' }, encoding: 'utf-8' }, (e, said) => done([e?.code, said])),
     );
     expect([code, out]).toEqual([3, 'this\n']);
+    // bash would read this file first, and its words would stand before the answer.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codev-shell-'));
+    fs.writeFileSync(path.join(dir, 'env'), 'echo from BASH_ENV\n');
+    const alone = await new Promise((done) => execLine('echo answer', { env: { BASH_ENV: path.join(dir, 'env') } }, (_e, said) => done(said)));
+    fs.rmSync(dir, { recursive: true });
+    expect(alone).toBe('answer\n');
   }, 60_000);
 });
 
@@ -29,8 +36,10 @@ describe('every command line', () => {
       /\bexecSync\(/, // always a shell; use execFileSync
       /\{[^{}]*\bexec\b[^{}]*\}\s*=\s*require\('child_process'\)/,
       /import\s*\{[^{}]*\bexec\b[^{}]*\}\s*from\s*'child_process'/,
+      /child_process'\)\.exec\(/,
+      /promisify\(\s*exec\s*\)/,
       /shell:\s*true/,
-      /'\/bin\/sh'/,
+      /['"`]\/bin\/sh['"`]/,
       /#!\/bin\/sh/,
     ];
     const found = sources

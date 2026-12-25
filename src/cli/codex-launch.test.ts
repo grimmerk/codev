@@ -62,7 +62,7 @@ describe('gitRemotes', () => {
 
   it('a git that does not answer, or fails inside a repository, is not "no remotes"', () => {
     const bin = tmp();
-    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
     const inside = tmp();
     fs.mkdirSync(path.join(inside, '.git', 'objects'), { recursive: true });
     fs.writeFileSync(path.join(inside, '.git', 'HEAD'), 'ref: refs/heads/main\n');

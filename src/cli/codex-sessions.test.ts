@@ -160,7 +160,7 @@ describe('the thread table', () => {
     const db = path.join(home.home, 'state_1.sqlite');
     const bin = path.join(home.home, 'fake-sqlite3');
     fs.writeFileSync(db, 'x');
-    fs.writeFileSync(bin, `#!/bin/sh\ncase "$*" in *immutable*) echo x > '${db}-wal'; echo '[{"n":1}]';; *) echo '[{"n":2}]';; esac\n`, { mode: 0o755 });
+    fs.writeFileSync(bin, `#!/bin/bash\ncase "$*" in *immutable*) echo x > '${db}-wal'; echo '[{"n":1}]';; *) echo '[{"n":2}]';; esac\n`, { mode: 0o755 });
     expect(await queryReadOnly(db, 'q', bin)).toEqual([{ n: 2 }]);
   });
 
@@ -276,7 +276,7 @@ describe('what was said', () => {
 describe('a Codex server of our own', () => {
   const script = (body: string) => {
     const f = path.join(home.home, 'codex');
-    fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(f, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
     return f;
   };
 
