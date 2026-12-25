@@ -336,7 +336,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
         {/* Rows folded under a project header count as listed (#153
             folds are a view, not a filter), and the fold is named. */}
         {room.active
-          ? `${displayedSessions.length} running`
+          ? `${displayedSessions.length} in the room`
           : waitingView.active
           ? `${displayedSessions.length} listed`
           : listViewActive && viewingList

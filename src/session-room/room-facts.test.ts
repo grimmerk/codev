@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WaitingItem } from '../waiting-view/waiting-view';
-import { DONE_MS, headline, itemFor, poseOf, PoseFacts, span, standOf } from './room-facts';
+import { allQuiet, DONE_MS, headline, itemFor, poseOf, PoseFacts, PoseResult, span, standOf } from './room-facts';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
 const MIN = 60_000;
@@ -77,6 +77,25 @@ describe('poseOf: the pose is true', () => {
     expect(pose({ item: item('question', 5, 'Shall I?', true) })).toBe('done');
   });
 
+  it('a turn that has just ended goes from typing to the mug, before the registration is read again', () => {
+    const before = { ...own('busy', 5), readAt: NOW - 4000 };
+    expect(is({ dot: 'idle', dotAt: NOW - 2000, own: before })).toMatchObject({ pose: 'done', words: 'its turn ended less than a minute ago' });
+    // But not when the dot only guesses.
+    expect(pose({ dot: 'idle', dotAt: NOW - 2000, dotGuessed: true, own: before })).toBe('reading');
+  });
+
+  it('closing a dialog ends no turn: the time of the hook’s own `idle` counts', () => {
+    expect(is({ dotAt: NOW - 180 * MIN, own: own('idle', 1) })).toMatchObject({ pose: 'asleep', words: 'idle for 3 h' });
+    // An entry that a scan wrote later than that says nothing about the turn.
+    expect(is({ dotAt: NOW - MIN, own: own('idle', 12) })).toMatchObject({ pose: 'done', words: 'its turn ended 12 min ago' });
+  });
+
+  it('a question nobody answered for more than two days keeps no paw up, and can still be read', () => {
+    const days = (n: number) => is({ dotAt: 0, own: own('idle', n * 1440, 99999), item: item('question', n * 1440) });
+    expect(days(1.9).pose).toBe('hand-up');
+    expect(days(3)).toMatchObject({ pose: 'asleep', words: 'asked 3 days ago, and nothing since', ask: 'Shall I open the pull request?' });
+  });
+
   it('claims nothing where nothing is certain', () => {
     expect(hookOnly(undefined, 0)).toBe('reading');
     expect(pose({ item: item('unsure', 5) })).toBe('reading');
@@ -106,10 +125,15 @@ describe('words', () => {
   });
 
   it('those that need the user come first; that nobody does is said only when it was looked for', () => {
-    expect(headline(['asleep', 'hand-up', 'typing', 'typing'], true)).toBe('1 needs you · 2 working · 1 idle');
-    expect(headline(['stopped'], true)).toBe('nobody needs you · 1 at a limit');
-    expect(headline(['stopped'], false)).toBe('1 at a limit');
-    expect(headline(['hand-up'], false)).toBe('1 needs you');
+    const line = (poses: PoseResult['pose'][], looked: boolean, more: PoseResult[] = []) => headline([...poses.map((pose) => ({ pose, words: '', since: 0 })), ...more], looked);
+    expect(line(['asleep', 'hand-up', 'typing', 'typing'], true)).toBe('1 needs you · 2 working · 1 idle');
+    expect(line(['stopped'], true)).toBe('nobody needs you · 1 at a limit');
+    expect(line(['stopped'], false)).toBe('1 at a limit');
+    expect(line(['hand-up'], false)).toBe('1 needs you');
+    // Claude Code says that it needs the user, and CodeV cannot see for what.
+    const unsure = is({ item: item('unsure', 5) });
+    expect(line(['asleep'], true, [unsure])).toBe('1 may need you · 1 idle');
+    expect(allQuiet([unsure], true)).toBe(false);
   });
 
   it('places: a raised hand at the desk, a usage limit at the hatch', () => {

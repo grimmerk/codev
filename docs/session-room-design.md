@@ -18,7 +18,7 @@ One look answers "who needs me?", without reading a row. The list answers more q
 
 | Rule | How |
 | --- | --- |
-| It never comes by itself | `>` *The room*, or a chip beside the search box that Settings → Sessions → **The room** turns on (off by default). It is not remembered across a restart |
+| It never comes by itself | `>` *Room*, or a chip beside the search box that Settings → Sessions → **The room** turns on (off by default). It is not remembered across a restart |
 | It never takes the keys | The search box keeps the focus; the room has nothing that can be focused |
 | It is true | A pose claims no more than is known (§ 2) |
 | It costs nothing unseen | No timer while it is closed or its window is hidden; a still picture while another window is in front (§ 5) |

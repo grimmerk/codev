@@ -67,7 +67,7 @@ import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-vi
 import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { onlyRunning, personKey, roomPeople, stoppedButAsking } from './session-room/room-people';
 import { SessionRoom } from './session-room/SessionRoom';
-import { stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
+import { awaitsRead, stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -737,12 +737,12 @@ function SwitcherApp() {
     otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting'].filter(Boolean),
   });
   registered.wanted.current = room.active;
+  registered.awaited.current = room.active && awaitsRead(statusEntries, registered.last.current.names, registered.last.current.at);
   const switchRoom = (open: boolean) => () => {
     if (open) {
       // The scopes above the live one would hide it.
       waitingView.leave();
       setViewingListId(null);
-      refreshLiveReport();
       room.show();
     } else room.leave();
     resetSelection();
@@ -797,7 +797,7 @@ function SwitcherApp() {
   // Who is in the room and what each one does, from the same facts as the rows.
   // Codex threads from all of them: a search leaves some out of the rows.
   const roomFacts = {
-    titles: { ...customTitles, ...Object.fromEntries(codexCounted.map((s) => [s.sessionId, (s.__codex as CodexRowData).title])) },
+    titles: { ...Object.fromEntries(room.items.map((i) => [i.session.sessionId, i.session.title])), ...customTitles, ...Object.fromEntries(codexCounted.map((s) => [s.sessionId, (s.__codex as CodexRowData).title])) },
     statuses: { ...sessionStatuses, ...codexStatusRef.current },
     entries: statusEntries,
     registered: registered.last.current.names,
@@ -809,10 +809,10 @@ function SwitcherApp() {
   };
   /** The rows of everything that runs, whatever is searched for. */
   const loadedRows = room.active ? mergeSessionsById(allSessions, extraScopeSessions) : [];
-  const askingRows = room.active ? stoppedButAsking(room.items, loadedRows, liveBySession) : [];
+  const askingRows = room.active ? stoppedButAsking(room.items, loadedRows, liveBySession, Date.now()) : [];
   // Without a report (not read yet) the rows' own word counts.
   const running = (rows: ListViewSession[]) => (room.active && liveReport ? onlyRunning(rows, liveBySession) : rows);
-  const runningRows = mergeCodexRows(running(loadedRows), codexCounted).filter((s) => s.isActive || s.sessionId in liveBySession);
+  const runningRows = room.active ? mergeCodexRows(running(loadedRows), codexCounted).filter((s) => s.isActive || s.sessionId in liveBySession) : [];
   // ↑ ↓ go to those with a raised hand first, also when they ask in plain text.
   const raisedHands = new Set(
     roomPeople([...runningRows, ...askingRows], roomFacts, Date.now()).filter((p) => p.is.pose === 'hand-up').map((p) => p.row.sessionId),
@@ -1444,7 +1444,8 @@ function SwitcherApp() {
     sessionMarks,
     expiredSessions,
     backgroundPidOf,
-    liveOnlyActive: liveOnlyActive && !room.active,
+    liveOnlyActive,
+    roomActive: room.active,
     pinnedOnlyActive,
     isSearchingSessions,
     listViewActive,

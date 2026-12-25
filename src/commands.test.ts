@@ -528,7 +528,7 @@ describe('the room is an addition', () => {
     const taken = [...words]
       .flatMap((w) => Array.from({ length: w.length }, (_, n) => w.slice(0, n + 1)))
       .filter((q) => first(COMMANDS, q) !== first(old, q));
-    expect([...new Set(taken)].filter((q) => !'the'.startsWith(q) && !'room'.startsWith(q))).toEqual([]);
+    expect([...new Set(taken)].filter((q) => !'room'.startsWith(q))).toEqual([]);
     expect(first(COMMANDS, 'room')).toBe('sessions.room');
   });
 });

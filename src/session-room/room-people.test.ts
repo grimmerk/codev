@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import { chairOrder, daysOf, lookOf, onlyRunning, PeopleFacts, personKey, roomPeople, stoppedButAsking } from './room-people';
-import { hasNew, stopsOf } from './use-session-room';
+import { awaitsRead, hasNew, stopsOf } from './use-session-room';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
 const sec = (minutesAgo: number) => NOW / 1000 - minutesAgo * 60;
@@ -91,7 +91,8 @@ describe('who is in the room', () => {
     const job = (id: string, over: Partial<WaitingItem['session']> = {}, putAway = false): WaitingItem => ({
       ...asks(id, 'main'), putAway, session: { ...asks(id, 'main').session, live: false, background: true, ...over },
     });
-    const found = stoppedButAsking([job('old'), job('a'), job('away', {}, true), job('closed', { background: false }), job('runs', { live: true }), job('unknown')], rows, { a: live(1) });
+    const forgotten = { ...job('forgotten'), since: new Date(NOW - 3 * 86_400_000).toISOString() };
+    const found = stoppedButAsking([job('old'), job('a'), job('away', {}, true), job('closed', { background: false }), job('runs', { live: true }), job('unknown'), forgotten], rows, { a: live(1) }, NOW);
     expect(found.map((s) => s.sessionId)).toEqual(['old', 'unknown']);
     expect(found.every((s) => !s.isActive && !s.__waiting)).toBe(true);
     expect(roomPeople(found, facts({ items: [job('old')] }), NOW)[0].is.pose).toBe('hand-up');
@@ -118,6 +119,13 @@ describe('when the room looks, and when it closes', () => {
     const during = stops({ a: ['working', 5] }, { a: ['busy', 5] });
     expect(during).toEqual([]);
     expect(hasNew(during, stops({ a: ['working', 5] }, { a: ['idle', 9] }))).toBe(true);
+  });
+
+  it('the next read is drawn when a dot is newer than the last one, also when it says the same', () => {
+    const names = { a: { name: '', startedAt: 1, status: 'idle', statusAt: 1 } };
+    expect(awaitsRead({ a: { timestamp: 100 } }, names, 100_500)).toBe(true);
+    expect(awaitsRead({ a: { timestamp: 100 } }, names, 101_000)).toBe(false);
+    expect(awaitsRead({ a: {}, b: { timestamp: 999 } }, names, 100_500)).toBe(false);
   });
 
   it('one stop is one look, not one for each source', () => {

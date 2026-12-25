@@ -2,7 +2,7 @@
 import type { CodexRowData } from '../codex-rows';
 import type { SessionNames } from '../live-names';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
-import { WaitingItem, waitingRows } from '../waiting-view/waiting-view';
+import { OLD_MS, WaitingItem, waitingRows } from '../waiting-view/waiting-view';
 import { animalOf, CLOTHS, LooksStore } from './looks';
 import type { Look } from './people';
 import { hex } from './pixels';
@@ -126,9 +126,15 @@ export const stoppedButAsking = (
   items: readonly WaitingItem[],
   loaded: readonly ListViewSession[],
   liveBySession: Record<string, LiveRowInfo>,
+  now: number,
 ): ListViewSession[] =>
   waitingRows(
-    items.filter((i) => !i.putAway && i.session.live === false && i.session.background && !(i.session.sessionId in liveBySession)),
+    items.filter(
+      (i) =>
+        !i.putAway && i.session.live === false && i.session.background && !(i.session.sessionId in liveBySession) &&
+        // Forgotten jobs stay away: there may be many, and nothing of them runs.
+        !!i.since && now - Date.parse(i.since) <= OLD_MS,
+    ),
     loaded,
     () => ({ isActive: false, activePid: undefined }),
   ).map(({ __waiting: _asked, ...s }) => s as ListViewSession);

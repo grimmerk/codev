@@ -505,9 +505,9 @@ export const COMMANDS: CommandDef[] = [
   // Last: where two commands match a query as well, the older one stays first.
   {
     id: 'sessions.room',
-    title: 'The room',
+    title: 'Room',
     description: 'Your running sessions as animals in a workshop: who works, who needs you',
-    keywords: ['workshop', 'office', 'animals', 'pixel'],
+    keywords: ['workshop', 'office'],
     run: ({ actions }) => actions.showRoom(),
   },
 ];

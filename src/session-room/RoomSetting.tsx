@@ -13,7 +13,7 @@ export const RoomSetting: FC<{
     <div style={rowStyle}>
       <span
         style={labelStyle}
-        title="Your running sessions as small animals in a workshop, in place of the list. A lit lamp: it works. A raised paw at your desk: it needs you. Asleep: idle. At the closed hatch: stopped by a usage limit. It opens only when you ask for it: with this chip, or with “The room” in the command palette."
+        title="Your running sessions as small animals in a workshop, in place of the list. A lit lamp: it works. A raised paw at your desk: it needs you. Asleep: idle. At the closed hatch: stopped by a usage limit. It opens only when you ask for it: with this chip, or with “Room” in the command palette."
       >
         The room (experimental)
       </span>

@@ -38,6 +38,10 @@ export const stopsOf = (
   ...Object.entries(statuses).flatMap(([id, dot]) => (dot !== 'working' && !registered[id]?.status ? [`${id} ${dot} ${entries[id]?.timestamp ?? 0}`] : [])),
 ];
 
+/** A dot is newer than the last read of its session's registration (room-facts.ts does not use that one then). */
+export const awaitsRead = (entries: Record<string, { timestamp?: number } | undefined>, names: SessionNames, readAt: number): boolean =>
+  Object.keys(names).some((id) => (entries[id]?.timestamp ?? 0) * 1000 + 1000 > readAt && !!entries[id]?.timestamp);
+
 /** Who runs, and what each says about itself: when this is the same, nobody in the room has changed. */
 const wordsOf = (names: SessionNames): string =>
   Object.keys(names)
@@ -52,15 +56,18 @@ const wordsOf = (names: SessionNames): string =>
 export const useRegistered = () => {
   const last = useRef<{ names: SessionNames; at: number; words: string }>({ names: {}, at: 0, words: '' });
   const wanted = useRef(false);
+  /** The room drew without the last answer, because a dot was newer: the next one is drawn also when it says the same. */
+  const awaited = useRef(false);
   const [, setChanges] = useState(0);
   return {
     last,
     wanted,
+    awaited,
     onRead: (names: SessionNames, begun: number) => {
       const words = wordsOf(names);
       const changed = words !== last.current.words;
       last.current = { names, at: begun, words };
-      if (changed && wanted.current) setChanges((n) => n + 1);
+      if ((changed || awaited.current) && wanted.current) setChanges((n) => n + 1);
     },
   };
 };

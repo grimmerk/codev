@@ -7,7 +7,7 @@ import { CSSProperties, FC, MouseEvent, ReactNode, useEffect, useLayoutEffect, u
 
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { CLOTHS, LOOKS_KEY, LooksStore, readLooks, withLooks } from './looks';
-import { headline, standOf } from './room-facts';
+import { allQuiet, headline, standOf } from './room-facts';
 import { BUBBLE_CSS, layoutRoom, Place, RoomPlan, SCALES } from './room-layout';
 import { chairOrder, daysOf, lookOf, RoomPerson } from './room-people';
 import { TABLE_FRONT, TABLE_TOP } from './scene';
@@ -171,7 +171,7 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
     <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary, borderBottom: `1px solid ${LINE.default}`, whiteSpace: 'nowrap' }}>
       <span style={{ color: TEXT.primary, fontWeight: 600 }}>The room</span>
       <span data-room-headline style={{ overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: width < 560 ? 1 : 0 }}>
-        {people.length ? [headline(people.map((p) => p.is.pose), lookedAt > 0 && !error), !lookedAt && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
+        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length), !lookedAt && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
       </span>
       {trouble && (
         <span data-tip={[error, ...warnings].filter(Boolean).join('\n')} style={{ color: STATE.warn.text, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -203,7 +203,7 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, indexOf, selectedKey, pickedKey, lookedAt, error, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
+  const { people, indexOf, selectedKey, pickedKey, lookedAt, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { front, seen } = useAttention();
@@ -257,7 +257,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       days: Object.fromEntries(people.filter((p) => daysOf(p) > 0).map((p) => [p.key, daysOf(p) >= 7 ? 7 : daysOf(p) >= 3 ? 3 : 1])),
       hatchClosed: people.some((p) => p.is.pose === 'stopped'),
       // Only when it was found out: the cat says that nobody asks.
-      quiet: lookedAt > 0 && !error && !people.some((p) => p.is.pose === 'hand-up'),
+      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !error && !warnings.length),
     },
     minute,
     front,
