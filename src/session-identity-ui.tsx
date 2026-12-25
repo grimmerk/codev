@@ -1024,6 +1024,7 @@ export const useSessionIdentityUi = (opts: {
           handleRef={conversationRef}
           onToPanel={onToPanel}
           onSendTo={onSendTo}
+          notify={notify}
         />
       )}
     </>
