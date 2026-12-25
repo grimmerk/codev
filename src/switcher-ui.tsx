@@ -171,6 +171,7 @@ import {
   useRowSelection,
   useWaitingReanchor,
 } from './switcher/use-row-selection';
+import { useOrderReanchor } from './switcher/use-order-reanchor';
 import { createRowActions } from './switcher/row-actions';
 import { useCommandPalette } from './switcher/use-command-palette';
 import { useKeyboardLayers } from './switcher/use-keyboard-layers';
@@ -984,6 +985,14 @@ function SwitcherApp() {
     waitingKey: `${waitingKey}|${room.active ? whoIsHere([...runningRows, ...askingRows]) : ''}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${scopeRows?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${loadOrder?.join(',') ?? ''}`,
     searchText: sessionSearchValue,
     stepOnRef: steppedOnRef,
+  });
+  useOrderReanchor({
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    suppressHoverSelection,
   });
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
