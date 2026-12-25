@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '../test-utils/render-hook';
 import { PANEL_SETTING_EVENT, PANEL_SETTING_KEY, PANEL_SHOWN_KEY } from './panel-layout';
-import { useSessionPanel } from './use-session-panel';
+import { isRowOf, useSessionPanel } from './use-session-panel';
 
 type Row = { sessionId: string };
 const rows = (...ids: string[]): Row[] => ids.map((sessionId) => ({ sessionId }));
@@ -74,6 +74,19 @@ const mount = async (first: { rows: Row[]; index: number; scope?: string }) => {
     },
   };
 };
+
+describe('isRowOf', () => {
+  it('goes by the id and, when both sides know it, the account', () => {
+    const target = { sessionId: 'x', accountLabel: 'main' };
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'main' }, target)).toBe(true);
+    expect(isRowOf({ sessionId: 'x' }, target)).toBe(true);
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'side' }, { sessionId: 'x' })).toBe(true);
+    expect(isRowOf({ sessionId: 'x', accountLabel: 'side' }, target)).toBe(false);
+    expect(isRowOf({ sessionId: 'y', accountLabel: 'main' }, target)).toBe(false);
+    expect(isRowOf({ sessionId: 'x', __liveOrphan: true }, target)).toBe(false);
+    expect(isRowOf(null, target)).toBe(false);
+  });
+});
 
 describe('useSessionPanel', () => {
   it('never takes the session of another account for the one it holds, though both have one id', async () => {

@@ -22,6 +22,8 @@ export interface Card {
   state: CardState;
   /** Why its reply was not sent; over with the next try. */
   problem?: string;
+  /** It may have arrived all the same. */
+  unsure?: boolean;
   /** A reply came back once: the next one is waited for. */
   cameBack?: true;
 }
@@ -84,16 +86,16 @@ const isPending = (c: Card): boolean => c.state === 'open' || c.state === 'later
  * the person is by now; when the session has asked something else meanwhile,
  * the card of that question has it, since both have one reply box.
  */
-export const settle = (q: Queue, id: string, problem: string | null): Queue => {
+export const settle = (q: Queue, id: string, problem: string | null, unsure = false): Queue => {
   if (problem === null) return mark(q, id, 'sent');
   const card = q.cards.find((c) => c.id === id);
   const newer = card && q.cards.find((c) => c.id !== id && isPending(c) && c.state !== 'gone' && itemKey(c.item) === itemKey(card.item));
-  if (newer) return change(mark(q, id, 'gone'), newer.id, (c) => ({ ...c, state: 'open', problem, cameBack: true }));
-  return change(q, id, (c) => ({ ...c, state: 'open', problem, cameBack: true }));
+  if (newer) return change(mark(q, id, 'gone'), newer.id, (c) => ({ ...c, state: 'open', problem, unsure, cameBack: true }));
+  return change(q, id, (c) => ({ ...c, state: 'open', problem, unsure, cameBack: true }));
 };
 
 /** Its reply is sent once more. */
-export const retry = (q: Queue, id: string): Queue => change(q, id, ({ problem: _, ...c }) => c);
+export const retry = (q: Queue, id: string): Queue => change(q, id, ({ problem: _, unsure: __, ...c }) => c);
 
 /** Its reply was refused while it was on screen, which says why itself. */
 export const reopen = (q: Queue, id: string): Queue => change(q, id, (c) => (c.state === 'sending' ? { ...c, state: 'open' } : c));
@@ -104,8 +106,11 @@ export const again = (q: Queue): Queue => {
   return next({ ...q, cards, at: null });
 };
 
-/** The list was read again: all of it, folded or not. */
-export const follow = (q: Queue, all: readonly WaitingItem[]): Queue => {
+/**
+ * The list was read again: all of it, folded or not. `isWhole`: every account
+ * answered; else nobody knows whether a session that is missing still waits.
+ */
+export const follow = (q: Queue, all: readonly WaitingItem[], isWhole = true): Queue => {
   const asks = new Map(all.filter(isDecision).map((i) => [itemKey(i), i]));
   // From the last to the first: of two cards of one session the later has its newest question.
   const cards = [...q.cards].reverse().map((c): Card => {
@@ -113,7 +118,7 @@ export const follow = (q: Queue, all: readonly WaitingItem[]): Queue => {
     // Read a moment before the reply arrived, it is still in the list.
     if (item && askOf(item) === askOf(c.item)) asks.delete(itemKey(item));
     if (!isPending(c)) return c;
-    if (!item) return { ...c, state: 'gone' };
+    if (!item) return isWhole ? { ...c, state: 'gone' } : c;
     asks.delete(itemKey(item));
     return { ...c, item, state: c.state === 'gone' || askOf(item) !== askOf(c.item) ? 'open' : c.state };
   });

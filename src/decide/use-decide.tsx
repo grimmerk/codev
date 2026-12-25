@@ -14,6 +14,10 @@ export interface DecideHost {
   rows: readonly ListViewSession[] | null;
   /** Everything in it, also what is folded or does not match the search. */
   items: readonly WaitingItem[] | null;
+  /** What could not be looked at; with one, the list may miss sessions. */
+  warnings: readonly string[];
+  /** The row of an item that the list does not show. */
+  rowFor: (item: WaitingItem) => ListViewSession;
   /** Nothing has been read yet. */
   loading: boolean;
   error: string | null;
@@ -44,19 +48,21 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
   nowRef.current = { open, queue };
 
   for (const row of host.rows ?? []) rowOf.current.set(itemKey(waits(row)), row);
-  const state = open && host.rows && host.items && !host.loading ? signature(host.items) : null;
+  const rowOfCard = (card: Card) => rowOf.current.get(itemKey(card.item)) ?? host.rowFor(card.item);
+  const isWhole = !host.warnings.length;
+  const state = open && host.rows && host.items && !host.loading ? `${isWhole} ${signature(host.items)}` : null;
   useEffect(() => {
     if (state === null || !host.rows || !host.items) return;
     const { rows, items } = host;
-    setQueue((q) => (q ? follow(q, items) : startQueue(rows.map(waits), items, first.current)));
+    setQueue((q) => (q ? follow(q, items, isWhole) : startQueue(rows.map(waits), items, first.current)));
   }, [state]);
 
   const act = (change: (q: Queue) => Queue) => setQueue((q) => q && change(q));
-  const lose = (card: Card, problem: string) =>
-    setLost((all) => [...all.filter((l) => l.key !== itemKey(card.item)), { key: itemKey(card.item), title: titleOf(card), problem }]);
+  const lose = (card: Card, problem: string, unsure: boolean) =>
+    setLost((all) => [...all.filter((l) => l.key !== itemKey(card.item)), { key: itemKey(card.item), title: titleOf(card), problem, unsure }]);
 
   const close = () => {
-    for (const c of nowRef.current.queue?.cards ?? []) if (c.problem) lose(c, c.problem);
+    for (const c of nowRef.current.queue?.cards ?? []) if (c.problem) lose(c, c.problem, !!c.unsure);
     setOpen(false);
   };
   // Another tab or another scope: the person went there.
@@ -73,16 +79,16 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
     return () => clearTimeout(timer);
   }, [said]);
 
-  /** What came of a reply, wherever the person is by now; null: it arrived. */
-  const answered = (card: Card, problem: string | null) => {
+  /** What came of a reply, wherever the person is by now; null: it arrived. `unsure`: it may have, all the same. */
+  const answered = (card: Card, problem: string | null, unsure = false) => {
     const now = nowRef.current;
     const isHere = now.open && !!now.queue?.cards.some((c) => c.id === card.id);
     if (problem === null) {
       act((q) => settle(q, card.id, null));
       if (isHere) setSaid(`✓ Sent to “${titleOf(card)}”`);
-    } else if (!isHere) lose(card, problem);
+    } else if (!isHere) lose(card, problem, unsure);
     // On screen, the card itself says it, with what can be done about it.
-    else act((q) => (q.at === card.id ? reopen(q, card.id) : settle(q, card.id, problem)));
+    else act((q) => (q.at === card.id ? reopen(q, card.id) : settle(q, card.id, problem, unsure)));
   };
 
   const onSending = (card: Card) => {
@@ -96,7 +102,7 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
     });
     void flight.done.then((answer) => {
       const result = answer as ReplyResult | null;
-      answered(card, result?.ok ? null : (result?.message ?? 'the request failed'));
+      answered(card, result?.ok ? null : (result?.message ?? 'No answer from CodeV.'), !result || !!result.maybeDelivered);
     });
   };
 
@@ -126,9 +132,10 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
         loading={!queue && !host.error}
         error={host.error}
         more={host.items?.length ?? 0}
+        warning={host.warnings[0] ?? null}
         said={said}
         lost={lost}
-        info={(card) => host.infoOf(rowOf.current.get(itemKey(card.item))!)}
+        info={(card) => host.infoOf(rowOfCard(card))}
         actions={{
           onSending,
           onHeld: answered,
@@ -140,7 +147,7 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
             host.setAway(card.item, true);
             act((q) => next(mark(q, card.id, 'away')));
           },
-          onOpenSession: (card) => host.openSession(rowOf.current.get(itemKey(card.item))!),
+          onOpenSession: (card) => host.openSession(rowOfCard(card)),
           onGoTo: (id) => act((q) => goTo(q, id)),
           onAgain: () => act(again),
           onNext: () => act(next),

@@ -517,8 +517,14 @@ export const PAGE_JS = `
     while (from < most && seen[from] === now[from]) from++;
     while (same < most - from && seen[seen.length - 1 - same] === now[now.length - 1 - same]) same++;
     var added = now.slice(from, now.length - same);
-    if (added.length > 400 || added.split('\\n').length > 3) state.pasted[state.id] = true;
+    if (isLong(added)) state.pasted[state.id] = true;
     seen = now;
+  }
+  function isLong(text) { return text.length > 400 || text.split('\\n').length > 3; }
+  // The paste itself: over a text that begins like it, only the rest would count.
+  function notePaste(data) {
+    var text = data ? data.getData('text/plain').replace(/\\r\\n?/g, '\\n') : '';
+    if (isLong(text)) state.pasted[state.id] = true;
   }
 
   function autoGrow() {
@@ -538,6 +544,8 @@ export const PAGE_JS = `
       state.limit = Math.min(400, state.limit + PAGE);
       loadDetail('older');
     });
+    $('replyText').addEventListener('paste', function (e) { notePaste(e.clipboardData); });
+    $('replyText').addEventListener('drop', function (e) { notePaste(e.dataTransfer); });
     $('replyText').addEventListener('input', function () {
       autoGrow();
       noteEdit($('replyText').value);
