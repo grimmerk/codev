@@ -4,6 +4,7 @@ import { PROGRAM_STATUS_SOURCE } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
 import { parseQuery } from '../session-search';
 import { SessionRow } from './SessionRow';
+import { StopBadge } from '../usage-line/UsageLine';
 import { SessionRowBadges } from './SessionRowBadges';
 import type { SessionRowContext } from './session-row-context';
 import { SessionRowDot } from './SessionRowDot';
@@ -361,5 +362,13 @@ describe('SessionRowReply', () => {
     expect(textOf(reply(over, row({ __listMember: recap } as any)))).toContain(
       'where we are',
     );
+  });
+
+  it('stopped by a usage limit: a mark, but not while it works or asks, nor in "Waiting for you"', () => {
+    const stop = { text: "You've hit your weekly limit", at: 0, resetAt: null as number | null };
+    const marked = (over: Record<string, unknown>, status?: string) =>
+      elementsOf(SessionRowBadges({ index: 0, session: row(over), rowContext: ctx({ limitStops: { s1: stop }, sessionStatuses: status ? { s1: status } : {} }) })).some((e) => e.type === StopBadge);
+    expect([marked({}), marked({}, 'idle'), marked({}, 'working'), marked({}, 'needs-attention')]).toEqual([true, true, false, false]);
+    expect(marked({ sessionId: 's2' })).toBe(false);
   });
 });
