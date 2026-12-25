@@ -2,9 +2,9 @@
 import { ReactNode, useState } from 'react';
 
 import { countUse } from '../count-use';
-import { pastedText } from '../pasted-text';
-import { addItem } from '../quote-reply/quote-draft';
+import { addItem, withQuotes } from '../quote-reply/quote-draft';
 import { draftNotes, replyDrafts } from '../reply-drafts';
+import { writtenText } from '../written-text';
 import { accountNote, fromSession, readRecent, rememberRecent, SendToSource, SendToTarget } from './send-to';
 import { SessionPicker } from './SessionPicker';
 
@@ -26,10 +26,14 @@ export const useSendTo = (host: {
     if (!open) return;
     const { text, source } = open;
     setOpen(null);
-    // Words of another session, however they got there: a long text keeps
-    // Claude Code's mark for text from somewhere else (pasted-text.ts).
-    pastedText.add(target.sessionId, text);
-    replyDrafts.set(target.sessionId, addItem(replyDrafts.get(target.sessionId), fromSession(source, text)).text);
+    const box = target.sessionId;
+    const draft = replyDrafts.get(box);
+    const next = addItem(draft, fromSession(source, text)).text;
+    // Words of another session: a longer text keeps Claude Code's mark for
+    // text from somewhere else. So does the whole of a draft of unknown making.
+    const written = draft ? writtenText.get(box) : { text: '', foreign: [] };
+    writtenText.set(box, written.text === draft ? withQuotes(written, next, 0, text) : { text: next, foreign: [[0, next.length]] });
+    replyDrafts.set(box, next);
     draftNotes.set(target.sessionId, accountNote(source.accountLabel, target.accountLabel) ?? '');
     rememberRecent(window.localStorage, target.sessionId);
     countUse('quote.handover');

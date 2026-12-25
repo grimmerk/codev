@@ -52,8 +52,8 @@
  *   cmux's `send` turns `\n`, `\r` and `\t` into keys, so it gets single-line
  *   text without backslashes only.
  *   Words typed in a reply box go in as several small pastes (`pasteParts`),
- *   or Claude reads them as pasted from somewhere else; what was pasted into
- *   the box stays one paste, so that Claude does read it that way.
+ *   or Claude reads them as pasted from somewhere else; what came into the
+ *   box at once stays one paste, so that Claude does read it that way.
  *
  * The text itself is checked first (`checkReplyText`): no control characters
  * besides newline and tab — an ESC in it could end the bracketed paste early,
@@ -67,12 +67,12 @@ import { BACKGROUND_REPLY_MESSAGE, BACKGROUND_WAITING_MESSAGE } from './backgrou
 import { findCmuxSurfaceByTty } from './cmux-tree';
 import { COMMAND_NOTE, isCommandText } from './command-text';
 import type { LiveSession } from './live-sessions';
-import { sharesPiece } from './pasted-text';
 import type { StatusEntry } from './session-status-hooks';
 import { escapeAppleScript } from './terminal-switch';
 import { drivenTerminal } from './terminals';
 import type { DrivenInput } from './terminals/driven-terminal';
 import { foregroundVerdict, TtyProc } from './tty-foreground';
+import type { Span } from './written-text';
 
 export interface ReplyTarget {
   sessionId: string;
@@ -88,11 +88,11 @@ export interface ReplyTarget {
   /** The session is not running: resume it with the text as its first prompt. */
   resumeIfNotRunning?: boolean;
   /**
-   * The text was typed in a reply box, except for these blocks, which were
-   * pasted into it (pasted-text.ts). Missing: nobody says where the text
-   * comes from, and Claude Code marks it as pasted when it is long.
+   * The text was typed in a reply box, except for these parts of it, which
+   * came in at once: a paste, a drop (written-text.ts). Missing: nobody says
+   * where the text comes from, and Claude Code marks it when it is long.
    */
-  pasted?: string[];
+  foreign?: Span[];
   /** Text starting with `!` or `/` needs a confirmation too (the remote page sets this). */
   confirmCommands?: boolean;
 }
@@ -284,33 +284,28 @@ const typedParts = (text: string): string[] => {
  * person typed in CodeV it is wrong. Smaller pastes are recorded as if typed,
  * also when one follows another at once (measured with 2.1.358, 2026-12-25).
  *
- * So `pasted`, the blocks the reply box saw being pasted, go in whole, and
- * the words around them in small pieces. The whole text is one paste when
- * nobody says where it comes from (`pasted` missing), and when a block was
- * changed afterwards: what is left of it cannot be told from typed words. Pure.
+ * So the `foreign` parts, which came into the reply box in one go
+ * (written-text.ts), go in whole, and the words around them in small pieces.
+ * When nobody says which parts are foreign, or what is said does not fit the
+ * text, the whole text is one paste. Pure.
  */
-export const pasteParts = (text: string, pasted?: readonly string[]): string[] => {
+export const pasteParts = (text: string, foreign?: readonly Span[]): string[] => {
   if (!text) return [];
-  if (!pasted) return [text];
-  let segments: { text: string; typed: boolean }[] = [{ text, typed: true }];
-  for (const block of [...pasted].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    segments = segments.flatMap((s) => {
-      if (!s.typed || !s.text.includes(block)) return [s];
-      return s.text
-        .split(block)
-        .flatMap((own, i) => [...(i ? [{ text: block, typed: false }] : []), { text: own, typed: true }])
-        .filter((x) => x.text);
-    });
+  if (!foreign) return [text];
+  const parts: string[] = [];
+  let at = 0;
+  for (const [from, to] of foreign) {
+    if (!(from >= at && to > from && to <= text.length)) return [text];
+    parts.push(...typedParts(text.slice(at, from)), text.slice(from, to));
+    at = to;
   }
-  const typed = segments.filter((s) => s.typed).map((s) => s.text);
-  if (pasted.some((block) => typed.some((own) => sharesPiece(own, block)))) return [text];
-  const parts = segments.flatMap((s) => (s.typed ? typedParts(s.text) : [s.text]));
+  parts.push(...typedParts(text.slice(at)));
   return parts.length > MAX_PARTS ? [text] : parts;
 };
 
 /** The bytes that paste `text`, in one write. Pure. */
-export const bracketedPaste = (text: string, pasted?: readonly string[]): string =>
-  pasteParts(text, pasted)
+export const bracketedPaste = (text: string, foreign?: readonly Span[]): string =>
+  pasteParts(text, foreign)
     .map((part) => `${PASTE_START}${part}${PASTE_END}`)
     .join('');
 
@@ -369,8 +364,8 @@ const iTerm2OnTty = (tty: string, action: string): string => `tell application "
 end tell`;
 
 /** iTerm2, step 1: paste (raw bytes, ESC included). Says `pasted`. */
-export const buildITerm2PasteScript = (tty: string, text: string, pasted?: readonly string[]): string =>
-  iTerm2OnTty(tty, `tell s to write text (${appleScriptText(bracketedPaste(text, pasted))}) newline no
+export const buildITerm2PasteScript = (tty: string, text: string, foreign?: readonly Span[]): string =>
+  iTerm2OnTty(tty, `tell s to write text (${appleScriptText(bracketedPaste(text, foreign))}) newline no
           return "pasted"`);
 
 /** iTerm2, step 2: Enter. Says `sent`. */
@@ -406,8 +401,8 @@ const ghosttyOnTty = (tty: string, action: string): string => `tell application 
 end tell`;
 
 /** Ghostty, step 1: the paste, one `input text` for each part. Says `pasted`. */
-export const buildGhosttyPasteScript = (tty: string, text: string, pasted?: readonly string[]): string =>
-  ghosttyOnTty(tty, `${pasteParts(text, pasted)
+export const buildGhosttyPasteScript = (tty: string, text: string, foreign?: readonly Span[]): string =>
+  ghosttyOnTty(tty, `${pasteParts(text, foreign)
     .map((part) => `input text (${appleScriptText(part)}) to term`)
     .join('\n          ')}
           return "pasted"`);
@@ -422,11 +417,11 @@ export const buildGhosttyEnterScript = (tty: string): string =>
  * capture), so the Enter cannot be separated; the paste brackets still keep
  * newlines in the text from submitting early.
  */
-export const buildTerminalAppReplyScript = (tty: string, text: string, pasted?: readonly string[]): string => `tell application "Terminal"
+export const buildTerminalAppReplyScript = (tty: string, text: string, foreign?: readonly Span[]): string => `tell application "Terminal"
   repeat with w in windows
     repeat with t in tabs of w
       if (tty of t) is "${escapeAppleScript(devTty(tty))}" then
-        do script (${appleScriptText(bracketedPaste(text, pasted))}) in t
+        do script (${appleScriptText(bracketedPaste(text, foreign))}) in t
         return "sent"
       end if
     end repeat
@@ -988,7 +983,7 @@ const deliverNow = async (
       case 'codev-pty': {
         const before = await refuseBeforePaste();
         if (before) return before;
-        if (!codevPty || !deps.writeCodevPty(bracketedPaste(body, target.pasted), codevPty)) {
+        if (!codevPty || !deps.writeCodevPty(bracketedPaste(body, target.foreign), codevPty)) {
           return { ok: false, via: app, message: "CodeV's Term tab was closed or restarted; nothing was sent." };
         }
         pastedNow();
@@ -1010,7 +1005,7 @@ const deliverNow = async (
         if (before) return before;
         pastedNow();
         try {
-          await input.write(bracketedPaste(body, target.pasted));
+          await input.write(bracketedPaste(body, target.foreign));
         } catch (err) {
           // It may be in the input box all the same: the next reply asks first.
           return {
@@ -1068,14 +1063,33 @@ const deliverNow = async (
         if (app === 'terminal') {
           // `do script` types the text and the Return in one write, so this is
           // the last look before both (the script takes ~0.1–0.3 s).
-          const out = await deps.osascript(buildTerminalAppReplyScript(tty, body, target.pasted));
+          const out = await deps.osascript(buildTerminalAppReplyScript(tty, body, target.foreign));
           return out === 'sent' ? sentNow() : notSent(out);
         }
-        // iTerm2, Ghostty: paste, wait, look again, then Enter.
-        const pasted = await deps.osascript(
-          app === 'iterm2' ? buildITerm2PasteScript(tty, body, target.pasted) : buildGhosttyPasteScript(tty, body, target.pasted),
-        );
-        if (pasted !== 'pasted') return notSent(pasted);
+        // iTerm2, Ghostty: paste, wait, look again, then Enter. Ghostty gets
+        // one command for each part: when it fails between two, some of the
+        // text is there, and the next reply must ask.
+        const wasLeft = leftovers.has(leftoverKey);
+        const inParts = app !== 'iterm2' && pasteParts(body, target.foreign).length > 1;
+        if (inParts) pastedNow();
+        let pasted: string;
+        try {
+          pasted = await deps.osascript(
+            app === 'iterm2' ? buildITerm2PasteScript(tty, body, target.foreign) : buildGhosttyPasteScript(tty, body, target.foreign),
+          );
+        } catch (err) {
+          if (!inParts) throw err;
+          return {
+            ok: false,
+            via: 'pasted-not-sent',
+            message: `${APP_NAME[app]} did not confirm the paste (${(err as Error)?.message ?? String(err)}), and Enter was not pressed — check the tab before sending again.`,
+            maybeDelivered: true,
+          };
+        }
+        if (pasted !== 'pasted') {
+          if (!wasLeft) leftovers.delete(leftoverKey); // no such tab: nothing was pasted
+          return notSent(pasted);
+        }
         pastedNow();
         await deps.sleep(200);
         const stopped = await stopBeforeEnter();

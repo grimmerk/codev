@@ -98,12 +98,13 @@ export const SessionPanel: FC<{
     if (props.replyRequest) settlerRef.current?.flush();
   }, [props.replyRequest, shownKey]);
 
-  // Read, not only passed on the way down the list.
+  // Read, not only passed on the way down the list, or left behind a hidden
+  // window or ⌘O.
   useEffect(() => {
-    if (!settled) return;
-    const timer = window.setTimeout(() => countUse('panel.session'), 3000);
+    if (!settled || props.covered) return;
+    const timer = window.setTimeout(() => !document.hidden && countUse('panel.session'), 3000);
     return () => window.clearTimeout(timer);
-  }, [settled]);
+  }, [settled, props.covered]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);

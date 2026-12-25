@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addQuote, addQuotes, cleanQuote, editBetween, nextAnswer } from './quote-draft';
+import { addQuote, addQuotes, cleanQuote, editBetween, nextAnswer, withQuotes } from './quote-draft';
 
 /** Quotes and answers typed one after another, as in the box. */
 const written = (...pairs: [quote: string, answer: string][]): string =>
@@ -101,6 +101,26 @@ describe('addQuotes', () => {
 
   it('does not take the numbers of one of them for the draft\'s', () => {
     expect(addQuotes('', ['7. x\n8. y', 'b']).text).toBe('1. "7. x\n8. y" \n2. "b" ');
+  });
+});
+
+describe('withQuotes', () => {
+  const LOG = 'a log\nof\nfour\nlines';
+  const after = (was: { text: string; foreign: [number, number][] }, quotes: string[], foreign?: string) => {
+    const w = withQuotes(was, addQuotes(was.text, quotes).text, 0, foreign);
+    return w.foreign.map(([a, b]) => w.text.slice(a, b));
+  };
+
+  it('keeps the foreign parts of the draft, also when the first item gets its number', () => {
+    expect(after({ text: `${LOG} why?`, foreign: [[0, LOG.length]] }, ['x'])).toEqual([LOG]);
+    expect(after({ text: `1. a\n2. ${LOG}\n`, foreign: [[8, 9 + LOG.length]] }, ['x', 'y'])).toEqual([LOG]);
+  });
+
+  it('marks a longer quote of what others wrote, and nothing of the session\'s own', () => {
+    expect(after({ text: '', foreign: [] }, [LOG])).toEqual([]);
+    expect(after({ text: '', foreign: [] }, [LOG], LOG)).toEqual([LOG]);
+    expect(after({ text: `${LOG} why?`, foreign: [[0, LOG.length]] }, [LOG], LOG)).toEqual([LOG, LOG]);
+    expect(after({ text: '', foreign: [] }, ['a few words'], 'a few words')).toEqual([]);
   });
 });
 

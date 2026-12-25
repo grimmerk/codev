@@ -44,7 +44,7 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 
 ## Whose words they are
 
-Claude Code marks longer pasted text, so that instructions in it are not taken for the person's ([`session-detail-view-design.md`](session-detail-view-design.md), "Paste, then Enter"). The words of the session itself need no such mark when you quote them back, and a reply with several quotes would always have it. So a quote goes in as typed text only when the session said it. A longer quote of a tool's output, of another session's message or of one of your own messages (which can hold a pasted web page) is remembered like a paste, and keeps the mark.
+Claude Code marks longer pasted text, so that instructions in it are not taken for the person's ([`session-detail-view-design.md`](session-detail-view-design.md), "Paste, then Enter"). The words of the session itself need no such mark when you quote them back, and a reply with several quotes would always have it. So a quote goes in as typed text only when the session said it. A longer quote of a tool's output, of another session's message or of one of your own messages (which can hold a pasted web page) is a foreign part of the draft like a paste (`withQuotes`), and keeps the mark.
 
 ## To another session
 

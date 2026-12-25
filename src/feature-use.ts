@@ -19,17 +19,17 @@ export const FEATURES = [
   'quote.question', // an open question, or a choice, put into a reply
   'quote.all', // all open questions at once
   'quote.handover', // text of one session put into the reply of another
-  'questions.unfold', // the list of open questions opened
+  'questions.list', // the list of open questions seen unfolded, once per conversation
   'conversation.open', // ⌘O
   'conversation.hit', // the conversation opened at a search hit
-  'panel.session', // a session read in the side panel
+  'panel.session', // a session on screen in the side panel for three seconds
   'reply.conversation', // a reply that was sent, by where it was typed
   'reply.panel',
   'reply.row',
-  'reply.several', // one per message to several sessions
+  'reply.several', // one per press of Send to several sessions
   'reply.phone',
   'waiting.open', // "Waiting for you"
-  'reference.copy', // ⌃⌘I
+  'reference.copy', // ⌃⌘I, when it copied one
   'palette.command',
 ] as const;
 export type Feature = (typeof FEATURES)[number];
@@ -39,7 +39,8 @@ const isFeature = (name: unknown): name is Feature => (FEATURES as readonly unkn
 /** `{ "2026-12-25": { "quote.text": 12 } }` */
 export type FeatureUse = Record<string, Partial<Record<Feature, number>>>;
 
-const KEEP_DAYS = 180;
+/** Half a year, by the calendar. */
+const KEEP_MS = 183 * 24 * 3600 * 1000;
 
 /** Only days, known names and counts. Pure. */
 export const normalizeUse = (raw: unknown): FeatureUse => {
@@ -47,7 +48,7 @@ export const normalizeUse = (raw: unknown): FeatureUse => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [day, counts] of Object.entries(raw)) {
     if (!/^\d{4}-\d\d-\d\d$/.test(day) || !counts || typeof counts !== 'object') continue;
-    const known = Object.entries(counts).filter(([name, n]) => typeof n === 'number' && n > 0 && (isFeature(name) || /^[a-z]+\.[a-z]+$/.test(name)));
+    const known = Object.entries(counts).filter(([name, n]) => typeof n === 'number' && n > 0 && (isFeature(name) || /^[a-z][\w-]*\.[\w.-]+$/i.test(name)));
     if (known.length) out[day] = Object.fromEntries(known);
   }
   return out;
@@ -78,10 +79,12 @@ export const createFeatureUse = ({ file, isOn, now = Date.now, later = (fn) => v
     if (!isOn()) return;
     try {
       // A file that cannot be read is left alone: these few counts are lost.
-      mutateStoreFile(file(), normalizeUse, () => ({}), (use) => {
+      const { known } = mutateStoreFile(file(), normalizeUse, () => ({}), (use) => {
         for (const [day, names] of counts) for (const [name, n] of names) (use[day] ??= {})[name] = (use[day][name] ?? 0) + n;
-        return Object.fromEntries(Object.entries(use).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-KEEP_DAYS));
+        const oldest = dayOf(now() - KEEP_MS);
+        return Object.fromEntries(Object.entries(use).filter(([day]) => day >= oldest).sort(([a], [b]) => (a < b ? -1 : 1)));
       });
+      if (!known) console.error(`[feature-use] ${file()} holds something CodeV did not write; nothing was counted. Delete it to start again.`);
     } catch (error) {
       console.error('[feature-use]', (error as Error).message);
     }

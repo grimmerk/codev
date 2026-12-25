@@ -22,10 +22,10 @@ import {
   textAfterSent,
 } from './reply-sender';
 import { countUse } from './count-use';
-import { pastedText, rememberPastes } from './pasted-text';
 import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
+import { writtenText } from './written-text';
 
 export interface ReplySenderTarget {
   sessionId: string;
@@ -145,7 +145,7 @@ export const useReplySender = (
       setOutcome(null);
       try {
         const result = await window.electronAPI.deliverReply(
-          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra, pasted: pastedText.of(target.sessionId) },
+          { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra, foreign: writtenText.foreignIn(target.sessionId, text) },
           text,
         );
         // Before the alive check: a reply sent after the box closed is still
@@ -153,7 +153,7 @@ export const useReplySender = (
         if (result.ok) {
           const left = textAfterSent(replyDrafts.get(target.sessionId), text);
           replyDrafts.set(target.sessionId, left);
-          pastedText.sent(target.sessionId, left);
+          writtenText.sent(target.sessionId, left);
         }
         settle(result);
         if (alive.current) show(result);
@@ -331,12 +331,12 @@ export const QuickReply: FC<{
         <textarea
           ref={boxRef}
           value={text}
-          {...rememberPastes(target.sessionId)}
           aria-label={`Reply to ${target.title || 'this session'}`}
           rows={Math.min(4, Math.max(1, text.split('\n').length))}
           placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
+            writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
             replyDrafts.set(target.sessionId, e.target.value);
             // A confirmation was for the text as it was.
             if (sender.pending) sender.cancelPending();
