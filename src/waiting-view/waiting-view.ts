@@ -28,6 +28,20 @@ export const OLD_MS = 2 * 24 * 60 * 60 * 1000;
 /** One session of one account: two accounts can each have a job with the same session id. */
 export const itemKey = (i: Pick<WaitingRaw, 'session'>): string => `${i.session.account}/${i.session.sessionId}`;
 
+/** FNV-1a: tells one text from another without keeping it. */
+const hashOf = (text: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
+};
+
+/**
+ * What an item asks, beside its time. A recap has no time of its own for each
+ * question, so there its words decide: another question is never taken for the
+ * one that was put away. Reworded, the same one comes back.
+ */
+export const askOf = (i: Pick<WaitingRaw, 'kind' | 'text' | 'detail'>): string => (i.detail?.recap ? `${i.kind}#${hashOf(i.text)}` : i.kind);
+
 /** What the user has unfolded. */
 export interface WaitingFolds {
   old: boolean;
@@ -135,6 +149,7 @@ export const kindLabel = (i: WaitingItem): string => {
     case 'prompt':
       return 'at a prompt';
     case 'question':
+      if (i.detail?.recap) return 'asks, says its recap';
       return typeof later === 'number' ? `asked, ${later} automatic turn${later === 1 ? '' : 's'} ago` : 'asks';
     case 'usage-limit':
       return 'usage limit';

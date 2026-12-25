@@ -49,6 +49,8 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+const recap = (content: string) => ({ type: 'system', subtype: 'away_summary', isSidechain: false, timestamp: AT, content });
+
 const end = (...records: object[]) => {
   const file = path.join(dir, 't.jsonl');
   fs.writeFileSync(
@@ -57,6 +59,18 @@ const end = (...records: object[]) => {
   );
   return readTurnEnd(file);
 };
+
+describe('the recap after the last turn', () => {
+  it('comes with the end, without Claude Code\'s hint; one from before the last turn does not', () => {
+    const now = recap('Two files are converted. Next: you decide on the third. (turn off recaps in /config)');
+    expect(end(typed('go'), said('Done.'), now)).toMatchObject({ kind: 'text', text: 'Done.', recap: 'Two files are converted. Next: you decide on the third.' });
+    expect(end(recap('Old news.'), typed('go'), said('Done.'))).not.toHaveProperty('recap');
+    // Two of them: the newer one.
+    expect(end(said('Done.'), recap('First.'), recap('Second.'))?.recap).toBe('Second.');
+    // A prompt after it: somebody was there.
+    expect(end(said('Done.'), now, typed('thanks'))).toMatchObject({ kind: 'open' });
+  });
+});
 
 describe('readTurnEnd', () => {
   it('the last message, all of it and nothing before it', () => {

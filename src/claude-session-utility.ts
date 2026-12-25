@@ -65,6 +65,7 @@ import {
   QueryTarget,
   titleMatchesFirst,
 } from './session-search';
+import { withoutRecapHint } from './cli/transcript-record';
 import type { FullTextResult, FullTextSession } from './cli/transcript-search';
 import {
   readAllRegistrations,
@@ -2806,8 +2807,7 @@ export const loadSessionEnrichment = async (
           try {
             const parsed = JSON.parse(lastLine(recapOutput));
             // The line ends with a UI hint that is not part of the summary.
-            const text = String(parsed.content || '')
-              .replace(/\s*\(disable recaps in \/config\)\s*$/, '')
+            const text = withoutRecapHint(String(parsed.content || ''))
               .trim();
             if (text) {
               recaps.set(session.sessionId, {

@@ -310,7 +310,8 @@ Waiting (waiting): the running sessions of every account, and the background
   question     its last message asks in plain text (a text rule: of 100 it
                lists about 6 do not ask, and it misses about 1 question in 6).
                detail.laterTurns: it asked that many turns ago, and only turns
-               nobody started (a finished task, a wake-up) came after it
+               nobody started (a finished task, a wake-up) came after it;
+               detail.recap: its recap says so, not its last reply
   usage-limit  its last turn ended at a usage limit
   error        its last turn ended in another API error
   unsure       Claude Code reports it as blocked, its text does not say why
@@ -1451,7 +1452,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             for (const { s, w, background } of shown) {
               const row = [
                 w.since ? describeAge(now - w.since) : 'time unknown',
-                w.kind,
+                w.detail.recap ? `${w.kind}, says its recap` : w.kind,
                 clip(s.title || '(no title)', 60),
                 s.accountLabel,
                 background ? 'bg' : s.live ? '' : 'ended',

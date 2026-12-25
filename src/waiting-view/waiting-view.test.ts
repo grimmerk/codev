@@ -7,7 +7,7 @@ import { buildSessionListView, ListViewSession } from '../session-list-view';
 import { renderHook } from '../test-utils/render-hook';
 import { isAway, readAway, readWaiting, runWaitingCli, setAway } from '../waiting-service';
 import { MIN_GAP_MS, SETTLE_MS, useWaitingView, waitingEmptyMessage, WaitingApi } from './use-waiting-view';
-import { composeWaiting, itemKey, itemMatches, kindLabel, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
+import { askOf, composeWaiting, itemKey, itemMatches, kindLabel, WaitingFolds, WaitingItem, waitingRows } from './waiting-view';
 
 const NOW = Date.parse('2026-12-24T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -57,6 +57,7 @@ describe('composeWaiting', () => {
 
   it('names a question that later turns covered, and a kind it does not know', () => {
     expect(kindLabel(item('a', 1, { detail: { laterTurns: 3 } }))).toBe('asked, 3 automatic turns ago');
+    expect(kindLabel(item('a', 1, { detail: { recap: true } }))).toBe('asks, says its recap');
     expect(kindLabel(item('a', 1, { kind: 'plan-review' }))).toBe('plan-review');
   });
 });
@@ -111,6 +112,12 @@ describe('putting away', () => {
     expect(isAway(asked, readAway(file))).toBe(true);
     expect(isAway(item('a', 1), readAway(file))).toBe(false); // asked again
     expect(isAway({ ...asked, kind: 'prompt' }, readAway(file))).toBe(false);
+    // Out of a recap: the words decide, so another question of the same time is not away.
+    const recapped = item('r', 2, { text: '等你決定：舊欄位是否保留', detail: { recap: true } });
+    setAway(file, { key: itemKey(recapped), kind: askOf(recapped), since: recapped.since! }, true, NOW);
+    expect(isAway(recapped, readAway(file))).toBe(true);
+    expect(isAway({ ...recapped, text: '等你決定：上線日' }, readAway(file))).toBe(false);
+    expect(fs.readFileSync(file, 'utf-8')).not.toContain('舊欄位');
     expect(isAway(item('b', 2), readAway(file))).toBe(false);
     // The same session id in another account is another session.
     expect(isAway({ ...asked, session: { ...asked.session, account: 'work' } }, readAway(file))).toBe(false);

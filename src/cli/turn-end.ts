@@ -11,10 +11,13 @@
  * a message from another session included, although that one is `isMeta`.
  */
 import { scanLinesBackward } from './session-transcript';
+import { piecesOfRecord } from './transcript-record';
 
 export type TurnEnd = {
   /** What ran the turn: `cli` (a terminal), `sdk-cli` (`claude -p`), …; '' when not said. */
   entrypoint: string;
+  /** The recap Claude Code wrote after this turn, while nobody was there. */
+  recap?: string;
 } & End;
 
 type End =
@@ -82,6 +85,15 @@ const toolOf = (call: Json, r: Json): End => ({
   at: msOf(r),
 });
 
+const recapIn = (line: string): string => {
+  try {
+    const p = piecesOfRecord(JSON.parse(line)).find((x) => x.type === 'recap');
+    return p?.type === 'recap' ? p.text : '';
+  } catch {
+    return '';
+  }
+};
+
 /**
  * The rule as a visitor for lines handed over from the LAST one back; `visit`
  * returns true once the answer is known. Pure.
@@ -101,6 +113,7 @@ export const createTurnEndVisitor = () => {
   const finished = new Set<unknown>();
   let resultsAt = 0;
   let batchId: unknown;
+  let recap = '';
 
   const done = (end: End): true => {
     answer = end;
@@ -108,6 +121,8 @@ export const createTurnEndVisitor = () => {
   };
 
   const visit = (line: string): boolean => {
+    // Read back, the newest comes first; the search ends before it gets to one of an earlier turn.
+    if (!recap && line.includes('"away_summary"')) recap = recapIn(line);
     if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"'))
       return false;
     let r: Json;
@@ -183,7 +198,7 @@ export const createTurnEndVisitor = () => {
         (texts.length
           ? { kind: 'text', text: [...texts].reverse().join('\n\n'), at }
           : null);
-      return end && { entrypoint, ...end };
+      return end && { entrypoint, ...(recap ? { recap } : {}), ...end };
     },
   };
 };
