@@ -17,6 +17,7 @@ import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { SessionListMember } from '../session-lists';
 import type { SessionPreviewSettings } from '../session-preview';
 import type { ParsedQuery } from '../session-search';
+import type { AwayPull } from '../away-view/away-view';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import type { SearchHit } from './types';
 
@@ -86,4 +87,6 @@ export interface SessionRowContext {
   rowDensity: RowDensity;
   /** "Waiting for you": put an item away, or take it back. */
   setWaitingAway?: (item: WaitingItem, on: boolean) => void;
+  /** "Since you were away": the pull requests, once GitHub has answered. */
+  awayPulls?: AwayPull[] | null;
 }

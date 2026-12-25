@@ -88,6 +88,7 @@ export interface CommandActions {
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
   showWaiting: () => void;
+  showAway: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -293,6 +294,13 @@ export const COMMANDS: CommandDef[] = [
     description: 'The sessions that ask you something, with the question, of every account',
     keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
     run: ({ actions }) => actions.showWaiting(),
+  },
+  {
+    id: 'sessions.away',
+    title: 'Since you were away',
+    description: 'What finished, asks or stopped since your last break, and what became of your pull requests',
+    keywords: ['away', 'since', 'happened', 'finished', 'done', 'report', 'digest', 'status', 'pull requests', 'merged', 'now'],
+    run: ({ actions }) => actions.showAway(),
   },
   {
     id: 'session.details',

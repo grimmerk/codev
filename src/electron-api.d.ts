@@ -406,6 +406,9 @@ interface IElectronAPI {
   /** What `codev session waiting` finds, with what the user put away marked. */
   waitingList: () => Promise<import('./waiting-view/waiting-view').WaitingAnswer>;
   setWaitingAway: (item: { key: string; kind: string; since: string }, on: boolean) => Promise<void>;
+  /** What happened since a time (`8h`, `07:30`; null: the last break), from `codev session now`. */
+  awaySessions: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwaySessions>>;
+  awayPulls: (since: string | null) => Promise<import('./away-view/away-view').Answer<import('./away-view/away-view').AwayPulls>>;
   getClaudeSessions: (limit?: number) => Promise<any>;
   searchClaudeSessions: (query: string) => Promise<{
     sessions: any[];
