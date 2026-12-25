@@ -21,6 +21,7 @@ import {
   terminalBadgeOf,
 } from '../terminal-badge';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { PullMarkText } from '../pull-state/PullMarkText';
 import type { WaitingItem } from '../waiting-view/waiting-view';
 import { TERMINAL_GONE_HINT } from './constants';
 import { formatMb, formatRelativeTime, formatUptime } from './format';
@@ -65,6 +66,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     terminalBadgesDiffer,
     searchWordsLower,
     setWaitingAway,
+    pullMarkOf,
   } = rowContext;
 
   return (
@@ -244,6 +246,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         )}
       {prLinks[session.sessionId] && (() => {
         const prInfo = prLinks[session.sessionId];
+        const mark = pullMarkOf?.(prInfo.prUrl) ?? null;
         const searchWords = searchHighlightWords;
         // Highlight badge when search matches PR URL (not just badge text)
         // or names this PR by number in any spelling.
@@ -263,7 +266,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
               cursor: 'pointer',
               backgroundColor: urlMatch ? 'rgba(126, 200, 227, 0.2)' : 'transparent',
             }}
-            data-tip={prInfo.prUrl}
+            data-tip={mark ? `${prInfo.prUrl}\n${mark.tip}` : prInfo.prUrl}
             onClick={(e) => {
               e.stopPropagation();
               window.electronAPI.openExternal(prInfo.prUrl);
@@ -275,6 +278,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
               textToHighlight={`PR #${prInfo.prNumber}`}
               highlightStyle={SEARCH_HIGHLIGHT_STYLE}
             />
+            <PullMarkText mark={mark} />
           </span>
         );
       })()}

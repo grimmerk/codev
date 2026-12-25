@@ -106,7 +106,13 @@ Measured on a Mac with 10 cores and a load over 200: 6.6 s in all, of which GitH
 - **When it looks**: when it opens, when another time is chosen, on *Look again*, and when the window comes back after two minutes. No timer, and never two at once: one look reads the transcripts of everything that ran since then. A look that fails keeps the last list and says so; the answer for another time is never shown under the new one.
 - **Off by default**, but for the entry in the command palette. No count on the chip and no notification.
 
-## 8. Not done
+## 8. The word on a PR badge
+
+Settings → Sessions → **Pull request state** (`src/pull-state/`) shows the same answer as one word beside `PR #12`. What stands in the way comes first: `red`, `conflicts`, `changes asked`, open threads, `draft`; then `checks run`, `approved`, and `✓` for green checks alone. The tick is not "ready": nobody has said yes. What is not known shows nothing, so a badge without a word looks as it always did.
+
+It asks when the Sessions tab is on screen and the last answer is over 5 minutes old. An answer is shown for at most an hour, with its age in the tooltip.
+
+## 9. Not done
 
 - **A pull request made before the time is not joined to its session**, only listed.
 - **Facts about Codex threads.** Their state and time are shown, `facts` is null.

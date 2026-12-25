@@ -64,6 +64,7 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { AwayHeader, AwayHeading } from './away-view/AwayHeader';
 import { AwayItem, awayMatches, awayRows, headingAt } from './away-view/away-view';
 import { awayEmptyMessage, useAwayView } from './away-view/use-away-view';
+import { usePullStates } from './pull-state/use-pull-states';
 import { useWaitingView, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
@@ -745,6 +746,7 @@ function SwitcherApp() {
       searching: isSearchingSessions,
     },
   );
+  const pullMarkOf = usePullStates((since) => window.electronAPI.awayPulls(since), { onSessionsTab: mode === 'sessions', shownKey: loopsAsked });
   const steppedOnRef = useRef(false);
   const putWaitingAway = (item: WaitingItem, on: boolean) => {
     steppedOnRef.current = on && displayedSessions[selectedSessionIndex]?.__waiting === item;
@@ -1505,6 +1507,7 @@ function SwitcherApp() {
     rowDensity,
     setWaitingAway: putWaitingAway,
     awayPulls: awayView.view?.pulls ? awayView.pulls : null,
+    pullMarkOf,
   };
 
   const projectSelectContext: ProjectSelectContext = {
@@ -1911,6 +1914,7 @@ function SwitcherApp() {
                     : undefined,
                   branch: branches[sessionPanel.row.sessionId] || sessionPanel.row.__listMember?.branch,
                   pr: prLinks[sessionPanel.row.sessionId],
+                  prMark: pullMarkOf(prLinks[sessionPanel.row.sessionId]?.prUrl),
                   status: sessionStatuses[sessionPanel.row.sessionId] ?? '',
                   running: !!(sessionPanel.row.isActive || liveBySession[sessionPanel.row.sessionId]),
                   background: backgroundPidOf(sessionPanel.row) !== undefined,
