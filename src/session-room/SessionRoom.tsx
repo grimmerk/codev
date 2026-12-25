@@ -49,7 +49,7 @@ export interface SessionRoomProps {
 const PAPER = '#efe6d3';
 const INK = '#2b2320';
 
-const useSize = () => {
+export const useSize = () => {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   useLayoutEffect(() => {
@@ -123,12 +123,12 @@ const Bubble: FC<{ text: string; width: number; at: Place; plan: RoomPlan }> = (
 };
 
 const CARD_W = 270;
-const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = ({ p, at, plan, viewTop }) => {
+export const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = ({ p, at, plan, viewTop }) => {
   const k = plan.scale;
   const left = Math.max(6, Math.min(at.x * k - CARD_W / 2, plan.w * k - CARD_W - 6));
   const head = (at.y - 29) * k;
   // Above the head, or below the table when the card would leave the picture.
-  const above = head - viewTop > 118;
+  const above = !plan.row && head - viewTop > 118;
   return (
     <div
       data-room-card
@@ -137,7 +137,7 @@ const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = 
         left,
         width: CARD_W,
         boxSizing: 'border-box',
-        ...(above ? { bottom: plan.h * k - head } : { top: (at.y + TABLE_TOP + TABLE_FRONT + 3) * k }),
+        ...(above ? { bottom: plan.h * k - head } : { top: plan.row ? plan.h * k + 4 : (at.y + TABLE_TOP + TABLE_FRONT + 3) * k }),
         padding: '7px 10px 8px',
         background: SURFACE.panel,
         border: `1px solid ${LINE.strong}`,

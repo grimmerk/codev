@@ -9,8 +9,9 @@ A view of the running sessions in the Sessions tab, in place of the rows. Every 
 3. Who asks something
 4. Places, looks and names
 5. The picture, and what it costs
-6. Files
-7. Not done
+6. The thin row
+7. Files
+8. Not done
 
 ## 1. What it is for, and what it must not become
 
@@ -106,7 +107,17 @@ The list cost more because its moving dots were CSS animations, which the browse
 
 `prefers-reduced-motion` stops the clock of the film as a window behind others does.
 
-## 6. Files
+## 6. The thin row
+
+Settings → Sessions → **The room** → *Chip, and a thin row above the list*: the same animals on a shelf, 48 pixels high, above the list in every scope. It shows what the list cannot: who asks something in plain text. An orange `!` stands beside a raised paw. Pointing shows the card, a click is a click on the session's row, and the highlighted row of the list is underlined.
+
+- **Nobody moves.** An animal raises its paw where it sits; places depend only on who is there (`planRow`).
+- The same poses, looks and order as in the room (`use-cast.ts`), and the same film; only the plan and the picture behind it are others (`row-scene.ts`).
+- It looks for questions as the room does, at least 20 seconds apart, but only once a minute while the window is behind others. When the room is opened from it, a look starts at once.
+- A question that is put away in "Waiting for you" takes the paw down in the same moment (`markAway`).
+- While the room is open the row is not there.
+
+## 7. Files
 
 | File | Holds |
 | --- | --- |
@@ -114,16 +125,16 @@ The list cost more because its moving dots were CSS animations, which the browse
 | `room-facts.ts`, `room-people.ts` | from rows and facts to poses; pure |
 | `room-layout.ts`, `looks.ts` | who is where, who is which animal; pure |
 | `use-session-room.ts` | open or not, when to look |
-| `use-cast.ts` | who is which animal, and the order of the chairs, from render to render |
 | `use-room-film.ts` | canvas, clock, focus |
+| `use-cast.ts` | who is which animal, and the order of the chairs, from render to render |
 | `SessionRoom.tsx`, `RoomSetting.tsx` | the view and its setting |
+| `row-scene.ts`, `RoomRow.tsx` | the thin row |
 
 All in `src/session-room/`.
 
-## 7. Not done
+## 8. Not done
 
 - Nobody walks: an animal is at its new place at once. A walk would need a faster clock.
-- The thin row of the same animals above the list.
 - Folding: a room has no "older than two days" as "Waiting for you" has.
 - A turn that ends within a minute after its process was started shows no mug.
 - A turn shorter than three seconds is asleep for a moment before the mug: it lies between two reads of the registrations.

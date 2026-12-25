@@ -53,6 +53,8 @@ export interface RoomPlan {
   places: Record<string, Place>;
   /** CSS width each one at the desk has for its words. */
   frontSlot: number;
+  /** The thin row above the list (row-scene.ts): who stands, stands behind the shelf. */
+  row?: boolean;
 }
 
 export const WALL_H = 54;

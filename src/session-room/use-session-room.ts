@@ -11,12 +11,16 @@ import { useWaitingView, WaitingApi } from '../waiting-view/use-waiting-view';
 export const ROOM_SETTING_KEY = 'codev-session-room';
 export const ROOM_SETTING_EVENT = 'codev-session-room-changed';
 
+/** `on`: the chip. `row`: the chip and the thin row above the list. */
+export type RoomSettingValue = 'off' | 'on' | 'row';
+
 /** Off unless it was turned on. */
-export const readRoomSetting = (): boolean => {
+export const readRoomSetting = (): RoomSettingValue => {
   try {
-    return window.localStorage.getItem(ROOM_SETTING_KEY) === 'on';
+    const v = window.localStorage.getItem(ROOM_SETTING_KEY);
+    return v === 'on' || v === 'row' ? v : 'off';
   } catch {
-    return false;
+    return 'off';
   }
 };
 
@@ -84,6 +88,8 @@ export const useRegistered = () => {
 
 /** A look costs a second of processor time or more. The room stays open for long, so it looks half as often as the list. */
 export const ROOM_GAP_MS = 20_000;
+/** The thin row is there all the time: less often while the window is behind others. */
+export const ROW_GAP_MS = 60_000;
 
 export const useSessionRoom = (
   api: WaitingApi,
@@ -99,26 +105,28 @@ export const useSessionRoom = (
     otherScopes: readonly string[];
   },
 ) => {
-  const [chip, setChip] = useState(readRoomSetting);
+  const [setting, setSetting] = useState(readRoomSetting);
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    const onChange = (e: Event) => setChip((e as CustomEvent<boolean>).detail === true);
+    const onChange = (e: Event) => setSetting((e as CustomEvent<RoomSettingValue>).detail);
     window.addEventListener(ROOM_SETTING_EVENT, onChange);
     return () => window.removeEventListener(ROOM_SETTING_EVENT, onChange);
   }, []);
   const active = open && facts.onSessionsTab;
+  const row = setting === 'row' && !open && facts.onSessionsTab;
+  const reads = open || setting === 'row';
   const [stopped, setStopped] = useState(0);
   const stops = useRef(facts.stops);
   useEffect(() => {
-    if (active && facts.covered) return; // kept for the moment it is seen again
-    if (active && hasNew(stops.current, facts.stops)) setStopped((n) => n + 1);
+    if ((active || row) && facts.covered) return; // kept for the moment it is seen again
+    if ((active || row) && hasNew(stops.current, facts.stops)) setStopped((n) => n + 1);
     stops.current = facts.stops;
   }, [facts.stops.join('|'), facts.covered]);
-  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: ROOM_GAP_MS });
+  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: open || document.hasFocus() ? ROOM_GAP_MS : ROW_GAP_MS });
   useEffect(() => {
-    if (open) asks.show();
+    if (reads) asks.show();
     else asks.leave();
-  }, [open]);
+  }, [reads]);
   const scopes = useRef(facts.otherScopes);
   // Layout: no frame with the other list's rows as animals.
   useLayoutEffect(() => {
@@ -126,14 +134,22 @@ export const useSessionRoom = (
     scopes.current = facts.otherScopes;
   }, [facts.otherScopes.join('|')]);
   return {
-    showChip: chip || open,
+    showChip: setting !== 'off' || open,
     active,
+    /** The thin row is on screen. */
+    row,
     /** What the sessions ask, as of `lookedAt` (0: not looked yet). */
     items: asks.items ?? [],
     lookedAt: asks.lookedAt,
     error: asks.error,
     warnings: asks.warnings,
-    show: () => setOpen(true),
+    show: () => {
+      setOpen(true);
+      // With the row the look is on already, and its last one may be old, or have failed.
+      if (row) asks.refresh();
+    },
+    /** "Waiting for you" put this question away, or took it back. */
+    markAway: asks.markAway,
     leave: () => setOpen(false),
   };
 };

@@ -175,6 +175,8 @@ export const useWaitingView = (
     leave: () => setOpen(false),
     refresh: () => void scan(),
     setAway,
+    /** An item was put away, or taken back, in another view, which saves it. */
+    markAway: mark,
   };
 };
 
