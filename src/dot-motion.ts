@@ -5,7 +5,7 @@
  * They were CSS animations. The browser draws such a page again at the full
  * rate of the screen for as long as the window can be seen, for a few pixels:
  * the Sessions list cost 8 to 10% of a core in front, and 0.6% with the dots
- * still (docs/ui-overhaul-2026-12.md, "What moves"). `steps()` halves that at
+ * still (docs/ui-overhaul-2026-12.md, "Status dots"). `steps()` halves that at
  * most, since the clock of the animation runs on. So the dots are moved by
  * one slow timer, about three times a second, and only while somebody can
  * look at them.

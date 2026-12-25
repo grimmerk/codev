@@ -299,6 +299,13 @@ const drawCards = (): void => {
 
 const hover = createHoverReport((over) => window.electronAPI.notchPill.setInteractive(over));
 
+/**
+ * The pill never has the focus, so its dot moves whenever there is one. This
+ * page is not told when its window is hidden (`backgroundThrottling` is off),
+ * so without a dot there must be no timer.
+ */
+let stopDot: (() => void) | null = null;
+
 const draw = (): void => {
   const asking = requests.length > 0;
   if (!view.visible && !asking) hover.hidden();
@@ -312,7 +319,11 @@ const draw = (): void => {
   hit.classList.toggle('has-cards', asking && !folded);
   pill.replaceChildren();
   list.replaceChildren();
-  if (label) {
+  if (!label) {
+    stopDot?.();
+    stopDot = null;
+  } else {
+    stopDot ??= moveDots(document, { onlyInFront: false });
     // "● 2 need you · title": the dot blinks, the rest is plain text.
     const [dot, ...rest] = Array.from(label);
     const moving = el('span', 'dot', dot);
@@ -375,9 +386,6 @@ window.addEventListener('blur', () => { pressed = false; });
 // needs to hear when the pointer arrives and leaves (moves are forwarded).
 hit.addEventListener('mousemove', hover.move);
 hit.addEventListener('mouseleave', hover.leave);
-
-// The pill never has the focus, and is on screen as long as somebody waits.
-moveDots(document, { onlyInFront: false });
 
 window.electronAPI.notchPill.onState((next: PillView) => {
   view = next;
