@@ -87,8 +87,8 @@ export const useReplySender = (
   const [pending, setPending] = useState<ReplyResult | null>(null);
   const [outcome, setOutcome] = useState<ReplyResult | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  /** When the reply the box speaks of was sent. */
-  const sentAtRef = useRef(0);
+  /** Counts the replies: a note is for the one the box speaks of. */
+  const nthRef = useRef(0);
   const onNoteAwayRef = useRef(onNoteAway);
   onNoteAwayRef.current = onNoteAway;
   const alive = useRef(true);
@@ -103,7 +103,7 @@ export const useReplySender = (
     setPending(null);
     setOutcome(null);
     setNote(null);
-    sentAtRef.current = 0;
+    nthRef.current += 1;
   }, [target.sessionId]);
   const sendingRef = useRef(false);
   const elsewhereRef = useRef(false);
@@ -155,7 +155,7 @@ export const useReplySender = (
       setOutcome(null);
       setNote(null);
       const sentAt = Date.now();
-      sentAtRef.current = sentAt;
+      const nth = ++nthRef.current;
       try {
         const result = await window.electronAPI.deliverReply(
           { sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel, ...extra },
@@ -172,7 +172,7 @@ export const useReplySender = (
             .then(
               (extra) => {
                 if (!extra) return;
-                if (alive.current && sentAtRef.current === sentAt) setNote(wentAlongNote(extra));
+                if (alive.current && nthRef.current === nth) setNote(wentAlongNote(extra));
                 else onNoteAwayRef.current?.(wentAlongNote(extra));
               },
               () => undefined, // not known: nothing is said

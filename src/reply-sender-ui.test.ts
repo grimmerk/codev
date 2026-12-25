@@ -109,6 +109,8 @@ describe('a forgotten draft that went along', () => {
   });
 
   it('goes to the host when the box is gone, or speaks of a later reply', async () => {
+    // Both within one millisecond, as a fast machine sends them here.
+    vi.spyOn(Date, 'now').mockReturnValue(1000);
     const { h, seen, send, onNoteAway } = await setup();
     await send('yes');
     await send('and no');
@@ -119,5 +121,6 @@ describe('a forgotten draft that went along', () => {
     seen[1]('the second draft');
     await Promise.resolve();
     expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the second draft'));
+    vi.restoreAllMocks();
   });
 });
