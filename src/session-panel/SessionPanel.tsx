@@ -10,6 +10,7 @@
 import { FC, useEffect, useRef, useState } from 'react';
 
 import type { TurnState } from '../cli/session-turn';
+import { countUse } from '../count-use';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
 import type { ReplyResult } from '../session-reply';
@@ -94,6 +95,13 @@ export const SessionPanel: FC<{
   useEffect(() => {
     if (props.replyRequest) settlerRef.current?.flush();
   }, [props.replyRequest, shownKey]);
+
+  // Read, not only passed on the way down the list.
+  useEffect(() => {
+    if (!settled) return;
+    const timer = window.setTimeout(() => countUse('panel.session'), 3000);
+    return () => window.clearTimeout(timer);
+  }, [settled]);
 
   const [model, setModel] = useState<{ id: string; name: string } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);

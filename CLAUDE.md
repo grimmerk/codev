@@ -93,6 +93,7 @@ CodeV is an Electron menu bar app with three main features:
 - `src/cli-launch.ts` — A CLI command line that arrives as the app (no `ELECTRON_RUN_AS_NODE`): it exits, and a running CodeV ignores it; `src/window-front-log.ts` logs why the window came forward (pass a reason to `showSwitcherWindow`)
 - `src/commands.ts` — Command palette registry (one entry per command); `src/command-palette-ui.tsx` is the palette
 - `src/shortcut-defaults.ts` — Every global shortcut and its default
+- `src/feature-use.ts` — Opt-in count of feature use per day (names and numbers, local file); a new feature adds its name to `FEATURES` and calls `countUse(name)` (`src/count-use.ts`)
 - `native/codev-index/` — Rust sidecar (tantivy) for full-text transcript search; `src/transcript-index-service.ts` runs it from the app, `src/cli/transcript-search.ts` from both sides
 
 ### Design Documents

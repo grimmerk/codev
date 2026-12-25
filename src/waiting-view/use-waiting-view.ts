@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 
+import { countUse } from '../count-use';
 import { composeWaiting, itemKey, WaitingAnswer, WaitingFolds, WaitingItem, WaitingView } from './waiting-view';
 
 export const WAITING_SETTING_KEY = 'codev-waiting-view';
@@ -100,6 +101,7 @@ export const useWaitingView = (
       first.current = true;
       return undefined;
     }
+    if (first.current) countUse('waiting.open');
     const settle = first.current ? 0 : SETTLE_MS;
     first.current = false;
     // During a look: once more after it, with the pause (the effect below).

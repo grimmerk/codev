@@ -2381,6 +2381,7 @@ const trayToggleEvtHandler = async () => {
   const copySessionCallback = async () => {
     if (copySessionRunning) return;
     copySessionRunning = true;
+    featureUse.count('reference.copy');
     let notice: Notice;
     try {
       const outcome = await resolveForegroundOutcome({
@@ -3759,5 +3760,8 @@ setReplyDeps(
 
 import { registerSessionExtrasIpc } from './main/ipc/session-extras';
 registerSessionExtrasIpc();
+
+import { featureUse, registerFeatureUseIpc } from './main/ipc/feature-use';
+registerFeatureUseIpc();
 
 // Dock visibility managed via app.setActivationPolicy() (see set-app-mode handler)

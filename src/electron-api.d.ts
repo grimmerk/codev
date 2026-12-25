@@ -539,6 +539,12 @@ interface IElectronAPI {
     sessionId: string,
     file: string,
   ) => Promise<import('./cli/session-turn').TurnState | null>;
+  /** One more use of a feature; nothing happens unless the person turned counting on (feature-use.ts). */
+  countUse: (name: import('./feature-use').Feature) => void;
+  getFeatureUse: () => Promise<boolean>;
+  setFeatureUse: (on: boolean) => Promise<void>;
+  /** Show the file in the Finder; false when nothing has been counted yet. */
+  showFeatureUse: () => Promise<boolean>;
   /** What the session asked since the user last wrote to it, oldest first; null when refused or failed. */
   openQuestions: (file: string) => Promise<import('./cli/open-questions').OpenQuestion[] | null>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
