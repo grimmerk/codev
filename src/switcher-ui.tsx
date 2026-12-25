@@ -977,8 +977,8 @@ function SwitcherApp() {
     keyboardIndexRef,
     setSelectedSessionIndex,
     // Codex rows and those of "Waiting for you" come and move apart from the others.
-    // The load order also while a search leaves it out: to begin one must not move the selection.
-    waitingKey: `${waitingKey}|${room.active ? whoIsHere([...runningRows, ...askingRows]) : ''}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${scopeRows?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${sessionLoad.order?.join(',') ?? ''}`,
+    waitingKey: `${waitingKey}|${room.active ? whoIsHere([...runningRows, ...askingRows]) : ''}|${[...raisedHands].sort().join(',')}|${codexRows.map((s) => s.sessionId).join(',')}|${scopeRows?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}|${loadOrder?.join(',') ?? ''}`,
+    searchText: sessionSearchValue,
     stepOnRef: steppedOnRef,
   });
   // The side panel (src/session-panel): off by default, and then no more than

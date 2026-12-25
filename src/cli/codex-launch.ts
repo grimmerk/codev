@@ -18,7 +18,7 @@ import {
   getCodexAccounts,
   resolveCodexHome,
 } from './codex-accounts';
-import { repositoryRootByFiles } from './memory-dir';
+import { commonDirByFiles, repositoryRootByFiles } from './memory-dir';
 import { patience } from './patience';
 import { shellQuote } from './shell-quote';
 
@@ -74,9 +74,9 @@ const lastRemotes = new Map<string, { urls: string[]; config: string }>();
 /** Changes when the repository's config does, so with its remotes; '' when that cannot be told. */
 const configStamp = (dir: string): string => {
   try {
-    const root = repositoryRootByFiles(dir);
-    if (!root) return '';
-    const file = path.join(root, '.git', 'config');
+    const gitDir = commonDirByFiles(dir);
+    if (!gitDir) return '';
+    const file = path.join(gitDir, 'config');
     const { ino, mtimeMs, size } = fs.statSync(file);
     return `${file} ${ino} ${mtimeMs} ${size}`;
   } catch {

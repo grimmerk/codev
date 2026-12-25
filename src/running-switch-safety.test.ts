@@ -94,6 +94,7 @@ import {
   resumeSessionWithPrompt,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
+import { SEEN_MS } from './background-session';
 import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
@@ -267,7 +268,7 @@ describe('one resume of a stopped session at a time', () => {
     hoisted.starts.delete(PID + 8); // and it is quit
     await resume(id); // at once: a look that began before may still be on its way
     expect(launch).toHaveBeenCalledTimes(1);
-    now += 5_000;
+    now += SEEN_MS;
     await resume(id);
     expect(launch).toHaveBeenCalledTimes(2);
   });
@@ -282,7 +283,7 @@ describe('one resume of a stopped session at a time', () => {
     register(PID + 10, { sessionId: id, kind: 'interactive', entrypoint: 'cli' });
     await resume(id); // an old row: goes there, launches nothing
     hoisted.starts.delete(PID + 10);
-    now += 6_000;
+    now += SEEN_MS;
     await resume(id);
     expect(launch).toHaveBeenCalledTimes(1);
   });
@@ -299,7 +300,7 @@ describe('one resume of a stopped session at a time', () => {
     invalidateSessionCache();
     await detectActiveSessions(); // the list is read, nobody pressed Return
     hoisted.starts.delete(PID + 9);
-    now += 6_000;
+    now += SEEN_MS;
     await resume(id);
     invalidateSessionCache();
     expect(launch).toHaveBeenCalledTimes(2);
