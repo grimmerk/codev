@@ -1,0 +1,14 @@
+/**
+ * How long to wait for a program before giving up on it: longer on a busy
+ * Mac. A fixed limit that is generous on a quiet one (a second for git, which
+ * needs 20 ms) stops healthy programs when 200 others want the ten cores, and
+ * what they would have said is then missing.
+ */
+import * as os from 'os';
+
+/** A program that hangs must still be given up on. */
+const MOST = 8;
+
+/** `ms` on a Mac with nothing to do; more by as many times as there is more to run than cores. */
+export const patience = (ms: number, load = os.loadavg()[0], cores = os.cpus().length): number =>
+  Math.round(ms * Math.min(MOST, Math.max(1, load / Math.max(1, cores))));

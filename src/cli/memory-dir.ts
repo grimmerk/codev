@@ -98,26 +98,29 @@ const readText = (file: string): string | null => {
 };
 
 /**
- * `memoryProjectRoot` without starting git, for a caller that has to answer
- * at once: Apple's `/usr/bin/git` took 0.4 s on a busy Mac (2026-12-25). It
- * reads what git's own search reads: the nearest `.git`, and for a linked
- * worktree the common dir it names. Null when only git can tell (inside a
- * git dir or a bare repository). memory-dir.test.ts holds it to git's answer.
+ * The root of the repository `cwd` is in (of a linked worktree: the main one's)
+ * as `memoryProjectRoot` gives it, without starting git, for a caller that has
+ * to answer at once: Apple's `/usr/bin/git` took 0.4 s on a busy Mac
+ * (2026-12-25). Null: in no repository. Undefined: only git can tell (a bare
+ * repository, the inside of a git dir, a `.git` that is not in order).
+ * memory-dir.test.ts holds it to git's answer.
  */
-export const memoryProjectRootByFiles = (cwd: string): string | null => {
-  const start = realPath(path.resolve(cwd));
-  for (let dir = start; ; dir = path.dirname(dir)) {
+export const repositoryRootByFiles = (cwd: string): string | null | undefined => {
+  for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
-    if (readText(path.join(dotGit, 'HEAD')) !== null) return dir;
-    // A linked worktree or a submodule: a file that names its git dir.
-    const named = /^gitdir: (.+?)\r?\n?$/.exec(readText(dotGit) ?? '');
-    if (named) {
-      const gitDir = path.resolve(dir, named[1]);
-      const common = readText(path.join(gitDir, 'commondir'));
-      return path.dirname(realPath(common === null ? gitDir : path.resolve(gitDir, common.trim())));
+    const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    const isGitDir = (d: string) => readText(path.join(d, 'HEAD')) !== null && fs.existsSync(path.join(d, 'objects'));
+    if (entry?.isDirectory()) return isGitDir(dotGit) ? dir : undefined;
+    if (entry) {
+      // A linked worktree or a submodule: a file that names its git dir.
+      const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
+      const gitDir = named && path.resolve(dir, named[1]);
+      const common = gitDir && readText(path.join(gitDir, 'commondir'));
+      const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
+      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? path.dirname(real) : undefined;
     }
-    if (readText(path.join(dir, 'HEAD')) !== null && fs.existsSync(path.join(dir, 'objects'))) return null;
-    if (dir === path.dirname(dir)) return start;
+    if (isGitDir(dir)) return undefined;
+    if (dir === path.dirname(dir)) return null;
   }
 };
 

@@ -231,7 +231,7 @@ describe('codevMcpSpec', () => {
       'ELECTRON_RUN_AS_NODE=1', 'CODEV_CODEX_HOME=/Users/me/.codex', 'CODEV_CLAUDE_NOTES=1', '/Applications/CodeV.app/Contents/MacOS/CodeV',
     ]);
     const on = ok(installCodexMcp('', spec!));
-    expect(codexMcpStatus(on).claudeNotes).toBe(true);
+    expect(codexMcpStatus(on)).toMatchObject({ claudeNotes: true, servesHome: '/Users/me/.codex' });
     // Installed again without it: off.
     expect(codexMcpStatus(ok(installCodexMcp(on, codevMcpSpec(at)!))).claudeNotes).toBe(false);
   });

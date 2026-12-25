@@ -98,7 +98,8 @@ Usage:
                                      --claude-notes: also tell a thread where
                                      Claude's memory index of its repository is
                                      (read by Codex, so it goes to OpenAI); only
-                                     in folders that use this Codex account.
+                                     in repositories where every Claude account
+                                     uses this Codex account (see org above).
                                      Run again without it to turn that off.
                                      --self: this CLI instead of the installed app
   codev account codex mcp remove <label> | --home H
@@ -322,6 +323,12 @@ export function runCodexMcpCli(args: string[]): number {
               (st.approvedTools.length ? `pre-approved: ${st.approvedTools.join(', ')}` : 'Codex asks before send') +
               (st.claudeNotes ? "; names Claude's notes" : '');
       console.log(`  ${t.label}  ${tildify(t.home)}  ${state}`);
+      if (st.servesHome && resolveCodexHome(st.servesHome) !== resolveCodexHome(t.home)) {
+        console.log(
+          `    ! this table names another Codex account's folder (${tildify(st.servesHome)}), as a copied config.toml does: ` +
+            `its threads pass as that account's. Install it again:  codev account codex mcp install ${o.values['--home'] ? '--home ' : ''}${t.label}`,
+        );
+      }
       if (st.oldForm && !st.foreign) {
         console.log(
           '    ! an old table: started by the ChatGPT app, it opens CodeV instead of the tools. Renew it:' +

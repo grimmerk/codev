@@ -344,6 +344,8 @@ export interface CodexMcpStatus {
   approvedTools: string[];
   /** The thread is told where Claude's notes on its repository are. */
   claudeNotes: boolean;
+  /** The Codex home our table names; null: none. Another one than the file's own: a copied config.toml. */
+  servesHome: string | null;
   /** `enabled = false` in our table. */
   disabled: boolean;
   foreign: string | null;
@@ -375,6 +377,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
     oldForm: false,
     approvedTools: [],
     claudeNotes: false,
+    servesHome: null,
     disabled: false,
     foreign: scan.foreign,
   };
@@ -392,6 +395,7 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
         if (key[0] === 'args') {
           st.args = parseStringArray(value);
           st.claudeNotes = st.args.includes(`${CLAUDE_NOTES_VAR}=1`);
+          st.servesHome = st.args.find((a) => a.startsWith('CODEV_CODEX_HOME='))?.slice('CODEV_CODEX_HOME='.length) ?? null;
         }
         if (key[0] === 'env' && value.includes(RUN_AS_NODE)) st.oldForm = true;
         if (key[0] === 'enabled' && /^false\b/.test(value)) st.disabled = true;

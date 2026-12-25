@@ -6,10 +6,10 @@ import * as path from 'path';
 import {
   anchorMemoryDir,
   memoryProjectRoot,
-  memoryProjectRootByFiles,
   memorySettingsJson,
   memoryShellHelper,
   memorySlug,
+  repositoryRootByFiles,
 } from './memory-dir';
 
 const ANCHOR = '/Users/probe/.claude';
@@ -72,8 +72,8 @@ describe('memoryProjectRoot', () => {
   });
 });
 
-describe('memoryProjectRootByFiles: the same root as git gives, without git', () => {
-  it('in a repository, its folders, a linked worktree, a submodule, a repository with its git dir elsewhere, and none', () => {
+describe('repositoryRootByFiles: what git says, without git', () => {
+  it('in a repository, its folders, a linked worktree, a submodule, a repository with its git dir elsewhere', () => {
     const inWorktree = path.join(worktree, 'src');
     fs.mkdirSync(inWorktree, { recursive: true });
     const outer = path.join(base, 'outer');
@@ -85,21 +85,39 @@ describe('memoryProjectRootByFiles: the same root as git gives, without git', ()
     git(apart, 'init', '-q', `--separate-git-dir=${path.join(base, 'elsewhere.git')}`);
     const link = path.join(base, 'link-to-sub');
     fs.symlinkSync(subdir, link);
-    const nested = path.join(plain, 'a', 'b');
-    fs.mkdirSync(nested, { recursive: true });
-    for (const cwd of [repo, subdir, worktree, inWorktree, outer, path.join(outer, 'inner'), apart, link, plain, nested]) {
-      expect(memoryProjectRootByFiles(cwd), `cwd=${cwd}`).toBe(memoryProjectRoot(cwd));
+    for (const cwd of [repo, subdir, worktree, inWorktree, outer, path.join(outer, 'inner'), apart, link]) {
+      expect(repositoryRootByFiles(cwd), `cwd=${cwd}`).toBe(memoryProjectRoot(cwd));
     }
   }, 60_000); // some twenty runs of git, slow on a busy Mac
 
-  it('leaves a bare repository and the inside of a git dir to git', () => {
+  it('none outside a repository', () => {
+    const nested = path.join(plain, 'a', 'b');
+    fs.mkdirSync(nested, { recursive: true });
+    expect([plain, nested].map(repositoryRootByFiles)).toEqual([null, null]);
+  });
+
+  it('claims nothing where only git can tell: never the repository around it', () => {
     const bare = path.join(base, 'bare.git');
     fs.mkdirSync(bare);
     git(bare, 'init', '-q', '--bare');
-    for (const cwd of [bare, path.join(bare, 'refs'), path.join(repo, '.git')]) {
-      expect(memoryProjectRootByFiles(cwd), `cwd=${cwd}`).toBeNull();
-    }
-  });
+    // Below a real repository, so that a wrong step up would find one.
+    const odd = (name: string, make: (dotGit: string) => void) => {
+      const dir = path.join(repo, name);
+      fs.mkdirSync(dir);
+      make(path.join(dir, '.git'));
+      return dir;
+    };
+    const cases = [
+      bare,
+      path.join(bare, 'refs'),
+      path.join(repo, '.git'),
+      odd('junk', (g) => fs.writeFileSync(g, 'junk')),
+      odd('missing', (g) => fs.writeFileSync(g, 'gitdir: /nowhere/at/all\n')),
+      odd('empty', (g) => fs.mkdirSync(g)),
+      odd('linked', (g) => fs.symlinkSync(path.join(base, 'bare.git'), g)),
+    ];
+    for (const cwd of cases) expect(repositoryRootByFiles(cwd), `cwd=${cwd}`).toBeUndefined();
+  }, 30_000);
 });
 
 describe('the shell helper agrees with the TypeScript rule', () => {

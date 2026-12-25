@@ -16,14 +16,17 @@ import {
   getCodexAccounts,
   resolveCodexHome,
 } from './codex-accounts';
+import { repositoryRootByFiles } from './memory-dir';
+import { patience } from './patience';
 import { shellQuote } from './shell-quote';
 
 /**
  * The project's remote URLs, origin first, the way the shell helper lists
- * them. `answered` is false when git was stopped after a second or could not
- * be started: then an empty list does not mean "no remotes".
+ * them. `answered` is false when git was stopped at the limit, could not be
+ * started, or failed inside a repository (a broken config, missing developer
+ * tools): then an empty list does not mean "no remotes".
  */
-export function readGitRemotes(dir: string): { urls: string[]; answered: boolean } {
+export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: string[]; answered: boolean } {
   if (!dir) return { urls: [], answered: true };
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
@@ -37,24 +40,26 @@ export function readGitRemotes(dir: string): { urls: string[]; answered: boolean
   ]) {
     delete env[k];
   }
-  let answered = true;
-  const run = (args: string[]): string => {
+  let answered = false;
+  const run = (args: string[], counts = false): string => {
     try {
-      return execFileSync('git', ['-C', dir, ...args], {
+      const out = execFileSync('git', ['-C', dir, ...args], {
         env,
         encoding: 'utf-8',
-        timeout: 1000,
+        timeout: limitMs,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
+      if (counts) answered = true;
+      return out;
     } catch (e) {
-      // An exit status is an answer: not a repository, no such remote.
-      if (typeof (e as { status?: unknown }).status !== 'number') answered = false;
+      // Outside a repository git fails, and that is an answer.
+      if (counts && typeof (e as { status?: unknown }).status === 'number') answered = repositoryRootByFiles(dir) === null;
       return '';
     }
   };
   const urls = [
     run(['remote', 'get-url', 'origin']).trim(),
-    ...run(['remote', '-v'])
+    ...run(['remote', '-v'], true)
       .split('\n')
       .map((l) => l.split(/\s+/)[1] || ''),
   ].filter(Boolean);
@@ -71,8 +76,7 @@ export const gitRemotes = (dir: string): string[] => readGitRemotes(dir).urls;
  * unknown `launch` or `explicit` label does throw. `launch` is the
  * session's `--codex` (row 4 of #265), which the generated shell refuses the
  * same way; `explicit` is a per-command choice (row 2), which exists only
- * here (asked by `which --explicit`), not in the shell. `remotesUnknown`: git
- * did not answer, so a work-organisation rule may have been missed.
+ * here (asked by `which --explicit`), not in the shell.
  */
 export function codexChoiceForLaunch(
   claudeLabel: string | undefined,
@@ -80,7 +84,7 @@ export function codexChoiceForLaunch(
   launch?: string,
   reg?: CodexRegistryFields,
   explicit?: string,
-): CodexChoice & { remotesUnknown?: true } {
+): CodexChoice {
   let r: CodexRegistryFields;
   try {
     r = reg || readRegistry();
@@ -95,14 +99,12 @@ export function codexChoiceForLaunch(
     return { account: undefined, why: 'none' };
   }
   const hasOrgs = Object.keys(r.codexOrgs || {}).length > 0;
-  const remotes = hasOrgs ? readGitRemotes(projectPath) : { urls: [], answered: true };
-  const choice: ReturnType<typeof codexChoiceForLaunch> = chooseCodexAccount(r, {
+  const choice = chooseCodexAccount(r, {
     claudeLabel,
     launch,
     explicit,
-    remotes: remotes.urls,
+    remotes: hasOrgs ? gitRemotes(projectPath) : [],
   });
-  if (!remotes.answered) choice.remotesUnknown = true;
   // Exported as the realpath, as accounts.sh does.
   // (choice is a fresh object; its account is copied, not the registry's.)
   if (choice.account) {

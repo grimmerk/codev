@@ -246,8 +246,9 @@ approval_mode = "approve"
 | Rule | Why |
 |---|---|
 | Off unless the option is given; installing again without it turns it off | What a thread reads goes to OpenAI |
-| Only for the Codex account a launch in that folder would use (`codexChoiceForLaunch` for the default Claude account: § 5 of [codex-accounts-design.md](codex-accounts-design.md)) | Notes of a work repository must not reach a personal Codex account, nor the other way round |
-| Nothing is named when no rule picks an account, when CodeV's registry cannot be read, when git does not answer in time (a work-organisation rule may then have been missed), or when there is no index | "Cannot tell" is not a yes. With no Codex account registered at all, only `~/.codex` counts |
+| Only inside a repository | A folder that holds many repositories can have an index with notes about all of them |
+| Only for the Codex account that **every** Claude account would use in that repository (the rules of § 5 of [codex-accounts-design.md](codex-accounts-design.md)) | Notes of a work repository must not reach a personal Codex account, nor the other way round. With shared memory one index holds what all Claude accounts noted, so the default of one of them proves nothing. When their Codex accounts differ, a rule for the repository's owner decides: `codev account codex org <owner> <label>` |
+| Nothing is named when CodeV's registry cannot be read, when git does not answer in time or fails (an owner rule may then have been missed), when the repository has a layout that only git can read, or when there is no index | "Cannot tell" is not a yes. The server says why on stderr, which Codex logs. With no Codex account registered at all, only `~/.codex` counts |
 | The index of the anchor Claude account (`~/.claude`) | The one that shared memory writes to; another account's own index is not looked for |
 | The option is a variable in the command (`CODEV_CLAUDE_NOTES=1`), not an argument | An older CodeV refuses an unknown argument and would leave the thread without tools |
 

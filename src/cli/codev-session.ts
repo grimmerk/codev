@@ -47,7 +47,6 @@ import { readRunningCodexThreads } from './codex-running';
 import { readCodexMessages, readCodexSessions } from './codex-sessions';
 import { CommandRun, McpDeps, serveLines } from './codev-mcp';
 import { runSuggestMain } from './codev-suggest';
-import { anchorMemoryDir, memoryProjectRootByFiles } from './memory-dir';
 import { countSessionChangesSync } from './memsaga-changes';
 import {
   isInteractiveRegistration,
@@ -2223,31 +2222,26 @@ const captureSend = async (
 };
 
 /** Claude's notes on this process's folder, for the Codex home it serves (codex-claude-notes.ts). */
-const claudeNotesHere = (): string | null => {
-  const folder = process.cwd();
-  let reg: ReturnType<typeof manager.readRegistry> | null = null;
+const claudeNotesHere = (log: (line: string) => void): string | null => {
+  let registry: ReturnType<typeof manager.readRegistry> | null = null;
   try {
-    reg = manager.readRegistry();
+    registry = manager.readRegistry();
   } catch {
-    // unreadable: which account the folder belongs to is not known
+    // claudeNotesFor says so
   }
-  const file = claudeNotesFor({
-    home: process.env.CODEV_CODEX_HOME && resolveCodexHome(process.env.CODEV_CODEX_HOME),
-    defaultHome: resolveCodexHome(path.join(os.homedir(), '.codex')),
-    registered: reg && getCodexAccounts(reg).length,
-    // The default Claude account's rule, not CLAUDE_CONFIG_DIR's: Codex's daemon
-    // keeps the variables of whatever started it first.
-    chosenHome: () => {
-      const choice = reg && codexChoiceForLaunch(manager.resolveDefaultLabel(reg), folder, undefined, reg);
-      // A work-organisation rule may have been missed: not known, so not this one.
-      return choice && !choice.remotesUnknown ? choice.account?.home : undefined;
-    },
-    // Codex does not wait for a slow server: `codex exec` then starts without the tools.
-    memoryDir: () => anchorMemoryDir(registryAnchorDir(), folder, memoryProjectRootByFiles(folder) ?? undefined),
-    isFile: (f) => fs.existsSync(f),
+  const notes = claudeNotesFor({
+    folder: process.cwd(),
+    home: process.env.CODEV_CODEX_HOME,
+    defaultHome: path.join(os.homedir(), '.codex'),
+    registry,
+    anchorDir: registryAnchorDir(),
   });
+  if ('why' in notes) {
+    log(`Claude's notes are not named: ${notes.why}`);
+    return null;
+  }
   const home = os.homedir() + path.sep;
-  return file && file.startsWith(home) ? `~/${file.slice(home.length)}` : file;
+  return notes.file.startsWith(home) ? `~/${notes.file.slice(home.length)}` : notes.file;
 };
 
 /**
@@ -2297,7 +2291,7 @@ export const runMcpMain = async (): Promise<number> => {
     realpath: realPathOrSelf,
     cwd: () => process.cwd(),
     env: process.env,
-    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: claudeNotesHere } : {}),
+    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: () => claudeNotesHere(log) } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);
