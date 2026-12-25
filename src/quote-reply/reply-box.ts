@@ -5,8 +5,8 @@
  */
 import { CSSProperties } from 'react';
 
-import { writtenText } from '../written-text';
-import { addQuotes, editBetween, nextAnswer, withQuotes } from './quote-draft';
+import { edited, writtenText } from '../written-text';
+import { addQuotes, behindSent, editBetween, nextAnswer, withQuotes } from './quote-draft';
 
 /** Longer than this nothing is quoted: the box takes seconds for a whole conversation. */
 export const MAX_QUOTE_CHARS = 4000;
@@ -36,14 +36,15 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
 export const addQuotesToBox = (
   textarea: HTMLTextAreaElement,
   quotes: readonly string[],
-  { box, own, onWay = '' }: { box: string; own: boolean; onWay?: string },
+  { box, own, onWay }: { box: string; own: boolean; onWay?: string },
 ): void => {
-  const was = textarea.value;
-  const sent = onWay && was.startsWith(onWay) ? `${onWay}\n` : '';
-  const { text, caret } = addQuotes(was.slice(sent.length), quotes);
+  const { sent, rest } = behindSent(textarea.value, onWay);
+  const { text, caret } = addQuotes(rest, quotes);
   // Before the box changes: an insertion of this size would count as a paste.
   const written = writtenText.get(box);
-  if (written.text === was) writtenText.set(box, withQuotes(written, sent + text, sent.length, own ? undefined : quotes[0]));
+  if (written.text === textarea.value) {
+    writtenText.set(box, withQuotes(edited(written, sent + rest), sent + text, sent.length, own ? undefined : quotes[0]));
+  }
   replaceText(textarea, sent + text, sent.length + caret);
 };
 
