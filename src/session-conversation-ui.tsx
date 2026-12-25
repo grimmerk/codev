@@ -1220,10 +1220,10 @@ export const SessionConversation: FC<{
             rows={Math.min(6, Math.max(2, reply.split('\n').length))}
             placeholder={
               inPanel && !target.expired
-                ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line'
+                ? 'Reply (r, or ⌥R in a search)… ↩ sends · ⇧↩ new line · select text above, q quotes it'
                 : target.expired
                 ? 'Cannot reply: the transcript is gone, so this session cannot be resumed'
-                : 'Reply to this session… (Enter sends, ⇧Enter new line)'
+                : 'Reply to this session… (Enter sends, ⇧Enter new line; select text above and press q to quote it)'
             }
             onChange={(e) => {
               setReply(e.target.value);

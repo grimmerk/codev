@@ -46,6 +46,7 @@ export const KEY_SECTIONS: { title: string; where?: string; rows: { keys: string
     title: 'Conversation',
     where: '⌘O',
     rows: [
+      { keys: 'q', label: 'Quote the Selected Text in the Reply (also in the Side Panel)' },
       { keys: '⌘F', label: 'Find' },
       { keys: '↩ / ⇧↩', label: 'Next / Previous Match (in Find)' },
       { keys: '↩', label: 'Send the Reply' },

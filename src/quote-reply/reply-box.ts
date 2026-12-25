@@ -17,6 +17,10 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
     box.dispatchEvent(new Event('input', { bubbles: true }));
   }
   box.setSelectionRange(caret, caret);
+  // Once the box has its new height: a cursor at the end is in sight.
+  setTimeout(() => {
+    if (box.selectionEnd === box.value.length) box.scrollTop = box.scrollHeight;
+  }, 0);
 };
 
 /** Quotes of several lines put in before; the newest 100. */
@@ -31,4 +35,4 @@ export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string): void => 
 };
 
 /** The box while it holds quotes: as high as its text, wrapped lines too, up to a part of the window. */
-export const QUOTING_BOX = { fieldSizing: 'content', minHeight: '46px', maxHeight: '40vh' } as CSSProperties;
+export const QUOTING_BOX = { fieldSizing: 'content', boxSizing: 'border-box', minHeight: '46px', maxHeight: '40vh' } as CSSProperties;

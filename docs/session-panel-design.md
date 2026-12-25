@@ -28,6 +28,7 @@ The Sessions tab can show the selected session's conversation beside the list, w
 | `↑` / `↓` in an empty reply box | Goes on in the list, as from the search box |
 | `Esc` in the reply box | Back to the list; the text is kept as a draft |
 | `⌥↑` / `⌥↓` | Scrolls the panel from the list |
+| `q` with text selected in the conversation | Quotes it in the reply box ([`quote-reply-design.md`](quote-reply-design.md)) |
 | `⇧⌘P`, `◨` | Hides or shows the panel (the setting stays on). In a window that is too narrow it says how much is missing |
 | `⇧⌘P` in the `⌘O` view | Closes that view and goes on in the panel: same session, same place in the text, same draft. Also when the panel was hidden |
 
