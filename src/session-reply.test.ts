@@ -89,28 +89,18 @@ describe('pasteParts', () => {
     }
   });
 
-  it('leaves what was pasted into the box in one paste, and takes the words around it apart', () => {
+  it('leaves what came in at once in one paste, and takes the words around it apart', () => {
     const text = `look at this:\n${LOG}\n${list(4)}`;
-    expect(pasteParts(text, [LOG])).toEqual(['look at this:\n', LOG, '\n1. "point 1" fine\n', '2. "point 2" fine\n3. "point 3" fine\n', '4. "point 4" fine']);
-    expect(pasteParts(`${LOG}\n\nand again\n${LOG}`, [LOG])).toEqual([LOG, '\n\n', 'and again\n', LOG]);
+    const from = text.indexOf(LOG);
+    expect(pasteParts(text, [[from, from + LOG.length]])).toEqual(['look at this:\n', LOG, '\n1. "point 1" fine\n', '2. "point 2" fine\n3. "point 3" fine\n', '4. "point 4" fine']);
+    const twice = `${LOG}\n\nand again\n${LOG}`;
+    expect(pasteParts(twice, [[0, LOG.length], [twice.length - LOG.length, twice.length]])).toEqual([LOG, '\n\n', 'and again\n', LOG]);
   });
 
-  it('is one paste when a pasted block was changed: what is left of it looks typed', () => {
-    const cut = LOG.split('\n').slice(1).join('\n');
-    expect(pasteParts(`why?\n${cut}`, [LOG])).toEqual([`why?\n${cut}`]);
-    const inside = LOG.replace('refused', 'REFUSED');
-    expect(pasteParts(`${inside}\n${list(4)}`, [LOG])).toEqual([`${inside}\n${list(4)}`]);
-    // One copy as it was, and a piece of another.
-    expect(pasteParts(`${LOG}\n${cut}`, [LOG])).toEqual([`${LOG}\n${cut}`]);
-  });
-
-  it('forgets a block that is gone from the text', () => {
-    expect(pasteParts(list(4), [LOG])).toEqual(pasteParts(list(4), []));
-  });
-
-  it('takes the longer of two blocks first', () => {
-    const more = `${LOG}\n12:20 restarted\n12:21 ok`;
-    expect(pasteParts(`x\n${more}`, [LOG, more])).toEqual(['x\n', more]);
+  it('is one paste when what is said about the text does not fit it', () => {
+    for (const foreign of [[[0, 999]], [[5, 5]], [[-1, 4]], [[4, 2]], [[3, 9], [6, 12]], [[6, 9], [0, 3]]] as [number, number][][]) {
+      expect(pasteParts(list(4), foreign)).toEqual([list(4)]);
+    }
   });
 
   it('never cuts a character in half', () => {
@@ -622,6 +612,22 @@ describe('deliverReply', () => {
       maybeDelivered: true,
     });
     expect(await deliverReply({ sessionId: SID }, 'hi', late)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+  });
+
+  it('Ghostty: a longer text goes in by several commands, and a failure between them makes the next reply ask', async () => {
+    let answer: () => Promise<string> = async () => {
+      throw new Error('timed out');
+    };
+    const deps = fakeDeps({ terminalOf: async () => 'ghostty', osascript: async (s) => (s.includes('input text') ? answer() : 'sent') });
+    const long = 'one\ntwo\nthree\nfour';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, 'hi', deps)).toMatchObject({ via: 'confirm-busy', confirmKey: 'leftover' });
+    clearLeftovers();
+    // No such tab: nothing was pasted, and nothing is left.
+    answer = async () => 'not found';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ via: 'not-found' });
+    answer = async () => 'pasted';
+    expect(await deliverReply({ sessionId: SID, foreign: [] }, long, deps)).toMatchObject({ ok: true });
   });
 
   it('Rex: an Enter that was not confirmed may have sent it, and the answer says so', async () => {

@@ -49,7 +49,7 @@ export interface RemoteServerDeps {
    * Deliver a reply. `confirm` is what the person confirmed with the page's
    * second tap; empty on the first.
    */
-  /** `typed`: the page says that nothing long was pasted into its box. */
+  /** `typed`: the page says that nothing long came into its box at once. */
   reply: (id: string, text: string, confirm: RemoteReplyConfirm, typed: boolean) => Promise<RemoteReplyResult>;
   replyAvailable: () => boolean;
   now?: () => number;
