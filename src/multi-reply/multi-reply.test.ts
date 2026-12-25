@@ -2,7 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReplyResult } from '../session-reply';
 import { renderHook } from '../test-utils/render-hook';
-import { leftAfter, planLine, planSummary, Receiver, receiverLabel, receiverOfRow, resultLine, resultSummary, sendToAll, tickAction, typesIntoABox } from './multi-reply';
+import {
+  coldNote,
+  leftAfter,
+  planLine,
+  planSummary,
+  Receiver,
+  receiverLabel,
+  receiverOfRow,
+  resultLine,
+  resultSummary,
+  sendToAll,
+  tickAction,
+  typesIntoABox,
+} from './multi-reply';
 import { useMultiReply } from './use-multi-reply';
 
 const rec = (n: number): Receiver => ({ sessionId: `s${n}`, project: '/p', title: `t${n}`, accountLabel: 'main' });
@@ -262,5 +275,13 @@ describe('useMultiReply', () => {
     await h.run(() => now().send());
     // Nobody to offer it to again, but one may not have it.
     expect(now()).toMatchObject({ text: 'a', receivers: [] });
+  });
+
+  it('says what the ticked sessions make the model read again, once it is much', () => {
+    const at = (coldTokens: number | undefined, ticked = true) => ({ ...planLine({} as never, { ok: true, via: 'x', message: '', coldTokens }), ticked });
+    expect(coldNote([at(512_000), at(388_000), at(undefined), at(700_000, false)])).toBe('2 of them start cold: about 900k tokens to read again, since the prompt cache is over.');
+    expect(coldNote([at(1_240_000)])).toBe('1 of them starts cold: about 1.2M tokens to read again, since the prompt cache is over.');
+    expect(coldNote([at(996_000)])).toContain('about 1.0M tokens');
+    expect(coldNote([at(20_000), at(undefined)])).toBeNull();
   });
 });

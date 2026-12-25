@@ -87,6 +87,8 @@ export interface PlanLine {
   ticked: boolean;
   /** It goes into the input box of its tab. */
   typed?: true;
+  /** The model reads this many tokens anew for it: its prompt cache is over. */
+  coldTokens?: number;
 }
 
 /**
@@ -101,7 +103,19 @@ export const typesIntoABox = (lines: readonly PlanLine[]): boolean =>
   lines.some((l) => l.typed || (l.kind === 'ask' && !!l.extra && 'confirmBusy' in l.extra));
 
 /** One session's line from what `previewReply` answered for it. */
-export const planLine = (receiver: Receiver, answer: ReplyResult): PlanLine => {
+export const planLine = (receiver: Receiver, answer: ReplyResult): PlanLine =>
+  answer.coldTokens ? { ...lineOf(receiver, answer), coldTokens: answer.coldTokens } : lineOf(receiver, answer);
+
+/** What the ticked sessions cost to start again; null while less than 100k tokens. A fact to weigh, no warning. */
+export const coldNote = (lines: readonly PlanLine[]): string | null => {
+  const cold = lines.filter((l) => l.ticked && l.coldTokens);
+  const sum = cold.reduce((n, l) => n + (l.coldTokens ?? 0), 0);
+  if (sum < 100_000) return null;
+  const about = sum >= 995_000 ? `${(sum / 1e6).toFixed(1)}M` : `${Math.round(sum / 10_000) * 10}k`;
+  return `${cold.length} of them ${cold.length === 1 ? 'starts' : 'start'} cold: about ${about} tokens to read again, since the prompt cache is over.`;
+};
+
+const lineOf = (receiver: Receiver, answer: ReplyResult): PlanLine => {
   if (answer.ok) return { receiver, kind: 'ready', message: answer.message, ticked: true, ...(answer.typed ? { typed: true as const } : {}) };
   if (answer.via === 'confirm-busy' && answer.confirmKey?.split('+').includes('needs-attention')) {
     // The confirmation names the state, not the prompt. With others sent

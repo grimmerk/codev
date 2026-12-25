@@ -9,11 +9,13 @@
  */
 import { FC, useEffect, useRef, useState } from 'react';
 
+import { engineAfter, ReplyEngine } from '../cli/reply-engine';
 import type { TurnState } from '../cli/session-turn';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
 import type { ReplyResult } from '../session-reply';
 import { buttonStyle, chipStyle, ChipVariant, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
+import { EngineLine } from './EngineLine';
 import { DIVIDER_WIDTH, MIN_PANEL_WIDTH } from './panel-layout';
 import { createSettler, Settler } from './panel-selection';
 import type { SessionPanelState, Undelivered } from './use-session-panel';
@@ -41,10 +43,6 @@ const stateChip = (info: PanelInfo, turn: TurnState['state']): { label: string; 
   if (status === 'working') return { label: 'working', variant: 'neutral', color: STATE.working.text };
   return { label: 'idle', variant: 'live' };
 };
-
-/** `claude-opus-5-6-20261101` → `opus-5-6`. */
-export const shortModel = (model: string): string =>
-  model.replace(/^.*claude-/, '').replace(/-\d{8}.*$/, '').replace(/\[.*$/, '');
 
 export const SessionPanel: FC<{
   width: number;
@@ -95,7 +93,7 @@ export const SessionPanel: FC<{
     if (props.replyRequest) settlerRef.current?.flush();
   }, [props.replyRequest, shownKey]);
 
-  const [model, setModel] = useState<{ id: string; name: string } | null>(null);
+  const [engine, setEngine] = useState<{ id: string; of: ReplyEngine } | null>(null);
   const [turn, setTurn] = useState<{ id: string; state: TurnState['state'] } | null>(null);
   const onAnsweredAway: ConversationPanelHost['onAnsweredAway'] = (to, result: ReplyResult | null) => {
     if (result?.ok) return;
@@ -213,8 +211,8 @@ export const SessionPanel: FC<{
                 <span title={target.project} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {info.projectName}
                   {info.branch ? ` [${info.branch}]` : ''}
-                  {model?.id === shownKey && model ? ` · ${shortModel(model.name)}` : ''}
                 </span>
+                {engine?.id === shownKey && engine && <EngineLine engine={engine.of} />}
               </div>
               {props.held && (
                 <div style={{ marginTop: '3px', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
@@ -241,7 +239,12 @@ export const SessionPanel: FC<{
                   onReplyFocused: props.onReplyFocused,
                   onEngaged: props.onEngaged,
                   onLeave: props.focusList,
-                  onModel: (name) => setModel({ id: shownKey, name }),
+                  onEngine: (news, fresh) =>
+                    setEngine((was) => {
+                      const of = engineAfter(!fresh && was?.id === shownKey ? was.of : null, news);
+                      if (!of) return null;
+                      return was?.id === shownKey && was.of === of ? was : { id: shownKey, of };
+                    }),
                   onTurn: (state) => setTurn({ id: shownKey, state }),
                   onAnsweredAway,
                   onReplyEdited: () => dismiss(target.sessionId),

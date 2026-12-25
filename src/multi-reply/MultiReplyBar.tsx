@@ -9,7 +9,7 @@ import { COMMAND_NOTE, isCommandText } from '../command-text';
 import { isImeKey, quickReplyKey } from '../reply-sender';
 import { replyButton } from '../reply-sender-ui';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { DRAFT_NOTE, planSummary, receiverKey, receiverLabel, resultSummary, typesIntoABox } from './multi-reply';
+import { coldNote, DRAFT_NOTE, planSummary, receiverKey, receiverLabel, resultSummary, typesIntoABox } from './multi-reply';
 import type { MultiReply } from './use-multi-reply';
 
 const line = { display: 'flex', alignItems: 'baseline', gap: '6px', fontSize: FONT.sm, padding: '1px 0' } as const;
@@ -98,6 +98,7 @@ export const MultiReplyBar: FC<{ multi: MultiReply; showAccounts: boolean; focus
       {phase.name === 'review' && (
         <div>
           <div style={{ marginTop: '6px' }}>{planSummary(phase.lines)}</div>
+          {coldNote(phase.lines) && <div data-cold-note style={{ marginTop: '3px' }}>{coldNote(phase.lines)}</div>}
           {isCommandText(text) && (
             <div data-command-note style={{ marginTop: '3px', color: STATE.warn.text }}>
               {`${COMMAND_NOTE} It runs in each session that is ticked.`}
