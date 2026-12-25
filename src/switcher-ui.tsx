@@ -151,6 +151,7 @@ import {
   useRowSelection,
   useWaitingReanchor,
 } from './switcher/use-row-selection';
+import { useOrderReanchor } from './switcher/use-order-reanchor';
 import { createRowActions } from './switcher/row-actions';
 import { useCommandPalette } from './switcher/use-command-palette';
 import { useKeyboardLayers } from './switcher/use-keyboard-layers';
@@ -855,6 +856,16 @@ function SwitcherApp() {
   // The chip's own set: a compact row opens for exactly the sessions the
   // `N waiting` chip counts (the live report), not the detection cache.
   const waitingIdSet = new Set(waitingIds);
+  // Before the next one, which takes `steppedOnRef` back.
+  useOrderReanchor({
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    suppressHoverSelection,
+    stepOnRef: steppedOnRef,
+  });
   useWaitingReanchor({
     suppressHoverSelection,
     displayedSessions,
