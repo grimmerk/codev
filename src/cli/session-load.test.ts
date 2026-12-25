@@ -61,6 +61,11 @@ describe('names', () => {
     expect(scriptName('python3 -m http.server 8000')).toBe('http.server');
     expect(scriptName('/bin/zsh -c export KEY=secret; run')).toBeNull();
     expect(scriptName('node -e secret()')).toBeNull();
+    // Python's -O takes no word, bash's does.
+    expect(scriptName('python3 -O -c token=secret;run()')).toBeNull();
+    expect(scriptName('python3 -O /p/tools/pack.py')).toBe('pack.py');
+    expect(scriptName('/bin/bash -O extglob -c token=secret')).toBeNull();
+    expect(scriptName('/bin/bash -o pipefail /p/make-build.sh')).toBe('make-build.sh');
     expect(scriptName('-zsh')).toBeNull();
     // Arguments of a script that comes on stdin; code in the option itself.
     for (const c of ['sh -s - --token SECRET', 'bash -s -- --key SECRET', 'node --eval=f("x", SECRET)', 'python3 - SECRET', 'perl -e1 SECRET'])
@@ -136,6 +141,8 @@ describe('whose a process is', () => {
     expect(inNode(`node x.js CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
     expect(inNode('node x.js OTHER_CLAUDE_CODE_SESSION_ID=1 A=1')).toBeNull();
     expect(inNode('node CLAUDE_CODE_SESSION_ID=../../x')).toBeNull();
+    // Words of the command line that look like one stand before the environment.
+    expect(inNode(`node x.js --env CLAUDE_CODE_SESSION_ID=${S2} A=1 CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
   });
 
   it('an installed app that a session opened is the person’s, unless a program drives it', () => {
