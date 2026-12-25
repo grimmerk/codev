@@ -11,6 +11,7 @@ afterEach(() => void vi.unstubAllGlobals());
 
 const mount = async (ids: string[]) => {
   const pickedIndexRef = { current: -1 };
+  const stepOnRef = { current: false };
   const suppress = vi.fn();
   let props = { ids, index: -1, scope: '' };
   const moves: number[] = [];
@@ -23,6 +24,7 @@ const mount = async (ids: string[]) => {
         pickedIndexRef,
         scope: p.scope,
         suppressHoverSelection: suppress,
+        stepOnRef,
       }),
     props,
   );
@@ -46,6 +48,7 @@ const mount = async (ids: string[]) => {
     moves,
     suppress,
     pickedIndexRef,
+    stepOnRef,
   };
 };
 
@@ -92,11 +95,21 @@ describe('useOrderReanchor', () => {
     expect(m.moves).toEqual([]);
   });
 
-  it('a session that left the list takes the selection nowhere', async () => {
+  it('its session left the list: the one in its place was not picked, so `r` does not reply to it', async () => {
     const m = await mount(['a', 'b', 'c']);
     await m.pick(1);
-    await m.set({ ids: ['c', 'a'] });
-    expect(m.moves).toEqual([]);
+    await m.set({ ids: ['a', 'c'] });
+    expect([m.moves, m.pickedIndexRef.current]).toEqual([[], -1]);
+  });
+
+  it('unless it was put away on purpose: then `d` goes on with the next one, while there is one', async () => {
+    const m = await mount(['a', 'b', 'c']);
+    await m.pick(1);
+    m.stepOnRef.current = true;
+    await m.set({ ids: ['a', 'c'] });
+    expect(m.pickedIndexRef.current).toBe(1);
+    await m.set({ ids: ['a'] });
+    expect(m.pickedIndexRef.current).toBe(-1);
   });
 
   it('two rows with one session id: the one of that account and process, or none', () => {

@@ -856,6 +856,16 @@ function SwitcherApp() {
   // The chip's own set: a compact row opens for exactly the sessions the
   // `N waiting` chip counts (the live report), not the detection cache.
   const waitingIdSet = new Set(waitingIds);
+  // Before the next one, which takes `steppedOnRef` back.
+  useOrderReanchor({
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    suppressHoverSelection,
+    stepOnRef: steppedOnRef,
+  });
   useWaitingReanchor({
     suppressHoverSelection,
     displayedSessions,
@@ -865,14 +875,6 @@ function SwitcherApp() {
     // Codex rows and those of "Waiting for you" come and move apart from the others.
     waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
-  });
-  useOrderReanchor({
-    rows: displayedSessions,
-    selectedIndex: selectedSessionIndex,
-    setSelectedIndex: setSelectedSessionIndex,
-    pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
-    suppressHoverSelection,
   });
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
