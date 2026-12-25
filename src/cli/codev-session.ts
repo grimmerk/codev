@@ -88,6 +88,7 @@ import {
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
+import { runLoadCli } from './session-load-cli';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
@@ -191,6 +192,8 @@ Usage:
                                      Sessions that wait for you: a prompt, a question in
                                      plain text, a usage limit, an error — see "Waiting"
                                      below
+  codev session load [--pretty]      What each running session costs this Mac: CPU and
+                                     memory of everything it started — see "Load" below
   codev session resume <title | id>  Resume it in this terminal, under its own account
                                      (a transcript only CodeV's archive still has is
                                      put back first)
@@ -316,6 +319,15 @@ Waiting (waiting): the running sessions of every account, and the background
   unsure       Claude Code reports it as blocked, its text does not say why
   Ignore a kind you do not know: more may be added. A question can be out of
   date (about a pull request merged since): look at since.
+
+Load (load): takes about two seconds: CPU is what the processes used between
+  two looks, 100 = one core. Per session its claude process (own) and all that
+  runs below it, by program, heaviest first; memoryMb adds up resident memory,
+  so pages that processes share count more than once. A process whose parent has
+  ended counts for a session only if its environment names it. leftBehind =
+  processes, with their pids, that a session started which does not run now;
+  rest = everything else on this Mac. What began and ended between the two looks
+  is not seen, so read the figures as "at least". Nothing is stopped or changed.
 
 memoryChanges (show only, when memsaga is set up): how many commits memsaga
   made for the session in its data repository (memory files, CLAUDE.md,
@@ -508,6 +520,8 @@ const COMMANDS: Record<
   search: { value: ['--limit', '--link'], bool: [], positional: true, pretty: true },
   // No --pretty: resume's stdout is a shell command, never JSON.
   resume: { value: [], bool: [], positional: true, pretty: false },
+  // Run by runLoadCli (async, session-load-cli.ts); listed for help.
+  load: { value: [], bool: [], positional: false, pretty: true },
   // Run by runArchiveCli (async); listed here for parsing and help.
   archive: { value: [], bool: ['--dry-run'], positional: false, pretty: true },
   // Run by runSendCli / runThreadsCli (async, session-send.ts); listed for help.
@@ -1096,6 +1110,9 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   }
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
+  }
+  if (cmd === 'load' && !rest.includes('--help') && !rest.includes('-h')) {
+    return fail(2, 'load runs asynchronously: call runLoadCli');
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
     // Help included: runSendCli / runThreadsCli print it (a `-h` inside a
@@ -2374,6 +2391,37 @@ export const runSessionMain = (argv: string[], done?: (code: number) => void): n
       },
       (e) => {
         process.stderr.write(`✗ ${(e as Error).message}\n`);
+        process.exitCode = 1;
+      },
+    );
+    return 0;
+  }
+  if (sub === 'load' && !argv.includes('--help') && !argv.includes('-h')) {
+    runLoadCli(argv.slice(argv[0] === 'session' ? 2 : 1), {
+      out: (l) => process.stdout.write(l + '\n'),
+      err: (l) => process.stderr.write(l + '\n'),
+      accounts: registryAccounts,
+      // One look for all that run; a closed one costs a look of its own.
+      titles: (closed) => {
+        const lines: string[] = [];
+        const code = runSessionCli(['list', '--live'], {
+          out: (l) => lines.push(l),
+          err: () => undefined,
+          accounts: registryAccounts,
+          anchorDir: registryAnchorDir,
+          cwd: () => process.cwd(),
+        });
+        const { sessions = [] } = code === 0 ? (JSON.parse(lines.join('\n')) as { sessions?: Record<string, unknown>[] }) : {};
+        const titles = new Map(sessions.map((s) => [String(s.sessionId), typeof s.title === 'string' ? s.title : '']));
+        for (const id of closed.slice(0, 5)) titles.set(id, resolveClaudeForSend(id)[0]?.title ?? '');
+        return titles;
+      },
+    }).then(
+      (c) => {
+        process.exitCode = c;
+      },
+      (e) => {
+        process.stderr.write(`✗ load: ${(e as Error).message}\n`);
         process.exitCode = 1;
       },
     );

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PROGRAM_STATUS_SOURCE } from '../program-status';
 import type { ListViewSession } from '../session-list-view';
+import { RowLoad } from '../session-load/RowLoad';
 import { parseQuery } from '../session-search';
 import { SessionRow } from './SessionRow';
 import { SessionRowBadges } from './SessionRowBadges';
@@ -225,6 +226,22 @@ describe('SessionRowBadges', () => {
     expect(shown({ liveOnlyActive: true, liveStats: true })).toBe(true);
     expect(shown({ liveOnlyActive: true, liveStats: false })).toBe(false);
     expect(shown({ liveOnlyActive: false, liveStats: true })).toBe(false);
+  });
+
+  it('shows what the session uses with all it started, and never another session’s figures', () => {
+    const load = (sessionId: string) => ({
+      pid: 7, sessionId, cpu: 243, rssKb: 2900 * 1024, processes: 9, adopted: 0, own: { cpu: 3, rssKb: 2048 },
+      programs: [{ name: 'vitest', processes: 8, cpu: 240, rssKb: 2600 * 1024 }],
+    });
+    const text = (sessionId: string) => {
+      const { tree } = badges(row({ isActive: true }), {
+        liveOnlyActive: true, liveStats: true, liveBySession: { s1: live() }, loadByPid: new Map([[7, load(sessionId)]]),
+      });
+      return { load: elementsOf(tree).some((e) => e.type === RowLoad), own: textOf(tree).includes('2MB') };
+    };
+    expect(text('s1')).toEqual({ load: true, own: false });
+    // The number of the process that ended is another session's now, and this list is older than the figures.
+    expect(text('s2')).toEqual({ load: false, own: true });
   });
 
   it('warns about an unregistered process even with stats off', () => {

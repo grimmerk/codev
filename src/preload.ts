@@ -167,6 +167,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('set-session-auto-backup-enabled', enabled),
   getSessionNames: () => ipcRenderer.invoke('get-session-names'),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
+  sessionLoad: () => ipcRenderer.invoke('session-load'),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
   attachBackgroundSession: (sessionId: string, pid: number) =>
