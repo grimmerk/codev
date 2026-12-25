@@ -679,7 +679,13 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
   }
 
   if (first.worktree && first.repo) {
-    const still = await programsIn(real(first.worktree.path), deps);
+    let still = await programsIn(real(first.worktree.path), deps);
+    // A stopped session takes its registration back first, and ends some seconds
+    // later, with what it had started.
+    for (let i = 0; jobs.size && still.programs.length && i < 20; i++) {
+      await deps.sleep(1000);
+      still = await programsIn(real(first.worktree.path), deps);
+    }
     if (still.error) warnings.push(`could not look for programs that still run in it: ${still.error}`);
     if (still.programs.length) {
       return {

@@ -315,8 +315,11 @@ describe('finish', () => {
     const r = await finish(undefined, { run: stops });
     expect(r).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(/still runs in it \(node 8\)/) } });
     expect(fs.existsSync(wt)).toBe(true);
-    write(dir, 'lsof.out', `p7\nczsh\nn${wt}\n`);
-    expect((await finish()).answer?.done).toBe(true);
+    // The session itself needs a moment to end after its registration is gone.
+    write(dir, 'lsof.out', `p7\nczsh\nn${wt}\np4242\ncclaude\nn${wt}\n`);
+    w.live = [w.registration()];
+    const sleep = async () => write(dir, 'lsof.out', `p7\nczsh\nn${wt}\n`);
+    expect((await finish(undefined, { run: stops, sleep })).answer?.done).toBe(true);
   });
 
   it('a commit amended while the session is being stopped is not removed', async () => {
