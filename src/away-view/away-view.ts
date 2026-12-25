@@ -19,7 +19,7 @@ export interface AwaySession {
   projectPath: string;
   live: boolean | null;
   lastActivity: string | null;
-  asks: { kind: string; text: string; since: string | null } | null;
+  asks: { kind: string; text: string; since: string | null; recap?: boolean } | null;
   limitResetsAt: string | null;
   seen: boolean;
   facts:
@@ -140,7 +140,17 @@ export const awayRows = (view: AwayView, loaded: readonly ListViewSession[], run
   return items.map((i, n) => ({ ...(i.agent === 'codex' ? codexRow(i) : rows[n]), __waiting: undefined, __away: i }));
 };
 
-export const awayMatches = (i: AwayItem, query: string, facts: Parameters<typeof itemMatches>[2]): boolean => itemMatches(asWaiting(i), query, facts);
+export const awayMatches = (i: AwayItem, query: string, facts: Parameters<typeof itemMatches>[2]): boolean =>
+  itemMatches(asWaiting(i), query, { ...facts, isCodex: i.agent === 'codex' });
+
+/** The dots of the Codex rows, by id: the list knows those of Claude sessions. */
+export const awayDots = (rows: readonly ListViewSession[]): Record<string, string> =>
+  Object.fromEntries(
+    rows.flatMap((s) => {
+      const c = s.__codex as { sessionId: string; status?: string } | undefined;
+      return c?.status ? [[c.sessionId, c.status]] : [];
+    }),
+  );
 
 /** The heading over the row at `index`: only over the first of each section. */
 export const headingAt = (rows: readonly ListViewSession[], index: number): { label: string; count: number } | null => {

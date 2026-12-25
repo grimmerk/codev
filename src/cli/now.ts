@@ -42,6 +42,8 @@ export interface NowWaiting {
   kind: string;
   text: string;
   since: number;
+  /** Only its recap says so, not its own last words. */
+  recap?: boolean;
   sessionId: string;
   account: string;
 }
@@ -80,7 +82,7 @@ export const NOW_GROUPS: readonly NowGroup[] = ['waiting', 'stopped', 'working',
 
 export interface NowItem extends NowSession {
   /** For `waiting` and `stopped`: the kind and the words of `codev session waiting`. */
-  asks: { kind: string; text: string; since: number } | null;
+  asks: { kind: string; text: string; since: number; recap?: true } | null;
   /** For a usage limit: when it ends, null when its text does not say for certain. */
   limitResetsAt: number | null;
   /** Asked over two days ago, or stopped by a limit that is over: it is still so, but no news. */
@@ -184,7 +186,7 @@ export const composeNow = (i: NowInputs): NowReport => {
     const groups: Record<NowGroup, NowItem[]> = { waiting: [], stopped: [], working: [], finished: [], idle: [], ended: [] };
     for (const s of i.sessions) {
       const w = asked.get(keyOf(s));
-      const asks = w ? { kind: w.kind, text: w.text, since: w.since } : null;
+      const asks = w ? { kind: w.kind, text: w.text, since: w.since, ...(w.recap ? { recap: true as const } : {}) } : null;
       const f = s.facts;
       const resetsAt = asks?.kind === 'usage-limit' ? (limitReset(asks.text, asks.since || null)?.at ?? null) : null;
       const group = groupOf(s, asks, since);
@@ -352,7 +354,7 @@ const sessionLines = (r: NowReport, room: Room, says: boolean): string[] => {
       const time = s.asks?.since || s.facts?.lastTurnEnd || s.lastActivity;
       const facts = s.asks ? '' : factPhrases(s.facts).slice(0, 3).join(', ');
       out.push(`  ${[clip(s.title || '(no title)', 44), s.agent === 'codex' ? `codex ${s.account}` : s.account, time ? ageText(r.at - time) : '', facts].filter(Boolean).join(' · ')}`);
-      if (s.asks) out.push(`    ▸ ${clip(s.asks.text, 110)}`);
+      if (s.asks) out.push(`    ▸ ${clip(s.asks.text, 110)}${s.asks.recap ? ' (says its recap)' : ''}`);
       else if (says && g === 'finished' && s.facts?.says) out.push(`    says: ${clip(s.facts.says.text, 110)}`);
     }
     if (room[g] && fresh.length > room[g]) out.push(`  + ${fresh.length - room[g]} more`);

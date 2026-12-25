@@ -22,7 +22,7 @@ export const AwayRowLines: FC<{ item: AwayItem; pulls: AwayPull[] | null; now?: 
     <>
       {item.asks && (
         <div data-away-asks style={block}>
-          <span style={{ color: item.section === 'stopped' ? STATE.danger.text : STATE.attention.text }}>{item.asks.kind === 'usage-limit' ? 'usage limit' : item.section === 'stopped' ? 'error' : 'asks'}</span>
+          <span style={{ color: item.section === 'stopped' ? STATE.danger.text : STATE.attention.text }}>{item.asks.kind === 'usage-limit' ? 'usage limit' : item.section === 'stopped' ? 'error' : item.asks.recap ? 'asks, says its recap' : 'asks'}</span>
           <span style={{ color: TEXT.primary }}>{'  '}{item.asks.text}</span>
         </div>
       )}

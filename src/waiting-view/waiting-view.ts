@@ -112,7 +112,7 @@ export const waitingRows = (
 export const itemMatches = (
   i: WaitingItem,
   query: string,
-  facts: { isLive: boolean; isPinned?: boolean; status?: string; group?: string },
+  facts: { isLive: boolean; isPinned?: boolean; status?: string; group?: string; isCodex?: boolean },
 ): boolean => {
   const parsed = parseQuery(query);
   if (hasFullText(parsed)) return false; // the index answers that
