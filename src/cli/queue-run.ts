@@ -584,7 +584,7 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
       (!o.command[0].includes('/') && !onPath(o.command[0])) ||
       insideJob(o.dir, process.env[INSIDE_ENV])
     )
-      return runNow();
+      return await runNow();
     await patiently(
       () => prepare(o),
       () => caught !== undefined,
@@ -595,7 +595,7 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
       { ...o, quiet: false },
       `no queue here (${reason(e)}); running without a turn`,
     );
-    return runNow();
+    return await runNow();
   }
   try {
     bell = alarm(o.dir);
@@ -616,7 +616,7 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
         `the queue broke (${reason(e)}); running without a turn`,
       );
       leave();
-      return runNow();
+      return await runNow();
     }
     bell.close();
     if (result === 'stopped') {
@@ -628,7 +628,8 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
       );
       return done({ code: GAVE_UP });
     }
-    return runNow(turn);
+    // `await`, or `finally` gives the place back while the command runs.
+    return await runNow(turn);
   } finally {
     clearInterval(touching);
     bell?.close();
