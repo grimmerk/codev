@@ -39,7 +39,7 @@ The key is written in the panel's header, in its empty state and in the header o
 
 `EngineLine` shows what `engineOf` (`src/cli/reply-engine.ts`) finds in the newest reply on the page: `message.model`, the record's `effort`, and the tokens that reply had to read (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`), which is the context in use. The page and the tail poll carry it along, so it costs no extra look at the file. A subagent's record and a message Claude Code wrote itself (`<synthetic>`) do not count.
 
-It is not a percentage: neither `model` nor `requestedModel` in the transcript says how large the context window is (checked on 40 transcripts of 2.1.35x: a session with 900k tokens in use has the plain model id).
+It is not a percentage: neither `model` nor `requestedModel` in the transcript says how large the context window is (in the transcripts looked at, Claude Code 2.1.35x).
 
 ## Which session is shown
 

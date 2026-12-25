@@ -11,7 +11,7 @@ const record = (over: Record<string, unknown> = {}, message: Record<string, unkn
   effort: 'xhigh',
   message: {
     model: 'claude-opus-5-6',
-    usage: { input_tokens: 2, cache_creation_input_tokens: 39_285, cache_read_input_tokens: 272_036, output_tokens: 1382 },
+    usage: { input_tokens: 5, cache_creation_input_tokens: 20_000, cache_read_input_tokens: 292_000, output_tokens: 800 },
     ...message,
   },
   ...over,
@@ -19,7 +19,7 @@ const record = (over: Record<string, unknown> = {}, message: Record<string, unkn
 
 describe('engineOf', () => {
   it('model, effort, and everything the reply had to read, cached or not', () => {
-    expect(engineOf(record())).toEqual({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 311_323 });
+    expect(engineOf(record())).toEqual({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 312_005 });
   });
 
   it('leaves out what a record does not say', () => {
@@ -37,7 +37,7 @@ describe('engineOf', () => {
 describe('EngineLine', () => {
   it('shows what is known, and nothing for what is not', () => {
     const line = (engine: Parameters<typeof EngineLine>[0]['engine']) => textOf(EngineLine({ engine }));
-    expect(line({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 311_323 })).toBe('opus-5-6 · xhigh · 311k context');
+    expect(line({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 312_005 })).toBe('opus-5-6 · xhigh · 312k context');
     expect(line({ model: 'claude-haiku-5-5-20261101' })).toBe('haiku-5-5');
   });
 
