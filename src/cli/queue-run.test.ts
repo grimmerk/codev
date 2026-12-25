@@ -181,8 +181,22 @@ const test = (
     LONG,
   );
 
-/** A job that runs until `go`. */
-const HOLD = ['--', 'sh', '-c', 'until [ -e "$D/go" ]; do sleep 0.05; done'];
+/**
+ * A job that runs until `go`. It looks without starting a program each time,
+ * and it cannot outlive its test: it ends with the folder, or after 150 s.
+ */
+const HOLD = [
+  '--',
+  process.execPath,
+  '-e',
+  `const { existsSync } = require('fs');
+  const { D } = process.env;
+  setInterval(() => (existsSync(D + '/go') || !existsSync(D)) && process.exit(0), 50);
+  setTimeout(() => process.exit(1), 150_000);`,
+];
+/** For a shell that has to go on: until its folder is gone, and not for ever. */
+const GO_ON =
+  'i=0; while [ -d "$D" ] && [ $i -lt 1000 ]; do i=$((i+1)); sleep 0.1; done';
 
 describe('codev queue run: the command is as it was', () => {
   test('keeps output, input and exit status', async ({ finished, state }) => {
@@ -222,7 +236,7 @@ describe('codev queue run: the command is as it was', () => {
       '--',
       'sh',
       '-c',
-      'trap "exit 9" TERM; echo > "$D/ready"; while :; do sleep 0.05; done',
+      `trap "exit 9" TERM; echo > "$D/ready"; ${GO_ON}`,
     );
     await until('the trap is set', () => isThere('ready'));
     r.kill('SIGTERM');
@@ -241,7 +255,7 @@ describe('codev queue run: one at a time', () => {
     await running('one');
     const second = run('--name', 'two', '--', 'sh', '-c', 'echo > "$D/two"');
     await until('the second says that it waits', () =>
-      second.stderr().includes('one (sh) has run for'),
+      second.stderr().includes('one (node) has run for'),
     );
     expect(isThere('two')).toBe(false);
     go();
@@ -700,16 +714,7 @@ describe('codev queue run: times', () => {
   }) => {
     const first = run('--name', 'one', ...HOLD);
     await running('one');
-    run(
-      '--name',
-      'two',
-      '--max',
-      '1s',
-      '--',
-      'sh',
-      '-c',
-      'until [ -e "$D/end" ]; do sleep 0.05; done',
-    );
+    run('--name', 'two', '--max', '1s', '--', 'sh', '-c', GO_ON);
     await waiting(1);
     const [{ waitsSince }] = state().waiting;
     await until(
@@ -738,7 +743,7 @@ describe('codev queue run: times', () => {
         '--',
         'sh',
         '-c',
-        'sh -c \'echo $$ > "$D/child"; while :; do sleep 0.1; done\'; echo > "$D/after"',
+        `sh -c 'echo $$ > "$D/child"; ${GO_ON}'; echo > "$D/after"`,
       );
       expect((await r.ended).code).toBe(124);
       if (isThere('child')) break;
@@ -769,7 +774,7 @@ describe('codev queue run: times', () => {
         '--',
         'sh',
         '-c',
-        'trap "" TERM; echo > "$D/deaf"; while :; do sleep 0.1; done',
+        `trap "" TERM; echo > "$D/deaf"; ${GO_ON}`,
       );
       expect((await r.ended).code).toBe(124);
       if (isThere('deaf')) break;
