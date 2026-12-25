@@ -3,6 +3,7 @@
  * and whether the pointer is over the pill. Text only, never markup — titles
  * and the program's line come from transcripts and terminals.
  */
+import { moveDots } from './dot-motion';
 import { createHoverReport, type PillView, topLine, waitedFor } from './notch-pill';
 import type { RequestCard } from './notch-pill-window';
 import {
@@ -298,6 +299,13 @@ const drawCards = (): void => {
 
 const hover = createHoverReport((over) => window.electronAPI.notchPill.setInteractive(over));
 
+/**
+ * The pill never has the focus, so its dot moves whenever there is one. This
+ * page is not told when its window is hidden (`backgroundThrottling` is off),
+ * so without a dot there must be no timer.
+ */
+let stopDot: (() => void) | null = null;
+
 const draw = (): void => {
   const asking = requests.length > 0;
   if (!view.visible && !asking) hover.hidden();
@@ -311,10 +319,16 @@ const draw = (): void => {
   hit.classList.toggle('has-cards', asking && !folded);
   pill.replaceChildren();
   list.replaceChildren();
-  if (label) {
+  if (!label) {
+    stopDot?.();
+    stopDot = null;
+  } else {
+    stopDot ??= moveDots(document, { onlyInFront: false });
     // "● 2 need you · title": the dot blinks, the rest is plain text.
     const [dot, ...rest] = Array.from(label);
-    pill.append(el('span', 'dot', dot), document.createTextNode(rest.join('')));
+    const moving = el('span', 'dot', dot);
+    moving.dataset.moves = 'asking';
+    pill.append(moving, document.createTextNode(rest.join('')));
     if (asking) pill.append(el('span', 'fold', folded ? ' ▸' : ' ▾'));
     pill.title = asking ? `${label} — click to ${folded ? 'show' : 'fold away'} the request` : label;
   }

@@ -21,7 +21,7 @@ Press `⌃+⌘+R` or click the menu bar icon to launch the Quick Switcher. Searc
 
 ### Claude Code Session Switching
 
-CodeV can list, search, and resume Claude Code sessions. Press `⌃+⌘+R` to open the Quick Switcher, then `Tab` to toggle to Sessions mode. Live status dots show session state: working (orange pulse), idle (green), needs attention (orange blink).
+CodeV can list, search, and resume Claude Code sessions. Press `⌃+⌘+R` to open the Quick Switcher, then `Tab` to toggle to Sessions mode. Live status dots show session state: working (blue, pulses), idle (green), needs attention (orange, blinks).
 
 **What a row shows under its title** is set in Settings → Sessions → **Session Preview**: **User prompt** (None / First / Last / First + Last) and **Last assistant reply** (on / off); None + off shows no Session Preview lines (a search's match lines and a saved list's recap line are not part of the preview and still show). **Rows** decides where the preview lines appear: *Compact* (one line per row; the preview opens on the row you select with the keyboard, on a session waiting for you, and on every row while searching) or *Comfortable* (on every row). A working session's `◀` reply line follows the conversation: it is re-read every 4 s while the dot is working, for at most 25 working sessions at a time, so a long turn does not keep showing the previous turn's answer.
 
