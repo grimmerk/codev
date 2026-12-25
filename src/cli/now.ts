@@ -31,6 +31,8 @@ export interface NowSession {
   lastActivity: number;
   /** How another session writes to it (`codev session send`). */
   sendTo: string | null;
+  /** Codex only: the CODEX_HOME the thread is in. */
+  codexHome?: string;
   /** What it did since the time; null when that could not be read, and for Codex, whose files are not read for it. */
   facts: SessionFacts | null;
 }
@@ -365,12 +367,16 @@ export const renderNow = (r: NowReport): string[] => {
   const pulls: string[] = [];
   if (r.prs) {
     const open = r.prs.filter((p) => p.state === 'open');
-    const listed = [...open, ...r.prs.filter((p) => p.state !== 'open' && p.changes.length)];
+    // What happened, and what stands in the way; the rest is a number.
+    const blocked = (p: NowPull): boolean => p.ci.state === 'failed' || p.decision === 'changes-requested' || p.mergeable === 'conflicts';
+    const listed = r.prs.filter((p) => p.changes.length > 0 || (p.state === 'open' && blocked(p)));
     const merged = r.prs.filter((p) => p.state === 'merged' && p.changes.length).length;
     pulls.push(`PULL REQUESTS ${r.allPrs ? '' : 'at least '}${open.length} open, ${merged} merged since then`);
-    const urgent = (p: NowPull) => (p.ci.state === 'failed' || p.decision === 'changes-requested' || p.mergeable === 'conflicts' ? 0 : p.changes.length ? 1 : 2);
-    listed.sort((a, b) => urgent(a) - urgent(b));
+    const rank = (p: NowPull): number => (p.changes.length ? 0 : 2) + (p.state === 'open' && blocked(p) ? 0 : 1);
+    listed.sort((a, b) => rank(a) - rank(b));
+    const quiet = open.filter((p) => !listed.includes(p)).length;
     for (const p of listed) pulls.push(`  ${p.repo}#${p.number} ${pullPhrases(p).slice(0, 5).join(', ')} · ${clip(p.title, 50)}`);
+    if (quiet) pulls.push(`  ${quiet} more open, nothing new`);
   }
   const tail: string[] = [];
   const failed = (part: NowPart): boolean => !r.skipped.includes(part);

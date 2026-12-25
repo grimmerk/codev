@@ -361,8 +361,8 @@ FINISHED 1
     says: The rounding is fixed in one place now, and both reports use it.
 PULL REQUESTS 2 open, 1 merged since then
   acme/shop#11 red: test, 2 open threads · Retry a failed payment
-  acme/shop#12 checks passed, CodeRabbit: rate-limited · Round invoice totals once
   acme/shop#9 merged · Read both date formats
+  1 more open, nothing new
 USAGE home: 5 h 42% until 14:00, week 19% until 12-31 09:00
 MACHINE load 12.4 on 10 cores · swap 1.2 GB
 ```

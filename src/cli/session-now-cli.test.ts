@@ -163,13 +163,13 @@ describe('codev session now', () => {
 
   it('takes Codex threads that run or did something since, and says which wait for approval', async () => {
     const codex = [
-      row('c1', { status: 'active', activeFlags: ['waitingOnApproval'] }),
+      row('c1', { status: 'active', activeFlags: ['waitingOnApproval'], codexHome: '/h/.codex' }),
       row('c2', { status: 'active', activeFlags: [] }),
       row('c3', { live: false, status: null }),
       row('c4', { live: false, status: null, lastActivity: iso(NOW - 30 * HOUR) }),
     ];
     const { json } = await run([], {}, { 'list --live': { sessions: [] }, 'list --codex': { sessions: codex } });
-    expect(json.sessions.waiting).toMatchObject([{ sessionId: 'c1', agent: 'codex', asks: { kind: 'prompt', text: 'waits for your approval' } }]);
+    expect(json.sessions.waiting).toMatchObject([{ sessionId: 'c1', agent: 'codex', codexHome: '/h/.codex', asks: { kind: 'prompt', text: 'waits for your approval' } }]);
     expect(ids(json.sessions.working)).toEqual(['c2']);
     expect(ids(json.sessions.ended)).toEqual(['c3']);
   });
