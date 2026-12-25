@@ -6,7 +6,7 @@ import { textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
 import { listBeforeRestart, notOpenYet, OFFER_MS, parseStarts, Restart, Start } from './before-restart';
 import { BeforeRestartNotice } from './BeforeRestartNotice';
-import { OFFERED_KEY, useBeforeRestart } from './use-before-restart';
+import { BACKUP_SETTING_EVENT, OFFERED_KEY, useBeforeRestart } from './use-before-restart';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -107,7 +107,7 @@ describe('useBeforeRestart', () => {
   beforeEach(() => {
     stored.clear();
     vi.useFakeTimers({ now: NOW });
-    vi.stubGlobal('window', { localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) } });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) } }));
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -141,10 +141,14 @@ describe('useBeforeRestart', () => {
   });
   it('goes when the backups were turned off meanwhile', async () => {
     const now: Parameters<typeof mount>[0] = {};
-    const { missing, set } = await mount(now);
+    const { h, missing, set } = await mount(now);
     now.restart = null;
     await set({ shownKey: 1 });
     expect(missing()).toBeNull();
+    // In Settings, over the list: at once.
+    now.restart = undefined;
+    await h.run(() => window.dispatchEvent(new Event(BACKUP_SETTING_EVENT)));
+    expect(missing()).not.toBeNull();
   });
   it('is over when nothing is left, and does not come back', async () => {
     const { missing, set } = await mount();
