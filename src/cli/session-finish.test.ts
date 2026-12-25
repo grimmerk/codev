@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { commit, git, read, removeTemplate, SESSION, World, write } from '../test-utils/session-start-world';
+import { commit, git, ID, read, removeTemplate, SESSION, World, write } from '../test-utils/session-start-world';
 import { runCommand } from './run-command';
 import { FinishDeps, finishSession, listLeft, parsePullRequests, pullRequestOf } from './session-finish';
 import { listStarts } from './session-starts';
@@ -79,6 +79,14 @@ describe('finish', () => {
 
   it('files git ignores: only those that are nowhere else count', async () => {
     write(wt, 'dist/out.js', 'x');
+    // Tracked folders with such a name are the user's, and so is an ignored file in them.
+    write(wt, 'build/tool.js', 'x');
+    git(wt, 'add', 'build/tool.js');
+    git(wt, 'commit', '-q', '-m', 'tool');
+    git(wt, 'push', '-q', 'origin', 'topic');
+    write(wt, 'build/.env.production', 'KEY=1');
+    expect((await finish()).answer?.ignoredFiles).toEqual(['build/.env.production']);
+    fs.unlinkSync(path.join(wt, 'build/.env.production'));
     expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
     // As it was copied, but the main checkout has another one now: still no loss.
     write(repo, '.env', 'MAIN=2');
@@ -107,7 +115,7 @@ describe('finish', () => {
     write(wt, 'notes/out/deep/x.js', 'x');
     const r = await finish();
     expect(r.answer?.ignoredFiles).toEqual(['notes/']);
-    expect((r.answer?.left as { text: string }[])[0].text).toContain(`codev.madeagain 'notes/'`);
+    expect((r.answer?.left as { text: string }[])[0].text).toContain('codev.madeagain <folder>/');
     git(repo, 'config', '--add', 'codev.madeagain', 'other/');
     git(repo, 'config', '--add', 'codev.madeagain', 'notes/');
     expect(kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()))).toEqual([]);
@@ -150,13 +158,118 @@ describe('finish', () => {
     expect(fs.existsSync(wt)).toBe(true);
   });
 
+  const listed = (state: string, over = {}) => ({
+    agents: async () => ({
+      agents: [{ name: 'helper', id: ID, sessionId: SESSION, accountLabel: 'main', cwd: wt, state, ...over }],
+      failed: [],
+    }),
+  });
+
   it('a session that waits for you asks first, its process gone or not', async () => {
     w.live = [w.registration({ status: 'waiting', waitingFor: 'permission prompt' })];
     expect(kinds(await finish())).toEqual(['waits-for-you']);
     w.live = [];
-    const r = await finish(undefined, { blocked: async () => true });
+    const r = await finish(undefined, listed('blocked'));
     expect(kinds(r)).toEqual(['waits-for-you']);
-    expect((await finish(String(r.answer?.token), { blocked: async () => true })).answer?.done).toBe(true);
+    expect((await finish(String(r.answer?.token), listed('blocked'))).answer?.done).toBe(true);
+    expect(calls('claude')).toMatch(/\[stop\]\n\[1f0e2c9a\]/);
+  });
+
+  it('a session that is still coming up is not taken for one that ended', async () => {
+    w.live = [];
+    expect(kinds(await finish(undefined, listed('working')))).toEqual(['working']);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('no answer is no "nobody": which sessions run, and what Claude Code lists', async () => {
+    const running = () => {
+      throw new Error('ps: Operation not permitted');
+    };
+    await expect(finish(undefined, { running })).rejects.toThrow(/not permitted/);
+    const r = await finish(undefined, { agents: async () => ({ agents: [], failed: [{ account: 'main', error: 'timed out' }] }) });
+    expect(kinds(r)).toEqual(['not-known']);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('a session that does not stop: nothing is removed', async () => {
+    const r = await finish();
+    expect(r).toMatchObject({ code: 1, error: expect.stringMatching(/still runs/) });
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('somebody else, idle in the same worktree, is named before being stopped', async () => {
+    const guest = w.registration({ sessionId: 'x', jobId: 'aaaaaaaa', name: 'guest', pid: 7 });
+    w.live = [w.registration(), guest];
+    const r = await finish();
+    expect(kinds(r)).toEqual(['other-session']);
+    expect((r.answer?.left as { text: string }[])[0].text).toContain('"guest"');
+  });
+
+  it('a folder that was there before the session stays, unless it is named itself', async () => {
+    git(repo, 'worktree', 'add', '-q', '-b', 'old', `${repo}-old`);
+    await w.start({ name: 'visitor', repo: `${repo}-old`, worktree: undefined });
+    w.live = [];
+    expect((await finish(undefined, {}, 'visitor')).answer).toMatchObject({ done: true, removed: [] });
+    expect(fs.existsSync(`${repo}-old`)).toBe(true);
+    expect((await finish(undefined, {}, `${repo}-old`)).answer).toMatchObject({ removed: [`${repo}-old`] });
+  });
+
+  it('a worktree removed by hand: the session is still stopped, and the name is free', async () => {
+    fs.rmSync(wt, { recursive: true });
+    w.live = [w.registration({ status: 'busy' })];
+    expect(kinds(await finish())).toEqual(['working']);
+    w.live = [w.registration()];
+    expect((await finish(undefined, { run: stops })).answer).toMatchObject({ done: true, stopped: ['helper'], removed: [] });
+    expect(listStarts(path.join(dir, 'starts'))).toEqual([]);
+  });
+
+  it('what git status does not show: hidden files, an unfinished rebase, submodules, worktrees inside', async () => {
+    const left = async () => kinds(await finishSession({ query: 'helper', dryRun: true }, finishDeps()));
+    git(wt, 'update-index', '--skip-worktree', '.worktreeinclude');
+    write(wt, '.worktreeinclude', 'changed');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+    expect(await left()).toEqual(['uncommitted']);
+    git(wt, 'update-index', '--no-skip-worktree', '.worktreeinclude');
+    git(wt, 'checkout', '--', '.worktreeinclude');
+    expect(await left()).toEqual([]);
+
+    const own = git(wt, 'rev-parse', '--absolute-git-dir');
+    fs.mkdirSync(path.join(own, 'rebase-merge'));
+    expect(await left()).toEqual(['in-progress']);
+    fs.rmdirSync(path.join(own, 'rebase-merge'));
+
+    git(repo, 'worktree', 'add', '-q', '-b', 'inner', path.join(wt, 'dist/inner'));
+    expect(await left()).toEqual(['worktree-inside']);
+    git(repo, 'worktree', 'remove', path.join(wt, 'dist/inner'));
+
+    git(wt, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', path.join(dir, 'origin.git'), 'lib');
+    git(wt, 'commit', '-q', '-m', 'lib');
+    expect(await left()).toEqual(['unpushed', 'submodules']);
+    expect((await finish('000000000000', { run: stops })).answer?.token).toBeUndefined();
+  });
+
+  it('commits on no branch would be lost', async () => {
+    git(wt, 'checkout', '-q', '--detach');
+    commit(wt, 'a.txt', 'a');
+    const r = await finish();
+    expect(kinds(r)).toEqual(['unpushed']);
+    expect((r.answer?.left as { text: string }[])[0].text).toMatch(/would be lost/);
+  });
+
+  it('a locked worktree: no token helps', async () => {
+    git(repo, 'worktree', 'lock', '--reason', 'on a stick', wt);
+    const r = await finish();
+    expect(kinds(r)).toEqual(['locked']);
+    expect(r.answer?.token).toBeUndefined();
+  });
+
+  it('git that cannot name the repository is an error, not "no worktree"', async () => {
+    const run: FinishDeps['run'] = async (cmd, args, opts) =>
+      cmd === 'git' && args.includes('--show-toplevel')
+        ? { code: 128, stdout: '', stderr: 'fatal: detected dubious ownership in repository' }
+        : runCommand(cmd, args, opts);
+    await expect(finish(undefined, { run })).rejects.toThrow(/dubious ownership/);
+    expect(calls('claude')).toBe('');
   });
 
   it('what the session wrote until it stopped is not removed', async () => {

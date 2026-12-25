@@ -32,7 +32,8 @@ const gitEnv = (): NodeJS.ProcessEnv => {
   delete env.GIT_WORK_TREE;
   delete env.GIT_INDEX_FILE;
   delete env.GIT_PREFIX;
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+  // Its words are read in one place (repoOf): they must be the English ones.
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
 };
 
 const firstLine = (s: string): string => s.trim().split('\n')[0] ?? '';
@@ -86,14 +87,20 @@ export interface Repo {
   worktrees: Worktree[];
 }
 
-/** The repository `dir` is in, or null when it is in none. */
+/**
+ * The repository `dir` is in, or null when it is in none. Any other failure
+ * throws: "git could not say" must not read as "there is no worktree here".
+ */
 export const repoOf = async (git: Git, dir: string): Promise<Repo | null> => {
   // Side by side, here and below: on a busy Mac a process takes a second to start.
   const [top, list] = await Promise.all([
     git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel']),
     git(dir, ['worktree', 'list', '--porcelain', '-z']),
   ]);
-  if (top.code !== 0) return null;
+  if (top.code !== 0) {
+    if (/not a git repository/i.test(top.stderr)) return null;
+    throw new Error(`git in ${dir}: ${gitSaid(top)}`);
+  }
   const here = top.stdout.replace(/\n$/, '');
   if (list.code !== 0) throw new Error(`git worktree list: ${gitSaid(list)}`);
   const worktrees = parseWorktrees(list.stdout);
@@ -189,21 +196,53 @@ export const includedFiles = async (git: Git, root: string): Promise<string[]> =
   return paths(named).filter((f) => alsoIgnored.has(f));
 };
 
+/**
+ * Make a worktree on a new branch, or leave nothing behind and throw.
+ *
+ * It is made with a lock whose reason only this call knows. When git fails
+ * half way (a post-checkout hook), that lock is the proof that the folder is
+ * ours to remove: another call, or a person, may have made one with the same
+ * name since we looked.
+ */
 export const addWorktree = async (
   git: Git,
   repo: string,
   at: { path: string; branch: string; commit: string },
 ): Promise<void> => {
+  const mine = `codev-${crypto.randomUUID()}`;
   const r = await git(
     repo,
     // --no-track: a plain `git push` must not aim at the branch it came from.
-    ['worktree', 'add', '--no-track', '-b', at.branch, '--', at.path, at.commit],
+    ['worktree', 'add', '--lock', '--reason', mine, '--no-track', '-b', at.branch, '--', at.path, at.commit],
     1_800_000,
   );
-  if (r.code !== 0) {
-    const said = r.stderr.split('\n').find((l) => /^(fatal|error): /.test(l));
-    throw new Error(`git worktree add: ${(said ?? gitSaid(r)).replace(/^(fatal|error): /, '')}`);
+  if (r.code === 0) {
+    await git(repo, ['worktree', 'unlock', at.path]);
+    return;
   }
+  const said = r.stderr.split('\n').find((l) => /^(fatal|error): /.test(l));
+  const why = `git worktree add: ${(said ?? gitSaid(r)).replace(/^(fatal|error): /, '')}`;
+  const ours = (await repoOf(git, repo))?.worktrees.some((w) => w.path === at.path && w.locked === mine);
+  if (ours) {
+    await git(repo, ['worktree', 'unlock', at.path]);
+    await removeWorktree(git, repo, at.path, true);
+  }
+  // git makes the branch first, so it can be there without a worktree.
+  if (ours || !/already exists/.test(r.stderr)) await dropBranch(git, repo, at);
+  throw new Error(why);
+};
+
+/**
+ * Take back a branch that was just made: only while it still is at the commit
+ * it was made from, and git itself refuses one that a worktree has checked out.
+ */
+export const dropBranch = async (
+  git: Git,
+  repo: string,
+  at: { branch: string; commit: string },
+): Promise<void> => {
+  if ((await commitOf(git, repo, `refs/heads/${at.branch}`)) !== at.commit) return;
+  await git(repo, ['branch', '-D', '--', at.branch]);
 };
 
 /** Never with `--force` unless the caller has the user's yes: git refuses then what `leftIn` missed. */
@@ -243,17 +282,23 @@ export interface Left {
    * git will not remove a worktree that has one.
    */
   links: string[];
+  /** A rebase, merge or the like that is not finished: git keeps part of it (an autostash) with the worktree. */
+  inProgress: string[];
+  /** Submodules that are filled: their commits and files are in the worktree's own git folder. */
+  submodules: string[];
 }
 
 /**
- * Folders and files a tool makes again. Only for what git ignores: a tracked
- * `build/` never gets here. Whatever is not in this list is named to the user.
+ * Folders and files a tool makes again. Only for what git ignores, and only
+ * when the entry itself is one: an ignored `.env` inside a tracked `build/` is
+ * somebody's file. Whatever is not in this list is named to the user.
  */
+const MADE_AGAIN_FILES = new Set(['.DS_Store', '.eslintcache', '.stylelintcache']);
 const MADE_AGAIN = new Set([
-  '.DS_Store', 'node_modules', 'dist', 'build', 'out', 'target', 'coverage',
+  'node_modules', 'dist', 'build', 'out', 'target', 'coverage',
   '__pycache__', '.venv', 'venv', '.pytest_cache', '.mypy_cache', '.ruff_cache',
   '.next', '.nuxt', '.svelte-kit', '.output', '.turbo', '.cache', '.parcel-cache', '.vite',
-  '.webpack', '.nyc_output', '.gradle', '.eslintcache', '.stylelintcache', '.yarn-integrity',
+  '.webpack', '.nyc_output', '.gradle',
 ]);
 
 /**
@@ -262,11 +307,9 @@ const MADE_AGAIN = new Set([
  * cli-dist/`). Pure.
  */
 export const isMadeAgain = (p: string, own: string[] = []): boolean => {
-  const parts = p.split('/').filter(Boolean);
-  const last = parts[parts.length - 1] ?? '';
+  const last = path.basename(p);
   return (
-    parts.some((x) => MADE_AGAIN.has(x)) ||
-    /\.(tsbuildinfo|pyc)$/.test(last) ||
+    (p.endsWith('/') ? MADE_AGAIN.has(last) : MADE_AGAIN_FILES.has(last) || /\.(tsbuildinfo|pyc)$/.test(last)) ||
     own.some((o) => p === o || (o.endsWith('/') && p.startsWith(o)))
   );
 };
@@ -283,10 +326,39 @@ export const hashOf = (file: string): string | null => {
   }
 };
 
+/** What the user says a build makes again, for this repository or for all. */
+export const madeAgainIn = async (git: Git, dir: string): Promise<string[]> =>
+  paths(await git(dir, ['config', '-z', '--get-all', 'codev.madeagain']));
+
+/** A linked worktree's own git folder: its `.git` is a file that names it. */
+const gitDirOf = (dir: string): string => {
+  const m = /^gitdir: (.+)$/m.exec(fs.readFileSync(path.join(dir, '.git'), 'utf-8'));
+  if (!m) throw new Error(`${path.join(dir, '.git')} names no git folder`);
+  return path.resolve(dir, m[1]);
+};
+
+/** What git leaves in a worktree's own folder while something is half done. */
+const UNFINISHED: [string, string][] = [
+  ['rebase-merge', 'a rebase'],
+  ['rebase-apply', 'a rebase'],
+  ['MERGE_HEAD', 'a merge'],
+  ['CHERRY_PICK_HEAD', 'a cherry-pick'],
+  ['REVERT_HEAD', 'a revert'],
+  ['BISECT_LOG', 'a bisect'],
+];
+
+/** The files under a folder, relative to `dir`; links are not followed. */
+const filesIn = (dir: string, folder: string): string[] =>
+  fs.readdirSync(path.join(dir, folder), { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(folder, e.name);
+    return e.isDirectory() ? filesIn(dir, p) : [p];
+  });
+
 /**
  * What would be gone with this worktree, or nobody else has. `copied`: the
  * files `start` put there with their hashes; one that has not changed since is
  * no loss, and neither is one that the main checkout has just the same.
+ * `madeAgain`: see `madeAgainIn`, the same for every worktree of a repository.
  * Throws when git cannot say: "nothing left" must never be a guess.
  */
 export const leftIn = async (
@@ -294,19 +366,21 @@ export const leftIn = async (
   dir: string,
   main: string,
   copied: Record<string, string> = {},
+  madeAgain: string[] = [],
 ): Promise<Left> => {
-  const [status, ignored, unpushed, own] = await Promise.all([
+  const [status, unpushed, hidden] = await Promise.all([
     git(
       dir,
-      ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+      // `matching`: a folder that a rule names is one entry, not its thousands of files.
+      ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'],
       300_000,
     ),
-    ignoredIn(git, dir),
     git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes']),
-    git(dir, ['config', '-z', '--get-all', 'codev.madeagain']),
+    git(dir, ['ls-files', '-v', '-z']),
   ]);
   if (status.code !== 0) throw new Error(`git status in ${dir}: ${gitSaid(status)}`);
-  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [] };
+  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [], inProgress: [], submodules: [] };
+  const ignored: string[] = [];
   const items = status.stdout.split('\0');
   for (let i = 0; i < items.length; i++) {
     const l = items[i];
@@ -317,6 +391,7 @@ export const leftIn = async (
       const isLink = path.basename(f) === 'node_modules' && hashOf(path.join(dir, f))?.startsWith('link:');
       (isLink ? left.links : left.untracked).push(f);
     }
+    else if (l.startsWith('! ')) ignored.push(l.slice(2));
     else if (l.startsWith('1 ')) left.changed.push(l.split(' ').slice(8).join(' '));
     else if (l.startsWith('u ')) left.changed.push(l.split(' ').slice(10).join(' '));
     else if (l.startsWith('2 ')) {
@@ -324,16 +399,33 @@ export const leftIn = async (
       i++; // the old name follows as an item of its own
     }
   }
-  if (ignored === null) throw new Error(`git ls-files in ${dir} failed`);
-  const again = paths(own);
+  if (hidden.code !== 0) throw new Error(`git ls-files in ${dir}: ${gitSaid(hidden)}`);
+  // `git update-index --skip-worktree` or `--assume-unchanged`: git no longer
+  // looks at such a file, and says nothing when it was changed.
+  for (const l of paths(hidden)) {
+    if (/^[a-zS] /.test(l) && fs.existsSync(path.join(dir, l.slice(2)))) left.changed.push(l.slice(2));
+  }
+  const ownDir = gitDirOf(dir);
+  left.inProgress = UNFINISHED.filter(([f]) => fs.existsSync(path.join(ownDir, f))).map(([, what]) => what);
+  if (fs.existsSync(path.join(dir, '.gitmodules'))) {
+    const at = await git(dir, ['config', '-z', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']);
+    left.submodules = paths(at)
+      .map((l) => l.slice(l.indexOf('\n') + 1))
+      .filter((p) => fs.existsSync(path.join(dir, p, '.git')));
+  }
   // git names a folder and then folders in it: the first says it all.
   const inListed = (p: string) => ignored.some((x) => x !== p && x.endsWith('/') && p.startsWith(x));
-  left.ignored = ignored.filter((p) => {
-    if (inListed(p) || isMadeAgain(p, again)) return false;
-    if (p.endsWith('/')) return true;
+  const isLoss = (p: string): boolean => {
     const now = hashOf(path.join(dir, p));
     return now === null || (now !== copied[p] && now !== hashOf(path.join(main, p)));
-  });
+  };
+  left.ignored = ignored
+    .filter((p) => !inListed(p) && !isMadeAgain(p, madeAgain))
+    .flatMap((p) => {
+      if (!p.endsWith('/')) return isLoss(p) ? [p] : [];
+      // A whole folder, unless files of it were copied here: then by file.
+      return Object.keys(copied).some((c) => c.startsWith(p)) ? filesIn(dir, p).filter(isLoss) : [p];
+    });
   // A repository without a commit yet has nothing to count.
   if (/^[0-9a-f]{40,64}$/.test(left.head)) {
     if (unpushed.code !== 0) throw new Error(`git rev-list in ${dir}: ${gitSaid(unpushed)}`);

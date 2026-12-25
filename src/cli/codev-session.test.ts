@@ -6,7 +6,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { generateAccountsSh } from './account-manager';
-import { CliDeps, runArchiveCli, runSessionCli } from './codev-session';
+import { CliDeps, runArchiveCli, runSessionCli, startAccount } from './codev-session';
 import { RESTART_NOTE } from './pending-loop';
 import { IdentityAccount, transcriptSlug } from './session-identity';
 import { AgentsResult } from './waiting';
@@ -1566,5 +1566,24 @@ describe('codev session waiting', () => {
     }
     for (const a of [main, work]) fs.rmSync(path.join(a.dir, 'sessions'), { recursive: true });
     expect(waiting('--pretty')).toMatchObject({ code: 0, stdout: 'No session is waiting for you' });
+  });
+});
+
+describe('startAccount', () => {
+  const account = (label: string, isAnchor: boolean) => ({
+    label, dir: `/h/${label}`, configDirEnv: isAnchor ? null : `/h/${label}`, isAnchor, shareMemoryWithAnchor: false,
+  });
+  const both = [account('main', true), account('work', false)];
+  const of = (env: Record<string, string>) => startAccount(both, env, () => 'work');
+
+  it("the calling session's account; in a plain terminal the default one", () => {
+    expect(of({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/h/work' })).toBe('work');
+    // The anchor's sessions have the variable unset: that is no "default account".
+    expect(of({ CLAUDECODE: '1' })).toBe('main');
+    expect(of({})).toBe('work');
+  });
+
+  it('a folder CodeV does not know is no account at all, never the default', () => {
+    expect(of({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/h/else' })).toBeUndefined();
   });
 });

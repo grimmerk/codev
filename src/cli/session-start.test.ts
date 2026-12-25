@@ -125,6 +125,10 @@ describe('start', () => {
     expect(r.problems?.map((p) => p.kind)).toEqual(['not-trusted']);
     expect(r.error).toMatch(/run commands on your computer.*\.mcp\.json/);
     expect(JSON.parse(read(dir, 'home/.claude.json')).projects[repo]).toBeUndefined();
+    // Not even a fetch: the repository's own settings can name a command for it.
+    const ran: string[] = [];
+    await start({}, { run: (cmd, args, opts) => (ran.push(args.join(' ')), runCommand(cmd, args, opts)) });
+    expect(ran.filter((a) => a.includes('fetch'))).toEqual([]);
     expect(calls('claude')).toBe('');
     nothingMade();
   });
@@ -202,6 +206,41 @@ describe('start', () => {
     };
     expect((await start({}, { run })).code).toBe(1);
     expect(read(`${repo}-topic`, 'theirs.txt')).toBe('precious');
+    expect(git(repo, 'branch', '--format=%(refname:short)')).toBe('main');
+  });
+
+  it('a worktree of the same topic, made by somebody else in the meantime, is not ours to take back', async () => {
+    const run: StartDeps['run'] = async (cmd, args, opts) => {
+      if (cmd === 'git' && args.includes('add') && !fs.existsSync(`${repo}-topic`)) {
+        git(repo, 'worktree', 'add', '-q', '-b', 'topic', `${repo}-topic`, 'origin/main');
+        write(`${repo}-topic`, 'theirs.txt', 'precious');
+      }
+      return runCommand(cmd, args, opts);
+    };
+    const r = await start({}, { run });
+    expect(r).toMatchObject({ code: 1, error: expect.stringMatching(/already exists/) });
+    expect(read(`${repo}-topic`, 'theirs.txt')).toBe('precious');
+    expect(git(repo, 'branch', '--list', 'topic')).toContain('topic');
+  });
+
+  it('a hook that fails after git made the worktree: taken back, lock and all', async () => {
+    write(repo, '.git/hooks/post-checkout', '#!/bin/bash\nexit 3\n');
+    fs.chmodSync(path.join(repo, '.git/hooks/post-checkout'), 0o755);
+    expect((await start()).code).toBe(1);
+    nothingMade();
+  });
+
+  it('claude ended by us may have started the session: nothing is taken back', async () => {
+    const run: StartDeps['run'] = async (cmd, args, opts) =>
+      cmd === 'claude' ? { code: -1, stdout: '', stderr: 'claude: took longer', timedOut: true } : runCommand(cmd, args, opts);
+    const r = await start({}, { run });
+    expect(r).toMatchObject({ code: 0, answer: { running: true, id: ID } });
+    expect(worktrees()).toHaveLength(1);
+    // A claude that is not there at all has started nothing.
+    const none: StartDeps['run'] = async (cmd, args, opts) =>
+      cmd === 'claude' ? { code: -1, stdout: '', stderr: 'claude: not found' } : runCommand(cmd, args, opts);
+    expect((await start({ name: 'b', worktree: 'b' }, { run: none })).code).toBe(1);
+    expect(worktrees()).toHaveLength(1);
   });
 
   it('not seen running: said so, and nothing taken back', async () => {
@@ -284,6 +323,19 @@ describe('start, the dependencies', () => {
     commit(repo, 'yarn.lock', `${LOCK}# local\n`);
     installed(repo);
     expect((await start()).answer?.dependencies).toMatchObject({ how: 'cloned', from: `${repo}-old` });
+  });
+
+  it('a workspace that links to a folder outside is left out, and said', async () => {
+    commit(repo, 'packages/web/package.json', '{}');
+    git(repo, 'push', '-q', 'origin', 'main');
+    installed(repo);
+    write(repo, 'packages/web/node_modules/c/index.js', 'c');
+    expect((await start()).answer?.warnings).toEqual([]);
+    expect(read(`${repo}-topic`, 'packages/web/node_modules/c/index.js')).toBe('c');
+    fs.symlinkSync(path.join(repo, 'packages/web'), path.join(repo, 'packages/web/node_modules/self'));
+    const r = await start({ name: 'b', worktree: 'b' });
+    expect(r.answer?.warnings).toEqual([expect.stringMatching(/packages\/web: not installed \(self is a link/)]);
+    expect(fs.existsSync(path.join(`${repo}-b`, 'packages/web/node_modules'))).toBe(false);
   });
 
   it('installed when no checkout fits; an install that fails takes everything back', async () => {

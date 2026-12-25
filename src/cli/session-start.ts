@@ -21,6 +21,7 @@ import {
   branchExists,
   commitOf,
   defaultBranch,
+  dropBranch,
   fetchBranch,
   fileAt,
   Git,
@@ -50,6 +51,7 @@ import {
   cloneNodeModules,
   donorProblem,
   installCommand,
+  linksOutside,
   Lock,
   LOCK_NAMES,
   lockOf,
@@ -116,8 +118,11 @@ export interface StartDeps {
   defaultAccount: string | undefined;
   /** Every session that runs now, any account. */
   running: () => Registration[];
-  /** The registration of one background session, without asking for the process list. */
-  registered: (account: IdentityAccount, id: string) => Registration | null;
+  /**
+   * The registration of the background session just started, without asking for
+   * the process list; by its name and folder when claude printed no id.
+   */
+  registered: (account: IdentityAccount, s: { id: string; name: string; cwd: string }) => Registration | null;
   /** Background sessions Claude Code knows, running or not; `failed` names accounts that gave no answer. */
   agents: () => Promise<{ agents: { name: string; id: string; sessionId: string; accountLabel: string; cwd: string }[]; failed: { account: string; error: string }[] }>;
   sendToOf: (r: Registration) => string | null;
@@ -343,11 +348,13 @@ const findBase = async (
   deps: StartDeps,
   repo: Repo,
   warnings: string[],
+  /** Not in a dry run, and not when the start is refused anyway: an untrusted repository's settings can run a command at a fetch. */
+  mayFetch: boolean,
 ): Promise<{ from: string; commit: string } | Problem> => {
   const dir = repo.top;
   const remote = await remoteOf(git, dir);
   const get = async (branch: string): Promise<void> => {
-    if (o.dryRun) return;
+    if (!mayFetch) return;
     deps.progress(`fetching ${remote}/${branch}`);
     const said = await fetchBranch(git, dir, remote, branch);
     if (said) warnings.push(`could not fetch ${remote}/${branch}, using it as last fetched: ${said}`);
@@ -451,11 +458,14 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
     }
   }
   const label = o.account ?? deps.defaultAccount;
-  plan.account = label ? deps.accounts.find((a) => a.label === label) : deps.accounts[0];
+  plan.account = deps.accounts.find((a) => a.label === label);
   if (!plan.account) {
+    const have = `(have: ${deps.accounts.map((a) => a.label).join(', ')})`;
     problems.push({
       kind: 'no-account',
-      text: `no account "${label ?? ''}" (have: ${deps.accounts.map((a) => a.label).join(', ')})`,
+      text: label
+        ? `no account "${label}" ${have}`
+        : `CLAUDE_CONFIG_DIR here belongs to no account CodeV knows: name one with --account ${have}`,
     });
   }
   const [taken, repo] = await Promise.all([
@@ -534,7 +544,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
         text: `the branch ${branch} exists already (--branch names another one; --from ${branch} begins at it)`,
       });
     }
-    const base = await findBase(git, o, deps, repo, warnings);
+    const base = await findBase(git, o, deps, repo, warnings, !o.dryRun && problems.length === 0);
     if (isProblem(base)) {
       problems.push(base);
       return plan;
@@ -638,7 +648,12 @@ const cloneFrom = async (
       }
     });
     // With a lockfile of its own it is another install, with its own record.
-    const problem = own ? donorProblem(path.join(donor, dir), own) : null;
+    const links = own ? [] : linksOutside(path.join(donor, dir, 'node_modules'), donor);
+    const problem = own
+      ? donorProblem(path.join(donor, dir), own)
+      : links.length
+        ? `${links.join(', ')} is a link to a folder outside`
+        : null;
     if (problem) left.push(`${dir}: not installed (${problem})`);
     else await cloneNodeModules(path.join(donor, dir, 'node_modules'), path.join(target, 'node_modules'), run);
   }
@@ -729,6 +744,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
           cwd: plan.worktree.path,
           env: claudeEnv(deps.env, account, deps.home),
           timeoutMs: 1_800_000,
+          cutOutput: true,
         });
         if (r.code !== 0) {
           const tail = (r.stderr.trim() || r.stdout.trim()).split('\n').slice(-12).join('\n');
@@ -749,27 +765,20 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
       },
     );
     record.id = backgroundedId(launched.stdout);
-    if (launched.code !== 0 && !record.id) {
+    // Ended by us after two minutes: it may have handed the session over before
+    // that, so nothing is taken back and the wait below decides.
+    if (launched.code !== 0 && !record.id && !launched.timedOut) {
       throw new Error(`claude --bg: ${(launched.stderr.trim() || launched.stdout.trim() || `ended with ${launched.code}`)}`);
     }
   } catch (e) {
     // The session does not exist, so what was made for it is nobody's work.
     const kept: string[] = [];
-    if (plan.worktree && plan.repo) {
+    // (When making it failed, `addWorktree` has cleaned up after itself.)
+    if (made && plan.worktree && plan.repo) {
       const w = plan.worktree;
       try {
-        // `git worktree add` can fail after it made one (a post-checkout hook);
-        // a folder somebody else put there meanwhile is not ours to delete.
-        const ours =
-          made ||
-          (await repoOf(git, plan.repo.main))?.worktrees.some(
-            (x) => x.path === w.path && x.branch === w.branch,
-          );
-        if (ours) {
-          await removeWorktree(git, plan.repo.main, w.path, true);
-          // Only while the branch still points at the commit it was made from.
-          await git(plan.repo.main, ['update-ref', '-d', `refs/heads/${w.branch}`, w.commit]);
-        }
+        await removeWorktree(git, plan.repo.main, w.path, true);
+        await dropBranch(git, plan.repo.main, w);
       } catch (again) {
         kept.push(`${w.path} is still there: ${(again as Error).message}`);
       }
@@ -783,11 +792,12 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
   updateStart(deps.startsDir, record);
   let reg: Registration | null = null;
   const until = Date.now() + REGISTER_MS;
-  while (record.id && !reg && Date.now() < until) {
-    reg = deps.registered(account, record.id);
+  while (!reg && Date.now() < until) {
+    reg = deps.registered(account, { id: record.id, name: o.name, cwd: plan.cwd });
     if (!reg) await deps.sleep(500);
   }
   if (reg) {
+    record.id = record.id || reg.jobId;
     record.sessionId = reg.sessionId;
     updateStart(deps.startsDir, record);
   }

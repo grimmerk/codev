@@ -4,7 +4,8 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { runCommand } from './run-command';
+import { isMadeAgain } from './git-worktree';
+import { gitProgram, runCommand } from './run-command';
 import {
   cloneNodeModules,
   donorProblem,
@@ -190,5 +191,41 @@ describe('cloneNodeModules', () => {
     const to = path.join(dir, 'node_modules');
     await expect(cloneNodeModules(path.join(dir, 'not there'), to, runCommand)).rejects.toThrow(/could not copy/);
     expect(fs.existsSync(to)).toBe(false);
+  });
+});
+
+describe('isMadeAgain', () => {
+  it('goes by the entry itself, not by a folder on the way to it', () => {
+    expect(isMadeAgain('packages/web/dist/')).toBe(true);
+    expect(isMadeAgain('build/.env.production')).toBe(false);
+    expect(isMadeAgain('dist')).toBe(false); // a file called so
+    expect(isMadeAgain('src/.DS_Store')).toBe(true);
+    expect(isMadeAgain('cli-dist/')).toBe(false);
+    expect(isMadeAgain('cli-dist/', ['cli-dist/'])).toBe(true);
+    expect(isMadeAgain('cli-dist-2/', ['cli-dist'])).toBe(false);
+  });
+});
+
+describe('gitProgram', () => {
+  const at = (PATH: string, link = path.join(dir, 'link')) => gitProgram({ PATH }, 'darwin', link);
+
+  it('the git behind macOS own one; any other git of the user stays', () => {
+    write('dev/usr/bin/git', '');
+    fs.symlinkSync(path.join(dir, 'dev'), path.join(dir, 'link'));
+    write('mine/git', '');
+    if (fs.existsSync('/usr/bin/git')) {
+      expect(at('/usr/bin:/bin')).toBe(path.join(dir, 'dev/usr/bin/git'));
+      expect(at('/usr/bin', path.join(dir, 'nowhere'))).toBe('git');
+    }
+    expect(at(`${path.join(dir, 'mine')}:/usr/bin`)).toBe('git');
+    expect(gitProgram({ PATH: '/usr/bin' }, 'linux')).toBe('git');
+  });
+});
+
+describe('runCommand', () => {
+  it('says what went wrong instead of throwing, and knows its own ending from an error', async () => {
+    expect(await runCommand('no-such-program', [])).toMatchObject({ code: -1, stderr: expect.stringMatching(/not found/) });
+    expect((await runCommand('no-such-program', [])).timedOut).toBeUndefined();
+    expect(await runCommand('sleep', ['30'], { timeoutMs: 100 })).toMatchObject({ code: -1, timedOut: true });
   });
 });

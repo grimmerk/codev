@@ -2228,21 +2228,51 @@ export const runSendMain = (argv: string[], over: Partial<SendDeps> = {}): Promi
   return cmd === 'threads' ? runThreadsCli(args, deps) : runSendCli(args, deps);
 };
 
+/**
+ * The account a new session gets when none is named: the calling session's.
+ * That one shows only in its environment: CLAUDE_CONFIG_DIR, and without it a
+ * session (CLAUDECODE) is the anchor's, while a plain terminal means the
+ * default account. Undefined: the variable names a folder CodeV does not know.
+ */
+export const startAccount = (
+  accounts: IdentityAccount[],
+  env: Record<string, string | undefined>,
+  defaultLabel: () => string | undefined = () => manager.resolveDefaultLabel(manager.readRegistry()),
+): string | undefined => {
+  if (env.CLAUDE_CONFIG_DIR) {
+    const want = realPathOrSelf(path.resolve(manager.expandHome(env.CLAUDE_CONFIG_DIR)));
+    return accounts.find((a) => realPathOrSelf(a.dir) === want)?.label;
+  }
+  if (env.CLAUDECODE) return accounts.find((a) => a.isAnchor)?.label;
+  const label = defaultLabel();
+  return accounts.find((a) => a.label === label)?.label ?? accounts[0]?.label;
+};
+
 /** `codev session start|finish …` as this process; resolves to the exit status. */
 export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<number> => {
   const accounts = registryAccounts();
-  const running = () => liveRegistrations(accounts, readProcesses, { includeOneShots: true });
+  const running = () => {
+    const live = liveRegistrations(accounts, readProcesses, { includeOneShots: true });
+    // Codex's sandbox denies `ps`: an empty list is no answer then.
+    const failure = processListingFailure();
+    if (failure) throw new Error(`could not find out which sessions run: ${failure}`);
+    return live;
+  };
+  const agents = async () => {
+    const all = await readBackgroundAgents(accounts);
+    return { agents: all.agents.map((a) => ({ ...a, name: a.name ?? '' })), failed: all.failed };
+  };
   const common = {
     run: runCommand,
     accounts,
     running,
+    agents,
     startsDir: startsDir(process.env, os.homedir()),
     home: os.homedir(),
     env: process.env,
     sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
     progress: () => undefined,
   };
-  const labelled = (label: string) => accounts.filter((a) => !label || a.label === label);
   return runStartCli(cmd, args, {
     out: (l) => process.stdout.write(l + '\n'),
     err: (l) => process.stderr.write(l + '\n'),
@@ -2250,13 +2280,12 @@ export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<n
     parse: parseArgs,
     start: () => ({
       ...common,
-      defaultAccount: callerClaudeLabel(),
-      registered: (account, id) =>
-        readAllRegistrations([account]).find((r) => r.jobId === id && pidAlive(r.pid)) ?? null,
-      agents: async () => {
-        const { agents, failed } = await readBackgroundAgents(accounts);
-        return { agents: agents.map((a) => ({ ...a, name: a.name ?? '' })), failed };
-      },
+      defaultAccount: startAccount(accounts, process.env),
+      registered: (account, s) =>
+        readAllRegistrations([account]).find(
+          (r) =>
+            (s.id ? r.jobId === s.id : !!r.jobId && r.name === s.name && r.cwd === s.cwd) && pidAlive(r.pid),
+        ) ?? null,
       sendToOf: (r) => messagingFields(r).sendTo,
       memorySettings: (account, cwd) =>
         memoryArgFor(account, registryAnchorDir(), cwd) ? memorySettingsPath(cwd) : '',
@@ -2274,11 +2303,6 @@ export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<n
           account: typeof s.account === 'string' ? s.account : '',
           cwd: typeof s.projectPath === 'string' ? s.projectPath : '',
         })),
-      blocked: async (label, jobId) => {
-        const { agents, failed } = await readBackgroundAgents(labelled(label));
-        const mine = agents.find((a) => a.id === jobId);
-        return mine ? mine.state === 'blocked' : failed.length ? null : false;
-      },
       resumeCommand: (label, sessionId, dir) => {
         const account = accounts.find((a) => a.label === label);
         return cdAndResume(

@@ -16,7 +16,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { Git, gitWith, Left, leftIn, removeWorktree, Repo, repoOf, Worktree } from './git-worktree';
+import { Git, gitWith, Left, leftIn, madeAgainIn, removeWorktree, Repo, repoOf, Worktree } from './git-worktree';
 import { Run } from './run-command';
 import { IdentityAccount, shellQuote } from './session-identity';
 import { Registration } from './session-self';
@@ -57,13 +57,23 @@ export interface PullRequest {
   branch: string;
 }
 
+export interface Agent {
+  name: string;
+  id: string;
+  sessionId: string;
+  accountLabel: string;
+  cwd: string;
+  state: string;
+}
+
 export interface FinishDeps {
   run: Run;
   accounts: IdentityAccount[];
+  /** Throws when the processes could not be listed: "none runs" must not be a guess. */
   running: () => Registration[];
   /** Sessions a name or id could mean, running or not. */
-  /** Does Claude Code report this background session as blocked, its process gone or not? Null: it could not say. */
-  blocked: (account: string, jobId: string) => Promise<boolean | null>;
+  /** The background sessions Claude Code lists, also those whose process is gone; `failed`: accounts that gave no answer. */
+  agents: () => Promise<{ agents: Agent[]; failed: { account: string; error: string }[] }>;
   /** The line that opens a finished conversation again, from `dir`. */
   resumeCommand: (account: string, sessionId: string, dir: string) => string;
   find: (query: string) => { sessionId: string; title: string; account: string; cwd: string }[];
@@ -81,6 +91,11 @@ export interface Reason {
     | 'working'
     | 'in-a-terminal'
     | 'waits-for-you'
+    | 'other-session'
+    | 'not-known'
+    | 'in-progress'
+    | 'submodules'
+    | 'worktree-inside'
     | 'uncommitted'
     | 'ignored-files'
     | 'unpushed'
@@ -121,8 +136,9 @@ const pullRequests = async (
   dir: string,
   branch?: string,
 ): Promise<{ known: boolean; list: PullRequest[]; error?: string }> => {
-  const remotes = await git(dir, ['remote', '-v']);
-  if (!/github/i.test(remotes.stdout)) return { known: true, list: [] };
+  const remotes = await git(dir, ['remote']);
+  // Only without any remote is it certain. For another host gh says so itself.
+  if (remotes.code === 0 && !remotes.stdout.trim()) return { known: true, list: [] };
   const which = branch ? ['--head', branch, '--limit', '20'] : ['--author', '@me', '--limit', '300'];
   const r = await deps.run('gh', ['pr', 'list', ...which, '--state', 'all', '--json', PR_FIELDS], {
     cwd: dir,
@@ -155,31 +171,81 @@ export const pullRequestOf = (
 // The verdict
 // ---------------------------------------------------------------------------
 
+const isInside = (dir: string, root: string): boolean => {
+  const rel = path.relative(root, dir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+const real = (p: string): string => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
 const some = (list: string[], max = 8): string =>
   list.slice(0, max).join(', ') + (list.length > max ? ` and ${list.length - max} more` : '');
 
 const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-/** Everything that speaks against taking the worktree away now; [] when nothing does. Pure. */
-export const reasonsAgainst = (
-  left: Left | null,
-  pr: PullRequest | null,
-  sessions: Pick<Registration, 'name' | 'sessionId' | 'status' | 'waitingFor' | 'jobId' | 'pid'>[],
-  worktree: Pick<Worktree, 'locked'> | null,
-): Reason[] => {
-  const out: Reason[] = [];
-  for (const s of sessions) {
+type SessionLike = Pick<Registration, 'name' | 'sessionId' | 'status' | 'waitingFor' | 'jobId' | 'pid'>;
+
+/** What the sessions that run in the worktree have to say about it. Pure. */
+export const sessionReasons = (
+  sessions: SessionLike[],
+  /** Is it the one that is to be finished? */
+  isIt: (s: SessionLike) => boolean,
+): Reason[] =>
+  sessions.flatMap((s): Reason[] => {
     const who = s.name ? `"${s.name}"` : s.sessionId.slice(0, 8);
     if (!s.jobId) {
-      out.push({ kind: 'in-a-terminal', yours: false, text: `${who} runs in a terminal (process ${s.pid}): close it there first` });
-    } else if (s.status === 'waiting') {
-      out.push({ kind: 'waits-for-you', yours: true, text: `${who} waits for you${s.waitingFor ? ` (${s.waitingFor})` : ''}` });
-    } else if (s.status !== 'idle') {
-      // An unknown status counts as work: stopping it could cost a turn.
-      out.push({ kind: 'working', yours: false, text: `${who} is still working${s.status ? ` (${s.status})` : ''}` });
+      return [{ kind: 'in-a-terminal', yours: false, text: `${who} runs in a terminal (process ${s.pid}): close it there first` }];
     }
-  }
-  if (!left) return out;
+    if (s.status === 'waiting') {
+      return [{ kind: 'waits-for-you', yours: true, text: `${who} waits for you${s.waitingFor ? ` (${s.waitingFor})` : ''}` }];
+    }
+    // An unknown status counts as work: stopping it could cost a turn.
+    if (s.status !== 'idle') {
+      return [{ kind: 'working', yours: false, text: `${who} is still working${s.status ? ` (${s.status})` : ''}` }];
+    }
+    return isIt(s) ? [] : [{ kind: 'other-session', yours: true, text: `${who} is in this worktree too, idle: it would be stopped` }];
+  });
+
+/**
+ * Claude Code ends the process of a background session nobody looks at; what
+ * it asked is still open then, and only `claude agents` knows. Pure.
+ */
+const asleepReasons = (asleep: Agent[], failed: { account: string; error: string }[]): Reason[] => [
+  ...asleep.flatMap((a): Reason[] => {
+    const who = `"${a.name || a.id}"`;
+    if (a.state === 'blocked') {
+      return [{ kind: 'waits-for-you', yours: true, text: `${who} waits for you: Claude Code lists it as blocked` }];
+    }
+    if (a.state === 'working') {
+      return [{ kind: 'working', yours: true, text: `${who} has no process, and Claude Code lists it as working: it is still coming up, or never did` }];
+    }
+    return [];
+  }),
+  ...failed.map((f): Reason => ({
+    kind: 'not-known',
+    yours: true,
+    text: `could not ask Claude Code whether a background session of ${f.account} waits for you: ${f.error}`,
+  })),
+];
+
+/** Other worktrees of the repository that lie inside this one: they would be deleted with it. */
+const insideOf = (repo: Repo, w: Worktree): string[] =>
+  repo.worktrees.filter((x) => x.path !== w.path && isInside(real(x.path), real(w.path))).map((x) => x.path);
+
+/** Everything in the worktree that speaks against taking it away now; [] when nothing does. Pure. */
+export const reasonsAgainst = (
+  left: Left,
+  pr: PullRequest | null,
+  worktree: Pick<Worktree, 'locked'>,
+  inside: string[] = [],
+): Reason[] => {
+  const out: Reason[] = [];
   const open = [...left.changed, ...left.untracked];
   if (open.length) {
     out.push({ kind: 'uncommitted', yours: true, text: `${count(open.length, 'file')} not committed: ${some(open)}` });
@@ -188,7 +254,7 @@ export const reasonsAgainst = (
     out.push({
       kind: 'ignored-files',
       yours: true,
-      text: `git ignores these, and they are only here: ${some(left.ignored)} (if a build makes one again: git config --add codev.madeagain ${shellQuote(left.ignored[0])})`,
+      text: `git ignores these, and they are only here: ${some(left.ignored)} ${left.ignored.some((p) => p.endsWith('/')) ? ' (a folder that a build makes again: git config --add codev.madeagain <folder>/)' : ''}`,
     });
   }
   // Merged from exactly this commit: a squash merge leaves the commits
@@ -210,7 +276,20 @@ export const reasonsAgainst = (
       text: `pull request #${pr.number} is open${pr.draft ? ' (draft)' : ''}: ${pr.url}`,
     });
   }
-  if (worktree?.locked !== undefined) {
+  if (left.inProgress.length) {
+    out.push({ kind: 'in-progress', yours: true, text: `${left.inProgress.join(' and ')} is not finished` });
+  }
+  if (left.submodules.length) {
+    out.push({
+      kind: 'submodules',
+      yours: false,
+      text: `the submodules ${some(left.submodules)} are filled, and what is in them is not looked at: look there, then git worktree remove --force`,
+    });
+  }
+  if (inside.length) {
+    out.push({ kind: 'worktree-inside', yours: false, text: `another worktree is inside it: ${some(inside)}` });
+  }
+  if (worktree.locked !== undefined) {
     out.push({
       kind: 'locked',
       yours: false,
@@ -228,11 +307,14 @@ export const tokenFor = (at: string, left: Left | null, reasons: Reason[], finge
     .digest('hex')
     .slice(0, 12);
 
+/** More files than this are not watched, and then there is no token. */
+const WATCHED = 20_000;
+
 /** Size and time of the files that would be lost: a yes does not hold for a file that changed again. */
-const fingerprintOf = (dir: string, left: Left): string => {
+const fingerprintOf = (dir: string, left: Left): string | null => {
   const out: string[] = [];
   const look = (f: string): void => {
-    if (out.length > 20_000) return;
+    if (out.length > WATCHED) return;
     try {
       const st = fs.lstatSync(path.join(dir, f));
       out.push(`${f}:${st.size}:${st.mtimeMs}`);
@@ -242,7 +324,7 @@ const fingerprintOf = (dir: string, left: Left): string => {
     }
   };
   [...left.changed, ...left.untracked, ...left.ignored].forEach(look);
-  return out.join('\n');
+  return out.length > WATCHED ? null : out.join('\n');
 };
 
 // ---------------------------------------------------------------------------
@@ -258,24 +340,14 @@ interface Target {
   /** The background session, when it is known: what `claude stop` and `rm` take. */
   jobId: string;
   sessionId: string;
+  /** The folder itself was named, not a session. */
+  byPath: boolean;
 }
-
-const isInside = (dir: string, root: string): boolean => {
-  const rel = path.relative(root, dir);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-};
-
-const real = (p: string): string => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return p;
-  }
-};
 
 const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number; error: string } => {
   const starts = listStarts(deps.startsDir);
-  const fromRecord = (r: StartRecord): Target => ({
+  const fromRecord = (r: StartRecord, byPath = false): Target => ({
+    byPath,
     name: r.name,
     record: r,
     dir: r.cwd,
@@ -288,7 +360,7 @@ const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number
   const asPath = real(path.resolve(deps.cwd, query));
   if (/[/\\]|^\.+$/.test(query) && fs.existsSync(asPath)) {
     const r = starts.find((s) => real(s.cwd) === asPath);
-    return r ? fromRecord(r) : { name: path.basename(asPath), record: null, dir: asPath, account: '', jobId: '', sessionId: '' };
+    return r ? fromRecord(r, true) : { name: path.basename(asPath), record: null, dir: asPath, account: '', jobId: '', sessionId: '', byPath: true };
   }
   const found = deps.find(query);
   if (found.length > 1) {
@@ -310,6 +382,7 @@ const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number
     account: f.account,
     jobId: reg?.jobId ?? '',
     sessionId: f.sessionId,
+    byPath: false,
   };
 };
 
@@ -331,13 +404,18 @@ export interface FinishResult {
 
 interface Look {
   repo: Repo | null;
+  /** The worktree that may be removed; null when the session has none of its own. */
   worktree: Worktree | null;
   left: Left | null;
   pr: PullRequest | null;
   prKnown: boolean;
   sessions: Registration[];
+  /** Background sessions without a process: ours, or at work in the worktree. */
+  asleep: Agent[];
   reasons: Reason[];
-  token: string;
+  /** Null when there are too many files to watch for a change. */
+  token: string | null;
+  print: string;
   warnings: string[];
 }
 
@@ -345,20 +423,34 @@ interface Look {
 const worktreeOf = (repo: Repo, dir: string): Worktree | null =>
   repo.worktrees.find((w) => !w.main && !w.bare && real(w.path) === real(repo.top) && isInside(real(dir), real(w.path))) ?? null;
 
-const lookAt = async (git: Git, t: Target, deps: FinishDeps): Promise<Look> => {
+const lookAt = async (
+  git: Git,
+  t: Target,
+  deps: FinishDeps,
+  agents: { agents: Agent[]; failed: { account: string; error: string }[] },
+): Promise<Look> => {
   const warnings: string[] = [];
   const repo = fs.existsSync(t.dir) ? await repoOf(git, t.dir) : null;
-  const worktree = repo ? worktreeOf(repo, t.dir) : null;
+  // One that was there before the session goes only when it is named itself.
+  const standing = !!t.record && !t.record.worktree && !t.byPath;
+  const worktree = repo && !standing ? worktreeOf(repo, t.dir) : null;
   const place = worktree ? real(worktree.path) : null;
+  const isIn = (cwd: string) => place !== null && !!cwd && isInside(real(cwd), place);
+  const isIt = (s: { sessionId: string; jobId: string }) =>
+    (!!t.sessionId && s.sessionId === t.sessionId) || (!!t.jobId && s.jobId === t.jobId);
   // Everybody who works in it, not only the session that was named.
-  const sessions = deps
-    .running()
-    .filter((r) => (t.sessionId && r.sessionId === t.sessionId) || (t.jobId && r.jobId === t.jobId) || (place !== null && r.cwd && isInside(real(r.cwd), place)));
+  const sessions = deps.running().filter((r) => isIt(r) || isIn(r.cwd));
+  const asleep = agents.agents.filter(
+    (a) =>
+      (isIt({ sessionId: a.sessionId, jobId: a.id }) || isIn(a.cwd)) &&
+      !sessions.some((s) => s.sessionId === a.sessionId),
+  );
   let left: Left | null = null;
   let pr: PullRequest | null = null;
   let prKnown = true;
   if (worktree && repo) {
-    left = await leftIn(git, worktree.path, repo.main, t.record?.copied);
+    const again = await madeAgainIn(git, worktree.path);
+    left = await leftIn(git, worktree.path, repo.main, t.record?.copied, again);
     if (left.branch) {
       const asked = await pullRequests(deps, git, worktree.path, left.branch);
       prKnown = asked.known;
@@ -366,13 +458,17 @@ const lookAt = async (git: Git, t: Target, deps: FinishDeps): Promise<Look> => {
       pr = pullRequestOf(asked.list, left);
     }
   }
-  const reasons = reasonsAgainst(left, pr, sessions, worktree);
-  // Claude Code ends the process of a background session nobody looks at, its question stays.
-  if (t.jobId && !sessions.some((s) => s.jobId === t.jobId) && (await deps.blocked(t.account, t.jobId))) {
-    reasons.unshift({ kind: 'waits-for-you', yours: true, text: `"${t.name}" waits for you: Claude Code lists it as blocked` });
-  }
-  const token = tokenFor(place ?? t.dir, left, reasons, left && worktree ? fingerprintOf(worktree.path, left) : '');
-  return { repo, worktree, left, pr, prKnown, sessions, reasons, token, warnings };
+  const reasons = [
+    ...sessionReasons(sessions, isIt),
+    ...asleepReasons(asleep, agents.failed.filter((f) => !t.account || f.account === t.account)),
+    ...(left && worktree && repo ? reasonsAgainst(left, pr, worktree, insideOf(repo, worktree)) : []),
+  ];
+  const print = left && worktree ? fingerprintOf(worktree.path, left) : '';
+  return {
+    repo, worktree, left, pr, prKnown, sessions, asleep, reasons, warnings,
+    token: print === null ? null : tokenFor(place ?? t.dir, left, reasons, print),
+    print: print ?? '',
+  };
 };
 
 const describe = (t: Target, l: Look): Record<string, unknown> => ({
@@ -381,7 +477,7 @@ const describe = (t: Target, l: Look): Record<string, unknown> => ({
   worktree: l.worktree ? { path: l.worktree.path, branch: l.left?.branch || null, head: l.left?.head || null } : null,
   left: l.reasons,
   uncommitted: l.left ? [...l.left.changed, ...l.left.untracked].slice(0, 200) : null,
-  ignoredFiles: l.left?.ignored ?? null,
+  ignoredFiles: l.left?.ignored.slice(0, 200) ?? null,
   unpushed: l.left?.unpushed ?? null,
   // null: there is none; "unknown": GitHub could not be asked.
   pullRequest: l.pr
@@ -391,18 +487,27 @@ const describe = (t: Target, l: Look): Record<string, unknown> => ({
       : 'unknown',
 });
 
+/** Reasons that are about sessions: gone once they are stopped. */
+const ABOUT_SESSIONS = new Set<Reason['kind']>(['working', 'in-a-terminal', 'waits-for-you', 'other-session', 'not-known']);
+
 export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise<FinishResult> => {
   const git = gitWith(deps.run);
   const target = resolveTarget(o.query, deps);
   if ('code' in target) return target;
-  const first = await lookAt(git, target, deps);
-  if (!fs.existsSync(target.dir) && target.record) {
-    if (!o.dryRun) dropStart(deps.startsDir, target.record.name);
-    return { code: 0, answer: { ...describe(target, first), done: true, removed: [], note: `${target.dir} is gone already` } };
-  }
+  const agents = await deps.agents();
+  const first = await lookAt(git, target, deps, agents);
   const blocked = first.reasons.filter((r) => !r.yours);
-  const agreed = first.reasons.length === 0 || (o.yes === first.token && blocked.length === 0);
+  const agreed =
+    first.reasons.length === 0 || (first.token !== null && o.yes === first.token && blocked.length === 0);
   const base = describe(target, first);
+  // What `claude stop` and `claude rm` are told, by account.
+  const jobs = new Map<string, { account: string; name: string; asleep: boolean }>();
+  for (const s of first.sessions) {
+    if (s.jobId) jobs.set(s.jobId, { account: s.accountLabel, name: s.name || s.jobId, asleep: false });
+  }
+  for (const a of first.asleep) {
+    jobs.set(a.id, { account: a.accountLabel, name: a.name || a.id, asleep: true });
+  }
   if (!agreed || o.dryRun) {
     const askable = first.reasons.length > 0 && blocked.length === 0;
     return {
@@ -410,13 +515,22 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
       answer: {
         ...base,
         done: false,
-        ...(o.dryRun ? { dryRun: true, wouldRemove: agreed ? (first.worktree?.path ?? null) : null } : {}),
-        ...(askable && !agreed
+        ...(o.dryRun
+          ? {
+              dryRun: true,
+              wouldRemove: agreed ? (first.worktree?.path ?? null) : null,
+              wouldStop: agreed ? [...jobs.values()].map((j) => j.name) : [],
+            }
+          : {}),
+        ...(askable && !agreed && first.token !== null
           ? {
               token: first.token,
               next: `codev session finish ${shellQuote(o.query)} --yes ${first.token}`,
               ...(o.yes ? { note: 'that token stands for another state: something has changed since' } : {}),
             }
+          : {}),
+        ...(askable && first.token === null
+          ? { note: 'too many files to watch for a change, so there is no token: look yourself, then git worktree remove --force' }
           : {}),
         warnings: first.warnings,
       },
@@ -425,42 +539,40 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
 
   const warnings = [...first.warnings];
   const removed: string[] = [];
-  const claudeOf = (label: string) => {
-    const account = deps.accounts.find((a) => a.label === label);
-    return (args: string[]) =>
-      deps.run('claude', args, {
-        env: claudeEnv(deps.env, account ?? { configDirEnv: null }, deps.home),
-        cwd: first.repo?.main ?? deps.home,
-        timeoutMs: 60_000,
-      });
-  };
-  const bg = first.sessions.filter((s) => s.jobId);
-  for (const s of bg) {
-    deps.progress(`stopping ${s.name || s.jobId}`);
-    const r = await claudeOf(s.accountLabel)(['stop', s.jobId]);
-    if (r.code !== 0) {
-      return { code: 1, error: `claude stop ${s.jobId}: ${r.stderr.trim() || r.stdout.trim()}` };
-    }
+  const claude = (label: string, args: string[]) =>
+    deps.run('claude', args, {
+      env: claudeEnv(deps.env, deps.accounts.find((a) => a.label === label) ?? { configDirEnv: null }, deps.home),
+      cwd: first.repo?.main ?? deps.home,
+      timeoutMs: 60_000,
+    });
+  const said = (r: { stdout: string; stderr: string }) => (r.stderr.trim() || r.stdout.trim()).split('\n')[0];
+  for (const [id, j] of jobs) {
+    deps.progress(`stopping ${j.name}`);
+    const r = await claude(j.account, ['stop', id]);
+    if (r.code !== 0) return { code: 1, error: `claude stop ${id}: ${said(r)}` };
   }
-  for (let i = 0; bg.length && i < 40; i++) {
+  const pids = first.sessions.map((s) => s.pid);
+  for (let i = 0; pids.length; i++) {
     const still = new Set(deps.running().map((r) => r.pid));
-    if (!bg.some((s) => still.has(s.pid))) break;
+    if (!pids.some((p) => still.has(p))) break;
+    if (i === 40) return { code: 1, error: 'the session was told to stop and still runs after 20 s: nothing was removed' };
     await deps.sleep(500);
   }
 
   if (first.worktree && first.repo) {
     // The session could write until it was stopped: only what was described may go.
-    const second = await lookAt(git, target, deps);
-    const same = (a: Reason[]) => JSON.stringify(a.filter((r) => r.kind !== 'waits-for-you').map((r) => r.text));
-    const print = (l: Look) => (l.left && l.worktree ? fingerprintOf(l.worktree.path, l.left) : '');
-    if (same(second.reasons) !== same(first.reasons) || print(second) !== print(first)) {
+    const second = await lookAt(git, target, deps, { agents: [], failed: [] });
+    const work = (l: Look) =>
+      JSON.stringify([l.reasons.filter((r) => !ABOUT_SESSIONS.has(r.kind)).map((r) => r.text), l.print]);
+    if (work(second) !== work(first) || second.sessions.length) {
       return {
         code: 1,
         answer: {
           ...describe(target, second),
           done: false,
-          note: 'the session is stopped, but it changed something in the meantime: look again',
-          token: second.token,
+          note: second.sessions.length
+            ? 'somebody has begun to work in it in the meantime'
+            : 'the session is stopped, but it changed something in the meantime: look again',
           warnings,
         },
       };
@@ -475,27 +587,30 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
     removed.push(first.worktree.path);
   }
   // Out of `claude agents` too; the conversation stays.
-  const jobs = new Map(bg.map((s) => [s.jobId, s.accountLabel]));
-  if (target.jobId) jobs.set(target.jobId, target.account);
-  for (const [id, label] of jobs) {
-    const r = await claudeOf(label)(['rm', id]);
-    if (r.code !== 0) warnings.push(`claude rm ${id}: ${(r.stderr.trim() || r.stdout.trim()).split('\n')[0]}`);
+  if (target.jobId && !jobs.has(target.jobId)) {
+    jobs.set(target.jobId, { account: target.account, name: target.name, asleep: true });
+  }
+  for (const [id, j] of jobs) {
+    const r = await claude(j.account, ['rm', id]);
+    if (r.code !== 0) warnings.push(`claude rm ${id}: ${said(r)}`);
   }
   for (const s of listStarts(deps.startsDir)) {
-    if (sameName(s.name, target.name) || (removed[0] && s.worktree?.path === removed[0])) {
+    if ((target.record && sameName(s.name, target.record.name)) || (removed[0] && s.worktree?.path === removed[0])) {
       dropStart(deps.startsDir, s.name);
     }
   }
   const branch = first.left?.branch;
-  const sessionId = target.sessionId || bg[0]?.sessionId || '';
+  const sessionId = target.sessionId || first.sessions[0]?.sessionId || '';
   return {
     code: 0,
     answer: {
       ...base,
       done: true,
       removed,
-      stopped: bg.map((s) => s.name || s.jobId),
-      ...(removed.length ? {} : { note: `no worktree of its own: ${target.dir} stays` }),
+      stopped: [...jobs.values()].filter((j) => !j.asleep).map((j) => j.name),
+      ...(removed.length
+        ? {}
+        : { note: fs.existsSync(target.dir) ? `no worktree of its own: ${target.dir} stays` : `${target.dir} is gone already` }),
       ...(removed.length && branch ? { branchKept: branch } : {}),
       // Its folder is gone, and a session that only ever got its first prompt is
       // in no history: this line is how to get back to it.
@@ -503,7 +618,7 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
         ? {
             sessionId,
             resume: deps.resumeCommand(
-              target.account || bg[0]?.accountLabel || '',
+              target.account || first.sessions[0]?.accountLabel || '',
               sessionId,
               removed.length && first.repo ? first.repo.main : target.dir,
             ),
@@ -528,9 +643,14 @@ export const listLeft = async (dir: string, deps: FinishDeps): Promise<FinishRes
     .sort((a, b) => (a.path < b.path ? -1 : 1));
   const running = deps.running();
   const starts = listStarts(deps.startsDir);
+  const { agents, failed } = trees.length ? await deps.agents() : { agents: [], failed: [] };
   // One question for all of them, not one per branch.
   const asked = trees.length ? await pullRequests(deps, git, repo.top) : { known: true, list: [] };
-  const warnings = asked.known ? [] : [`could not ask GitHub for pull requests: ${asked.error}`];
+  const warnings = [
+    ...(asked.known ? [] : [`could not ask GitHub for pull requests: ${asked.error}`]),
+    ...asleepReasons([], failed).map((x) => x.text),
+  ];
+  const again = await madeAgainIn(git, repo.top);
   const rows: Record<string, unknown>[] = [];
   const queue = [...trees.entries()];
   const work = async (): Promise<void> => {
@@ -543,8 +663,16 @@ export const listLeft = async (dir: string, deps: FinishDeps): Promise<FinishRes
       const here = running.filter((r) => r.cwd && isInside(real(r.cwd), real(w.path)));
       const made = starts.find((s) => s.worktree?.path === w.path);
       try {
-        const left = await leftIn(git, w.path, repo.main, made?.copied);
-        const reasons = reasonsAgainst(left, pullRequestOf(asked.list, left), here, w);
+        const left = await leftIn(git, w.path, repo.main, made?.copied, again);
+        const asleep = agents.filter(
+          (a) => a.cwd && isInside(real(a.cwd), real(w.path)) && !here.some((h) => h.sessionId === a.sessionId),
+        );
+        const reasons = [
+          // An idle session is said beside the row; `finish` itself then asks.
+          ...sessionReasons(here, () => true),
+          ...asleepReasons(asleep, []),
+          ...reasonsAgainst(left, pullRequestOf(asked.list, left), w, insideOf(repo, w)),
+        ];
         rows[i] = {
           path: w.path,
           branch: w.branch || null,

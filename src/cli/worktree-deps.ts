@@ -168,7 +168,10 @@ const isRealDir = (p: string): boolean => {
   }
 };
 
-/** Packages of a `node_modules` that are links to a folder outside `root`. */
+/**
+ * Packages of a `node_modules` that are links to a folder outside `root`. An
+ * absolute link counts too: in a clone it would lead back into this checkout.
+ */
 export const linksOutside = (nodeModules: string, root: string): string[] => {
   const out: string[] = [];
   const realRoot = fs.realpathSync(root);
@@ -177,6 +180,10 @@ export const linksOutside = (nodeModules: string, root: string): string[] => {
       const at = path.join(dir, e.name);
       if (e.isDirectory() && e.name.startsWith('@') && !prefix) look(at, `${e.name}/`);
       if (!e.isSymbolicLink()) continue;
+      if (path.isAbsolute(fs.readlinkSync(at))) {
+        out.push(prefix + e.name);
+        continue;
+      }
       let to: string;
       try {
         to = fs.realpathSync(at);
