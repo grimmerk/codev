@@ -4,7 +4,6 @@
  * needs 20 ms) stops healthy programs when 200 others want the ten cores, and
  * what they would have said is then missing.
  */
-import { exec } from 'child_process';
 import * as os from 'os';
 
 /** A program that hangs must still be given up on. */
@@ -29,5 +28,7 @@ export const answerOf = (error: unknown, stdout: unknown): string | null => {
 /** A shell line's answer, waited for with patience. */
 export const shellAnswer = (line: string, ms: number, maxBuffer = 1024 * 1024): Promise<string | null> =>
   new Promise((resolve) => {
-    exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error, stdout) => resolve(answerOf(error, stdout)));
+    // Looked up at the call, as its callers did: tests put their own `exec` there.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    require('child_process').exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error: unknown, stdout: unknown) => resolve(answerOf(error, stdout)));
   });
