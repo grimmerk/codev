@@ -1697,10 +1697,9 @@ function SwitcherApp() {
               // The list comes up as well: its rows turn green one by one, and it says what could not be opened.
               reopen={() => {
                 const { list, missing } = beforeRestart.offer;
-                // Not offered again: a slow start is no reason for a second one. The list has its own button.
-                beforeRestart.markOpened(missing.map((m) => m.sessionId));
                 openList(list.id);
-                void openListMembers(missing, []);
+                // Refused as a whole (the Term tab holds one session), they are offered again.
+                void openListMembers(missing, []).then((launched) => launched && beforeRestart.markOpened(missing.map((m) => m.sessionId)));
               }}
               look={() => openList(beforeRestart.offer.list.id)}
               dismiss={beforeRestart.dismiss}
