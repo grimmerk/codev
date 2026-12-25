@@ -59,7 +59,7 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
 
   const act = (change: (q: Queue) => Queue) => setQueue((q) => q && change(q));
   const lose = (card: Card, problem: string, unsure: boolean) =>
-    setLost((all) => [...all.filter((l) => l.key !== itemKey(card.item)), { key: itemKey(card.item), title: titleOf(card), problem, unsure }]);
+    setLost((all) => [...all.filter((l) => l.key !== itemKey(card.item)), { key: itemKey(card.item), item: card.item, title: titleOf(card), problem, unsure }]);
 
   const close = () => {
     for (const c of nowRef.current.queue?.cards ?? []) if (c.problem) lose(c, c.problem, !!c.unsure);
@@ -108,9 +108,8 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
 
   const dismiss = (key: string) => setLost((all) => all.filter((l) => l.key !== key));
   const show = (l: LostReply) => {
+    host.openConversation(rowOf.current.get(itemKey(l.item)) ?? host.rowFor(l.item));
     dismiss(l.key);
-    const row = rowOf.current.get(l.key);
-    if (row) host.openConversation(row);
   };
 
   return {

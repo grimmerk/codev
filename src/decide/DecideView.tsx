@@ -10,7 +10,7 @@ import { ConversationPanelHost, ConversationTarget, SessionConversation } from '
 import { isImeKey } from '../reply-sender';
 import { formatRelativeTime } from '../switcher/format';
 import { buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { kindLabel } from '../waiting-view/waiting-view';
+import { kindLabel, WaitingItem } from '../waiting-view/waiting-view';
 import { Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
 
 /** What the session's row knows. */
@@ -28,6 +28,7 @@ export interface CardInfo {
 /** A reply that was refused when its card was gone. */
 export interface LostReply {
   key: string;
+  item: WaitingItem;
   title: string;
   problem: string;
   /** It may have arrived all the same. */

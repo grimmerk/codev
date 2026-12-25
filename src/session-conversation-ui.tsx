@@ -1030,11 +1030,14 @@ export const SessionConversation: FC<{
   // Decide mode: why ↩ asks before it sends, what a yes does, and since when that is on screen.
   const [asksFirst, setAsksFirst] = useState<{ why: string; go: () => void; at: number } | null>(null);
   const checking = useRef(false);
+  /** Counts the looks; Cancel, Esc and an edit end the one under way. */
+  const attempt = useRef(0);
   const [isChecking, setIsChecking] = useState(false);
   /** Look once more whether the session went on; then `go`, or say why not. */
   const lookThen = (deciding: DecidingHost, go: () => void) => {
     if (checking.current || closedRef.current) return;
     checking.current = true;
+    const mine = ++attempt.current;
     setIsChecking(true);
     deciding.onChecking(true);
     // The polls can be behind: a hidden window does not read.
@@ -1048,6 +1051,7 @@ export const SessionConversation: FC<{
       checking.current = false;
       setIsChecking(false);
       deciding.onChecking(false);
+      if (attempt.current !== mine) return;
       const [tail, now] = seen ?? [null, null];
       if (now?.state === 'waiting') {
         setTurn(now); // which closes the box
@@ -1196,6 +1200,8 @@ export const SessionConversation: FC<{
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
+          // Takes a question back, and with it a yes that is still being looked at.
+          if (asksFirst || pending) attempt.current++;
           if (asksFirst) setAsksFirst(null);
           else if (pending) sender.cancelPending();
           else onClose();
@@ -1397,7 +1403,10 @@ export const SessionConversation: FC<{
             pending={pending}
             sending={sending || isChecking || files.saving}
             onConfirm={confirmPending}
-            onCancel={sender.cancelPending}
+            onCancel={() => {
+              attempt.current++;
+              sender.cancelPending();
+            }}
             onAttach={() => void sender.attachPending()}
           />
         )}
@@ -1440,6 +1449,8 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               keysGivenAt.current = 0;
+              attempt.current++;
+              if (checking.current) setNotice('Not sent: the text changed while CodeV looked at the session. ↩ sends it as it is now.');
               setReply(e.target.value);
               setDraftNote(noteAfterEdit(target.sessionId, reply, (e.nativeEvent as InputEvent).inputType));
               writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
