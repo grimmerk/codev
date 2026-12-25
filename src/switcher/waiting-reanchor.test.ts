@@ -11,13 +11,13 @@ describe('useWaitingReanchor', () => {
   const row = (r: string) => (r.includes(':') ? { sessionId: r.split(':')[1], accountLabel: r.split(':')[0], __waiting: {} } : { sessionId: r });
   const mount = async (rows: string[], index: number) => {
     const m = await mountRows(rows.map(row), index);
-    return { ...m, set: (next: string[], at?: number) => m.set(next.map(row), at) };
+    return { ...m, set: (next: string[], at?: number, searchText?: string) => m.set(next.map(row), at, searchText) };
   };
   const mountRows = async (rows: any[], index: number) => {
     const keyboardIndexRef = { current: index };
     const stepOnRef = { current: false };
     const moves: number[] = [];
-    let props = { rows, index };
+    let props = { rows, index, searchText: '' };
     const h = await renderHook(
       (p: typeof props) =>
         useWaitingReanchor({
@@ -28,11 +28,12 @@ describe('useWaitingReanchor', () => {
           setSelectedSessionIndex: (i) => moves.push(i as number),
           waitingKey: JSON.stringify(p.rows),
           stepOnRef,
+          searchText: p.searchText,
         }),
       props,
     );
-    const set = async (next: any[], at = props.index) => {
-      props = { rows: next, index: at };
+    const set = async (next: any[], at = props.index, searchText = props.searchText) => {
+      props = { rows: next, index: at, searchText };
       await h.rerender(props);
     };
     return { set, moves, keyboardIndexRef, stepOnRef };
@@ -49,6 +50,14 @@ describe('useWaitingReanchor', () => {
     const m = await mount(['a', 'b'], 1);
     await m.set(['b', 'a'], -1);
     expect(m.moves).toEqual([]);
+  });
+
+  it('typing a search selects the best match, also where another row stood first before', async () => {
+    const m = await mount(['a', 'codex', 'b'], 0);
+    await m.set(['b', 'a'], 0, 'x'); // the search puts b first; the reset selects row 0
+    expect(m.moves).toEqual([]);
+    await m.set(['new', 'b', 'a']); // the same search, a row came in: b is followed
+    expect(m.moves).toEqual([1]);
   });
 
   it('its session left: the next row is not picked, unless it was put away', async () => {
