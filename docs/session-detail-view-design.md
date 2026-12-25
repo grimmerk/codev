@@ -255,7 +255,13 @@ the start of the line only, and `tty=` only from the text after the title's clos
 ⑤ **Paste, then Enter.** The text goes in as a bracketed paste (`ESC[200~ … ESC[201~`),
 so a newline inside it is a newline in Claude Code's prompt, not a submit; Enter (`\r`)
 follows as a separate write 150–200 ms later. A single write of `text\r` risks being
-taken as one paste, with the Enter inside it. Per terminal:
+taken as one paste, with the Enter inside it.
+
+A text of more than two line ends or 400 characters goes in as several such pastes, one
+after another (`pasteParts`). Claude Code marks a larger paste as `<pasted_content>` and
+tells Claude that it comes from somewhere else, so instructions in it count only where the
+person's own message asks for them; a reply *is* the person's message. Small pastes in a
+row are recorded as if typed. Per terminal:
 
 | Where | How the text goes in | How Enter goes in | Multi-line |
 |---|---|---|---|

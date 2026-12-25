@@ -51,6 +51,8 @@
  *       `\r` in the same write — so the Enter cannot be separated there.
  *   cmux's `send` turns `\n`, `\r` and `\t` into keys, so it gets single-line
  *   text without backslashes only.
+ *   A longer text goes in as several pastes (`pasteParts`), or Claude reads
+ *   it as text pasted from somewhere else and not as the person's words.
  *
  * The text itself is checked first (`checkReplyText`): no control characters
  * besides newline and tab — an ESC in it could end the bracketed paste early,
@@ -238,8 +240,46 @@ export const checkReplyText = (
 export const PASTE_START = '\x1b[200~';
 export const PASTE_END = '\x1b[201~';
 
-/** The bytes of a bracketed paste of `text`. Pure. */
-export const bracketedPaste = (text: string): string => `${PASTE_START}${text}${PASTE_END}`;
+/** What one paste may hold: well below what Claude Code marks (`pasteParts`). */
+const PART_LINE_ENDS = 2;
+const PART_CHARS = 400;
+/** A text of more parts than this is one paste: nobody typed that. */
+const MAX_PARTS = 60;
+
+/**
+ * `text` in the pieces it is pasted in; joined, they are the text again.
+ *
+ * Claude Code records a paste with three or more line ends, or with more than
+ * roughly 800 characters, as `<pasted_content>…</pasted_content>`, and tells
+ * Claude that such text comes from somewhere else: instructions in it count
+ * only where the person's own message asks for them. A reply is the person's
+ * own message. Pastes below both limits are recorded as if typed, also when
+ * one follows another at once (measured with 2.1.358, 2026-12-25: texts of up
+ * to 1,400 characters or 15 lines arrived character for character). Pure.
+ */
+export const pasteParts = (text: string): string[] => {
+  const parts: string[] = [];
+  let part = '';
+  let ends = 0;
+  const flush = () => {
+    if (part) parts.push(part);
+    part = '';
+    ends = 0;
+  };
+  for (const ch of text) {
+    if (part.length + ch.length > PART_CHARS) flush();
+    part += ch;
+    if (ch === '\n' && ++ends === PART_LINE_ENDS) flush();
+  }
+  flush();
+  return parts.length > MAX_PARTS ? [text] : parts;
+};
+
+/** The bytes that paste `text`, in one write. Pure. */
+export const bracketedPaste = (text: string): string =>
+  pasteParts(text)
+    .map((part) => `${PASTE_START}${part}${PASTE_END}`)
+    .join('');
 
 /**
  * `text` as an AppleScript expression: double-quoted pieces joined by
@@ -332,9 +372,11 @@ const ghosttyOnTty = (tty: string, action: string): string => `tell application 
   return "no tty"
 end tell`;
 
-/** Ghostty, step 1: the paste. Says `pasted`. */
+/** Ghostty, step 1: the paste, one `input text` for each part. Says `pasted`. */
 export const buildGhosttyPasteScript = (tty: string, text: string): string =>
-  ghosttyOnTty(tty, `input text (${appleScriptText(text)}) to term
+  ghosttyOnTty(tty, `${pasteParts(text)
+    .map((part) => `input text (${appleScriptText(part)}) to term`)
+    .join('\n          ')}
           return "pasted"`);
 
 /** Ghostty, step 2: the Enter key. Says `sent`. */

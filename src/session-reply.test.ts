@@ -8,6 +8,7 @@ import type { LiveSession } from './live-sessions';
 import {
   appleScriptText,
   bracketedPaste,
+  pasteParts,
   buildGhosttyEnterScript,
   buildGhosttyPasteScript,
   buildITerm2EnterScript,
@@ -63,6 +64,43 @@ describe('checkReplyText', () => {
     expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
     expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
     expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('pasteParts', () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. "point ${i + 1}" fine`).join('\n');
+
+  it('leaves a short reply in one piece', () => {
+    expect(pasteParts('one\ntwo\nthree')).toEqual(['one\ntwo\n', 'three']);
+    expect(pasteParts('one\ntwo')).toEqual(['one\ntwo']);
+    expect(pasteParts('')).toEqual([]);
+  });
+
+  it('keeps every piece below what Claude Code marks as pasted, and loses nothing', () => {
+    for (const text of [list(15), `\n\n\n${list(4)}\n\n`, '這一句話比較長。'.repeat(200), 'z '.repeat(700), '  if (a) {\n\trun();\n  }\n']) {
+      const parts = pasteParts(text);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) {
+        expect(part.split('\n').length - 1).toBeLessThanOrEqual(2);
+        expect(part.length).toBeLessThanOrEqual(400);
+      }
+    }
+  });
+
+  it('never cuts a character in half', () => {
+    const parts = pasteParts(`x${'😀'.repeat(500)}`);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+  });
+
+  it('is one paste for a text nobody typed', () => {
+    expect(pasteParts(list(300))).toEqual([list(300)]);
+  });
+
+  it('is one write for a terminal that takes bytes, and one command each for Ghostty', () => {
+    expect(bracketedPaste('a\nb\nc')).toBe('\x1b[200~a\nb\n\x1b[201~\x1b[200~c\x1b[201~');
+    const script = buildGhosttyPasteScript('ttys001', 'a\nb\nc');
+    expect(script).toContain('input text ("a" & (character id 10) & "b" & (character id 10)) to term\n          input text ("c") to term\n          return "pasted"');
   });
 });
 
