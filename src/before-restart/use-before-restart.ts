@@ -4,14 +4,14 @@
  * done with are kept in the window's storage, so that the offer does not come
  * back when a reopened session is closed again, or turn into an older backup.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { SessionList, SessionListMember } from '../session-lists';
 import { listBeforeRestart, notOpenYet, OFFER_MS, Offered, Restart } from './before-restart';
 
 export const OFFERED_KEY = 'codev-before-restart';
-/** The start time is worked out anew at each start of CodeV, and can differ by seconds. */
-const SAME_BOOT_MS = 5 * 60_000;
+/** The start time is worked out anew at each start of CodeV, and can differ by seconds. No Mac starts twice within a minute. */
+const SAME_BOOT_MS = 60_000;
 
 const readOffered = (): Offered | null => {
   try {
@@ -38,9 +38,16 @@ export const useBeforeRestart = (
     running: ReadonlySet<string> | null;
     expired: Readonly<Record<string, true>>;
   },
-): { offer: BeforeRestart | null; dismiss: () => void; markOpened: (ids: string[]) => void } => {
+): {
+  offer: BeforeRestart | null;
+  dismiss: () => void;
+  /** These were launched: however long they take to start, they are not offered again. */
+  markOpened: (ids: string[]) => void;
+} => {
   const [restart, setRestart] = useState<Restart | null>(null);
   const [stored, setStored] = useState(readOffered);
+  /** For `markOpened`, which comes when all launches are through: other sessions may have been seen meanwhile. */
+  const latest = useRef<Offered | null>(null);
   useEffect(() => {
     getRestart().then(setRestart, () => undefined); // an offer less
   }, []);
@@ -54,6 +61,7 @@ export const useBeforeRestart = (
     }
   };
 
+  latest.current = stored;
   const mine = stored && restart && Math.abs(stored.bootAt - restart.bootAt) <= SAME_BOOT_MS ? stored : null;
   const list = !restart || !facts.running || mine?.done
     ? null
@@ -77,7 +85,8 @@ export const useBeforeRestart = (
       if (list && restart) save({ bootAt: restart.bootAt, listId: list.id, opened: [...opened], done: true });
     },
     markOpened: (ids) => {
-      if (list && restart) save({ bootAt: restart.bootAt, listId: list.id, opened: [...new Set([...opened, ...ids])], done: false });
+      const now = latest.current;
+      if (now) save({ ...now, opened: [...new Set([...now.opened, ...ids])] });
     },
   };
 };

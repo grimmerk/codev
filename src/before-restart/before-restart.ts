@@ -4,11 +4,18 @@
  */
 import type { SessionList, SessionListMember } from '../session-lists';
 
-/** Epoch ms. */
-export interface Restart {
-  bootAt: number;
-  /** When the Mac was told to shut down; null after a crash or a power cut, or when it is not known. */
+/** One start of this Mac. Epoch ms; `last` knows minutes only. */
+export interface Start {
+  at: number;
+  /** When it was told to shut down before; null after a crash or a power cut. */
   shutdownAt: number | null;
+}
+
+export interface Restart {
+  /** The last start, to the second. */
+  bootAt: number;
+  /** The starts `last` knows, the newest first; none when it could not be asked. */
+  starts: Start[];
 }
 
 const MINUTE = 60_000;
@@ -21,18 +28,23 @@ export const CLOSING_MS = 10 * MINUTE;
 export const OLDEST_MS = 7 * 24 * HOUR;
 
 /**
- * `last -y -n 2 reboot` in the C locale, newest first:
+ * `last -y -n 20 reboot` in the C locale, the newest first:
  *
  *   reboot time                                Sat Dec 19 2026 16:52
  *   shutdown time                              Sat Dec 19 2026 16:52
+ *   reboot time                                Fri Dec 11 2026 21:37
  *
- * Null when the line under the last start is no shutdown: the Mac went down
- * without one. Pure.
+ * A start without a shutdown under it: the Mac went down without one. Pure.
  */
-export const parseShutdown = (out: string): number | null => {
-  const m = /^reboot time[^\n]*\nshutdown time\s+\w{3} (\w{3}) +(\d{1,2}) (\d{4}) (\d{2}:\d{2})/.exec(out);
-  const t = m ? Date.parse(`${m[1]} ${m[2]}, ${m[3]} ${m[4]}`) : NaN;
-  return Number.isFinite(t) ? t : null;
+export const parseStarts = (out: string): Start[] => {
+  const starts: Start[] = [];
+  for (const m of out.matchAll(/^(reboot|shutdown) time\s+\w{3} (\w{3}) +(\d{1,2}) (\d{4}) (\d{2}:\d{2})/gm)) {
+    const at = Date.parse(`${m[2]} ${m[3]}, ${m[4]} ${m[5]}`);
+    const last = starts[starts.length - 1];
+    if (m[1] === 'reboot') starts.push({ at, shutdownAt: null });
+    else if (last) last.shutdownAt ??= at;
+  }
+  return starts;
 };
 
 /**
@@ -43,19 +55,17 @@ export const parseShutdown = (out: string): number | null => {
  * there were in the last ten minutes before the shutdown, the fullest counts:
  * the backups written in them, and the one that was true when they began, how
  * old it ever is. Without a shutdown (a crash) nothing was closed one by one,
- * and the last backup counts.
+ * and the last backup counts. Restarted twice with nothing opened in between,
+ * the first of these restarts is the one that closed them.
  */
-export const listBeforeRestart = <L extends Pick<SessionList, 'kind' | 'createdAt' | 'members'>>(
-  lists: readonly L[],
-  { bootAt, shutdownAt }: Restart,
-  now: number,
-): L | null => {
+export const listBeforeRestart = <L extends Pick<SessionList, 'kind' | 'createdAt' | 'members'>>(lists: readonly L[], { bootAt, starts }: Restart, now: number): L | null => {
   if (!(bootAt > 0) || now < bootAt || now - bootAt > OFFER_MS) return null;
   const at = (l: L): number => Date.parse(l.createdAt);
   const before = lists.filter((l) => l.kind === 'auto' && at(l) < bootAt && bootAt - at(l) <= OLDEST_MS).sort((a, b) => at(b) - at(a));
   if (!before.length) return null;
-  // `last` knows minutes only.
-  if (shutdownAt === null || shutdownAt > bootAt + MINUTE || shutdownAt + MINUTE < at(before[0])) return before[0];
+  const since = starts.filter((s) => s.at <= bootAt + MINUTE && s.at + MINUTE > at(before[0]));
+  const shutdownAt = since[since.length - 1]?.shutdownAt ?? null;
+  if (shutdownAt === null || shutdownAt + MINUTE < at(before[0])) return before[0];
   const from = shutdownAt - CLOSING_MS;
   const trueThen = before.findIndex((l) => at(l) <= from);
   return before.slice(0, trueThen < 0 ? undefined : trueThen + 1).reduce((best, l) => (l.members.length > best.members.length ? l : best));

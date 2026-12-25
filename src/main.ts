@@ -104,7 +104,7 @@ import {
   type AutoBackupReason,
   type AutoLists,
 } from './session-auto-backup';
-import { listBeforeRestart, parseShutdown, type Restart } from './before-restart/before-restart';
+import { listBeforeRestart, parseStarts, type Restart } from './before-restart/before-restart';
 import type { SessionListMember, SessionLists } from './session-lists';
 import { isInteractiveRegistration } from './cli/session-self';
 import { createRegistrationReader } from './answered-registrations';
@@ -3540,11 +3540,11 @@ ipcMain.handle('rename-session-list', (_event, id: string, name: string) => {
 
 // --- Auto backups of the running sessions (session-auto-backup.ts) ---
 
-/** When this Mac started, good to a second or two, and when it was shut down before that. Asked once: neither changes while CodeV runs. */
-let restart: Restart = { bootAt: Date.now() - os.uptime() * 1000, shutdownAt: null };
+/** When this Mac started, good to a second or two, and its starts before. Asked once: neither changes while CodeV runs. */
+let restart: Restart = { bootAt: Date.now() - os.uptime() * 1000, starts: [] };
 const restartKnown = new Promise<void>((resolve) => {
-  execFile('/usr/bin/last', ['-y', '-n', '2', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 5000 }, (_err, stdout) => {
-    restart = { ...restart, shutdownAt: parseShutdown(stdout || '') };
+  execFile('/usr/bin/last', ['-y', '-n', '20', 'reboot'], { env: { LC_ALL: 'C' }, encoding: 'utf-8', timeout: 5000 }, (_err, stdout) => {
+    restart = { ...restart, starts: parseStarts(stdout || '') };
     resolve();
   });
 });

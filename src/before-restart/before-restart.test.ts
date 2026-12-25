@@ -4,7 +4,7 @@ import { AutoLists, withAutoBackup } from '../session-auto-backup';
 import type { SessionList } from '../session-lists';
 import { textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
-import { listBeforeRestart, notOpenYet, OFFER_MS, parseShutdown, Restart } from './before-restart';
+import { listBeforeRestart, notOpenYet, OFFER_MS, parseStarts, Restart, Start } from './before-restart';
 import { BeforeRestartNotice } from './BeforeRestartNotice';
 import { OFFERED_KEY, useBeforeRestart } from './use-before-restart';
 
@@ -13,22 +13,29 @@ const HOUR = 60 * MIN;
 const BOOT = new Date(2026, 11, 25, 9, 12).getTime();
 const SHUTDOWN = BOOT - 2 * MIN;
 const NOW = BOOT + 5 * MIN;
-const RESTART: Restart = { bootAt: BOOT, shutdownAt: SHUTDOWN };
+const RESTART: Restart = { bootAt: BOOT, starts: [{ at: BOOT, shutdownAt: SHUTDOWN }] };
 const members = (n: number, prefix = 's') => Array.from({ length: n }, (_, k) => ({ sessionId: `${prefix}${k}`, project: '/p', projectName: 'p', pinned: false, lastTimestamp: 1 }));
 /** `minutes` before (or, negative, after) the start of the Mac. */
 const list = (id: string, minutes: number, n: number, over: Partial<SessionList> = {}): SessionList => ({
   id, name: id, kind: 'auto', createdAt: new Date(BOOT - minutes * MIN).toISOString(), members: members(n), ...over,
 });
-const offered = (lists: SessionList[], restart: Partial<Restart> = {}, now = NOW) => listBeforeRestart(lists, { ...RESTART, ...restart }, now)?.id ?? null;
+const offered = (lists: SessionList[], restart: { bootAt?: number; shutdownAt?: number | null; more?: Start[] } = {}, now = NOW) =>
+  listBeforeRestart(lists, { bootAt: restart.bootAt ?? BOOT, starts: [{ at: BOOT, shutdownAt: restart.shutdownAt === undefined ? SHUTDOWN : restart.shutdownAt }, ...(restart.more ?? [])] }, now)?.id ?? null;
 
-describe('parseShutdown', () => {
-  const up = 'reboot time                                Sat Dec 19 2026 16:52\n';
-  it('is the shutdown right before the last start', () => {
-    expect(parseShutdown(`${up}shutdown time                              Sat Dec  5 2026 16:50\n\nwtmp begins …`)).toBe(new Date(2026, 11, 5, 16, 50).getTime());
-  });
-  it('is null after a crash: the line under the start is another start', () => {
-    expect(parseShutdown(`${up}${up}shutdown time                              Fri Dec 11 2026 21:37\n`)).toBeNull();
-    expect(parseShutdown('')).toBeNull();
+describe('parseStarts', () => {
+  const line = (what: string, when: string) => `${`${what} time`.padEnd(43)}${when}\n`;
+  it('reads each start with the shutdown before it, and none after a crash', () => {
+    const out = [
+      line('reboot', 'Sat Dec 19 2026 16:52'), line('shutdown', 'Sat Dec 19 2026 16:50'),
+      line('reboot', 'Fri Dec 11 2026 21:37'),
+      line('reboot', 'Sat Dec  5 2026 07:05'), line('shutdown', 'Sat Dec  5 2026 07:04'), '\nwtmp begins …\n',
+    ].join('');
+    expect(parseStarts(out)).toEqual([
+      { at: new Date(2026, 11, 19, 16, 52).getTime(), shutdownAt: new Date(2026, 11, 19, 16, 50).getTime() },
+      { at: new Date(2026, 11, 11, 21, 37).getTime(), shutdownAt: null },
+      { at: new Date(2026, 11, 5, 7, 5).getTime(), shutdownAt: new Date(2026, 11, 5, 7, 4).getTime() },
+    ]);
+    expect(parseStarts('')).toEqual([]);
   });
 });
 
@@ -49,6 +56,13 @@ describe('listBeforeRestart', () => {
   });
   it('is the last one after a crash: nothing was closed one by one', () => {
     expect(offered([list('last', 3, 3), list('full', 6, 11)], { shutdownAt: null })).toBe('last');
+  });
+  it('restarted twice in a row, it goes by the restart that closed them', () => {
+    const lists = [list('closing', 20, 3), list('full', 240, 11)];
+    const more = [{ at: BOOT - 15 * MIN, shutdownAt: BOOT - 17 * MIN }, { at: BOOT - 9000 * MIN, shutdownAt: BOOT - 9001 * MIN }];
+    expect(offered(lists, { more })).toBe('full');
+    // Something was opened in between: the last restart counts.
+    expect(offered([list('between', 13, 2), ...lists], { more, shutdownAt: BOOT - 2 * MIN })).toBe('between');
   });
   it('offers nothing a day later, without a restart, from a list of the user, or from weeks ago', () => {
     const lists = [list('last', 40, 9)];
@@ -150,7 +164,10 @@ describe('useBeforeRestart', () => {
     expect((await mount({ restart: { ...RESTART, bootAt: BOOT + 3000 } })).missing()).toBeNull();
     const next = BOOT + 3 * HOUR;
     vi.setSystemTime(next + MIN);
-    expect((await mount({ restart: { bootAt: next, shutdownAt: next - MIN } })).missing()).not.toBeNull();
+    expect((await mount({ restart: { bootAt: next, starts: [{ at: next, shutdownAt: next - MIN }] } })).missing()).not.toBeNull();
+    // The next one can be minutes away.
+    vi.setSystemTime(next + 4 * MIN);
+    expect((await mount({ restart: { bootAt: next + 3 * MIN, starts: [] } })).missing()).not.toBeNull();
   });
   it('is over after a day', async () => {
     await mount();
