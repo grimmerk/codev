@@ -929,8 +929,10 @@ export const SessionConversation: FC<{
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
-    // Someone selecting the next words to quote keeps the selection and the place.
-    const selecting = !!listRef.current && textSelectedIn(listRef.current);
+    // Someone selecting the next words to quote keeps the selection and the
+    // place, also while the mouse button is still down.
+    const list = listRef.current;
+    const selecting = !!list && (textSelectedIn(list) || list.matches(':active'));
     if (result?.ok) {
       answered();
       setReply((cur) => textAfterSent(cur, sent));
