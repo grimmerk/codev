@@ -172,8 +172,9 @@ describe('a refusal whose reply box is closed', () => {
   });
 
   it('one that may have arrived is not called "not sent"', () => {
-    expect(refusedAwayNote('checkout', { ok: false, via: 'background-unconfirmed', message: 'Not confirmed — look before you send it again' })).toBe('Your reply to “checkout”: Not confirmed — look before you send it again.');
-    expect(refusedAwayNote(undefined, null)).toBe('Not sent to “the session”: The request failed. Your text is still in its reply box.');
+    expect(refusedAwayNote('checkout', { ok: false, via: 'background-unconfirmed', message: 'Not confirmed — look before you send it again' })).toBe('Your reply to “checkout”: Not confirmed — look before you send it again. Your text is still in its reply box.');
+    expect(refusedAwayNote('checkout', { ok: false, via: 'error', message: 'No answer after 30 s. The text may have arrived all the same.' })).toMatch(/^Your reply to “checkout”: No answer/);
+    expect(refusedAwayNote(undefined, null)).toBe('Your reply to “the session”: The request failed. Your text is still in its reply box.');
     expect(refusedAwayNote('checkout', { ok: true, via: 'x', message: 'Sent' })).toBeNull();
   });
 });

@@ -68,11 +68,9 @@ export const wentAlongNote = (extra: string, max = 160): string => {
 export const refusedAwayNote = (title: string | undefined, result: Pick<ReplyResult, 'ok' | 'via' | 'message'> | null): string | null => {
   if (result?.ok) return null;
   const said = (result?.message ?? 'The request failed').trim().replace(/[.…]?$/, '.');
-  const name = `“${title || 'the session'}”`;
-  // It may be there already: "not sent" would make somebody send it twice.
-  return result?.via === 'background-unconfirmed'
-    ? `Your reply to ${name}: ${said}`
-    : `Not sent to ${name}: ${said} Your text is still in its reply box.`;
+  // After a failure on the way it may be there already: "not sent" would make somebody send it twice.
+  const unsure = !result || result.via === 'background-unconfirmed' || result.via === 'error';
+  return `${unsure ? 'Your reply to' : 'Not sent to'} “${title || 'the session'}”: ${said} Your text is still in its reply box.`;
 };
 
 export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
