@@ -53,6 +53,7 @@ export const OpenQuestions: FC<{
   const size = deciding ? FONT.md : FONT.sm;
   const left = questions.filter((q) => !q.maybeAnswered && !isQuoted(q.quote));
   const numberOf = (quote: string): number | undefined => keys.indexOf(quote) + 1 || undefined;
+  const keyOf = (quote: string): string => (numberOf(quote) ? `⌘${numberOf(quote)}` : '');
   // A press here must not take the focus out of the reply box.
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -92,7 +93,7 @@ export const OpenQuestions: FC<{
           {questions.map((q, i) => (
             <li key={`${q.since}:${i}:${q.quote}`} onMouseDown={keepFocus} style={{ padding: '3px 6px', opacity: q.maybeAnswered ? 0.65 : 1 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-                <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{deciding ? numberOf(q.quote) : i + 1}</span>
+                <span style={{ color: HINT_TEXT_COLOR, width: deciding ? '22px' : '14px', flexShrink: 0, textAlign: 'right' }}>{deciding ? keyOf(q.quote) : i + 1}</span>
                 <span
                   title={`${q.text}${q.maybeAnswered ? '\n\nAnother session wrote here after this was asked: it may be answered.' : ''}`}
                   style={{ flex: 1, minWidth: 0, color: deciding ? TEXT.primary : TEXT.body, fontSize: size, wordBreak: 'break-word', display: '-webkit-box', WebkitLineClamp: deciding ? 4 : 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
@@ -103,7 +104,7 @@ export const OpenQuestions: FC<{
               </div>
               {q.options?.map((option, n) => (
                 <div key={n} style={{ display: 'flex', alignItems: 'baseline', gap: '6px', padding: '2px 0 0 20px' }}>
-                  {deciding && <span style={{ color: HINT_TEXT_COLOR, width: '14px', flexShrink: 0, textAlign: 'right' }}>{numberOf(option)}</span>}
+                  {deciding && <span style={{ color: HINT_TEXT_COLOR, width: '22px', flexShrink: 0, textAlign: 'right' }}>{keyOf(option)}</span>}
                   <span title={option} style={{ flex: 1, minWidth: 0, color: deciding ? TEXT.body : TEXT.secondary, fontSize: size, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {option}
                   </span>

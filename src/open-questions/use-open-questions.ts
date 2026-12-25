@@ -50,7 +50,7 @@ export const useOpenQuestions = (
     let here = true;
     window.electronAPI.openQuestions(file).then(
       // No answer is not "none": what is shown stays, and the next turn asks again.
-      (got) => here && got && setAsked(got),
+      (got) => here && setAsked((was) => got ?? was ?? NONE),
       () => undefined,
     );
     return () => {

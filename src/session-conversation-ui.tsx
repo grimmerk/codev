@@ -1424,6 +1424,8 @@ export const SessionConversation: FC<{
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>
           {target.expired
             ? EXPIRED_HINT
+            : panel?.deciding?.closed
+              ? 'What was typed here before is kept.'
             : isDeciding
               ? `${target.background ? BACKGROUND_REPLY_HINT : 'Typed into the session’s terminal, as from ⌘O.'} The next card comes at once.`
             : inPanel

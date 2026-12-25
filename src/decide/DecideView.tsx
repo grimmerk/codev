@@ -50,6 +50,9 @@ const DOT: Record<CardState, string> = {
 
 const titleOf = (c: Card): string => c.item.session.title || c.item.session.projectPath.split('/').pop() || c.item.session.sessionId.slice(0, 8);
 
+/** Nobody has read a card that came this short a time ago. */
+const READ_FIRST_MS = 600;
+
 /** The reply box keeps the focus. */
 const Key: FC<{ onClick: () => void; children: ReactNode; keys: string; title: string; disabled?: boolean }> = ({ onClick, children, keys, title, disabled }) => (
   <button
@@ -109,9 +112,10 @@ export const DecideView: FC<{
   actions: DecideActions;
 }> = ({ queue, loading, error, info, said, actions }) => {
   const card = cardAt(queue);
-  // A key that was meant for the last card must not send the draft of this one.
-  const visit = useRef<{ at: string | null; n: number; touched: boolean }>({ at: null, n: 0, touched: false });
-  if (visit.current.at !== queue.at) visit.current = { at: queue.at, n: visit.current.n + 1, touched: false };
+  // A ↩ that was meant for the last card must not send the draft of this one,
+  // nor press its button.
+  const visit = useRef({ at: null as string | null, n: 0, touched: false, since: 0 });
+  if (visit.current.at !== queue.at) visit.current = { at: queue.at, n: visit.current.n + 1, touched: false, since: Date.now() };
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const placeRef = useRef<ConversationPanelHost['placeRef']['current']>(null);
   const openRef = useRef<HTMLButtonElement>(null);
@@ -123,6 +127,11 @@ export const DecideView: FC<{
 
   const onKeyDownCapture = (e: React.KeyboardEvent) => {
     if (!e.repeat && !['Enter', 'Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) visit.current.touched = true;
+    if (e.key === 'Enter' && !visit.current.touched && Date.now() - visit.current.since < READ_FIRST_MS) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const act =
       e.key === ']' || e.code === 'BracketRight' ? actions.onLater
@@ -151,6 +160,8 @@ export const DecideView: FC<{
       aria-label="Answer one at a time"
       onKeyDownCapture={onKeyDownCapture}
       onPointerDownCapture={() => (visit.current.touched = true)}
+      // Words can come without a key: dictation, the emoji picker, a menu.
+      onInputCapture={() => (visit.current.touched = true)}
       onKeyDown={(e) => {
         // The window's own keys stay out, as in ⌘O.
         e.stopPropagation();

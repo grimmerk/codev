@@ -12,6 +12,7 @@ import { IdleSeen } from './idle-refresh';
 import type { LiveRowInfo } from './session-list-view';
 import {
   buildSessionListView,
+  isClaudeRow,
   ListViewSession,
   mergeSessionsById,
 } from './session-list-view';
@@ -947,7 +948,7 @@ function SwitcherApp() {
   sendToRef.current = sendTo.start;
   // "Waiting for you", one card at a time (src/decide).
   const decide = useDecide({
-    rows: waitingShown,
+    rows: waitingShown?.filter(isClaudeRow) ?? null,
     loading: waitingView.loading,
     error: waitingView.view ? null : waitingView.error,
     openList: () => {
