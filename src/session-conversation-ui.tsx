@@ -1218,7 +1218,7 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               setReply(e.target.value);
-              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
               // A confirmation was for the text as it was.
