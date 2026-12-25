@@ -5,17 +5,37 @@ import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { Hold, QueueState, Ticket } from './queue';
-import { launcher, lineOf, parseDuration, parseOptions, queueJson, QUEUE_USAGE, queueText, runOptions, runQueueCli } from './queue-cli';
+import {
+  launcher,
+  lineOf,
+  parseDuration,
+  parseOptions,
+  queueJson,
+  QUEUE_USAGE,
+  queueText,
+  runOptions,
+  runQueueCli,
+} from './queue-cli';
 
 const dirs: string[] = [];
 const temp = (): string => {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-cli-')));
+  const d = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-cli-')),
+  );
   dirs.push(d);
   return d;
 };
-afterEach(() => dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+afterEach(() =>
+  dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })),
+);
 
-const at = (over = {}) => ({ env: { CODEV_QUEUE_DIR: '/nowhere/q' } as Record<string, string>, cwd: '/work/acme-web', uid: process.getuid(), now: 1000, ...over });
+const at = (over = {}) => ({
+  env: { CODEV_QUEUE_DIR: '/nowhere/q' } as Record<string, string>,
+  cwd: '/work/acme-web',
+  uid: process.getuid(),
+  now: 1000,
+  ...over,
+});
 const options = (...argv: string[]) => {
   const o = runOptions(argv, at());
   if ('error' in o) throw new Error(o.error);
@@ -24,21 +44,42 @@ const options = (...argv: string[]) => {
 
 describe('parseDuration', () => {
   it('reads the usual forms, and nothing that could mean something else', () => {
-    expect(['90s', '10m', '2h', '1h30m'].map(parseDuration)).toEqual([90_000, 600_000, 7_200_000, 5_400_000]);
-    expect(['', '10', '0m', '10 m', '-5m', '1.5h', '5m1h', undefined].map(parseDuration)).toEqual(Array(8).fill(undefined));
+    expect(['90s', '10m', '2h', '1h30m'].map(parseDuration)).toEqual([
+      90_000, 600_000, 7_200_000, 5_400_000,
+    ]);
+    expect(
+      ['', '10', '0m', '10 m', '-5m', '1.5h', '5m1h', undefined].map(
+        parseDuration,
+      ),
+    ).toEqual(Array(8).fill(undefined));
   });
 });
 
 describe('codev queue run: what is asked for', () => {
   it('leaves everything after the first word, or after --, to the command', () => {
-    expect(options('--name', 'x', 'yarn', 'test', '--name', 'y').command).toEqual(['yarn', 'test', '--name', 'y']);
-    expect(options('--', '--odd', '--', 'z').command).toEqual(['--odd', '--', 'z']);
-    expect(options('--max=5m', '--kill', '--', 'a')).toMatchObject({ kill: true, job: { maxMs: 300_000 } });
+    expect(
+      options('--name', 'x', 'yarn', 'test', '--name', 'y').command,
+    ).toEqual(['yarn', 'test', '--name', 'y']);
+    expect(options('--', '--odd', '--', 'z').command).toEqual([
+      '--odd',
+      '--',
+      'z',
+    ]);
+    expect(options('--max=5m', '--kill', '--', 'a')).toMatchObject({
+      kill: true,
+      job: { maxMs: 300_000 },
+    });
   });
 
   it('names the job after its folder, and never keeps the arguments', () => {
     const { job } = options('/usr/bin/curl', '--user', 'me:secret');
-    expect(job).toMatchObject({ name: 'acme-web', class: 'acme-web', program: 'curl', waitsSince: 1000, slots: 1 });
+    expect(job).toMatchObject({
+      name: 'acme-web',
+      class: 'acme-web',
+      program: 'curl',
+      waitsSince: 1000,
+      slots: 1,
+    });
     expect(JSON.stringify(job)).not.toContain('secret');
   });
 
@@ -48,7 +89,9 @@ describe('codev queue run: what is asked for', () => {
       return 'job' in o && o.job.session;
     };
     expect(session({ CLAUDE_CODE_SESSION_ID: 'c' })).toBe('c');
-    expect(session({ CLAUDE_CODE_SESSION_ID: 'c', CODEX_THREAD_ID: 't' })).toBe('t'); // Codex, started by Claude Code
+    expect(session({ CLAUDE_CODE_SESSION_ID: 'c', CODEX_THREAD_ID: 't' })).toBe(
+      't',
+    ); // Codex, started by Claude Code
     expect(session({})).toBeUndefined();
   });
 
@@ -63,7 +106,9 @@ describe('codev queue run: what is asked for', () => {
     [['--background', 'a'], 'unknown option --background'],
     [['--kill=yes', 'a'], 'unknown option'],
   ])('refuses %j', (argv, message) => {
-    expect(runOptions(argv, at())).toEqual({ error: expect.stringContaining(message) });
+    expect(runOptions(argv, at())).toEqual({
+      error: expect.stringContaining(message),
+    });
   });
 
   it('keeps a name on one line', () => {
@@ -71,7 +116,9 @@ describe('codev queue run: what is asked for', () => {
   });
 
   it('is told apart from an option without a value', () => {
-    expect(parseOptions(['--a'], ['--a'], [])).toEqual({ error: '--a needs a value' });
+    expect(parseOptions(['--a'], ['--a'], [])).toEqual({
+      error: '--a needs a value',
+    });
   });
 });
 
@@ -87,10 +134,27 @@ const ticket = (name: string, over: Partial<Ticket>): Ticket => ({
   file: '/f',
   ...over,
 });
-const hold: Hold = { name: 'lead', class: 'c', reason: 'a build', since: 0, until: 700_000, file: '/h' };
+const hold: Hold = {
+  name: 'lead',
+  class: 'c',
+  reason: 'a build',
+  since: 0,
+  until: 700_000,
+  file: '/h',
+};
 const state: QueueState = {
-  running: [ticket('a', { waitsSince: 0, runsSince: 400_000, maxMs: 60_000, commandPid: 9 })],
-  waiting: [ticket('c', { waitsSince: 100_000 }), ticket('b', { waitsSince: 200_000, first: true })],
+  running: [
+    ticket('a', {
+      waitsSince: 0,
+      runsSince: 400_000,
+      maxMs: 60_000,
+      commandPid: 9,
+    }),
+  ],
+  waiting: [
+    ticket('c', { waitsSince: 100_000 }),
+    ticket('b', { waitsSince: 200_000, first: true }),
+  ],
   holds: [hold],
   turns: { classes: {} },
   unknown: 0,
@@ -99,13 +163,25 @@ const state: QueueState = {
 describe('codev queue: what is shown', () => {
   it('tells waiting and running apart, and counts --max from the start', () => {
     const { running } = queueJson(state, 520_000);
-    expect(running).toMatchObject([{ waitsSince: 0, runsSince: 400_000, waitedSeconds: 400, runsSeconds: 120, maxSeconds: 60, overMax: true }]);
+    expect(running).toMatchObject([
+      {
+        waitsSince: 0,
+        runsSince: 400_000,
+        waitedSeconds: 400,
+        runsSeconds: 120,
+        maxSeconds: 60,
+        overMax: true,
+      },
+    ]);
     expect(queueJson(state, 430_000).running[0].overMax).toBe(false); // it came 7 minutes ago, it runs for 30 s
   });
 
   it('lists the waiting in the order of their turns, the paused last', () => {
     expect(lineOf(state, 520_000).map((t) => t.name)).toEqual(['b', 'c']);
-    expect(queueJson(state, 520_000).waiting.map((t) => t.heldBy)).toEqual([null, 'lead']);
+    expect(queueJson(state, 520_000).waiting.map((t) => t.heldBy)).toEqual([
+      null,
+      'lead',
+    ]);
     expect(lineOf(state, 800_000).map((t) => t.name)).toEqual(['b', 'c']); // `first`
   });
 
@@ -118,37 +194,64 @@ describe('codev queue: what is shown', () => {
         'Waits  2 c · yarn · for 7m 0s · paused',
       ].join('\n'),
     );
-    expect(queueText({ ...state, running: [], waiting: [], holds: [] }, 1)).toBe('Nothing runs, nothing waits.');
+    expect(
+      queueText({ ...state, running: [], waiting: [], holds: [] }, 1),
+    ).toBe('Nothing runs, nothing waits.');
   });
 });
 
 describe('codev queue: the other commands', () => {
   const cli = (argv: string[], over = {}) => {
     const io = { out: [] as string[], err: [] as string[] };
-    const code = runQueueCli(argv, at(over), { out: (l) => io.out.push(l), err: (l) => io.err.push(l) });
+    const code = runQueueCli(argv, at(over), {
+      out: (l) => io.out.push(l),
+      err: (l) => io.err.push(l),
+    });
     return { code, out: io.out.join('\n'), err: io.err.join('\n') };
   };
 
   it('shows an empty queue where there was none, and makes no folder for it', () => {
     const d = temp();
     const env = { CODEV_QUEUE_DIR: path.join(d, 'q') };
-    expect(JSON.parse(cli([], { env }).out)).toMatchObject({ running: [], waiting: [], holds: [] });
+    expect(JSON.parse(cli([], { env }).out)).toMatchObject({
+      running: [],
+      waiting: [],
+      holds: [],
+    });
     expect(cli(['--pretty'], { env }).out).toBe('Nothing runs, nothing waits.');
     expect(fs.readdirSync(d)).toEqual([]);
   });
 
   it('wants an end for every pause', () => {
-    expect(cli(['hold', '--reason', 'x'])).toMatchObject({ code: 2, err: expect.stringContaining('always has an end') });
+    expect(cli(['hold', '--reason', 'x'])).toMatchObject({
+      code: 2,
+      err: expect.stringContaining('always has an end'),
+    });
   });
 
   it('releases the pause of one name only, unless asked for all', () => {
     const over = { env: { CODEV_QUEUE_DIR: path.join(temp(), 'q') } };
-    expect(cli(['hold', '--for', '5m'], over)).toMatchObject({ code: 0, out: expect.stringContaining('--name acme-web') });
+    expect(cli(['hold', '--for', '5m'], over)).toMatchObject({
+      code: 0,
+      out: expect.stringContaining('--name acme-web'),
+    });
     cli(['hold', '--for', '5m', '--name', 'other', '--class', 'b'], over);
-    expect(cli(['release', '--name', 'nobody'], over)).toMatchObject({ code: 1, err: expect.stringContaining('acme-web, other') });
-    expect(cli(['release'], over)).toMatchObject({ code: 0, out: 'Ended: acme-web' });
-    expect(cli(['release', '--all'], over)).toMatchObject({ code: 0, out: 'Ended: other' });
-    expect(cli(['release'], over)).toMatchObject({ code: 0, out: 'No pause holds.' });
+    expect(cli(['release', '--name', 'nobody'], over)).toMatchObject({
+      code: 1,
+      err: expect.stringContaining('acme-web, other'),
+    });
+    expect(cli(['release'], over)).toMatchObject({
+      code: 0,
+      out: 'Ended: acme-web',
+    });
+    expect(cli(['release', '--all'], over)).toMatchObject({
+      code: 0,
+      out: 'Ended: other',
+    });
+    expect(cli(['release'], over)).toMatchObject({
+      code: 0,
+      out: 'No pause holds.',
+    });
   });
 
   it('answers help, and refuses what it does not know', () => {
@@ -161,32 +264,56 @@ describe('codev queue: the other commands', () => {
 
   it('installs a program for shells without the function, and overwrites only its own', () => {
     const d = path.join(temp(), 'bin');
-    expect(cli(['install', '--dir', d])).toMatchObject({ code: 0, out: expect.stringContaining('not on your PATH') });
+    expect(cli(['install', '--dir', d])).toMatchObject({
+      code: 0,
+      out: expect.stringContaining('not on your PATH'),
+    });
     expect(fs.statSync(path.join(d, 'codev-queue')).mode & 0o777).toBe(0o755);
-    expect(cli(['install', '--dir', d], { env: { PATH: `/bin:${d}` } }).out).not.toContain('PATH');
+    expect(
+      cli(['install', '--dir', d], { env: { PATH: `/bin:${d}` } }).out,
+    ).not.toContain('PATH');
     fs.writeFileSync(path.join(d, 'codev-queue'), 'somebody else');
     expect(cli(['install', '--dir', d]).code).toBe(1);
-    expect(fs.readFileSync(path.join(d, 'codev-queue'), 'utf-8')).toBe('somebody else');
+    expect(fs.readFileSync(path.join(d, 'codev-queue'), 'utf-8')).toBe(
+      'somebody else',
+    );
   });
 });
 
 describe('the installed program', () => {
-  const run = (script: string, ...args: string[]) => execFileSync('sh', ['-c', script, 'codev-queue', ...args], { encoding: 'utf-8', stdio: 'pipe' });
+  const run = (script: string, ...args: string[]) =>
+    execFileSync('sh', ['-c', script, 'codev-queue', ...args], {
+      encoding: 'utf-8',
+      stdio: 'pipe',
+    });
 
   it('hands every argument on as it is, with a path that has a space and a quote', () => {
     const d = path.join(temp(), "it's here");
     fs.mkdirSync(d);
-    const [bin, script] = [path.join(d, 'CodeV'), path.join(d, 'codev-queue.js')];
-    fs.writeFileSync(bin, '#!/bin/sh\necho "node:$ELECTRON_RUN_AS_NODE"; for a; do echo "[$a]"; done\n', { mode: 0o755 });
+    const [bin, script] = [
+      path.join(d, 'CodeV'),
+      path.join(d, 'codev-queue.js'),
+    ];
+    fs.writeFileSync(
+      bin,
+      '#!/bin/sh\necho "node:$ELECTRON_RUN_AS_NODE"; for a; do echo "[$a]"; done\n',
+      { mode: 0o755 },
+    );
     fs.writeFileSync(script, '');
-    expect(run(launcher(bin, script, true), 'run', '--', 'a b', '')).toBe(`node:1\n[${script}]\n[run]\n[--]\n[a b]\n[]\n`);
+    expect(run(launcher(bin, script, true), 'run', '--', 'a b', '')).toBe(
+      `node:1\n[${script}]\n[run]\n[--]\n[a b]\n[]\n`,
+    );
     // The npm package is one file for every command.
     const one = path.join(d, 'codev.js');
     fs.writeFileSync(one, '');
-    expect(run(launcher(bin, one, false), 'help')).toBe(`node:\n[${one}]\n[queue]\n[help]\n`);
+    expect(run(launcher(bin, one, false), 'help')).toBe(
+      `node:\n[${one}]\n[queue]\n[help]\n`,
+    );
   });
 
   it('says so when CodeV has moved', () => {
-    expect(() => run(`${launcher('/gone/CodeV', '/gone/codev-queue.js', true)}`)).toThrow(/CodeV has moved/);
+    expect(() =>
+      run(`${launcher('/gone/CodeV', '/gone/codev-queue.js', true)}`),
+    ).toThrow(/CodeV has moved/);
   });
 });

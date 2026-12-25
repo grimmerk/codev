@@ -100,19 +100,27 @@ export interface QueueState {
  * - Jobs marked `first` go before the others, but never twice in a row while
  *   another one waits.
  */
-export const inTurn = <T extends Pick<Job, 'id' | 'class' | 'waitsSince' | 'first'>>(
+export const inTurn = <
+  T extends Pick<Job, 'id' | 'class' | 'waitsSince' | 'first'>,
+>(
   waiting: readonly T[],
   turns: Turns,
   now: number,
 ): T[] => {
-  const left = [...waiting].sort((a, b) => a.waitsSince - b.waitsSince || (a.id < b.id ? -1 : 1));
+  const left = [...waiting].sort(
+    (a, b) => a.waitsSince - b.waitsSince || (a.id < b.id ? -1 : 1),
+  );
   // A clock that was set back must not keep a class away.
-  const served = new Map(Object.entries(turns.classes).map(([c, at]) => [c, Math.min(at, now)]));
+  const served = new Map(
+    Object.entries(turns.classes).map(([c, at]) => [c, Math.min(at, now)]),
+  );
   let lastWasFirst = Boolean(turns.lastWasFirst);
   let clock = Math.max(now, ...left.map((j) => j.waitsSince));
   const order: T[] = [];
   while (left.length) {
-    const wanted = left.some((j) => j.first) && (!lastWasFirst || left.every((j) => j.first));
+    const wanted =
+      left.some((j) => j.first) &&
+      (!lastWasFirst || left.every((j) => j.first));
     let best: T | undefined;
     let bestSince = 0;
     const seen = new Set<string>();
@@ -134,14 +142,22 @@ export const inTurn = <T extends Pick<Job, 'id' | 'class' | 'waitsSince' | 'firs
 export const mayStart = (slots: number, running: readonly number[]): boolean =>
   running.length + 1 <= Math.min(slots, ...running);
 
-export const slotsInUse = (s: Pick<QueueState, 'running' | 'unknown'>): number[] => [
+export const slotsInUse = (
+  s: Pick<QueueState, 'running' | 'unknown'>,
+): number[] => [
   ...s.running.map((r) => r.slots),
   ...Array<number>(s.unknown).fill(1),
 ];
 
 /** The hold that keeps a job of this class waiting, the one that ends last; undefined when none does. Pure. */
-export const holdFor = (cls: string, holds: readonly Hold[], now: number): Hold | undefined =>
-  holds.filter((h) => h.until > now && (h.class === undefined || h.class === cls)).sort((a, b) => b.until - a.until)[0];
+export const holdFor = (
+  cls: string,
+  holds: readonly Hold[],
+  now: number,
+): Hold | undefined =>
+  holds
+    .filter((h) => h.until > now && (h.class === undefined || h.class === cls))
+    .sort((a, b) => b.until - a.until)[0];
 
 export interface Outlook {
   /** Jobs that go before this one. */
@@ -153,7 +169,9 @@ export interface Outlook {
 
 /** What the job `id` waits for. Pure. */
 export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
-  const waiting: Job[] = s.waiting.some((t) => t.id === me.id) ? s.waiting : [...s.waiting, me];
+  const waiting: Job[] = s.waiting.some((t) => t.id === me.id)
+    ? s.waiting
+    : [...s.waiting, me];
   const hold = holdFor(me.class, s.holds, now);
   const order = inTurn(
     waiting.filter((t) => t.id === me.id || !holdFor(t.class, s.holds, now)),
@@ -162,7 +180,12 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
   );
   const ahead = order.findIndex((t) => t.id === me.id);
   const used = slotsInUse(s);
-  return { ahead, hold, free: !hold && order.slice(0, ahead + 1).every((t) => mayStart(t.slots, used)) };
+  return {
+    ahead,
+    hold,
+    free:
+      !hold && order.slice(0, ahead + 1).every((t) => mayStart(t.slots, used)),
+  };
 };
 
 // ---------------------------------------------------------------- the files
@@ -172,8 +195,10 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
  * a program out of the home (Codex's `workspace-write`) lets it write there,
  * and $TMPDIR is another one in some of them.
  */
-export const queueDir = (env: Record<string, string | undefined>, uid: number): string =>
-  env[QUEUE_DIR_ENV] || path.join('/tmp', `codev-queue-${uid}`);
+export const queueDir = (
+  env: Record<string, string | undefined>,
+  uid: number,
+): string => env[QUEUE_DIR_ENV] || path.join('/tmp', `codev-queue-${uid}`);
 
 /**
  * Make the folder, or make sure that it is ours: /tmp is everybody's, and a
@@ -193,7 +218,8 @@ export const openQueueDir = (dir: string, uid: number): void => {
 
 const JOB = '.job';
 const HOLD = '.hold';
-export const placeFile = (dir: string, n: number): string => path.join(dir, `place-${n}`);
+export const placeFile = (dir: string, n: number): string =>
+  path.join(dir, `place-${n}`);
 export const mutexFile = (dir: string): string => path.join(dir, 'mutex');
 export const bellFile = (dir: string): string => path.join(dir, 'bell');
 const turnsFile = (dir: string): string => path.join(dir, 'turns.json');
@@ -223,7 +249,8 @@ const replaceFile = (file: string, text: string): void => {
   }
 };
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null;
 
 const readJson = (file: string): unknown => {
   try {
@@ -244,8 +271,14 @@ export const parseTicket = (text: string, file: string): Ticket | null => {
     }
   });
   const job = parts[0];
-  if (!isObject(job) || typeof job.id !== 'string' || typeof job.class !== 'string') return null;
-  if (typeof job.waitsSince !== 'number' || typeof job.slots !== 'number') return null;
+  if (
+    !isObject(job) ||
+    typeof job.id !== 'string' ||
+    typeof job.class !== 'string'
+  )
+    return null;
+  if (typeof job.waitsSince !== 'number' || typeof job.slots !== 'number')
+    return null;
   return Object.assign({ file }, ...parts.filter(isObject)) as Ticket;
 };
 
@@ -272,7 +305,10 @@ const isThatCommand = (pid: number, runsSince: number, at: number): boolean => {
   } catch (e) {
     return (e as { status?: number | null }).status !== 1; // 1: no such process any more
   }
-  return Number.isNaN(started) || (started >= runsSince - 2000 && started <= at + 2000);
+  return (
+    Number.isNaN(started) ||
+    (started >= runsSince - 2000 && started <= at + 2000)
+  );
 };
 
 const orphans = new Map<string, boolean>();
@@ -280,8 +316,13 @@ const orphans = new Map<string, boolean>();
 /** The command of a killed `codev queue run`: the answer of `ps` holds until the process is gone. */
 const orphanRuns = (t: Ticket & { at?: number }): boolean => {
   if (!t.runsSince || !t.commandPid) return false;
-  if (orphans.get(t.id) && !processExists(t.commandPid)) orphans.set(t.id, false);
-  if (!orphans.has(t.id)) orphans.set(t.id, isThatCommand(t.commandPid, t.runsSince, t.at ?? t.runsSince));
+  if (orphans.get(t.id) && !processExists(t.commandPid))
+    orphans.set(t.id, false);
+  if (!orphans.has(t.id))
+    orphans.set(
+      t.id,
+      isThatCommand(t.commandPid, t.runsSince, t.at ?? t.runsSince),
+    );
   return orphans.get(t.id);
 };
 
@@ -296,7 +337,8 @@ export const processExists = (pid: number): boolean => {
 
 const readHold = (file: string): Hold | null => {
   const h = readJson(file);
-  if (!isObject(h) || typeof h.name !== 'string' || typeof h.until !== 'number') return null;
+  if (!isObject(h) || typeof h.name !== 'string' || typeof h.until !== 'number')
+    return null;
   return { ...(h as unknown as Hold), file };
 };
 
@@ -304,7 +346,11 @@ const readTurns = (dir: string): Turns => {
   const t = readJson(turnsFile(dir));
   const classes = isObject(t) && isObject(t.classes) ? t.classes : {};
   return {
-    classes: Object.fromEntries(Object.entries(classes).filter((e): e is [string, number] => typeof e[1] === 'number')),
+    classes: Object.fromEntries(
+      Object.entries(classes).filter(
+        (e): e is [string, number] => typeof e[1] === 'number',
+      ),
+    ),
     lastWasFirst: isObject(t) && t.lastWasFirst === true,
   };
 };
@@ -314,8 +360,18 @@ const readTurns = (dir: string): Turns => {
  * of holds that ended are removed on the way. A folder that is not there is
  * an empty queue; one that cannot be read throws.
  */
-export const readQueue = (dir: string, now: number, sweep = false): QueueState => {
-  const state: QueueState = { running: [], waiting: [], holds: [], turns: readTurns(dir), unknown: 0 };
+export const readQueue = (
+  dir: string,
+  now: number,
+  sweep = false,
+): QueueState => {
+  const state: QueueState = {
+    running: [],
+    waiting: [],
+    holds: [],
+    turns: readTurns(dir),
+    unknown: 0,
+  };
   let names: string[];
   try {
     names = fs.readdirSync(dir).sort();
@@ -344,16 +400,22 @@ export const readQueue = (dir: string, now: number, sweep = false): QueueState =
         continue; // finished between the two looks
       }
       const ticket = parseTicket(text, file);
-      if (held && ticket) (ticket.runsSince ? state.running : state.waiting).push(ticket);
-      else if (!held && ticket && orphanRuns(ticket)) state.running.push({ ...ticket, orphan: true });
+      if (held && ticket)
+        (ticket.runsSince ? state.running : state.waiting).push(ticket);
+      else if (!held && ticket && orphanRuns(ticket))
+        state.running.push({ ...ticket, orphan: true });
       else if (!held) remove(file);
     }
   }
-  state.unknown = Math.max(0, locked - state.running.filter((r) => !r.orphan).length);
+  state.unknown = Math.max(
+    0,
+    locked - state.running.filter((r) => !r.orphan).length,
+  );
   return state;
 };
 
-export const newJobId = (now: number): string => `${now}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+export const newJobId = (now: number): string =>
+  `${now}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
 
 /** Get in line: the job's file, locked before anybody can see it. Throws when it cannot be written. */
 export const enter = (dir: string, job: Job): { file: string; fd: number } => {
@@ -373,7 +435,10 @@ export const enter = (dir: string, job: Job): { file: string; fd: number } => {
 };
 
 /** One more line in the job's own file. False when the disk is full: the locks still hold. */
-export const note = (fd: number, line: Partial<Ticket> & { at?: number }): boolean => {
+export const note = (
+  fd: number,
+  line: Partial<Ticket> & { at?: number },
+): boolean => {
   try {
     fs.writeSync(fd, `${JSON.stringify(line)}\n`);
     return true;
@@ -388,7 +453,12 @@ export const note = (fd: number, line: Partial<Ticket> & { at?: number }): boole
  * because they did not take their turn (a stopped process keeps its lock, but
  * does not move).
  */
-export const takePlace = (dir: string, me: Job, fd: number | undefined, overtake: number): number | null => {
+export const takePlace = (
+  dir: string,
+  me: Job,
+  fd: number | undefined,
+  overtake: number,
+): number | null => {
   const mutex = tryLock(mutexFile(dir));
   if (mutex === null) return null;
   try {
@@ -397,13 +467,19 @@ export const takePlace = (dir: string, me: Job, fd: number | undefined, overtake
     const { free, ahead } = outlook(state, me, now);
     if (!free || ahead > overtake) return null;
     let place: number | null = null;
-    for (let n = 1; place === null && n <= MAX_SLOTS; n++) place = tryLock(placeFile(dir, n));
+    for (let n = 1; place === null && n <= MAX_SLOTS; n++)
+      place = tryLock(placeFile(dir, n));
     if (place === null) return null;
     if (fd !== undefined) note(fd, { runsSince: now });
     const day = now - 24 * 3600_000;
-    const recent = Object.entries(state.turns.classes).filter(([, at]) => at > day);
+    const recent = Object.entries(state.turns.classes).filter(
+      ([, at]) => at > day,
+    );
     try {
-      const turns: Turns = { classes: { ...Object.fromEntries(recent), [me.class]: now }, lastWasFirst: Boolean(me.first) };
+      const turns: Turns = {
+        classes: { ...Object.fromEntries(recent), [me.class]: now },
+        lastWasFirst: Boolean(me.first),
+      };
       replaceFile(turnsFile(dir), JSON.stringify(turns));
     } catch {
       // A full disk: the next turn is decided on older facts.
@@ -417,7 +493,8 @@ export const takePlace = (dir: string, me: Job, fd: number | undefined, overtake
 // ---------------------------------------------------------------- holds
 
 /** A hold's file: any name must do, also one with a slash. */
-const holdFile = (dir: string, name: string): string => path.join(dir, `${encodeURIComponent(name).slice(0, 200)}${HOLD}`);
+const holdFile = (dir: string, name: string): string =>
+  path.join(dir, `${encodeURIComponent(name).slice(0, 200)}${HOLD}`);
 
 /** Pause: nothing new starts until `until`. The same name again replaces the earlier one. */
 export const setHold = (dir: string, hold: Omit<Hold, 'file'>): void => {
@@ -442,10 +519,18 @@ export const repositoryName = (cwd: string): string => {
     const dotGit = path.join(d, '.git');
     try {
       if (fs.statSync(dotGit).isDirectory()) return path.basename(d);
-      const gitDir = path.resolve(d, /^gitdir: (.*)$/m.exec(fs.readFileSync(dotGit, 'utf-8'))[1].trim());
+      const gitDir = path.resolve(
+        d,
+        /^gitdir: (.*)$/m.exec(fs.readFileSync(dotGit, 'utf-8'))[1].trim(),
+      );
       try {
-        const common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf-8').trim());
-        return path.basename(path.basename(common) === '.git' ? path.dirname(common) : common);
+        const common = path.resolve(
+          gitDir,
+          fs.readFileSync(path.join(gitDir, 'commondir'), 'utf-8').trim(),
+        );
+        return path.basename(
+          path.basename(common) === '.git' ? path.dirname(common) : common,
+        );
       } catch {
         return path.basename(d); // a submodule: a repository of its own
       }

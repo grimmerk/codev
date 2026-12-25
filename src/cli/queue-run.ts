@@ -61,7 +61,14 @@ const LOOK_MS = 5000;
 /** How long a job whose turn it is may take before the next one goes. */
 export const GRACE_MS = 3000;
 
-const FORWARDED: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGUSR1', 'SIGUSR2'];
+const FORWARDED: NodeJS.Signals[] = [
+  'SIGINT',
+  'SIGTERM',
+  'SIGHUP',
+  'SIGQUIT',
+  'SIGUSR1',
+  'SIGUSR2',
+];
 
 const mono = (): number => Number(process.hrtime.bigint() / BigInt(1_000_000));
 
@@ -74,15 +81,27 @@ const say = (o: RunOptions, line: string): void => {
   }
 };
 
-const who = (t: { name: string; program: string }): string => `${t.name} (${t.program})`;
+const who = (t: { name: string; program: string }): string =>
+  `${t.name} (${t.program})`;
 
 /** The first line a waiter prints: who runs, and how many go first. Pure. */
-export const waitingLine = (s: QueueState, ahead: number, hold: Hold | undefined, now: number): string => {
+export const waitingLine = (
+  s: QueueState,
+  ahead: number,
+  hold: Hold | undefined,
+  now: number,
+): string => {
   const why: string[] = [];
-  if (hold) why.push(`${hold.name} asked for a pause, at most ${formatDuration(hold.until - now)} more${hold.reason ? `: ${hold.reason}` : ''}`);
-  for (const r of s.running) why.push(`${who(r)} has run for ${formatDuration(now - r.runsSince)}`);
-  if (s.unknown) why.push(`${s.unknown} more ${s.unknown === 1 ? 'runs' : 'run'}`);
-  if (ahead > 0) why.push(`${ahead} ${ahead === 1 ? 'job goes' : 'jobs go'} first`);
+  if (hold)
+    why.push(
+      `${hold.name} asked for a pause, at most ${formatDuration(hold.until - now)} more${hold.reason ? `: ${hold.reason}` : ''}`,
+    );
+  for (const r of s.running)
+    why.push(`${who(r)} has run for ${formatDuration(now - r.runsSince)}`);
+  if (s.unknown)
+    why.push(`${s.unknown} more ${s.unknown === 1 ? 'runs' : 'run'}`);
+  if (ahead > 0)
+    why.push(`${ahead} ${ahead === 1 ? 'job goes' : 'jobs go'} first`);
   return `waiting for a turn${why.length ? `; ${why.join('; ')}` : ''}`;
 };
 
@@ -130,11 +149,19 @@ const alarm = (dir: string) => {
 };
 
 /** Cheap questions, one small system call each: is what we wait for still there? */
-const blockers = (dir: string, s: QueueState, hold: Hold | undefined): (() => boolean)[] => {
+const blockers = (
+  dir: string,
+  s: QueueState,
+  hold: Hold | undefined,
+): (() => boolean)[] => {
   if (hold) return [() => Date.now() < hold.until && fs.existsSync(hold.file)];
-  const still = s.running.map((r) => (r.orphan ? () => processExists(r.commandPid) : () => isLocked(r.file)));
+  const still = s.running.map((r) =>
+    r.orphan ? () => processExists(r.commandPid) : () => isLocked(r.file),
+  );
   if (!s.unknown) return still;
-  const places = Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(dir, i + 1)).filter(isLocked);
+  const places = Array.from({ length: MAX_SLOTS }, (_, i) =>
+    placeFile(dir, i + 1),
+  ).filter(isLocked);
   return [...still, ...places.map((p) => () => isLocked(p))];
 };
 
@@ -144,14 +171,20 @@ interface Turn {
 }
 
 /** Wait for a place. 'stopped': a signal came or the time is up. */
-const waitForTurn = async (o: RunOptions, turn: Turn, bell: ReturnType<typeof alarm>, stopped: () => boolean): Promise<'mine' | 'stopped'> => {
+const waitForTurn = async (
+  o: RunOptions,
+  turn: Turn,
+  bell: ReturnType<typeof alarm>,
+  stopped: () => boolean,
+): Promise<'mine' | 'stopped'> => {
   const { dir, job } = o;
   const began = mono();
   let freeSince: number | undefined;
   let lastFree = 0;
   let tries = 0;
   let told = false;
-  const leftToWait = () => (o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began));
+  const leftToWait = () =>
+    o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began);
   while (!stopped()) {
     const now = Date.now();
     // Someone emptied the folder, or a cleaner did: get in line again, as old as before.
@@ -168,7 +201,10 @@ const waitForTurn = async (o: RunOptions, turn: Turn, bell: ReturnType<typeof al
       // A gap means that this process itself stood still (a stopped job, a closed lid): count again.
       if (freeSince === undefined || t - lastFree > 2 * GRACE_MS) freeSince = t;
       lastFree = t;
-      const place = ahead <= (t - freeSince) / GRACE_MS ? takePlace(dir, job, turn.ticket?.fd, ahead) : null;
+      const place =
+        ahead <= (t - freeSince) / GRACE_MS
+          ? takePlace(dir, job, turn.ticket?.fd, ahead)
+          : null;
       if (place !== null) {
         turn.place = place;
         if (told) say(o, `your turn after ${formatDuration(mono() - began)}`);
@@ -186,14 +222,28 @@ const waitForTurn = async (o: RunOptions, turn: Turn, bell: ReturnType<typeof al
     if (free) {
       // Ours, but somebody was looking at the same moment: again, further and further apart.
       // Not ours: whoever is first takes it, or stands still, and then we may.
-      const pause = ahead ? GRACE_MS - ((mono() - freeSince) % GRACE_MS) + 50 : Math.min(1000, (20 + Math.random() * 20) * 2 ** tries++);
+      const pause = ahead
+        ? GRACE_MS - ((mono() - freeSince) % GRACE_MS) + 50
+        : Math.min(1000, (20 + Math.random() * 20) * 2 ** tries++);
       await bell.sleep(Math.min(leftToWait(), pause));
       continue;
     }
     const still = blockers(dir, state, hold);
     let woken = false;
-    while (!woken && !stopped() && leftToWait() > 0 && still.length && still.every((there) => there()))
-      woken = await bell.sleep(Math.min(leftToWait(), LOOK_MS, hold ? Math.max(1, hold.until - Date.now()) : Infinity));
+    while (
+      !woken &&
+      !stopped() &&
+      leftToWait() > 0 &&
+      still.length &&
+      still.every((there) => there())
+    )
+      woken = await bell.sleep(
+        Math.min(
+          leftToWait(),
+          LOOK_MS,
+          hold ? Math.max(1, hold.until - Date.now()) : Infinity,
+        ),
+      );
   }
   return 'stopped';
 };
@@ -207,8 +257,15 @@ interface Process {
 
 const processes = (): Process[] => {
   try {
-    const out = execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return [...out.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/gm)].map((m) => ({ pid: +m[1], ppid: +m[2], start: m[3] }));
+    const out = execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return [...out.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/gm)].map((m) => ({
+      pid: +m[1],
+      ppid: +m[2],
+      start: m[3],
+    }));
   } catch {
     return []; // no `ps` in a sandbox
   }
@@ -241,7 +298,8 @@ const stopTree = async (pid: number, patienceMs = 10_000): Promise<void> => {
   signalAll(tree, 'SIGTERM');
   const end = mono() + patienceMs;
   const left = () => tree.filter((p) => processExists(p.pid));
-  while (left().length && mono() < end) await new Promise((r) => setTimeout(r, 200));
+  while (left().length && mono() < end)
+    await new Promise((r) => setTimeout(r, 200));
   if (!left().length) return;
   const now = new Map(processes().map((p) => [p.pid, p.start]));
   signalAll(
@@ -251,7 +309,12 @@ const stopTree = async (pid: number, patienceMs = 10_000): Promise<void> => {
 };
 
 const onPath = (program: string): boolean =>
-  (program.includes('/') ? [program] : (process.env.PATH ?? '').split(':').map((d) => path.join(d || '.', program))).some((f) => {
+  (program.includes('/')
+    ? [program]
+    : (process.env.PATH ?? '')
+        .split(':')
+        .map((d) => path.join(d || '.', program))
+  ).some((f) => {
     try {
       fs.accessSync(f, fs.constants.X_OK);
       return fs.statSync(f).isFile();
@@ -271,24 +334,43 @@ const commandEnv = (inside: string | undefined): NodeJS.ProcessEnv => {
 type Forward = (signal: NodeJS.Signals) => void;
 
 /** Run the command to its end. */
-const runCommand = (o: RunOptions, turn: Turn | undefined, setForward: (f: Forward) => void): Promise<Ended> =>
+const runCommand = (
+  o: RunOptions,
+  turn: Turn | undefined,
+  setForward: (f: Forward) => void,
+): Promise<Ended> =>
   new Promise((resolve) => {
     let [program, ...args] = o.command;
     // A program that is not there keeps its own error, not taskpolicy's.
     const clamp = o.nice && process.platform === 'darwin' && onPath(program);
-    if (clamp) [program, args] = ['/usr/sbin/taskpolicy', ['-c', 'utility', ...o.command]];
-    const inside = turn ? `${process.pid}:${turn.ticket?.file ?? ''}` : undefined;
+    if (clamp)
+      [program, args] = [
+        '/usr/sbin/taskpolicy',
+        ['-c', 'utility', ...o.command],
+      ];
+    const inside = turn
+      ? `${process.pid}:${turn.ticket?.file ?? ''}`
+      : undefined;
     let child: ReturnType<typeof spawn>;
     const failed = (e: NodeJS.ErrnoException) => {
       // What a shell answers: not found, or found but not a program.
       const missing = e.code === 'ENOENT';
-      say({ ...o, quiet: false }, `${o.command[0]}: ${missing ? 'no such program' : e.message}`);
+      say(
+        { ...o, quiet: false },
+        `${o.command[0]}: ${missing ? 'no such program' : e.message}`,
+      );
       if (missing && o.command.length === 1 && /\s/.test(o.command[0]))
-        say(o, `for a whole shell line: codev queue run -- sh -c '${o.command[0]}'`);
+        say(
+          o,
+          `for a whole shell line: codev queue run -- sh -c '${o.command[0]}'`,
+        );
       resolve({ code: missing ? 127 : 126 });
     };
     try {
-      child = spawn(program, args, { stdio: 'inherit', env: commandEnv(inside) });
+      child = spawn(program, args, {
+        stdio: 'inherit',
+        env: commandEnv(inside),
+      });
     } catch (e) {
       return failed(e as NodeJS.ErrnoException);
     }
@@ -303,14 +385,21 @@ const runCommand = (o: RunOptions, turn: Turn | undefined, setForward: (f: Forwa
         // over already
       }
     }
-    if (turn?.ticket) note(turn.ticket.fd, { commandPid: child.pid, at: Date.now() });
+    if (turn?.ticket)
+      note(turn.ticket.fd, { commandPid: child.pid, at: Date.now() });
 
     let stopping: Promise<void> | undefined;
     const over = o.job.maxMs
-      ? setTimeout(() => {
-          say(o, `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`);
-          if (o.kill) stopping = stopTree(child.pid);
-        }, Math.min(o.job.maxMs, 2 ** 31 - 1))
+      ? setTimeout(
+          () => {
+            say(
+              o,
+              `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`,
+            );
+            if (o.kill) stopping = stopTree(child.pid);
+          },
+          Math.min(o.job.maxMs, 2 ** 31 - 1),
+        )
       : undefined;
     // On a terminal, Ctrl-C and Ctrl-\ go to the whole group: the command has it
     // already, and many programs take a second one for "at once".
@@ -336,7 +425,8 @@ export const insideJob = (dir: string, value: string | undefined): boolean => {
   return readQueue(dir, Date.now()).running.some((t) => t.file === file);
 };
 
-const reason = (e: unknown): string => (e as Error).message.replace(/^E[A-Z]+: /, '');
+const reason = (e: unknown): string =>
+  (e as Error).message.replace(/^E[A-Z]+: /, '');
 
 /**
  * Wait, run, leave. The queue is a help, never a reason why work stops: where
@@ -379,42 +469,60 @@ export const runInTurn = async (o: RunOptions): Promise<Ended> => {
     turn.ticket = turn.place = undefined;
   };
 
-  const common = [mutexFile(o.dir), bellFile(o.dir), ...Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(o.dir, i + 1))];
+  const common = [
+    mutexFile(o.dir),
+    bellFile(o.dir),
+    ...Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(o.dir, i + 1)),
+  ];
   let touching: NodeJS.Timeout | undefined;
   try {
-    if (insideJob(o.dir, process.env[INSIDE_ENV])) return done(await runCommand(o, undefined, setForward));
+    if (insideJob(o.dir, process.env[INSIDE_ENV]))
+      return done(await runCommand(o, undefined, setForward));
     openQueueDir(o.dir, o.uid);
     // May we write here at all? And with all of them there, a disk that fills up later stops nobody.
     for (const f of common) fs.closeSync(fs.openSync(f, 'a', 0o600));
   } catch (e) {
-    say({ ...o, quiet: false }, `no queue here (${reason(e)}); running without a turn`);
+    say(
+      { ...o, quiet: false },
+      `no queue here (${reason(e)}); running without a turn`,
+    );
     return done(await runCommand(o, undefined, setForward));
   }
   try {
     try {
       turn.ticket = enter(o.dir, o.job);
     } catch (e) {
-      say(o, `cannot get in line (${reason(e)}); one at a time still holds, the order does not`);
+      say(
+        o,
+        `cannot get in line (${reason(e)}); one at a time still holds, the order does not`,
+      );
     }
     bell = alarm(o.dir);
     // macOS removes files from /tmp that nobody touched for three days.
     touching = setInterval(() => {
       const now = new Date();
-      for (const f of [turn.ticket?.file, ...common]) if (f) fs.utimes(f, now, now, () => undefined);
+      for (const f of [turn.ticket?.file, ...common])
+        if (f) fs.utimes(f, now, now, () => undefined);
     }, 6 * 3600_000);
     touching.unref();
     let result: 'mine' | 'stopped';
     try {
       result = await waitForTurn(o, turn, bell, () => caught !== undefined);
     } catch (e) {
-      say({ ...o, quiet: false }, `the queue broke (${reason(e)}); running without a turn`);
+      say(
+        { ...o, quiet: false },
+        `the queue broke (${reason(e)}); running without a turn`,
+      );
       result = 'mine';
     }
     bell.close();
     if (result === 'stopped') {
       leave();
       if (caught) return done({ signal: caught });
-      say({ ...o, quiet: false }, `no turn in ${formatDuration(o.waitMs)}; the command did not run`);
+      say(
+        { ...o, quiet: false },
+        `no turn in ${formatDuration(o.waitMs)}; the command did not run`,
+      );
       return done({ code: GAVE_UP });
     }
     return done(await runCommand(o, turn, setForward));
@@ -430,7 +538,8 @@ export const endLike = (ended: Ended): void => {
   if ('code' in ended) process.exit(ended.code);
   const status = 128 + os.constants.signals[ended.signal];
   // Only these: others would write a crash report about this program, or mean something else to Node.
-  if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'].includes(ended.signal)) process.exit(status);
+  if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'].includes(ended.signal))
+    process.exit(status);
   process.kill(process.pid, ended.signal);
   setTimeout(() => process.exit(status), 500);
 };

@@ -52,7 +52,9 @@ const openLocked = (file: string): number | null => {
     }
   }
   const fd = fs.openSync(file, flags, 0o600);
-  const run = spawnSync('flock', ['-n', '-x', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+  const run = spawnSync('flock', ['-n', '-x', '3'], {
+    stdio: ['ignore', 'ignore', 'ignore', fd],
+  });
   if (run.status === 0) return fd;
   fs.closeSync(fd);
   if (run.status === 1) return null;
@@ -77,14 +79,23 @@ export const unlock = (fd: number): void => fs.closeSync(fd);
 
 /** `major:minor:inode` of every lock in /proc/locks. Pure. */
 export const lockedInodes = (procLocks: string): Set<number> =>
-  new Set([...procLocks.matchAll(/^\d+: FLOCK .*?\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/gm)].map((m) => Number(m[1])));
+  new Set(
+    [
+      ...procLocks.matchAll(/^\d+: FLOCK .*?\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/gm),
+    ].map((m) => Number(m[1])),
+  );
 
 /** Does any process hold the lock on `file`? False when there is no such file. */
 export const isLocked = (file: string): boolean => {
   try {
-    if (!byOpen) return lockedInodes(fs.readFileSync('/proc/locks', 'utf-8')).has(fs.statSync(file).ino);
+    if (!byOpen)
+      return lockedInodes(fs.readFileSync('/proc/locks', 'utf-8')).has(
+        fs.statSync(file).ino,
+      );
     // Shared, so that two processes looking at the same moment do not take each other for the holder.
-    fs.closeSync(fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_SHLOCK));
+    fs.closeSync(
+      fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_SHLOCK),
+    );
     return false;
   } catch (e) {
     if (isTaken(e)) return true;

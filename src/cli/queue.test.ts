@@ -29,7 +29,9 @@ import {
 const dirs: string[] = [];
 const fds: number[] = [];
 const temp = (): string => {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-')));
+  const d = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'codev-queue-')),
+  );
   dirs.push(d);
   return d;
 };
@@ -45,7 +47,11 @@ afterEach(() => {
 });
 
 let made = 0;
-const job = (cls: string, waitsSince: number, more: Partial<Job> = {}): Job => ({
+const job = (
+  cls: string,
+  waitsSince: number,
+  more: Partial<Job> = {},
+): Job => ({
   id: `${waitsSince}-${++made}`,
   name: cls,
   class: cls,
@@ -56,10 +62,22 @@ const job = (cls: string, waitsSince: number, more: Partial<Job> = {}): Job => (
   slots: 1,
   ...more,
 });
-const ticket = (cls: string, waitsSince: number, more: Partial<Ticket> = {}): Ticket => ({ ...job(cls, waitsSince), file: '/f', ...more });
+const ticket = (
+  cls: string,
+  waitsSince: number,
+  more: Partial<Ticket> = {},
+): Ticket => ({ ...job(cls, waitsSince), file: '/f', ...more });
 const none = { classes: {} };
-const state = (s: Partial<QueueState>): QueueState => ({ running: [], waiting: [], holds: [], turns: none, unknown: 0, ...s });
-const classes = (jobs: { class: string }[]): string => jobs.map((j) => j.class).join('');
+const state = (s: Partial<QueueState>): QueueState => ({
+  running: [],
+  waiting: [],
+  holds: [],
+  turns: none,
+  unknown: 0,
+  ...s,
+});
+const classes = (jobs: { class: string }[]): string =>
+  jobs.map((j) => j.class).join('');
 
 describe('inTurn: whose turn it is', () => {
   it('goes by arrival within a class', () => {
@@ -68,18 +86,26 @@ describe('inTurn: whose turn it is', () => {
   });
 
   it('goes round the classes, so that a few jobs do not stand behind many', () => {
-    const jobs = [...Array(6)].map((_, i) => job('a', i)).concat(job('b', 100), job('b', 101));
+    const jobs = [...Array(6)]
+      .map((_, i) => job('a', i))
+      .concat(job('b', 100), job('b', 101));
     expect(classes(inTurn(jobs, none, 200))).toBe('ababaaaa');
   });
 
   it('gives the turn to the class that has not had one for longest', () => {
     const jobs = [job('a', 50), job('b', 60), job('c', 70)];
-    expect(classes(inTurn(jobs, { classes: { a: 90, b: 80, c: 95 } }, 100))).toBe('bac');
+    expect(
+      classes(inTurn(jobs, { classes: { a: 90, b: 80, c: 95 } }, 100)),
+    ).toBe('bac');
   });
 
   it('counts a class that is new from its arrival, not from the beginning of time', () => {
     // `a` had a turn at 90 and waits since; whoever comes at 95 is behind it.
-    expect(classes(inTurn([job('a', 50), job('new', 95)], { classes: { a: 90 } }, 100))).toBe('anew');
+    expect(
+      classes(
+        inTurn([job('a', 50), job('new', 95)], { classes: { a: 90 } }, 100),
+      ),
+    ).toBe('anew');
   });
 
   it('starves nobody, however many new classes keep coming', () => {
@@ -98,21 +124,37 @@ describe('inTurn: whose turn it is', () => {
   });
 
   it('lets `first` go first, but only every second turn while others wait', () => {
-    const jobs = [job('a', 1), job('a', 2), ...[3, 4, 5, 6].map((n) => job('f', n, { first: true }))];
+    const jobs = [
+      job('a', 1),
+      job('a', 2),
+      ...[3, 4, 5, 6].map((n) => job('f', n, { first: true })),
+    ];
     expect(classes(inTurn(jobs, none, 10))).toBe('fafaff');
-    expect(classes(inTurn(jobs, { classes: {}, lastWasFirst: true }, 10))).toBe('afafff');
+    expect(classes(inTurn(jobs, { classes: {}, lastWasFirst: true }, 10))).toBe(
+      'afafff',
+    );
   });
 
   it('is not fooled by a clock that was set back', () => {
     const jobs = [job('a', 10), job('b', 20)];
     expect(classes(inTurn(jobs, { classes: { a: 999_999 } }, 30))).toBe('ba');
     // `a` counts as served now, not in the far future: a job that comes later is behind it.
-    expect(classes(inTurn([job('a', 10), job('b', 40)], { classes: { a: 999_999 } }, 30))).toBe('ab');
+    expect(
+      classes(
+        inTurn([job('a', 10), job('b', 40)], { classes: { a: 999_999 } }, 30),
+      ),
+    ).toBe('ab');
   });
 
   it('never loses or repeats a job', () => {
-    const jobs = [...Array(40)].map((_, i) => job('abcde'[i % 5], (i * 7) % 40, i % 9 ? {} : { first: true }));
-    const order = inTurn(jobs, { classes: { a: 3, c: 30 }, lastWasFirst: true }, 50);
+    const jobs = [...Array(40)].map((_, i) =>
+      job('abcde'[i % 5], (i * 7) % 40, i % 9 ? {} : { first: true }),
+    );
+    const order = inTurn(
+      jobs,
+      { classes: { a: 3, c: 30 }, lastWasFirst: true },
+      50,
+    );
     expect(new Set(order).size).toBe(40);
   });
 });
@@ -138,33 +180,67 @@ describe('outlook: what one job waits for', () => {
   });
 
   it('is not free while one runs, also one nothing is known about', () => {
-    expect(outlook(state({ waiting: [a], running: [b] }), a, 10).free).toBe(false);
-    expect(outlook(state({ waiting: [a], unknown: 1 }), a, 10).free).toBe(false);
+    expect(outlook(state({ waiting: [a], running: [b] }), a, 10).free).toBe(
+      false,
+    );
+    expect(outlook(state({ waiting: [a], unknown: 1 }), a, 10).free).toBe(
+      false,
+    );
   });
 
   it('does not let a job pass one that waits for more room', () => {
     const alone = ticket('a', 1);
     const small = ticket('b', 2, { slots: 2 });
-    const s = state({ waiting: [alone, small], running: [ticket('c', 0, { slots: 2, runsSince: 5 })] });
+    const s = state({
+      waiting: [alone, small],
+      running: [ticket('c', 0, { slots: 2, runsSince: 5 })],
+    });
     expect(outlook(s, small, 10).free).toBe(false);
     expect(outlook({ ...s, waiting: [small] }, small, 10).free).toBe(true);
   });
 
   it('counts a job whose file could not be written', () => {
-    expect(outlook(state({ waiting: [a] }), b, 10)).toMatchObject({ ahead: 1, free: true });
+    expect(outlook(state({ waiting: [a] }), b, 10)).toMatchObject({
+      ahead: 1,
+      free: true,
+    });
   });
 
-  const hold = (more: Partial<Hold> = {}): Hold => ({ name: 'h', reason: '', since: 0, until: 20, file: '/h', ...more });
+  const hold = (more: Partial<Hold> = {}): Hold => ({
+    name: 'h',
+    reason: '',
+    since: 0,
+    until: 20,
+    file: '/h',
+    ...more,
+  });
   it('holds everybody, or one class only, until the end of the hold', () => {
-    expect(outlook(state({ waiting: [a, b], holds: [hold()] }), a, 10).free).toBe(false);
-    expect(outlook(state({ waiting: [a, b], holds: [hold()] }), a, 20).free).toBe(true);
+    expect(
+      outlook(state({ waiting: [a, b], holds: [hold()] }), a, 10).free,
+    ).toBe(false);
+    expect(
+      outlook(state({ waiting: [a, b], holds: [hold()] }), a, 20).free,
+    ).toBe(true);
     const s = state({ waiting: [a, b], holds: [hold({ class: 'a' })] });
-    expect(outlook(s, a, 10)).toMatchObject({ free: false, hold: { class: 'a' } });
+    expect(outlook(s, a, 10)).toMatchObject({
+      free: false,
+      hold: { class: 'a' },
+    });
     expect(outlook(s, b, 10)).toMatchObject({ free: true, ahead: 0 }); // `a` is not before it now
   });
 
   it('names the hold that ends last', () => {
-    expect(holdFor('a', [hold(), hold({ until: 30, name: 'long' }), hold({ until: 99, class: 'b' })], 10).name).toBe('long');
+    expect(
+      holdFor(
+        'a',
+        [
+          hold(),
+          hold({ until: 30, name: 'long' }),
+          hold({ until: 99, class: 'b' }),
+        ],
+        10,
+      ).name,
+    ).toBe('long');
   });
 });
 
@@ -175,15 +251,23 @@ describe('the files', () => {
     expect(fs.statSync(path.join(d, 'q')).mode & 0o777).toBe(0o700);
 
     fs.chmodSync(path.join(d, 'q'), 0o777);
-    expect(() => openQueueDir(path.join(d, 'q'), process.getuid())).toThrow('others may write');
+    expect(() => openQueueDir(path.join(d, 'q'), process.getuid())).toThrow(
+      'others may write',
+    );
     fs.chmodSync(path.join(d, 'q'), 0o700);
-    expect(() => openQueueDir(path.join(d, 'q'), process.getuid() + 1)).toThrow('another user');
+    expect(() => openQueueDir(path.join(d, 'q'), process.getuid() + 1)).toThrow(
+      'another user',
+    );
     fs.symlinkSync(path.join(d, 'q'), path.join(d, 'link'));
-    expect(() => openQueueDir(path.join(d, 'link'), process.getuid())).toThrow('not a folder');
+    expect(() => openQueueDir(path.join(d, 'link'), process.getuid())).toThrow(
+      'not a folder',
+    );
   });
 
   it('has one folder per user, whatever TMPDIR says', () => {
-    expect(queueDir({ TMPDIR: '/elsewhere' }, 501)).toBe('/tmp/codev-queue-501');
+    expect(queueDir({ TMPDIR: '/elsewhere' }, 501)).toBe(
+      '/tmp/codev-queue-501',
+    );
     expect(queueDir({ CODEV_QUEUE_DIR: '/q' }, 501)).toBe('/q');
   });
 
@@ -193,7 +277,11 @@ describe('the files', () => {
     const { fd, file } = enter(d, j);
     fds.push(fd);
     const [waits] = readQueue(d, Date.now()).waiting;
-    expect([waits.class, waits.waitsSince, waits.runsSince]).toEqual(['a', j.waitsSince, undefined]);
+    expect([waits.class, waits.waitsSince, waits.runsSince]).toEqual([
+      'a',
+      j.waitsSince,
+      undefined,
+    ]);
     const place = takePlace(d, j, fd, 0);
     fds.push(place);
     const [run] = readQueue(d, Date.now()).running;
@@ -247,19 +335,28 @@ describe('the files', () => {
     note(reused.fd, { commandPid: process.pid, at: started - 3599_000 });
     unlock(mine.fd);
     unlock(reused.fd);
-    expect(readQueue(d, now).running).toMatchObject([{ class: 'a', orphan: true }]);
+    expect(readQueue(d, now).running).toMatchObject([
+      { class: 'a', orphan: true },
+    ]);
   });
 
   it('reads no half-written line', () => {
     const line = JSON.stringify(job('a', 1));
     expect(parseTicket(line.slice(0, 20), '/f')).toBeNull();
     expect(parseTicket(line, '/f')).toBeNull(); // no line end yet
-    expect(parseTicket(`${line}\n{"runsSi`, '/f')).toMatchObject({ class: 'a' });
+    expect(parseTicket(`${line}\n{"runsSi`, '/f')).toMatchObject({
+      class: 'a',
+    });
     expect(parseTicket(`${line}\n{"runsSi`, '/f').runsSince).toBeUndefined();
   });
 
   it('is empty where there is no folder', () => {
-    expect(readQueue('/nowhere/at/all', 1)).toMatchObject({ running: [], waiting: [], holds: [], unknown: 0 });
+    expect(readQueue('/nowhere/at/all', 1)).toMatchObject({
+      running: [],
+      waiting: [],
+      holds: [],
+      unknown: 0,
+    });
   });
 
   it('keeps one hold per name, whatever the name, and drops it at its end', () => {
@@ -268,8 +365,13 @@ describe('the files', () => {
     setHold(d, hold);
     setHold(d, { ...hold, until: 200 });
     setHold(d, { ...hold, name: 'other' });
-    expect(readQueue(d, 50).holds.map((h) => [h.name, h.until])).toEqual([['other', 100], ['team/web #1', 200]]);
-    expect(readQueue(d, 150, true).holds.map((h) => h.name)).toEqual(['team/web #1']);
+    expect(readQueue(d, 50).holds.map((h) => [h.name, h.until])).toEqual([
+      ['other', 100],
+      ['team/web #1', 200],
+    ]);
+    expect(readQueue(d, 150, true).holds.map((h) => h.name)).toEqual([
+      'team/web #1',
+    ]);
     removeHold(d, readQueue(d, 150).holds[0]);
     expect(readQueue(d, 150).holds).toEqual([]);
   });
@@ -282,9 +384,17 @@ describe('repositoryName: the default class', () => {
     fs.mkdirSync(path.join(main, '.git/worktrees/topic'), { recursive: true });
     fs.mkdirSync(path.join(main, 'src/deep'), { recursive: true });
     fs.mkdirSync(tree);
-    fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${path.join(main, '.git/worktrees/topic')}\n`);
-    fs.writeFileSync(path.join(main, '.git/worktrees/topic/commondir'), '../..\n');
-    expect([main, path.join(main, 'src/deep'), tree].map(repositoryName)).toEqual(['acme', 'acme', 'acme']);
+    fs.writeFileSync(
+      path.join(tree, '.git'),
+      `gitdir: ${path.join(main, '.git/worktrees/topic')}\n`,
+    );
+    fs.writeFileSync(
+      path.join(main, '.git/worktrees/topic/commondir'),
+      '../..\n',
+    );
+    expect(
+      [main, path.join(main, 'src/deep'), tree].map(repositoryName),
+    ).toEqual(['acme', 'acme', 'acme']);
   });
 
   it('is the folder where there is no repository', () => {
@@ -311,7 +421,8 @@ describe('the kernel lock', () => {
   });
 
   it('reads /proc/locks of Linux', () => {
-    const text = '1: FLOCK  ADVISORY  WRITE 708 08:01:1234 0 EOF\n2: POSIX  ADVISORY  WRITE 9 08:01:77 0 EOF\n3: FLOCK  ADVISORY  READ 9 00:2a:56 0 EOF\n';
+    const text =
+      '1: FLOCK  ADVISORY  WRITE 708 08:01:1234 0 EOF\n2: POSIX  ADVISORY  WRITE 9 08:01:77 0 EOF\n3: FLOCK  ADVISORY  READ 9 00:2a:56 0 EOF\n';
     expect([...lockedInodes(text)]).toEqual([1234, 56]);
   });
 });
