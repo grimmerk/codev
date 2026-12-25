@@ -109,7 +109,7 @@ describe('deliverRemoteReply: the two-step flow through the real deliverReply', 
     const first = await deliverRemoteReply(base, 'yes', {}, viaReal(deps));
     status = 'needs-attention';
     const second = await deliverRemoteReply(base, 'yes', { busy: first.confirmKey }, viaReal(deps));
-    expect(second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention' });
+    expect(second).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'needs-attention+at-1000' });
     expect(second.message).toMatch(/changed since you confirmed/);
     expect(deps.calls).toEqual([]);
   });

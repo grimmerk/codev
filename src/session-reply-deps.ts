@@ -10,9 +10,11 @@ import { execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 
+import { getScannableAccounts } from './accounts';
 import { HiddenViewer, sendViaHiddenResume } from './background-reply';
 import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
+import { readRegistrations } from './cli/session-self';
 import { readTurnEvidence } from './cli/session-transcript';
 import { collectLiveSessions } from './live-sessions';
 import type { ReplyDeps } from './session-reply';
@@ -112,6 +114,13 @@ export const createReplyDeps = (opts: {
     // With the hooks off, the files are whatever was left behind.
     if (!(await opts.hooksEnabled())) return undefined;
     return readAllStatuses().get(sessionId) ?? undefined;
+  },
+  registrationOf: async (proc) => {
+    // Another account can have the file of a dead process with the same pid.
+    const all = readRegistrations(getScannableAccounts(), proc.pid).filter((r) => !proc.accountLabel || r.accountLabel === proc.accountLabel);
+    // VS Code and Claude Desktop are not known to keep it right.
+    const says = all.find((r) => !r.entrypoint || r.entrypoint === 'cli');
+    return says ? { sessionId: says.sessionId, status: says.status, statusUpdatedAt: says.statusUpdatedAt } : null;
   },
   turnEvidence: async (sessionId, proc) => {
     const loc = locateSessionTranscript(sessionId, proc.cwd ?? '', proc.accountLabel);
