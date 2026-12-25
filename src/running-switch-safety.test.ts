@@ -28,6 +28,9 @@ const hoisted = vi.hoisted(() => {
     home,
     accountDir: '',
     detectCalls: [] as number[],
+    // 'unknown' keeps the configured terminal: CodeV's own Term tab, a
+    // callback, never a real terminal app.
+    terminal: 'unknown',
     // What the mocked process read sees: the start time per pid (absent →
     // not running), and whether `ps` fails outright.
     starts: new Map<number, string>(),
@@ -76,9 +79,7 @@ vi.mock('./terminal-detect', async (importOriginal) => {
     ...actual,
     resolveSwitchTerminal: async (pid: number) => {
       hoisted.detectCalls.push(pid);
-      // 'unknown' keeps the configured terminal: CodeV's own Term tab, a
-      // callback, never a real terminal app.
-      return { terminal: 'unknown', src: 'ps' as const };
+      return { terminal: hoisted.terminal, src: 'ps' as const };
     },
   };
 });
@@ -92,6 +93,7 @@ import {
   openSessionListMembers,
   RESUME_OPENING_MESSAGE,
   resumeSessionWithPrompt,
+  switchToTabOf,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
 import { rexTerminal } from './terminals/rex';
@@ -131,6 +133,7 @@ beforeEach(() => {
   fs.rmSync(hoisted.home, { recursive: true, force: true });
   fs.mkdirSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
   hoisted.detectCalls.length = 0;
+  hoisted.terminal = 'unknown';
   hoisted.starts.clear();
   hoisted.psFails = false;
   notices = [];
@@ -190,6 +193,113 @@ describe('a switch script that finds no tab for a running session', () => {
     expect(pbcopies).toEqual([]);
     expect(notices).toEqual([CMUX_NO_ANSWER_MESSAGE]);
     expect(notices[0]).toMatch(/cmux is running.*socket mode/);
+  });
+});
+
+describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
+  const TREE = [
+    '├── workspace workspace:1 "one"',
+    '│   └── surface surface:1 [terminal] "✳ api tests" tty=ttys011',
+    '└── workspace workspace:2 "two"',
+    '    └── surface surface:2 [terminal] "✳ api" tty=ttys012',
+  ].join('\n');
+  /** What was done to cmux, in order: its commands that show a tab, and `activate`. */
+  const shown = () =>
+    execs.flatMap((c) =>
+      c.includes('to activate')
+        ? ['activate']
+        : (/(?:select-workspace|focus-panel) .*/.exec(c) ?? []),
+    );
+  const TO_API = [
+    'select-workspace --workspace workspace:2',
+    'focus-panel --panel surface:2 --workspace workspace:2',
+    'activate',
+  ];
+  const go = async (title?: string) => {
+    await openSessionInCmux(SID, hoisted.home, true, PID, title, 'work');
+    await vi.waitFor(
+      () =>
+        expect(shown().includes('activate') || notices.length > 0).toBe(true),
+      { timeout: 10_000 },
+    );
+  };
+
+  beforeEach(() => {
+    execAnswer = (cmd) => (cmd.includes('tree --all') ? TREE : '');
+  });
+
+  it("goes to the tab with the session's tty, not to the first one whose title contains its title", async () => {
+    ttyAnswer = 'ttys012\n';
+    await go('api');
+    expect(shown()).toEqual(TO_API);
+    expect(notices).toEqual([]);
+  });
+
+  it('no tab has the tty: brings nothing forward, and says so', async () => {
+    ttyAnswer = 'ttys099\n';
+    await go('api');
+    expect(shown()).toEqual([]);
+    expect(notices).toEqual([
+      expect.stringMatching(/tab in cmux, so nothing was switched/),
+    ]);
+    // Neither the folder nor the project's name is asked for.
+    expect(execs.filter((c) => c.includes('/bin/cmux'))).toEqual([
+      expect.stringContaining('tree --all'),
+    ]);
+  });
+
+  it('cmux knows no tty: the one tab with exactly the title, or none', async () => {
+    ttyAnswer = 'ttys012\n';
+    execAnswer = (cmd) =>
+      cmd.includes('tree --all') ? TREE.replace(/ tty=\S+/g, '') : '';
+    await go('api');
+    expect(shown()).toEqual(TO_API);
+    execs = [];
+    await go('test');
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('the tty of a process that was only guessed to be this session does not count', async () => {
+    fs.rmSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
+    fs.writeFileSync(
+      path.join(hoisted.accountDir, 'history.jsonl'),
+      JSON.stringify({
+        display: 'hello',
+        pastedContents: {},
+        timestamp: Date.now(),
+        project: hoisted.home,
+        sessionId: SID,
+      }) + '\n',
+    );
+    execAnswer = (cmd) =>
+      cmd.startsWith('ps aux')
+        ? `me ${PID} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude`
+        : cmd.startsWith('lsof')
+          ? `n${hoisted.home}`
+          : cmd.includes('tree --all')
+            ? TREE
+            : '';
+    invalidateSessionCache();
+    expect((await detectActiveSessions()).activeMap.get(SID)).toBe(PID);
+    execs = [];
+    ttyAnswer = 'ttys011\n';
+    await go('no such tab');
+    invalidateSessionCache();
+    expect(ttyAsked).toEqual([]);
+    expect(shown()).toEqual([]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('a `claude attach` viewer or a Codex tab is found by its tty too (#238)', async () => {
+    hoisted.terminal = 'cmux';
+    ttyAnswer = 'ttys012\n';
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('switched');
+    expect(shown()).toEqual(TO_API);
+    execs = [];
+    ttyAnswer = 'ttys099\n';
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+    expect(shown()).toEqual([]);
   });
 });
 

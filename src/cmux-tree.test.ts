@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findCmuxSurfaceByTty, parseCmuxTree } from './cmux-tree';
+import { findCmuxSurfaceByTty, findSessionSurface, parseCmuxTree } from './cmux-tree';
 
 // Shape of `cmux tree --all` (cmux 0.63+), synthetic titles.
 const tree = [
@@ -65,5 +65,97 @@ describe('findCmuxSurfaceByTty', () => {
     expect(findCmuxSurfaceByTty(hostile, 'ttys012')).toEqual({ workspace: 'workspace:1', surface: 'surface:3' });
     const onlyTitle = '├── workspace workspace:1 "one"\n│   └── surface surface:2 [terminal] "x tty=/dev/ttys012 "';
     expect(findCmuxSurfaceByTty(onlyTitle, 'ttys012')).toBeNull();
+  });
+});
+
+describe('findSessionSurface', () => {
+  /** One workspace with these tabs, in this order: surface:1, surface:2 … */
+  const tabs = (...lines: string[]) =>
+    [
+      '├── workspace workspace:1 "one"',
+      ...lines.map((l, i) => `│   ├── surface surface:${i + 1} ${l}`),
+    ].join('\n');
+  const found = (surface: string, by: string) => ({
+    workspace: 'workspace:1',
+    surface,
+    by,
+  });
+
+  it('goes by the tty of the session, whatever the titles say', () => {
+    const tree = tabs(
+      '[terminal] "✳ api tests" tty=ttys011',
+      '[terminal] "✳ api" tty=ttys012',
+    );
+    expect(findSessionSurface(tree, 'ttys012', 'api')).toEqual(
+      found('surface:2', 'tty'),
+    );
+    expect(findSessionSurface(tree, 'ttys011', 'api')).toEqual(
+      found('surface:1', 'tty'),
+    );
+    expect(findSessionSurface(tree, 'ttys012', undefined)).toEqual(
+      found('surface:2', 'tty'),
+    );
+  });
+
+  it('never takes a tab with another tty, not even one with the very title', () => {
+    const tree = tabs('[terminal] "api" tty=ttys011');
+    expect(findSessionSurface(tree, 'ttys012', 'api')).toBeNull();
+  });
+
+  it('takes the one tab with exactly the title when its tty is not known', () => {
+    // An older cmux, or a shell without cmux's integration: no tty= field.
+    const tree = tabs(
+      '[terminal] "api tests"',
+      '[terminal] "my api"',
+      '[terminal] "api"',
+    );
+    expect(findSessionSurface(tree, 'ttys012', 'api')).toEqual(
+      found('surface:3', 'title'),
+    );
+    expect(findSessionSurface(tree, 'ttys012', 'tests')).toBeNull();
+    expect(findSessionSurface(tree, 'ttys012', 'API')).toBeNull();
+    expect(findSessionSurface(tree, 'ttys012', undefined)).toBeNull();
+    // The tty of the session itself not known: a tab that has one can be it.
+    expect(
+      findSessionSurface(tabs('[terminal] "api" tty=ttys011'), null, 'api'),
+    ).toEqual(found('surface:1', 'title'));
+  });
+
+  it('knows the title behind the sign Claude Code puts in front', () => {
+    for (const sign of ['✳', '◐', '⠂']) {
+      expect(
+        findSessionSurface(tabs(`[terminal] "${sign} api"`), null, 'api'),
+      ).toEqual(found('surface:1', 'title'));
+    }
+    expect(
+      findSessionSurface(tabs('[terminal] "✳ # api"'), null, '# api'),
+    ).toEqual(found('surface:1', 'title'));
+  });
+
+  it('does not choose between two tabs with the title', () => {
+    const tree = tabs('[terminal] "✳ api"', '[terminal] "api"');
+    expect(findSessionSurface(tree, 'ttys012', 'api')).toBeNull();
+    // One of them is another program's: the other is left.
+    const known = tabs('[terminal] "✳ api" tty=ttys011', '[terminal] "api"');
+    expect(findSessionSurface(known, 'ttys012', 'api')).toEqual(
+      found('surface:2', 'title'),
+    );
+  });
+
+  it('passes over tabs that run no program', () => {
+    expect(
+      findSessionSurface(
+        tabs('[browser] "api" http://localhost:3000'),
+        null,
+        'api',
+      ),
+    ).toBeNull();
+    expect(
+      findSessionSurface(
+        tabs('[markdown] "api"', '[terminal] "api"'),
+        null,
+        'api',
+      ),
+    ).toEqual(found('surface:2', 'title'));
   });
 });

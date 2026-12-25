@@ -8,7 +8,11 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
-import { parseCmuxTree } from './cmux-tree';
+import {
+  CmuxPlace,
+  findCmuxSurfaceByTty,
+  findSessionSurface,
+} from './cmux-tree';
 import { lastTimestampOfLines } from './idle-refresh';
 import {
   CodevAccount,
@@ -1354,6 +1358,15 @@ export const switchToTabOf = async (
     if (result.kind === 'switched') return 'switched';
     return result.found ? { message: result.message } : 'unreachable';
   }
+  if (terminal === 'cmux') {
+    const tty = await ttyOf(pid);
+    const at = tty ? findCmuxSurfaceByTty(await askCmux(CMUX_TREE), tty) : null;
+    if (at) await showCmuxSurface(at);
+    console.log(
+      `[switch] pid ${pid} in cmux: ${at ? 'switched' : 'not found'}`,
+    );
+    return at ? 'switched' : 'unreachable';
+  }
   const script =
     terminal === 'ghostty'
       ? buildGhosttySwitchScript(pid, undefined, 'tty-first', projectPath, false)
@@ -1420,6 +1433,12 @@ export const terminalGoneSwitchDeps = {
         (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
       );
     }),
+};
+
+/** The tty of a process (`ttys004`), or null: it has none, or `ps` could not say. */
+const ttyOf = async (pid: number): Promise<string | null> => {
+  const tty = (await terminalGoneSwitchDeps.psTty(pid)).trim();
+  return tty && tty !== '??' ? tty : null;
 };
 
 /**
@@ -3517,6 +3536,36 @@ export const openSessionInTerminalApp = async (
   }
 };
 
+const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
+/** Every window's workspaces and surfaces, with title and tty (cmux-tree.ts). */
+const CMUX_TREE = 'tree --all 2>/dev/null';
+
+/** What the cmux CLI prints; '' when it fails or does not answer. */
+const askCmux = (args: string): Promise<string> =>
+  new Promise((resolve) => {
+    const { exec } = require('child_process');
+    exec(
+      `${CMUX_CLI} ${args}`,
+      { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 },
+      (_e: any, out: string) => resolve(out || ''),
+    );
+  });
+
+const activateCmux = (): void => {
+  const { exec } = require('child_process');
+  exec('osascript -e \'tell application "cmux" to activate\'');
+};
+
+const showCmuxSurface = async ({
+  workspace,
+  surface,
+}: CmuxPlace): Promise<void> => {
+  // select-workspace must come first — focus-panel only works on the active workspace
+  await askCmux(`select-workspace --workspace ${workspace}`);
+  await askCmux(`focus-panel --panel ${surface} --workspace ${workspace}`);
+  activateCmux();
+};
+
 /**
  * Open a Claude Code session in cmux.
  * Requires cmux socket mode set to 'automation' or 'allowAll'. When cmux
@@ -3524,8 +3573,6 @@ export const openSessionInTerminalApp = async (
  * never copies a resume command: that would be a second process on the
  * running session's transcript).
  */
-const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
-
 export const openSessionInCmux = async (
   sessionId: string,
   projectPath: string,
@@ -3535,124 +3582,34 @@ export const openSessionInCmux = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
-
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
-    // NOTE: cmux has AppleScript dictionary with terminal.workingDirectory and focus,
-    // but testing shows count windows returns 0 — AppleScript interface may be buggy.
-    // Using CLI (sidebar-state + tree) approach instead.
-    //
-    // Three-layer matching (same concept as iTerm2):
-    // Layer 1: Title matching — match /rename custom title against surface titles in tree output
-    // Layer 2: TTY matching — match process TTY against surface tty= field (requires cmux v0.63+)
-    // Layer 3: CWD fallback — sidebar-state cwd/focused_cwd, then project name in surface title
-    const execPromise = (cmd: string): Promise<string> =>
-      new Promise((resolve) => {
-        exec(cmd, { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 }, (_e: any, out: string) => resolve(out || ''));
-      });
-
-    const selectAndActivate = async (wsId: string, surfaceId?: string) => {
-      // select-workspace must come first — focus-panel only works on the active workspace
-      await execPromise(`${CMUX_CLI} select-workspace --workspace ${wsId}`);
-      if (surfaceId) {
-        await execPromise(`${CMUX_CLI} focus-panel --panel ${surfaceId} --workspace ${wsId}`);
-      }
-      exec('osascript -e \'tell application "cmux" to activate\'');
-    };
-
-    // cmux is driven through its CLI, not a script: the matching below runs
-    // in JS, so each layer names itself, and "exited" is the last awaited
-    // CLI call (the closing `activate` is fired and not waited for).
+    // Through cmux's CLI: it has an AppleScript dictionary too, but testing
+    // shows `count windows` returns 0. So the tab is looked up here, which
+    // names the branch itself, and "exited" is the last awaited CLI call (the
+    // closing `activate` is fired and not waited for).
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', hasTitle: !!customTitle });
     timing?.spawned();
     (async () => {
-      // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
-      const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-      if (!treeOutput) {
+      const tree = await askCmux(CMUX_TREE);
+      if (!tree) {
         // cmux did not answer (socket access denied, or not running). No
         // resume command: the session may still be running, and a second
         // process must not write its transcript. Say what to check instead.
         noteSwitchNotice(CMUX_NO_ANSWER_MESSAGE);
-        exec('osascript -e \'tell application "cmux" to activate\'');
+        activateCmux();
         return;
       }
-
-      // Parse tree into workspace→surface structure for precise matching
-      // (cmux-tree.ts: ids from the line start, tty only after the title).
-      const parsedTree = parseCmuxTree(treeOutput);
-
-      // Layer 1: Title matching (most precise for same-cwd + multi-tab)
-      if (customTitle) {
-        const titleLower = customTitle.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(titleLower)) {
-              console.log('[cmux] matched surface by title:', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'title' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      // Layer 2: TTY matching (precise, even without /rename — requires cmux v0.63+ with tty= in tree)
-      if (activePid) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${activePid} 2>/dev/null`)).trim();
-        if (ttyOutput) {
-          for (const ws of parsedTree) {
-            for (const surface of ws.surfaces) {
-              if (surface.tty && surface.tty.replace(/^\/dev\//, '') === ttyOutput.replace(/^\/dev\//, '')) {
-                console.log('[cmux] matched surface by TTY:', surface.surfaceId, 'in', ws.wsId, 'tty=', surface.tty);
-                timing?.set({ branch: 'tty' });
-                await selectAndActivate(ws.wsId, surface.surfaceId);
-                return;
-              }
-            }
-          }
-        }
-      }
-
-      // Layer 3a: CWD matching via sidebar-state (parallel)
-      const wsIds = parsedTree.map(w => w.wsId);
-      if (wsIds.length > 0) {
-        const cwdResults = await Promise.all(wsIds.map(async (wsId: string) => {
-          const state = await execPromise(`${CMUX_CLI} sidebar-state --workspace ${wsId} 2>/dev/null`);
-          const cwdMatch = state.match(/^cwd=(.+)$/m);
-          const focusedCwdMatch = state.match(/^focused_cwd=(.+)$/m);
-          return { wsId, cwd: cwdMatch?.[1], focusedCwd: focusedCwdMatch?.[1] };
-        }));
-
-        const cwdHit = cwdResults.find((r: any) => r.cwd === projectPath || r.focusedCwd === projectPath);
-        if (cwdHit) {
-          console.log('[cmux] matched workspace by cwd:', cwdHit.wsId);
-          timing?.set({ branch: 'cwd' });
-          await selectAndActivate(cwdHit.wsId);
-          return;
-        }
-      }
-
-      // Layer 3b: Project name fallback from parsed tree (surface title contains folder name)
-      const projectName = path.basename(projectPath);
-      if (projectName && projectName !== path.basename(os.homedir())) {
-        const projectNameLower = projectName.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(projectNameLower)) {
-              console.log('[cmux] matched by surface title (project name):', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'project-name' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      console.log('[cmux] no match found, activating cmux');
-      timing?.set({ branch: 'none' });
-      exec('osascript -e \'tell application "cmux" to activate\'');
+      // A guessed process can be another session's, and its tty with it.
+      const tty =
+        activePid && !isGuessedPid(activePid) ? await ttyOf(activePid) : null;
+      const at = findSessionSurface(tree, tty, customTitle);
+      console.log('[cmux] switch:', { tty, found: at });
+      timing?.set({ branch: at ? at.by : 'none' });
+      // Not found: nothing is brought forward, as in the other terminals.
+      if (at) await showCmuxSurface(at);
+      else noteSwitchMissed('cmux', null);
     })().finally(() => timing?.exited());
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
