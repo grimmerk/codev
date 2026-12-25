@@ -104,6 +104,8 @@ Keyboard semantics worth knowing: the shortcuts act on the **selected row** (the
 
 **Who waits for you** (experimental) — the **for you** chip beside the search box (Settings → Sessions → **Waiting for you** hides it), or `>` *Who waits for me*. It lists the sessions of every account that ask you something, with the question on the row: a permission prompt, a question in plain text at the end of a turn (which Claude Code itself reports as idle), an error, and background sessions Claude Code calls blocked. Newest first; what is older than two days is folded, and sessions stopped by a usage limit that still holds are one line per account, with the time it resets. `↩` opens a session, `r` answers it, and with the side panel shown `↑` `↓` reads one after another. `✓`, or `d` on a row picked with `↑` `↓`, puts a question away until its session says something new; *show N put away* brings them back. `Esc` leaves. The transcripts are looked at only while the list is open. A text rule decides what is a question; it is right about 94 times in 100 and misses about one question in six ([how it was measured](docs/session-waiting-design.md)).
 
+**What happened while you were away** (experimental) — `>` *Since you were away*, or the **while away** chip beside the search box (Settings → Sessions → **Since you were away**, off by default). It looks back to your last message, in any session, before your last break of half an hour or more, so it stays the same while you work through it; *4 h*, *12 h* and *24 h* look further. The sessions of every account and your Codex threads, in this order: those that ask you something, those that stopped at a usage limit or an error, finished, closed, still working. Under each title stands what Claude Code **recorded**: tests passed or failed, commits, the state of the pull requests it touched, files edited. Then, in italics, what the session **says**. Your pull requests that were merged, went red or got a review since then are above the list; a click opens one (this needs [`gh`](https://cli.github.com) and your login there). Sessions you have written in since you came back fold away, and questions from before that time stay in *Waiting for you*. `↩`, `r`, `⌘O` and the side panel work on a row as they do everywhere (on a Codex thread only `↩`), and `Esc` leaves. It looks only when you open it, choose another time or press *Look again*, and when the window comes back after two minutes. The same as text or JSON: `codev session now`.
+
 **Copy what identifies a session** — right-click a row for a menu that copies its **title**, **session ID**, **transcript path**, **project path**, **resume command** (`cd … && claude --resume …`, under the session's own account) or a one-line **reference** (title + full id), each item showing the value it will copy. `⌘⇧C` copies the reference of the selected row. `⌘I` opens the same fields as a details overlay, `⌘→` shows them under the row (`⌘←` or `Esc` closes; `⌘↓` / `⌘↑` work too); click any line to copy it. In the `⌘I` overlay you can also copy several lines at once, to paste them into another session: `Space` marks the focused line (a ✓ shows), `Enter` copies the marked lines — or, when none is marked, acts on the focused line as a click does (copies it; **Branched from** selects its parent) — and `⌘A` copies every line that has a value; each line is copied as `Label: value`. A session made by `/branch` also shows **Branched from** — the session it was copied from, by title and id; click it to select that session in the list. In the search box, `⌘→` first moves the caret to the end of the text, as usual, and opens the details once it is there. Settings → Shortcuts lists these keys. The same fields are available from a terminal — see [`codev session`](#multi-account-support-claude-code).
 
 **Copy the session you are typing in, from any terminal** — press `⌃+⌘+I` (global, configurable in Settings → Shortcuts) while a Claude Code session's tab is in front in iTerm2, Terminal.app, Ghostty or CodeV's own Term tab. CodeV copies that session's reference (title + full id, the same text as `⌘⇧C`) and confirms with a notification, without showing its window or taking the focus. The tab is matched by its tty, so it is exact; Ghostty gives a tty only on its tip builds, and there CodeV falls back to the tab title (the longest running-session title that the tab title contains; two sessions tied at that length are reported as ambiguous, not guessed between), then, only when no title matches, to the tab's directory (only when exactly one running session is there). When the tab is not a session, or several sessions match, the notification says so and the clipboard is left alone.
@@ -127,6 +129,8 @@ Two chips beside the search box, on the [Session Buddy](https://sessionbuddy.com
 A saved member stores what you recognise a session by — title, branch, pin state at capture, the last messages, and the **recap** line Claude Code writes into the transcript (the `※ recap:` "where we are, what's next" line), which replaces the last-reply line on the member's row; a recap much older than the session's last activity is marked `⏱`, since its "next step" may already be done. A member whose transcript is gone still reads as the session it was. Opening a session from a list or from the live scope **leaves you in that scope** when you come back (only the search box is cleared), so you can work through a set one session at a time. A list's header also carries **`▶ open N`** — resume the N ticked members that are **not** running, for the moments that call for the whole set: after a reboot or a macOS update, after closing everything to reclaim memory, or to move the set to another terminal app (change the terminal in Settings, then press it). It asks once, showing the projected cost (`open 12 · ~1.7GB?`, from the mean size of the processes currently running), opens only what is not already running (so pressing it twice opens nothing new), launches one session every 0.7s rather than all at once, and reports members it skipped because their project folder or transcript is gone.
 
 **Reopen only some of a list.** Every member that is not running has a checkbox at the left of its row, ticked when the list opens, so `▶ open N` still opens the whole list. To pick a few of many, click **`none`** in the line under the header and tick the ones you want: with the mouse, or with `↑`/`↓` and **`⌥X`** on the selected row (it types nothing, so it works while searching too). **`all`** ticks everything again. A search inside the list keeps the ticks: the number on the button counts every ticked member that can open, shown or not, and the line says how many ticked members the search hides, expired ones included (`Ticked 3 of 28 not running · includes 2 not shown`). While some checkboxes are hidden the chips read `all shown` / `none shown` and change only the rows on screen. A running member has no checkbox and is never opened twice; an `expired` member is left out of the button's number and reported as skipped.
+
+**The state of your pull requests** (experimental, off by default) — Settings → Sessions → **Pull request state** adds a word to the `PR #12` badge on a row and in the side panel: `red` (a check failed), `conflicts`, `changes asked`, `2 threads` (review threads nobody resolved), `draft`, `checks run`, `approved`, `merged`, `closed`, or `✓` when the checks passed and nobody has said more. Hover it for everything known and how old the answer is. It asks GitHub through [`gh`](https://cli.github.com) and your login, for your own pull requests, while the Sessions tab is on screen and at most every 5 minutes. A review bot is not a check: one that was rate limited is named in the tooltip.
 
 **Restart the loops too.** A self-paced `/loop` (one with no fixed interval) dies with its Claude Code process: after a reboot the session can be resumed, but the loop is gone. A member whose loop stopped that way, or whose last wake-up hit the usage limit, shows **`⟳ loop`** on its row; hover it for the reason, how long ago it was due and the command. Click **`⟳ restart N loops`** in the line under the header and `▶ open` resumes those members with their own `/loop …` command as the first prompt (plus a line saying that the old wake-up is gone, or Claude may think the loop is still scheduled), in the terminal or in the background as each one was. The switch is off every time a list opens, so a loop never starts unasked, and CodeV reads the transcript again right before each launch, so a loop that already continued is not started twice. A loop due over 7 days ago is marked in grey and not restarted. A member that is not a background one opens without its loop when the terminal in Settings is VS Code, and so does a Claude Desktop session: neither takes a command. From the terminal: `codev session loops`.
 
@@ -272,6 +276,7 @@ The **default account** can be launched three equivalent ways: bare `claude`, `c
 | `codev session resume <title \| id>` | Resume it in the current terminal, under its own account — whatever your default-terminal setting is. A session whose transcript only CodeV's transcript archive still has is restored first (see *Keeping transcripts past Claude Code's cleanup*) |
 | `codev session loops [<title \| id>] [--pending]` | Sessions, of every account, whose self-paced `/loop` has not gone on: why, when the next wake-up was due, its `/loop …` command, and `restartPrompt`, the text to submit to start it again. `state` is `pending` (stopped), `waiting` (its process is still running and will wake) or `resume-scheduled` (a scheduled message with the key `resume:<session id>` will continue it); `--pending` prints only the stopped ones |
 | `codev session waiting [--ended <days>] [--pretty [--all] [--context]]` | The sessions that wait for **you**, of every account: a permission prompt or question tool, a question asked in plain text (Chinese or English), a usage limit, or another error — with the question, the text around it, and since when. Running sessions, plus background sessions Claude Code reports as blocked, also when their process is gone; `--ended 3` adds the ones that ended with a question in the last 3 days. A session that is working, or that got a prompt since, is not listed. `--pretty` prints two lines per item, newest first with the unsure ones last, and folds what is older than 2 days into one line (`--all` lists it, `--context` adds the surrounding text); the JSON has everything, longest wait first, with counts per kind. The plain-text part is a rule, not a model: about 94% right when it lists one, and it misses about one question in six ([`docs/session-waiting-design.md`](docs/session-waiting-design.md)) |
+| `codev session now [--since <time>] [--only <parts>] [--no-network] [--pretty]` | One look at everything: who waits for you, what stopped, works or finished since your last break and what it **did**, your pull requests, your usage limits, this machine — see [One look at everything](#one-look-at-everything) |
 | `codev session suggest [--setting \| --query <text>]` | Files and sessions for an `@` in the Claude Code prompt — see [Sessions in the `@` menu](#sessions-in-the--menu-of-claude-code-opt-in) |
 | `codev session archive [--dry-run]` | Copy every transcript idle for 7+ days into CodeV's transcript archive — the same run the Settings toggle does in the background, so it works without the app. `--dry-run` prints counts and a projected size and writes nothing |
 
@@ -343,6 +348,56 @@ The redirect is computed at launch and passed as `--settings`, so nothing is wri
 | Projects tab: `⌥⌘+Enter` | Pick the account for a new session (`⌘+Enter` stays instant, under the global default). Account override applies to external terminals (iTerm2, Terminal.app, Ghostty, cmux — **cmux included**, since CodeV launches with an explicit `CLAUDE_CONFIG_DIR` and never goes through the shell dispatcher, which is what cmux's own `claude` wrapper replaces ([#161](https://github.com/grimmerk/codev/issues/161))); VS Code ([#121](https://github.com/grimmerk/codev/issues/121)) and the embedded Term tab ignore it |
 
 **Gotcha:** inside a Claude Code session, `!claude auth status` reports the *global default* (the shell snapshot carries the dispatcher function), not the session's account — use `!command claude auth status` instead. Full design + details: [docs/multi-account-support-design.md](docs/multi-account-support-design.md).
+
+### One look at everything
+
+`codev session now --pretty` answers "what is going on?" in at most 40 lines; without `--pretty` it is JSON, for a session that coordinates others.
+
+```
+Since 07:39 (3 h 51 min, your last message before the last break)
+WAITS FOR YOU 1
+  release notes · home · 35 min
+    ▸ Shall I publish it, or do you want to read it first?
+WORKING 1
+  api review · work · 12 min · 2 commits
+FINISHED 1
+  invoice totals · home · 1 h 5 min · 98 tests passed, 3 commits, #12 opened
+    says: The rounding is fixed in one place now, and both reports use it.
+PULL REQUESTS 2 open, 1 merged since then
+  acme/shop#11 red: test, 2 open threads · Retry a failed payment
+  acme/shop#9 merged · Read both date formats
+  1 more open, nothing new
+USAGE home: 5 h 42% until 14:00, week 19% until 12-31 09:00
+MACHINE load 12.4 on 10 cores · swap 1.2 GB
+```
+
+- **Since when.** Your last message, in any session, before your last break of half an hour or more. `--since 8h`, `--since 07:30` or a date gives another time, at most 7 days back.
+- **Facts and words are kept apart.** Tests, commits and pull requests are what Claude Code recorded about the commands that ran; `says` is the session's own words. A test run counts as passed only when its own summary says so, and no test file failed to load.
+- **Pull requests** come from GitHub through [`gh`](https://cli.github.com) and your login there: your own ones, open and lately touched, or merged since then. A review bot that only reports "rate limited" is not called a review, whatever its tick looks like. `--no-network` leaves them out.
+- **A part that could not be read is `null`, with the reason in `warnings`** ("not known" in `--pretty`), never an empty list.
+- The answer names your private repositories: do not paste it where others read. [How it works](docs/session-now-design.md).
+
+**Usage limits** (optional). Claude Code tells your limits only to its [status line](https://code.claude.com/docs/en/statusline) and to mods, so something has to write them down. Put this at the top of your status-line script and use `$input` below it:
+
+```sh
+input=$(cat)
+( umask 077; d=~/.config/codev/usage; id=${input#*\"session_id\":\"}; id=${id%%\"*}
+  case $id in ''|*[!0-9a-f-]*) ;; *) mkdir -p "$d" && printf %s "$input" > "$d/.$id" && mv "$d/.$id" "$d/$id.json" ;; esac )
+```
+
+Any other program can write there too, one file per account, named after the account in CodeV (or with any name and a `configDir`, the account's folder; a Codex home works as well):
+
+```json
+{ "version": 1, "at": "2026-12-25T08:00:00Z", "windows": [{ "kind": "five_hour", "percent": 42, "resetsAt": "2026-12-25T14:00:00Z" }] }
+```
+
+A reading over 30 minutes old is marked as old, and one past its reset is dropped. Files older than 8 days are not read; you can delete them at any time.
+
+**Shared locks and pauses** (optional). When your sessions agreed on a lock file for heavy work, or on a file that means "pause", name them in `~/.config/codev/now.json`, and `now` says who has the lock and for how long:
+
+```json
+{ "locks": [{ "name": "heavy work", "path": "~/locks/heavy.lock" }], "holds": [{ "name": "no builds", "path": "~/locks/PAUSE" }] }
+```
 
 ### Codex accounts
 

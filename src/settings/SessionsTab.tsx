@@ -16,6 +16,8 @@ import {
 } from '../sessions-open-scope';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
 import { CodexSessionsSetting } from './CodexSessionsSetting';
+import { AwaySetting } from '../away-view/AwaySetting';
+import { PullStateSetting } from '../pull-state/PullStateSetting';
 import { WaitingSetting } from '../waiting-view/WaitingSetting';
 import {
   labelStyle,
@@ -113,6 +115,8 @@ export const SessionsTab = ({
       <SessionPanelSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <CodexSessionsSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <WaitingSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <AwaySetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
+      <PullStateSetting rowStyle={rowStyle} labelStyle={labelStyle} selectStyle={selectStyle} />
       <div style={{ padding: '4px 16px 0', fontSize: FONT.sm, color: HINT_TEXT_COLOR }}>
         Session Preview — the lines under each row's title
       </div>

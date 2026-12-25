@@ -10,6 +10,8 @@
 import { FC, useEffect, useRef, useState } from 'react';
 
 import type { TurnState } from '../cli/session-turn';
+import type { PullMark } from '../pull-state/pull-mark';
+import { PullMarkText } from '../pull-state/PullMarkText';
 import { ConversationPanelHost, SessionConversation } from '../session-conversation-ui';
 import type { IdentityTarget } from '../session-identity-ui';
 import type { ReplyResult } from '../session-reply';
@@ -25,6 +27,8 @@ export interface PanelInfo {
   accountLabel?: string;
   branch?: string;
   pr?: { prNumber: number; prUrl: string };
+  /** Its state on GitHub, when that is on and known (src/pull-state). */
+  prMark?: PullMark | null;
   /** The dot's status: working, needs-attention, idle, or '' when unknown. */
   status: string;
   running: boolean;
@@ -203,11 +207,12 @@ export const SessionPanel: FC<{
                 {info.accountLabel && <span style={chipStyle('lineage')}>{info.accountLabel}</span>}
                 {info.pr && (
                   <button
-                    title={info.pr.prUrl}
+                    title={info.prMark ? `${info.pr.prUrl}\n${info.prMark.tip}` : info.pr.prUrl}
                     onClick={() => window.electronAPI.openExternal(info.pr!.prUrl)}
                     style={{ ...chipStyle('list'), background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}
                   >
                     PR #{info.pr.prNumber}
+                    <PullMarkText mark={info.prMark ?? null} />
                   </button>
                 )}
                 <span title={target.project} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
