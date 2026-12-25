@@ -16,15 +16,18 @@ import {
   getCodexAccounts,
   resolveCodexHome,
 } from './codex-accounts';
+import { repositoryRootByFiles } from './memory-dir';
+import { patience } from './patience';
 import { shellQuote } from './shell-quote';
 
 /**
  * The project's remote URLs, origin first, the way the shell helper lists
- * them. Empty outside a git repository, without remotes, or when git fails
- * or takes longer than a second.
+ * them. `answered` is false when git was stopped at the limit, could not be
+ * started, or failed inside a repository (a broken config, missing developer
+ * tools): then an empty list does not mean "no remotes".
  */
-export function gitRemotes(dir: string): string[] {
-  if (!dir) return [];
+export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: string[]; answered: boolean } {
+  if (!dir) return { urls: [], answered: true };
   // An inherited GIT_DIR (or friends) would make git read another
   // repository's remotes whatever `-C` says; deleted, never set to ''.
   const env = { ...process.env };
@@ -37,26 +40,34 @@ export function gitRemotes(dir: string): string[] {
   ]) {
     delete env[k];
   }
-  const run = (args: string[]): string => {
+  let answered = false;
+  const run = (args: string[], counts = false): string => {
     try {
-      return execFileSync('git', ['-C', dir, ...args], {
+      const out = execFileSync('git', ['-C', dir, ...args], {
         env,
         encoding: 'utf-8',
-        timeout: 1000,
+        timeout: limitMs,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-    } catch {
+      if (counts) answered = true;
+      return out;
+    } catch (e) {
+      // Outside a repository git fails, and that is an answer.
+      if (counts && typeof (e as { status?: unknown }).status === 'number') answered = repositoryRootByFiles(dir) === null;
       return '';
     }
   };
   const urls = [
     run(['remote', 'get-url', 'origin']).trim(),
-    ...run(['remote', '-v'])
+    ...run(['remote', '-v'], true)
       .split('\n')
       .map((l) => l.split(/\s+/)[1] || ''),
   ].filter(Boolean);
-  return [...new Set(urls)];
+  return { urls: [...new Set(urls)], answered };
 }
+
+/** The remotes alone: empty also when git did not answer. */
+export const gitRemotes = (dir: string): string[] => readGitRemotes(dir).urls;
 
 /**
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the

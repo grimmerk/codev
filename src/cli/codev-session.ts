@@ -35,10 +35,13 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { execFileSync } from 'child_process';
+import * as crypto from 'crypto';
 
 import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
+import { CLAUDE_NOTES_VAR, claudeNotesFor } from './codex-claude-notes';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
+import { createUsageKeeper, FOOTER_VAR } from './codex-footer';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { isCodexCommand, runCodexSessionCli } from './codex-session-cli';
@@ -76,7 +79,9 @@ import {
   pidAlive,
   runScheduledCli,
   ScheduledSend,
+  writeJsonAtomic,
 } from './scheduled-send';
+import { usageDir } from './usage-reading';
 import {
   describeLoopReason,
   isOldLoop,
@@ -2220,6 +2225,62 @@ const captureSend = async (
   return { code, out, err };
 };
 
+/** Claude's notes on this process's folder, for the Codex home it serves (codex-claude-notes.ts). */
+const claudeNotesHere = (log: (line: string) => void): string | null => {
+  let registry: ReturnType<typeof manager.readRegistry> | null = null;
+  try {
+    registry = manager.readRegistry();
+  } catch {
+    // claudeNotesFor says so
+  }
+  const notes = claudeNotesFor({
+    folder: process.cwd(),
+    home: process.env.CODEV_CODEX_HOME,
+    defaultHome: path.join(os.homedir(), '.codex'),
+    registry,
+    anchorDir: registryAnchorDir(),
+  });
+  if ('why' in notes) {
+    log(`Claude's notes are not named: ${notes.why}`);
+    return null;
+  }
+  const home = os.homedir() + path.sep;
+  return notes.file.startsWith(home) ? `~/${notes.file.slice(home.length)}` : notes.file;
+};
+
+/** The footer's account, and the keeper of the limits that come with it, where `usage-reading.ts` reads them. */
+const codexFooter = (log: (line: string) => void): NonNullable<McpDeps['footer']> => {
+  const home = process.env.CODEV_CODEX_HOME;
+  const configDir = home && resolveCodexHome(home);
+  const known = configDir && reachableCodexHomes(log).find((h) => h.home === configDir);
+  const account = known ? known.label : configDir ? path.basename(configDir) : 'codex';
+  if (!configDir) return { account, onState: () => undefined };
+  let file: string;
+  try {
+    // Two homes can have one name; the hash tells them apart.
+    const tag = crypto.createHash('sha256').update(configDir).digest('hex').slice(0, 8);
+    file = path.join(usageDir(process.env, os.homedir()), `codex-${path.basename(configDir).replace(/[^a-zA-Z0-9]+/g, '')}-${tag}.json`);
+  } catch (e) {
+    log(`the limits are not kept: ${(e as Error).message}`);
+    return { account, onState: () => undefined };
+  }
+  return {
+    account,
+    onState: createUsageKeeper({
+      configDir,
+      read: () => {
+        try {
+          return JSON.parse(fs.readFileSync(file, 'utf-8'));
+        } catch {
+          return null;
+        }
+      },
+      write: (usage) => writeJsonAtomic(file, usage),
+      now: Date.now,
+    }),
+  };
+};
+
 /**
  * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
  * stdout carries protocol messages only; diagnostics go to stderr, which
@@ -2267,6 +2328,8 @@ export const runMcpMain = async (): Promise<number> => {
     realpath: realPathOrSelf,
     cwd: () => process.cwd(),
     env: process.env,
+    ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: () => claudeNotesHere(log) } : {}),
+    ...(process.env[FOOTER_VAR] === '1' ? { footer: codexFooter(log) } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);

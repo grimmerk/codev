@@ -23,6 +23,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { CLAUDE_NOTES_VAR } from './codex-claude-notes';
+import { FOOTER_VAR } from './codex-footer';
+
 export const SERVER_NAME = 'codev';
 
 /** What the table says: how Codex starts the server, and which tools need no prompt. */
@@ -340,6 +343,12 @@ export interface CodexMcpStatus {
    */
   oldForm: boolean;
   approvedTools: string[];
+  /** The thread is told where Claude's notes on its repository are. */
+  claudeNotes: boolean;
+  /** The server offers a footer for `/statusline`. */
+  footer: boolean;
+  /** The Codex home our table names; null: none. Another one than the file's own: a copied config.toml. */
+  servesHome: string | null;
   /** `enabled = false` in our table. */
   disabled: boolean;
   foreign: string | null;
@@ -370,6 +379,9 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
     args: [],
     oldForm: false,
     approvedTools: [],
+    claudeNotes: false,
+    footer: false,
+    servesHome: null,
     disabled: false,
     foreign: scan.foreign,
   };
@@ -384,7 +396,12 @@ export const codexMcpStatus = (text: string): CodexMcpStatus => {
       if (sub.length === 0) {
         st.installed = true;
         if (key[0] === 'command') st.command = parseStringArray(value)[0] ?? null;
-        if (key[0] === 'args') st.args = parseStringArray(value);
+        if (key[0] === 'args') {
+          st.args = parseStringArray(value);
+          st.claudeNotes = st.args.includes(`${CLAUDE_NOTES_VAR}=1`);
+          st.footer = st.args.includes(`${FOOTER_VAR}=1`);
+          st.servesHome = st.args.find((a) => a.startsWith('CODEV_CODEX_HOME='))?.slice('CODEV_CODEX_HOME='.length) ?? null;
+        }
         if (key[0] === 'env' && value.includes(RUN_AS_NODE)) st.oldForm = true;
         if (key[0] === 'enabled' && /^false\b/.test(value)) st.disabled = true;
       } else if (sub.length === 1 && sub[0] === 'env') {
@@ -534,11 +551,26 @@ export const codevMcpSpec = (o: {
   execPath: string;
   isElectron: boolean;
   approve: boolean;
+  /** Point threads at Claude's notes on their repository (codex-claude-notes.ts). */
+  claudeNotes?: boolean;
+  /** Offer a footer (codex-footer.ts). */
+  footer?: boolean;
+  /** Where the installer's CodeV keeps its files, when that is not the usual place: Codex does not pass these on. */
+  storeEnv?: Record<string, string | undefined>;
 }): McpServerSpec | null => {
   const approvedTools = o.approve ? [...DEFAULT_APPROVED_TOOLS] : [];
   const withEnv = (asNode: boolean, words: string[]): McpServerSpec => ({
     command: '/usr/bin/env',
-    args: [...(asNode ? [`${RUN_AS_NODE}=1`] : []), `CODEV_CODEX_HOME=${o.home}`, ...words],
+    args: [
+      ...(asNode ? [`${RUN_AS_NODE}=1`] : []),
+      `CODEV_CODEX_HOME=${o.home}`,
+      ...(o.claudeNotes ? [`${CLAUDE_NOTES_VAR}=1`] : []),
+      ...(o.footer ? [`${FOOTER_VAR}=1`] : []),
+      ...(o.footer && o.storeEnv?.CODEV_INSTANCE ? [`CODEV_INSTANCE=${o.storeEnv.CODEV_INSTANCE}`] : []),
+      // Whole: the server runs in each thread's own folder.
+      ...(o.footer && o.storeEnv?.CODEV_USAGE_DIR ? [`CODEV_USAGE_DIR=${path.resolve(o.storeEnv.CODEV_USAGE_DIR)}`] : []),
+      ...words,
+    ],
     approvedTools,
   });
   if (!o.self && o.appPath) {

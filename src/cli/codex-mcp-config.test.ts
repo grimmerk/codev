@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 
@@ -222,6 +223,27 @@ describe('codevMcpSpec', () => {
       approvedTools: [],
     });
     expect(codevMcpSpec({ ...base, self: true, argv1: 'src/cli/codev-account.ts' })).toBeNull();
+  });
+
+  it('--claude-notes is a variable before the command (an older server ignores it), read back by status', () => {
+    const at = { ...base, self: false, appPath: '/Applications/CodeV.app', appExec: '/Applications/CodeV.app/Contents/MacOS/CodeV' };
+    const spec = codevMcpSpec({ ...at, claudeNotes: true });
+    expect(spec?.args.slice(0, 4)).toEqual([
+      'ELECTRON_RUN_AS_NODE=1', 'CODEV_CODEX_HOME=/Users/me/.codex', 'CODEV_CLAUDE_NOTES=1', '/Applications/CodeV.app/Contents/MacOS/CodeV',
+    ]);
+    const on = ok(installCodexMcp('', spec!));
+    expect(codexMcpStatus(on)).toMatchObject({ claudeNotes: true, servesHome: '/Users/me/.codex' });
+    const footer = ok(installCodexMcp(on, codevMcpSpec({ ...at, footer: true })!));
+    expect(codexMcpStatus(footer)).toMatchObject({ claudeNotes: false, footer: true });
+    // Codex does not hand these on, so a test instance or another folder must be in the command.
+    const elsewhere = codevMcpSpec({ ...at, footer: true, storeEnv: { CODEV_INSTANCE: 'test', CODEV_USAGE_DIR: '/u' } })!;
+    // The server runs in each thread's folder, so not "./usage" of here.
+    const relative = codevMcpSpec({ ...at, footer: true, storeEnv: { CODEV_USAGE_DIR: 'usage' } })!;
+    expect(relative.args).toContain(`CODEV_USAGE_DIR=${path.resolve('usage')}`);
+    expect(elsewhere.args.slice(2, 5)).toEqual(['CODEV_FOOTER=1', 'CODEV_INSTANCE=test', 'CODEV_USAGE_DIR=/u']);
+    expect(codevMcpSpec({ ...at, storeEnv: { CODEV_INSTANCE: 'test' } })!.args.join()).not.toContain('CODEV_INSTANCE');
+    // Installed again without it: off.
+    expect(codexMcpStatus(ok(installCodexMcp(on, codevMcpSpec(at)!))).claudeNotes).toBe(false);
   });
 });
 

@@ -12,6 +12,8 @@ Status: implemented as a CLI (`codev session send`, `codev session threads`, and
 - [6. Delivery into Codex](#6-delivery-into-codex)
 - [7. Codex → Claude and the Codex sandbox](#7-codex--claude-and-the-codex-sandbox)
 - [7b. The codev MCP server for Codex](#7b-the-codev-mcp-server-for-codex)
+  - [7c. Claude's notes for a Codex thread (opt-in)](#7c-claudes-notes-for-a-codex-thread-opt-in)
+  - [7d. A footer for the Codex window (opt-in)](#7d-a-footer-for-the-codex-window-opt-in)
 - [8. The envelope](#8-the-envelope)
 - [9. Which Codex account](#9-which-codex-account)
 - [10. Limits and out of scope](#10-limits-and-out-of-scope)
@@ -224,7 +226,7 @@ approval_mode = "approve"
 - **`approval_mode = "approve"`** is the per-tool key Codex 0.178 reads (`auto`, `prompt`, `writes`, `approve`; checked with `codex mcp get`). Measured: a tool with no annotations asked ("Allow the probe MCP server to run tool …? Allow / Allow for this session / Always allow / Cancel") even in a folder that is not trusted, so the prompt *can* appear there (`mcp_elicitations: true`); the read-only tools never asked; and `send`, which says `destructiveHint: false, openWorldHint: false`, did not ask even without the key. The key is kept anyway, so the answer does not depend on how a later Codex reads annotations.
 - A running thread keeps the tool list it started with; new threads get the server.
 
-**The reply hint.** When the receiving Codex home has the server (its `config.toml` has an enabled `[mcp_servers.codev]`), the last line of the envelope (§ 8) names the tool and keeps the command as a fallback: `[to answer: call the codev MCP tool `send` with to="<address>" and your answer as text (without that tool: <command> '<address>' "<your answer>")]`. The server's `initialize` answer also carries a one-paragraph instruction (what a `[codev message …]` turn is, and how to answer it), Concord's idea of saying the standing explanation once.
+**The reply hint.** When the receiving Codex home has the server (its `config.toml` has an enabled `[mcp_servers.codev]`), the last line of the envelope (§ 8) names the tool and keeps the command as a fallback: `[to answer: call the codev MCP tool `send` with to="<address>" and your answer as text (without that tool: <command> '<address>' "<your answer>")]`. The server's `initialize` answer also carries an instruction (what a `[codev message …]` turn is, and how to answer it), Concord's idea of saying the standing explanation once. **Codex shows only its first line, cut at 250 characters**, while a server's tools are still to be looked up (`MAX_NAMESPACE_DESCRIPTION_CHARS` in `codex-rs/core/src/context/world_state/tools.rs`, the same in 0.178 and 0.180). So that line says how to answer, whole, and the explanation follows on the second line. Until 2026-12-25 it was one line of over 400 characters whose end, the part about answering, never arrived.
 
 **Live results** (codex-cli 0.178, a throwaway home logged in to a personal account, a TUI started with no `-a`/`-s` flags in a folder that is neither trusted nor a git repository — the case that failed; the thread's policy was `granular{sandbox_approval:false, …, mcp_elicitations:true}`, sandbox `workspace-write`):
 
@@ -237,6 +239,44 @@ approval_mode = "approve"
 | `threads --all` during the TUI's helper thread | Two threads; without `--all` one — the helper is `ephemeral` |
 
 **What it does not do.** No authentication beyond the user's own processes (any process of the user can talk to the same sockets, as before). It does not reach Codex desktop-app threads (§ 10). The `threads` tool lists the registry's homes; a throwaway home that the registry does not list shows up in `whoami` but not in `threads`.
+
+### 7c. Claude's notes for a Codex thread (opt-in)
+
+`codev account codex mcp install <label> --claude-notes` lets the same first line also name a file: Claude Code's memory index (`MEMORY.md`) of the repository the thread works in, as background and not as orders. The thread reads the live file with an ordinary shell command, so there is no copy that can become old. A path that does not fit in the 250 characters is left to the `whoami` tool, which then answers with `claudeNotes`.
+
+| Rule | Why |
+|---|---|
+| Off unless the option is given; installing again without it turns it off | What a thread reads goes to OpenAI |
+| Only inside a repository | A folder that holds many repositories can have an index with notes about all of them |
+| Only for the Codex account that **every** Claude account would use in that repository (the rules of § 5 of [codex-accounts-design.md](codex-accounts-design.md)) | Notes of a work repository must not reach a personal Codex account, nor the other way round. With shared memory one index holds what all Claude accounts noted, so the default of one of them proves nothing. When their Codex accounts differ, a rule for the repository's owner decides: `codev account codex org <owner> <label>` |
+| Nothing is named when CodeV's registry cannot be read, when git does not answer in time or fails (an owner rule may then have been missed), when the repository has a layout that only git can read, or when there is no index | "Cannot tell" is not a yes. The server says why on stderr, which Codex logs. With no Codex account registered at all, only `~/.codex` counts |
+| The index of the anchor Claude account (`~/.claude`) | The one that shared memory writes to; another account's own index is not looked for |
+| The option is a variable in the command (`CODEV_CLAUDE_NOTES=1`), not an argument | An older CodeV refuses an unknown argument and would leave the thread without tools |
+
+Whether a model acts on one such line has not been measured.
+
+### 7d. A footer for the Codex window (opt-in)
+
+`codev account codex mcp install <label> --footer` lets the same server draw the footer of a Codex window. In a new window, `/statusline` → **Choose a status line provider** → **CodeV**. Nothing is chosen for the user, and CodeV writes nothing into `[tui]`.
+
+```
+ work   invoice parser  019b7d6d  shop
+ gpt-x high  context 20k (10%)  5h 83% → 14:20  week 61% → Sat 09:00
+```
+
+**How it works.** Codex offers this since 0.178 (its own guide: `codex-rs/skills/src/assets/samples/create-statusline/SKILL.md`). A tool with an entry `{"type": "statusline", "resourceUri": …}` can be chosen, and Codex then reads that resource about once a second, sending a snapshot of the thread with it: name, model, context, the account's limits. So the footer needs no process of its own and asks nobody. The entry sits on `whoami`; a tool of its own would only cost the model attention.
+
+| Rule | Why |
+|---|---|
+| Limits in yellow from 80%, red when reached, gone after their reset | An account can also have no limits at all: then none are shown |
+| Codex's own percentage of the context beside the tokens | It is not tokens divided by the window (Codex leaves out what every thread needs), so it is not computed here |
+| The limits also go into the usage folder that `usage-reading.ts` reads, as `codex-<folder>-<hash>.json`, with the Codex home as `configDir` | Codex accounts then appear where Claude's do: the line above the Sessions list |
+| That file always holds one whole snapshot | Its time is then true for every figure in it |
+| A snapshot counts at once when it goes on from the file (more used, or a later window), or when it has just changed; one that contradicts the file counts after three minutes in which nobody else wrote | Codex reads an account's limits anew at least once a minute in every open window (its source, 0.178 and 0.180), so figures are current unless that read fails. A lower figure is real after a new login in the same home or an early reset |
+| The same figures are written again every ten minutes, and the file is not looked at in between | A limit that stands still for days must not look like an old reading |
+| `CODEV_INSTANCE` and `CODEV_USAGE_DIR` go into the command when they are set at the installation | Codex does not hand its environment on to MCP servers |
+
+Tried with codex-cli 0.180 in a throwaway home without a login; the limits came from a small program between Codex and the server, since such a home has none.
 
 ## 8. The envelope
 
