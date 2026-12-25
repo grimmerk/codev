@@ -2,7 +2,7 @@
  * "Since you were away" in the Sessions tab: what `codev session now` found,
  * as sections of rows. Pure; the state is in use-away-view.ts.
  */
-import { factPhrases, FactWords, pullPhrases, PullWords, NowGroup, SinceWhy } from '../cli/now';
+import { factPhrases, FactWords, NOT_KNOWN_LIVE, pullPhrases, PullWords, NowGroup, SinceWhy } from '../cli/now';
 import { dotStatusOf, rowOfCodex } from '../codex-rows';
 import type { ListViewSession } from '../session-list-view';
 import { itemMatches, waitingRows, WaitingItem } from '../waiting-view/waiting-view';
@@ -175,7 +175,7 @@ const pullNotes = (i: AwayItem, pulls: readonly AwayPull[] | null): string[] =>
 /** The facts of a row, short. Pure. */
 export const rowFacts = (i: AwayItem, pulls: readonly AwayPull[] | null): string[] => [
   // Only of a Codex thread: whether it is at rest or at work could not be told.
-  ...(i.live === null ? ['not known whether it still runs'] : []),
+  ...(i.live === null ? [NOT_KNOWN_LIVE] : []),
   ...factPhrases(i.facts && { ...i.facts, prs: [] }),
   ...pullNotes(i, pulls),
 ];
