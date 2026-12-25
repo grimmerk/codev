@@ -340,7 +340,7 @@ export const QuickReply: FC<{
           placeholder={`Reply to ${target.title ? `“${target.title}”` : 'this session'}… (↩ sends · ⇧↩ new line · Esc closes; with a question shown, Esc dismisses it first)`}
           onChange={(e) => {
             setText(e.target.value);
-            writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
+            writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
             replyDrafts.set(target.sessionId, e.target.value);
             // A confirmation was for the text as it was.
             if (sender.pending) sender.cancelPending();
