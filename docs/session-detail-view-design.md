@@ -230,12 +230,38 @@ text and the Return together, so there the check runs just before `osascript` (t
 script takes about 0.1–0.3 s; a claude that exits inside that window is not caught). A `ps` that
 fails counts as "no".
 
+③b **What the session says itself.** The hooks do not know every dialog. At a sandbox
+request, or when a tool draws its own question (computer use), the status file still
+says `working`; at `/model` or `/config` it says `idle`. Claude Code's registration of
+the process (`sessions/<pid>.json`) says `waiting` at each of them, so it is read beside
+the status file, and `waiting` counts as `needs-attention`. Its other words are not
+used: about a turn the hooks know more. The same file names the session that the process
+runs. After `/clear`, `/resume` or `/branch` that is another one, and nothing is sent
+(`other-session`). Without such a file the hooks decide alone, as before. A file
+that could be read a moment ago and cannot now counts as an unknown state. Measured with
+2.1.358: `/config` and `/model` say `waiting` while they are open, with a new
+`statusUpdatedAt` each, and `idle` when they are closed; `/clear` changes the id.
+
+**One yes, one prompt.** The `confirmKey` of `needs-attention` holds the time since when
+the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
+A yes given for the prompt on screen does not answer the one that took its place.
+
+**One id, two accounts.** A row can be older than the account its session runs in now, so
+the text follows the process. But when the account of the row has a transcript of its own
+under the id, the running one is another session: CodeV asks (`to-<account>` in the key).
+In the background without a viewer it refuses: the hidden `claude --resume` goes by the id.
+
 ④c **The state, once more.** Finding the terminal and the pause between the paste and the
 Enter take long enough for a permission prompt to open. So with each ④b check the state of
 ③ is read again. A state the person did not confirm stops the send: before the paste as a
 new `confirm-busy`, after it as `pasted-not-sent` — the text stays in the prompt, the Enter
 is not pressed, and the message says why. Terminal.app has only the check before its one
 write. A prompt that opens in the last moment, after the check, is still not caught.
+
+**No answer is not a no.** An AppleScript or `cmux` that takes too long is stopped, and it
+may have typed the text all the same. So the text counts as unsent in the box from just
+before the write until its Enter (or until the script says that it found no tab): the
+message says that the text may have arrived, and the next reply asks first.
 
 **The Term tab can be respawned.** A reply to CodeV's own Term tab is bound to the pty that
 was looked up in ④, not to its tty name (the system reuses those). If the tab was closed or

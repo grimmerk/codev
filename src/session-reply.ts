@@ -165,6 +165,14 @@ export interface ReplyDeps {
   liveProcesses: (sessionId: string) => Promise<LiveSession[]>;
   /** The hook-written status; undefined when there is none (or the hooks are off). */
   statusOf: (sessionId: string) => Promise<StatusEntry | undefined>;
+  /**
+   * What the session's process says of itself now (`sessions/<pid>.json`):
+   * which session it runs, and whether a prompt or a dialog is open in it.
+   * The hook's status does not know every dialog: at a sandbox request or
+   * computer use's own question it says `working`, at `/model` or `/config`
+   * `idle`. Null: no such file, or not a terminal session's.
+   */
+  registrationOf?: (proc: LiveSession) => Promise<ProcessSays | null>;
   /** The transcript's last turn; null when it cannot be read. Asked only for `idle`. */
   turnEvidence: (sessionId: string, proc: LiveSession) => Promise<TurnEvidence | null>;
   /** `ps -t <tty>`: the processes on that terminal. Throws when it cannot look. */
@@ -191,6 +199,11 @@ export interface ReplyDeps {
    * running.
    */
   hasTranscript: (req: { sessionId: string; project?: string; accountLabel?: string }) => Promise<boolean>;
+  /**
+   * Does this account have a live transcript of its own under the id, another
+   * file than `other`'s? Absent, or no answer: taken for no.
+   */
+  ownTranscript?: (req: { sessionId: string; project?: string; accountLabel: string; other: string }) => Promise<boolean>;
   /**
    * Send `text` to a running background session that has no attach viewer,
    * through a hidden `claude --resume` (background-reply.ts). Absent → such a
@@ -410,17 +423,25 @@ const STOPPED_NOTE: Record<string, string> = {
   'idle-unverified': 'the session says it is idle, but its transcript no longer shows a finished turn',
 };
 
+/**
+ * The part of a `confirmKey` that says WHICH prompt the person saw: when the
+ * session began to wait. Another prompt has another time, and asks again.
+ */
+const PROMPT_PART = /^at-\d{1,16}$/;
+/** The part that names the account it goes to, when that is not the one that was meant. */
+const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,99}$/;
+
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 
 /** A reply pasted earlier is still in the session's input box, not submitted. */
 const LEFTOVER_NOTE =
-  'An earlier reply was pasted into this session but not sent, so it may still be in its input box; this one would be added to it.';
+  'An earlier reply was pasted into this session and not seen to go out, so it may still be in its input box; this one would be added to it.';
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
-  if (typeof v !== 'string' || !v || v.length > 64) return false;
+  if (typeof v !== 'string' || !v || v.length > 200) return false;
   const parts = v.split('+');
-  return parts.every((p) => CONFIRM_PARTS.has(p)) && new Set(parts).size === parts.length;
+  return parts.every((p) => CONFIRM_PARTS.has(p) || PROMPT_PART.test(p) || ACCOUNT_PART.test(p)) && new Set(parts).size === parts.length;
 };
 
 /**
@@ -430,10 +451,14 @@ export const isConfirmKey = (v: unknown): v is string => {
  */
 export const confirmationNeeded = (facts: {
   status: string | null | undefined;
+  /** Since when it waits, epoch ms: tells one prompt from the next. */
+  since?: number;
   idleBacked: boolean;
   command: boolean;
   /** An earlier paste was never submitted (`leftovers`). */
   leftover?: boolean;
+  /** Only this other account runs a session with the id (`otherAccountOf`). */
+  elsewhere?: string | null;
 }): { key: string; message: string; state: string | null } | null => {
   const raw = facts.status ?? 'unknown';
   const state =
@@ -444,11 +469,13 @@ export const confirmationNeeded = (facts: {
       : STATE_NOTE[raw]
         ? raw
         : 'unknown';
-  const parts = [state, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
+  const prompt = state === 'needs-attention' && facts.since ? `at-${Math.round(facts.since)}` : null;
+  const parts = [state, prompt, facts.elsewhere ? `to-${facts.elsewhere}` : null, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
     (p): p is string => !!p,
   );
   if (parts.length === 0) return null;
   const sentences = [
+    facts.elsewhere ? `Only the session of the account “${facts.elsewhere}” runs under this id, not the one you chose.` : '',
     state ? `The session ${STATE_NOTE[state]}.` : '',
     facts.command ? COMMAND_NOTE : '',
     facts.leftover ? LEFTOVER_NOTE : '',
@@ -472,12 +499,16 @@ const refuseUnconfirmed = (need: { key: string; message: string }, changed: stri
 export const planLiveReply = (facts: {
   procs: LiveSession[];
   status: string | null | undefined;
+  /** Since when it waits (`confirmationNeeded`). */
+  since?: number;
   /** The transcript backs an `idle` status (`isIdleBacked`). */
   idleBacked?: boolean;
   /** The text is command text AND the caller asked to confirm that. */
   command?: boolean;
   /** An earlier paste to this session was never submitted. */
   leftover?: boolean;
+  /** Only this other account runs a session with the id. */
+  elsewhere?: string | null;
   /** The `confirmKey` the person confirmed, if any. */
   confirmed?: string;
   codevTty: string | null;
@@ -503,6 +534,10 @@ export const planLiveReply = (facts: {
   const background = facts.procs.find((p) => p.background && !p.viewer);
   if (background) {
     const pid = background.pid;
+    // The hidden resume goes by the id, and could start the other one.
+    if (facts.elsewhere) {
+      return refuse('other-account', `Only the session of the account “${facts.elsewhere}” runs under this id, in the background, and not the one you chose; nothing was sent. Reply to it from its own row in CodeV on the Mac.`);
+    }
     // A session waiting for an answer may be at a permission prompt. The
     // route types nothing, but the person should see the prompt before
     // adding to the queue behind it: never sent, whatever was confirmed.
@@ -550,9 +585,11 @@ export const planLiveReply = (facts: {
   if (!TTY_RE.test(tty)) return refuse('unsupported', `Unexpected terminal name "${tty}".`);
   const need = confirmationNeeded({
     status: facts.status,
+    since: facts.since,
     idleBacked: !!facts.idleBacked,
     command: !!facts.command,
     leftover: !!facts.leftover,
+    elsewhere: facts.elsewhere,
   });
   // A confirmation covers exactly the state it was given for.
   if (need && facts.confirmed !== need.key) {
@@ -617,13 +654,23 @@ export const procsOfTarget = (procs: LiveSession[], accountLabel: string | undef
   return accountLabel && mine.length ? mine : 'ambiguous';
 };
 
+/**
+ * The account that alone runs a session with this id, when it is not the one
+ * the target names. Mostly that is one session that has moved, and the row is
+ * old: the text follows the process. It is another session when the named
+ * account has a transcript of its own under the id (`ownTranscript`), and
+ * then CodeV asks. Pure.
+ */
+export const otherAccountOf = (procs: LiveSession[], accountLabel: string | undefined): string | null =>
+  accountLabel && procs.length > 0 && procs.every((p) => p.accountLabel && p.accountLabel !== accountLabel) ? procs[0].accountLabel! : null;
+
 const sendBackground = async (
   deps: ReplyDeps,
   target: ReplyTarget,
   body: string,
   procs: LiveSession[],
   pid: number,
-  readState: () => Promise<{ status: string | undefined; idleBacked: boolean }>,
+  readState: () => Promise<StateNow>,
   command: boolean,
   /** Called right before the text is handed over. */
   onHandOver: () => void,
@@ -631,6 +678,7 @@ const sendBackground = async (
   const proc = procs.find((p) => p.pid === pid);
   if (!proc || !deps.sendToBackground) return { ok: false, via: 'error', message: 'Could not decide where to send.' };
   const now = await readState();
+  if (now.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
@@ -665,6 +713,26 @@ const sendBackground = async (
     maybeDelivered: true,
   };
 };
+
+/** What a process's registration says (`ReplyDeps.registrationOf`). */
+export interface ProcessSays {
+  sessionId: string;
+  status: string;
+  /** When `status` last changed, epoch ms. */
+  statusUpdatedAt?: number;
+}
+
+/** The session's state as read a moment ago. */
+interface StateNow {
+  status: string | undefined;
+  idleBacked: boolean;
+  since?: number;
+  /** Its process runs another session by now. */
+  moved: boolean;
+}
+
+const MOVED_MESSAGE =
+  'Its tab runs another session by now (/clear, /resume or /branch was used there); nothing was sent. The list shows the new one after its next refresh.';
 
 let configured: ReplyDeps | null = null;
 
@@ -757,6 +825,10 @@ const deliverNow = async (
       return { ok: false, via: 'ambiguous', message: 'Two accounts run a session with this id, and it is not clear which one is meant; nothing was sent.' };
     }
     procs = mine;
+    const other = otherAccountOf(procs, target.accountLabel);
+    const elsewhere =
+      // No answer is not a no: then it asks.
+      other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => true)) ? other : null;
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
@@ -791,24 +863,46 @@ const deliverNow = async (
     }
 
     /** The session's state NOW: read to plan, and again right before each write. */
-    const readState = async () => {
-      const entry = await deps.statusOf(target.sessionId);
+    // The process that gets the text, or whose viewer does (`planLiveReply`
+    // chooses the same one): another one with this id says nothing about it.
+    const speaker = procs.find((p) => p.background && !p.viewer) ?? procs.find((p) => p.tty || p.viewer) ?? procs[0];
+    let hasSpoken = false;
+    const readState = async (): Promise<StateNow> => {
+      const [entry, says] = await Promise.all([
+        deps.statusOf(target.sessionId),
+        deps.registrationOf?.(speaker).catch((): null => null) ?? null,
+      ]);
+      const hookSince = entry ? entry.timestamp * 1000 : undefined;
+      // It could be read a moment ago: whatever it would say now is not known.
+      // A prompt that the hook knows is known all the same.
+      if (!says && hasSpoken && entry?.status !== 'needs-attention') return { status: undefined, idleBacked: false, moved: false };
+      hasSpoken = !!says;
+      if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
+        return { status: undefined, idleBacked: false, moved: true };
+      }
+      // Its own word on an open prompt or dialog, whatever the hook says.
+      if (says?.status === 'waiting') {
+        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: false };
+      }
       let idleBacked = false;
       if (entry?.status === 'idle') {
         const proc = procs.find((p) => !!p.tty) ?? procs[0];
         const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
         idleBacked = isIdleBacked(entry.timestamp, ev);
       }
-      return { status: entry?.status, idleBacked };
+      return { status: entry?.status, idleBacked, since: hookSince, moved: false };
     };
     const codevPty = deps.codevPty();
     const leftoverKey = target.sessionId.toLowerCase();
     const leftover = leftovers.has(leftoverKey);
+    const state = await readState();
+    if (state.moved) return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
     const facts = {
       procs,
-      ...(await readState()),
+      ...state,
       command,
       leftover,
+      elsewhere,
       confirmed: target.confirmBusy,
       codevTty: codevPty?.tty ?? null,
       backgroundSend: !!deps.sendToBackground,
@@ -848,13 +942,16 @@ const deliverNow = async (
      * command alone is not one: it was settled when planning.
      */
     const unconfirmed = async () => {
-      const need = confirmationNeeded({ ...(await readState()), command, leftover });
+      const now = await readState();
+      if (now.moved) return 'moved' as const;
+      const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
     /** The last look before the paste: the refusal, or null to go on. */
     const refuseBeforePaste = async (): Promise<ReplyResult | null> => {
       const [need, hands] = await Promise.all([unconfirmed(), notForeground()]);
       if (hands) return { ok: false, via: 'not-foreground', message: hands };
+      if (need === 'moved') return { ok: false, via: 'other-session', message: MOVED_MESSAGE };
       if (need) return refuseUnconfirmed(need, 'The session changed just before sending. ');
       writing = true;
       return null;
@@ -886,7 +983,7 @@ const deliverNow = async (
     const stopBeforeEnter = async (): Promise<ReplyResult | null> => {
       const [changed, hands] = await Promise.all([
         unconfirmed().then(
-          (need) => (need?.state ? STOPPED_NOTE[need.state] : null),
+          (need) => (need === 'moved' ? 'its tab runs another session by now' : need?.state ? STOPPED_NOTE[need.state] : null),
           () => "the session's state could not be read again",
         ),
         notForeground(),
@@ -967,8 +1064,8 @@ const deliverNow = async (
         const where = ['--workspace', surface.workspace, '--surface', surface.surface];
         const before = await refuseBeforePaste();
         if (before) return before;
+        pastedNow(); // also when cmux does not answer in time: it may be there
         await deps.cmux(['send', ...where, '--', body]);
-        pastedNow();
         await deps.sleep(150);
         const stopped = await stopBeforeEnter();
         if (stopped) return stopped;
@@ -980,16 +1077,22 @@ const deliverNow = async (
         return sentNow();
       }
       default: {
-        const notSent = (out: string): ReplyResult =>
-          out === 'no tty'
+        /** The script looked and found no tab: nothing was typed. */
+        const notSent = (out: string): ReplyResult => {
+          if (!leftover) leftovers.delete(leftoverKey);
+          return out === 'no tty'
             ? {
                 ok: false,
                 via: 'unsupported',
                 message: 'This Ghostty does not report terminal ttys (a tip build does), so the tab cannot be matched exactly; nothing was sent.',
               }
             : { ok: false, via: 'not-found', message: `No ${APP_NAME[app]} tab has ${tty}; nothing was sent.` };
+        };
         const before = await refuseBeforePaste();
         if (before) return before;
+        // Before the script and not after it: one that is stopped for taking too
+        // long may have typed the text all the same, and the next reply must ask.
+        pastedNow();
         if (app === 'terminal') {
           // `do script` types the text and the Return in one write, so this is
           // the last look before both (the script takes ~0.1–0.3 s).
@@ -1001,7 +1104,6 @@ const deliverNow = async (
           app === 'iterm2' ? buildITerm2PasteScript(tty, body) : buildGhosttyPasteScript(tty, body),
         );
         if (pasted !== 'pasted') return notSent(pasted);
-        pastedNow();
         await deps.sleep(200);
         const stopped = await stopBeforeEnter();
         if (stopped) return stopped;
@@ -1019,7 +1121,7 @@ const deliverNow = async (
     return {
       ok: false,
       via: 'error',
-      message: `Sending failed: ${(err as Error)?.message ?? String(err)}`,
+      message: `Sending failed: ${(err as Error)?.message ?? String(err)}${writing ? ' The text may have arrived all the same: look at the tab before you send it again.' : ''}`,
       ...(writing ? { maybeDelivered: true as const } : {}),
     };
   }

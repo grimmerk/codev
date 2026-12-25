@@ -10,11 +10,13 @@ import { execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 
+import { getScannableAccounts } from './accounts';
 import { HiddenViewer, sendViaHiddenResume } from './background-reply';
 import { hiddenResumeLine, locateSessionTranscript, resumeSessionWithPrompt } from './claude-session-utility';
 import { isLiveTranscript } from './cli/session-identity';
 import { readTurnEvidence } from './cli/session-transcript';
 import { collectLiveSessions } from './live-sessions';
+import { hasOwnTranscript, processSays } from './reply-facts';
 import type { ReplyDeps } from './session-reply';
 import { readAllStatuses } from './session-status-hooks';
 import { resolveSwitchTerminal } from './terminal-detect';
@@ -113,6 +115,7 @@ export const createReplyDeps = (opts: {
     if (!(await opts.hooksEnabled())) return undefined;
     return readAllStatuses().get(sessionId) ?? undefined;
   },
+  registrationOf: (proc) => processSays(getScannableAccounts(), proc),
   turnEvidence: async (sessionId, proc) => {
     const loc = locateSessionTranscript(sessionId, proc.cwd ?? '', proc.accountLabel);
     return isLiveTranscript(loc) ? readTurnEvidence(loc.path) : null;
@@ -127,6 +130,7 @@ export const createReplyDeps = (opts: {
   cmux: runCmux,
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
+  ownTranscript: async (req) => hasOwnTranscript(getScannableAccounts(), req),
   sendToBackground: async ({ sessionId, proc, text }) => {
     const cwd = proc.cwd ?? '';
     const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);
