@@ -1,7 +1,7 @@
 // See the Electron documentation for details on how to use preload scripts:
 // https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // The local NestJS server's URL. Asked once, synchronously, so renderer
@@ -267,6 +267,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setFeatureUse: (on: boolean) => ipcRenderer.invoke('set-feature-use', on),
   showFeatureUse: () => ipcRenderer.invoke('show-feature-use'),
   openQuestions: (file: string) => ipcRenderer.invoke('open-questions', file),
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
+  saveReplyImage: (bytes: Uint8Array) => ipcRenderer.invoke('save-reply-image', bytes),
   transcriptTail: (file: string, after: number, maxGap?: number) =>
     ipcRenderer.invoke('transcript-tail', file, after, maxGap),
   deliverReply: (target: unknown, text: string) =>

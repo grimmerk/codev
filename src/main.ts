@@ -3766,4 +3766,7 @@ registerSessionExtrasIpc();
 import { featureUse, registerFeatureUseIpc } from './main/ipc/feature-use';
 registerFeatureUseIpc();
 
+import { registerReplyImagesIpc } from './main/ipc/reply-images';
+registerReplyImagesIpc();
+
 // Dock visibility managed via app.setActivationPolicy() (see set-app-mode handler)
