@@ -227,7 +227,7 @@ describe('the keys when the answer comes', () => {
     const field = theElement(h.current, (e) => e.type === 'textarea');
     const focus = vi.fn();
     const here = Object.assign(el('textarea', '[data-quick-reply]'), { focus });
-    field.ref.current = here;
+    (field as unknown as { ref: { current: unknown } }).ref.current = here;
     await new Promise((r) => setTimeout(r, 0)); // it takes them once when it opens
     await h.run(() => field.props.onKeyDown({ ...fakeEvent(), key: 'Enter', nativeEvent: {} }));
     focus.mockClear();
