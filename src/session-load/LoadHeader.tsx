@@ -2,7 +2,7 @@
 import { CSSProperties, FC, ReactNode } from 'react';
 
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
-import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf } from './load-view';
+import { isHeavy, leftTip, mainProgram, manyNewText, percent, restTip, size, sumOf } from './load-view';
 import type { SessionLoadState } from './use-session-load';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -42,6 +42,14 @@ export const LoadHeader: FC<{
             <span style={{ flexShrink: 0 }} data-tip="How many programs want to run at once, on average over the last minute (macOS's load average), and how many cores there are for them">
               load {Math.round(load.reading?.loadAverage ?? 0)} on {load.reading?.cores} cores
             </span>
+            {manyNewText(report.newPerSecond) && (
+              <span
+                style={{ flexShrink: 0, color: STATE.warn.text }}
+                data-tip="An estimate: how far macOS's process numbers moved between two looks. So many short programs slow the Mac down by their starts alone, and most are gone before a look can show whose they are"
+              >
+                {manyNewText(report.newPerSecond)}
+              </span>
+            )}
             {top && isHeavy(top) && (
               // In a narrow window the title is cut, never the figure.
               <span style={{ minWidth: 0, display: 'flex', gap: '4px', alignItems: 'baseline' }}>

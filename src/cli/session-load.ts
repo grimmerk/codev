@@ -37,7 +37,23 @@ export type LoadTable = Map<number, LoadProcess>;
 export interface LoadSample {
   at: number;
   table: LoadTable;
+  /** The process number of the `ps` that made the listing, when it is in it: the newest number then. */
+  lister?: number;
 }
+
+/** macOS gives process numbers in turn, and begins again below this. */
+const PID_LIMIT = 99_999;
+
+/**
+ * About how many programs were started per second between two listings: how far
+ * the process numbers moved. An estimate: it cannot see a second time round
+ * (over 1,500 a second for a minute), and counts what only forked. Null when a
+ * listing does not say its own number.
+ */
+export const newPerSecond = (before: LoadSample, now: LoadSample): number | null => {
+  if (!before.lister || !now.lister || now.at <= before.at) return null;
+  return ((now.lister - before.lister + PID_LIMIT) % PID_LIMIT) / ((now.at - before.at) / 1000);
+};
 
 export const LOAD_LISTING_ARGS = ['-axo', 'pid=,ppid=,rss=,time=,lstart=,comm='];
 
@@ -149,6 +165,8 @@ export interface LeftBehind extends TreeLoad {
 export interface LoadReport {
   /** Between the two listings. */
   seconds: number;
+  /** Programs started per second, about; null when it cannot be told. */
+  newPerSecond: number | null;
   /** Highest CPU first, then memory. */
   sessions: SessionTreeLoad[];
   /** Started by a session that does not run now (or has another id since). */
@@ -334,6 +352,7 @@ export const composeLoad = (
   };
   return {
     seconds: Math.max(1, now.at - before.at) / 1000,
+    newPerSecond: newPerSecond(before, now),
     sessions: roots
       .filter((r) => now.table.has(r.pid))
       .map((r) => {

@@ -29,6 +29,8 @@ export const loadJson = (r: LoadReading, titles: Map<string, string>, machine: {
   measuredSeconds: Math.round(r.seconds * 10) / 10,
   cores: machine.cores,
   loadAverage: Math.round(machine.load * 10) / 10,
+  /** An estimate; null when it cannot be told. */
+  newProgramsPerSecond: r.newPerSecond === null ? null : Math.round(r.newPerSecond),
   sessions: r.sessions.map((s) => {
     const reg = r.registrations.get(s.pid);
     return {
@@ -74,7 +76,7 @@ export const prettyLoad = (j: LoadJson): string[] => {
     }
   }
   lines.push('', `${figures(j.rest)}  not in a session: ${worthNaming(j.rest).map(program).join(' · ')}`);
-  lines.push('', `Measured over ${j.measuredSeconds} s; 100% is one of ${j.cores} cores. Load average ${j.loadAverage}.`);
+  lines.push('', `Measured over ${j.measuredSeconds} s; 100% is one of ${j.cores} cores. Load average ${j.loadAverage}.${j.newProgramsPerSecond === null ? '' : ` About ${j.newProgramsPerSecond} programs started per second.`}`);
   return lines;
 };
 

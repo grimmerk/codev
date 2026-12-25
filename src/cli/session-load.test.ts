@@ -4,6 +4,7 @@ import {
   composeLoad,
   cpuTimeMs,
   LoadSample,
+  newPerSecond,
   ownersOf,
   parseLoadTable,
   pidsToAsk,
@@ -215,6 +216,13 @@ describe('composeLoad', () => {
     const small = Array.from({ length: 5 }, (_, i) => line(31 + i, 30, 8, '0:00.10', 'helper'));
     const s = at(1000, line(30, 1, 4, '0:00.10', 'browser'), ...small, line(40, 1, 5, '0:00.10', 'node'));
     expect([...weightyPids(s, { ...s, at: 3000 })]).toEqual([30]);
+  });
+
+  it('new programs per second: how far the process numbers moved, also past their end', () => {
+    const s = (ms: number, lister?: number): LoadSample => ({ at: ms, table: new Map(), lister });
+    expect(newPerSecond(s(0, 5000), s(10_000, 6500))).toBe(150);
+    expect(newPerSecond(s(0, 99_500), s(10_000, 500))).toBeCloseTo(99.9);
+    expect(newPerSecond(s(0), s(10_000, 500))).toBeNull();
   });
 
   it('names only interpreters that weigh something', () => {

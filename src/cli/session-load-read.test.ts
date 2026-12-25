@@ -58,6 +58,13 @@ describe('createLoadReader', () => {
     expect(calls.slice(before).map((c) => c[0])).toEqual(['-axo', 'eww', '-o']);
   });
 
+  it('knows its own ps by its parent, not that of another program', async () => {
+    const ps = (pid: number, ppid: number) => line(pid, ppid, 1, '0:00.01', 'ps');
+    const { read } = setup([[...LISTING, ps(5000, 42), ps(9000, 7)], [...LATER, ps(5150, 42), ps(9999, 7)]], { pid: 42 });
+    expect((await read()).newPerSecond).toBe(100);
+    expect((await setup([LISTING, LATER]).read()).newPerSecond).toBeNull();
+  });
+
   it('small helpers cost no question of their own', async () => {
     const { read, calls } = setup([[LISTING[0], line(300, 1, 5, '0:01.00', 'node')]]);
     await read();
