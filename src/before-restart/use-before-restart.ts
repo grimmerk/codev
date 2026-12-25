@@ -10,6 +10,8 @@ import type { SessionList, SessionListMember } from '../session-lists';
 import { listBeforeRestart, notOpenYet, OFFER_MS, Offered, Restart } from './before-restart';
 
 export const OFFERED_KEY = 'codev-before-restart';
+/** The automatic backups were turned on or off in Settings, which lies over the list in the same window. */
+export const BACKUP_SETTING_EVENT = 'codev-auto-backup-changed';
 /** The start time is worked out anew at each start of CodeV, and can differ by seconds. No Mac starts twice within a minute. */
 const SAME_BOOT_MS = 60_000;
 
@@ -53,7 +55,10 @@ export const useBeforeRestart = (
   /** For `markOpened`, which comes when all launches are through: other sessions may have been seen meanwhile. */
   const latest = useRef<Offered | null>(null);
   useEffect(() => {
-    getRestart().then(setRestart, () => undefined); // an offer less
+    const ask = () => void getRestart().then(setRestart, () => undefined); // an offer less
+    ask();
+    window.addEventListener(BACKUP_SETTING_EVENT, ask);
+    return () => window.removeEventListener(BACKUP_SETTING_EVENT, ask);
   }, [facts.shownKey]);
 
   const save = (next: Offered): void => {

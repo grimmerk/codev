@@ -5,6 +5,7 @@
  * Split out of PopupDefaultExample (src/popup.tsx) by
  * scripts/split/split-component.ts (docs/refactor-split-plan.md).
  */
+import { BACKUP_SETTING_EVENT } from '../before-restart/use-before-restart';
 import { SessionPanelSetting } from '../session-panel/SessionPanelSetting';
 import { UserPromptPreview } from '../session-preview';
 import { hookHealthView } from '../status-hook-health-view';
@@ -494,7 +495,10 @@ export const SessionsTab = ({
               // A failed save leaves CodeV on the old value: show it.
               window.electronAPI
                 .setSessionAutoBackupEnabled(enabled)
-                .then(setAutoBackup)
+                .then((on) => {
+                  setAutoBackup(on);
+                  window.dispatchEvent(new Event(BACKUP_SETTING_EVENT));
+                })
                 .catch(() => setAutoBackup(!enabled));
             }}
             style={{ opacity: 0, width: 0, height: 0 }}
