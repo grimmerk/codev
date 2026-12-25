@@ -25,8 +25,11 @@
  * which is what keeps CodeV's per-account session attribution working.
  */
 import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+import { patience } from './patience';
 
 /** `fs.realpathSync`, falling back to the path itself when it does not exist. */
 const realPath = (p: string): string => {
@@ -56,22 +59,28 @@ const envWithoutGitDiscovery = (): NodeJS.ProcessEnv => {
   return env;
 };
 
-/** The directory Claude Code keys this project's auto-memory on. */
+/**
+ * The directory Claude Code keys this project's auto-memory on: the main
+ * repository's root, or the folder itself outside a repository. Found without
+ * git wherever that is certain (`repositoryRootByFiles`): a launch waits for
+ * this, and a git that is slow or broken must not send the memory of a
+ * subfolder or a worktree to a place of its own.
+ */
 export const memoryProjectRoot = (cwd: string): string => {
   // Physical, not logical. Claude Code keys on `process.cwd()`, which resolves
   // symlinks, so a directory reached through one has to resolve the same way
   // here: measured 2026-09-19, a session whose shell sat in `/tmp` (a symlink
-  // to `private/tmp`) was filed under `-private-tmp`. The git branch below is
-  // already immune — `git rev-parse` reports a resolved path — so this only
-  // matters for the fallback, which is exactly where it used to differ.
+  // to `private/tmp`) was filed under `-private-tmp`.
   const start = realPath(path.resolve(cwd));
+  const root = repositoryRootByFiles(start);
+  if (root !== undefined) return root ?? start;
   try {
     const out = execFileSync(
       'git',
       ['-C', start, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
       {
         encoding: 'utf-8',
-        timeout: 3000,
+        timeout: patience(1000),
         stdio: ['ignore', 'pipe', 'ignore'],
         // A launching shell that exports any of these would key the memory to
         // a different repository, or suppress discovery so the two
@@ -86,6 +95,47 @@ export const memoryProjectRoot = (cwd: string): string => {
     // Not a repository (or no git) — the directory itself is the key.
   }
   return start;
+};
+
+/** Only of a plain file: reading a named pipe would wait for ever, and this looks into every folder above. */
+const readText = (file: string): string | null => {
+  try {
+    return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf-8') : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The root of the repository `cwd` is in (of a linked worktree: the main one's)
+ * as git gives it, without starting git: Apple's `/usr/bin/git` took 0.4 s on a
+ * busy Mac (2026-12-25). Null: in no repository. Undefined: only git can tell (a bare
+ * repository, the inside of a git dir, a `.git` that is not in order).
+ * memory-dir.test.ts holds it to git's answer.
+ */
+export const repositoryRootByFiles = (cwd: string): string | null | undefined => {
+  const common = commonDirByFiles(cwd);
+  return common && path.dirname(common);
+};
+
+/** The git dir that all worktrees of that repository share, where its `config` is; null and undefined as above. */
+export const commonDirByFiles = (cwd: string): string | null | undefined => {
+  for (let dir = realPath(path.resolve(cwd)); ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    const isGitDir = (d: string) => fs.existsSync(path.join(d, 'objects')) && readText(path.join(d, 'HEAD')) !== null;
+    if (entry?.isDirectory()) return isGitDir(dotGit) ? dotGit : undefined;
+    if (entry) {
+      // A linked worktree or a submodule: a file that names its git dir.
+      const named = entry.isFile() ? /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readText(dotGit) ?? '') : null;
+      const gitDir = named && path.resolve(dir, named[1]);
+      const common = gitDir && readText(path.join(gitDir, 'commondir'));
+      const real = gitDir && realPath(common ? path.resolve(gitDir, common.trim()) : gitDir);
+      return real && readText(path.join(gitDir, 'HEAD')) !== null && isGitDir(real) ? real : undefined;
+    }
+    if (isGitDir(dir)) return undefined;
+    if (dir === path.dirname(dir)) return null;
+  }
 };
 
 /**
@@ -108,11 +158,11 @@ export const memorySlug = (root: string): string =>
   root.replace(/[^a-zA-Z0-9]/g, '-');
 
 /** The anchor account's memory directory for the project `cwd` belongs to. */
-export const anchorMemoryDir = (anchorDir: string, cwd: string): string =>
+export const anchorMemoryDir = (anchorDir: string, cwd: string, root = memoryProjectRoot(cwd)): string =>
   path.join(
     anchorDir,
     'projects',
-    memorySlug(memoryProjectRoot(cwd)),
+    memorySlug(root),
     'memory',
   );
 

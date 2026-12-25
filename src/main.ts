@@ -3150,14 +3150,15 @@ ipcMain.handle('get-session-statuses', async () => {
 
   // Scan active sessions that don't have status files yet + cleanup stale ones
   try {
-    const { activeMap, vscodeSessions } = await detectActiveSessions();
+    const { activeMap, vscodeSessions, incomplete, lookedAt } = await detectActiveSessions();
     if (isDebug) {
       console.log('[session-status] activeMap keys:', Array.from(activeMap.keys()));
       console.log('[session-status] status files:', Object.keys(obj));
     }
     // The status dir belongs to the installed app's hook; a test instance
     // neither deletes from it nor writes to it (scanned statuses stay in memory).
-    if (!INSTANCE_NAME) cleanupStaleStatuses(new Set(activeMap.keys()));
+    // The process list it used can be older than the look: shared for 2 s, or under way already.
+    if (!INSTANCE_NAME && !incomplete) cleanupStaleStatuses(new Set(activeMap.keys()), undefined, lookedAt - 20_000);
     const allSessions = readClaudeSessions(500); // hoisted out of loop
     // Merge VS Code sessions for status scanning
     const allKnown = [...allSessions, ...vscodeSessions];
@@ -3197,6 +3198,9 @@ ipcMain.handle('get-session-statuses', async () => {
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
   }
+  // All that took a while on a busy Mac; what a hook wrote meanwhile was shown
+  // already, and must not be put back to what it was before.
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
 
   const merged = withTermStatus(obj);
   // The pill sees what the dots see, the JSONL scan's statuses included.

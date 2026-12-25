@@ -183,4 +183,15 @@ describe('createLastAssistantReader', () => {
     expect(await reader.read(file)).toBe('from the pipeline');
     expect(asked).toEqual([file]);
   });
+
+  it('a pipeline without an answer keeps the last text, and is asked again', async () => {
+    const file = path.join(tmp, 'huge2.jsonl');
+    fs.writeFileSync(file, `${assistant('near')}\n`);
+    const answers = [null, `${assistant('from the pipeline')}\n`];
+    const reader = createLastAssistantReader({ pipeline: async () => answers.shift() ?? null });
+    expect(await reader.read(file)).toBe('near');
+    fs.appendFileSync(file, `${user('z'.repeat(9 * 1024 * 1024))}\n`);
+    expect(await reader.read(file)).toBe('near');
+    expect(await reader.read(file)).toBe('from the pipeline');
+  });
 });

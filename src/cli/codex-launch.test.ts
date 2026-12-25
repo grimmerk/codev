@@ -2,9 +2,9 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes } from './codex-launch';
+import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes, readGitRemotes } from './codex-launch';
 
 const tempDirs: string[] = [];
 const tmp = (): string => {
@@ -31,7 +31,8 @@ describe('gitRemotes', () => {
       ['aaa', 'https://github.com/someone/fork'],
       ['origin', 'git@github.com:acme/service.git'],
     ]);
-    expect(gitRemotes(d)).toEqual([
+    // The limit is not what this is about.
+    expect(gitRemotes(d, 30_000)).toEqual([
       'git@github.com:acme/service.git',
       'https://github.com/someone/fork',
     ]);
@@ -41,7 +42,7 @@ describe('gitRemotes', () => {
     const saved = process.env.GIT_DIR;
     process.env.GIT_DIR = path.join(other, '.git');
     try {
-      expect(gitRemotes(d)[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(d, 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (saved === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = saved;
@@ -51,13 +52,54 @@ describe('gitRemotes', () => {
     const savedC = process.env.GIT_CEILING_DIRECTORIES;
     process.env.GIT_CEILING_DIRECTORIES = d;
     try {
-      expect(gitRemotes(path.join(d, 'sub'))[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(path.join(d, 'sub'), 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (savedC === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
       else process.env.GIT_CEILING_DIRECTORIES = savedC;
     }
     expect(gitRemotes('')).toEqual([]);
   });
+
+  it('a git that does not answer, or fails inside a repository, is not "no remotes"', () => {
+    const bin = tmp();
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const inside = tmp();
+    fs.mkdirSync(path.join(inside, '.git', 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(inside, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(inside, '.git', 'config'), '');
+    const outside = tmp();
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    const answered = (dir: string, limitMs = 30_000) => readGitRemotes(dir, limitMs).answered;
+    try {
+      // A broken .git/config (128), missing developer tools (1).
+      for (const status of [128, 1]) {
+        fakeGit(`exit ${status}`);
+        expect([answered(inside), answered(outside)]).toEqual([false, true]);
+      }
+      fakeGit('exec /bin/sleep 20');
+      // Outside a repository git is not needed for the answer.
+      expect([answered(inside, 200), answered(outside, 200)]).toEqual([false, true]);
+      // The launch: what git said before, else a warning that a rule may be missed.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      expect(gitRemotes(inside, 200)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      fakeGit('[ "$4" = -v ] && echo "origin git@example.com:acme/shop.git (fetch)"; exit 0');
+      expect(gitRemotes(inside, 30_000)).toEqual(['git@example.com:acme/shop.git']);
+      fakeGit('exec /bin/sleep 20');
+      expect(gitRemotes(inside, 200)).toEqual(['git@example.com:acme/shop.git']);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // Another repository there now, or another address: what git said is not about it.
+      fs.writeFileSync(path.join(inside, '.git', 'config'), '[remote "origin"]\n\turl = git@example.com:someone/notes.git\n');
+      expect(gitRemotes(inside, 200)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+      fakeGit('exit 0');
+      expect(readGitRemotes(inside, 30_000)).toEqual({ urls: [], answered: true });
+    } finally {
+      process.env.PATH = saved;
+    }
+  }, 60_000);
 });
 
 describe('codexChoiceForLaunch', () => {
