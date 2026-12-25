@@ -1111,7 +1111,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
   if (cmd === 'mcp') {
     return fail(2, 'mcp is a stdio server: call runMcpMain');
   }
-  if (cmd === 'load') {
+  if (cmd === 'load' && !rest.includes('--help') && !rest.includes('-h')) {
     return fail(2, 'load runs asynchronously: call runLoadCli');
   }
   if (cmd === 'send' || cmd === 'threads' || cmd === 'scheduled') {
