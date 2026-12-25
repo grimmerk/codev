@@ -567,7 +567,8 @@ export const codevMcpSpec = (o: {
       ...(o.claudeNotes ? [`${CLAUDE_NOTES_VAR}=1`] : []),
       ...(o.footer ? [`${FOOTER_VAR}=1`] : []),
       ...(o.footer && o.storeEnv?.CODEV_INSTANCE ? [`CODEV_INSTANCE=${o.storeEnv.CODEV_INSTANCE}`] : []),
-      ...(o.footer && o.storeEnv?.CODEV_USAGE_DIR ? [`CODEV_USAGE_DIR=${o.storeEnv.CODEV_USAGE_DIR}`] : []),
+      // Whole: the server runs in each thread's own folder.
+      ...(o.footer && o.storeEnv?.CODEV_USAGE_DIR ? [`CODEV_USAGE_DIR=${path.resolve(o.storeEnv.CODEV_USAGE_DIR)}`] : []),
       ...words,
     ],
     approvedTools,
