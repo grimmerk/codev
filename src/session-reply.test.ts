@@ -8,6 +8,7 @@ import type { LiveSession } from './live-sessions';
 import {
   appleScriptText,
   bracketedPaste,
+  pasteParts,
   buildGhosttyEnterScript,
   buildGhosttyPasteScript,
   buildITerm2EnterScript,
@@ -63,6 +64,69 @@ describe('checkReplyText', () => {
     expect(checkReplyText('c1 \u009b201~')).toMatchObject({ ok: false });
     expect(checkReplyText('del\x7f')).toMatchObject({ ok: false });
     expect(checkReplyText('x'.repeat(20001))).toMatchObject({ ok: false });
+  });
+});
+
+describe('pasteParts', () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. "point ${i + 1}" fine`).join('\n');
+  const LOG = ['12:00 connect to db-1', '12:01 refused', '12:02 retry in 5 s', '12:07 refused', '12:12 gave up'].join('\n');
+
+  it('is one paste when nobody says where the text comes from', () => {
+    expect(pasteParts(list(15))).toEqual([list(15)]);
+    expect(pasteParts('')).toEqual([]);
+  });
+
+  it('keeps typed text below what Claude Code marks as pasted, and loses nothing', () => {
+    expect(pasteParts('one\ntwo', [])).toEqual(['one\ntwo']);
+    expect(pasteParts('one\ntwo\nthree', [])).toEqual(['one\ntwo\n', 'three']);
+    for (const text of [list(15), `\n\n\n${list(4)}\n\n`, '這一句話比較長。'.repeat(200), 'z '.repeat(700), '  if (a) {\n\trun();\n  }\n']) {
+      const parts = pasteParts(text, []);
+      expect(parts.join('')).toBe(text);
+      for (const part of parts) {
+        expect(part.split('\n').length - 1).toBeLessThanOrEqual(2);
+        expect(part.length).toBeLessThanOrEqual(400);
+      }
+    }
+  });
+
+  it('leaves what was pasted into the box in one paste, and takes the words around it apart', () => {
+    const text = `look at this:\n${LOG}\n${list(4)}`;
+    expect(pasteParts(text, [LOG])).toEqual(['look at this:\n', LOG, '\n1. "point 1" fine\n', '2. "point 2" fine\n3. "point 3" fine\n', '4. "point 4" fine']);
+    expect(pasteParts(`${LOG}\n\nand again\n${LOG}`, [LOG])).toEqual([LOG, '\n\n', 'and again\n', LOG]);
+  });
+
+  it('is one paste when a pasted block was changed: what is left of it looks typed', () => {
+    const cut = LOG.split('\n').slice(1).join('\n');
+    expect(pasteParts(`why?\n${cut}`, [LOG])).toEqual([`why?\n${cut}`]);
+    const inside = LOG.replace('refused', 'REFUSED');
+    expect(pasteParts(`${inside}\n${list(4)}`, [LOG])).toEqual([`${inside}\n${list(4)}`]);
+    // One copy as it was, and a piece of another.
+    expect(pasteParts(`${LOG}\n${cut}`, [LOG])).toEqual([`${LOG}\n${cut}`]);
+  });
+
+  it('forgets a block that is gone from the text', () => {
+    expect(pasteParts(list(4), [LOG])).toEqual(pasteParts(list(4), []));
+  });
+
+  it('takes the longer of two blocks first', () => {
+    const more = `${LOG}\n12:20 restarted\n12:21 ok`;
+    expect(pasteParts(`x\n${more}`, [LOG, more])).toEqual(['x\n', more]);
+  });
+
+  it('never cuts a character in half', () => {
+    const parts = pasteParts(`x${'😀'.repeat(500)}`, []);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+  });
+
+  it('is one paste for a text nobody typed', () => {
+    expect(pasteParts(list(300), [])).toEqual([list(300)]);
+  });
+
+  it('is one write for a terminal that takes bytes, and one command each for Ghostty', () => {
+    expect(bracketedPaste('a\nb\nc', [])).toBe('\x1b[200~a\nb\n\x1b[201~\x1b[200~c\x1b[201~');
+    const script = buildGhosttyPasteScript('ttys001', 'a\nb\nc', []);
+    expect(script).toContain('input text ("a" & (character id 10) & "b" & (character id 10)) to term\n          input text ("c") to term\n          return "pasted"');
   });
 });
 

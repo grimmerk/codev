@@ -30,19 +30,20 @@ const BUTTON = { width: 74, height: 24, gap: 4 };
 export const QuoteLayer: FC<{
   /** The scrolling list. */
   listRef: MutableRefObject<HTMLDivElement | null>;
-  onQuote: (text: string) => void;
+  /** `own`: the session said it itself; else others may have written it (a tool's output, a pasted message). */
+  onQuote: (text: string, own: boolean) => void;
   /** More was selected than can be quoted. */
   onTooLong: () => void;
 }> = ({ listRef, onQuote, onTooLong }) => {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const quoteRef = useRef<() => boolean>(() => false);
   quoteRef.current = () => {
-    const text = listRef.current ? selectedQuote(listRef.current, MAX_QUOTE_CHARS) : '';
-    if (text === '') return false;
-    if (text === null) onTooLong();
+    const quote = listRef.current ? selectedQuote(listRef.current, MAX_QUOTE_CHARS) : null;
+    if (!quote) return false;
+    if (quote === 'too long') onTooLong();
     else {
       setAt(null);
-      onQuote(text);
+      onQuote(quote.text, quote.own);
     }
     return true;
   };

@@ -173,12 +173,14 @@ export const PAGE_JS = `
   var PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
-    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, drawn: {}, open: {}, visit: 0 };
+    detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0 };
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
   // drafts: text typed and not sent, by session id. The box is one element for
   // every session, so leaving a session takes its text out of the box.
+  // pasted: sessions in whose box something long was pasted since the last
+  // reply. Claude Code marks such text, and a reply that holds it stays marked.
   // pending: a reply CodeV refused until confirmed: { id, text, confirm: 'busy' | 'resume', state }.
   // state is the confirmKey CodeV named; a 'busy' confirmation covers that state only.
   // Only the confirm button sends it again, unchanged, to the same session.
@@ -480,10 +482,13 @@ export const PAGE_JS = `
     state.busy = true; setReplyState();
     var note = $('replyNote'); note.dataset.kind = 'result'; note.textContent = 'Sending\\u2026';
     var body = { id: id, text: text };
+    // Nothing long was pasted: Claude gets it as the person's own words.
+    if (!state.pasted[id]) body.typed = true;
     if (confirm) body.confirm = confirm;
     if (confirm === 'busy') body.state = confirmState || '';
     return api('/api/reply', { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
       var d = r.data || {};
+      if (d.ok) delete state.pasted[id];
       if (id !== state.id) {
         // Sent after the person moved on: its kept draft is no longer one.
         if (d.ok && state.drafts[id] === text) delete state.drafts[id];
@@ -526,6 +531,11 @@ export const PAGE_JS = `
       if (state.pending && $('replyText').value !== state.pending.text) {
         clearPending(); $('replyNote').textContent = '';
       }
+    });
+    // Kept until a reply is sent: undo brings a deleted paste back.
+    $('replyText').addEventListener('paste', function (e) {
+      var t = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+      if (t.length > 400 || t.split('\\n').length > 3) state.pasted[state.id] = true;
     });
     $('replyForm').addEventListener('submit', function (e) {
       e.preventDefault();

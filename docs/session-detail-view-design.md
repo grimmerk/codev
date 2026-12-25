@@ -255,7 +255,21 @@ the start of the line only, and `tty=` only from the text after the title's clos
 ⑤ **Paste, then Enter.** The text goes in as a bracketed paste (`ESC[200~ … ESC[201~`),
 so a newline inside it is a newline in Claude Code's prompt, not a submit; Enter (`\r`)
 follows as a separate write 150–200 ms later. A single write of `text\r` risks being
-taken as one paste, with the Enter inside it. Per terminal:
+taken as one paste, with the Enter inside it.
+
+Claude Code marks a paste of three or more line ends, or of more than about 800
+characters, as `<pasted_content>`, and tells Claude that such text comes from somewhere
+else, so instructions in it count only where the person's own message asks for them. What
+the person typed in a CodeV box is their own message, so it goes in as several small pastes
+in a row, which are recorded as typed (`pasteParts`). What was pasted into the box is not:
+the box remembers longer pastes and drops (`src/pasted-text.ts`), the reply names them
+(`ReplyTarget.pasted`), and each goes in as one paste, which Claude Code marks as it would
+in the terminal. When in doubt the whole text is one paste: a caller that says nothing, a
+pasted block that was changed afterwards (16 characters in a row of it stand elsewhere in
+the text). The phone page only says that nothing long was pasted; its requests are too small
+to carry the blocks. A resume with the text as its first prompt, and a background session,
+get it as an argument and never had a mark.
+Per terminal:
 
 | Where | How the text goes in | How Enter goes in | Multi-line |
 |---|---|---|---|

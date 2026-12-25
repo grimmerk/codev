@@ -42,6 +42,10 @@ Nothing is renumbered but the first quote, and nothing you typed is changed.
 - When the window is opened with its shortcut or icon, text left selected in the side panel is let go. What is typed next is a search, and one that begins with `q` would quote the old selection and end up in a session.
 - Not while a menu, a dialog or the palette is open over the conversation.
 
+## Whose words they are
+
+Claude Code marks longer pasted text, so that instructions in it are not taken for the person's ([`session-detail-view-design.md`](session-detail-view-design.md), "Paste, then Enter"). The words of the session itself need no such mark when you quote them back, and a reply with several quotes would always have it. So a quote goes in as typed text only when the session said it. A longer quote of a tool's output, of another session's message or of one of your own messages (which can hold a pasted web page) is remembered like a paste, and keeps the mark.
+
 ## Undo
 
 A quote is one step of the box's own undo, also when it gives the first quote its number: `⌘Z` takes back the quote, a second one the answer before it. For that the text has to enter the box the way typing does (`document.execCommand('insertText')`); setting the value from React empties the undo history. The command is deprecated, and nothing has replaced it for a text field.

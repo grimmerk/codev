@@ -30,6 +30,12 @@ export interface RemoteReplyTarget {
   /** The running process, when the `ps` join found one. */
   pid?: number;
   tty?: string | null;
+  /**
+   * The page says that nothing long was pasted into its box, so the text is
+   * the person's own words (`ReplyTarget.pasted`). A page from before says
+   * nothing: Claude Code then marks a long text as pasted.
+   */
+  typed?: boolean;
 }
 
 /** What the person confirmed with the page's second tap. */
@@ -62,6 +68,7 @@ export const toReplyTarget = (
   confirmBusy: typeof confirm.busy === 'string' && confirm.busy ? confirm.busy : undefined,
   resumeIfNotRunning: confirm.resume === true,
   confirmCommands: true,
+  ...(target.typed ? { pasted: [] } : {}),
 });
 
 export const deliverRemoteReply = (

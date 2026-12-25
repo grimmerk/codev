@@ -31,6 +31,7 @@ import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
 import { OpenQuestions } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
+import { pastedText, rememberPastes } from './pasted-text';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, goToAnswer, MAX_QUOTE_CHARS, QUOTING_BOX } from './quote-reply/reply-box';
@@ -195,7 +196,7 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
         }}
       >
         <span style={{ width: '10px', flexShrink: 0, margin: '4px 0' }}>•</span>
-        <div data-quote-text style={{ minWidth: 0 }}>
+        <div data-quote-text="session" style={{ minWidth: 0 }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -225,9 +226,9 @@ const Message: FC<{ item: Extract<TranscriptItem, { kind: 'user' | 'assistant' }
       </div>
       {isUser ? (
         // A user's prompt is shown as typed: markdown in it is usually not meant as formatting.
-        <div data-quote-text style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
+        <div data-quote-text="user" style={{ whiteSpace: 'pre-wrap' }}>{cutLong ? cutPrompt(item.text) : item.text}</div>
       ) : (
-        <div data-quote-text>
+        <div data-quote-text="session">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {item.text}
           </ReactMarkdown>
@@ -1229,7 +1230,11 @@ export const SessionConversation: FC<{
         {loadState === 'ready' && !target.expired && (
           <QuoteLayer
             listRef={listRef}
-            onQuote={(text) => quote([text])}
+            onQuote={(text, own) => {
+              // What others wrote keeps Claude Code's mark, as if it were pasted.
+              if (!own) pastedText.add(target.sessionId, text);
+              quote([text]);
+            }}
             onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
           />
         )}
@@ -1267,6 +1272,7 @@ export const SessionConversation: FC<{
           <textarea
             ref={replyRef}
             value={reply}
+            {...rememberPastes(target.sessionId)}
             onFocus={() => panelRef.current?.onEngaged()}
             disabled={target.expired}
             title={target.expired ? EXPIRED_HINT : undefined}

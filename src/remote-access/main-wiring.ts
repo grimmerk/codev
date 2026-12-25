@@ -187,7 +187,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   };
 };
 
-const reply = async (id: string, text: string, confirm: RemoteReplyConfirm) => {
+const reply = async (id: string, text: string, confirm: RemoteReplyConfirm, typed: boolean) => {
   const { known, proc } = await locate(id);
   return deliverRemoteReply(
     {
@@ -196,6 +196,7 @@ const reply = async (id: string, text: string, confirm: RemoteReplyConfirm) => {
       accountLabel: known?.accountLabel ?? proc?.accountLabel,
       pid: proc?.pid,
       tty: proc?.tty,
+      typed,
     },
     text,
     confirm,
