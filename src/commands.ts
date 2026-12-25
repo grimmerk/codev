@@ -88,6 +88,7 @@ export interface CommandActions {
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
   showWaiting: () => void;
+  decide: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -293,6 +294,13 @@ export const COMMANDS: CommandDef[] = [
     description: 'The sessions that ask you something, with the question, of every account',
     keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
     run: ({ actions }) => actions.showWaiting(),
+  },
+  {
+    id: 'sessions.decide',
+    title: 'Answer the open questions one at a time',
+    description: 'Each session that waits for you as a card: read, answer, and the next one comes',
+    keywords: ['decide', 'decisions', 'waiting', 'questions', 'answer', 'cards', 'inbox', 'triage'],
+    run: ({ actions }) => actions.decide(),
   },
   {
     id: 'session.details',
