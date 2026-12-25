@@ -144,7 +144,7 @@ describe('codev session now', () => {
     const read: string[] = [];
     const recent = () => ({ found: ['one', 'bg', 'gone'].map((sessionId) => ({ sessionId, account: 'home', file: `/t/${sessionId}.jsonl` })), unread: [] as string[] });
     const items = [
-      { kind: 'question', text: 'Now?', since: iso(NOW - HOUR), session: row('one') },
+      { kind: 'question', text: 'Now?', since: iso(NOW - HOUR), session: row('one'), detail: { form: 'question', recap: true } },
       { kind: 'question', text: 'And here?', since: iso(NOW - HOUR), session: row('bg', { live: false, background: true }) },
     ];
     const { json } = await run([], {
@@ -156,6 +156,7 @@ describe('codev session now', () => {
       },
     }, { waiting: { items, warnings: [] } });
     expect(ids(json.sessions.waiting).sort()).toEqual(['bg', 'one']);
+    expect(json.sessions.waiting.map((s: { asks: { recap?: true } }) => s.asks.recap)).toEqual([true, undefined]);
     expect(ids(json.sessions.ended)).toEqual(['gone']);
     expect(read.sort()).toEqual(['/t/bg.jsonl', '/t/gone.jsonl', '/t/one.jsonl']);
     expect(json.warnings).toEqual([]);
