@@ -12,8 +12,12 @@ import {
   isSafeLaunchPath,
   loadLastAssistantResponses,
   loadSessionEnrichment,
+  locateSessionTranscript,
   refreshSessionPreview,
 } from '../../claude-session-utility';
+import { readEngine } from '../../cli/read-engine';
+import { coldTokens } from '../../cli/reply-engine';
+import { isLiveTranscript } from '../../cli/session-identity';
 import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
 import { loadProjectBranches } from '../project-branches';
@@ -42,7 +46,11 @@ export const registerSessionExtrasIpc = (): void => {
     ipcMain.handle(channel, async (_event, target: unknown, text: unknown) => {
       const t = replyTargetOf(target);
       if (!t) return { ok: false, via: 'error', message: 'No session.' };
-      return act(t, typeof text === 'string' ? text : '');
+      const result = await act(t, typeof text === 'string' ? text : '');
+      if (channel !== 'preview-reply') return result;
+      const loc = locateSessionTranscript(t.sessionId, t.project ?? '', t.accountLabel);
+      const cold = isLiveTranscript(loc) ? coldTokens(readEngine(loc.path), Date.now()) : null;
+      return cold === null ? result : { ...result, coldTokens: cold };
     });
   }
 

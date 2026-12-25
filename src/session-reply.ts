@@ -89,6 +89,8 @@ export interface ReplyTarget {
 
 export interface ReplyResult {
   ok: boolean;
+  /** Of a preview: the context tokens the model reads anew, since the prompt cache is over. */
+  coldTokens?: number;
   /**
    * Where it went: `codev-pty`, `iterm2`, `ghostty`, `terminal`, `cmux`, `rex`,
    * `resume:<terminal>`, `background-resume` (a background session with no
