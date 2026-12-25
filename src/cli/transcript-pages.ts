@@ -25,6 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { engineOf, ReplyEngine } from './reply-engine';
 import { AskedQuestion, FileChange, mayHavePieces, piecesOfRecord, timeOfRecord } from './transcript-record';
 
 export type TranscriptItem =
@@ -106,8 +107,8 @@ export interface TranscriptPage {
   end: number;
   /** Nothing earlier is left. */
   atStart: boolean;
-  /** The model of the newest reply read, when one was. */
-  model?: string;
+  /** What wrote the newest reply read, when one was. */
+  engine?: ReplyEngine;
 }
 
 export interface TranscriptTail {
@@ -119,8 +120,8 @@ export interface TranscriptTail {
   reset: boolean;
   /** More than `maxGap` was appended: nothing was read; ask for the last page. */
   gap?: true;
-  /** The model of the newest reply read, when one was. */
-  model?: string;
+  /** What wrote the newest reply read, when one was. */
+  engine?: ReplyEngine;
 }
 
 /** Longer lines are not parsed (see rule 3). */
@@ -292,11 +293,8 @@ export const itemsFromRecord = (
         break;
     }
   });
-  const model = r.type === 'assistant' && !r.isSidechain ? r.message?.model : undefined;
-  // `<synthetic>`: a message Claude Code wrote itself (an API error).
-  return typeof model === 'string' && model && !model.startsWith('<')
-    ? { items, results, model }
-    : { items, results };
+  const engine = engineOf(r);
+  return engine ? { items, results, engine } : { items, results };
 };
 
 /**
@@ -536,7 +534,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
     let count = 0;
     let oldest = end;
     let sawPrompt = false;
-    let model: string | undefined;
+    let engine: ReplyEngine | undefined;
     const start = scanBackwardFrom(
       fd,
       end,
@@ -549,7 +547,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
           // A message sent while the turn ran is inside it, not its start.
           if (got.items.some((i) => i.kind === 'user' && !i.midTurn)) sawPrompt = true;
         }
-        if (!model) model = got.model;
+        if (!engine) engine = got.engine;
         // Read backwards, so a later read of the same call never overwrites.
         for (const [id, res] of Object.entries(got.results)) {
           if (!(id in results)) results[id] = res;
@@ -562,7 +560,7 @@ export const readTranscriptPage = (file: string, opts: PageOptions = {}): Transc
     const items = groups.reverse().flat();
     const from = Math.min(start, oldest);
     const page: TranscriptPage = { items, results, start: from, end, atStart: from === 0 };
-    return model ? { ...page, model } : page;
+    return engine ? { ...page, engine } : page;
   } finally {
     fs.closeSync(fd);
   }
@@ -586,7 +584,7 @@ export const readTranscriptTail = (
     if (size - after > maxGap) return { items: [], results: {}, end: after, reset: true, gap: true };
     const items: TranscriptItem[] = [];
     const results: Record<string, ToolResultInfo> = {};
-    let model: string | undefined;
+    let engine: ReplyEngine | undefined;
     const end = scanForwardFrom(
       fd,
       after,
@@ -595,11 +593,11 @@ export const readTranscriptTail = (
         const got = itemsFromLine(line, lineStart, length, clipped);
         items.push(...got.items);
         Object.assign(results, got.results);
-        model = got.model ?? model;
+        engine = got.engine ?? engine;
       },
       chunkBytes,
     );
-    return { items, results, end, reset: false, ...(model ? { model } : {}) };
+    return { items, results, end, reset: false, ...(engine ? { engine } : {}) };
   } finally {
     fs.closeSync(fd);
   }
