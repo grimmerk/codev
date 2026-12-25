@@ -40,6 +40,7 @@ import * as manager from './account-manager';
 import { getCodexAccounts, resolveCodexHome } from './codex-accounts';
 import { CLAUDE_NOTES_VAR, claudeNotesFor } from './codex-claude-notes';
 import { codexChoiceForLaunch, codexHomeForLaunch } from './codex-launch';
+import { createUsageKeeper, FOOTER_VAR, FooterState } from './codex-footer';
 import { homeHasCodevMcp } from './codex-mcp-config';
 import { connectCodexRpc, resolveControlSocket } from './codex-rpc';
 import { isCodexCommand, runCodexSessionCli } from './codex-session-cli';
@@ -77,7 +78,10 @@ import {
   pidAlive,
   runScheduledCli,
   ScheduledSend,
+  writeJsonAtomic,
 } from './scheduled-send';
+import { memorySlug } from './memory-dir';
+import { usageDir } from './usage-reading';
 import {
   describeLoopReason,
   isOldLoop,
@@ -2244,6 +2248,26 @@ const claudeNotesHere = (log: (line: string) => void): string | null => {
   return notes.file.startsWith(home) ? `~/${notes.file.slice(home.length)}` : notes.file;
 };
 
+/** Keeps the account's limits that come with each footer, where `usage-reading.ts` reads them. */
+const footerUsage = (): ((state: FooterState) => void) => {
+  const home = process.env.CODEV_CODEX_HOME;
+  if (!home) return () => undefined;
+  const configDir = resolveCodexHome(home);
+  const file = path.join(usageDir(process.env, os.homedir()), `codex${memorySlug(configDir)}.json`);
+  return createUsageKeeper({
+    configDir,
+    read: () => {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf-8'));
+      } catch {
+        return null;
+      }
+    },
+    write: (usage) => writeJsonAtomic(file, usage),
+    now: Date.now,
+  });
+};
+
 /**
  * `codev session mcp`: serve MCP on stdin/stdout until Codex closes stdin.
  * stdout carries protocol messages only; diagnostics go to stderr, which
@@ -2292,6 +2316,7 @@ export const runMcpMain = async (): Promise<number> => {
     cwd: () => process.cwd(),
     env: process.env,
     ...(process.env[CLAUDE_NOTES_VAR] === '1' ? { claudeNotes: () => claudeNotesHere(log) } : {}),
+    ...(process.env[FOOTER_VAR] === '1' ? { footer: footerUsage() } : {}),
     log,
   };
   await serveLines(process.stdin, (l) => process.stdout.write(l + '\n'), deps);

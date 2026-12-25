@@ -232,6 +232,8 @@ describe('codevMcpSpec', () => {
     ]);
     const on = ok(installCodexMcp('', spec!));
     expect(codexMcpStatus(on)).toMatchObject({ claudeNotes: true, servesHome: '/Users/me/.codex' });
+    const footer = ok(installCodexMcp(on, codevMcpSpec({ ...at, footer: true })!));
+    expect(codexMcpStatus(footer)).toMatchObject({ claudeNotes: false, footer: true });
     // Installed again without it: off.
     expect(codexMcpStatus(ok(installCodexMcp(on, codevMcpSpec(at)!))).claudeNotes).toBe(false);
   });
