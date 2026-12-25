@@ -97,7 +97,8 @@ describe('useSessionRoom', () => {
     expect(await gapAfter(['a idle 2'])).toBeLessThan(ROOM_GAP_MS + 1000);
     page.focus = false;
     await set({ stops: ['a idle 3'] });
-    await wait(1000);
+    await wait(3000); // the last look was long ago: this one comes at once
+    expect(Date.now() - looks[looks.length - 1]).toBeLessThan(3000);
     const behind = await gapAfter(['a idle 4']);
     expect(behind).toBeGreaterThanOrEqual(ROW_GAP_MS - 1000);
   });
