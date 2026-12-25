@@ -4,6 +4,7 @@
  * needs 20 ms) stops healthy programs when 200 others want the ten cores, and
  * what they would have said is then missing.
  */
+import { exec } from 'child_process';
 import * as os from 'os';
 
 /** A program that hangs must still be given up on. */
@@ -12,3 +13,21 @@ const MOST = 8;
 /** `ms` on a Mac with nothing to do; more by as many times as there is more to run than cores. */
 export const patience = (ms: number, load = os.loadavg()[0], cores = os.cpus().length): number =>
   Math.round(ms * Math.min(MOST, Math.max(1, load / Math.max(1, cores))));
+
+/**
+ * What a program said: its output, '' for one that ended with an error status
+ * (grep finds nothing, git is in no repository), and null when it gave no
+ * answer at all: stopped at the time limit, killed, never started, or cut off
+ * at the buffer's size. Null is not "nothing found": keep what was known.
+ */
+export const answerOf = (error: unknown, stdout: unknown): string | null => {
+  if (!error) return typeof stdout === 'string' ? stdout : '';
+  const { killed, signal, code } = error as { killed?: unknown; signal?: unknown; code?: unknown };
+  return !killed && !signal && typeof code === 'number' ? '' : null;
+};
+
+/** A shell line's answer, waited for with patience. */
+export const shellAnswer = (line: string, ms: number, maxBuffer = 1024 * 1024): Promise<string | null> =>
+  new Promise((resolve) => {
+    exec(line, { encoding: 'utf-8', timeout: patience(ms), maxBuffer }, (error, stdout) => resolve(answerOf(error, stdout)));
+  });

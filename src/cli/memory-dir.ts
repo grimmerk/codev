@@ -29,6 +29,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { patience } from './patience';
+
 /** `fs.realpathSync`, falling back to the path itself when it does not exist. */
 const realPath = (p: string): string => {
   try {
@@ -58,7 +60,7 @@ const envWithoutGitDiscovery = (): NodeJS.ProcessEnv => {
 };
 
 /** The directory Claude Code keys this project's auto-memory on. */
-export const memoryProjectRoot = (cwd: string): string => {
+export const memoryProjectRoot = (cwd: string, limitMs = patience(3000)): string => {
   // Physical, not logical. Claude Code keys on `process.cwd()`, which resolves
   // symlinks, so a directory reached through one has to resolve the same way
   // here: measured 2026-09-19, a session whose shell sat in `/tmp` (a symlink
@@ -72,7 +74,7 @@ export const memoryProjectRoot = (cwd: string): string => {
       ['-C', start, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
       {
         encoding: 'utf-8',
-        timeout: 3000,
+        timeout: limitMs,
         stdio: ['ignore', 'pipe', 'ignore'],
         // A launching shell that exports any of these would key the memory to
         // a different repository, or suppress discovery so the two
@@ -83,8 +85,11 @@ export const memoryProjectRoot = (cwd: string): string => {
     // `.../repo/.git` → `.../repo`. A linked worktree reports the MAIN
     // repository's git dir, which is exactly why worktrees share memory.
     if (out) return path.dirname(out);
-  } catch {
-    // Not a repository (or no git) — the directory itself is the key.
+  } catch (e) {
+    // An exit status: not a repository, the directory itself is the key. No
+    // answer in time is not that: a session in a subfolder or a worktree would
+    // write its memory where nobody looks for it.
+    if (typeof (e as { status?: unknown }).status !== 'number') return repositoryRootByFiles(start) ?? start;
   }
   return start;
 };

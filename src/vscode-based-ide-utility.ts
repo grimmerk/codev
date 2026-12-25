@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { exec } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
+import { shellAnswer } from './cli/patience';
 import { IDEMode } from './ide-enum';
 import {
   VSCodeBasedEntry,
@@ -402,20 +403,15 @@ export const detectActiveIDEProjects = async (): Promise<Set<string>> => {
     return cachedActiveIDEFolders;
   }
   const processName = currentIDEMode === IDEMode.Cursor ? 'Cursor' : 'Code';
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000 }, (err, stdout) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const script = `tell application "System Events"
   if exists (process "${processName}") then
     return name of every window of process "${processName}"
   end if
 end tell`;
 
-  const output = await execPromise(`osascript -e '${script.replace(/'/g, "'\\''")}'`);
+  const output = await shellAnswer(`osascript -e '${script.replace(/'/g, "'\\''")}'`, 3000);
+  // No answer is not "no window is open".
+  if (output === null) return cachedActiveIDEFolders ?? new Set();
   if (!output.trim()) return new Set();
 
   const folderNames = new Set<string>();

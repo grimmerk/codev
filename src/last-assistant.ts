@@ -22,6 +22,8 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 
+import { answerOf, patience } from './cli/patience';
+
 export const ASSISTANT_MARKER = '"type":"assistant"';
 /** How many lines from the end `tail -n` looked at. */
 export const TAIL_LINES = 100;
@@ -101,14 +103,14 @@ export const findLastAssistantLine = (
   }
 };
 
-/** The old pipeline, for the cases `findLastAssistantLine` hands back. */
-const viaPipeline = (file: string): Promise<string> =>
+/** The old pipeline, for the cases `findLastAssistantLine` hands back. Null: no answer in time. */
+const viaPipeline = (file: string): Promise<string | null> =>
   new Promise((resolve) => {
     execFile(
       '/bin/sh',
       ['-c', `tail -n ${TAIL_LINES} "$1" | grep '${ASSISTANT_MARKER}' | tail -1`, 'sh', file],
-      { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 },
-      (err, stdout) => resolve(err ? '' : stdout || ''),
+      { encoding: 'utf-8', timeout: patience(5000), maxBuffer: 10 * 1024 * 1024 },
+      (err, stdout) => resolve(answerOf(err, stdout)),
     );
   });
 
@@ -124,7 +126,7 @@ interface Entry {
  * file, no assistant line, no text in it), as the pipeline gave.
  */
 export const createLastAssistantReader = (
-  deps: { pipeline?: (file: string) => Promise<string> } = {},
+  deps: { pipeline?: (file: string) => Promise<string | null> } = {},
 ) => {
   const entries = new Map<string, Entry>();
   const pipeline = deps.pipeline ?? viaPipeline;
@@ -145,7 +147,12 @@ export const createLastAssistantReader = (
       } catch {
         return '';
       }
-      if (line === 'fallback') line = (await pipeline(file)).trim() || null;
+      if (line === 'fallback') {
+        const found = await pipeline(file);
+        // Not kept: '' would stand for this file until it changes again.
+        if (found === null) return kept?.text ?? '';
+        line = found.trim() || null;
+      }
       const text = line ? assistantTextOf(line) : '';
       entries.set(file, { size: st.size, mtimeMs: st.mtimeMs, text });
       return text;

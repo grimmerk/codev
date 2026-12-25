@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { codexChoiceForLaunch, codexEnvPrefix, gitRemotes, readGitRemotes } from './codex-launch';
 
@@ -77,6 +77,16 @@ describe('gitRemotes', () => {
       }
       fakeGit('exec /bin/sleep 20');
       expect([answered(inside, 200), answered(outside, 200)]).toEqual([false, false]);
+      // The launch: what git said before, else a warning that a rule may be missed.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      expect(gitRemotes(inside, 200)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      fakeGit('[ "$4" = -v ] && echo "origin git@example.com:acme/shop.git (fetch)"; exit 0');
+      expect(gitRemotes(inside, 30_000)).toEqual(['git@example.com:acme/shop.git']);
+      fakeGit('exec /bin/sleep 20');
+      expect(gitRemotes(inside, 200)).toEqual(['git@example.com:acme/shop.git']);
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
       fakeGit('exit 0');
       expect(readGitRemotes(inside, 30_000)).toEqual({ urls: [], answered: true });
     } finally {

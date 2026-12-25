@@ -14,7 +14,6 @@
  * - `/clear` likewise registers a new id that history does not know yet.
  */
 import * as fs from 'fs';
-import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -45,6 +44,22 @@ const hoisted = vi.hoisted(() => {
     alive: new Set<number>(),
     starts: new Map<number, string>(),
     psFails: false,
+    // The look breaks off half way, and `head`/`tail` get no answer.
+    lookBreaks: false,
+    shellSilent: false,
+    /** Every shell line of the look. */
+    lines: [] as string[],
+  };
+});
+
+vi.mock('./cli/patience', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cli/patience')>();
+  return {
+    ...actual,
+    shellAnswer: (line: string, ms: number, max?: number) => {
+      hoisted.lines.push(line);
+      return hoisted.shellSilent ? Promise.resolve(null) : actual.shellAnswer(line, ms, max);
+    },
   };
 });
 
@@ -53,6 +68,7 @@ vi.mock('./cli/session-self', async (importOriginal) => {
   return {
     ...actual,
     readProcessesAsync: async (pids: number[]) => {
+      if (hoisted.lookBreaks) throw new Error('broke off');
       if (hoisted.psFails) return { processes: new Map(), failed: true };
       const processes = new Map(
         pids
@@ -218,6 +234,9 @@ beforeEach(() => {
   hoisted.alive = alive;
   hoisted.starts.clear();
   hoisted.psFails = false;
+  hoisted.lookBreaks = false;
+  hoisted.shellSilent = false;
+  hoisted.lines = [];
   vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
     if (alive.has(pid)) return true;
     throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
@@ -456,13 +475,6 @@ describe('detectActiveSessions — a running session history does not list (#149
   it('the row from a registration reads no whole-file count; a VS Code row still does', async () => {
     // Every background session takes this path on every detection, and the
     // row's count is promptCount, so the `grep -c` was discarded work.
-    const childProcess = createRequire(__filename)('child_process');
-    const realExec = childProcess.exec;
-    const cmds: string[] = [];
-    vi.spyOn(childProcess, 'exec').mockImplementation(((cmd: string, ...rest: unknown[]) => {
-      cmds.push(cmd);
-      return realExec(cmd, ...rest);
-    }) as never);
     addHistory(historyLine(PARENT, 'the parent', T0));
     writeBranchChild('copied (Branch)');
     register(PID_A, CHILD);
@@ -474,8 +486,43 @@ describe('detectActiveSessions — a running session history does not list (#149
     const vs = vscodeSessions.find((s) => s.sessionId === VSCODE);
     expect(child).toMatchObject({ firstUserMessage: 'first prompt of the parent', messageCount: 0 });
     expect(vs).toMatchObject({ firstUserMessage: 'one', messageCount: 2 });
-    const counts = cmds.filter((c) => c.startsWith('grep -c'));
+    const counts = hoisted.lines.filter((c) => c.startsWith('grep -c'));
     expect(counts.some((c) => c.includes(`${VSCODE}.jsonl`))).toBe(true);
     expect(counts.some((c) => c.includes(`${CHILD}.jsonl`))).toBe(false);
+  });
+});
+
+describe('no answer is not "nothing runs"', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  it('a look that breaks off keeps the last whole one, less the processes that have ended', async () => {
+    addHistory(historyLine(PARENT, 'a prompt', T0), historyLine(OTHER, 'another', T0));
+    register(PID_A, PARENT);
+    register(PID_B, OTHER);
+    expect([...(await detect()).activeMap.keys()].sort()).toEqual([PARENT, OTHER].sort());
+
+    hoisted.lookBreaks = true;
+    alive.delete(PID_B);
+    const again = await detect();
+    expect([...again.activeMap]).toEqual([[PARENT, PID_A]]);
+    expect(again.incomplete).toBeUndefined();
+
+    // The next whole look counts again.
+    hoisted.lookBreaks = false;
+    alive.delete(PID_A);
+    expect((await detect()).activeMap.size).toBe(0);
+  });
+
+  it('a running session that history does not list keeps its text while the transcript cannot be read', async () => {
+    writeBranchChild('second prompt of the parent (Branch)');
+    register(PID_A, CHILD);
+    const before = (await detect()).vscodeSessions;
+    expect(before[0].firstUserMessage).toBe('first prompt of the parent');
+
+    hoisted.shellSilent = true;
+    expect((await detect()).vscodeSessions).toEqual(before);
   });
 });

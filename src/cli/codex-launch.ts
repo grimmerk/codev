@@ -66,8 +66,20 @@ export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: s
   return { urls: [...new Set(urls)], answered };
 }
 
-/** The remotes alone: empty also when git did not answer. */
-export const gitRemotes = (dir: string): string[] => readGitRemotes(dir).urls;
+const lastRemotes = new Map<string, string[]>();
+
+/**
+ * The remotes alone. A git that does not answer gives the ones it gave before;
+ * without any, an owner rule may be missed, and that is said on stderr.
+ */
+export const gitRemotes = (dir: string, limitMs?: number): string[] => {
+  const { urls, answered } = readGitRemotes(dir, limitMs);
+  if (answered) lastRemotes.set(dir, urls);
+  else if (!lastRemotes.has(dir)) {
+    console.warn(`git did not say whose repository ${dir} is, so a rule for its owner may not have been applied`);
+  }
+  return answered ? urls : lastRemotes.get(dir) ?? urls;
+};
 
 /**
  * The choice for a launch of `claudeLabel` in `projectPath`. Reads the

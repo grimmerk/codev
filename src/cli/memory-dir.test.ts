@@ -70,6 +70,20 @@ describe('memoryProjectRoot', () => {
   it('falls back to the directory itself outside a repository', () => {
     expect(memoryProjectRoot(plain)).toBe(plain);
   });
+
+  it('a git that does not answer is not "outside a repository"', () => {
+    const bin = path.join(base, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec /bin/sleep 20\n', { mode: 0o755 });
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      // The memory of a session in a subfolder or a worktree stays the repository's.
+      expect([subdir, worktree, plain].map((d) => memoryProjectRoot(d, 200))).toEqual([repo, repo, plain]);
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
 });
 
 describe('repositoryRootByFiles: what git says, without git', () => {

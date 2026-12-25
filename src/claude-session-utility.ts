@@ -140,6 +140,7 @@ import type { DrivenTerminal } from './terminals/driven-terminal';
 import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume';
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
+import { shellAnswer } from './cli/patience';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
 import { loopLaunch, MemberLoop, stoppedLoopOf } from './member-loops';
@@ -173,6 +174,8 @@ export interface ActiveSessionResult {
   // (never in history), and CLI sessions with no prompt there yet (#149).
   vscodeSessions: ClaudeSession[];
   entrypoints: Map<string, string>;    // sessionId -> entrypoint ('cli', 'claude-vscode')
+  /** The look failed and nothing older was known: a session missing here may well run. */
+  incomplete?: true;
 }
 
 // Cache for parsed sessions to avoid re-reading history.jsonl on every keystroke
@@ -203,6 +206,8 @@ let cachedVSCodeSessions: ClaudeSession[] | null = null;
 let cachedEntrypoints: Map<string, string> | null = null;
 let activeCacheTimestamp = 0;
 const ACTIVE_CACHE_TTL_MS = 5000;
+/** The last look that saw everything; `invalidateSessionCache` does not clear it. */
+let lastGoodActive: (ActiveSessionResult & { guessed: Set<number> }) | null = null;
 
 // The history files as last read: a window open folds in only the lines
 // appended since (session-identity.ts), not every account's whole file.
@@ -653,6 +658,9 @@ export const isTranscriptOnlyEntrypoint = (entrypoint?: string): entrypoint is s
 export const entrypointIn = (text: string): string | undefined =>
   /"entrypoint":\s*"([^"]+)"/.exec(text)?.[1];
 
+/** What each transcript said last time: shown while a read of it gets no answer. */
+const lastTranscriptInfo = new Map<string, Awaited<ReturnType<typeof readVSCodeSessionFromJSONL>>>();
+
 /**
  * Read VS Code / Claude Desktop session info using head/tail (async, parallel).
  * Single tail read extracts both last user prompt AND last assistant message,
@@ -661,7 +669,7 @@ export const entrypointIn = (text: string): string | undefined =>
 const readVSCodeSessionFromJSONL = async (
   sessionId: string,
   cwdOrJsonlPath: string,
-  execPromise: (cmd: string) => Promise<string>,
+  execPromise: (cmd: string) => Promise<string | null>,
   isJsonlPath = false,
   projectsDir = getProjectsDir(),
   // `messageCount` costs a whole-file `grep -c`; a caller that does not use
@@ -700,13 +708,18 @@ const readVSCodeSessionFromJSONL = async (
       : Promise.resolve(''),
   ]);
 
-  const headLines = headOutput.split('\n').filter(Boolean);
-  const tailLines = tailOutput.split('\n').filter(Boolean);
+  // No answer from one of them is not an empty transcript: the row would lose
+  // its text, and with a time of 0 its place in the list.
+  const answered = headOutput !== null && tailOutput !== null && countOutput !== null;
+  const known = lastTranscriptInfo.get(jsonlPath);
+  if (!answered && known) return known;
+  const headLines = (headOutput ?? '').split('\n').filter(Boolean);
+  const tailLines = (tailOutput ?? '').split('\n').filter(Boolean);
 
   result.firstUserMessage = parseUserMessageFromLines(headLines);
   result.lastUserMessage = parseUserMessageFromLines(tailLines, true);
   result.lastAssistantMessage = parseAssistantMessageFromLines(tailLines);
-  result.messageCount = parseInt(countOutput.trim(), 10) || 0;
+  result.messageCount = parseInt((countOutput ?? '').trim(), 10) || 0;
 
   // Extract actual cwd from JSONL entries (head lines have it in user/assistant messages)
   for (const line of headLines) {
@@ -729,6 +742,7 @@ const readVSCodeSessionFromJSONL = async (
       }
     } catch {}
   }
+  if (answered) lastTranscriptInfo.set(jsonlPath, result);
   return result;
 };
 
@@ -765,13 +779,7 @@ export const scanClosedVSCodeSessions = async (
     return cachedClosedVSCode.filter(s => !activeSessionIds.has(s.sessionId));
   }
 
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+  const execPromise = (cmd: string) => shellAnswer(cmd, 5000);
 
   const claudeDir = path.join(os.homedir(), '.claude', 'projects');
   if (!fs.existsSync(claudeDir)) return [];
@@ -827,7 +835,8 @@ export const scanClosedVSCodeSessions = async (
   }
   await runInBatches(unsniffed, 25, async ({ sessionId, jsonlPath }) => {
     const found = await execPromise(`grep -m1 -o '"entrypoint": *"[^"]*"' "${jsonlPath}"`);
-    const entrypoint = entrypointIn(found);
+    // Not answered: what it was before, since a session's entrypoint does not change.
+    const entrypoint = found === null ? knownTranscriptOnlyEntrypoints.get(sessionId) : entrypointIn(found);
     if (isTranscriptOnlyEntrypoint(entrypoint)) {
       vsCodeFiles.push({ sessionId, cwd: '', jsonlPath, entrypoint });
     }
@@ -891,7 +900,7 @@ const rowFromRegistration = async (
     updatedAt?: number;
   },
   account: CodevAccount,
-  execPromise: (cmd: string) => Promise<string>,
+  execPromise: (cmd: string) => Promise<string | null>,
 ): Promise<ClaudeSession> => {
   const base = sessionFromRegistration(reg, account);
   // The shared resolver (#171): the cwd's own slug first, then any slug.
@@ -939,6 +948,15 @@ const rowFromRegistration = async (
   };
 };
 
+const pidExists = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   const now = Date.now();
   if (cachedActiveMap && (now - activeCacheTimestamp) < ACTIVE_CACHE_TTL_MS) {
@@ -959,13 +977,8 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   // one id (a resumed copy), and two rows with one id collide as React keys.
   const rowFromRegistrationIds = new Set<string>();
 
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+  const execPromise = (cmd: string) => shellAnswer(cmd, 3000);
+  let failed = false;
 
   try {
     // Primary: read ~/.claude/sessions/<PID>.json for direct PID → sessionId mapping.
@@ -999,12 +1012,7 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
       if (running) {
         return running({ pid, procStart: typeof procStart === 'string' ? procStart : '' });
       }
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
+      return pidExists(pid);
     };
 
     // Multi-account: scan every configured account's sessions/ dir for PID files.
@@ -1115,11 +1123,26 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
 
     // Fallback: if no account had a sessions/ dir (old Claude Code versions)
     if (!anySessionsDir) {
-      await detectActiveSessionsLegacy(activeMap, exactPids);
+      failed = !(await detectActiveSessionsLegacy(activeMap, exactPids));
     }
   } catch (err) {
+    failed = true;
     console.error('[detect-active] Error in detectActiveSessions:', err);
   }
+
+  // Half a look would show running sessions as stopped (and a stopped one can
+  // be resumed a second time): the last whole one stands, less what has ended.
+  if (failed && lastGoodActive) {
+    console.warn('[detect-active] no answer; keeping the last one');
+    const { guessed, ...last } = lastGoodActive;
+    cachedActiveMap = new Map([...last.activeMap].filter(([, pid]) => pidExists(pid)));
+    cachedGuessedPids = guessed;
+    cachedVSCodeSessions = last.vscodeSessions.filter((s) => cachedActiveMap?.has(s.sessionId));
+    cachedEntrypoints = last.entrypoints;
+    activeCacheTimestamp = now;
+    return { activeMap: cachedActiveMap, vscodeSessions: cachedVSCodeSessions, entrypoints: cachedEntrypoints };
+  }
+  if (failed) return { activeMap, vscodeSessions, entrypoints, incomplete: true };
 
   cachedActiveMap = activeMap;
   // A resumed session that runs needs no guard any more: closed again, it can
@@ -1134,32 +1157,29 @@ export const detectActiveSessions = async (): Promise<ActiveSessionResult> => {
   cachedVSCodeSessions = vscodeSessions;
   cachedEntrypoints = entrypoints;
   activeCacheTimestamp = now;
+  lastGoodActive = { activeMap, vscodeSessions, entrypoints, guessed: cachedGuessedPids };
   return { activeMap, vscodeSessions, entrypoints };
 };
 
 /**
  * Legacy detection for old Claude Code versions without ~/.claude/sessions/.
  * Uses ps aux (the live view's session rule, then `--resume <id>` from the
- * arguments), lsof for cwd matching.
+ * arguments), lsof for cwd matching. False when one of them gave no answer:
+ * `activeMap` is then not the whole truth.
  */
 const detectActiveSessionsLegacy = async (
   activeMap: Map<string, number>,
   exactPids: Set<number>,
-): Promise<void> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
+): Promise<boolean> => {
+  const execPromise = (cmd: string) => shellAnswer(cmd, 3000);
 
   const claimedSessionIds = new Set<string>();
 
   const output = await execPromise(
     'ps aux | grep -E "[c]laude" | grep -v "Claude.app" | grep -v "claude-history" | grep -v "ClaudeHistory"'
   );
-  if (!output) return;
+  if (output === null) return false;
+  if (!output) return true;
 
   const cwdProcesses: { pid: number; line: string }[] = [];
   for (const line of output.split('\n')) {
@@ -1188,8 +1208,13 @@ const detectActiveSessionsLegacy = async (
   }
 
   const allSessions = readClaudeSessions(500);
+  let whole = true;
   for (const { pid } of cwdProcesses) {
     const cwdOutput = await execPromise(`lsof -p ${pid} -Fn 2>/dev/null | grep "^n/" | head -1`);
+    if (cwdOutput === null) {
+      whole = false;
+      continue;
+    }
     const cwdMatch = cwdOutput.match(/^n(.+)$/m);
     if (cwdMatch) {
       const cwd = cwdMatch[1];
@@ -1200,6 +1225,7 @@ const detectActiveSessionsLegacy = async (
       }
     }
   }
+  return whole;
 };
 
 const memoryArgFor = (
@@ -1818,14 +1844,6 @@ const openSessionUnguarded = async (
 export const refreshSessionPreview = async (
   sessions: { sessionId: string; project: string; accountDir?: string }[]
 ): Promise<Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>> => {
-  const { exec } = require('child_process');
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 5000, maxBuffer: 10 * 1024 * 1024 }, (err: any, stdout: string) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const results = new Map<string, { lastUserMessage: string; lastAssistantMessage: string; lastTimestamp: number }>();
   const promises = sessions.map(async (session) => {
     const encodedProject = session.project.replace(/[^a-zA-Z0-9-]/g, '-');
@@ -1836,8 +1854,9 @@ export const refreshSessionPreview = async (
     );
     if (!fs.existsSync(jsonlPath)) return;
 
-    const output = await execPromise(`tail -n 100 "${jsonlPath}"`);
-    if (!output.trim()) return;
+    // No answer: the row keeps what it shows.
+    const output = await shellAnswer(`tail -n 100 "${jsonlPath}"`, 5000, 10 * 1024 * 1024);
+    if (!output?.trim()) return;
 
     const lines = output.split('\n').filter(Boolean);
     const lastUserMessage = parseUserMessageFromLines(lines, true);

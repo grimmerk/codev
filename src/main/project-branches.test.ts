@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadProjectBranches } from './project-branches';
+import { loadProjectBranches, readCurrentBranch } from './project-branches';
 
 // A real repository in a folder whose name holds a double quote, a command
 // substitution and a backtick. Run through a shell (the form before #275),
@@ -80,4 +80,25 @@ describe('loadProjectBranches', () => {
     ]);
     expect(res).toEqual({});
   });
+
+  it('a git that does not answer leaves the branch as it was read before', async () => {
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    const fakeGit = (does: string) => fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      fakeGit('exec /bin/sleep 20');
+      expect(await readCurrentBranch('/w/shop', 200)).toBe('');
+      fakeGit('echo feat-cart');
+      expect(await readCurrentBranch('/w/shop', 30_000)).toBe('feat-cart\n');
+      fakeGit('exec /bin/sleep 20');
+      expect(await readCurrentBranch('/w/shop', 200)).toBe('feat-cart\n');
+      // It did answer: detached now, so there is none.
+      fakeGit('exit 0');
+      expect(await readCurrentBranch('/w/shop', 30_000)).toBe('');
+    } finally {
+      process.env.PATH = saved;
+    }
+  }, 60_000);
 });
