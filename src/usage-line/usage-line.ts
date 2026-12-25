@@ -4,6 +4,7 @@
  * src/cli/usage-reading.ts, the stop from Claude Code's own sentence.
  */
 import type { UsageReading } from '../cli/usage-reading';
+import type { TurnEnd } from '../cli/turn-end';
 import { limitReset } from '../waiting-view/usage-limit';
 
 /** From here on it is worth a line. */
@@ -18,6 +19,7 @@ export interface LimitNotice {
 
 const HOUR = 3_600_000;
 const NAMES: Record<string, string> = { five_hour: '5-hour limit', seven_day: 'weekly limit' };
+const LENGTH: Record<string, number> = { five_hour: 5 * HOUR, seven_day: 7 * 24 * HOUR };
 const nameOf = (kind: string): string => NAMES[kind] ?? `${kind.replace(/_/g, ' ')} limit`;
 
 const clock = (t: number): string => {
@@ -42,7 +44,9 @@ const span = (ms: number): string => {
 export const limitNotices = (readings: readonly UsageReading[] | null, now: number): LimitNotice[] => {
   const byAccount = new Map<string, UsageReading[]>();
   for (const r of readings ?? []) {
-    if (r.percent < NEAR_PERCENT || (r.resetsAt !== null && r.resetsAt <= now)) continue;
+    if (r.percent < NEAR_PERCENT) continue;
+    // Without a reset time the window has ended at the latest when its length has passed.
+    if ((r.resetsAt ?? r.at + (LENGTH[r.kind] ?? 24 * HOUR)) <= now) continue;
     byAccount.set(r.account, [...(byAccount.get(r.account) ?? []), r]);
   }
   return [...byAccount].map(([account, near]) => {
@@ -69,27 +73,46 @@ export const limitNotices = (readings: readonly UsageReading[] | null, now: numb
   });
 };
 
+/** Claude Code's own sentence. A row whose last reply begins so may be stopped; `limitStopOf` tells. */
+export const saysLimit = (lastReply: string | undefined): boolean => !!lastReply && /^You['’]ve hit your [^\n]{0,60}limit\b/.test(lastReply);
+
+/** More rows than this were never seen stopped at once; each costs a look at the end of a file. */
+export const MAX_ASKED = 100;
+export type LimitQuestion = { sessionId: string; project: string; accountLabel?: string };
+
+/** A session that stands still because of a usage limit. */
+export interface LimitStop {
+  /** What Claude Code said. */
+  text: string;
+  /** When, epoch ms; 0 when the record has no time. */
+  at: number;
+  /** When the limit ends, epoch ms; null when that is not certain. */
+  resetAt: number | null;
+}
+
+/** From how the transcript ends (turn-end.ts, the rule of "Waiting for you"): null once anything came after it. */
+export const limitStopOf = (end: TurnEnd | null): LimitStop | null =>
+  end?.kind === 'error' && end.limit
+    ? { text: end.text.split('\n')[0].slice(0, 200), at: end.at, resetAt: limitReset(end.text, end.at || null)?.at ?? null }
+    : null;
+
 export interface StopNotice {
   over: boolean;
   text: string;
   tip: string;
 }
 
-/**
- * A session whose last word is Claude Code's own "You've hit your … limit".
- * `since`: when that was, epoch ms. Null when it says something else, or when
- * the limit has been over for more than a day.
- */
-export const stoppedByLimit = (lastReply: string | undefined, since: number, now: number): StopNotice | null => {
-  if (!lastReply || !/^You['’]ve hit your [^\n]{0,60}limit\b/.test(lastReply)) return null;
-  const reset = limitReset(lastReply, since || null);
-  const tip = `Claude Code said: ${lastReply.split('\n')[0].slice(0, 200)}`;
-  if (!reset || reset.at === null) return { over: false, text: 'stopped by a limit', tip };
-  if (reset.at > now) return { over: false, text: `limit until ${whenText(reset.at, now)}`, tip };
-  if (now - reset.at > 24 * HOUR) return null;
+const DAY = 24 * HOUR;
+
+/** Null when it is no news any more: a day after the limit ended, or two days after a stop without a certain end. */
+export const stopNotice = (stop: LimitStop, now: number): StopNotice | null => {
+  const tip = `Claude Code said: ${stop.text}`;
+  if (stop.resetAt === null) return now - stop.at <= 2 * DAY ? { over: false, text: 'stopped by a limit', tip } : null;
+  if (stop.resetAt > now) return { over: false, text: `limit until ${whenText(stop.resetAt, now)}`, tip };
+  if (now - stop.resetAt > DAY) return null;
   return {
     over: true,
-    text: `limit over since ${whenText(reset.at, now)}`,
+    text: `limit over since ${whenText(stop.resetAt, now)}`,
     tip: `${tip}\nThe limit has ended, and the session has not gone on since: it waits for a word from you.`,
   };
 };

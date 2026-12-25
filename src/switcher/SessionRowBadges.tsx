@@ -16,7 +16,6 @@ import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
 import { RowLoad } from '../session-load/RowLoad';
 import { matchesSessionId } from '../session-search';
-import { stoppedByLimit } from '../usage-line/usage-line';
 import { StopBadge } from '../usage-line/UsageLine';
 import {
   backgroundViewerBadge,
@@ -69,14 +68,11 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     terminalBadgesDiffer,
     searchWordsLower,
     setWaitingAway,
-    assistantResponses,
+    limitStops,
     sessionStatuses,
   } = rowContext;
-  // Working again: the sentence is still the last reply, but no longer the state.
-  const stop =
-    sessionStatuses[session.sessionId] === 'working' || session.__waiting
-      ? null
-      : stoppedByLimit(assistantResponses[session.sessionId], session.lastTimestamp ?? 0, Date.now());
+  // "Waiting for you" says it itself; one that works or asks has gone on a moment ago.
+  const stop = session.__waiting || /^(working|needs-attention)$/.test(sessionStatuses[session.sessionId] ?? '') ? undefined : limitStops?.[session.sessionId];
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '10px' }}>

@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UsageAnswer, UsageReading } from '../cli/usage-reading';
 import { elementsOf, textOf } from '../switcher/test-elements';
 import { renderHook } from '../test-utils/render-hook';
-import { limitNotices, stoppedByLimit, whenText } from './usage-line';
-import { LOOK_EVERY_MS, UsageLine, useUsageReadings } from './UsageLine';
+import type { TurnEnd } from '../cli/turn-end';
+import { limitNotices, LimitStop, limitStopOf, saysLimit, stopNotice, whenText } from './usage-line';
+import { LOOK_EVERY_MS, StopMark, UsageNotices, useLimitStops, useNow, useUsageReadings } from './UsageLine';
 
 // Local wall time, as the person reads it.
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -42,40 +43,55 @@ describe('limitNotices', () => {
     expect(texts(reading({ stale: true, at: NOW - 180 * MIN }))[0]).toContain('at least 93% used');
     expect(limitNotices([reading({ stale: true, at: NOW - 180 * MIN })], NOW)[0].tip).toContain('read 3 h ago');
     expect(texts(reading({ resetsAt: NOW - 1 }))).toEqual([]);
+    // One that does not say when it ends: at the latest after its length.
+    const old = (hours: number, kind: string) => texts(reading({ kind, resetsAt: null, at: NOW - hours * 60 * MIN, stale: true }));
+    expect([old(4, 'five_hour').length, old(6, 'five_hour').length, old(100, 'seven_day').length, old(25, 'other').length]).toEqual([1, 0, 1, 0]);
   });
 });
 
-describe('stoppedByLimit', () => {
+describe('a session stopped by a limit', () => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const said = (reset: string) => `You've hit your weekly limit · resets ${reset} (${zone})`;
+  const end = (reset: string, when: number): TurnEnd => ({ kind: 'error', entrypoint: 'cli', limit: true, at: when, text: `You've hit your weekly limit · resets ${reset} (${zone})\nmore` });
+  const notice = (reset: string, when: number) => stopNotice(limitStopOf(end(reset, when)) as LimitStop, NOW);
 
   it('until when it is stopped; after that, that it only waits for a word', () => {
-    expect(stoppedByLimit(said('2:20pm'), at(23, 11), NOW)).toMatchObject({ over: false, text: 'limit until 14:20' });
-    expect(stoppedByLimit(said('Dec 24 at 3pm'), at(23, 11), NOW)?.text).toBe(`limit until ${whenText(at(24, 15), NOW)}`);
-    const over = stoppedByLimit(said('11am'), at(23, 9), NOW);
+    expect(notice('2:20pm', at(23, 11))).toMatchObject({ over: false, text: 'limit until 14:20' });
+    expect(notice('Dec 24 at 3pm', at(23, 11))?.text).toBe(`limit until ${whenText(at(24, 15), NOW)}`);
+    const over = notice('11am', at(23, 9));
     expect(over).toMatchObject({ over: true, text: 'limit over since 11:00' });
     expect(over?.tip).toContain('waits for a word from you');
+    expect(over?.tip).not.toContain('more');
   });
 
-  it('a stop of last week is no news', () => {
-    expect(stoppedByLimit(said('11am'), at(20, 9), NOW)).toBeNull();
+  it('counts from when Claude Code said it: "2:20pm" of yesterday is not today’s', () => {
+    expect(notice('2:20pm', at(22, 11))?.text).toBe(`limit over since ${whenText(at(22, 14, 20), NOW)}`);
   });
 
-  it('without a time that is certain it claims none', () => {
-    expect(stoppedByLimit("You've hit your spend limit · resets soon", at(23, 11), NOW)?.text).toBe('stopped by a limit');
-    expect(stoppedByLimit(said('2:20pm'), 0, NOW)?.text).toBe('stopped by a limit');
+  it('a stop of last week is no news, with a time and without one', () => {
+    expect(notice('11am', at(20, 9))).toBeNull();
+    const unsure = (when: number) => stopNotice({ text: "You've hit your spend limit", at: when, resetAt: null }, NOW);
+    expect(unsure(at(22, 13))?.text).toBe('stopped by a limit');
+    expect(unsure(at(20, 9))).toBeNull();
   });
 
-  it('only Claude Code’s own sentence, not a reply about limits', () => {
-    expect(stoppedByLimit('The message says "You\'ve hit your weekly limit".', at(23, 11), NOW)).toBeNull();
-    expect(stoppedByLimit(undefined, at(23, 11), NOW)).toBeNull();
+  it('only when the transcript ends with it', () => {
+    expect(limitStopOf({ kind: 'text', entrypoint: 'cli', at: NOW, text: "You've hit your weekly limit" })).toBeNull();
+    expect(limitStopOf({ kind: 'tool', entrypoint: 'cli', at: NOW, name: 'Bash', input: {} })).toBeNull();
+    expect(limitStopOf({ ...end('2pm', NOW), limit: false } as TurnEnd)).toBeNull();
+    expect(limitStopOf(null)).toBeNull();
+  });
+
+  it('which rows are asked about', () => {
+    expect(saysLimit("You've hit your 5-hour limit · resets 9pm (UTC)")).toBe(true);
+    expect(saysLimit('It says "You\'ve hit your weekly limit".')).toBe(false);
+    expect(saysLimit(undefined)).toBe(false);
   });
 });
 
-describe('UsageLine', () => {
+describe('UsageNotices', () => {
   it('is not there while no account is near a limit', () => {
-    expect(UsageLine({ readings: [reading({ percent: 10 })], now: NOW })).toBeNull();
-    const node = UsageLine({ readings: [reading()], now: NOW });
+    expect(UsageNotices({ readings: [reading({ percent: 10 })], now: NOW })).toBeNull();
+    const node = UsageNotices({ readings: [reading()], now: NOW });
     expect(textOf(node)).toContain('main: weekly limit 93% used');
     expect(elementsOf(node).some((e) => String(e.props['data-tip']).includes('by every session together'))).toBe(true);
   });
@@ -124,5 +140,32 @@ describe('useUsageReadings', () => {
     read.mockRejectedValueOnce(new Error('gone'));
     await tick(h, LOOK_EVERY_MS);
     expect(h.current).toHaveLength(1);
+  });
+
+  it('the time moves on by itself', async () => {
+    vi.setSystemTime(NOW);
+    const h = await renderHook(() => useNow(), undefined);
+    await tick(h, LOOK_EVERY_MS);
+    expect(h.current).toBe(NOW + LOOK_EVERY_MS);
+  });
+
+  it('asks main about the rows whose last reply is that sentence, and again when one of them changes', async () => {
+    const stop: LimitStop = { text: 'x', at: NOW, resetAt: null };
+    const ask = vi.fn(async (l: { sessionId: string }[]) => Object.fromEntries(l.map((x) => [x.sessionId, stop])));
+    const rows = [{ sessionId: 'a', project: '/w/a' }, { sessionId: 'b', project: '/w/b', accountLabel: 'work' }];
+    const said = "You've hit your weekly limit · resets 9pm (UTC)";
+    type P = { replies: Record<string, string>; status?: string; fetches?: number };
+    const h = await renderHook((p: P) => useLimitStops(ask, rows, p.replies, p.status ? { b: p.status } : {}, p.fetches ?? 0), { replies: { a: 'done' } } as P);
+    expect(ask).not.toHaveBeenCalled();
+    await h.rerender({ replies: { a: 'done', b: said } });
+    expect(ask).toHaveBeenCalledWith([{ sessionId: 'b', project: '/w/b', accountLabel: 'work' }]);
+    expect(h.current).toEqual({ b: stop });
+    await h.rerender({ replies: { a: 'done!', b: said } });
+    expect(ask).toHaveBeenCalledTimes(1);
+    ask.mockResolvedValue({});
+    await h.rerender({ replies: { a: 'done!', b: said }, status: 'idle' });
+    expect(h.current).toEqual({});
+    await h.rerender({ replies: { a: 'done!', b: said }, status: 'idle', fetches: 1 });
+    expect(ask).toHaveBeenCalledTimes(3);
   });
 });
