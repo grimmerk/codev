@@ -383,7 +383,7 @@ input=$(cat)
   case $id in ''|*[!0-9a-f-]*) ;; *) mkdir -p "$d" && printf %s "$input" > "$d/.$id" && mv "$d/.$id" "$d/$id.json" ;; esac )
 ```
 
-Any other program can write there too, one file per account, named after the account in CodeV:
+Any other program can write there too, one file per account, named after the account in CodeV (or with any name and a `configDir`, the account's folder; a Codex home works as well):
 
 ```json
 { "version": 1, "at": "2026-12-25T08:00:00Z", "windows": [{ "kind": "five_hour", "percent": 42, "resetsAt": "2026-12-25T14:00:00Z" }] }
