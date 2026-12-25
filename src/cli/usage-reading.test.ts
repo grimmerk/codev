@@ -94,11 +94,16 @@ describe('readUsage', () => {
     ]);
   });
 
-  it('ignores an unknown account, a time in the future and a number that is none', () => {
+  it('does not use an unknown account, a time in the future or a number that is none, and says what is wrong', () => {
     put('stranger.json', own(50, NOW));
     put('home.json', own(50, NOW + HOUR));
-    put('office.json', { at: NOW, windows: [{ kind: 'five_hour', percent: 'many' }, { percent: 3 }, null] });
-    expect(read()).toEqual({ readings: null, warnings: [] });
+    put('office.json', { at: NOW, windows: [{ kind: 'five_hour', percent: '42' }, { percent: 3 }, null] });
+    const { readings, warnings } = read();
+    expect(readings).toBeNull();
+    expect(warnings.sort()).toEqual([
+      expect.stringContaining('office.json has no window'),
+      expect.stringContaining('stranger.json is of an account CodeV does not know ("stranger")'),
+    ]);
   });
 });
 

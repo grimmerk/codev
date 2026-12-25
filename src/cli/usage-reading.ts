@@ -123,8 +123,7 @@ const real = (p: string): string => {
 
 /**
  * The newest reading of each account and window. A window past its reset is
- * dropped (it is empty again, nobody has measured by how much), and so is a
- * reading of an account CodeV does not know. Reads only.
+ * dropped: it is empty again, nobody has measured by how much. Reads only.
  */
 export const readUsage = (
   accounts: readonly UsageAccount[],
@@ -157,7 +156,15 @@ export const readUsage = (
       const label = said.account ?? (said.configDir ? undefined : path.basename(name, '.json'));
       const home = said.configDir && real(said.configDir);
       const account = accounts.find((a) => (label !== undefined ? a.label === label : real(a.dir) === home));
-      if (!account || said.windows.length === 0) continue;
+      if (!account) {
+        warnings.push(`usage readings: ${name} is of an account CodeV does not know${label === undefined ? '' : ` ("${label}")`}`);
+        continue;
+      }
+      if (said.windows.length === 0) {
+        // A status line has none before the first answer; a file written for CodeV should.
+        if (!said.transcript) warnings.push(`usage readings: ${name} has no window with a kind and a percent that is a number`);
+        continue;
+      }
       // An idle session draws its status line again with the numbers of its
       // last answer: those are as old as the last thing its transcript has.
       const spoke = said.transcript ? readLastActivity(said.transcript) : 0;
