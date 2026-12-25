@@ -31,6 +31,8 @@ export interface LostReply {
   item: WaitingItem;
   title: string;
   problem: string;
+  /** It arrived; this is only something to know about it. */
+  note?: true;
   /** It may have arrived all the same. */
   unsure?: boolean;
 }
@@ -53,6 +55,8 @@ export interface DecideActions {
   onGoTo: (id: string) => void;
   onAgain: () => void;
   onNext: () => void;
+  /** Something to know about a reply that arrived: a forgotten draft went along. */
+  onNote: (card: Card, note: string) => void;
   onDismiss: (key: string) => void;
   onLeave: () => void;
 }
@@ -89,7 +93,7 @@ const LINE_STYLE: CSSProperties = { display: 'flex', gap: '8px', alignItems: 'ce
 
 const LostLine: FC<{ lost: LostReply; onDismiss: (key: string) => void; onShow?: (lost: LostReply) => void }> = ({ lost, onDismiss, onShow }) => (
   <div role="alert" style={{ ...LINE_STYLE, borderBottom: `1px solid ${LINE.subtle}` }}>
-    <span style={{ flex: 1, minWidth: 0 }}>{`${cameBack(lost.title, lost)} Your text is kept.`}</span>
+    <span style={{ flex: 1, minWidth: 0 }}>{lost.note ? `Your reply to “${lost.title}”: ${lost.problem}` : `${cameBack(lost.title, lost)} Your text is kept.`}</span>
     {onShow && <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => onShow(lost)}>Show</button>}
     <button type="button" aria-label="Dismiss" style={{ ...buttonStyle('quiet'), padding: '0 5px' }} onMouseDown={(e) => e.preventDefault()} onClick={() => onDismiss(lost.key)}>✕</button>
   </div>
@@ -363,6 +367,7 @@ export const DecideView: FC<{
             onEngine: () => undefined, // a card has no line for it
             onTurn: () => undefined,
             onAnsweredAway: () => undefined, // `onSending` follows the reply itself
+            onNoteAway: (_to, note) => actions.onNote(card, note),
             onReplyEdited: () => undefined,
             scrollerRef,
             placeRef,

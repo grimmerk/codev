@@ -150,6 +150,8 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
           onGoTo: (id) => act((q) => goTo(q, id)),
           onAgain: () => act(again),
           onNext: () => act(next),
+          // It stays until someone has seen it, with the cards open or closed.
+          onNote: (card, note) => setLost((all) => [...all, { key: `${itemKey(card.item)} note`, item: card.item, title: titleOf(card), problem: note, note: true }]),
           onDismiss: dismiss,
           onLeave: () => {
             close();
