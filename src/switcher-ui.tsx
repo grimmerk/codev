@@ -151,6 +151,7 @@ import {
   useRowSelection,
   useWaitingReanchor,
 } from './switcher/use-row-selection';
+import { useOrderReanchor } from './switcher/use-order-reanchor';
 import { createRowActions } from './switcher/row-actions';
 import { useCommandPalette } from './switcher/use-command-palette';
 import { useKeyboardLayers } from './switcher/use-keyboard-layers';
@@ -864,6 +865,14 @@ function SwitcherApp() {
     // Codex rows and those of "Waiting for you" come and move apart from the others.
     waitingKey: `${waitingKey}|${codexRows.map((s) => s.sessionId).join(',')}|${waitingShown?.map((s) => `${s.accountLabel ?? ''}/${s.sessionId}`).join(',') ?? ''}`,
     stepOnRef: steppedOnRef,
+  });
+  useOrderReanchor({
+    rows: displayedSessions,
+    selectedIndex: selectedSessionIndex,
+    setSelectedIndex: setSelectedSessionIndex,
+    pickedIndexRef: keyboardIndexRef,
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    suppressHoverSelection,
   });
   // The side panel (src/session-panel): off by default, and then no more than
   // this state. While it shows, rows are selected by ↑↓ and clicks only.
