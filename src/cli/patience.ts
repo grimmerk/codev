@@ -9,6 +9,11 @@ import * as os from 'os';
 /** A program that hangs must still be given up on. */
 const MOST = 8;
 
-/** `ms` on a Mac with nothing to do; more by as many times as there is more to run than cores. */
-export const patience = (ms: number, load = os.loadavg()[0], cores = os.cpus().length): number =>
+/**
+ * `ms` on a Mac with nothing to do; more by as many times as there is more to
+ * run than cores. The highest of the three averages: after a storm programs
+ * still start slowly, their memory having been swapped out (a `head | head`
+ * took 5 to 11 s with a load of 27 in the last minute and 76 in the last 15).
+ */
+export const patience = (ms: number, load = Math.max(...os.loadavg()), cores = os.cpus().length): number =>
   Math.round(ms * Math.min(MOST, Math.max(1, load / Math.max(1, cores))));
