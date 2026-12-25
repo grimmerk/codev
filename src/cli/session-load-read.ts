@@ -10,7 +10,7 @@
 import { execFile } from 'child_process';
 
 import type { IdentityAccount } from './session-identity';
-import { isInteractiveRegistration, readAllRegistrations, Registration } from './session-self';
+import { isInteractiveRegistration, isLive, readAllRegistrations, Registration } from './session-self';
 import {
   composeLoad,
   LOAD_LISTING_ARGS,
@@ -139,8 +139,8 @@ export const createLoadReader = (deps: LoadDeps) => {
     const registrations = new Map<number, Registration>();
     const oneShots: SessionRoot[] = [];
     for (const r of deps.registrations()) {
-      // The start time proves that the file is this process's.
-      if (now.table.get(r.pid)?.start !== r.procStart.replace(/\s+/g, ' ').trim()) continue;
+      const p = now.table.get(r.pid);
+      if (!isLive(r, p && { pid: p.pid, startUtc: p.start, command: p.comm })) continue;
       if (isInteractiveRegistration(r)) registrations.set(r.pid, r);
       else oneShots.push({ pid: r.pid, sessionId: r.sessionId });
     }

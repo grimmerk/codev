@@ -123,6 +123,14 @@ describe('createLoadReader', () => {
     expect((await oneShot.read()).sessions).toEqual([]);
   });
 
+  it('a file without procStart: the shared rule decides (the process is Claude Code and older than the file)', async () => {
+    const made = Date.parse(`${START} UTC`) + 60_000;
+    const noStart = (startedAt: number) => setup([LISTING], { registrations: () => [registration({ procStart: '', startedAt })] });
+    expect((await noStart(made).read()).sessions).toMatchObject([{ sessionId: S1 }]);
+    // Older than the process: the file of one that is gone.
+    expect((await noStart(made - 3_600_000).read()).sessions).toEqual([]);
+  });
+
   it('a listing that failed is an error, never "nothing runs"', async () => {
     await expect(setup([[]]).read()).rejects.toThrow('ps listed no processes');
     await expect(setup([LISTING], { ps: () => Promise.reject(new Error('stopped')) }).read()).rejects.toThrow('stopped');
