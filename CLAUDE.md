@@ -104,6 +104,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
 - `docs/session-send-design.md` — `codev session send` / `threads`: messages between running Claude and Codex sessions (peer socket, Codex daemon), envelope, Codex sandbox, what was borrowed from Concord; § 7b the `codev session mcp` server Codex replies through and `codev account codex mcp install`; § 11 scheduled sends (`send --at`, `scheduled`, the store and the app's runner)
 - `docs/session-waiting-design.md` — `codev session waiting`: which sessions wait for the user (prompt, plain-text question, usage limit), the text rule and its measured accuracy, the JSON and how kinds are added; § 10 the list in the Sessions tab
+- `docs/session-room-design.md` — The room: running sessions as animals in the Sessions tab; what a pose may claim, the layout, the drawing and its cost
 - `docs/session-suggest-design.md` — `codev session suggest`: sessions (and files) in Claude Code's `@` menu through its `fileSuggestion` setting; caches, ranking, the attached file, measurements
 - `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 

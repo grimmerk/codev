@@ -368,7 +368,7 @@ describe('createRowActions', () => {
 
 describe('command-context', () => {
   it('a process without a session is no selection', () => {
-    const state = (row: ListViewSession | undefined, mode = 'sessions') =>
+    const build = (row: ListViewSession | undefined, mode = 'sessions', over = {}) =>
       buildCommandState({
         mode: mode as SwitcherMode,
         selectedSessionIndex: 0,
@@ -378,17 +378,23 @@ describe('command-context', () => {
         expiredSessions: {},
         backgroundPidOf: () => undefined,
         liveOnlyActive: false,
+        roomActive: false,
         pinnedOnlyActive: false,
         isSearchingSessions: false,
         listViewActive: false,
         pinnedOnly: false,
+        ...over,
         paletteInfo: {
           remoteAccess: 'unknown',
           archive: 'unknown',
           defaultTerminal: 'iterm2',
         },
         pathArray: [],
-      }).commandState.selected;
+      }).commandState;
+    const state = (row: ListViewSession | undefined, mode = 'sessions') => build(row, mode).selected;
+    // The room is the live scope: its sessions can be saved, but the live command has nothing to turn off.
+    expect(build(undefined, 'sessions', { liveOnlyActive: true })).toMatchObject({ liveOnly: true, canSaveList: true });
+    expect(build(undefined, 'sessions', { liveOnlyActive: true, roomActive: true })).toMatchObject({ liveOnly: false, canSaveList: true });
     expect(state(session('a'))).toMatchObject({ title: 'a', pinned: true });
     expect(state(session('pid:1', { __liveOrphan: true }))).toBeNull();
     expect(state(session('a'), 'projects')).toBeNull();
@@ -406,6 +412,7 @@ describe('command-context', () => {
       toggleSidePanel: vi.fn(),
       replyToSeveral: vi.fn(),
       showWaiting: vi.fn(),
+      showRoom: vi.fn(),
       ...over,
     } as unknown as CreateCommandActionsContext;
     return { c, ...createCommandActions(c) };
@@ -429,6 +436,13 @@ describe('command-context', () => {
     vi.mocked(c.toggleSidePanel).mockImplementation(() => expect(c.modeRef.current).toBe('sessions'));
     commandActions.toggleSidePanel();
     expect(c.toggleSidePanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('so does the room', () => {
+    const { c, commandActions } = setup();
+    vi.mocked(c.showRoom).mockImplementation(() => expect(c.modeRef.current).toBe('sessions'));
+    commandActions.showRoom();
+    expect(c.showRoom).toHaveBeenCalledTimes(1);
   });
 
   it('a command for the Term tab waits for its shell, not for a busy one', async () => {

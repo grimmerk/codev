@@ -7,9 +7,13 @@ import type { Enrichment } from './types';
 export const useLiveNames = (opts: {
   active: boolean;
   applyEnrichment: (enrichment: Enrichment) => void;
+  /** Every answer, and when its read began. */
+  onRead?: (now: SessionNames, begun: number) => void;
 }) => {
   const apply = useRef(opts.applyEnrichment);
   apply.current = opts.applyEnrichment;
+  const onRead = useRef(opts.onRead);
+  onRead.current = opts.onRead;
   // Kept while the tab is away: a rename meanwhile shows at the first read.
   const seen = useRef<SessionNames | null>(null);
   useEffect(() => {
@@ -19,11 +23,13 @@ export const useLiveNames = (opts: {
     const read = async () => {
       if (reading || document.hidden) return;
       reading = true;
+      const begun = Date.now();
       try {
         const now = await window.electronAPI.getSessionNames();
         if (stopped || !now) return;
         const titles = changedNames(seen.current, now);
         seen.current = now;
+        onRead.current?.(now, begun);
         if (titles) apply.current({ titles });
       } catch {
         // the next read tries again

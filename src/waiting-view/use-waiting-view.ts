@@ -42,8 +42,11 @@ export const useWaitingView = (
     scopeKey: string;
     /** While searching nothing is folded: a search that skips the folds says "nothing" of what is there. */
     searching: boolean;
+    /** The pause between two looks, when it is not MIN_GAP_MS. */
+    minGapMs?: number;
   },
 ) => {
+  const gap = facts.minGapMs ?? MIN_GAP_MS;
   const [chip, setChip] = useState(readWaitingSetting);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<WaitingItem[] | null>(null);
@@ -53,6 +56,7 @@ export const useWaitingView = (
   const [note, setNote] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [checkedAt, setCheckedAt] = useState(0);
+  const [lookedAt, setLookedAt] = useState(0);
   const [folds, setFolds] = useState(CLOSED);
   const busy = useRef(false);
   const again = useRef(false);
@@ -71,12 +75,14 @@ export const useWaitingView = (
     }
     busy.current = true;
     setScanning(true);
+    const begun = Date.now();
     const answer = await api.scan().catch((): WaitingAnswer => ({ ok: false, message: 'the request failed' }));
     if (answer.ok === true) {
       setItems(answer.items);
       setWarnings(answer.warnings);
       setError(null);
       setCheckedAt(Date.now());
+      setLookedAt(begun);
     } else setError(answer.message); // the last answer stays on screen, marked as old
     busy.current = false;
     lastEnd.current = Date.now();
@@ -108,7 +114,7 @@ export const useWaitingView = (
       return undefined;
     }
     // Opened again at once, it shows the last answer meanwhile.
-    const wait = Math.max(settle, lastEnd.current + MIN_GAP_MS - Date.now());
+    const wait = Math.max(settle, lastEnd.current + gap - Date.now());
     const timer = setTimeout(scanIfSeen, wait);
     return () => clearTimeout(timer);
   }, [active, facts.changeKey]);
@@ -116,7 +122,7 @@ export const useWaitingView = (
   useEffect(() => {
     if (scanning || !again.current || !active) return undefined;
     again.current = false;
-    const timer = setTimeout(scanIfSeen, MIN_GAP_MS);
+    const timer = setTimeout(scanIfSeen, gap);
     return () => clearTimeout(timer);
   }, [scanning, active]);
 
@@ -150,6 +156,9 @@ export const useWaitingView = (
     note,
     scanning,
     checkedAt,
+    /** When the look that found these items began: a session that changed since may say something else. */
+    lookedAt,
+    items,
     folds,
     setFolds,
     /** The search looks at everything, so no fold can be opened or closed. */

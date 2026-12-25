@@ -28,6 +28,8 @@ export interface BuildCommandStateContext {
   expiredSessions: Record<string, true>;
   backgroundPidOf: (s: any) => number | undefined;
   liveOnlyActive: boolean;
+  /** The room is open: the live scope, but not as a list the live command could turn off. */
+  roomActive: boolean;
   pinnedOnlyActive: boolean;
   isSearchingSessions: boolean;
   listViewActive: boolean;
@@ -75,6 +77,8 @@ export interface CreateCommandActionsContext {
   replyToSeveral: () => void;
   /** Opens "Waiting for you" (src/waiting-view). */
   showWaiting: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -88,6 +92,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
     expiredSessions,
     backgroundPidOf,
     liveOnlyActive,
+    roomActive,
     pinnedOnlyActive,
     isSearchingSessions,
     listViewActive,
@@ -118,7 +123,7 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
     canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
-    liveOnly: liveOnlyActive,
+    liveOnly: liveOnlyActive && !roomActive,
     pinnedOnly,
     remoteAccess: paletteInfo.remoteAccess,
     archive: paletteInfo.archive,
@@ -158,6 +163,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     toggleSidePanel,
     replyToSeveral,
     showWaiting,
+    showRoom,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -227,6 +233,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showWaiting: () => {
       switchTab('sessions');
       showWaiting();
+    },
+    showRoom: () => {
+      switchTab('sessions');
+      showRoom();
     },
     toggleSidePanel: () => {
       switchTab('sessions');

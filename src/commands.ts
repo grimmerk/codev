@@ -88,6 +88,8 @@ export interface CommandActions {
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
   showWaiting: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -499,6 +501,14 @@ export const COMMANDS: CommandDef[] = [
             ? 'Its state could not be read'
             : null,
     run: ({ actions }) => actions.archiveNow(),
+  },
+  // Last: where two commands match a query as well, the older one stays first.
+  {
+    id: 'sessions.room',
+    title: 'Room',
+    description: 'Your running sessions as animals in a workshop: who works, who needs you',
+    keywords: ['workshop', 'office'],
+    run: ({ actions }) => actions.showRoom(),
   },
 ];
 
