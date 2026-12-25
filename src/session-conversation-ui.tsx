@@ -1063,6 +1063,7 @@ export const SessionConversation: FC<{
   const checking = useRef(false);
   const [isChecking, setIsChecking] = useState(false);
   const confirmPending = () => {
+    if (files.saving) return;
     // Attaching sends nothing: its null is not a failed reply.
     const attaching = !!pending && isAttachVia(pending.via);
     const after = afterSend(reply);
@@ -1371,7 +1372,7 @@ export const SessionConversation: FC<{
         {pending && !panel?.deciding?.closed && (
           <ReplyPendingBar
             pending={pending}
-            sending={sending}
+            sending={sending || files.saving}
             onConfirm={confirmPending}
             onCancel={sender.cancelPending}
             onAttach={() => void sender.attachPending()}
