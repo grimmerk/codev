@@ -168,6 +168,7 @@ const runFinish = async (args: string[], deps: StartCliDeps): Promise<number> =>
     const removed = a.removed as string[];
     say(`✓ ${a.name} is finished${removed.length ? `: ${tildify(removed[0])} is removed` : ''}`);
     if (a.branchKept) say(`  the branch ${a.branchKept} stays`);
+    if (a.resume) say(`  the conversation: ${a.resume}`);
   } else if (a.dryRun) {
     say(a.wouldRemove ? `Would remove ${tildify(String(a.wouldRemove))}.` : 'Nothing would be removed.');
   }

@@ -183,6 +183,8 @@ export interface Plan {
   notCopied: string[];
   dependencies: DepsPlan;
   prompt: string;
+  /** A record that has the name but keeps it for nobody: its worktree was taken away by hand. */
+  stale: StartRecord | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +274,7 @@ const bringsAlong = (root: string): string[] =>
 const whoHasTheName = async (
   o: StartOptions,
   deps: StartDeps,
-  warnings: string[],
+  plan: Pick<Plan, 'warnings' | 'stale'>,
 ): Promise<Problem | null> => {
   const taken = (text: string, existing: Record<string, unknown>): Problem => ({
     kind: 'name-taken',
@@ -312,12 +314,13 @@ const whoHasTheName = async (
         },
       );
     }
+    plan.stale = made;
   }
   // Claude Code stops the process of a background session nobody looks at:
   // it has no registration then, and a message still wakes it.
   const { agents, failed } = await deps.agents();
   for (const f of failed) {
-    warnings.push(`could not ask Claude Code for the background sessions of ${f.account}: ${f.error}`);
+    plan.warnings.push(`could not ask Claude Code for the background sessions of ${f.account}: ${f.error}`);
   }
   const asleep = agents.find((a) => sameName(a.name, o.name));
   return asleep
@@ -431,7 +434,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
   const steps: Step[] = [];
   const plan: Plan = {
     problems, warnings, steps, repo: null, cwd: o.repo, trustWrite: null, worktree: null,
-    copy: [], notCopied: [], dependencies: { how: 'none' }, prompt: '',
+    copy: [], notCopied: [], dependencies: { how: 'none' }, prompt: '', stale: null,
   };
 
   // eslint-disable-next-line no-control-regex
@@ -456,7 +459,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
     });
   }
   const [taken, repo] = await Promise.all([
-    whoHasTheName(o, deps, warnings),
+    whoHasTheName(o, deps, plan),
     fs.existsSync(o.repo) ? repoOf(git, o.repo) : Promise.resolve(null),
   ]);
   if (taken) problems.push(taken);
@@ -691,11 +694,14 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
       : null,
     copied: {},
   };
-  // A record that did not keep the name (makePlan) is of a session taken away by hand.
-  const old = readStart(deps.startsDir, o.name);
-  if (old && !(old.state === 'starting' && deps.pidAlive(old.pid))) dropStart(deps.startsDir, o.name);
+  // Only the very record that was looked at: another call may have started, and
+  // even finished starting, a session of this name since then.
+  const old = plan.stale && readStart(deps.startsDir, o.name);
+  if (old && old.startedAt === plan.stale?.startedAt && old.pid === plan.stale.pid) {
+    dropStart(deps.startsDir, o.name);
+  }
   if (!claimStart(deps.startsDir, record)) {
-    const text = `"${o.name}" is being started by another call right now`;
+    const text = `"${o.name}" was started by another call at the same time`;
     return { code: 1, error: text, problems: [{ kind: 'name-taken', text }], warnings };
   }
 

@@ -41,8 +41,8 @@ An ignored folder that a build makes again is asked about until you say so,
 once per repository: git config --add codev.madeagain <folder>/
 
 Never: the main checkout, a branch (its commits stay), a session that is working
-or one that runs in a terminal (close it there first). The conversation is kept:
-codev session resume finds it.
+or one that runs in a terminal (close it there first). The conversation is kept,
+and the answer has the command that opens it again.
 
 Exit status: 0 done, or nothing left · 1 something is left, or it failed ·
 2 bad usage, or the name fits several sessions`;
@@ -64,6 +64,8 @@ export interface FinishDeps {
   /** Sessions a name or id could mean, running or not. */
   /** Does Claude Code report this background session as blocked, its process gone or not? Null: it could not say. */
   blocked: (account: string, jobId: string) => Promise<boolean | null>;
+  /** The line that opens a finished conversation again, from `dir`. */
+  resumeCommand: (account: string, sessionId: string, dir: string) => string;
   find: (query: string) => { sessionId: string; title: string; account: string; cwd: string }[];
   startsDir: string;
   home: string;
@@ -485,6 +487,7 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
     }
   }
   const branch = first.left?.branch;
+  const sessionId = target.sessionId || bg[0]?.sessionId || '';
   return {
     code: 0,
     answer: {
@@ -494,6 +497,18 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
       stopped: bg.map((s) => s.name || s.jobId),
       ...(removed.length ? {} : { note: `no worktree of its own: ${target.dir} stays` }),
       ...(removed.length && branch ? { branchKept: branch } : {}),
+      // Its folder is gone, and a session that only ever got its first prompt is
+      // in no history: this line is how to get back to it.
+      ...(sessionId
+        ? {
+            sessionId,
+            resume: deps.resumeCommand(
+              target.account || bg[0]?.accountLabel || '',
+              sessionId,
+              removed.length && first.repo ? first.repo.main : target.dir,
+            ),
+          }
+        : {}),
       warnings,
     },
   };
@@ -508,7 +523,9 @@ export const listLeft = async (dir: string, deps: FinishDeps): Promise<FinishRes
   const git = gitWith(deps.run);
   const repo = await repoOf(git, dir);
   if (!repo) return { code: 1, error: `${dir} is not in a git repository` };
-  const trees = repo.worktrees.filter((w) => !w.main && !w.bare);
+  const trees = repo.worktrees
+    .filter((w) => !w.main && !w.bare)
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
   const running = deps.running();
   const starts = listStarts(deps.startsDir);
   // One question for all of them, not one per branch.

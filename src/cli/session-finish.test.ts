@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { commit, git, read, removeTemplate, World, write } from '../test-utils/session-start-world';
+import { commit, git, read, removeTemplate, SESSION, World, write } from '../test-utils/session-start-world';
 import { runCommand } from './run-command';
 import { FinishDeps, finishSession, listLeft, parsePullRequests, pullRequestOf } from './session-finish';
 import { listStarts } from './session-starts';
@@ -52,7 +52,7 @@ describe('finish', () => {
   it('nothing left: stops the session, removes the worktree, keeps the branch, frees the name', async () => {
     write(wt, 'node_modules/b/index.js', 'made again by an install');
     const r = await finish(undefined, { run: stops });
-    expect(r.answer).toMatchObject({ done: true, removed: [wt], stopped: ['helper'], branchKept: 'topic', left: [] });
+    expect(r.answer).toMatchObject({ done: true, removed: [wt], stopped: ['helper'], branchKept: 'topic', left: [], resume: `main ${SESSION} ${repo}` });
     expect(r.code).toBe(0);
     expect(fs.existsSync(wt)).toBe(false);
     expect(git(repo, 'branch', '--list', 'topic')).toContain('topic');
@@ -203,9 +203,9 @@ describe('finish', () => {
     const r = await listLeft(wt, finishDeps());
     const rows = r.answer?.worktrees as { path: string; free: boolean; left: { kind: string }[] }[];
     expect(rows.map((x) => [path.basename(x.path), x.free, x.left.map((l) => l.kind)])).toEqual([
-      ['demo-topic', true, []],
-      ['demo-old', false, ['uncommitted']],
       ['demo-gone', false, []],
+      ['demo-old', false, ['uncommitted']],
+      ['demo-topic', true, []],
     ]);
     expect(worktrees()).toHaveLength(3);
   });

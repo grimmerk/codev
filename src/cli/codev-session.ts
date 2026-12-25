@@ -97,6 +97,7 @@ import {
   cdAndResume,
   createTranscriptIndex,
   formatOneTurnCommand,
+  formatResumeCommand,
   HistorySession,
   IdentityAccount,
   isFullSessionId,
@@ -2277,6 +2278,18 @@ export const runStartMain = (cmd: 'start' | 'finish', args: string[]): Promise<n
         const { agents, failed } = await readBackgroundAgents(labelled(label));
         const mine = agents.find((a) => a.id === jobId);
         return mine ? mine.state === 'blocked' : failed.length ? null : false;
+      },
+      resumeCommand: (label, sessionId, dir) => {
+        const account = accounts.find((a) => a.label === label);
+        return cdAndResume(
+          dir,
+          formatResumeCommand(
+            sessionId,
+            account?.configDirEnv ?? null,
+            memoryArgFor(account, registryAnchorDir(), dir),
+            codexHomeForLaunch(label, dir),
+          ),
+        );
       },
     }),
   });

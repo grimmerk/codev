@@ -167,6 +167,20 @@ describe('start', () => {
     expect((await start()).code).toBe(0);
   });
 
+  it('a second call that looked before the first had begun does not start a twin', async () => {
+    let late: Promise<unknown> = Promise.resolve();
+    // The first call begins and ends between the second one's look and its claim.
+    const run: StartDeps['run'] = async (cmd, args, opts) => {
+      const r = await runCommand(cmd, args, opts);
+      if (cmd === 'git' && args.includes('ls-tree')) await (late = start({ worktree: 'first' }));
+      return r;
+    };
+    const second = await start({}, { run });
+    expect(await late).toMatchObject({ code: 0 });
+    expect(second).toMatchObject({ code: 1, error: expect.stringMatching(/at the same time/) });
+    expect(calls('claude').match(/\[--bg\]/g)).toHaveLength(1);
+  });
+
   it('two calls at the same time start one session', async () => {
     const both = await Promise.all([start(), start({ worktree: 'topic-2' })]);
     expect(both.map((r) => r.code).sort()).toEqual([0, 1]);
