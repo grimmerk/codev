@@ -6,12 +6,14 @@ import { sendsInFlight } from '../reply-drafts';
 import type { ReplyResult } from '../session-reply';
 import type { ListViewSession } from '../session-list-view';
 import { itemKey, WaitingItem } from '../waiting-view/waiting-view';
-import { again, back, canGoOn, Card, follow, goTo, mark, next, Queue, settle, signature, startQueue } from './decide-queue';
-import { CardInfo, DecideView } from './DecideView';
+import { again, back, canGoOn, Card, follow, goTo, mark, next, Queue, reopen, retry, settle, signature, startQueue } from './decide-queue';
+import { CardInfo, DecideView, LostReplies, LostReply } from './DecideView';
 
 export interface DecideHost {
   /** The rows of "Waiting for you" as the list shows them; null while it is not open. */
   rows: readonly ListViewSession[] | null;
+  /** Everything in it, also what is folded or does not match the search. */
+  items: readonly WaitingItem[] | null;
   /** Nothing has been read yet. */
   loading: boolean;
   error: string | null;
@@ -19,36 +21,49 @@ export interface DecideHost {
   infoOf: (row: ListViewSession) => CardInfo;
   setAway: (item: WaitingItem, on: boolean) => void;
   openSession: (row: ListViewSession) => void;
-  notify: (message: string) => void;
+  /** The whole conversation (⌘O), where a reply that was refused still stands. */
+  openConversation: (row: ListViewSession) => void;
   restoreFocus: () => void;
 }
 
 const waits = (row: ListViewSession): WaitingItem => row.__waiting as WaitingItem;
-const NOTHING: Queue = { cards: [], at: null };
+const NOTHING: Queue = { cards: [], at: null, seen: new Set() };
+const titleOf = (c: Card) => c.item.session.title || c.item.session.sessionId.slice(0, 8);
 
 export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: WaitingItem) => void; layer: ReactNode } => {
   const [open, setOpen] = useState(false);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  /** Replies that were refused when their card was gone. They stay until someone has seen them. */
+  const [lost, setLost] = useState<LostReply[]>([]);
   const first = useRef<WaitingItem | undefined>(undefined);
   /** The rows of sessions that left the list, for the card that is still on screen. */
   const rowOf = useRef(new Map<string, ListViewSession>());
-  const openRef = useRef(open);
-  openRef.current = open;
+  // As they are now, for an answer that arrives later.
+  const nowRef = useRef({ open, queue });
+  nowRef.current = { open, queue };
 
-  const items = host.rows?.map(waits) ?? null;
   for (const row of host.rows ?? []) rowOf.current.set(itemKey(waits(row)), row);
-  const state = open && items && !host.loading ? signature(items) : null;
+  const state = open && host.rows && host.items && !host.loading ? signature(host.items) : null;
   useEffect(() => {
-    if (state === null || !items) return;
-    setQueue((q) => (q ? follow(q, items) : startQueue(items, first.current)));
+    if (state === null || !host.rows || !host.items) return;
+    const { rows, items } = host;
+    setQueue((q) => (q ? follow(q, items) : startQueue(rows.map(waits), items, first.current)));
   }, [state]);
 
+  const act = (change: (q: Queue) => Queue) => setQueue((q) => q && change(q));
+  const lose = (card: Card, problem: string) =>
+    setLost((all) => [...all.filter((l) => l.key !== itemKey(card.item)), { key: itemKey(card.item), title: titleOf(card), problem }]);
+
+  const close = () => {
+    for (const c of nowRef.current.queue?.cards ?? []) if (c.problem) lose(c, c.problem);
+    setOpen(false);
+  };
   // Another tab or another scope: the person went there.
   const listOpen = host.rows !== null;
   const wasOpen = useRef(false);
   useEffect(() => {
-    if (open && wasOpen.current && !listOpen) setOpen(false);
+    if (open && wasOpen.current && !listOpen) close();
     wasOpen.current = listOpen;
   }, [open, listOpen]);
 
@@ -58,30 +73,38 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
     return () => clearTimeout(timer);
   }, [said]);
 
-  const act = (change: (q: Queue) => Queue) => setQueue((q) => q && change(q));
-  const titleOf = (c: Card) => c.item.session.title || c.item.session.sessionId.slice(0, 8);
+  /** What came of a reply, wherever the person is by now; null: it arrived. */
+  const answered = (card: Card, problem: string | null) => {
+    const now = nowRef.current;
+    const isHere = now.open && !!now.queue?.cards.some((c) => c.id === card.id);
+    if (problem === null) {
+      act((q) => settle(q, card.id, null));
+      if (isHere) setSaid(`✓ Sent to “${titleOf(card)}”`);
+    } else if (!isHere) lose(card, problem);
+    // On screen, the card itself says it, with what can be done about it.
+    else act((q) => (q.at === card.id ? reopen(q, card.id) : settle(q, card.id, problem)));
+  };
 
   const onSending = (card: Card) => {
     const flight = sendsInFlight.get(card.item.session.sessionId);
     if (!flight) return;
-    // A refusal of a card that waits for its answer is shown on the card.
-    const isAway = canGoOn(card);
-    if (isAway) act((q) => next(mark(q, card.id, 'sending')));
+    setLost((all) => all.filter((l) => l.key !== itemKey(card.item)));
+    act((q) => {
+      if (!canGoOn(card)) return retry(q, card.id);
+      const sending = mark(q, card.id, 'sending');
+      return q.at === card.id ? next(sending) : sending;
+    });
     void flight.done.then((answer) => {
       const result = answer as ReplyResult | null;
-      const problem = result?.ok ? null : (result?.message ?? 'the request failed');
-      if (problem && !isAway) return;
-      act((q) => settle(q, card.id, problem));
-      if (!problem) setSaid(`✓ Sent to “${titleOf(card)}”`);
-      else if (!openRef.current) host.notify(`Not sent to “${titleOf(card)}”: ${problem}`);
+      answered(card, result?.ok ? null : (result?.message ?? 'the request failed'));
     });
   };
 
-  const leave = () => {
-    const lost = queue?.cards.find((c) => c.problem);
-    if (lost) host.notify(`Not sent to “${titleOf(lost)}”: ${lost.problem}. Your text is kept.`);
-    setOpen(false);
-    setTimeout(host.restoreFocus, 0);
+  const dismiss = (key: string) => setLost((all) => all.filter((l) => l.key !== key));
+  const show = (l: LostReply) => {
+    dismiss(l.key);
+    const row = rowOf.current.get(l.key);
+    if (row) host.openConversation(row);
   };
 
   return {
@@ -91,18 +114,24 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
       first.current = from;
       setQueue(null);
       setSaid(null);
+      wasOpen.current = false; // until the list has come
       host.openList();
       setOpen(true);
     },
-    layer: open && (
+    layer: !open ? (
+      <LostReplies lost={lost} onShow={show} onDismiss={dismiss} />
+    ) : (
       <DecideView
         queue={queue ?? NOTHING}
         loading={!queue && !host.error}
         error={host.error}
+        more={host.items?.length ?? 0}
         said={said}
+        lost={lost}
         info={(card) => host.infoOf(rowOf.current.get(itemKey(card.item))!)}
         actions={{
           onSending,
+          onHeld: answered,
           onSent: (card) => act((q) => (q.at === card.id ? next(mark(q, card.id, 'sent')) : q)),
           onLater: () => act((q) => next(q.at && q.cards.some((c) => c.id === q.at && c.state === 'open') ? mark(q, q.at, 'later') : q)),
           onBack: () => act(back),
@@ -115,7 +144,11 @@ export const useDecide = (host: DecideHost): { isOpen: boolean; start: (from?: W
           onGoTo: (id) => act((q) => goTo(q, id)),
           onAgain: () => act(again),
           onNext: () => act(next),
-          onLeave: leave,
+          onDismiss: dismiss,
+          onLeave: () => {
+            close();
+            setTimeout(host.restoreFocus, 0);
+          },
         }}
       />
     ),

@@ -58,7 +58,7 @@ import {
   trimOldest,
 } from './session-panel/panel-view';
 import { readPanelSetting } from './session-panel/panel-layout';
-import { BACKGROUND_REPLY_HINT, isAttachVia, sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -101,6 +101,10 @@ export interface DecidingHost {
   isTouched: () => boolean;
   /** The reply is on its way. */
   onSending: () => void;
+  /** ↩ was pressed, and it is being looked at whether the session went on. */
+  onChecking: (on: boolean) => void;
+  /** The card went away meanwhile, and the reply was not sent: why. */
+  onHeld: (why: string) => void;
 }
 
 /** What the side panel gives the conversation it shows (src/session-panel). */
@@ -817,7 +821,7 @@ export const SessionConversation: FC<{
   };
   /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
   const quote = (quotes: string[], own = true) =>
-    replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+    !panelRef.current?.deciding?.closed && replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
   const isDeciding = !!panel?.deciding;
   const listShown = !isDeciding && unfolded && questions.length > 0;
   useEffect(() => {
@@ -1012,6 +1016,7 @@ export const SessionConversation: FC<{
   const [asksFirst, setAsksFirst] = useState<{ why: string; at: number } | null>(null);
   const sendNow = () => {
     setAsksFirst(null);
+    if (panelRef.current?.deciding?.closed) return;
     panelRef.current?.onReplyEdited();
     void sender.send(reply).then(afterSend(reply));
     panelRef.current?.deciding?.onSending();
@@ -1029,23 +1034,33 @@ export const SessionConversation: FC<{
     }
     // The poll can be behind: a hidden window does not read.
     checking.current = true;
+    setIsChecking(true);
+    deciding.onChecking(true);
     void Promise.race([
       path ? window.electronAPI.transcriptTail(path, cursor.current.end, PANEL_MAX_GAP).catch((): null => null) : null,
-      new Promise<null>((done) => setTimeout(() => done(null), 1000)),
+      new Promise<null>((done) => setTimeout(() => done(null), 2000)),
     ]).then((tail) => {
       checking.current = false;
-      if (!alive.current) return;
-      const why = wentOn([...items, ...(tail?.items ?? [])], { since: deciding.since, end: openedEnd.current }) ?? (tail?.gap ? 'It has gone on since this card opened.' : deciding.over);
-      if (why) setAsksFirst({ why, at: Date.now() });
+      setIsChecking(false);
+      deciding.onChecking(false);
+      const why =
+        wentOn([...items, ...(tail?.items ?? [])], { since: deciding.since, end: openedEnd.current }) ??
+        (tail?.gap ? 'It has gone on since this card opened.' : deciding.over) ??
+        (tail ? null : 'CodeV could not look whether it has gone on meanwhile.');
+      if (!alive.current) deciding.onHeld(why ?? 'the view was closed');
+      else if (why) setAsksFirst({ why, at: Date.now() });
       else sendNow();
     });
   };
   const checking = useRef(false);
+  const [isChecking, setIsChecking] = useState(false);
   const confirmPending = () => {
     // Attaching sends nothing: its null is not a failed reply.
     const attaching = !!pending && isAttachVia(pending.via);
     const after = afterSend(reply);
+    if (panelRef.current?.deciding?.closed) return;
     void sender.confirmPending(reply).then((r) => (attaching && !alive.current ? undefined : after(r)));
+    if (!attaching) panelRef.current?.deciding?.onSending();
   };
 
   // Hidden without memsaga, and for a session it recorded nothing for.
@@ -1138,6 +1153,8 @@ export const SessionConversation: FC<{
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
+        // Esc belongs to the input method while it composes: it takes back the letters.
+        if (e.key === 'Escape' && isImeKey({ keyCode: e.keyCode, isComposing: (e.nativeEvent as KeyboardEvent).isComposing })) return;
         const nth = (unfolded || isDeciding) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? quotesByKey(questions, isDeciding)[Number(e.key) - 1] : undefined;
         if (nth) {
           e.preventDefault();
@@ -1343,7 +1360,7 @@ export const SessionConversation: FC<{
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
-        {pending && (
+        {pending && !panel?.deciding?.closed && (
           <ReplyPendingBar
             pending={pending}
             sending={sending}
@@ -1352,8 +1369,16 @@ export const SessionConversation: FC<{
             onAttach={() => void sender.attachPending()}
           />
         )}
-        {asksFirst && !pending && (
-          <ReplyPendingBar pending={{ ok: false, via: 'confirm-busy', message: asksFirst.why }} sending={sending} onConfirm={sendNow} onCancel={() => setAsksFirst(null)} />
+        {asksFirst && !pending && !panel?.deciding?.closed && (
+          <ReplyPendingBar
+            pending={{ ok: false, via: 'confirm-busy', message: asksFirst.why }}
+            sending={sending}
+            onConfirm={sendNow}
+            onCancel={() => {
+              setAsksFirst(null);
+              replyRef.current?.focus();
+            }}
+          />
         )}
         {outcome && <ReplyOutcomeLine outcome={outcome} />}
         {draftNote && reply.trim() && (
@@ -1417,8 +1442,8 @@ export const SessionConversation: FC<{
               ...(isQuoting(reply) ? QUOTING_BOX : {}),
             }}
           />
-          <button onClick={() => send()} disabled={sending || files.saving || !reply.trim() || target.expired || !!panel?.deciding?.closed} style={{ ...navButton, padding: '6px 12px' }}>
-            {sending ? sendingLabel(sender.slow && !!target.background) : 'Send'}
+          <button onClick={() => send()} disabled={sending || isChecking || files.saving || !reply.trim() || target.expired || !!panel?.deciding?.closed} style={{ ...navButton, padding: '6px 12px' }}>
+            {sending || isChecking ? sendingLabel(sender.slow && !!target.background) : 'Send'}
           </button>
         </div>
         <div style={{ fontSize: FONT.xs, color: HINT_TEXT_COLOR, marginTop: '4px' }}>

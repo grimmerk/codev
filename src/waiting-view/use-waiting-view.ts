@@ -148,6 +148,8 @@ export const useWaitingView = (
     showChip: chip || open,
     active,
     view,
+    /** All of them, folded or not. */
+    items: active ? items : null,
     /** Nothing has been read yet. */
     loading: active && !items && !error,
     error,

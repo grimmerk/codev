@@ -7,10 +7,11 @@
 import { CSSProperties, FC, ReactNode, useEffect, useRef } from 'react';
 
 import { ConversationPanelHost, ConversationTarget, SessionConversation } from '../session-conversation-ui';
+import { isImeKey } from '../reply-sender';
 import { formatRelativeTime } from '../switcher/format';
 import { buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { kindLabel } from '../waiting-view/waiting-view';
-import { Card, cardAt, CardState, count, position, Queue } from './decide-queue';
+import { Card, cardAt, CardState, count, position, Queue, twinOf } from './decide-queue';
 
 /** What the session's row knows. */
 export interface CardInfo {
@@ -24,9 +25,18 @@ export interface CardInfo {
   lastPrompt?: string;
 }
 
+/** A reply that was refused when its card was gone. */
+export interface LostReply {
+  key: string;
+  title: string;
+  problem: string;
+}
+
 export interface DecideActions {
   /** The reply of this card is on its way. */
   onSending: (card: Card) => void;
+  /** It was not sent, and its card is gone: why. */
+  onHeld: (card: Card, why: string) => void;
   /** It arrived while its card was on screen. */
   onSent: (card: Card) => void;
   onLater: () => void;
@@ -36,6 +46,7 @@ export interface DecideActions {
   onGoTo: (id: string) => void;
   onAgain: () => void;
   onNext: () => void;
+  onDismiss: (key: string) => void;
   onLeave: () => void;
 }
 
@@ -67,11 +78,29 @@ const Key: FC<{ onClick: () => void; children: ReactNode; keys: string; title: s
   </button>
 );
 
+const LINE_STYLE: CSSProperties = { display: 'flex', gap: '8px', alignItems: 'center', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text };
+
+const LostLine: FC<{ lost: LostReply; onDismiss: (key: string) => void; onShow?: (lost: LostReply) => void }> = ({ lost, onDismiss, onShow }) => (
+  <div role="alert" style={{ ...LINE_STYLE, borderBottom: `1px solid ${LINE.subtle}` }}>
+    <span style={{ flex: 1, minWidth: 0 }}>{`Not sent to “${lost.title}”: ${lost.problem} Your text is kept.`}</span>
+    {onShow && <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => onShow(lost)}>Show</button>}
+    <button type="button" aria-label="Dismiss" style={{ ...buttonStyle('quiet'), padding: '0 5px' }} onMouseDown={(e) => e.preventDefault()} onClick={() => onDismiss(lost.key)}>✕</button>
+  </div>
+);
+
+/** With the cards closed: at the foot of the window, until someone has seen it. A hidden window shows it when it comes back. */
+export const LostReplies: FC<{ lost: readonly LostReply[]; onShow: (lost: LostReply) => void; onDismiss: (key: string) => void }> = ({ lost, onShow, onDismiss }) =>
+  lost.length ? (
+    <div data-lost-replies style={{ position: 'fixed', left: '10px', right: '10px', bottom: '10px', zIndex: 900, background: SURFACE.panel, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.panel, overflow: 'hidden' }}>
+      {lost.map((l) => <LostLine key={l.key} lost={l} onShow={onShow} onDismiss={onDismiss} />)}
+    </div>
+  ) : null;
+
 const line: CSSProperties = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-const End: FC<{ queue: Queue; loading: boolean; error: string | null; actions: DecideActions }> = ({ queue, loading, error, actions }) => {
+const End: FC<{ queue: Queue; loading: boolean; error: string | null; more: number; actions: DecideActions }> = ({ queue, loading, error, more, actions }) => {
   const n = (state: CardState) => count(queue, state);
   const main = useRef<HTMLButtonElement>(null);
   const fresh = n('open');
@@ -83,13 +112,14 @@ const End: FC<{ queue: Queue; loading: boolean; error: string | null; actions: D
     n('away') > 0 && `${n('away')} put away`,
     n('gone') > 0 && `${n('gone')} answered elsewhere`,
     later > 0 && `${later} left for later`,
+    !loading && !queue.cards.length && more > 0 && `The list has ${more} more: older ones, put away, or stopped by a usage limit`,
   ].filter(Boolean);
   const primary = { ...buttonStyle('primary'), fontSize: FONT.md, padding: '5px 14px' };
   const secondary = { ...buttonStyle('secondary'), fontSize: FONT.md, padding: '5px 14px' };
   return (
     <div data-decide-end style={{ margin: 'auto', textAlign: 'center', padding: '0 24px', lineHeight: 1.8 }}>
       <div style={{ fontSize: FONT.display, fontWeight: 600 }}>
-        {loading ? 'Looking at every running session…' : fresh ? plural(fresh, 'more session asks something', 'more sessions ask something') : queue.cards.length ? 'That was all' : 'No session is waiting for you'}
+        {loading ? 'Looking at every running session…' : fresh ? plural(fresh, 'more session asks something', 'more sessions ask something') : queue.cards.length ? 'That was all' : more > 0 ? 'Nothing new is waiting for you' : 'No session is waiting for you'}
       </div>
       {done.length > 0 && <div style={{ color: TEXT.secondary, fontSize: FONT.md }}>{done.join(' · ')}</div>}
       {error && <div style={{ color: STATE.danger.text, fontSize: FONT.md }}>{`Could not look: ${error}`}</div>}
@@ -106,28 +136,61 @@ export const DecideView: FC<{
   queue: Queue;
   loading: boolean;
   error: string | null;
+  /** How many the list has, folded ones too. */
+  more: number;
+  lost: readonly LostReply[];
   info: (card: Card) => CardInfo;
   /** What was just sent, for a moment. */
   said: string | null;
   actions: DecideActions;
-}> = ({ queue, loading, error, info, said, actions }) => {
+}> = ({ queue, loading, error, more, lost, info, said, actions: given }) => {
   const card = cardAt(queue);
   // A ↩ that was meant for the last card must not send the draft of this one,
   // nor press its button.
-  const visit = useRef({ at: null as string | null, n: 0, touched: false, since: 0 });
-  if (visit.current.at !== queue.at) visit.current = { at: queue.at, n: visit.current.n + 1, touched: false, since: Date.now() };
+  const visit = useRef({ at: null as string | null, n: 0, touched: false, since: 0, checking: false });
+  if (visit.current.at !== queue.at) visit.current = { at: queue.at, n: visit.current.n + 1, touched: false, since: Date.now(), checking: false };
+  const rootRef = useRef<HTMLDivElement>(null);
+  // For the moment in which it is looked at whether the session went on, the
+  // card stays: a reply that was asked for is sent, or the card says why not.
+  const unlessChecking = <A extends unknown[]>(go: (...args: A) => void) => (...args: A) => {
+    if (!visit.current.checking) go(...args);
+  };
+  const actions: DecideActions = {
+    ...given,
+    onLater: unlessChecking(given.onLater),
+    onBack: unlessChecking(given.onBack),
+    onPutAway: unlessChecking(given.onPutAway),
+    onGoTo: unlessChecking(given.onGoTo),
+    onLeave: unlessChecking(given.onLeave),
+  };
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const placeRef = useRef<ConversationPanelHost['placeRef']['current']>(null);
   const openRef = useRef<HTMLButtonElement>(null);
 
   const isPrompt = card?.item.kind === 'prompt';
+  // When the card comes, and not when a card on screen turns into a prompt:
+  // the next letter someone types there would press the button.
   useEffect(() => {
     if (isPrompt) openRef.current?.focus();
-  }, [queue.at, isPrompt]);
+  }, [visit.current.n]);
 
-  const onKeyDownCapture = (e: React.KeyboardEvent) => {
+  const onKey = (e: KeyboardEvent) => {
+    const root = rootRef.current;
+    const isLost = document.activeElement === document.body || !document.activeElement;
+    if (!root || !(isLost || root.contains(e.target as Node))) return;
     if (!e.repeat && !['Enter', 'Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Fn'].includes(e.key)) visit.current.touched = true;
-    if (e.key === 'Enter' && !visit.current.touched && Date.now() - visit.current.since < READ_FIRST_MS) {
+    if (isLost) {
+      // A button with the focus is gone, or a click let go of it.
+      root.focus({ preventScroll: true });
+      if (e.key === 'Escape' && !isImeKey(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        actions.onLeave();
+        return;
+      }
+    }
+    // Held from the card before, or pressed before this one could be read.
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (e.repeat || (!visit.current.touched && Date.now() - visit.current.since < READ_FIRST_MS))) {
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -143,6 +206,14 @@ export const DecideView: FC<{
     e.stopPropagation();
     if (!e.repeat) act();
   };
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+  useEffect(() => {
+    // The window's, ahead of React's: also for keys that go nowhere.
+    const listen = (e: KeyboardEvent) => onKeyRef.current(e);
+    window.addEventListener('keydown', listen, true);
+    return () => window.removeEventListener('keydown', listen, true);
+  }, []);
 
   const { n, of } = position(queue);
   const facts = card && info(card);
@@ -151,25 +222,34 @@ export const DecideView: FC<{
   const sending = queue.cards.filter((c) => c.state === 'sending');
   const returned = queue.cards.filter((c) => c.problem && c.id !== queue.at);
   const canQuote = card?.item.kind === 'question' || card?.item.kind === 'unsure';
+  const twin = card && twinOf(queue, card);
+  const closed = isOver
+    ? undefined
+    : isPrompt
+      ? 'It waits at a prompt: answer that in its terminal'
+      : twin
+        ? `The account “${twin}” has a session with the same id, and CodeV keeps one draft for both: answer this one in its terminal`
+        : undefined;
   return (
     <div
+      ref={rootRef}
+      tabIndex={-1}
       data-settings-panel
       data-decide
       role="dialog"
       aria-modal
       aria-label="Answer one at a time"
-      onKeyDownCapture={onKeyDownCapture}
       onPointerDownCapture={() => (visit.current.touched = true)}
       // Words can come without a key: dictation, the emoji picker, a menu.
       onInputCapture={() => (visit.current.touched = true)}
       onKeyDown={(e) => {
         // The window's own keys stay out, as in ⌘O.
         e.stopPropagation();
-        if (e.key !== 'Escape') return;
+        if (e.key !== 'Escape' || isImeKey({ keyCode: e.keyCode, isComposing: e.nativeEvent.isComposing })) return;
         e.preventDefault();
         actions.onLeave();
       }}
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: SURFACE.base, color: TEXT.primary, display: 'flex', flexDirection: 'column' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: SURFACE.base, color: TEXT.primary, display: 'flex', flexDirection: 'column', outline: 'none' }}
     >
       <header style={{ padding: '7px 10px 6px', borderBottom: `1px solid ${LINE.subtle}`, background: SURFACE.panel }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: FONT.sm }}>
@@ -229,8 +309,9 @@ export const DecideView: FC<{
         )}
       </header>
 
+      {lost.map((l) => <LostLine key={l.key} lost={l} onDismiss={actions.onDismiss} />)}
       {returned.map((c) => (
-        <div key={c.id} role="alert" style={{ display: 'flex', gap: '8px', alignItems: 'center', padding: '4px 10px', fontSize: FONT.sm, color: STATE.warn.text, borderBottom: `1px solid ${LINE.subtle}` }}>
+        <div key={c.id} role="alert" style={{ ...LINE_STYLE, borderBottom: `1px solid ${LINE.subtle}` }}>
           <span style={{ flex: 1, minWidth: 0 }}>{`Not sent to “${titleOf(c)}”: ${c.problem}`}</span>
           <button type="button" style={buttonStyle('secondary')} onMouseDown={(e) => e.preventDefault()} onClick={() => actions.onGoTo(c.id)}>Go back</button>
         </div>
@@ -279,14 +360,16 @@ export const DecideView: FC<{
               question: canQuote ? { text: card.item.text, quote: card.item.text, since: since || 1 } : null,
               since,
               over: isOver ? 'It is not waiting for this any more.' : null,
-              closed: isPrompt && !isOver ? 'It waits at a prompt: answer that in its terminal' : undefined,
+              closed,
               isTouched: () => visit.current.touched,
               onSending: () => actions.onSending(card),
+              onChecking: (on) => (visit.current.checking = on),
+              onHeld: (why) => actions.onHeld(card, why),
             },
           }}
         />
       ) : (
-        <End queue={queue} loading={loading} error={error} actions={actions} />
+        <End queue={queue} loading={loading} error={error} more={more} actions={actions} />
       )}
     </div>
   );
