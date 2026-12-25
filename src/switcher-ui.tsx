@@ -782,7 +782,9 @@ function SwitcherApp() {
       ? awayRows(awayView.view, [...allSessions, ...extraScopeSessions], runningOf)
       : []
     : null;
-  const foundIds = (waitingAll || awayAll) && isSearchingSessions ? new Set(sessions.map((s) => s.sessionId)) : null;
+  // With the account: two of them can have a session with one id.
+  const accountAndId = (s: ListViewSession) => `${s.accountLabel ?? ''}/${s.sessionId}`;
+  const foundIds = (waitingAll || awayAll) && isSearchingSessions ? new Set(sessions.map(accountAndId)) : null;
   const matchFacts = (s: ListViewSession) => ({
     isLive: !!s.isActive,
     isPinned: s.sessionId in sessionMarks.pins,
@@ -791,11 +793,11 @@ function SwitcherApp() {
   });
   const awayShown =
     awayAll && foundIds
-      ? awayAll.filter((s) => foundIds.has(s.sessionId) || awayMatches(s.__away as AwayItem, sessionSearchValue, matchFacts(s)))
+      ? awayAll.filter((s) => foundIds.has(accountAndId(s)) || awayMatches(s.__away as AwayItem, sessionSearchValue, matchFacts(s)))
       : awayAll;
   const waitingShown =
     waitingAll && foundIds
-      ? waitingAll.filter((s) => foundIds.has(s.sessionId) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, matchFacts(s)))
+      ? waitingAll.filter((s) => foundIds.has(accountAndId(s)) || itemMatches(s.__waiting as WaitingItem, sessionSearchValue, matchFacts(s)))
       : waitingAll;
   const scopeRows = awayShown ?? waitingShown;
   /** Titles of the sessions in these two that the loaded list does not have. */
