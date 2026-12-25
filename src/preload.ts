@@ -302,6 +302,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string) => ipcRenderer.send('open-external', url),
   onFocusWindow: (callback: any) => ipcRenderer.on('window-focus', callback),
   onSwitcherOpened: (callback: any) => ipcRenderer.on('switcher-opened', callback),
+  onWindowSeen: (callback: any) => ipcRenderer.on('window-seen', callback),
   onSwitchToTerminal: (callback: any) => ipcRenderer.on('switch-to-terminal', callback),
   onSwitchNotice: (callback: any) => ipcRenderer.on('switch-notice', callback),
   onQuickSwitcherLeaveTerminal: (callback: any) => ipcRenderer.on('quick-switcher-leave-terminal', callback),
