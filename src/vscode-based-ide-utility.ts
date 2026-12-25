@@ -1,8 +1,9 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
 import Database from 'better-sqlite3';
-import { exec } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
+import { shellAnswer } from './cli/patience';
+import { execLine } from './cli/shell-line';
 import { IDEMode } from './ide-enum';
 import {
   VSCodeBasedEntry,
@@ -304,7 +305,7 @@ export const openVSCodeBasedIDE = (
     fullCmd = `open -b ${bundleId} ${newPath}`;
   }
 
-  exec(fullCmd, (error, stdout, stderr) => {});
+  execLine(fullCmd);
 };
 
 const convertVSCodeBasedSqliteToVSWindowModelArray = (
@@ -394,29 +395,33 @@ export const deleteRecentProjectRecord = async (path: string) => {
  */
 let cachedActiveIDEFolders: Set<string> | null = null;
 let activeIDECacheTimestamp = 0;
+let activeIDECacheMode: IDEMode | null = null;
 const ACTIVE_IDE_CACHE_TTL_MS = 5000;
 
 export const detectActiveIDEProjects = async (): Promise<Set<string>> => {
   const now = Date.now();
+  // The windows of the other IDE say nothing of this one.
+  if (activeIDECacheMode !== currentIDEMode) cachedActiveIDEFolders = null;
+  activeIDECacheMode = currentIDEMode;
   if (cachedActiveIDEFolders && (now - activeIDECacheTimestamp) < ACTIVE_IDE_CACHE_TTL_MS) {
     return cachedActiveIDEFolders;
   }
   const processName = currentIDEMode === IDEMode.Cursor ? 'Cursor' : 'Code';
-  const execPromise = (cmd: string): Promise<string> =>
-    new Promise((resolve) => {
-      exec(cmd, { encoding: 'utf-8', timeout: 3000 }, (err, stdout) => {
-        resolve(err ? '' : stdout);
-      });
-    });
-
   const script = `tell application "System Events"
   if exists (process "${processName}") then
     return name of every window of process "${processName}"
   end if
 end tell`;
 
-  const output = await execPromise(`osascript -e '${script.replace(/'/g, "'\\''")}'`);
-  if (!output.trim()) return new Set();
+  // osascript ends with 1 when System Events did not let it look: 126 makes
+  // that no answer. No answer is not "no window is open".
+  const output = await shellAnswer(`osascript -e '${script.replace(/'/g, "'\\''")}' || exit 126`, 3000);
+  if (output === null) return cachedActiveIDEFolders ?? new Set();
+  if (!output.trim()) {
+    cachedActiveIDEFolders = new Set();
+    activeIDECacheTimestamp = now;
+    return cachedActiveIDEFolders;
+  }
 
   const folderNames = new Set<string>();
   // Window titles can be: "folderName", "file — folderName", "file — folderName — IDE"

@@ -95,7 +95,9 @@ describe('ViewerOpenGuard', () => {
     expect(guard.claim('a')).toBe(true);
     guard.launched('a');
     guard.seen('a');
-    now += SEEN_MS;
+    now += SEEN_MS - 1;
+    guard.seen('a'); // still running: this does not begin the wait again
+    now += 1;
     expect(guard.opening('a')).toBe(false);
     guard.seen('b'); // never claimed: nothing to end
     expect(guard.claim('b')).toBe(true);

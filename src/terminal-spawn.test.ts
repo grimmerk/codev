@@ -138,7 +138,7 @@ describe('buildHeadlessCommandSpawn (background resume with no terminal)', () =>
     try {
       const bin = path.join(home, '.local', 'bin');
       fs.mkdirSync(bin, { recursive: true });
-      fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho fake-claude "$@"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/bash\necho fake-claude "$@"\n', { mode: 0o755 });
       // ZDOTDIR: no profile of the person running the tests is read.
       const plan = buildHeadlessCommandSpawn('claude --bg --resume abc', {
         ...LAUNCHD_ENV,

@@ -160,7 +160,7 @@ describe('the thread table', () => {
     const db = path.join(home.home, 'state_1.sqlite');
     const bin = path.join(home.home, 'fake-sqlite3');
     fs.writeFileSync(db, 'x');
-    fs.writeFileSync(bin, `#!/bin/sh\ncase "$*" in *immutable*) echo x > '${db}-wal'; echo '[{"n":1}]';; *) echo '[{"n":2}]';; esac\n`, { mode: 0o755 });
+    fs.writeFileSync(bin, `#!/bin/bash\ncase "$*" in *immutable*) echo x > '${db}-wal'; echo '[{"n":1}]';; *) echo '[{"n":2}]';; esac\n`, { mode: 0o755 });
     expect(await queryReadOnly(db, 'q', bin)).toEqual([{ n: 2 }]);
   });
 
@@ -276,7 +276,7 @@ describe('what was said', () => {
 describe('a Codex server of our own', () => {
   const script = (body: string) => {
     const f = path.join(home.home, 'codex');
-    fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.writeFileSync(f, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
     return f;
   };
 
@@ -287,7 +287,8 @@ describe('a Codex server of our own', () => {
         `while read -r l; do case "$l" in *'"initialize"'*) echo 'log line'; echo '{"method":"x"}'; echo '{"id":1,"result":{"ok":1}}';; ` +
         `*thread/list*) echo '{"id":2,"method":"ask"}'; echo '{"id":2,"result":{"data":[]}}';; *nope*) echo '{"id":3,"error":{"message":"no such method"}}';; esac; done`,
     );
-    const rpc = await startCodexServer(home.home, { bin });
+    // How long is not what this is about: a shell can take seconds to start or to end.
+    const rpc = await startCodexServer(home.home, { bin, timeoutMs: 60_000 });
     expect(rpc.info).toEqual({ ok: 1 });
     expect(await rpc.request('thread/list', {})).toEqual({ data: [] });
     await expect(rpc.request('nope', {})).rejects.toThrow('no such method');
@@ -295,8 +296,8 @@ describe('a Codex server of our own', () => {
     rpc.close();
     await expect(rpc.request('x', {})).rejects.toThrow();
     const pid = Number(fs.readFileSync(pidFile, 'utf-8'));
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 3000 });
-  });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 60_000 });
+  }, 120_000);
 
   it('one that ends, says nothing, or is not there: an error', async () => {
     await expect(startCodexServer(home.home, { bin: script('exit 3') })).rejects.toThrow();

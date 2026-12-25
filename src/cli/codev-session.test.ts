@@ -200,7 +200,7 @@ describe('codev session resume, run by the codev() shell function', () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      '#!/bin/sh\necho "CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-<unset>} PWD=$PWD ARGS=$*"\n',
+      '#!/bin/bash\necho "CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-<unset>} PWD=$PWD ARGS=$*"\n',
       { mode: 0o755 },
     );
     // Stands in for the app binary: hands back what the real CLI printed.
@@ -209,7 +209,7 @@ describe('codev session resume, run by the codev() shell function', () => {
     fs.writeFileSync(
       appExec,
       [
-        '#!/bin/sh',
+        '#!/bin/bash',
         'cli=$(basename "$1"); shift',
         '[ "$cli $1" = "codev-session.js resume" ] && cat "$RESUME_FILE"',
       ].join('\n') + '\n',
@@ -1179,7 +1179,7 @@ describe('reaching a session from another one: sendTo and oneTurnCommand', () =>
     const log = path.join(tmp, 'claude-args.txt');
     fs.writeFileSync(
       path.join(bin, 'claude'),
-      `#!/bin/sh\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
+      `#!/bin/bash\n{ pwd; echo "CCD=\${CLAUDE_CONFIG_DIR-unset}"; for a in "$@"; do echo "ARG:$a"; done; } > '${log}'\n`,
       { mode: 0o755 },
     );
     const prompt = `it's "done"? $(echo no) \`no\` ; next`;

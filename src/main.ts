@@ -1726,9 +1726,10 @@ const trayToggleEvtHandler = async () => {
           return;
         }
         // Check if claude is running as child of PTY shell — Ctrl+C to exit first
-        const { execSync } = require('child_process');
+        const { execFileSync } = require('child_process');
         try {
-          const childPid = execSync(`pgrep -P ${ptyProcess.pid} -x claude 2>/dev/null`, { encoding: 'utf-8' }).trim();
+          // Status 1, which throws, when there is none.
+          const childPid = execFileSync('pgrep', ['-P', String(ptyProcess.pid), '-x', 'claude'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
           if (childPid) {
             ptyProcess.write('\x03'); // Ctrl+C once
             setTimeout(() => {
@@ -2725,8 +2726,14 @@ ipcMain.handle('terminal-get-cwd', async () => {
   if (!ptyProcess) return null;
   try {
     const pid = ptyProcess.pid;
-    const { execSync } = require('child_process');
-    const cwd = execSync(`lsof -a -p ${pid} -d cwd -Fn 2>/dev/null | grep '^n' | head -1 | cut -c2-`, { encoding: 'utf-8' }).trim();
+    const { execFileSync } = require('child_process');
+    let said: string;
+    try {
+      said = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (e) {
+      said = String((e as { stdout?: unknown }).stdout ?? ''); // lsof can answer and complain at once
+    }
+    const cwd = /^n(.*)$/m.exec(said)?.[1].trim();
     return cwd || null;
   } catch {
     return null;
@@ -3150,14 +3157,15 @@ ipcMain.handle('get-session-statuses', async () => {
 
   // Scan active sessions that don't have status files yet + cleanup stale ones
   try {
-    const { activeMap, vscodeSessions } = await detectActiveSessions();
+    const { activeMap, vscodeSessions, incomplete, lookedAt } = await detectActiveSessions();
     if (isDebug) {
       console.log('[session-status] activeMap keys:', Array.from(activeMap.keys()));
       console.log('[session-status] status files:', Object.keys(obj));
     }
     // The status dir belongs to the installed app's hook; a test instance
     // neither deletes from it nor writes to it (scanned statuses stay in memory).
-    if (!INSTANCE_NAME) cleanupStaleStatuses(new Set(activeMap.keys()));
+    // The process list it used can be older than the look: shared for 2 s, or under way already.
+    if (!INSTANCE_NAME && !incomplete) cleanupStaleStatuses(new Set(activeMap.keys()), undefined, lookedAt - 20_000);
     const allSessions = readClaudeSessions(500); // hoisted out of loop
     // Merge VS Code sessions for status scanning
     const allKnown = [...allSessions, ...vscodeSessions];
@@ -3197,6 +3205,9 @@ ipcMain.handle('get-session-statuses', async () => {
   } catch (err) {
     console.error('[session-status] Error during status scan:', err);
   }
+  // All that took a while on a busy Mac; what a hook wrote meanwhile was shown
+  // already, and must not be put back to what it was before.
+  readAllStatuses().forEach((v, k) => { obj[k] = v; });
 
   const merged = withTermStatus(obj);
   // The pill sees what the dots see, the JSONL scan's statuses included.
