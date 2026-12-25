@@ -3,12 +3,16 @@
  * as sections of rows. Pure; the state is in use-away-view.ts.
  */
 import { factPhrases, FactWords, pullPhrases, PullWords, NowGroup, SinceWhy } from '../cli/now';
+import { dotStatusOf, rowOfCodex } from '../codex-rows';
 import type { ListViewSession } from '../session-list-view';
 import { itemMatches, waitingRows, WaitingItem } from '../waiting-view/waiting-view';
 
 /** One session of the command's JSON (docs/session-now-design.md): the fields used here. */
 export interface AwaySession {
+  /** `codex`: a Codex thread, which only `↩` can do something with. */
   agent: string;
+  codexHome?: string;
+  status?: string | null;
   sessionId: string;
   title: string;
   account: string;
@@ -84,7 +88,8 @@ export const composeAway = (a: AwaySessions, pulls: readonly AwayPull[] | null, 
     for (const s of a.sessions?.[name] ?? []) {
       const time = ms(s.asks?.since) || ms(s.facts?.lastTurnEnd) || ms(s.lastActivity);
       // Without a time it may be new: shown.
-      if (s.asks && time && time < since) {
+      // "Waiting for you" has no Codex threads: theirs stay here, whatever their age.
+      if (s.asks && s.agent !== 'codex' && time && time < since) {
         view.earlier++;
         continue;
       }
@@ -113,10 +118,26 @@ const asWaiting = (i: AwayItem): WaitingItem => ({
   putAway: false,
 });
 
+const codexRow = (i: AwayItem): ListViewSession =>
+  rowOfCodex({
+    sessionId: i.sessionId,
+    title: i.title,
+    project: i.projectPath,
+    account: i.account,
+    home: i.codexHome ?? '',
+    firstPrompt: '',
+    lastActivityMs: ms(i.lastActivity),
+    branch: null,
+    running: i.live === null ? 'unknown' : i.live ? 'yes' : 'no',
+    status: i.asks ? 'needs-attention' : i.status ? dotStatusOf(i.status, []) : undefined,
+  });
+
 /** The items as rows: the session's own row when the list has it, else one made from what the item says. */
 export const awayRows = (view: AwayView, loaded: readonly ListViewSession[], running: Parameters<typeof waitingRows>[2]): ListViewSession[] => {
   const items = view.sections.flatMap((s) => s.items);
-  return waitingRows(items.map(asWaiting), loaded, running).map((row, n) => ({ ...row, __waiting: undefined, __away: items[n] }));
+  const rows = waitingRows(items.map(asWaiting), loaded, running);
+  // A Codex thread is a row of its own kind: as a Claude one, `↩` would start `claude --resume` with its id.
+  return items.map((i, n) => ({ ...(i.agent === 'codex' ? codexRow(i) : rows[n]), __waiting: undefined, __away: i }));
 };
 
 export const awayMatches = (i: AwayItem, query: string, facts: Parameters<typeof itemMatches>[2]): boolean => itemMatches(asWaiting(i), query, facts);

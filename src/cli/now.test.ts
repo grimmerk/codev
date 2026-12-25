@@ -177,11 +177,20 @@ describe('renderNow', () => {
       ...many(9, 'end', { live: false, facts: f }), ...many(9, 'idle', {}),
     ];
     const waiting = [...many(12, 'ask', {}).map((s) => asks(s.sessionId, 'question')), ...many(9, 'stop', {}).map((s) => asks(s.sessionId, 'error'))];
-    const lines = renderNow(composeNow(inputs({ sessions, waiting, prs: Array.from({ length: 30 }, (_, k) => pull(k)), warnings: ['a', 'b', 'c', 'd', 'e'] })));
+    const red = { state: 'failed' as const, failed: ['test'], at: NOW };
+    const lines = renderNow(composeNow(inputs({ sessions, waiting, prs: Array.from({ length: 30 }, (_, k) => pull(k, { ci: red })), warnings: ['a', 'b', 'c', 'd', 'e'] })));
     expect(lines.length).toBeLessThanOrEqual(40);
     expect(lines.join('\n')).toContain('WAITS FOR YOU 12');
     expect(lines.join('\n')).toContain('▸ Shall I publish it?');
     expect(lines.join('\n')).toMatch(/PULL REQUESTS 30 open[\s\S]*\+ \d+ more/);
+  });
+  it('lists the pull requests with news or trouble, news first, and only counts the rest', () => {
+    const merged = { state: 'merged' as const, mergedAt: NOW - HOUR };
+    const out = renderNow(composeNow(inputs({
+      prs: [pull(1), pull(2, { mergeable: 'conflicts' }), pull(3, merged), pull(4, { ci: { state: 'failed', failed: ['test'], at: NOW - HOUR } }), pull(5), pull(6, { ...merged, mergedAt: SINCE - 1 })],
+    })));
+    expect(out.slice(out.findIndex((l) => l.startsWith('PULL')), -1).map((l) => /#(\d)|^PULL|more/.exec(l)?.[0])).toEqual(['PULL', '#4', '#3', '#2', 'more']);
+    expect(out.join('\n')).toContain('2 more open, nothing new');
   });
   it('says "at least" when there are more pull requests than were read', () => {
     expect(renderNow(composeNow(inputs({ prs: [pull(1)], allPrs: false }))).join('\n')).toContain('PULL REQUESTS at least 1 open');

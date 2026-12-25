@@ -103,7 +103,8 @@ Measured on a Mac with 10 cores and a load over 200: 6.6 s in all, of which GitH
 - **Facts first, words after**, in italics and named as the session's own. A question replaces the words: it is usually their last sentence.
 - **A pull request on a row** shows how it stands now, not what the session did to it, once GitHub has answered.
 - **Folded**: sessions the user has been in since (`seen`, § 5), but never one that has asked something new. A question from before the time is counted with a link to "Waiting for you", which is the list for those.
-- **When it looks**: when it opens, when another time is chosen, on *Look again*, and when the window comes back after two minutes. No timer, and never two at once: one look reads the transcripts of everything that ran since then. A look that fails keeps the last list and says so; the answer for another time is never shown under the new one.
+- **When it looks**: when it opens, when another time is chosen, on *Look again*, and when the window comes back after two minutes. No timer. One look reads the transcripts of everything that ran since then, so a second one starts beside it only when another time is chosen, a quarter of a second after the last click. A look that fails keeps the last list and says so; pull requests stay for an hour then, with the time they are from. The answer for another time is never shown under the new one.
+- **Codex threads** are rows of their own kind (`rowOfCodex`): as a Claude row, `↩` would start `claude --resume` with the thread's id.
 - **Off by default**, but for the entry in the command palette. No count on the chip and no notification.
 
 ## 8. The word on a PR badge

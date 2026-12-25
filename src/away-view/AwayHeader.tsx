@@ -56,11 +56,10 @@ export const AwayHeader: FC<{ away: AwayViewState; showWaiting: () => void; open
   const pulls = view?.pulls ?? [];
   const sum = report && view ? summaryWords(report, view) : '';
   return (
-    <div
-      data-away-header
-      style={{ position: 'sticky', top: 0, zIndex: 2, background: SURFACE.list, borderBottom: `1px solid ${LINE.default}`, padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary }}
-    >
-      <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap' }}>
+    // `contents`: the first line stays in place while the rows scroll. The rest
+    // scrolls away with them: it can be higher than the list leaves room for.
+    <div data-away-header style={{ display: 'contents' }}>
+      <div style={{ position: 'sticky', top: 0, zIndex: 2, background: SURFACE.list, padding: '6px 10px 3px', fontSize: FONT.sm, color: TEXT.secondary, display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap' }}>
         <span style={{ color: TEXT.primary, fontWeight: 600 }}>Since you were away</span>
         <span
           data-tip={report?.sinceWhy === 'last-break' ? 'Your last message, in any session, before your last break of half an hour or more. It stays the same while you work through this list' : undefined}
@@ -78,6 +77,7 @@ export const AwayHeader: FC<{ away: AwayViewState; showWaiting: () => void; open
           <Button onClick={away.leave} label="Leave Since you were away">✕</Button>
         </span>
       </div>
+      <div style={{ borderBottom: `1px solid ${LINE.default}`, padding: '0 10px 6px', fontSize: FONT.sm, color: TEXT.secondary }}>
       {(!!sum || !!view?.seen || !!view?.earlier) && (
         <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', marginTop: '3px', flexWrap: 'wrap' }}>
           {sum && <span style={{ color: TEXT.body }}>{sum}</span>}
@@ -89,13 +89,14 @@ export const AwayHeader: FC<{ away: AwayViewState; showWaiting: () => void; open
       )}
       {(allPulls ? pulls : pulls.slice(0, PULL_LINES)).map((p) => <PullLine key={p.url} pull={p} open={openUrl} />)}
       {pulls.length > PULL_LINES && <Button onClick={() => setAllPulls(!allPulls)}>{allPulls ? 'fold the pull requests' : `${pulls.length - PULL_LINES} more pull requests`}</Button>}
-      {away.pullsError && <div style={{ color: STATE.warn.text, marginTop: '3px' }}>{`Pull requests not known: ${away.pullsError}`}</div>}
+      {away.pullsError && <div style={{ color: STATE.warn.text, marginTop: '3px' }}>{`Pull requests not known: ${away.pullsError}.${away.pullsFrom ? ` What is shown of them is from ${clockText(away.pullsFrom, Date.now())}.` : ''}`}</div>}
       {away.warnings.length > 0 && (
         <div style={{ color: STATE.warn.text, marginTop: '3px' }} data-tip={away.warnings.join('\n')}>
           {`Not everything could be read: ${away.warnings[0]}${away.warnings.length > 1 ? ` (and ${away.warnings.length - 1} more)` : ''}`}
         </div>
       )}
       {away.error && <div style={{ color: STATE.danger.text, marginTop: '3px' }}>{`Could not look: ${away.error}.${report ? ' The list below is from the last time.' : ''}`}</div>}
+      </div>
     </div>
   );
 };
