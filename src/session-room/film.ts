@@ -6,7 +6,7 @@
 import type { Species } from './animals';
 import { copyRect, dot, fill, hash, hex, intersects, lit, mix, Rect, surface, Surface } from './pixels';
 import { drawSeated, drawStanding, Frame, Look, Pose } from './people';
-import type { RoomPlan } from './room-layout';
+import type { Place, RoomPlan } from './room-layout';
 import type { Scene } from './scene';
 
 export const TICK_MS = 333;
@@ -57,16 +57,22 @@ export const frameOf = (pose: Pose, seed: number, tick: number): Frame => {
   }
 };
 
+/** In the thin row, those that stand do so a little lower: the shelf hides their legs. */
+const standingPlace = (a: Actor, plan: RoomPlan): Place => {
+  const p = plan.places[a.key];
+  return plan.row && (a.pose === 'hand-up' || a.pose === 'stopped') ? { x: p.x, y: p.y + 6 } : p;
+};
+
 /** Everything that can be painted for one animal. Tall enough for ears, a raised arm and a z. */
 export const boundsOf = (a: Actor, plan: RoomPlan): Rect => {
-  const p = plan.places[a.key];
+  const p = standingPlace(a, plan);
   return a.pose === 'hand-up' || a.pose === 'stopped'
     ? { x: p.x - 12, y: p.y - 34, w: 28, h: 35 }
     : { x: p.x - 16, y: p.y - 27, w: 33, h: 36 };
 };
 
 export const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, frame: Frame, clip: Rect): void => {
-  const { x, y } = plan.places[a.key];
+  const { x, y } = standingPlace(a, plan);
   // Their own light: the lamp beside, a little from the screen.
   const at = scene.lightAt(x, y - 6);
   const lift = a.pose === 'typing' ? 0.12 : 0.06;
@@ -74,11 +80,11 @@ export const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, fr
   const light = [Math.min(1.12, at[0] + lift) * k, Math.min(1.08, at[1] + lift) * k, Math.min(1.02, at[2] + lift) * k] as const;
   if (a.pose === 'hand-up' || a.pose === 'stopped') {
     // Those at the user's desk stand behind it.
-    const below = a.pose === 'hand-up' ? Math.min(clip.y + clip.h, plan.desk.y) : clip.y + clip.h;
+    const below = a.pose === 'hand-up' || plan.row ? Math.min(clip.y + clip.h, plan.desk.y) : clip.y + clip.h;
     drawStanding(s, a.look, a.pose, x, y, frame, light, { ...clip, h: below - clip.y });
     return;
   }
-  drawSeated(s, a.look, a.pose, x, y, frame, light, clip);
+  drawSeated(s, a.look, a.pose, x, y, frame, light, clip, plan.row);
   const put = (dx: number, dy: number, w: number) => {
     const c = lit(mix(hex('#efe6d3'), hex('#8fa0b4'), 0.25), light);
     for (let i = 0; i < w; i++) {

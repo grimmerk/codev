@@ -6,11 +6,12 @@
 import { CSSProperties, FC, MouseEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { CLOTHS, LOOKS_KEY, LooksStore, readLooks, withLooks } from './looks';
+import { CLOTHS, LooksStore } from './looks';
 import { allQuiet, bubbleText, headline, standOf } from './room-facts';
 import { BUBBLE_CSS, layoutRoom, Place, RoomPlan, SCALES } from './room-layout';
-import { chairOrder, daysOf, lookOf, RoomPerson } from './room-people';
+import { daysOf, lookOf, RoomPerson } from './room-people';
 import { TABLE_FRONT, TABLE_TOP } from './scene';
+import { useCast } from './use-cast';
 import { useAttention, useMinute, useRoomFilm } from './use-room-film';
 
 export interface SessionRoomProps {
@@ -42,22 +43,7 @@ export interface SessionRoomProps {
 const PAPER = '#efe6d3';
 const INK = '#2b2320';
 
-const storedLooks = (): LooksStore => {
-  try {
-    return readLooks(window.localStorage.getItem(LOOKS_KEY));
-  } catch {
-    return readLooks(null);
-  }
-};
-const storeLooks = (v: LooksStore): void => {
-  try {
-    window.localStorage.setItem(LOOKS_KEY, JSON.stringify(v));
-  } catch {
-    // Then the animals are dealt again next time.
-  }
-};
-
-const useSize = () => {
+export const useSize = () => {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   useLayoutEffect(() => {
@@ -129,12 +115,12 @@ const Bubble: FC<{ text: string; width: number; at: Place; plan: RoomPlan }> = (
 };
 
 const CARD_W = 270;
-const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = ({ p, at, plan, viewTop }) => {
+export const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = ({ p, at, plan, viewTop }) => {
   const k = plan.scale;
   const left = Math.max(6, Math.min(at.x * k - CARD_W / 2, plan.w * k - CARD_W - 6));
   const head = (at.y - 29) * k;
   // Above the head, or below the table when the card would leave the picture.
-  const above = head - viewTop > 118;
+  const above = !plan.row && head - viewTop > 118;
   return (
     <div
       data-room-card
@@ -143,7 +129,7 @@ const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: number }> = 
         left,
         width: CARD_W,
         boxSizing: 'border-box',
-        ...(above ? { bottom: plan.h * k - head } : { top: (at.y + TABLE_TOP + TABLE_FRONT + 3) * k }),
+        ...(above ? { bottom: plan.h * k - head } : { top: plan.row ? plan.h * k + 4 : (at.y + TABLE_TOP + TABLE_FRONT + 3) * k }),
         padding: '7px 10px 8px',
         background: SURFACE.panel,
         border: `1px solid ${LINE.strong}`,
@@ -218,22 +204,8 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
     if (pickedKey) setHovered(null);
   }, [pickedKey]);
 
-  // Who is which animal, and who sits where: worked out from the last commit's
-  // answer in every render, and kept once this render is on screen.
-  const looksRef = useRef<LooksStore | null>(null);
-  looksRef.current ??= storedLooks();
-  const looks = withLooks(looksRef.current, people.map((p) => p.row.sessionId), people.map((p) => p.account).filter(Boolean));
-  const chairsRef = useRef<string[]>([]);
-  const chairs = chairOrder(chairsRef.current, people);
-  useLayoutEffect(() => {
-    chairsRef.current = chairs;
-    if (looks === looksRef.current) return;
-    looksRef.current = looks;
-    storeLooks(looks);
-  });
-
+  const { looks, seated } = useCast(people);
   const byKey = new Map(people.map((p) => [p.key, p]));
-  const seated = chairs.map((k) => byKey.get(k) as RoomPerson);
   // Whole device pixels only, or some art pixels would be wider than others.
   const dpr = window.devicePixelRatio || 1;
   const scales = SCALES.filter((s) => Number.isInteger(s * dpr));

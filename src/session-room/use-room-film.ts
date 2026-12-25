@@ -9,7 +9,7 @@ import { RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Actor, createFilm, TICK_MS } from './film';
 import type { RoomPlan } from './room-layout';
-import { Ambience, paintScene } from './scene';
+import { Ambience, paintScene, Scene } from './scene';
 
 const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -60,6 +60,8 @@ export const useRoomFilm = (
   ambience: Omit<Ambience, 'now'>,
   minute: number,
   front: boolean,
+  /** The room, or the thin row. */
+  paint: (plan: RoomPlan, a: Ambience) => Scene = paintScene,
 ): void => {
   const stepRef = useRef<() => void>(() => undefined);
   const sceneKey = JSON.stringify([plan, [...ambience.lampOn].sort(), ambience.days, ambience.hatchClosed, ambience.quiet, minute]);
@@ -70,7 +72,7 @@ export const useRoomFilm = (
     const ctx = canvasRef.current?.getContext('2d');
     if (!ctx) return;
     if (sceneRef.current?.key !== sceneKey) {
-      sceneRef.current = { key: sceneKey, scene: paintScene(plan, { ...ambience, now: new Date(minute * 60_000) }) };
+      sceneRef.current = { key: sceneKey, scene: paint(plan, { ...ambience, now: new Date(minute * 60_000) }) };
     }
     const film = createFilm(plan, sceneRef.current.scene, actors);
     const image = new ImageData(new Uint8ClampedArray(film.now.px.buffer as ArrayBuffer), plan.w, plan.h);

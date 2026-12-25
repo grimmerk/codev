@@ -1,14 +1,14 @@
 /** Settings → Sessions → "The room": its chip beside the search box. */
 import { CSSProperties, FC, useState } from 'react';
 
-import { readRoomSetting, ROOM_SETTING_EVENT, ROOM_SETTING_KEY } from './use-session-room';
+import { readRoomSetting, ROOM_SETTING_EVENT, ROOM_SETTING_KEY, RoomSettingValue } from './use-session-room';
 
 export const RoomSetting: FC<{
   rowStyle: CSSProperties;
   labelStyle: CSSProperties;
   selectStyle: CSSProperties;
 }> = ({ rowStyle, labelStyle, selectStyle }) => {
-  const [on, setOn] = useState(readRoomSetting);
+  const [setting, setSetting] = useState(readRoomSetting);
   return (
     <div style={rowStyle}>
       <span
@@ -19,12 +19,12 @@ export const RoomSetting: FC<{
       </span>
       <select
         aria-label="The room"
-        value={on ? 'on' : 'off'}
+        value={setting}
         onChange={(e) => {
-          const value = e.target.value === 'on';
-          setOn(value);
+          const value = e.target.value as RoomSettingValue;
+          setSetting(value);
           try {
-            window.localStorage.setItem(ROOM_SETTING_KEY, value ? 'on' : 'off');
+            window.localStorage.setItem(ROOM_SETTING_KEY, value);
           } catch {
             // Best effort, like the row density.
           }
@@ -34,6 +34,7 @@ export const RoomSetting: FC<{
       >
         <option value="off">Only from the command palette</option>
         <option value="on">Chip beside the search box</option>
+        <option value="row">Chip, and a thin row above the list</option>
       </select>
     </div>
   );

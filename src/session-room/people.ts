@@ -98,8 +98,8 @@ const head = (s: Surface, look: Look, cx: number, chinY: number, frame: Frame, p
   }
 };
 
-/** Behind a table, `y` its back edge. What lies on the table is drawn after the table top, here too. */
-export const drawSeated = (s: Surface, look: Look, pose: Pose, x: number, y: number, frame: Frame, light: Light, clip?: Rect): void => {
+/** Behind a table, `y` its back edge. What lies on the table is drawn after the table top, here too; `crowded`: not what lies beside, where the next one sits. */
+export const drawSeated = (s: Surface, look: Look, pose: Pose, x: number, y: number, frame: Frame, light: Light, clip?: Rect, crowded = false): void => {
   const pal = paletteOf(look, light);
   const shoulders = look.dungarees ? SHOULDERS_BIB : SHOULDERS;
   const f = (dx: number, dy: number, w: number, h: number, c: Pixel) => {
@@ -118,7 +118,7 @@ export const drawSeated = (s: Surface, look: Look, pose: Pose, x: number, y: num
     // Arms folded under the chin.
     blit(s, mirrored(['..oooooooo', '.ojjjjjjjj', 'ojjjjjjjjj', '.ooooooooo']).map((r) => (look.dungarees ? r.replace(/j/g, 's') : r)), x - 10, y + 3, pal, clip);
     // A closed laptop beside.
-    f(-15, 1, 4, 4, hex('#4a4d55'));
+    if (!crowded) f(-15, 1, 4, 4, hex('#4a4d55'));
     return;
   }
   blit(s, shoulders, x - 8, y - 8, pal, clip);
@@ -141,6 +141,7 @@ export const drawSeated = (s: Surface, look: Look, pose: Pose, x: number, y: num
     f(-3, -4 + up, 6, 1, hex('#5a3626'));
     paw(-7, -3 + up);
     paw(3, -3 + up);
+    if (crowded) return;
     f(-16, 1, 8, 5, hex('#efe6d3'));
     f(-16, 6, 8, 1, hex('#8d7a5e'));
     f(-14, 3, 1, 1, hex('#3f7f4b'));

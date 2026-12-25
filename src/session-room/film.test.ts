@@ -6,6 +6,7 @@ import { animalOf, readLooks, withLooks } from './looks';
 import { Pose } from './people';
 import { copyRect, hash, hex, Rect, surface } from './pixels';
 import { layoutRoom } from './room-layout';
+import { paintRow, planRow, ROW_ART_H } from './row-scene';
 import { daylight, festive, moonPhase, paintScene } from './scene';
 import { standOf } from './room-facts';
 
@@ -102,6 +103,52 @@ describe('createFilm', () => {
   it('does not all blink together', () => {
     const closed = (seed: number) => Array.from({ length: 40 }, (_, t) => frameOf('typing', seed, t).eyes).join();
     expect(closed(hash('a'))).not.toBe(closed(hash('b')));
+  });
+});
+
+describe('the thin row', () => {
+  const row = (n: number, width = 800, pose: (i: number) => Pose = (i) => POSES[i % POSES.length]) => {
+    const actors = cast(n).map((a, i) => ({ ...a, pose: pose(i) }));
+    const plan = planRow(actors.map((a) => a.key), width, 1.5);
+    const scene = paintRow(plan, { now: new Date(2026, 5, 25, 14), lampOn: new Set(), days: {}, hatchClosed: false, quiet: false });
+    return { plan, scene, actors, film: createFilm(plan, scene, actors) };
+  };
+
+  it('everybody is in it, in the order given, however many they are', () => {
+    for (const width of [420, 800, 1600]) {
+      for (const n of [0, 1, 2, 11, 30, 60]) {
+        const { plan, actors } = row(n, width);
+        const xs = actors.map((a) => plan.places[a.key].x);
+        expect(xs).toEqual([...xs].sort((a, b) => a - b));
+        for (const x of xs) expect(x > 8 && x < plan.w - 8).toBe(true);
+      }
+    }
+  });
+
+  it('nobody moves when a paw goes up, and no ear, paw or z leaves the row', () => {
+    expect(row(9, 800, () => 'asleep').plan).toEqual(row(9, 800, () => 'hand-up').plan);
+    for (const pose of POSES) {
+      for (const species of SPECIES) {
+        const { plan, scene } = row(1);
+        const actor: Actor = { key: 's0', pose, look: { species, coat: 0, cloth: hex('#3f8f9b'), dungarees: false } };
+        const { x, y } = plan.places.s0;
+        // Painted on a surface with room above it: nothing may land there.
+        const tall = { ...plan, h: ROW_ART_H + 20, places: { s0: { x, y: y + 20 } }, desk: { ...plan.desk, y: plan.desk.y + 20 } };
+        for (let t = 0; t < 60; t++) {
+          const s = surface(tall.w, tall.h);
+          drawActor(s, actor, tall, { ...scene, lightAt: () => [1, 1, 1] }, frameOf(pose, 5, t), { x: 0, y: 0, w: tall.w, h: tall.h });
+          expect(s.px.subarray(0, 20 * tall.w).some((c) => c !== 0)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('painting only what changed gives the same picture as painting everything', () => {
+    const { plan, scene, actors, film } = row(30);
+    for (let t = 0; t < 40; t++) film.step(t);
+    const whole = createFilm(plan, scene, actors);
+    whole.step(39);
+    expect(film.now.px.every((c, i) => c === whole.now.px[i])).toBe(true);
   });
 });
 
