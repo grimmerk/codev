@@ -22,16 +22,13 @@ import { repositoryRootByFiles } from './memory-dir';
 import { patience } from './patience';
 import { shellQuote } from './shell-quote';
 
-/** The app's window waits for this call, so a git that hangs costs no more than that. */
-const MOST_GIT_MS = 4000;
-
 /**
  * The project's remote URLs, origin first, the way the shell helper lists
  * them. `answered` is false when git was stopped at the limit, could not be
  * started, or failed inside a repository (a broken config, missing developer
  * tools): then an empty list does not mean "no remotes".
  */
-export function readGitRemotes(dir: string, limitMs = Math.min(patience(1000), MOST_GIT_MS)): { urls: string[]; answered: boolean } {
+export function readGitRemotes(dir: string, limitMs = patience(1000)): { urls: string[]; answered: boolean } {
   if (!dir) return { urls: [], answered: true };
   // In no repository: git has nothing to add, and a launch waits for this.
   if (repositoryRootByFiles(dir) === null) return { urls: [], answered: true };

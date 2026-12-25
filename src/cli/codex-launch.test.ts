@@ -31,7 +31,8 @@ describe('gitRemotes', () => {
       ['aaa', 'https://github.com/someone/fork'],
       ['origin', 'git@github.com:acme/service.git'],
     ]);
-    expect(gitRemotes(d)).toEqual([
+    // The limit is not what this is about.
+    expect(gitRemotes(d, 30_000)).toEqual([
       'git@github.com:acme/service.git',
       'https://github.com/someone/fork',
     ]);
@@ -41,7 +42,7 @@ describe('gitRemotes', () => {
     const saved = process.env.GIT_DIR;
     process.env.GIT_DIR = path.join(other, '.git');
     try {
-      expect(gitRemotes(d)[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(d, 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (saved === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = saved;
@@ -51,7 +52,7 @@ describe('gitRemotes', () => {
     const savedC = process.env.GIT_CEILING_DIRECTORIES;
     process.env.GIT_CEILING_DIRECTORIES = d;
     try {
-      expect(gitRemotes(path.join(d, 'sub'))[0]).toBe('git@github.com:acme/service.git');
+      expect(gitRemotes(path.join(d, 'sub'), 30_000)[0]).toBe('git@github.com:acme/service.git');
     } finally {
       if (savedC === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
       else process.env.GIT_CEILING_DIRECTORIES = savedC;
