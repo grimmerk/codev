@@ -25,6 +25,7 @@ import { FC, Fragment, memo, MutableRefObject, useCallback, useEffect, useLayout
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import type { ReplyEngine } from './cli/reply-engine';
 import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
@@ -88,7 +89,8 @@ export interface ConversationPanelHost {
   onEngaged: () => void;
   /** Esc, or a reply that was sent: focus goes back to the list. */
   onLeave: () => void;
-  onModel: (model: string) => void;
+  /** What wrote the newest reply read. */
+  onEngine: (engine: ReplyEngine) => void;
   /** By Claude Code's own word: truer than the dot, which goes by a hook and an age. */
   onTurn: (state: TurnState['state']) => void;
   /** A send answered after the panel had moved on (null: it failed). */
@@ -584,7 +586,7 @@ export const SessionConversation: FC<{
       setAtStart(got.page.atStart);
       cursor.current = { start: got.page.start, end: got.page.end };
       stickToBottom.current = true;
-      if (got.page.model) panelRef.current?.onModel(got.page.model);
+      if (got.page.engine) panelRef.current?.onEngine(got.page.engine);
       setNewBelow(0);
       setBehind(false);
       landPending.current = inPanel;
@@ -687,7 +689,7 @@ export const SessionConversation: FC<{
         }
         if (tail.end === cursor.current.end) return;
         cursor.current.end = tail.end;
-        if (tail.model) panelRef.current?.onModel(tail.model);
+        if (tail.engine) panelRef.current?.onEngine(tail.engine);
         const el = listRef.current;
         stickToBottom.current = !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         if (Object.keys(tail.results).length) setResults((r) => ({ ...r, ...tail.results }));

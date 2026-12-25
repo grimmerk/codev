@@ -285,9 +285,9 @@ describe('readTranscriptPage / readTranscriptTail', () => {
     const by = (model: string) =>
       assistant([{ type: 'text', text: 'x' }], { message: { model, role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
     const file = write('m.jsonl', [by('claude-old'), by('claude-new'), by('<synthetic>')]);
-    expect(readTranscriptPage(file).model).toBe('claude-new');
-    expect(readTranscriptTail(file, 0).model).toBe('claude-new');
-    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).model).toBeUndefined();
+    expect(readTranscriptPage(file).engine).toEqual({ model: 'claude-new' });
+    expect(readTranscriptTail(file, 0).engine).toEqual({ model: 'claude-new' });
+    expect(readTranscriptPage(write('u.jsonl', [userText('hi')])).engine).toBeUndefined();
   });
 
   it('handles an empty file', () => {
