@@ -243,6 +243,10 @@ runs. After `/clear`, `/resume` or `/branch` that is another one, and nothing is
 the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
 A yes given for the prompt on screen does not answer the one that took its place.
 
+**One id, two accounts.** A row can be older than the account its session runs in now, so
+the text follows the process. But when the account of the row has a transcript of its own
+under the id, the running one is another session: CodeV asks (`to-<account>` in the key).
+
 ④c **The state, once more.** Finding the terminal and the pause between the paste and the
 Enter take long enough for a permission prompt to open. So with each ④b check the state of
 ③ is read again. A state the person did not confirm stops the send: before the paste as a

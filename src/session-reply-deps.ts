@@ -136,6 +136,15 @@ export const createReplyDeps = (opts: {
   cmux: runCmux,
   hasTranscript: async ({ sessionId, project, accountLabel }) =>
     locateSessionTranscript(sessionId, project ?? '', accountLabel) !== null,
+  ownTranscript: async ({ sessionId, project, accountLabel, other }) => {
+    const dirOf = (label: string) => getScannableAccounts().find((a) => a.label === label)?.dir;
+    const fileOf = (label: string) => {
+      const loc = locateSessionTranscript(sessionId, project ?? '', label);
+      return isLiveTranscript(loc) && loc.accountDir === dirOf(label) ? fs.realpathSync(loc.path) : null;
+    };
+    const own = fileOf(accountLabel);
+    return own !== null && own !== fileOf(other);
+  },
   sendToBackground: async ({ sessionId, proc, text }) => {
     const cwd = proc.cwd ?? '';
     const line = hiddenResumeLine(sessionId, cwd, proc.accountLabel, text);

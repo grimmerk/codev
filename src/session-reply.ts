@@ -200,6 +200,11 @@ export interface ReplyDeps {
    */
   hasTranscript: (req: { sessionId: string; project?: string; accountLabel?: string }) => Promise<boolean>;
   /**
+   * Does this account have a live transcript of its own under the id, another
+   * file than `other`'s? Absent, or no answer: taken for no.
+   */
+  ownTranscript?: (req: { sessionId: string; project?: string; accountLabel: string; other: string }) => Promise<boolean>;
+  /**
    * Send `text` to a running background session that has no attach viewer,
    * through a hidden `claude --resume` (background-reply.ts). Absent → such a
    * session is refused with `background`, as before.
@@ -423,6 +428,8 @@ const STOPPED_NOTE: Record<string, string> = {
  * session began to wait. Another prompt has another time, and asks again.
  */
 const PROMPT_PART = /^at-\d{1,16}$/;
+/** The part that names the account it goes to, when that is not the one that was meant. */
+const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,40}$/;
 
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 
@@ -432,9 +439,9 @@ const LEFTOVER_NOTE =
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
-  if (typeof v !== 'string' || !v || v.length > 64) return false;
+  if (typeof v !== 'string' || !v || v.length > 120) return false;
   const parts = v.split('+');
-  return parts.every((p) => CONFIRM_PARTS.has(p) || PROMPT_PART.test(p)) && new Set(parts).size === parts.length;
+  return parts.every((p) => CONFIRM_PARTS.has(p) || PROMPT_PART.test(p) || ACCOUNT_PART.test(p)) && new Set(parts).size === parts.length;
 };
 
 /**
@@ -450,6 +457,8 @@ export const confirmationNeeded = (facts: {
   command: boolean;
   /** An earlier paste was never submitted (`leftovers`). */
   leftover?: boolean;
+  /** Only this other account runs a session with the id (`otherAccountOf`). */
+  elsewhere?: string | null;
 }): { key: string; message: string; state: string | null } | null => {
   const raw = facts.status ?? 'unknown';
   const state =
@@ -461,11 +470,12 @@ export const confirmationNeeded = (facts: {
         ? raw
         : 'unknown';
   const prompt = state === 'needs-attention' && facts.since ? `at-${Math.round(facts.since)}` : null;
-  const parts = [state, prompt, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
+  const parts = [state, prompt, facts.elsewhere ? `to-${facts.elsewhere}` : null, facts.command ? 'command' : null, facts.leftover ? 'leftover' : null].filter(
     (p): p is string => !!p,
   );
   if (parts.length === 0) return null;
   const sentences = [
+    facts.elsewhere ? `Only the session of the account “${facts.elsewhere}” runs under this id, not the one you chose.` : '',
     state ? `The session ${STATE_NOTE[state]}.` : '',
     facts.command ? COMMAND_NOTE : '',
     facts.leftover ? LEFTOVER_NOTE : '',
@@ -497,6 +507,8 @@ export const planLiveReply = (facts: {
   command?: boolean;
   /** An earlier paste to this session was never submitted. */
   leftover?: boolean;
+  /** Only this other account runs a session with the id. */
+  elsewhere?: string | null;
   /** The `confirmKey` the person confirmed, if any. */
   confirmed?: string;
   codevTty: string | null;
@@ -538,6 +550,7 @@ export const planLiveReply = (facts: {
       status: facts.status,
       idleBacked: !!facts.idleBacked,
       command: !!facts.command,
+      elsewhere: facts.elsewhere,
     });
     if (need && facts.confirmed !== need.key) {
       const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
@@ -573,6 +586,7 @@ export const planLiveReply = (facts: {
     idleBacked: !!facts.idleBacked,
     command: !!facts.command,
     leftover: !!facts.leftover,
+    elsewhere: facts.elsewhere,
   });
   // A confirmation covers exactly the state it was given for.
   if (need && facts.confirmed !== need.key) {
@@ -637,6 +651,16 @@ export const procsOfTarget = (procs: LiveSession[], accountLabel: string | undef
   return accountLabel && mine.length ? mine : 'ambiguous';
 };
 
+/**
+ * The account that alone runs a session with this id, when it is not the one
+ * the target names. Mostly that is one session that has moved, and the row is
+ * old: the text follows the process. It is another session when the named
+ * account has a transcript of its own under the id (`ownTranscript`), and
+ * then CodeV asks. Pure.
+ */
+export const otherAccountOf = (procs: LiveSession[], accountLabel: string | undefined): string | null =>
+  accountLabel && procs.length > 0 && procs.every((p) => p.accountLabel && p.accountLabel !== accountLabel) ? procs[0].accountLabel! : null;
+
 const sendBackground = async (
   deps: ReplyDeps,
   target: ReplyTarget,
@@ -645,6 +669,7 @@ const sendBackground = async (
   pid: number,
   readState: () => Promise<StateNow>,
   command: boolean,
+  elsewhere: string | null,
   /** Called right before the text is handed over. */
   onHandOver: () => void,
 ): Promise<ReplyResult> => {
@@ -655,7 +680,7 @@ const sendBackground = async (
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
-  const need = confirmationNeeded({ ...now, command });
+  const need = confirmationNeeded({ ...now, command, elsewhere });
   if (need && need.key !== target.confirmBusy) {
     return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
   }
@@ -798,6 +823,9 @@ const deliverNow = async (
       return { ok: false, via: 'ambiguous', message: 'Two accounts run a session with this id, and it is not clear which one is meant; nothing was sent.' };
     }
     procs = mine;
+    const other = otherAccountOf(procs, target.accountLabel);
+    const elsewhere =
+      other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => false)) ? other : null;
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
@@ -861,6 +889,7 @@ const deliverNow = async (
       ...state,
       command,
       leftover,
+      elsewhere,
       confirmed: target.confirmBusy,
       codevTty: codevPty?.tty ?? null,
       backgroundSend: !!deps.sendToBackground,
@@ -874,7 +903,7 @@ const deliverNow = async (
       return { ok: true, via: READY, message: 'Handed over as its next turn; takes several seconds.' };
     }
     if (plan.kind === 'send-background') {
-      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
+      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, elsewhere, () => {
         writing = true;
       });
     }
@@ -902,7 +931,7 @@ const deliverNow = async (
     const unconfirmed = async () => {
       const now = await readState();
       if (now.moved) return 'moved' as const;
-      const need = confirmationNeeded({ ...now, command, leftover });
+      const need = confirmationNeeded({ ...now, command, leftover, elsewhere });
       return need?.state && need.key !== target.confirmBusy ? need : null;
     };
     /** The last look before the paste: the refusal, or null to go on. */

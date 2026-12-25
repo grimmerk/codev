@@ -655,6 +655,30 @@ describe('deliverReply', () => {
     expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ registrationOf: async () => Promise.reject(new Error('x')) }))).toMatchObject({ ok: true });
   });
 
+  it('asks before it follows an id into another account that has a session of its own', async () => {
+    const theirs = { liveProcesses: async () => [proc({ accountLabel: 'side' })] };
+    const target = { sessionId: SID, accountLabel: 'main' };
+    const own = { ownTranscript: async () => true };
+    const deps = fakeDeps({ ...theirs, ...own });
+    const asked = await deliverReply(target, 'hi', deps);
+    expect(asked).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'to-side', message: expect.stringMatching(/account “side”.*Send anyway\?/) });
+    expect(isConfirmKey(asked.confirmKey)).toBe(true);
+    expect(deps.calls).toEqual([]);
+    expect(await previewReply(target, 'hi', deps)).toEqual(asked);
+    expect(await deliverReply({ ...target, confirmBusy: 'to-side' }, 'hi', deps)).toMatchObject({ ok: true });
+    // Together with a state it is one question, and one yes.
+    const busy = fakeDeps({ ...theirs, ...own, ...statuses('working') });
+    const both = await deliverReply(target, 'hi', busy);
+    expect(both.confirmKey).toBe('working+to-side');
+    expect(await deliverReply({ ...target, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({ ok: false });
+    expect(await deliverReply({ ...target, confirmBusy: both.confirmKey }, 'hi', busy)).toMatchObject({ ok: true });
+    // A session that has moved, the account's own, and one that nobody can tell: as before.
+    for (const over of [{ ...theirs, ownTranscript: async () => false }, theirs, { ...own, liveProcesses: async () => [proc({ accountLabel: 'main' })] }, { ...own, liveProcesses: async () => [proc()] }, { ...theirs, ownTranscript: async () => Promise.reject(new Error('x')) }]) {
+      expect(await deliverReply(target, 'hi', fakeDeps(over))).toMatchObject({ ok: true });
+    }
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ ...theirs, ...own }))).toMatchObject({ ok: true });
+  });
+
   it('a dialog that opens between the paste and the Enter stops the Enter', async () => {
     for (const { over, split } of ways) {
       if (!split) continue; // one write: there is no moment between the two
