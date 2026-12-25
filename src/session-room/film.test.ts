@@ -70,21 +70,23 @@ describe('createFilm', () => {
   it('no ear, paw or z is cut off: every animal fits its part in every frame', () => {
     const { plan, scene } = stage(cast(6));
     const blank = { ...scene, lightAt: () => [1, 1, 1] as const };
-    const all = { x: 0, y: 0, w: plan.w, h: plan.h };
+    // Room for an animal and a good piece around it: more only costs time.
+    const all = { x: 0, y: 0, w: 80, h: 90 };
     for (const pose of POSES) {
-      const place = { x: 100, y: 70 };
-      const own = { ...plan, places: { a: place }, desk: { ...plan.desk, y: plan.h } };
+      const place = { x: 40, y: 55 };
+      const own = { ...plan, places: { a: place }, desk: { ...plan.desk, y: all.h } };
       const frames = new Map(Array.from({ length: 60 }, (_, t) => frameOf(pose, 5, t)).map((f) => [JSON.stringify(f), f]));
       for (const species of SPECIES) {
         const actor: Actor = { key: 'a', pose, look: { species, coat: 0, cloth: hex('#3f8f9b'), dungarees: false } };
         const box = boundsOf(actor, own);
         for (const frame of frames.values()) {
-          const s = surface(plan.w, plan.h);
+          const s = surface(all.w, all.h);
           drawActor(s, actor, own, blank, frame, all);
           s.px.forEach((c, i) => {
+            if (!c) return;
             const x = i % s.w;
             const y = Math.floor(i / s.w);
-            if (c && (x < box.x || x >= box.x + box.w || y < box.y || y >= box.y + box.h)) {
+            if (x < box.x || x >= box.x + box.w || y < box.y || y >= box.y + box.h) {
               throw new Error(`${species} ${pose} paints ${x - place.x},${y - place.y} outside its part`);
             }
           });
@@ -187,9 +189,12 @@ describe('looks', () => {
   it('gives the same store back when nobody is new, and forgets the oldest, never a running one', () => {
     const one = withLooks({ sessions: {}, accounts: {} }, ids, ['main']);
     expect(withLooks(one, ids, ['main'])).toBe(one);
-    let s = one;
-    for (let i = 0; i < 500; i++) s = withLooks(s, [ids[0], `later-${i}`], []);
-    expect(Object.keys(s.sessions).length).toBeLessThanOrEqual(400);
+    // A store with nearly as many as it keeps.
+    let s = { ...one, sessions: { ...one.sessions, ...Object.fromEntries(Array.from({ length: 370 }, (_, i) => [`earlier-${i}`, i % 24])) } };
+    for (let i = 0; i < 20; i++) s = withLooks(s, [ids[0], `later-${i}`], []);
+    expect(Object.keys(s.sessions)).toHaveLength(400);
+    expect(s.sessions).toHaveProperty('later-19');
+    expect(s.sessions).not.toHaveProperty(ids[1]);
     expect(s.sessions[ids[0]]).toBe(one.sessions[ids[0]]);
   });
 

@@ -69,9 +69,9 @@ The room uses the hook of "Waiting for you" (`use-waiting-view.ts`) in an instan
 
 What starts a look is a session that *stops*: a new entry in `stopsOf` (idle, waiting, with the time). A session that begins to work starts none. "Nobody needs you" stands above the room, and the cat lies on the desk, only when a look has ended, no session has stopped since it began, every account answered it, and no session "may need you" (Claude Code says so, and its text does not show for what).
 
-While the conversation (`⌘O`) lies over the room, no look starts, nothing moves and nothing is painted; what stopped meanwhile starts one look afterwards.
+While the conversation (`⌘O`) or the palette lies over the room, no look starts, nothing moves and nothing is painted; what stopped meanwhile starts one look afterwards.
 
-Who runs is asked again after a look, when a registration comes or goes, and once a minute, since a process that was killed leaves its file.
+Who runs is asked again after a look, when a registration comes or goes, and once a minute, since a process that was killed leaves its file. That is a `ps`, so it too waits while nobody can see the room (`use-who-runs.ts`); what changed meanwhile is read once afterwards.
 
 ## 4. Places, looks and names
 
