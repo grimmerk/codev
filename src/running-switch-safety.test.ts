@@ -35,6 +35,8 @@ const hoisted = vi.hoisted(() => {
     // not running), and whether `ps` fails outright.
     starts: new Map<number, string>(),
     psFails: false,
+    /** The whole process list (`ps -axo pid=,ppid=,lstart=,comm=`). */
+    listing: '',
   };
 });
 
@@ -54,6 +56,10 @@ vi.mock('./cli/session-self', async (importOriginal) => {
       );
       return { processes, failed: false };
     },
+    sharedProcessListing: async () => ({
+      stdout: hoisted.listing,
+      error: null as null,
+    }),
   };
 });
 
@@ -96,12 +102,14 @@ import {
   switchToTabOf,
   terminalGoneSwitchDeps,
 } from './claude-session-utility';
+import { IDEMode } from './ide-enum';
 import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
   setSwitchKilledListener,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
+import { updateCurrentIDEMode } from './vscode-based-ide-utility';
 
 // The module object the code under test reaches with `require`.
 const childProcess = createRequire(__filename)('child_process');
@@ -136,6 +144,7 @@ beforeEach(() => {
   hoisted.terminal = 'unknown';
   hoisted.starts.clear();
   hoisted.psFails = false;
+  hoisted.listing = '';
   notices = [];
   pbcopies = [];
   execs = [];
@@ -534,6 +543,43 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
     notices = [];
     await expect(openSession(stopped(), hoisted.home, false, undefined, 'rex', 'tab', undefined, 'work')).rejects.toThrow();
     expect(notices).toEqual(['Opening in Rex…', expect.stringMatching(/Rex could not open a tab: Rex is not installed/)]);
+  });
+});
+
+describe('a running session of the Claude Code extension', () => {
+  it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
+    const opened: string[][] = [];
+    vi.spyOn(childProcess, 'execFile').mockImplementation(((
+      _file: string,
+      args: string[],
+    ) => opened.push(args)) as never);
+    // The entrypoint of its registration: known once sessions were looked at.
+    invalidateSessionCache();
+    await detectActiveSessions();
+    /** `↩` on the session, with its process under this app as `ps` lists it. */
+    const go = async (settings: IDEMode, app: string) => {
+      const main = `/Applications/${app}.app/Contents`;
+      const rows = [
+        `500 1 ${START} ${main}/MacOS/${app}`,
+        `501 500 ${START} ${main}/Frameworks/Helper.app/Contents/MacOS/Helper`,
+        `${PID_VS} 501 ${START} /u/extensions/claude-code/native-binary/claude`,
+      ];
+      hoisted.listing = app ? rows.join('\n') : '';
+      updateCurrentIDEMode(settings);
+      opened.length = 0;
+      await openSession(VS, '/w/api', true, PID_VS, 'iterm2', 'tab');
+      return opened;
+    };
+    // By the lock files no IDE has the project open, so this only brings the
+    // window forward: the IDE restores its tabs itself.
+    const code = [['-b', 'com.microsoft.VSCode', '/w/api']];
+    const cursor = [['-b', 'com.todesktop.230313mzl4w4u92', '/w/api']];
+    expect(await go(IDEMode.Cursor, 'Visual Studio Code')).toEqual(code);
+    expect(await go(IDEMode.VSCode, 'Cursor')).toEqual(cursor);
+    // `ps` gave no answer: the one of Settings.
+    expect(await go(IDEMode.Cursor, '')).toEqual(cursor);
+    updateCurrentIDEMode(IDEMode.VSCode);
+    invalidateSessionCache();
   });
 });
 
