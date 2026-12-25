@@ -62,6 +62,9 @@ describe('usePullStates', () => {
       props = { ...props, shownKey: props.shownKey + 1, ...over };
       await h.rerender(props);
     };
+    // Before the window was ever shown it does not call itself hidden either.
+    expect(ask).not.toHaveBeenCalled();
+    await show();
     return { h, ask, show };
   };
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
