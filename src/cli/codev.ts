@@ -6,6 +6,7 @@
  * app-generated accounts.sh does:
  *
  *   codev session <cmd> …  → codev-session (the word `session` stripped)
+ *   codev queue <cmd> …    → codev-queue (the word `queue` stripped)
  *   codev <anything else>  → codev-account (argv as given; it accepts a
  *                            leading `account`)
  *
@@ -22,6 +23,7 @@
 import { runAccountCli } from './codev-account';
 import { runSessionMain } from './codev-session';
 import { isCodexCommand } from './codex-session-cli';
+import { runQueueMain } from './queue-cli';
 
 declare const CODEV_CLI_VERSION: string | undefined;
 
@@ -37,6 +39,9 @@ Usage:
                               codex (list · add · remove · rename · default ·
                               org · which · mcp)
                               (codev account help for the details)
+  codev queue [<command>] …   run · hold · release · install · help: one heavy
+                              command at a time, for everything on this machine
+                              (codev queue help for the details)
   codev --version             Print the version
 
 codev session resume prints the command that resumes the session. To run it
@@ -50,6 +55,8 @@ export interface CodevDeps {
   /** `done`: the status of a command that goes on after this returns (codex: targets). */
   session: (argv: string[], done?: (code: number) => void) => number;
   account: (argv: string[]) => number;
+  /** `queue run` ends the process itself, like its command. */
+  queue: (argv: string[]) => number;
   out: (line: string) => void;
   err: (line: string) => void;
   stdoutIsTTY: boolean;
@@ -90,12 +97,14 @@ export const runCodev = (argv: string[], deps: CodevDeps): number => {
     }
     return code;
   }
+  if (first === 'queue') return deps.queue(rest);
   return deps.account(argv);
 };
 
 if (require.main === module) {
   const code = runCodev(process.argv.slice(2), {
     session: runSessionMain,
+    queue: runQueueMain,
     // What codev-account's own entry does with a thrown error.
     account: (args) => {
       try {

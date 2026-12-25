@@ -199,6 +199,14 @@ try {
     assert.ok(!fs.existsSync(path.join(home, '.config')), 'created ~/.config');
   });
 
+  check('queue runs a command and hands its status back', () => {
+    const env = { CODEV_QUEUE_DIR: path.join(home, 'queue') };
+    const r = run(['queue', 'run', '--', process.execPath, '-e', 'console.log("ran"); process.exit(7)'], env);
+    assert.deepStrictEqual([r.out, r.err, r.code], ['ran\n', '', 7]);
+    const { running, waiting } = json(run(['queue'], env));
+    assert.deepStrictEqual([running, waiting], [[], []]);
+  });
+
   check('--version is the package version', () => {
     // The package's own package.json, else the app's: build-cli.js gives
     // both the same version, and the check must never pass comparing nothing.
