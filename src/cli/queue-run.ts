@@ -1,0 +1,434 @@
+/**
+ * `codev queue run`: wait for a turn, run the command, give its exit status
+ * back. The rules and the files are in queue.ts.
+ *
+ * The command is a child in the same process group, with this process's own
+ * stdin, stdout and stderr: nothing of its output passes through here, and
+ * Ctrl-C or a `kill` of the group reaches it as it would without the queue.
+ */
+import { execFileSync, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { isatty } from 'tty';
+
+import { isLocked, unlock } from './kernel-lock';
+import {
+  bellFile,
+  enter,
+  Hold,
+  Job,
+  MAX_SLOTS,
+  mutexFile,
+  note,
+  openQueueDir,
+  outlook,
+  placeFile,
+  processExists,
+  QueueState,
+  readQueue,
+  ring,
+  takePlace,
+} from './queue';
+import { formatDuration } from './turn-lines';
+
+/** Set for the command: the job it runs in. A `codev queue run` inside it goes on at once, or it would wait for itself. */
+export const INSIDE_ENV = 'CODEV_QUEUE_JOB';
+
+/** `lockf`, `flock -E 75` and sysexits.h: temporary failure, try again later. */
+export const GAVE_UP = 75;
+/** As `timeout(1)`. */
+export const OVER_TIME = 124;
+
+export interface RunOptions {
+  dir: string;
+  uid: number;
+  job: Job;
+  command: string[];
+  /** Give up when no turn came in this time. */
+  waitMs?: number;
+  /** Stop the command when it runs longer than `job.maxMs`. */
+  kill?: boolean;
+  /** Give way to other programs. */
+  nice?: boolean;
+  quiet?: boolean;
+}
+
+export type Ended = { code: number } | { signal: NodeJS.Signals };
+
+/** How often a waiter looks whether those it waits for are still there. Only `kill -9` needs it: everything else rings. */
+const LOOK_MS = 2000;
+/** How long a job whose turn it is may take before the next one goes. */
+export const GRACE_MS = 3000;
+
+const FORWARDED: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGUSR1', 'SIGUSR2'];
+
+const mono = (): number => Number(process.hrtime.bigint() / BigInt(1_000_000));
+
+const say = (o: RunOptions, line: string): void => {
+  if (o.quiet) return;
+  try {
+    fs.writeSync(2, `codev queue: ${line}\n`);
+  } catch {
+    // nobody reads it
+  }
+};
+
+const who = (t: { name: string; program: string }): string => `${t.name} (${t.program})`;
+
+/** The first line a waiter prints: who runs, and how many go first. Pure. */
+export const waitingLine = (s: QueueState, ahead: number, hold: Hold | undefined, now: number): string => {
+  const why: string[] = [];
+  if (hold) why.push(`${hold.name} asked for a pause, at most ${formatDuration(hold.until - now)} more${hold.reason ? `: ${hold.reason}` : ''}`);
+  for (const r of s.running) why.push(`${who(r)} has run for ${formatDuration(now - r.runsSince)}`);
+  if (s.unknown) why.push(`${s.unknown} more ${s.unknown === 1 ? 'runs' : 'run'}`);
+  if (ahead > 0) why.push(`${ahead} ${ahead === 1 ? 'job goes' : 'jobs go'} first`);
+  return `waiting for a turn${why.length ? `; ${why.join('; ')}` : ''}`;
+};
+
+/** Sleeps that the bell, or a signal, can end. */
+const alarm = (dir: string) => {
+  let wake: () => void = () => undefined;
+  let rung = false;
+  let watcher: fs.FSWatcher | undefined;
+  const ringNow = () => {
+    rung = true;
+    wake();
+  };
+  const watch = () => {
+    watcher?.close();
+    watcher = undefined;
+    try {
+      watcher = fs.watch(bellFile(dir), (event) => {
+        ringNow();
+        if (event === 'rename') watch(); // the file was replaced
+      });
+      watcher.on('error', () => undefined);
+    } catch {
+      // Not watched: the look every LOOK_MS finds everything, a little later.
+    }
+  };
+  watch();
+  return {
+    ringNow,
+    /** True when it was woken early. */
+    sleep: (ms: number): Promise<boolean> =>
+      new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          wake = () => undefined;
+          const early = rung;
+          rung = false;
+          resolve(early);
+        };
+        const timer = setTimeout(done, ms);
+        wake = done;
+        if (rung) done();
+      }),
+    close: () => watcher?.close(),
+  };
+};
+
+/** Cheap questions, one small system call each: is what we wait for still there? */
+const blockers = (dir: string, s: QueueState, hold: Hold | undefined): (() => boolean)[] => {
+  if (hold) return [() => Date.now() < hold.until && fs.existsSync(hold.file)];
+  const still = s.running.map((r) => (r.orphan ? () => processExists(r.commandPid) : () => isLocked(r.file)));
+  if (!s.unknown) return still;
+  const places = Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(dir, i + 1)).filter(isLocked);
+  return [...still, ...places.map((p) => () => isLocked(p))];
+};
+
+interface Turn {
+  place?: number;
+  ticket?: { file: string; fd: number };
+}
+
+/** Wait for a place. 'stopped': a signal came or the time is up. */
+const waitForTurn = async (o: RunOptions, turn: Turn, bell: ReturnType<typeof alarm>, stopped: () => boolean): Promise<'mine' | 'stopped'> => {
+  const { dir, job } = o;
+  const began = mono();
+  let freeSince: number | undefined;
+  let lastFree = 0;
+  let tries = 0;
+  let told = false;
+  const leftToWait = () => (o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began));
+  while (!stopped()) {
+    const now = Date.now();
+    // Someone emptied the folder, or a cleaner did: get in line again, as old as before.
+    if (turn.ticket && !fs.existsSync(turn.ticket.file)) {
+      unlock(turn.ticket.fd);
+      turn.ticket = undefined;
+      openQueueDir(dir, o.uid);
+      turn.ticket = enter(dir, job);
+    }
+    const state = readQueue(dir, now, true);
+    const { ahead, hold, free } = outlook(state, job, now);
+    if (free) {
+      const t = mono();
+      // A gap means that this process itself stood still (a stopped job, a closed lid): count again.
+      if (freeSince === undefined || t - lastFree > 2 * GRACE_MS) freeSince = t;
+      lastFree = t;
+      const place = ahead <= (t - freeSince) / GRACE_MS ? takePlace(dir, job, turn.ticket?.fd, ahead) : null;
+      if (place !== null) {
+        turn.place = place;
+        if (told) say(o, `your turn after ${formatDuration(mono() - began)}`);
+        return 'mine';
+      }
+    } else {
+      freeSince = undefined;
+      tries = 0;
+    }
+    if (leftToWait() <= 0) return 'stopped';
+    if (!told && (!free || ahead > 0)) {
+      told = true;
+      say(o, waitingLine(state, ahead, hold, now));
+    }
+    if (free) {
+      // Its turn is a matter of moments: a few looks, further and further apart.
+      await bell.sleep(Math.min(leftToWait(), 1000, (20 + Math.random() * 20) * 2 ** tries++));
+      continue;
+    }
+    const still = blockers(dir, state, hold);
+    let woken = false;
+    while (!woken && !stopped() && leftToWait() > 0 && still.length && still.every((there) => there()))
+      woken = await bell.sleep(Math.min(leftToWait(), LOOK_MS, hold ? Math.max(1, hold.until - Date.now()) : Infinity));
+  }
+  return 'stopped';
+};
+
+interface Process {
+  pid: number;
+  ppid: number;
+  /** With the number, which process it is: a number is given again later. */
+  start: string;
+}
+
+const processes = (): Process[] => {
+  try {
+    const out = execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return [...out.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/gm)].map((m) => ({ pid: +m[1], ppid: +m[2], start: m[3] }));
+  } catch {
+    return []; // no `ps` in a sandbox
+  }
+};
+
+/** `pid` and everything it started, as far as `ps` shows. Pure. */
+export const treeOf = (pid: number, all: readonly Process[]): Process[] => {
+  const below = new Set([pid]);
+  for (let size = 0; size !== below.size; ) {
+    size = below.size;
+    for (const p of all) if (below.has(p.ppid)) below.add(p.pid);
+  }
+  const tree = all.filter((p) => below.has(p.pid));
+  return tree.length ? tree : [{ pid, ppid: 0, start: '' }];
+};
+
+const signalAll = (tree: readonly Process[], signal: NodeJS.Signals): void => {
+  for (const { pid } of tree) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // gone
+    }
+  }
+};
+
+/** Ask the command and all it started to end; force what is left after `patienceMs`. */
+const stopTree = async (pid: number, patienceMs = 10_000): Promise<void> => {
+  const tree = treeOf(pid, processes());
+  signalAll(tree, 'SIGTERM');
+  const end = mono() + patienceMs;
+  const left = () => tree.filter((p) => processExists(p.pid));
+  while (left().length && mono() < end) await new Promise((r) => setTimeout(r, 200));
+  if (!left().length) return;
+  const now = new Map(processes().map((p) => [p.pid, p.start]));
+  signalAll(
+    left().filter((p) => (now.get(p.pid) ?? '') === p.start),
+    'SIGKILL',
+  );
+};
+
+const onPath = (program: string): boolean =>
+  (program.includes('/') ? [program] : (process.env.PATH ?? '').split(':').map((d) => path.join(d || '.', program))).some((f) => {
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      return fs.statSync(f).isFile();
+    } catch {
+      return false;
+    }
+  });
+
+/** The environment for the command: ours, without what only the app's binary needed to run this file. */
+const commandEnv = (inside: string | undefined): NodeJS.ProcessEnv => {
+  const env = { ...process.env };
+  if (process.versions.electron) delete env.ELECTRON_RUN_AS_NODE;
+  if (inside) env[INSIDE_ENV] = inside;
+  return env;
+};
+
+type Forward = (signal: NodeJS.Signals) => void;
+
+/** Run the command to its end. */
+const runCommand = (o: RunOptions, turn: Turn | undefined, setForward: (f: Forward) => void): Promise<Ended> =>
+  new Promise((resolve) => {
+    let [program, ...args] = o.command;
+    // A program that is not there keeps its own error, not taskpolicy's.
+    const clamp = o.nice && process.platform === 'darwin' && onPath(program);
+    if (clamp) [program, args] = ['/usr/sbin/taskpolicy', ['-c', 'utility', ...o.command]];
+    const inside = turn ? `${process.pid}:${turn.ticket?.file ?? ''}` : undefined;
+    let child: ReturnType<typeof spawn>;
+    const failed = (e: NodeJS.ErrnoException) => {
+      // What a shell answers: not found, or found but not a program.
+      const missing = e.code === 'ENOENT';
+      say({ ...o, quiet: false }, `${o.command[0]}: ${missing ? 'no such program' : e.message}`);
+      if (missing && o.command.length === 1 && /\s/.test(o.command[0]))
+        say(o, `for a whole shell line: codev queue run -- sh -c '${o.command[0]}'`);
+      resolve({ code: missing ? 127 : 126 });
+    };
+    try {
+      child = spawn(program, args, { stdio: 'inherit', env: commandEnv(inside) });
+    } catch (e) {
+      return failed(e as NodeJS.ErrnoException);
+    }
+    child.on('error', (e) => {
+      if (child.pid === undefined) failed(e);
+    });
+    if (child.pid === undefined) return;
+    if (o.nice && !clamp) {
+      try {
+        os.setPriority(child.pid, 10);
+      } catch {
+        // over already
+      }
+    }
+    if (turn?.ticket) note(turn.ticket.fd, { commandPid: child.pid, at: Date.now() });
+
+    let stopping: Promise<void> | undefined;
+    const over = o.job.maxMs
+      ? setTimeout(() => {
+          say(o, `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`);
+          if (o.kill) stopping = stopTree(child.pid);
+        }, Math.min(o.job.maxMs, 2 ** 31 - 1))
+      : undefined;
+    // On a terminal, Ctrl-C and Ctrl-\ go to the whole group: the command has it
+    // already, and many programs take a second one for "at once".
+    const terminal = [0, 1, 2].some(isatty);
+    setForward((signal) => {
+      if (terminal && (signal === 'SIGINT' || signal === 'SIGQUIT')) return;
+      child.kill(signal);
+    });
+    child.on('exit', (code, signal) => {
+      clearTimeout(over);
+      if (stopping) void stopping.then(() => resolve({ code: OVER_TIME }));
+      else resolve(signal ? { signal } : { code });
+    });
+  });
+
+/** Is this process part of a job that has its turn already? */
+export const insideJob = (dir: string, value: string | undefined): boolean => {
+  const [, pid, file] = /^(\d+):(.*)$/.exec(value ?? '') ?? [];
+  if (!pid) return false;
+  // No file: it was a full disk, and the process that waited is all there is to ask.
+  if (!file) return processExists(Number(pid));
+  if (path.dirname(file) !== path.resolve(dir)) return false;
+  return readQueue(dir, Date.now()).running.some((t) => t.file === file);
+};
+
+const reason = (e: unknown): string => (e as Error).message.replace(/^E[A-Z]+: /, '');
+
+/**
+ * Wait, run, leave. The queue is a help, never a reason why work stops: where
+ * it cannot be used (a read-only sandbox, a folder of somebody else), the
+ * command runs at once, and a line says so.
+ */
+export const runInTurn = async (o: RunOptions): Promise<Ended> => {
+  let forward: Forward | undefined;
+  let caught: NodeJS.Signals | undefined;
+  let bell: ReturnType<typeof alarm> | undefined;
+  const handlers = FORWARDED.map((signal) => {
+    const on = () => {
+      if (forward) return forward(signal);
+      caught ??= signal;
+      bell?.ringNow();
+    };
+    process.on(signal, on);
+    return () => process.off(signal, on);
+  });
+  const done = <T>(v: T): T => {
+    handlers.forEach((off) => off());
+    return v;
+  };
+  const setForward = (f: Forward) => {
+    forward = f;
+    if (caught) f(caught);
+  };
+  const turn: Turn = {};
+  const leave = () => {
+    if (turn.ticket) {
+      try {
+        fs.unlinkSync(turn.ticket.file);
+      } catch {
+        // A disk so full that not even this works: without its lock the file means nothing.
+      }
+      unlock(turn.ticket.fd);
+    }
+    if (turn.place !== undefined) unlock(turn.place);
+    if (turn.ticket || turn.place !== undefined) ring(o.dir);
+    turn.ticket = turn.place = undefined;
+  };
+
+  const common = [mutexFile(o.dir), bellFile(o.dir), ...Array.from({ length: MAX_SLOTS }, (_, i) => placeFile(o.dir, i + 1))];
+  let touching: NodeJS.Timeout | undefined;
+  try {
+    if (insideJob(o.dir, process.env[INSIDE_ENV])) return done(await runCommand(o, undefined, setForward));
+    openQueueDir(o.dir, o.uid);
+    // May we write here at all? And with all of them there, a disk that fills up later stops nobody.
+    for (const f of common) fs.closeSync(fs.openSync(f, 'a', 0o600));
+  } catch (e) {
+    say({ ...o, quiet: false }, `no queue here (${reason(e)}); running without a turn`);
+    return done(await runCommand(o, undefined, setForward));
+  }
+  try {
+    try {
+      turn.ticket = enter(o.dir, o.job);
+    } catch (e) {
+      say(o, `cannot get in line (${reason(e)}); one at a time still holds, the order does not`);
+    }
+    bell = alarm(o.dir);
+    // macOS removes files from /tmp that nobody touched for three days.
+    touching = setInterval(() => {
+      const now = new Date();
+      for (const f of [turn.ticket?.file, ...common]) if (f) fs.utimes(f, now, now, () => undefined);
+    }, 6 * 3600_000);
+    touching.unref();
+    let result: 'mine' | 'stopped';
+    try {
+      result = await waitForTurn(o, turn, bell, () => caught !== undefined);
+    } catch (e) {
+      say({ ...o, quiet: false }, `the queue broke (${reason(e)}); running without a turn`);
+      result = 'mine';
+    }
+    bell.close();
+    if (result === 'stopped') {
+      leave();
+      if (caught) return done({ signal: caught });
+      say({ ...o, quiet: false }, `no turn in ${formatDuration(o.waitMs)}; the command did not run`);
+      return done({ code: GAVE_UP });
+    }
+    return done(await runCommand(o, turn, setForward));
+  } finally {
+    clearInterval(touching);
+    bell?.close();
+    leave();
+  }
+};
+
+/** End as the command ended, so that whoever started us cannot tell the difference. */
+export const endLike = (ended: Ended): void => {
+  if ('code' in ended) process.exit(ended.code);
+  const status = 128 + os.constants.signals[ended.signal];
+  // Only these: others would write a crash report about this program, or mean something else to Node.
+  if (!['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'].includes(ended.signal)) process.exit(status);
+  process.kill(process.pid, ended.signal);
+  setTimeout(() => process.exit(status), 500);
+};
