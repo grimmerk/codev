@@ -128,6 +128,8 @@ const MAX_JUMP_PAGES = 400;
 const MONO = 'Menlo, Monaco, "Courier New", monospace';
 const DIM = HINT_TEXT_COLOR;
 const POLL_MS = 1500;
+/** A double ↩ is over by then. */
+const SECOND_PRESS_MS = 600;
 /** While new messages arrive, the memory list is asked for again at most this often. */
 const MEMORY_REFRESH_MS = 20_000;
 
@@ -623,6 +625,12 @@ export const SessionConversation: FC<{
     setTimeout(() => (target.expired ? findRef.current?.focus() : focusAtEnd(replyRef.current)), 0);
   }, [load]);
 
+  /**
+   * When the box was given the keys, with a draft in it: a second ↩ pressed
+   * for the list or the dialog before it must not send that. 0: something was
+   * typed since.
+   */
+  const keysGivenAt = useRef(Date.now());
   // `r` in the list, or "Reply here": the panel's box takes the keys.
   const replyRequest = panel?.replyRequest ?? 0;
   useEffect(() => {
@@ -635,6 +643,7 @@ export const SessionConversation: FC<{
       setTimeout(() => replyRef.current?.setSelectionRange(draft.length, draft.length), 0);
     }
     focusAtEnd(replyRef.current);
+    keysGivenAt.current = Date.now();
     panelRef.current?.onReplyFocused();
   }, [replyRequest]);
 
@@ -1319,6 +1328,7 @@ export const SessionConversation: FC<{
                 : 'Reply to this session… (Enter sends, ⇧Enter new line; select text above and press q to quote it)'
             }
             onChange={(e) => {
+              keysGivenAt.current = 0;
               setReply(e.target.value);
               setDraftNote(noteAfterEdit(target.sessionId, reply, (e.nativeEvent as InputEvent).inputType));
               writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
@@ -1332,7 +1342,7 @@ export const SessionConversation: FC<{
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
                 // Not a ↩ still held from what brought the keys here (a list, a dialog).
-                if (!e.repeat) send();
+                if (!e.repeat && Date.now() - keysGivenAt.current > SECOND_PRESS_MS) send();
               } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.nativeEvent as any).isComposing && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
                 e.preventDefault();
               }
