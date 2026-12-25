@@ -1808,6 +1808,7 @@ function SwitcherApp() {
                 {identityUi.inlineFor(identityTargetOf(session, customTitles, expiredSessions, liveBySession))}
                 {quickReply && quickReply.rowKey === sessionRowKey(session) && (quickReplyShownRef.current = true) && (
                   <QuickReply
+                    notify={flashBanner}
                     target={{ ...quickReply, title: quickReply.fallbackTitle }}
                     onClose={() => {
                       setQuickReply(null);

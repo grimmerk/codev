@@ -27,8 +27,10 @@ export interface Undelivered {
   sessionId: string;
   title: string;
   message: string;
-  /** It may have arrived: do not say that it was not sent. */
+  /** It arrived, or may have: do not say that it was not sent. */
   unsure: boolean;
+  /** Something to know about a reply that arrived; it never takes the place of a refusal. */
+  note?: true;
 }
 
 export interface PanelRowLike {

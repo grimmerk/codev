@@ -93,6 +93,8 @@ export interface ConversationPanelHost {
   onTurn: (state: TurnState['state']) => void;
   /** A send answered after the panel had moved on (null: it failed). */
   onAnsweredAway: (target: ConversationTarget, result: ReplyResult | null) => void;
+  /** Something to say about a reply that was sent, after the panel had moved on. */
+  onNoteAway: (target: ConversationTarget, note: string) => void;
   /** The reply was edited or sent again: what was said about the last one is over. */
   onReplyEdited: () => void;
   /** The scrolling element, for the keys that scroll it from the list. */
@@ -456,7 +458,9 @@ export const SessionConversation: FC<{
   handleRef?: MutableRefObject<ConversationHandle | null>;
   /** ⌘O's button for the side panel. */
   onToPanel?: () => void;
-}> = ({ target, onClose, panel, handleRef, onToPanel }) => {
+  /** The switcher's banner, for something to say after ⌘O was closed. */
+  notify?: (message: string) => void;
+}> = ({ target, onClose, panel, handleRef, onToPanel, notify }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
   const [fromArchive, setFromArchive] = useState(false);
@@ -472,7 +476,9 @@ export const SessionConversation: FC<{
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
-  const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
+  const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)), (note) =>
+    panelRef.current ? panelRef.current.onNoteAway(target, note) : notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
+  );
   const { sending, pending, outcome } = sender;
   const [tab, setTab] = useState<'conversation' | 'memory'>('conversation');
   // null: memsaga's data repository is not there — the tab is hidden.
@@ -1199,7 +1205,7 @@ export const SessionConversation: FC<{
             onAttach={() => void sender.attachPending()}
           />
         )}
-        {outcome && <ReplyOutcomeLine outcome={outcome} />}
+        {outcome && <ReplyOutcomeLine outcome={outcome} note={sender.note} />}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
           <textarea
             ref={replyRef}

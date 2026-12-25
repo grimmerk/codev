@@ -75,3 +75,52 @@ describe('a reply whose box went away while it was sent', () => {
     await first.run(() => answer({ ok: true, via: 'x', message: '' }));
   });
 });
+
+describe('a forgotten draft that went along', () => {
+  const setup = async (onNoteAway = vi.fn()) => {
+    const seen: ((extra: string | null) => void)[] = [];
+    const replyWentAlong = vi.fn(() => new Promise((r) => seen.push(r)));
+    vi.stubGlobal('window', { electronAPI: { deliverReply, replyWentAlong } });
+    const h = await renderHook((t: ReturnType<typeof target>) => useReplySender(t, vi.fn(), onNoteAway), target());
+    const send = async (text: string, result: object = { ok: true, typed: true, via: 'ghostty', message: 'Sent' }) => {
+      await h.run(() => void h.current.send(text));
+      await h.run(() => answer(result));
+    };
+    return { h, seen, send, replyWentAlong, onNoteAway };
+  };
+
+  it('is said under the answer, until the next reply', async () => {
+    const { h, seen, send } = await setup();
+    await send('yes');
+    expect(h.current.note).toBeNull();
+    await h.run(() => seen[0]('wait, first'));
+    expect(h.current.note).toMatch(/went along.*“wait, first”/);
+    await send('and no');
+    expect(h.current.note).toBeNull();
+    await h.run(() => seen[1](''));
+    expect(h.current.note).toBeNull();
+  });
+
+  it('is asked for only when the reply was typed into a terminal', async () => {
+    const { send, replyWentAlong } = await setup();
+    await send('yes', { ok: true, via: 'background-resume', message: 'Sent' });
+    await send('yes', { ok: false, via: 'pasted-not-sent', message: 'No' });
+    expect(replyWentAlong).not.toHaveBeenCalled();
+  });
+
+  it('goes to the host when the box is gone, or speaks of a later reply', async () => {
+    // Both within one millisecond, as a fast machine sends them here.
+    vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const { h, seen, send, onNoteAway } = await setup();
+    await send('yes');
+    await send('and no');
+    await h.run(() => seen[0]('the first draft'));
+    expect(h.current.note).toBeNull();
+    expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the first draft'));
+    await h.unmount();
+    seen[1]('the second draft');
+    await Promise.resolve();
+    expect(onNoteAway).toHaveBeenLastCalledWith(expect.stringContaining('the second draft'));
+    vi.restoreAllMocks();
+  });
+});
