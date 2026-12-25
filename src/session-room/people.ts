@@ -22,7 +22,7 @@ export interface Frame {
   /** Head lower by this many pixels. */
   bob: 0 | 1;
   eyes: 'open' | 'closed' | 'half' | 'down';
-  /** Which paw is down (typing), where the raised arm is (hand-up), the steam or the z (done, asleep). */
+  /** Which paw is down (typing), where the raised arm is (hand-up), a sip (done), how far the z has risen (asleep), a page (reading). */
   step: number;
 }
 
@@ -133,13 +133,14 @@ export const drawSeated = (s: Surface, look: Look, pose: Pose, x: number, y: num
     paw(7, frame.step === 2 ? 0 : 1);
   } else if (pose === 'done') {
     // A mug held in both paws, and the finished sheet.
-    f(-4, -5, 8, 7, pal0(look));
-    f(-3, -4, 6, 5, hex('#c79a4b'));
-    f(-3, -4, 1, 5, hex('#e6c27c'));
-    f(-3, -2, 6, 1, hex('#efe6d3'));
-    f(-3, -4, 6, 1, hex('#5a3626'));
-    paw(-7, -3);
-    paw(3, -3);
+    const up = frame.step === 1 ? -3 : 0;
+    f(-4, -5 + up, 8, 7, pal0(look));
+    f(-3, -4 + up, 6, 5, hex('#c79a4b'));
+    f(-3, -4 + up, 1, 5, hex('#e6c27c'));
+    f(-3, -2 + up, 6, 1, hex('#efe6d3'));
+    f(-3, -4 + up, 6, 1, hex('#5a3626'));
+    paw(-7, -3 + up);
+    paw(3, -3 + up);
     f(-16, 1, 8, 5, hex('#efe6d3'));
     f(-16, 6, 8, 1, hex('#8d7a5e'));
     f(-14, 3, 1, 1, hex('#3f7f4b'));

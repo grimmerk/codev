@@ -88,6 +88,8 @@ export interface CommandActions {
   toggleSidePanel: () => void;
   replyToSeveral: () => void;
   showWaiting: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
   showCheatSheet: () => void;
   runInTerm: (text: string) => void;
 }
@@ -293,6 +295,13 @@ export const COMMANDS: CommandDef[] = [
     description: 'The sessions that ask you something, with the question, of every account',
     keywords: ['waiting', 'for you', 'questions', 'answer', 'needs', 'attention', 'inbox'],
     run: ({ actions }) => actions.showWaiting(),
+  },
+  {
+    id: 'sessions.room',
+    title: 'The room',
+    description: 'Your running sessions as animals in a workshop: who works, who needs you',
+    keywords: ['office', 'pixel', 'animals', 'overview', 'live', 'characters', 'workshop'],
+    run: ({ actions }) => actions.showRoom(),
   },
   {
     id: 'session.details',

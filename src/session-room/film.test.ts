@@ -38,7 +38,7 @@ describe('createFilm', () => {
       if (t % 7 === 0) {
         const whole = createFilm(plan, scene, actors);
         whole.step(t);
-        expect(Buffer.compare(Buffer.from(film.now.px.buffer), Buffer.from(whole.now.px.buffer))).toBe(0);
+        expect(film.now.px.every((c, i) => c === whole.now.px[i])).toBe(true);
       }
     }
   });

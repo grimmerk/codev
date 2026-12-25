@@ -24,7 +24,7 @@ describe('poseOf: the pose is true', () => {
 
   it('an idle session that asks something in plain text raises its hand, with the question', () => {
     const r = poseOf(facts({ item: item('question', 5) }), NOW);
-    expect(r).toMatchObject({ pose: 'hand-up', ask: 'Shall I open the pull request?', words: 'asks, for 5 min' });
+    expect(r).toMatchObject({ pose: 'hand-up', ask: 'Shall I open the pull request?', words: 'asked 5 min ago' });
   });
 
   it('a look that began before the last change of the session says nothing about it', () => {
@@ -75,7 +75,7 @@ describe('words', () => {
 
   it('those that need the user come first, and none is said too', () => {
     expect(headline(['asleep', 'hand-up', 'typing', 'typing'])).toBe('1 needs you · 2 working · 1 idle');
-    expect(headline(['stopped'])).toBe('nobody needs you · 1 at a usage limit');
+    expect(headline(['stopped'])).toBe('nobody needs you · 1 at a limit');
   });
 
   it('places: a raised hand at the desk, a usage limit at the hatch', () => {

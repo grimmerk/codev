@@ -75,6 +75,8 @@ export interface CreateCommandActionsContext {
   replyToSeveral: () => void;
   /** Opens "Waiting for you" (src/waiting-view). */
   showWaiting: () => void;
+  /** Opens the room (src/session-room). */
+  showRoom: () => void;
 }
 
 /** What decides which commands show, and their labels. */
@@ -158,6 +160,7 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     toggleSidePanel,
     replyToSeveral,
     showWaiting,
+    showRoom,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -227,6 +230,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showWaiting: () => {
       switchTab('sessions');
       showWaiting();
+    },
+    showRoom: () => {
+      switchTab('sessions');
+      showRoom();
     },
     toggleSidePanel: () => {
       switchTab('sessions');

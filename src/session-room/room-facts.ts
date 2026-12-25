@@ -55,7 +55,7 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
   const asked = at > 0 ? span(now - at) : null;
 
   if (f.status === 'needs-attention') {
-    return { pose: 'hand-up', words: `needs you${ago ? `, for ${ago}` : ''}`, ask: item?.text || 'A permission prompt or a question is open in its terminal', since };
+    return { pose: 'hand-up', words: `needs you${ago ? ` for ${ago}` : ''}`, ask: item?.text || 'A permission prompt or a question is open in its terminal', since };
   }
   // The status can stay `working` when a turn ends without a word from its
   // hook (a usage limit does that): then what the transcript ends with is newer.
@@ -64,7 +64,7 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
     switch (item.kind) {
       case 'prompt':
       case 'question':
-        return { pose: 'hand-up', words: `asks${asked ? `, for ${asked}` : ''}`, ask: item.text, since: at || since };
+        return { pose: 'hand-up', words: asked ? `asked ${asked} ago` : 'asks', ask: item.text, since: at || since };
       case 'error':
         return { pose: 'hand-up', words: `stopped by an error${asked ? `, ${asked} ago` : ''}`, ask: item.text, since: at || since };
       case 'usage-limit':
@@ -101,8 +101,8 @@ export const headline = (poses: readonly Pose[]): string => {
   const parts = [
     up > 0 ? `${up} need${up === 1 ? 's' : ''} you` : 'nobody needs you',
     n('typing') > 0 && `${n('typing')} working`,
-    n('stopped') > 0 && `${n('stopped')} at a usage limit`,
-    n('done') > 0 && `${n('done')} just ended a turn`,
+    n('stopped') > 0 && `${n('stopped')} at a limit`,
+    n('done') > 0 && `${n('done')} just ended`,
     n('asleep') > 0 && `${n('asleep')} idle`,
     n('reading') > 0 && `${n('reading')} not known`,
   ];

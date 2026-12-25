@@ -142,14 +142,13 @@ const drawWindow = (s: Surface, x: number, y: number, w: number, h: number, now:
   if (index % 2 === 0) {
     const tx = x + w - 6;
     fill(s, tx, y + h - 9, 1, 9, near);
+    if (month === 11 || month < 2) blit(s, BARE_TREE, tx - 4, y + h - 15, { n: near }, { x, y, w, h });
     const crown = month === 11 || month < 2 ? null : month < 4 ? hex('#e0a9b4') : month < 8 ? hex('#5e8a4e') : hex('#c07a3c');
-    for (let j = -4; j <= 3; j++) {
+    for (let j = -4; crown && j <= 3; j++) {
       for (let i = -5; i <= 5; i++) {
         const r = i * i * 0.8 + j * j * 1.5;
-        if (tx + i < x || tx + i >= x + w) continue;
-        if (crown ? r < 17 + (hash(`leaf ${i} ${j}`) % 6) : (Math.abs(i) === -j + 1 || Math.abs(i) === -j - 1) && j < 1) {
-          dot(s, tx + i, y + h - 11 + j, crown ? mix(crown, near, 0.25 + 0.5 * (1 - light) + (i > 1 ? 0.15 : 0)) : near);
-        }
+        if (tx + i < x || tx + i >= x + w || r >= 17 + (hash(`leaf ${i} ${j}`) % 6)) continue;
+        dot(s, tx + i, y + h - 11 + j, mix(crown, near, 0.25 + 0.5 * (1 - light) + (i > 1 ? 0.15 : 0)));
       }
     }
   }
@@ -258,14 +257,18 @@ const lampX = (chairX: number): number => chairX + 13;
 
 /** A cat, curled up on the user's desk while nobody needs anything. */
 const CAT = [
-  '..o..o............',
-  '..oooo...ooooo....',
-  '.ocococoocccccoo..',
-  '.occcccccccccccco.',
-  '.owccwccccccccccco',
-  '..oooocccccccccco.',
-  '....oocccoooooooo.',
+  '..o...o...........',
+  '.oco.oco..ooooo...',
+  '.occooccooccdccoo.',
+  '.occcccccocdccdcco',
+  'occoocooccodccdcco',
+  'ocwwcnwwccocccccco',
+  '.owwwwwwoccccccwwo',
+  '..ooooooooooooooo.',
 ];
+
+/** A tree in winter, on the roofs outside. */
+const BARE_TREE = ['n...n...n', '.n.n.n.n.', '..nn.nn..', 'n..nnn..n', '.nn.n.nn.', '...nnn...', '....n....', '....n....', '....n....'];
 
 export interface Scene {
   /** Everything behind and under the animals, lit. */
@@ -425,7 +428,7 @@ const paintDesk = (s: Surface, plan: RoomPlan, a: Ambience): void => {
   fill(s, lx, d.y - 6, 14, 4, hex('#3f8a63'));
   fill(s, lx + 1, d.y - 7, 12, 1, hex('#64b088'));
   fill(s, lx, d.y - 3, 14, 1, hex('#ffe3a0'));
-  if (a.quiet) blit(s, CAT, d.x + 34, d.y - 1, { o: hex('#2b2320'), c: hex('#c07a3c'), w: hex('#f0dcb9') });
+  if (a.quiet) blit(s, CAT, d.x + 32, d.y - 2, { o: hex('#3a231a'), c: hex('#c8803f'), d: hex('#9a5a2b'), w: hex('#f0dcb9'), n: hex('#b5655a') });
 };
 
 export const paintScene = (plan: RoomPlan, a: Ambience): Scene => {

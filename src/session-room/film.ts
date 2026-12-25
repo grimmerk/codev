@@ -17,6 +17,8 @@ export interface Actor {
   look: Look;
   /** Its terminal is closed: nobody can type to it any more. Drawn half there. */
   ghost?: boolean;
+  /** A search leaves it out: it stays where it is, in the dark. */
+  dim?: boolean;
 }
 
 /**
@@ -45,7 +47,8 @@ export const frameOf = (pose: Pose, seed: number, tick: number): Frame => {
       // Breath: four seconds. The z goes with every other one.
       return { bob: (t % 12 < 6 ? 0 : 1) as 0 | 1, eyes: 'closed', step: Math.floor((t % 24) / 3) };
     case 'done':
-      return { bob: 0, eyes: t % 26 < 4 ? 'closed' : eyes, step: Math.floor(t / 2) % 4 };
+      // A sip now and then.
+      return t % 29 < 5 ? { bob: 0, eyes: 'closed', step: 1 } : { bob: 0, eyes, step: 0 };
     case 'stopped':
       // A sigh.
       return { bob: t % 23 < 3 ? 1 : 0, eyes: blink ? 'closed' : 'half', step: 0 };
@@ -62,14 +65,13 @@ const boundsOf = (a: Actor, plan: RoomPlan): Rect => {
     : { x: p.x - 16, y: p.y - 27, w: 33, h: 36 };
 };
 
-const STEAM = [[0, 1, 0], [1, 0, 1], [1, 1, 0], [0, 0, 1]];
-
 const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, frame: Frame, clip: Rect): void => {
   const { x, y } = plan.places[a.key];
   // Their own light: the lamp beside, a little from the screen.
   const at = scene.lightAt(x, y - 6);
   const lift = a.pose === 'typing' ? 0.12 : 0.06;
-  const light = [Math.min(1.12, at[0] + lift), Math.min(1.08, at[1] + lift), Math.min(1.02, at[2] + lift)] as const;
+  const k = a.dim ? 0.38 : 1;
+  const light = [Math.min(1.12, at[0] + lift) * k, Math.min(1.08, at[1] + lift) * k, Math.min(1.02, at[2] + lift) * k] as const;
   if (a.pose === 'hand-up' || a.pose === 'stopped') {
     // Those at the user's desk stand behind it.
     const below = a.pose === 'hand-up' ? Math.min(clip.y + clip.h, plan.desk.y) : clip.y + clip.h;
@@ -93,8 +95,6 @@ const drawActor = (s: Surface, a: Actor, plan: RoomPlan, scene: Scene, frame: Fr
     put(zx, zy, size);
     for (let j = 1; j < size - 1; j++) put(zx + size - 1 - j, zy + j, 1);
     put(zx, zy + size - 1, size);
-  } else if (a.pose === 'done') {
-    STEAM[frame.step].forEach((on, j) => put(-1 + on, -6 - j, 1));
   }
 };
 

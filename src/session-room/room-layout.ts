@@ -14,6 +14,8 @@ export interface LayoutPerson {
   key: string;
   project: string;
   stand: Stand;
+  /** At the desk and at the hatch the smallest stands on the left. Chairs are given in the order of the list. */
+  rank?: number;
 }
 
 export interface Table {
@@ -115,8 +117,9 @@ const rowsOf = (people: readonly LayoutPerson[], width: number, firstWidth: numb
 const planAt = (people: readonly LayoutPerson[], cssW: number, cssH: number, scale: number, whole: boolean): RoomPlan => {
   const w = Math.max(120, Math.floor(cssW / scale));
   const inner = w - 2 * SIDE;
-  const atHatch = people.filter((p) => p.stand === 'hatch');
-  const atFront = people.filter((p) => p.stand === 'front');
+  const standing = (at: Stand) => people.filter((p) => p.stand === at).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+  const atHatch = standing('hatch');
+  const atFront = standing('front');
   // At most two fifths of the wall, closer together when they are many.
   const hatchW = Math.min(Math.floor(inner * 0.42), Math.max(HATCH_W + 4, atHatch.length * 17 + 6));
   const rows = rowsOf(people, inner, inner - hatchW - 6, whole);
@@ -181,7 +184,7 @@ export const layoutRoom = (people: readonly LayoutPerson[], cssW: number, cssH: 
   for (const scale of scales) {
     for (const whole of [true, false]) {
       const plan = planAt(people, cssW, cssH, scale, whole);
-      if (plan.h * scale <= cssH + scale) return plan;
+      if (plan.h * scale <= cssH) return plan;
     }
   }
   return planAt(people, cssW, cssH, scales[scales.length - 1], false);
