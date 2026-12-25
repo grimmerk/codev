@@ -1452,7 +1452,7 @@ export const runSessionCli = (argv: string[], deps: CliDeps): number => {
             for (const { s, w, background } of shown) {
               const row = [
                 w.since ? describeAge(now - w.since) : 'time unknown',
-                w.kind,
+                w.detail.recap ? `${w.kind}, says its recap` : w.kind,
                 clip(s.title || '(no title)', 60),
                 s.accountLabel,
                 background ? 'bg' : s.live ? '' : 'ended',
