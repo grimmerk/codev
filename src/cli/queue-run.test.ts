@@ -750,6 +750,7 @@ describe('codev queue run: times', () => {
 
   test('with --kill ends a command that does not listen, also when `ps` fails', async ({
     run,
+    isThere,
     preload,
   }) => {
     preload(`const cp = require('child_process');
@@ -759,16 +760,21 @@ describe('codev queue run: times', () => {
         if (program === 'ps' && asked++ > 0) throw new Error('no ps');
         return execFileSync(program, ...a);
       };`);
-    const r = run(
-      '--max',
-      '2s',
-      '--kill',
-      '--',
-      'sh',
-      '-c',
-      'trap "" TERM; while :; do sleep 0.1; done',
-    );
-    expect((await r.ended).code).toBe(124);
+    // A very busy machine may need longer than the first --max to set the trap.
+    for (const max of ['2s', '10s', '30s']) {
+      const r = run(
+        '--max',
+        max,
+        '--kill',
+        '--',
+        'sh',
+        '-c',
+        'trap "" TERM; echo > "$D/deaf"; while :; do sleep 0.1; done',
+      );
+      expect((await r.ended).code).toBe(124);
+      if (isThere('deaf')) break;
+    }
+    expect(isThere('deaf')).toBe(true);
   });
 
   test('does not count the time in which it could not run, as while the Mac sleeps', async ({

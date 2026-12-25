@@ -162,6 +162,13 @@ describe('inTurn: whose turn it is', () => {
     ]);
   });
 
+  it('lets the `first` jobs of different classes take turns among themselves', () => {
+    const jobs = ['a', 'a', 'a', 'b'].map((c, i) => job(c, i, { first: true }));
+    const turns = { classes: { b: 90 }, firsts: { a: 80 } };
+    // `b` had an ordinary turn after that of `a`, which does not count here.
+    expect(classes(inTurn(jobs, turns, 100))).toBe('baaa');
+  });
+
   it('is not fooled by a clock that was set back', () => {
     const jobs = [job('a', 10), job('b', 20)];
     expect(classes(inTurn(jobs, { classes: { a: 999_999 } }, 30))).toBe('ba');
