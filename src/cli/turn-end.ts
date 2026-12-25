@@ -232,6 +232,8 @@ const ANSWERED_BY_HAND = new Set(['AskUserQuestion', 'ExitPlanMode']);
 export interface EarlierText {
   text: string;
   at: number;
+  /** Another session wrote after it (`sinceUser` only): that may have been the answer. */
+  peerSince?: true;
 }
 
 /**
@@ -239,19 +241,30 @@ export interface EarlierText {
  * the last thing a person (or another session) wrote: a question in one of
  * them was not answered, only covered by turns that started by themselves.
  * Lines are handed over from the last one back; `visit` returns true when
- * there is no more to find. Pure.
+ * there is no more to find.
+ *
+ * `sinceUser`: the last turn's text too, and back to what the USER wrote; a
+ * message from another session only marks what was said before it. Pure.
  */
-export const createEarlierTextsVisitor = () => {
+export const createEarlierTextsVisitor = (sinceUser = false) => {
   const found: EarlierText[] = [];
   /** Ends seen so far; the first is the last turn's own. */
   let ends = 0;
   let open: { id: unknown; texts: string[]; at: number } | null = null;
+  let peer = false;
   /** Calls that went through; read back, a result comes before its call. */
   const through = new Set<unknown>();
   const close = (): void => {
     if (!open) return;
-    if (ends > 1) found.push({ text: [...open.texts].reverse().join('\n\n'), at: open.at });
+    if (sinceUser || ends > 1) {
+      found.push({ text: [...open.texts].reverse().join('\n\n'), at: open.at, ...(peer ? { peerSince: true } : {}) });
+    }
     open = null;
+  };
+  const onlyMarks = (r: Json): boolean => {
+    if (!sinceUser || !fromPeer(r)) return false;
+    peer = true;
+    return true;
   };
   const visit = (line: string): boolean => {
     const queued = line.includes('"queued_command"');
@@ -268,7 +281,7 @@ export const createEarlierTextsVisitor = () => {
       const a = r.attachment;
       if (a?.type !== 'queued_command' || startedByItself(a)) return false;
       close();
-      return true;
+      return !onlyMarks(a);
     }
     const content = r.message?.content;
     const parts: Json[] = Array.isArray(content) ? content : [];
@@ -277,7 +290,7 @@ export const createEarlierTextsVisitor = () => {
       for (const x of results) if (!x.is_error) through.add(x.tool_use_id);
       if (results.length > 0 || !(fromPeer(r) || endsTheWait(r, parts))) return false;
       close();
-      return !startedByItself(r);
+      return !startedByItself(r) && !onlyMarks(r);
     }
     if (r.type !== 'assistant') return false;
     if (parts.some((x) => x?.type === 'tool_use' && ANSWERED_BY_HAND.has(x.name) && through.has(x.id))) {
@@ -308,8 +321,8 @@ export const createEarlierTextsVisitor = () => {
 };
 
 /** `createEarlierTextsVisitor` over the end of a transcript; [] when it cannot be read. */
-export const readEarlierTexts = (file: string, maxBytes = 8 * 1024 * 1024): EarlierText[] => {
-  const v = createEarlierTextsVisitor();
+export const readEarlierTexts = (file: string, maxBytes = 8 * 1024 * 1024, sinceUser = false): EarlierText[] => {
+  const v = createEarlierTextsVisitor(sinceUser);
   try {
     scanLinesBackward(file, v.visit, 256 * 1024, maxBytes);
   } catch {

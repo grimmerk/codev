@@ -5,7 +5,7 @@
  */
 import { CSSProperties } from 'react';
 
-import { addQuote, editBetween } from './quote-draft';
+import { addQuotes, editBetween, nextAnswer } from './quote-draft';
 
 export const replaceText = (box: HTMLTextAreaElement, text: string, caret: number): void => {
   const { start, end, insert } = editBetween(box.value, text);
@@ -26,12 +26,20 @@ export const replaceText = (box: HTMLTextAreaElement, text: string, caret: numbe
 /** Quotes of several lines put in before; the newest 100. */
 const added: string[] = [];
 
-/** The next quote at the end of the draft, the cursor behind it. */
-export const addQuoteToBox = (box: HTMLTextAreaElement, quote: string): void => {
-  const { text, caret } = addQuote(box.value, quote, added);
-  if (quote.includes('\n')) added.push(quote);
-  if (added.length > 100) added.shift();
+/** The next quotes at the end of the draft, as one step of undo; the cursor behind the first of them. */
+export const addQuotesToBox = (box: HTMLTextAreaElement, quotes: readonly string[]): void => {
+  const { text, caret } = addQuotes(box.value, quotes, added);
+  added.push(...quotes.filter((q) => q.includes('\n')));
+  added.splice(0, added.length - 100);
   replaceText(box, text, caret);
+};
+
+/** Tab and ⇧Tab from answer to answer; false when there is no other, and the key does what it always does. */
+export const goToAnswer = (box: HTMLTextAreaElement, step: 1 | -1): boolean => {
+  const at = nextAnswer(box.value, step === 1 ? box.selectionEnd : box.selectionStart, step, added);
+  if (at === null) return false;
+  box.setSelectionRange(at, at);
+  return true;
 };
 
 /** The box while it holds quotes: as high as its text, wrapped lines too, up to a part of the window. */

@@ -37,13 +37,12 @@ export const cleanQuote = (raw: string, shape: QuoteShape = {}): string =>
 const ITEM = /^(\d+)([.)、])\s/;
 
 /**
- * The draft with each quote of several lines as its first line only: a quoted
- * list has numbers at the start of its lines, which are not the draft's own.
+ * The draft, as long as it is, with each quote of several lines on one line:
+ * a quoted list has numbers at the start of its lines, which are not the
+ * draft's own.
  */
 const withoutQuotedLines = (draft: string, quotes: readonly string[]): string =>
-  quotes
-    .filter((q) => q.includes('\n'))
-    .reduce((text, q) => text.split(q).join(q.slice(0, q.indexOf('\n'))), draft);
+  quotes.filter((q) => q.includes('\n')).reduce((text, q) => text.split(q).join(q.replace(/\n/g, ' ')), draft);
 
 /** The last number of the draft's own list and the mark behind it; null without a list. */
 const lastItem = (draft: string): { number: number; mark: string } | null => {
@@ -65,7 +64,8 @@ export const addQuote = (
   quote: string,
   quotes: readonly string[] = [],
 ): { text: string; caret: number } => {
-  const before = draft.trimEnd();
+  // The space behind a quote that has no answer yet is where the answer goes.
+  const before = draft.trimEnd() + (/" $/.test(draft) ? ' ' : '');
   const own = withoutQuotedLines(before, quotes);
   const last = lastItem(own);
   let text = `"${quote}" `;
@@ -74,6 +74,36 @@ export const addQuote = (
   else if (before && (!own.includes('\n') || own.startsWith('"'))) text = `1. ${before}\n2. ${text}`;
   else if (before) text = `${before}\n1. ${text}`;
   return { text, caret: text.length };
+};
+
+/** Several quotes at once; the cursor goes behind the first of them. Pure. */
+export const addQuotes = (
+  draft: string,
+  quotes: readonly string[],
+  before: readonly string[] = [],
+): { text: string; caret: number } => {
+  let text = draft;
+  quotes.forEach((quote, i) => (text = addQuote(text, quote, [...before, ...quotes.slice(0, i)]).text));
+  const first = `"${quotes[0]}" `;
+  return { text, caret: text.indexOf(first, draft.trimEnd().length) + first.length };
+};
+
+/**
+ * Tab in a list: the end of the next item (`step` 1) or of the one before
+ * (-1), where its answer is typed; null when there is none. Pure.
+ */
+export const nextAnswer = (draft: string, caret: number, step: 1 | -1, quotes: readonly string[] = []): number | null => {
+  const lines = withoutQuotedLines(draft, quotes).split('\n');
+  const ends: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    if (ITEM.test(line) && at > 0) ends.push(at - 1);
+    at += line.length + 1;
+  }
+  ends.push(draft.length);
+  if (!lines.some((line) => ITEM.test(line))) return null;
+  const there = step === 1 ? ends.filter((e) => e > caret) : ends.filter((e) => e < caret).reverse();
+  return there[0] ?? null;
 };
 
 /** Does the draft hold a quote? Its box then grows with the text. Pure. */

@@ -539,6 +539,8 @@ interface IElectronAPI {
     sessionId: string,
     file: string,
   ) => Promise<import('./cli/session-turn').TurnState | null>;
+  /** What the session asked since the user last wrote to it, oldest first; null when refused or failed. */
+  openQuestions: (file: string) => Promise<import('./cli/open-questions').OpenQuestion[] | null>;
   /** Complete lines appended since byte `after`; null when refused or failed. */
   transcriptTail: (
     file: string,

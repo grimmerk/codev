@@ -242,6 +242,16 @@ describe('createEarlierTextsVisitor', () => {
     }
   });
 
+  it('since the user wrote: the last text too, and past other sessions, marking what came before them', () => {
+    const v = createEarlierTextsVisitor(true);
+    const peer = { type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'done' } };
+    const queued = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer' }, prompt: 'done' } };
+    const human = starts('human', 'human');
+    const records = [says('0', 'before'), human, says('1', 'first?'), peer, says('2', 'second?'), task, queued, says('3', 'last')];
+    for (const r of [...records].reverse()) if (v.visit(JSON.stringify(r))) break;
+    expect(v.result().map((e) => [e.text, !!e.peerSince])).toEqual([['last', false], ['second?', true], ['first?', true]]);
+  });
+
   it('neither does it past what the person typed while a turn ran', () => {
     const typed = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: 'yes' } };
     const note = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'task-notification' }, prompt: 'done' } };

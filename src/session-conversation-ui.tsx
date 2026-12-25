@@ -29,9 +29,11 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import { OpenQuestions } from './open-questions/OpenQuestions';
+import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
 import { QuoteLayer } from './quote-reply/QuoteLayer';
-import { addQuoteToBox, QUOTING_BOX } from './quote-reply/reply-box';
+import { addQuotesToBox, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
 import { replyDrafts } from './reply-drafts';
 import type { ReplyResult } from './session-reply';
@@ -748,11 +750,36 @@ export const SessionConversation: FC<{
     return () => clearInterval(timer);
   }, [path, fromArchive, target.sessionId]);
   useEffect(() => panelRef.current?.onTurn(turn.state), [turn.state]);
-  // The line takes its height from the list: whoever follows the end stays there.
-  useLayoutEffect(() => {
+  // What it asked since the last message: read again when something was said,
+  // and not for each step of a running turn.
+  const lastSaid = (is: (i: TranscriptItem) => boolean): string => {
+    for (let i = items.length - 1; i >= 0; i--) if (is(items[i])) return items[i].id;
+    return '';
+  };
+  const { questions, answered } = useOpenQuestions(
+    path && !fromArchive && !target.expired ? path : null,
+    `${lastSaid((i) => i.kind === 'user')} ${running ? 'running' : lastSaid(isReply)}`,
+  );
+  const [unfolded, setUnfolded] = useState(readUnfolded);
+  const foldQuestions = () => {
+    store(QUESTIONS_UNFOLDED_KEY, unfolded ? '0' : '1');
+    setUnfolded(!unfolded);
+  };
+  const quote = (quotes: string[]) => replyRef.current && addQuotesToBox(replyRef.current, quotes);
+  // What stands under the list (the Working line, the questions, a growing
+  // reply) takes its height from it: whoever was at the end stays there.
+  useEffect(() => {
     const el = listRef.current;
-    if (el && stickToBottom.current && !landPending.current && !textSelectedIn(el) && el.scrollHeight - el.scrollTop - el.clientHeight < 60) scrollToBottom();
-  }, [running]);
+    if (!el) return;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const wasAtEnd = el.scrollHeight - el.scrollTop - height < 40;
+      height = el.clientHeight;
+      if (wasAtEnd && !landPending.current && !textSelectedIn(el)) scrollToBottom();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // The panel keeps a bounded number of turns. Only while it follows the
   // end: cutting above someone reading further up would move the text.
@@ -897,6 +924,7 @@ export const SessionConversation: FC<{
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     if (result?.ok) {
+      answered();
       setReply((cur) => textAfterSent(cur, sent));
       stickToBottom.current = true;
       if (panelRef.current) {
@@ -1012,6 +1040,12 @@ export const SessionConversation: FC<{
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
+        const nth = unfolded && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? questions[Number(e.key) - 1] : undefined;
+        if (nth) {
+          e.preventDefault();
+          if (!reply.includes(`"${nth.quote}"`)) quote([nth.quote]);
+          return;
+        }
         if (inPanel) {
           if (e.key !== 'Escape') return;
           e.preventDefault();
@@ -1180,7 +1214,7 @@ export const SessionConversation: FC<{
           )}
         </div>
         {loadState === 'ready' && !target.expired && (
-          <QuoteLayer listRef={listRef} onQuote={(text) => replyRef.current && addQuoteToBox(replyRef.current, text)} />
+          <QuoteLayer listRef={listRef} onQuote={(text) => quote([text])} />
         )}
         {(newBelow > 0 || behind) && (
           <button
@@ -1197,6 +1231,8 @@ export const SessionConversation: FC<{
       </div>
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
+
+      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quote} />
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>
@@ -1236,6 +1272,8 @@ export const SessionConversation: FC<{
               if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.nativeEvent as any).isComposing) {
                 e.preventDefault();
                 send();
+              } else if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && isQuoting(reply) && goToAnswer(e.currentTarget, e.shiftKey ? -1 : 1)) {
+                e.preventDefault();
               }
             }}
             style={{
