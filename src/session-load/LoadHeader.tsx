@@ -1,0 +1,76 @@
+/** The lines above the live rows while `stats` is on: what uses this Mac. */
+import { CSSProperties, FC, ReactNode } from 'react';
+
+import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { isHeavy, leftTip, mainProgram, percent, restTip, size, sumOf, worthTelling } from './load-view';
+import type { SessionLoadState } from './use-session-load';
+
+const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, fontSize: FONT.sm, cursor: 'pointer', textDecoration: 'underline' };
+
+/** The search box keeps the focus. */
+const Button: FC<{ onClick: () => void; children: ReactNode; tip: string }> = ({ onClick, children, tip }) => (
+  <button type="button" tabIndex={-1} data-tip={tip} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={link}>
+    {children}
+  </button>
+);
+
+export const LoadHeader: FC<{
+  load: SessionLoadState;
+  /** What the list calls the session of this id. */
+  titleOf: (sessionId: string) => string;
+  /** Puts the selection on the row of this process. */
+  onShow: (pid: number) => void;
+}> = ({ load, titleOf, onShow }) => {
+  const report = load.reading?.report;
+  const all = report && sumOf(report.sessions);
+  const top = report?.sessions[0];
+  const program = top && mainProgram(top);
+  return (
+    <div data-load-header style={{ padding: '4px 10px 5px', borderBottom: `1px solid ${LINE.default}`, fontSize: FONT.sm, color: TEXT.secondary, fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', alignItems: 'baseline' }}>
+        {!report || !all ? (
+          <span>{load.error ? '' : 'Measuring for two seconds…'}</span>
+        ) : (
+          <>
+            <span data-tip="CPU and memory of every running session with all it started. 100% is one core. Read every few seconds while this is on screen; one reading takes about 0.1 s of CPU.">
+              Sessions <span style={{ color: TEXT.primary }}>{percent(all.cpu)} · {size(all.rssKb)}</span>
+            </span>
+            <span data-tip={restTip(report)}>
+              everything else <span style={{ color: TEXT.primary }}>{percent(report.rest.cpu)}</span>
+            </span>
+            <span data-tip="How many programs want to run at once, on average over the last minute (macOS's load average), and how many cores there are for them">
+              load {Math.round(load.reading?.loadAverage ?? 0)} on {load.reading?.cores} cores
+            </span>
+            {top && isHeavy(top) && (
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                most: <Button tip="Go to its row" onClick={() => onShow(top.pid)}>{titleOf(top.sessionId)}</Button>{' '}
+                <span style={{ color: STATE.warn.text }}>{percent(top.cpu)}</span>
+                {program ? `, ${program}` : ''}
+              </span>
+            )}
+          </>
+        )}
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: '10px' }}>
+          {load.heaviestFirst && !!load.order && (
+            <Button tip="The rows stay where they are while the figures change; this sorts them again" onClick={load.sortNow}>sort again</Button>
+          )}
+          <Button
+            tip={load.heaviestFirst ? 'Back to the newest first' : 'The session that uses the most CPU at the top'}
+            onClick={() => load.setHeaviestFirst(!load.heaviestFirst)}
+          >
+            {load.heaviestFirst ? 'newest first' : 'heaviest first'}
+          </Button>
+        </span>
+      </div>
+      {report && worthTelling(report).slice(0, 3).map((l) => (
+        <div key={l.sessionId} data-tip={leftTip(l)} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
+          <span style={{ color: STATE.warn.text, border: `1px solid ${STATE.warn.line}`, borderRadius: RADIUS.chip, padding: '0 4px', fontSize: FONT.xs, flexShrink: 0 }}>left behind</span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {`${l.programs[0].name}${l.processes > 1 ? ` and ${l.processes - 1} more` : ''} · ${percent(l.cpu)} · ${size(l.rssKb)} · started by “${titleOf(l.sessionId)}”, which is closed`}
+          </span>
+        </div>
+      ))}
+      {load.error && <div style={{ color: STATE.danger.text, marginTop: '3px' }}>{`Could not measure: ${load.error}.${report ? ' The figures are from the last time.' : ''}`}</div>}
+    </div>
+  );
+};

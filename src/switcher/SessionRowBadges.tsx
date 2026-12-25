@@ -14,6 +14,7 @@ import { loopMarkTip } from '../list-checklist';
 import { ARCHIVED_HINT, EXPIRED_HINT, isExpiredRow } from '../session-expired';
 import { isClaudeRow } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
+import { RowLoad } from '../session-load/RowLoad';
 import { matchesSessionId } from '../session-search';
 import {
   backgroundViewerBadge,
@@ -57,6 +58,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
     archivedSessions,
     liveOnlyActive,
     liveStats,
+    loadByPid,
     isSearchingSessions,
     parsedSearch,
     prLinks,
@@ -190,7 +192,10 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // on something a person cannot act on.
         return (
           <>
-            {liveStats && (
+            {liveStats && loadByPid?.has(live.pid) && (
+              <RowLoad load={loadByPid.get(live.pid)} uptime={formatUptime(live.uptimeSec)} style={LIVE_INFO_STYLE} />
+            )}
+            {liveStats && !loadByPid?.has(live.pid) && (
               <span
                 style={LIVE_INFO_STYLE}
                 data-tip={`pid ${live.pid}${live.tty ? ` on ${live.tty}` : ' (no terminal)'} · resident memory · time since the process started`}
