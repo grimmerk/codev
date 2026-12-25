@@ -219,6 +219,16 @@ codev queue hold --for 30m --reason "recording a demo"    # nothing new starts u
 codev queue release
 ```
 
+```
+RUNS  for     waited  who            program  class
+      3m 24s  6m 12s  shop-checkout  yarn     shop
+
+WAITS  for     who          program  class
+    1  8m 18s  shop-search  yarn     shop
+    2  2m 12s  notes-app    make     notes
+    3  7m 6s   shop-cart    cargo    shop
+```
+
 The turns go round the projects: a few jobs of one repository do not stand behind dozens of another (`--class <word>` groups them otherwise, `--first` goes before the others at most every second turn). `--max 10m` says how long a job should take, and `codev queue` shows when it takes longer; only with `--kill` is it stopped. `--slots 2` lets two run beside each other, `--nice` gives way to what you do yourself, `--wait 5m` gives up when no turn came. There is no daemon, CodeV need not run, and a waiting job costs about 14 MB of memory and almost no CPU. When a job is killed, its place is free. `codev queue help` has the rest.
 
 **Set it up once.** `codev` is a function that only your own shells have, and only with [more than one account](#multi-account-support-claude-code). This writes the same command as a small program, `codev-queue`, to `~/.local/bin`, for everything else: Codex, `make`, scripts, and Claude Code with one account.
