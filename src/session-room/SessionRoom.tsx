@@ -17,6 +17,10 @@ import { useAttention, useMinute, useRoomFilm } from './use-room-film';
 export interface SessionRoomProps {
   /** Everybody, also those a search does not match. */
   people: RoomPerson[];
+  /** It is known who runs. Not before the first live report, nor when it could not be read. */
+  counted: boolean;
+  /** The conversation (⌘O) lies over it. */
+  covered: boolean;
   /** The place of a person in the rows ↑ ↓ go through; -1 while a search leaves it out. */
   indexOf: (p: RoomPerson) => number;
   /** The one ↩ opens: marked. */
@@ -79,8 +83,10 @@ const headOf = (p: RoomPerson): number => (p.is.pose === 'asleep' ? 16 : standOf
 /** Where an animal is on screen: what is hovered and clicked. */
 const boxOf = (p: RoomPerson, at: Place, plan: RoomPlan): CSSProperties => {
   const stand = standOf(p.is.pose);
+  // Many at the desk stand close: a click must not open the neighbour.
+  const front = Math.min(25, plan.frontSlot / plan.scale - 1);
   const [x, y, w, h] =
-    stand === 'front' ? [at.x - 11, at.y - 27, 25, plan.desk.y - at.y + 27] : stand === 'hatch' ? [at.x - 9, at.y - 26, 18, 26] : [at.x - 14, at.y - 21, 28, 27];
+    stand === 'front' ? [at.x - (front * 11) / 25, at.y - 27, front, plan.desk.y - at.y + 27] : stand === 'hatch' ? [at.x - 9, at.y - 26, 18, 26] : [at.x - 14, at.y - 21, 28, 27];
   const k = plan.scale;
   return { position: 'absolute', left: x * k, top: y * k, width: w * k, height: h * k };
 };
@@ -152,14 +158,14 @@ export const Card: FC<{ p: RoomPerson; at: Place; plan: RoomPlan; viewTop: numbe
   );
 };
 
-const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'unlooked' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, lookedAt, unlooked, error, warnings, onLeave, looks, width }) => {
+const Header: FC<Pick<SessionRoomProps, 'people' | 'counted' | 'lookedAt' | 'unlooked' | 'error' | 'warnings' | 'onLeave'> & { looks: LooksStore; width: number }> = ({ people, counted, lookedAt, unlooked, error, warnings, onLeave, looks, width }) => {
   const accounts = [...new Set(people.map((p) => p.account).filter(Boolean))];
   const trouble = error ? `could not look who asks: ${error}` : warnings.length ? `not every account answered: ${warnings[0]}` : '';
   return (
     <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary, borderBottom: `1px solid ${LINE.default}`, whiteSpace: 'nowrap' }}>
       <span style={{ color: TEXT.primary, fontWeight: 600 }}>The room</span>
       <span data-room-headline style={{ overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: width < 560 ? 1 : 0 }}>
-        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length), (!lookedAt || unlooked) && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
+        {people.length ? [headline(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length), (!lookedAt || unlooked) && !error && 'looking who asks…'].filter(Boolean).join(' · ') : counted ? 'no session is running' : 'who runs is not known yet'}
       </span>
       {trouble && (
         <span data-tip={[error, ...warnings].filter(Boolean).join('\n')} style={{ color: STATE.warn.text, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -191,10 +197,12 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'unlooked' | 'er
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
+  const { people, counted, covered, indexOf, selectedKey, pickedKey, lookedAt, unlooked, error, warnings, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { front, seen } = useAttention();
+  const attention = useAttention();
+  const seen = attention.seen && !covered;
+  const front = attention.front && !covered;
   const minute = useMinute(seen);
   const [hovered, setHovered] = useState<string | null>(null);
   const firstMinute = useRef(minute);
@@ -231,10 +239,10 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       days: Object.fromEntries(people.filter((p) => daysOf(p) > 0).map((p) => [p.key, daysOf(p) >= 7 ? 7 : daysOf(p) >= 3 ? 3 : 1])),
       hatchClosed: people.some((p) => p.is.pose === 'stopped'),
       // Only when it was found out: the cat says that nobody asks.
-      quiet: allQuiet(people.map((p) => p.is), lookedAt > 0 && !unlooked && !error && !warnings.length),
+      quiet: allQuiet(people.map((p) => p.is), counted && lookedAt > 0 && !unlooked && !error && !warnings.length),
     },
     minute,
-    front,
+    { front, seen },
   );
 
   const shown = byKey.get(hovered ?? '') ?? byKey.get(pickedKey ?? '');
@@ -346,7 +354,7 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
               />
           )}
           {shown && <Card p={shown} at={plan.places[shown.key]} plan={plan} viewTop={ref.current?.scrollTop ?? 0} />}
-          {!people.length && <div style={{ position: 'absolute', left: 0, right: 0, top: '46%', textAlign: 'center', color: '#e6d3ab', fontSize: FONT.md }}>Everybody has gone home</div>}
+          {!people.length && counted && <div style={{ position: 'absolute', left: 0, right: 0, top: '46%', textAlign: 'center', color: '#e6d3ab', fontSize: FONT.md }}>Everybody has gone home</div>}
         </div>
       </div>
       {children && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 8, zIndex: 7 }}>{children}</div>}

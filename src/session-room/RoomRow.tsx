@@ -15,6 +15,8 @@ import { useAttention, useMinute, useRoomFilm } from './use-room-film';
 
 export interface RoomRowProps {
   people: RoomPerson[];
+  /** The conversation (⌘O) lies over it. */
+  covered: boolean;
   /** The session of the highlighted row of the list. */
   selectedKey: string | null;
   /** Every account was asked who waits, after the last one stopped. */
@@ -31,10 +33,12 @@ export interface RoomRowProps {
 /** What the line at the right end needs. */
 const LINE_W = 170;
 
-export const RoomRow: FC<RoomRowProps> = ({ people, selectedKey, looked, trouble, chosen, onOpen, onMenu, onMinute }) => {
+export const RoomRow: FC<RoomRowProps> = ({ people, covered, selectedKey, looked, trouble, chosen, onOpen, onMenu, onMinute }) => {
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { front, seen } = useAttention();
+  const attention = useAttention();
+  const seen = attention.seen && !covered;
+  const front = attention.front && !covered;
   const minute = useMinute(seen);
   const firstMinute = useRef(minute);
   useEffect(() => {
@@ -50,7 +54,7 @@ export const RoomRow: FC<RoomRowProps> = ({ people, selectedKey, looked, trouble
     size ? seated.map((p) => ({ key: p.key, pose: p.is.pose, look: lookOf(p, looks), ghost: p.ghost })) : [],
     { lampOn: new Set(people.filter((p) => p.is.pose === 'typing').map((p) => p.key)), days: {}, hatchClosed: false, quiet: false },
     minute,
-    front,
+    { front, seen },
     paintRow,
   );
   const wide = Math.min(28, plan.frontSlot / scale);

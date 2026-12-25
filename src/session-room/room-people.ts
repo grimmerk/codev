@@ -41,6 +41,9 @@ export interface PeopleFacts {
 /** A row that stands for one process is that process; any other is its session. */
 export const personKey = (s: ListViewSession): string => (s.__live ? `live:${s.__live.pid}` : s.sessionId);
 
+/** Who is there, whatever the order: another text when somebody comes or goes, and the rows move under the selection. */
+export const whoIsHere = (rows: readonly ListViewSession[]): string => rows.map(personKey).sort().join(',');
+
 export const accountOf = (s: ListViewSession): string => {
   const codex = s.__codex as CodexRowData | undefined;
   return codex ? `${codex.account} (Codex)` : s.accountLabel ?? '';

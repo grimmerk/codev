@@ -23,7 +23,7 @@ const setup = async (setting?: string) => {
     },
     setAway: vi.fn(async () => undefined),
   };
-  const facts = { onSessionsTab: true, changeKey: '', stops: [] as string[], otherScopes: ['pinned false'] };
+  const facts = { onSessionsTab: true, changeKey: '', stops: [] as string[], covered: false, otherScopes: ['pinned false'] };
   const h = await renderHook((f: typeof facts) => useSessionRoom(api, f), facts);
   return {
     h, api, looks,
@@ -115,6 +115,21 @@ describe('useSessionRoom', () => {
     expect(h.current).toMatchObject({ active: true, row: false, error: null });
     await h.run(() => h.current.leave());
     expect(h.current).toMatchObject({ active: false, row: true });
+  });
+
+  it('under the conversation it does not look; what stopped meanwhile is one look afterwards', async () => {
+    const { h, looks, set, wait } = await setup('on');
+    await h.run(() => h.current.show());
+    await wait(30_000);
+    expect(looks).toHaveLength(1);
+    await set({ covered: true });
+    await set({ stops: ['a idle 1'] });
+    await set({ stops: ['a idle 1', 'b idle 2'] });
+    await wait(60_000);
+    expect(looks).toHaveLength(1);
+    await set({ covered: false });
+    await wait(60_000);
+    expect(looks).toHaveLength(2);
   });
 
   it('a question put away in the list is put away here, and not saved twice', async () => {

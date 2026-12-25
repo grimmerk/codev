@@ -99,6 +99,8 @@ export const useSessionRoom = (
     changeKey: string;
     /** stopsOf(). */
     stops: readonly string[];
+    /** Something lies over the room (the conversation, ⌘O): nobody sees it, so no look starts. */
+    covered: boolean;
     /** The scopes, on or off: a change of one leads out of the room. */
     otherScopes: readonly string[];
   },
@@ -116,9 +118,10 @@ export const useSessionRoom = (
   const [stopped, setStopped] = useState(0);
   const stops = useRef(facts.stops);
   useEffect(() => {
+    if ((active || row) && facts.covered) return; // kept for the moment it is seen again
     if ((active || row) && hasNew(stops.current, facts.stops)) setStopped((n) => n + 1);
     stops.current = facts.stops;
-  }, [facts.stops.join('|')]);
+  }, [facts.stops.join('|'), facts.covered]);
   const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: open || document.hasFocus() ? ROOM_GAP_MS : ROW_GAP_MS });
   useEffect(() => {
     if (reads) asks.show();

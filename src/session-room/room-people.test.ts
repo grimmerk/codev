@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
 import type { WaitingItem } from '../waiting-view/waiting-view';
-import { chairOrder, daysOf, lookOf, onlyRunning, PeopleFacts, personKey, roomPeople, stoppedButAsking } from './room-people';
+import { chairOrder, daysOf, lookOf, onlyRunning, PeopleFacts, personKey, roomPeople, stoppedButAsking, whoIsHere } from './room-people';
 import { awaitsRead, hasNew, stoppedSince, stopsOf } from './use-session-room';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
@@ -85,6 +85,12 @@ describe('who is in the room', () => {
     const now = onlyRunning(rows, { a: live(1) });
     expect(now.filter((s) => s.isActive).map((s) => s.sessionId)).toEqual(['a', 't']);
     expect(now.find((s) => s.sessionId === 'ended')).toMatchObject({ isActive: false, activePid: undefined });
+  });
+
+  it('is another set when somebody comes or goes, and the same in another order', () => {
+    const [a, b] = [row('a'), row('b', { __live: live(7) })];
+    expect(whoIsHere([a, b])).toBe(whoIsHere([b, a]));
+    expect(whoIsHere([a])).not.toBe(whoIsHere([a, b]));
   });
 
   it('and a background session that waits for an answer, although its process was stopped', () => {
