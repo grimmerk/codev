@@ -287,7 +287,11 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
           style={{ fontSize: FONT.xs, color: STATE.live.text, border: `1px solid ${STATE.live.dim}`, borderRadius: RADIUS.chip, padding: '1px 4px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}
           data-tip={
             `Codex session of the Codex account “${(session.__codex as CodexRowData).account}”` +
-            (session.isActive ? ' — open now: ↩ goes to its tab when CodeV can tell which one it is' : ' — ↩ resumes it there, in a new tab')
+            (session.isActive
+              ? ' — open now: ↩ goes to its tab when CodeV can tell which one it is'
+              : (session.__codex as CodexRowData).running === 'unknown'
+                ? ' — whether it is open somewhere could not be told, so ↩ does not start it a second time'
+                : ' — ↩ resumes it there, in a new tab')
           }
         >
           <Highlighter

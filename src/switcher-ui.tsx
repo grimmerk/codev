@@ -1114,6 +1114,15 @@ function SwitcherApp() {
       mode,
       modeRef,
     });
+  /** The live chip. From a list that lies above that scope it leads to the running sessions, also when the scope was on under it. */
+  const toggleLive = () => {
+    const above = waitingView.active || awayView.active;
+    waitingView.leave();
+    awayView.leave();
+    if (above) resetSelection();
+    if (above && liveOnly) refreshLiveReport();
+    else toggleLiveOnly();
+  };
 
   const {
     openList,
@@ -1445,7 +1454,7 @@ function SwitcherApp() {
     openGroupPicker,
     unpinAll,
     openSaveListPrompt,
-    toggleLiveOnly,
+    toggleLiveOnly: toggleLive,
     togglePinnedOnly,
     sessionSearchRef2,
     setSessionSearchText,
@@ -1688,7 +1697,7 @@ function SwitcherApp() {
               liveReport={liveReport}
               memorySummary={memorySummary}
               staleCount={staleCount}
-              toggleLiveOnly={toggleLiveOnly}
+              toggleLiveOnly={toggleLive}
               liveCount={liveCount}
               waitingCount={waitingCount}
               waitingView={{ ...waitingView, toggle: waitingView.active ? switchWaiting(waitingView.leave) : openWaiting }}
