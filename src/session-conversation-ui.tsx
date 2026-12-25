@@ -38,7 +38,7 @@ import { isQuoting } from './quote-reply/quote-draft';
 import { isCovered, QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { draftNotes, noteAfterEdit, replyDrafts, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
@@ -516,6 +516,7 @@ export const SessionConversation: FC<{
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
+  useEffect(() => onDraftAdded((id) => id === target.sessionId && setReply(replyDrafts.get(id))), [target.sessionId]);
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));

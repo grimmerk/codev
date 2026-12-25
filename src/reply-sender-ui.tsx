@@ -22,7 +22,7 @@ import {
   textAfterSent,
 } from './reply-sender';
 import { countUse } from './count-use';
-import { draftNotes, noteAfterEdit, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, onDraftAdded, replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -304,6 +304,7 @@ export const QuickReply: FC<{
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
   const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)));
   const files = useReplyFiles(target.sessionId, sender.failed);
+  useEffect(() => onDraftAdded((id) => id === target.sessionId && setText(replyDrafts.get(id))), [target.sessionId]);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));

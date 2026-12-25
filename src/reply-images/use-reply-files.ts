@@ -7,7 +7,7 @@ import { ClipboardEvent, DragEvent, useRef, useState } from 'react';
 
 import { countUse } from '../count-use';
 import { insertAtCursor } from '../quote-reply/reply-box';
-import { replyDrafts } from '../reply-drafts';
+import { draftAdded, replyDrafts } from '../reply-drafts';
 import { writtenText } from '../written-text';
 import { canBeNamed, isPassing, isPicture, nameFiles } from './name-files';
 
@@ -73,6 +73,7 @@ export const useReplyFiles = (
       const next = draft + nameFiles(good, draft, '');
       writtenText.own(owner, draft, next);
       replyDrafts.set(owner, next);
+      draftAdded(owner);
       return;
     }
     // Where it was pasted. When something was typed since then, at the cursor;
