@@ -35,10 +35,10 @@ import { wentOn } from './decide/decide-queue';
 import { OpenQuestions, quotesByKey } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
-import { QuoteLayer } from './quote-reply/QuoteLayer';
+import { isCovered, QuoteLayer } from './quote-reply/QuoteLayer';
 import { addQuotesToBox, afterUndo, focusAtEnd, goToAnswer, QUOTING_BOX } from './quote-reply/reply-box';
 import { textSelectedIn } from './quote-reply/selection';
-import { draftNotes, replyDrafts, sendsInFlight } from './reply-drafts';
+import { draftNotes, noteAfterEdit, replyDrafts, sendsInFlight } from './reply-drafts';
 import { useReplyFiles } from './reply-images/use-reply-files';
 import type { SendToSource } from './send-to/send-to';
 import type { ReplyResult } from './session-reply';
@@ -136,6 +136,8 @@ export interface ConversationHandle {
   target: ConversationTarget;
   place: () => ReadingPlace | null;
   hasDraft: () => boolean;
+  /** Another dialog is open over it, and has the keys. */
+  isCovered: () => boolean;
   /** Say something in the view itself: it covers the switcher's own notices. */
   notify: (message: string) => void;
   close: () => void;
@@ -507,12 +509,6 @@ export const SessionConversation: FC<{
   // An unsent reply survives Esc: it is kept per session (reply-drafts.ts).
   const [reply, setReply] = useState(() => replyDrafts.get(target.sessionId));
   const [draftNote, setDraftNote] = useState(() => draftNotes.get(target.sessionId));
-  // Said about this draft: over with it.
-  useEffect(() => {
-    if (reply.trim() || !draftNote) return;
-    draftNotes.clear(target.sessionId);
-    setDraftNote('');
-  }, [reply, draftNote]);
   // Sending, its confirmations and its answer: shared with the quick reply
   // under a Sessions row (reply-sender-ui.tsx).
   const sender = useReplySender(target, (sent) => setReply((cur) => textAfterSent(cur, sent)));
@@ -658,6 +654,13 @@ export const SessionConversation: FC<{
   const replyRequest = panel?.replyRequest ?? 0;
   useEffect(() => {
     if (!replyRequest) return;
+    // "To…" may have written to the draft while this box stood open.
+    const draft = replyDrafts.get(target.sessionId);
+    setDraftNote(draftNotes.get(target.sessionId));
+    if (draft && draft !== replyRef.current?.value) {
+      setReply(draft);
+      setTimeout(() => replyRef.current?.setSelectionRange(draft.length, draft.length), 0);
+    }
     focusAtEnd(replyRef.current);
     panelRef.current?.onReplyFocused();
   }, [replyRequest]);
@@ -1117,6 +1120,7 @@ export const SessionConversation: FC<{
         });
       },
       hasDraft: () => !!reply.trim(),
+      isCovered: () => !!listRef.current && isCovered(listRef.current),
       notify: setNotice,
       close: onClose,
     };
@@ -1379,7 +1383,8 @@ export const SessionConversation: FC<{
             }
             onChange={(e) => {
               setReply(e.target.value);
-              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType);
+              setDraftNote(noteAfterEdit(target.sessionId, reply, (e.nativeEvent as InputEvent).inputType));
+              writtenText.note(target.sessionId, e.target.value, (e.nativeEvent as InputEvent).inputType, (e.nativeEvent as InputEvent).data);
               replyDrafts.set(target.sessionId, e.target.value);
               panelRef.current?.onReplyEdited();
               afterUndo(e.target, (e.nativeEvent as InputEvent).inputType);

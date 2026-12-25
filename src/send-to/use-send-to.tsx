@@ -2,9 +2,9 @@
 import { ReactNode, useState } from 'react';
 
 import { countUse } from '../count-use';
-import { addItem, withQuotes } from '../quote-reply/quote-draft';
+import { addItem, behindSent, withQuotes } from '../quote-reply/quote-draft';
 import { draftNotes, replyDrafts, sendsInFlight } from '../reply-drafts';
-import { writtenText } from '../written-text';
+import { edited, writtenText } from '../written-text';
 import { accountNote, fromSession, readRecent, rememberRecent, SendToSource, SendToTarget } from './send-to';
 import { SessionPicker } from './SessionPicker';
 
@@ -29,13 +29,12 @@ export const useSendTo = (host: {
     const box = target.sessionId;
     const draft = replyDrafts.get(box);
     // A reply that is on its way still stands in the draft: this is the next one.
-    const onWay = sendsInFlight.get(box)?.text;
-    const from = onWay && draft.startsWith(onWay) ? onWay.length + 1 : 0;
-    const next = `${from ? `${onWay}\n` : ''}${addItem(draft.slice(from), fromSession(source, text)).text}`;
+    const { sent, rest } = behindSent(draft, sendsInFlight.get(box)?.text);
+    const next = sent + addItem(rest, fromSession(source, text)).text;
     // Words of another session: a longer text keeps Claude Code's mark for
     // text from somewhere else. So does the whole of a draft of unknown making.
     const written = draft ? writtenText.get(box) : { text: '', foreign: [] };
-    writtenText.set(box, written.text === draft ? withQuotes(written, next, from, text) : { text: next, foreign: [[0, next.length]] });
+    writtenText.set(box, written.text === draft ? withQuotes(edited(written, sent + rest), next, sent.length, text) : { text: next, foreign: [[0, next.length]] });
     replyDrafts.set(box, next);
     // What was said about the rest of the draft still holds.
     const said = draft ? draftNotes.get(box) : '';
