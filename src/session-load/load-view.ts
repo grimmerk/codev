@@ -49,9 +49,8 @@ export const restTip = (r: LoadReport): string =>
  * of them standing in a row: each costs its start, and is gone before a look.
  */
 export const MANY_NEW = 150;
-/** `about 150 new programs a second`, in steps, since it is an estimate; null while there are few. */
-export const manyNewText = (perSecond: number | null): string | null =>
-  perSecond !== null && perSecond >= MANY_NEW ? `about ${Math.round(perSecond / 10) * 10} new programs a second` : null;
+/** In steps, since it is an estimate. */
+export const newProgramsText = (perSecond: number): string => `about ${Math.round(perSecond / 10) * 10} new programs a second`;
 
 /** The program that makes a session heavy, when it is not `claude` itself. */
 export const mainProgram = (s: SessionTreeLoad): string | null => {

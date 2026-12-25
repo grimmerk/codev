@@ -48,7 +48,7 @@ describe('codev session load', () => {
     expect(code).toBe(0);
     expect(asked).toEqual([[GONE]]);
     const j = JSON.parse(out.join('\n'));
-    expect(j).toMatchObject({ measuredSeconds: 2, cores: 10, loadAverage: 41.3, newProgramsPerSecond: 152, rest: { cpu: 90, memoryMb: 8000 } });
+    expect(j).toMatchObject({ measuredSeconds: 2, cores: 10, loadAverage: 41.3, newProgramsPerSecond: 150, rest: { cpu: 90, memoryMb: 8000 } });
     expect(j.sessions[0]).toMatchObject({
       title: 'registered name', sessionId: S1, account: 'main', projectPath: '/p/shop', cpu: 243, memoryMb: 3000, processes: 11, own: { cpu: 3, memoryMb: 300 },
     });
@@ -69,7 +69,7 @@ describe('codev session load', () => {
       '',
       '  90%   7.8 GB  not in a session: WindowServer 60%',
       '',
-      'Measured over 2 s; 100% is one of 10 cores. Load average 41.3. About 152 programs started per second.',
+      'Measured over 2 s; 100% is one of 10 cores. Load average 41.3. About 150 programs started per second.',
     ]);
   });
 

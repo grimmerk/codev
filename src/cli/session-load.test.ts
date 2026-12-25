@@ -219,7 +219,7 @@ describe('composeLoad', () => {
   });
 
   it('new programs per second: how far the process numbers moved, also past their end', () => {
-    const s = (ms: number, lister?: number): LoadSample => ({ at: ms, table: new Map(), lister });
+    const s = (ms: number, lister?: number): LoadSample => ({ at: ms, table: new Map(), ...(lister ? { lister: { pid: lister, at: ms } } : {}) });
     expect(newPerSecond(s(0, 5000), s(10_000, 6500))).toBe(150);
     expect(newPerSecond(s(0, 99_500), s(10_000, 500))).toBeCloseTo(99.9);
     expect(newPerSecond(s(0), s(10_000, 500))).toBeNull();

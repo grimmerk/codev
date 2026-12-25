@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SessionTreeLoad } from '../cli/session-load';
-import { LoadAnswer, nextReadIn, READ_EVERY_MS, worthTelling } from './load-view';
+import { LoadAnswer, MANY_NEW, nextReadIn, READ_EVERY_MS, worthTelling } from './load-view';
 
 export const LOAD_ORDER_KEY = 'codev-live-load-order';
 
@@ -30,6 +30,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
   const [order, setOrder] = useState<number[] | null>(null);
   /** Sessions whose leavings are on screen. */
   const told = useRef(new Set<string>());
+  const [manyNew, setManyNew] = useState(false);
   const wantOrder = useRef(true);
   const heaviestFirstRef = useRef(heaviestFirst);
   heaviestFirstRef.current = heaviestFirst;
@@ -48,6 +49,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
       if (over) return;
       if (answer.ok === true) {
         for (const l of worthTelling(answer.report)) told.current.add(l.sessionId);
+        if ((answer.report.newPerSecond ?? 0) >= MANY_NEW) setManyNew(true);
         setReading(answer);
         setError(null);
         if (wantOrder.current && heaviestFirstRef.current) {
@@ -74,6 +76,7 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
       setOrder(null);
       wantOrder.current = true;
       told.current.clear();
+      setManyNew(false);
     };
   }, [looking]);
 
@@ -88,6 +91,8 @@ export const useSessionLoad = (read: () => Promise<LoadAnswer>, looking: boolean
     reading,
     error,
     byPid,
+    /** About how many new programs a second; null until there were many once, then it stays: a line that comes and goes moves the rows. */
+    newPrograms: manyNew ? reading?.report.newPerSecond ?? null : null,
     leftBehind: reading ? worthTelling(reading.report, told.current) : [],
     heaviestFirst,
     /** pids, the heaviest first; null: the list's own order. */

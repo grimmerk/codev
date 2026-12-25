@@ -45,7 +45,7 @@ Details that matter:
 
 **Names.** `programName` shows an app's helpers as the app and an interpreter as what it runs: `vitest`, `tsc`, `make-build.sh`. Only the script's name is taken from a command line, never its arguments; where a command line names no script (`sh -s`, `-c`, `--eval`), none is shown, since the next word could be a secret. From an environment only the session id is taken. Neither text is kept, logged or returned.
 
-**New programs per second.** Hundreds of short programs a second slow a Mac down by their starts alone, and most are gone before a look can show whose they are. macOS gives process numbers in turn, so the distance between the numbers of our own two `ps` processes tells about how many were started between them (tried by starting a known number of programs). It is shown from 150 a second on (a Mac that is merely busy has around a hundred), in steps of ten, as an estimate: numbers begin again below 100,000, and what only forks counts too.
+**New programs per second.** Hundreds of short programs a second slow a Mac down by their starts alone, and most are gone before a look can show whose they are. macOS gives process numbers in turn, so the distance between the numbers of our own two `ps` processes tells about how many were started between them (tried by starting a known number of programs). In the app it has a line of its own from 150 a second on (a Mac that is merely busy has around a hundred), and keeps it while the view is open; the command always says it. In steps of ten, as an estimate: numbers begin again below 100,000, and what only forks counts too.
 
 ## 4. What a look costs
 

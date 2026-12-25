@@ -105,7 +105,7 @@ export const createLoadReader = (deps: LoadDeps) => {
     if (table.size === 0) throw new Error('ps listed no processes');
     // Others can run a `ps` too; this one is a child of ours, and the last of them.
     const lister = Math.max(0, ...[...table.values()].filter((p) => p.ppid === deps.pid && /(^|\/)ps$/.test(p.comm)).map((p) => p.pid));
-    return { at: (from + deps.clock()) / 2, table, ...(lister ? { lister } : {}) };
+    return { at: (from + deps.clock()) / 2, table, ...(lister ? { lister: { pid: lister, at: from } } : {}) };
   };
 
   /** `pid rest-of-line` for these pids. A failure leaves them unknown, to be asked again. */

@@ -37,8 +37,8 @@ export type LoadTable = Map<number, LoadProcess>;
 export interface LoadSample {
   at: number;
   table: LoadTable;
-  /** The process number of the `ps` that made the listing, when it is in it: the newest number then. */
-  lister?: number;
+  /** The process number of the `ps` that made the listing, when it is in it, and when it was started: the newest number then. */
+  lister?: { pid: number; at: number };
 }
 
 /** macOS gives process numbers in turn, and begins again below this. */
@@ -51,8 +51,8 @@ const PID_LIMIT = 99_999;
  * listing does not say its own number.
  */
 export const newPerSecond = (before: LoadSample, now: LoadSample): number | null => {
-  if (!before.lister || !now.lister || now.at <= before.at) return null;
-  return ((now.lister - before.lister + PID_LIMIT) % PID_LIMIT) / ((now.at - before.at) / 1000);
+  if (!before.lister || !now.lister || now.lister.at <= before.lister.at) return null;
+  return ((now.lister.pid - before.lister.pid + PID_LIMIT) % PID_LIMIT) / ((now.lister.at - before.lister.at) / 1000);
 };
 
 export const LOAD_LISTING_ARGS = ['-axo', 'pid=,ppid=,rss=,time=,lstart=,comm='];

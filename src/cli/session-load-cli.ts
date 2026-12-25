@@ -30,7 +30,7 @@ export const loadJson = (r: LoadReading, titles: Map<string, string>, machine: {
   cores: machine.cores,
   loadAverage: Math.round(machine.load * 10) / 10,
   /** An estimate; null when it cannot be told. */
-  newProgramsPerSecond: r.newPerSecond === null ? null : Math.round(r.newPerSecond),
+  newProgramsPerSecond: r.newPerSecond === null ? null : Math.round(r.newPerSecond / 10) * 10,
   sessions: r.sessions.map((s) => {
     const reg = r.registrations.get(s.pid);
     return {
