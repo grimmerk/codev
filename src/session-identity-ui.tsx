@@ -36,6 +36,7 @@ import {
   markedRows,
   toggleMark,
 } from './detail-copy';
+import { countUse } from './count-use';
 import { ConversationHandle, ConversationTarget, SessionConversation } from './session-conversation-ui';
 import { isExpiredRow } from './session-expired';
 import { truncateMiddle } from './session-search';
@@ -729,6 +730,7 @@ export const useSessionIdentityUi = (opts: {
   const openConversation = useCallback((target: IdentityTarget) => {
     setMenu(null);
     setOverlay(null);
+    countUse(target.jumpTo ? 'conversation.hit' : 'conversation.open');
     setConversation({
       sessionId: target.sessionId,
       project: target.project,

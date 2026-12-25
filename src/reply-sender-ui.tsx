@@ -21,6 +21,7 @@ import {
   SLOW_SEND_MS,
   textAfterSent,
 } from './reply-sender';
+import { countUse } from './count-use';
 import { replyDrafts, SendInFlight, sendsInFlight } from './reply-drafts';
 import type { ReplyResult, ReplyTarget } from './session-reply';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from './ui-tokens';
@@ -301,7 +302,10 @@ export const QuickReply: FC<{
   }, [target.sessionId]);
 
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
-    if (result?.ok) setText((cur) => textAfterSent(cur, sent));
+    if (result?.ok) {
+      countUse('reply.row');
+      setText((cur) => textAfterSent(cur, sent));
+    }
     boxRef.current?.focus();
   };
 

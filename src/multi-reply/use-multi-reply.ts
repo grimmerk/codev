@@ -5,6 +5,7 @@
  */
 import { useRef, useState } from 'react';
 
+import { countUse } from '../count-use';
 import type { ReplyResult, ReplyTarget } from '../session-reply';
 import { writtenText } from '../written-text';
 import { leftAfter, planLine, PlanLine, Receiver, ResultLine, sameReceiver, sendToAll } from './multi-reply';
@@ -131,6 +132,7 @@ export const useMultiReply = (api: MultiReplyApi) => {
       },
       () => stop.current,
     );
+    if (results.some((r) => r.kind === 'sent' || r.kind === 'resuming')) countUse('reply.several');
     setReceivers(leftAfter(receivers, results));
     // Everybody has it. In every other case it may be needed again.
     if (results.some((r) => r.kind === 'unsure' || r.kind === 'resuming')) unsettled.current = true;

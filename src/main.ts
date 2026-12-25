@@ -2406,7 +2406,10 @@ const trayToggleEvtHandler = async () => {
           return ran.error ? null : appAncestorPid(parseProcessTable(ran.stdout), pid);
         },
       });
-      if (outcome.kind === 'copied') clipboard.writeText(outcome.reference);
+      if (outcome.kind === 'copied') {
+        clipboard.writeText(outcome.reference);
+        featureUse.count('reference.copy');
+      }
       notice = noticeFor(outcome);
     } catch (error) {
       console.error('[copy-session]', error);
@@ -3759,5 +3762,8 @@ setReplyDeps(
 
 import { registerSessionExtrasIpc } from './main/ipc/session-extras';
 registerSessionExtrasIpc();
+
+import { featureUse, registerFeatureUseIpc } from './main/ipc/feature-use';
+registerFeatureUseIpc();
 
 // Dock visibility managed via app.setActivationPolicy() (see set-app-mode handler)

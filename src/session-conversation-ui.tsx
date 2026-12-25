@@ -29,6 +29,7 @@ import type { TurnState } from './cli/session-turn';
 import type { CommitDiff, MemoryChange, MemoryChangesResult } from './cli/memsaga-changes';
 import { AsideRow, isAside, itemText } from './conversation-items-ui';
 import type { ToolResultInfo, TranscriptItem, TranscriptPage } from './cli/transcript-pages';
+import { countUse } from './count-use';
 import { OpenQuestions } from './open-questions/OpenQuestions';
 import { QUESTIONS_UNFOLDED_KEY, readUnfolded, store, useOpenQuestions } from './open-questions/use-open-questions';
 import { isQuoting } from './quote-reply/quote-draft';
@@ -776,6 +777,14 @@ export const SessionConversation: FC<{
   /** `own`: the session's words, which go in as typed; what others wrote keeps Claude Code's mark. */
   const quote = (quotes: string[], own = true) =>
     replyRef.current && addQuotesToBox(replyRef.current, quotes, { box: target.sessionId, own, onWay: sendsInFlight.get(target.sessionId)?.text });
+  const listShown = unfolded && questions.length > 0;
+  useEffect(() => {
+    if (listShown) countUse('questions.list');
+  }, [listShown]);
+  const quoteQuestions = (quotes: string[]) => {
+    countUse(quotes.length > 1 ? 'quote.all' : 'quote.question');
+    quote(quotes);
+  };
   // What stands under the list (the Working line, the questions, a growing
   // reply) takes its height from it: whoever was at the end stays there.
   useEffect(() => {
@@ -931,6 +940,7 @@ export const SessionConversation: FC<{
 
   // What was typed while the reply was on its way stays (textAfterSent).
   const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
+    if (result?.ok) countUse(inPanel ? 'reply.panel' : 'reply.conversation');
     // The panel moved on before the answer came: a refusal must not be lost.
     if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
     // Someone selecting the next words to quote keeps the selection and the
@@ -1059,7 +1069,7 @@ export const SessionConversation: FC<{
         const nth = unfolded && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? questions[Number(e.key) - 1] : undefined;
         if (nth) {
           e.preventDefault();
-          if (!reply.includes(`"${nth.quote}"`)) quote([nth.quote]);
+          if (!reply.includes(`"${nth.quote}"`)) quoteQuestions([nth.quote]);
           return;
         }
         if (inPanel) {
@@ -1233,6 +1243,7 @@ export const SessionConversation: FC<{
           <QuoteLayer
             listRef={listRef}
             onQuote={(text, own) => {
+              countUse('quote.text');
               quote([text], own);
             }}
             onTooLong={() => setNotice(`Too much to quote: at most ${MAX_QUOTE_CHARS.toLocaleString('en')} characters.`)}
@@ -1254,7 +1265,7 @@ export const SessionConversation: FC<{
 
       {turnStart !== null && loadState === 'ready' && <WorkingLine startedAt={turnStart} step={behind ? '' : newestStep(items)} />}
 
-      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={(quotes) => quote(quotes)} />
+      <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} />
 
       {/* Reply */}
       <div style={{ borderTop: `1px solid ${LINE.subtle}`, padding: '8px 10px' }}>

@@ -24,6 +24,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { countUse } from './count-use';
 import {
   ArgChoice,
   COMMANDS,
@@ -175,6 +176,7 @@ export const CommandPalette = ({
     onClose();
     setTimeout(() => {
       if (id) onRan(id);
+      countUse('palette.command');
       run();
     }, 0);
   };

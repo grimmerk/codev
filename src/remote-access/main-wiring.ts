@@ -21,6 +21,7 @@ import { readAllStatuses } from '../session-status-hooks';
 import { readTurnState } from '../session-turn-service';
 import { createRemoteAccessController, EnableOptions } from './controller';
 import { createPhoneReader } from './phone-items';
+import { featureUse } from '../main/ipc/feature-use';
 import { deliverRemoteReply, REPLY_AVAILABLE, RemoteReplyConfirm } from './reply-adapter';
 import type { RemoteTranscript } from './server';
 import { buildRemoteRows, RemoteStatus } from './session-rows';
@@ -189,7 +190,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
 
 const reply = async (id: string, text: string, confirm: RemoteReplyConfirm, typed: boolean) => {
   const { known, proc } = await locate(id);
-  return deliverRemoteReply(
+  const result = await deliverRemoteReply(
     {
       sessionId: id,
       project: known?.project ?? proc?.cwd ?? '',
@@ -201,6 +202,8 @@ const reply = async (id: string, text: string, confirm: RemoteReplyConfirm, type
     text,
     confirm,
   );
+  if (result.ok) featureUse.count('reply.phone');
+  return result;
 };
 
 export const remoteAccess = createRemoteAccessController({
