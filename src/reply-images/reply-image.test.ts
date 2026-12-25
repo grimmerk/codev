@@ -3,8 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { pasteParts } from '../session-reply';
-import { withFiles } from './name-files';
+import { canBeNamed, isPassing, nameFiles } from './name-files';
 import { imageKind, MAX_IMAGE_BYTES, saveReplyImage } from './reply-image';
 
 const bytes = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
@@ -67,17 +66,15 @@ describe('saveReplyImage', () => {
   });
 });
 
-describe('withFiles', () => {
-  it('names the files where the cursor is, apart from the words around them', () => {
-    expect(withFiles('', 0, 0, ['/a/b.png'])).toEqual({ text: 'Image: /a/b.png ', caret: 16 });
-    expect(withFiles('see', 3, 3, ['/a/b.png']).text).toBe('see Image: /a/b.png ');
-    expect(withFiles('see \nand', 4, 4, ['/a/b.JPG']).text).toBe('see Image: /a/b.JPG \nand');
-    expect(withFiles('see this now', 4, 8, ['/a/b.png', '/a/run 1.log'])).toEqual({ text: 'see Image: /a/b.png File: /a/run 1.log now', caret: 39 });
+describe('nameFiles', () => {
+  it('names the files apart from the words around them, with one space', () => {
+    expect(nameFiles(['/a/b.png'], '', '')).toBe('Image: /a/b.png ');
+    expect(nameFiles(['/a/b.JPG'], 'see', '\nand')).toBe(' Image: /a/b.JPG ');
+    expect(nameFiles(['/a/b.png', '/a/run 1.log'], 'see ', ' now')).toBe('Image: /a/b.png File: /a/run 1.log');
   });
 
-  it('never leaves a path alone in a paste: Claude Code would turn it into an attachment, and lose the Enter', () => {
-    const list = '1. "the left button" yes\n2. "the colour" like this\n';
-    const { text } = withFiles(list, list.length, list.length, ['/a/b.png']);
-    expect(pasteParts(text, [])).toEqual([list, 'Image: /a/b.png ']);
+  it('knows the folder that macOS clears, and names that cannot stand in a line', () => {
+    expect(['/var/folders/x1/T/a.png', '/private/var/folders/x1/T/a.png', '/Users/me/var/folders/a.png'].map(isPassing)).toEqual([true, true, false]);
+    expect(['/a/截圖 上午9.00.png', '/a/shot\u202fAM.png', '/a/two\nlines.png', '/a/bell\u0007.png'].map(canBeNamed)).toEqual([true, true, false, false]);
   });
 });
