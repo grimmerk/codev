@@ -376,6 +376,9 @@ interface IElectronAPI {
     memory?: { swapUsedMb: number; swapTotalMb: number; level: number };
   }>;
 
+  /** CPU and memory of each running session with all it started; takes two seconds the first time. */
+  sessionLoad: () => Promise<import('./session-load/load-view').LoadAnswer>;
+
   /**
    * Stop a session whose terminal is gone (#94), after the user confirms in
    * a dialog the main process shows. Refuses anything else.

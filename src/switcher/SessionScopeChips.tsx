@@ -255,8 +255,8 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
           aria-pressed={liveStats}
           data-tip={
             liveStats
-              ? 'Hide per-row memory and uptime'
-              : 'Show each running session’s memory and uptime (which one to close first)'
+              ? 'Hide what each session uses'
+              : 'Show what each running session uses: CPU and memory with all it started, and since when it runs'
           }
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setLiveStats((v) => !v)}
