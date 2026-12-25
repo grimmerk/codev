@@ -515,10 +515,9 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('  local _u');
     L.push(
       // GIT_DIR and friends would point git at another repository.
-      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | awk '{print $2}'; } |",
+      "  { env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote get-url origin 2>/dev/null; env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM git remote -v 2>/dev/null | awk '{print $2}'; } | tr '[:upper:]' '[:lower:]' |",
     );
     L.push('  while IFS= read -r _u; do');
-    L.push(`    _u=$(printf '%s' "$_u" | tr '[:upper:]' '[:lower:]')`);
     L.push('    case "$_u" in');
     L.push('      *://*)');
     L.push('        _u=${_u#*://}');
@@ -538,11 +537,19 @@ export function generateCodexLaunchSh(reg: CodexRegistryFields): string[] {
     L.push('  done');
     L.push('}');
     L.push('_codev_codex_org_home() {');
-    L.push('  local _m _h');
+    // By the shell itself: a `claude` on a busy Mac waits for every program here.
+    L.push('  local _m _h _e= _o=');
     L.push('  _m=$(_codev_codex_org_matches)');
-    L.push(`  _h=$(printf '%s\\n' "$_m" | grep '^E:' | head -n 1)`);
-    L.push(`  [ -n "$_h" ] || _h=$(printf '%s\\n' "$_m" | grep '^O:' | head -n 1)`);
-    L.push('  [ -n "$_h" ] && echo "${_h#?:}"');
+    L.push('  while IFS= read -r _h; do');
+    L.push('    case "$_h" in');
+    L.push('      E:*) [ -n "$_e" ] || _e="${_h#E:}" ;;');
+    L.push('      O:*) [ -n "$_o" ] || _o="${_h#O:}" ;;');
+    L.push('    esac');
+    L.push('  done <<CODEV_EOF');
+    L.push('$_m');
+    L.push('CODEV_EOF');
+    L.push('  _h="${_e:-$_o}"');
+    L.push('  [ -n "$_h" ] && echo "$_h"');
     L.push('  return 0');
     L.push('}');
   }

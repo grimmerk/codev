@@ -1726,9 +1726,10 @@ const trayToggleEvtHandler = async () => {
           return;
         }
         // Check if claude is running as child of PTY shell — Ctrl+C to exit first
-        const { execSync } = require('child_process');
+        const { execFileSync } = require('child_process');
         try {
-          const childPid = execSync(`pgrep -P ${ptyProcess.pid} -x claude 2>/dev/null`, { encoding: 'utf-8' }).trim();
+          // Status 1, which throws, when there is none.
+          const childPid = execFileSync('pgrep', ['-P', String(ptyProcess.pid), '-x', 'claude'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
           if (childPid) {
             ptyProcess.write('\x03'); // Ctrl+C once
             setTimeout(() => {
@@ -2725,8 +2726,14 @@ ipcMain.handle('terminal-get-cwd', async () => {
   if (!ptyProcess) return null;
   try {
     const pid = ptyProcess.pid;
-    const { execSync } = require('child_process');
-    const cwd = execSync(`lsof -a -p ${pid} -d cwd -Fn 2>/dev/null | grep '^n' | head -1 | cut -c2-`, { encoding: 'utf-8' }).trim();
+    const { execFileSync } = require('child_process');
+    let said: string;
+    try {
+      said = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (e) {
+      said = String((e as { stdout?: unknown }).stdout ?? ''); // lsof can answer and complain at once
+    }
+    const cwd = /^n(.*)$/m.exec(said)?.[1].trim();
     return cwd || null;
   } catch {
     return null;

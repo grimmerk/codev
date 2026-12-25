@@ -21,6 +21,7 @@ import { pathToFileURL } from 'url';
 
 import type { CodexRpc } from './codex-rpc';
 import { CodexServerDeps, connectDaemon, realServerDeps, withCodexServer } from './codex-server';
+import { patience } from './patience';
 import type { CodexHome, CodexThread } from './session-send';
 import { cdAndResume, isFullSessionId, shellQuote } from './session-identity';
 
@@ -161,7 +162,7 @@ export const queryReadOnly = (db: string, sql: string, bin = SQLITE3): Promise<R
         bin,
         // Not the user's ~/.sqliterc, which may print more than the rows.
         ['-init', '/dev/null', '-cmd', '.timeout 2000', '-readonly', '-json', `${pathToFileURL(db).href}?${mode}`, sql],
-        { encoding: 'utf-8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 },
+        { encoding: 'utf-8', timeout: patience(10_000), maxBuffer: 64 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) return reject(new Error((stderr || error.message).trim().split('\n')[0]));
           try {

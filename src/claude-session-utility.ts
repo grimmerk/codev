@@ -142,6 +142,7 @@ import { opensInDesktop, refusesTerminalResume } from './desktop-terminal-resume
 import { readForkedFrom, readForkedFromAsync } from './cli/forked-from';
 import { codexEnvPrefix, codexHomeForLaunch } from './cli/codex-launch';
 import { shellAnswer } from './cli/patience';
+import { execLine } from './cli/shell-line';
 import { createLineCounter, firstLines, lastLines } from './transcript-ends';
 import { scheduledResumes } from './cli/pending-loop';
 import { defaultScheduleDir } from './cli/scheduled-send';
@@ -1967,7 +1968,7 @@ export const runCommandInTerminal = (
   terminalMode: string = 'tab',
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
   // One osascript launch as a promise: the script file is removed either
   // way, and an error REJECTS, so a caller that counts launches (`open N`)
   // learns about a failure instead of counting it as opened.
@@ -2437,7 +2438,7 @@ export const openSessionInITerm2 = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // tty and title, in the order the pid's provenance calls for (see
@@ -3506,7 +3507,7 @@ export const openSessionInGhostty = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive) {
     // tty and title in the order the pid's provenance calls for (see
@@ -3557,7 +3558,7 @@ export const openSessionInTerminalApp = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   if (isActive && activePid) {
     // Same two keys and the same provenance rule as the iTerm2 switch.
@@ -3606,7 +3607,7 @@ export const openSessionInCmux = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const { exec } = require('child_process');
+  const exec = execLine;
 
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
@@ -3801,7 +3802,7 @@ export const hiddenResumeLine = (
  * (`cd <project> && <resume command> '<prompt>'`, the resume command from
  * `buildResumeCommand`, the prompt single-quoted) goes into a script file in
  * a fresh private temp directory, and the terminal is given only
- * `sh '<that file>'`. The script deletes its directory before it resumes.
+ * `bash '<that file>'`. The script deletes its directory before it resumes.
  * `terminalApp` 'codev' runs it through `runInCodev` (main.ts owns the pty);
  * 'vscode' has no command line to run it in.
  */
@@ -3849,10 +3850,10 @@ const resumeWithPromptUnguarded = async (
   }
   fs.writeFileSync(
     file,
-    `#!/bin/sh\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
+    `#!/bin/bash\n# Written by CodeV: resume one session with a first prompt; removes itself.\nrm -rf ${shellQuote(dir)}\n${line}\n`,
     { mode: 0o600 },
   );
-  const command = `sh ${shellQuote(file)}`;
+  const command = `bash ${shellQuote(file)}`;
   try {
     if (terminalApp === 'codev') {
       if (!runInCodev || !(await runInCodev(command))) {

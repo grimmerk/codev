@@ -1,9 +1,9 @@
 import { VSWindow as VSWindowModel } from '@prisma/client';
 import Database from 'better-sqlite3';
-import { exec } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import { shellAnswer } from './cli/patience';
+import { execLine } from './cli/shell-line';
 import { IDEMode } from './ide-enum';
 import {
   VSCodeBasedEntry,
@@ -305,7 +305,7 @@ export const openVSCodeBasedIDE = (
     fullCmd = `open -b ${bundleId} ${newPath}`;
   }
 
-  exec(fullCmd, (error, stdout, stderr) => {});
+  execLine(fullCmd);
 };
 
 const convertVSCodeBasedSqliteToVSWindowModelArray = (

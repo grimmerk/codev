@@ -472,6 +472,25 @@ describe('references follow remove and rename', () => {
   });
 });
 
+/** A repository in a new folder of `parent`: made by one `git init` for all, since a busy machine starts git slowly. */
+let emptyGitDir = '';
+const repository = (parent: string, url?: string): string => {
+  const d = fs.mkdtempSync(path.join(parent, 'repo-'));
+  if (!emptyGitDir) {
+    const first = makeTempDir('codex-git-');
+    execFileSync('git', ['init', '-q', first]);
+    emptyGitDir = path.join(first, '.git');
+  }
+  fs.cpSync(emptyGitDir, path.join(d, '.git'), { recursive: true });
+  // What `git remote add origin <url>` writes.
+  if (url)
+    fs.appendFileSync(
+      path.join(d, '.git', 'config'),
+      `[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+    );
+  return d;
+};
+
 describe('the generated claude launchers choose the Codex account (real shells)', () => {
   const HOME_ = os.homedir();
   const reg = (): Registry => ({
@@ -510,12 +529,7 @@ describe('the generated claude launchers choose the Codex account (real shells)'
     );
     const file = path.join(dir, 'accounts.sh');
     fs.writeFileSync(file, generateAccountsSh(r));
-    const repo = (url?: string): string => {
-      const d = fs.mkdtempSync(path.join(dir, 'repo-'));
-      execFileSync('git', ['init', '-q', d]);
-      if (url) execFileSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
-      return d;
-    };
+    const repo = (url?: string): string => repository(dir, url);
     const run = (shell: string, cwd: string, script: string, env = {}) =>
       execFileSync(shell, ['-c', `. "${file}"\n${script}`], {
         cwd,
@@ -593,17 +607,22 @@ describe('the generated claude launchers choose the Codex account (real shells)'
       'https://git.example.com:8443/acme/repo.git',
       'https://github.com/acme/repo@v.git',
     ];
-    for (const url of urls) {
-      const owner = remoteOwner(url);
+    // One shell of each kind for all of them, each with a rule for that owner alone.
+    const dirs = urls.map((url) => {
       const r = reg();
-      r.codexOrgs = { [owner]: 'work' };
-      const { repo, run } = setup(r);
-      const d = repo(url);
-      for (const shell of ['zsh', 'bash']) {
-        expect(run(shell, d, '_codev_codex_org_home'), `${shell} ${url}`).toBe(
-          '/Users/someone/.codex-work\n',
-        );
-      }
+      r.codexOrgs = { [remoteOwner(url)]: 'work' };
+      const { dir, repo } = setup(r);
+      return [dir, repo(url)];
+    });
+    const { dir, run } = setup();
+    const script = dirs
+      .map(([d, repo]) => `. "${d}/accounts.sh"; cd "${repo}"; _codev_codex_org_home; echo --`)
+      .join('\n');
+    for (const shell of ['zsh', 'bash']) {
+      const said = run(shell, dir, script).split('\n--\n');
+      expect(Object.fromEntries(urls.map((url, n) => [url, said[n]])), shell).toEqual(
+        Object.fromEntries(urls.map((url) => [url, '/Users/someone/.codex-work'])),
+      );
     }
   });
 
@@ -790,9 +809,12 @@ describe('codev account codex which --json (throwaway HOME)', () => {
           codexOrgs: { acme: 'work' },
         }),
       );
-      const repo = path.join(home, 'repo');
-      execFileSync('git', ['init', '-q', repo]);
-      execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:Acme/x.git']);
+      const repo = repository(home, 'git@github.com:Acme/x.git');
+      // This is about the choice. What happens when git does not answer in time: codex-launch.test.ts.
+      vi.doMock('./patience', async (actual) => ({
+        ...(await actual<typeof import('./patience')>()),
+        patience: () => 60_000,
+      }));
       const { runAccountCli } = await import('./codev-account');
       expect(runAccountCli(['codex', 'which', '--json', repo])).toBe(0);
       expect(JSON.parse(out[0])).toEqual({
@@ -838,6 +860,7 @@ describe('codev account codex which --json (throwaway HOME)', () => {
       expect(runAccountCli(['codex', 'which', '--json', home])).toBe(0);
       expect(JSON.parse(out[0])).toMatchObject({ account: null, home: null, why: 'none', org: null });
     } finally {
+      vi.doUnmock('./patience');
       log.mockRestore();
       process.env.HOME = saved;
       vi.resetModules();

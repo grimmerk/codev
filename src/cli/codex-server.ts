@@ -8,6 +8,7 @@
 import { spawn } from 'child_process';
 
 import { CodexRpc, CodexRpcError, connectCodexRpc, resolveControlSocket } from './codex-rpc';
+import { patience } from './patience';
 import { codexChildEnv, findCodexBinary } from './session-send';
 
 /** Start `codex app-server` on `home`, one JSON message per line. `close` stops it. */
@@ -15,7 +16,8 @@ export const startCodexServer = (
   home: string,
   opts: { timeoutMs?: number; bin?: string | null } = {},
 ): Promise<CodexRpc> => {
-  const timeoutMs = opts.timeoutMs ?? 20_000;
+  // A server that takes a second to start can take many times that on a busy Mac.
+  const timeoutMs = opts.timeoutMs ?? patience(20_000);
   const bin = opts.bin === undefined ? findCodexBinary(process.env) : opts.bin;
   if (!bin) return Promise.reject(new CodexRpcError('codex is not on PATH'));
   // No MCP servers: reading threads needs none, and each is a process.
