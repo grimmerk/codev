@@ -1,8 +1,9 @@
 /**
  * State of "Since you were away" (away-view.ts). It looks when it is opened,
  * when another time is chosen, on request, and when the window comes back after
- * more than two minutes; never on a timer, never two at once: one look reads
- * the transcripts of everything that ran since then.
+ * more than two minutes; never on a timer. One look reads the transcripts of
+ * everything that ran since then, so a second one starts beside the first only
+ * for another time, which the person waits for.
  */
 import { useEffect, useRef, useState } from 'react';
 
@@ -13,6 +14,10 @@ export const AWAY_SETTING_EVENT = 'codev-away-view-changed';
 
 /** When the window comes back, an answer this young is shown as it is. */
 export const FRESH_MS = 2 * 60_000;
+/** Clicking through the times is one look, at the last of them. */
+export const CHOOSE_MS = 250;
+/** When GitHub cannot be asked, its last answer is shown this long, with its age. */
+export const KEEP_PULLS_MS = 60 * 60_000;
 
 /** `null`: the last break. The others are what `--since` takes. */
 export const CHOICES: readonly { since: string | null; label: string }[] = [
@@ -52,16 +57,17 @@ export const useAwayView = (
   const [open, setOpen] = useState(false);
   const [since, setSince] = useState<string | null>(null);
   const [report, setReport] = useState<AwaySessions | null>(null);
-  const [pulls, setPulls] = useState<AwayPulls | null>(null);
+  const [pulls, setPulls] = useState<{ value: AwayPulls; at: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pullsError, setPullsError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [showSeen, setShowSeen] = useState(false);
-  const busy = useRef(false);
   const lastEnd = useRef(0);
-  /** The time wanted now: an answer for another one is not shown. */
   const wanted = useRef<string | null>(null);
-  const again = useRef(false);
+  /** The newest look, 0 when none is under way: what an older one answers is not shown. */
+  const current = useRef(0);
+  const looks = useRef(0);
+  const chooseTimer = useRef<ReturnType<typeof setTimeout>>();
 
   useEffect(() => {
     const onChange = (e: Event) => setChip((e as CustomEvent<boolean>).detail === true);
@@ -70,37 +76,36 @@ export const useAwayView = (
   }, []);
 
   const look = async (): Promise<void> => {
-    if (busy.current) {
-      again.current = true;
-      return;
-    }
-    busy.current = true;
+    const mine = ++looks.current;
+    current.current = mine;
     setScanning(true);
-    do {
-      again.current = false;
-      const asked = wanted.current;
-      const lost = { ok: false as const, message: 'the request failed' };
-      const current = () => wanted.current === asked;
-      await Promise.all([
-        api.sessions(asked).catch((): Answer<AwaySessions> => lost).then((a) => {
-          if (!current()) return;
-          if (a.ok === true) {
-            setReport(a.value);
-            setError(null);
-          } else setError(a.message); // the last answer stays on screen, marked as old
-        }),
-        api.pulls(asked).catch((): Answer<AwayPulls> => lost).then((a) => {
-          if (!current()) return;
-          if (a.ok === true) {
-            setPulls(a.value);
-            setPullsError(null);
-          } else setPullsError(a.message);
-        }),
-      ]);
-    } while (again.current);
-    busy.current = false;
+    const asked = wanted.current;
+    const lost = { ok: false as const, message: 'the request failed' };
+    const isMine = () => current.current === mine;
+    await Promise.all([
+      api.sessions(asked).catch((): Answer<AwaySessions> => lost).then((a) => {
+        if (!isMine()) return;
+        if (a.ok === true) {
+          setReport(a.value);
+          setError(null);
+        } else setError(a.message); // the last answer stays on screen, marked as old
+      }),
+      api.pulls(asked).catch((): Answer<AwayPulls> => lost).then((a) => {
+        if (!isMine()) return;
+        if (a.ok === true) {
+          setPulls({ value: a.value, at: Date.now() });
+          setPullsError(null);
+        } else setPullsError(a.message);
+      }),
+    ]);
+    if (!isMine()) return;
+    current.current = 0;
     lastEnd.current = Date.now();
     setScanning(false);
+  };
+  /** For the same time as the look under way there is nothing to gain from another. */
+  const lookUnlessBusy = (): void => {
+    if (!current.current) void look();
   };
 
   const active = open && facts.onSessionsTab;
@@ -111,7 +116,7 @@ export const useAwayView = (
     setOpen(false);
   }, [facts.scopeKey]);
   useEffect(() => {
-    if (active && !document.hidden && Date.now() - lastEnd.current > FRESH_MS) void look();
+    if (active && !document.hidden && Date.now() - lastEnd.current > FRESH_MS) lookUnlessBusy();
   }, [active, facts.shownKey]);
 
   const choose = (next: string | null): void => {
@@ -123,10 +128,14 @@ export const useAwayView = (
     setPulls(null);
     setError(null);
     setPullsError(null);
-    void look();
+    setScanning(true);
+    clearTimeout(chooseTimer.current);
+    chooseTimer.current = setTimeout(() => void look(), CHOOSE_MS);
   };
+  useEffect(() => () => clearTimeout(chooseTimer.current), []);
 
-  const view: AwayView | null = active && report ? composeAway(report, pulls?.prs ?? null, showSeen || facts.searching) : null;
+  const known = pulls && (!pullsError || Date.now() - pulls.at < KEEP_PULLS_MS) ? pulls : null;
+  const view: AwayView | null = active && report ? composeAway(report, known?.value.prs ?? null, showSeen || facts.searching) : null;
   return {
     /** The chip is in the row of scopes (the setting), or the view is on. */
     showChip: chip || open,
@@ -134,11 +143,13 @@ export const useAwayView = (
     view,
     report,
     /** Null while GitHub has not answered. */
-    pulls: pulls?.prs ?? null,
+    pulls: known?.value.prs ?? null,
+    /** Epoch ms of that answer, when a later question to GitHub failed; else 0. */
+    pullsFrom: known && pullsError ? known.at : 0,
     loading: active && !report && !error,
     error,
     pullsError,
-    warnings: [...(report?.warnings ?? []), ...(pulls?.warnings ?? [])],
+    warnings: [...(report?.warnings ?? []), ...(known?.value.warnings ?? [])],
     scanning,
     since,
     choose,
@@ -148,7 +159,7 @@ export const useAwayView = (
     toggle: () => setOpen((o) => !o),
     show: () => setOpen(true),
     leave: () => setOpen(false),
-    refresh: () => void look(),
+    refresh: lookUnlessBusy,
   };
 };
 

@@ -170,7 +170,7 @@ const readSessions = async (
     const account = str(s.account);
     sessions.push({
       agent: 'codex', sessionId, title: str(s.title), account, projectPath: str(s.projectPath), live, background: false,
-      status: s.status ?? null, lastActivity, sendTo: s.sendTo ?? null, facts: null,
+      status: s.status ?? null, lastActivity, sendTo: s.sendTo ?? null, codexHome: str(s.codexHome), facts: null,
     });
     if (Array.isArray(s.activeFlags) && s.activeFlags.length) {
       asks?.push({ kind: 'prompt', text: s.activeFlags.includes('waitingOnUserInput') ? 'asks you something' : 'waits for your approval', since: lastActivity, sessionId, account });

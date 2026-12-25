@@ -13,6 +13,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { usageDir } from './usage-reading';
+
 export interface Hold {
   name: string;
   ageSeconds: number;
@@ -48,6 +50,10 @@ export const parseSysctl = (out: string): Pick<MachineState, 'swapUsedGB' | 'mem
     memoryPressure: ({ '1': 'normal', '2': 'warning', '4': 'critical' } as Record<string, string>)[level] ?? null,
   };
 };
+
+/** `now.json` in CodeV's store directory of this environment, wherever the usage folder was put. Pure. */
+export const holdsFile = (env: Record<string, string | undefined>, home: string): string =>
+  path.join(path.dirname(usageDir({ CODEV_INSTANCE: env.CODEV_INSTANCE }, home)), 'now.json');
 
 const sysctl = (): Promise<string> =>
   new Promise((resolve) => {

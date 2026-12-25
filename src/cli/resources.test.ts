@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { parseSysctl, readHolds } from './resources';
+import { holdsFile, parseSysctl, readHolds } from './resources';
 
 describe('parseSysctl', () => {
   it('reads swap in GB and the pressure level', () => {
@@ -11,6 +11,13 @@ describe('parseSysctl', () => {
   });
   it('says null, not zero, when there is nothing to read', () => {
     expect(parseSysctl('')).toEqual({ swapUsedGB: null, memoryPressure: null });
+  });
+});
+
+describe('holdsFile', () => {
+  it('follows the instance, not the folder of the usage readings', () => {
+    expect(holdsFile({ CODEV_USAGE_DIR: '/x/usage' }, '/h')).toBe('/h/.config/codev/now.json');
+    expect(holdsFile({ CODEV_INSTANCE: 'try' }, '/h')).toBe('/h/.config/codev-try/now.json');
   });
 });
 
