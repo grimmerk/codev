@@ -605,6 +605,8 @@ interface IElectronAPI {
   onFocusWindow: (callback: IpcCallback) => void;
   /** The person asked for the window (a shortcut, the Dock, the tray), hidden or behind others. */
   onSwitcherOpened: (callback: IpcCallback) => void;
+  /** Whether the window can be seen (src/window-seen.ts). */
+  onWindowSeen: (callback: (event: unknown, seen: boolean) => void) => void;
   onSwitchToTerminal: (callback: IpcCallback) => void;
   /** A switch or launch script was killed by its timeout: text for the banner. */
   onSwitchNotice: (callback: IpcCallback) => void;

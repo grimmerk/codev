@@ -124,6 +124,7 @@ import { DefaultTab, FALLBACK_DEFAULT_TAB, normalizeDefaultTab } from './default
 import { startSwitchTiming } from './switch-timing-log';
 import { onSecondLaunch } from './cli-launch';
 import { createFrontLog, type FrontEvent } from './window-front-log';
+import { tellWhetherSeen } from './window-seen';
 import { randomBytes, randomUUID } from 'crypto';
 import {
   installHooks,
@@ -831,6 +832,7 @@ const createSwitcherWindow = (initialMode?: string): BrowserWindow => {
     tray.attachedWindow = window;
   }
 
+  tellWhetherSeen(window); // before `onFocus`
   window.on('blur', onBlur);
   window.on('focus', onFocus);
   // Back from the Dock, minimized until now.
