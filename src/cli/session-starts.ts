@@ -20,6 +20,8 @@ export interface StartRecord {
   pid: number;
   startedAt: string;
   account: string;
+  /** Its config folder: a label can be renamed, or mean another account in another shell. */
+  accountDir: string;
   /** The background session's short id and full id; '' while unknown. */
   id: string;
   sessionId: string;

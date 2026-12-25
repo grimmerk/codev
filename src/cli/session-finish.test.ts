@@ -248,6 +248,64 @@ describe('finish', () => {
     expect((await finish('000000000000', { run: stops })).answer?.token).toBeUndefined();
   });
 
+  it('the worktree of a bare repository is compared with nothing, never with itself', async () => {
+    const bare = path.join(dir, 'bare.git');
+    git(dir, 'clone', '-q', '--bare', path.join(dir, 'origin.git'), bare);
+    git(bare, 'worktree', 'add', '-q', '-b', 'only', path.join(dir, 'only'), 'main');
+    git(path.join(dir, 'only'), 'push', '-q', path.join(dir, 'origin.git'), 'only');
+    write(path.join(dir, 'only'), '.env', 'KEY=1');
+    w.live = [];
+    const r = await finish(undefined, {}, path.join(dir, 'only'));
+    expect(kinds(r)).toContain('ignored-files');
+    expect(read(path.join(dir, 'only'), '.env')).toBe('KEY=1');
+  });
+
+  it('a repository of its own in a build folder is no build', async () => {
+    write(wt, 'dist/x.js', 'x');
+    git(wt, 'init', '-q', 'dist/pages');
+    expect((await finish()).answer?.ignoredFiles).toEqual(['dist/']);
+  });
+
+  it('GitHub is asked before the last look at the files, not after it', async () => {
+    git(repo, 'remote', 'add', 'github', 'https://github.com/acme/demo.git');
+    let asked = 0;
+    const run: FinishDeps['run'] = async (cmd, args, opts) => {
+      if (cmd === 'gh') {
+        asked++;
+        return { code: 0, stdout: '[]', stderr: '' };
+      }
+      return stops(cmd, args, opts);
+    };
+    expect((await finish(undefined, { run })).answer?.done).toBe(true);
+    expect(asked).toBe(1);
+  });
+
+  it('a session that got work while git and GitHub answered is not stopped', async () => {
+    const run: FinishDeps['run'] = async (cmd, args, opts) => {
+      const r = await stops(cmd, args, opts);
+      if (cmd === 'git' && args.includes('status')) w.live = [w.registration({ status: 'busy' })];
+      return r;
+    };
+    expect(await finish(undefined, { run })).toMatchObject({ code: 1, answer: { done: false, note: expect.stringMatching(/begun to work/) } });
+    expect(calls('claude')).toBe('');
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('an account this shell does not know cannot be waved through; a renamed one is the same', async () => {
+    w.live = [];
+    expect(kinds(await finish('x', { accounts: [w.work] }))).toEqual(['not-known']);
+    expect((await finish('x', { accounts: [w.work] })).answer?.token).toBeUndefined();
+    const renamed = { ...w.main, label: 'home' };
+    expect((await finish(undefined, { accounts: [renamed] })).answer).toMatchObject({ done: true, account: 'home' });
+  });
+
+  it('the token notices what is only staged', async () => {
+    write(wt, '.gitignore', 'other\n');
+    const token = String((await finish()).answer?.token);
+    git(wt, 'add', '.gitignore');
+    expect((await finish(token)).answer).toMatchObject({ done: false, note: expect.stringMatching(/changed since/) });
+  });
+
   it('commits on no branch would be lost', async () => {
     git(wt, 'checkout', '-q', '--detach');
     commit(wt, 'a.txt', 'a');

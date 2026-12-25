@@ -152,6 +152,9 @@ const RECORDS: Partial<
   'yarn-1': { file: '.yarn-integrity', fits: yarnInstalledAs },
 };
 
+/** Can a clone be checked against what this package manager says it installed? */
+export const keepsRecord = (kind: DepsKind): boolean => !!RECORDS[kind];
+
 const readOrNull = (file: string): string | null => {
   try {
     return fs.readFileSync(file, 'utf-8');
@@ -198,11 +201,36 @@ export const linksOutside = (nodeModules: string, root: string): string[] => {
   return out;
 };
 
-export interface Donor {
-  root: string;
-  /** The `node_modules` folders to clone, relative to the checkout. */
-  dirs: string[];
-}
+/** Also a link that leads nowhere. */
+const exists = (p: string): boolean => {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Where a new file `rel` of a worktree goes; null when something is there, or
+ * when its folder is a link that leads out of the worktree. A commit can hold
+ * such a link, and somebody else's commit (`--from`) could take a copied
+ * secret out that way.
+ */
+export const placeIn = (root: string, rel: string): string | null => {
+  const target = path.join(root, rel);
+  if (exists(target)) return null;
+  let parent = path.dirname(target);
+  while (!exists(parent)) parent = path.dirname(parent);
+  let real: string;
+  try {
+    real = fs.realpathSync(parent);
+  } catch {
+    return null;
+  }
+  const inside = path.relative(fs.realpathSync(root), real);
+  return inside.startsWith('..') || path.isAbsolute(inside) ? null : target;
+};
 
 /**
  * Why this checkout cannot give its `node_modules` to a worktree with `lock`,
@@ -271,6 +299,8 @@ export const cloneNodeModules = async (
   run: Run,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> => {
+  // Below, whatever a failed clone left at `dst` is removed: it must be ours.
+  if (exists(dst)) throw new Error(`could not copy node_modules: ${dst} exists already`);
   if (platform === 'darwin') {
     const fast = await run('/usr/bin/perl', ['-e', CLONE_PL, src, dst], { timeoutMs: 600_000 });
     if (fast.code === 0) return;

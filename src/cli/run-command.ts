@@ -50,8 +50,8 @@ export const gitProgram = (
 
 export const runCommand: Run = (cmd, args, opts = {}) =>
   new Promise((resolve) => {
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
+    const out: string[] = [];
+    const err: string[] = [];
     let size = 0;
     let late = false;
     let failed = '';
@@ -66,10 +66,13 @@ export const runCommand: Run = (cmd, args, opts = {}) =>
           child.kill('SIGKILL');
         }, opts.timeoutMs)
       : null;
-    const keep = (to: Buffer[]) => (b: Buffer) => {
-      size += b.length;
-      if (size <= KEEP) to.push(b);
+    const keep = (to: string[]) => (text: string) => {
+      size += text.length;
+      if (size <= KEEP) to.push(text);
     };
+    // Decoded by the stream: a character can lie across two pieces.
+    child.stdout.setEncoding('utf-8');
+    child.stderr.setEncoding('utf-8');
     child.stdout.on('data', keep(out));
     child.stderr.on('data', keep(err));
     let done = false;
@@ -77,12 +80,12 @@ export const runCommand: Run = (cmd, args, opts = {}) =>
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
-      const text = Buffer.concat(err).toString('utf-8');
+      const text = err.join('');
       if (size > KEEP && !opts.cutOutput && !failed) failed = 'printed more than can be read';
       const why = late ? `took longer than ${Math.round((opts.timeoutMs ?? 0) / 1000)} s` : failed;
       resolve({
         code: late || failed ? -1 : (code ?? -1),
-        stdout: Buffer.concat(out).toString('utf-8'),
+        stdout: out.join(''),
         stderr: why ? `${cmd}: ${why}\n${text}` : text,
         ...(late ? { timedOut: true as const } : {}),
       });

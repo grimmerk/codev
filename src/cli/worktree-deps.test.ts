@@ -13,6 +13,7 @@ import {
   Lock,
   lockOf,
   npmInstalledAs,
+  placeIn,
   yarnInstalledAs,
   yarnLockEntries,
 } from './worktree-deps';
@@ -187,10 +188,36 @@ describe('cloneNodeModules', () => {
     expect(fs.readFileSync(path.join(dir, 'repo/node_modules/b/index.js'), 'utf-8')).toBe('b');
   });
 
+  it('never touches a folder that was there before', async () => {
+    write('repo/node_modules/b/index.js', 'new');
+    write('theirs/node_modules/b/index.js', 'precious');
+    const to = path.join(dir, 'theirs/node_modules');
+    await expect(cloneNodeModules(path.join(dir, 'repo/node_modules'), to, runCommand)).rejects.toThrow(/exists already/);
+    expect(fs.readFileSync(path.join(to, 'b/index.js'), 'utf-8')).toBe('precious');
+  });
+
   it('leaves nothing behind when it fails', async () => {
     const to = path.join(dir, 'node_modules');
     await expect(cloneNodeModules(path.join(dir, 'not there'), to, runCommand)).rejects.toThrow(/could not copy/);
     expect(fs.existsSync(to)).toBe(false);
+  });
+});
+
+describe('placeIn', () => {
+  it('a new file inside, through folders that are not there yet; never over one, never out by a link', () => {
+    write('wt/a/x', '');
+    write('outside/x', '');
+    fs.symlinkSync(path.join(dir, 'outside'), path.join(dir, 'wt/out'));
+    fs.symlinkSync('a', path.join(dir, 'wt/in'));
+    fs.symlinkSync('nowhere', path.join(dir, 'wt/broken'));
+    const at = (rel: string) => placeIn(path.join(dir, 'wt'), rel);
+    expect(at('b/c/y')).toBe(path.join(dir, 'wt/b/c/y'));
+    expect(at('in/y')).toBe(path.join(dir, 'wt/in/y'));
+    expect(at('a/x')).toBeNull();
+    expect(at('broken')).toBeNull();
+    expect(at('out/y')).toBeNull();
+    expect(at('out/deep/y')).toBeNull();
+    expect(at('broken/y')).toBeNull();
   });
 });
 

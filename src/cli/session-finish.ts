@@ -312,7 +312,7 @@ const WATCHED = 20_000;
 
 /** Size and time of the files that would be lost: a yes does not hold for a file that changed again. */
 const fingerprintOf = (dir: string, left: Left): string | null => {
-  const out: string[] = [];
+  const out: string[] = [...left.entries];
   const look = (f: string): void => {
     if (out.length > WATCHED) return;
     try {
@@ -342,16 +342,21 @@ interface Target {
   sessionId: string;
   /** The folder itself was named, not a session. */
   byPath: boolean;
+  /** Its session belongs to an account that nobody here can be asked about. */
+  unknownAccount?: boolean;
 }
 
 const resolveTarget = (query: string, deps: FinishDeps): Target | { code: number; error: string } => {
   const starts = listStarts(deps.startsDir);
+  // By the folder: the label may have been changed since.
+  const labelOf = (r: StartRecord) => deps.accounts.find((a) => real(a.dir) === real(r.accountDir))?.label;
   const fromRecord = (r: StartRecord, byPath = false): Target => ({
+    unknownAccount: !labelOf(r),
     byPath,
     name: r.name,
     record: r,
     dir: r.cwd,
-    account: r.account,
+    account: labelOf(r) ?? r.account,
     jobId: r.id,
     sessionId: r.sessionId,
   });
@@ -428,6 +433,8 @@ const lookAt = async (
   t: Target,
   deps: FinishDeps,
   agents: { agents: Agent[]; failed: { account: string; error: string }[] },
+  /** What the first look heard from GitHub. Asking takes seconds, and the files must be looked at last. */
+  heard?: Pick<Look, 'pr' | 'prKnown'>,
 ): Promise<Look> => {
   const warnings: string[] = [];
   const repo = fs.existsSync(t.dir) ? await repoOf(git, t.dir) : null;
@@ -446,19 +453,26 @@ const lookAt = async (
       !sessions.some((s) => s.sessionId === a.sessionId),
   );
   let left: Left | null = null;
-  let pr: PullRequest | null = null;
-  let prKnown = true;
+  let pr: PullRequest | null = heard?.pr ?? null;
+  let prKnown = heard?.prKnown ?? true;
   if (worktree && repo) {
     const again = await madeAgainIn(git, worktree.path);
     left = await leftIn(git, worktree.path, repo.main, t.record?.copied, again);
-    if (left.branch) {
+    if (left.branch && !heard) {
       const asked = await pullRequests(deps, git, worktree.path, left.branch);
       prKnown = asked.known;
       if (!asked.known) warnings.push(`could not ask GitHub for the pull request of ${left.branch}: ${asked.error}`);
       pr = pullRequestOf(asked.list, left);
     }
   }
-  const reasons = [
+  const reasons: Reason[] = [
+    ...(t.unknownAccount
+      ? [{
+          kind: 'not-known' as const,
+          yours: false,
+          text: `"${t.name}" runs under the account ${t.account} (${t.record?.accountDir}), which is not set up here, so nobody can say whether it still works: look there, then git worktree remove`,
+        }]
+      : []),
     ...sessionReasons(sessions, isIt),
     ...asleepReasons(asleep, agents.failed.filter((f) => !t.account || f.account === t.account)),
     ...(left && worktree && repo ? reasonsAgainst(left, pr, worktree, insideOf(repo, worktree)) : []),
@@ -546,6 +560,15 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
       timeoutMs: 60_000,
     });
   const said = (r: { stdout: string; stderr: string }) => (r.stderr.trim() || r.stdout.trim()).split('\n')[0];
+  // git and GitHub took their time: a session that was idle may have been given work.
+  const states = (l: Registration[]) => JSON.stringify(l.map((s) => [s.sessionId, s.status]).sort());
+  const isStill = new Set(first.sessions.map((s) => s.pid));
+  if (states(deps.running().filter((r) => isStill.has(r.pid))) !== states(first.sessions)) {
+    return {
+      code: 1,
+      answer: { ...base, done: false, note: 'a session in it has begun to work in the meantime: nothing was touched', warnings },
+    };
+  }
   for (const [id, j] of jobs) {
     deps.progress(`stopping ${j.name}`);
     const r = await claude(j.account, ['stop', id]);
@@ -561,7 +584,7 @@ export const finishSession = async (o: FinishOptions, deps: FinishDeps): Promise
 
   if (first.worktree && first.repo) {
     // The session could write until it was stopped: only what was described may go.
-    const second = await lookAt(git, target, deps, { agents: [], failed: [] });
+    const second = await lookAt(git, target, deps, { agents: [], failed: [] }, first);
     const work = (l: Look) =>
       JSON.stringify([l.reasons.filter((r) => !ABOUT_SESSIONS.has(r.kind)).map((r) => r.text), l.print]);
     if (work(second) !== work(first) || second.sessions.length) {

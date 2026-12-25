@@ -19,19 +19,21 @@ export type Git = (dir: string, args: string[], timeoutMs?: number) => Promise<R
  * caller's shell cannot point it at another repository.
  */
 export const gitWith =
-  (run: Run): Git =>
+  (run: Run, opts: { mayFetch?: boolean } = {}): Git =>
   (dir, args, timeoutMs = 60_000) =>
     run('git', ['-C', dir, ...args], {
       timeoutMs,
-      env: gitEnv(),
+      env: gitEnv(opts.mayFetch === true),
     });
 
-const gitEnv = (): NodeJS.ProcessEnv => {
+const gitEnv = (mayFetch: boolean): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = envWithoutGitDiscovery();
   // Set inside a git hook: they would point at the repository of the hook.
   delete env.GIT_WORK_TREE;
   delete env.GIT_INDEX_FILE;
   delete env.GIT_PREFIX;
+  // In a partial clone even `git show` fetches what is missing: not for a look.
+  if (!mayFetch) env.GIT_NO_LAZY_FETCH = '1';
   // Its words are read in one place (repoOf): they must be the English ones.
   return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
 };
@@ -151,20 +153,19 @@ export const isBranchName = async (git: Git, dir: string, branch: string): Promi
   !branch.startsWith('-') &&
   (await git(dir, ['check-ref-format', `refs/heads/${branch}`])).code === 0;
 
-/** A file as it is in a commit; null when it is not there. */
-export const fileAt = async (
-  git: Git,
-  dir: string,
-  commit: string,
-  file: string,
-): Promise<string | null> => {
+/** A file as it is in a commit that has it (`rootFiles`). */
+export const fileAt = async (git: Git, dir: string, commit: string, file: string): Promise<string> => {
   const r = await git(dir, ['show', `${commit}:${file}`]);
-  return r.code === 0 ? r.stdout : null;
+  if (r.code !== 0) throw new Error(`git show ${file}: ${gitSaid(r)}`);
+  return r.stdout;
 };
 
 /** What lies at the top of a commit; every git call is a process, so one question for all names. */
-export const rootFiles = async (git: Git, dir: string, commit: string): Promise<Set<string>> =>
-  new Set(paths(await git(dir, ['ls-tree', '-z', '--name-only', '--full-tree', commit])));
+export const rootFiles = async (git: Git, dir: string, commit: string): Promise<Set<string>> => {
+  const r = await git(dir, ['ls-tree', '-z', '--name-only', '--full-tree', commit]);
+  if (r.code !== 0) throw new Error(`git ls-tree: ${gitSaid(r)}`);
+  return new Set(paths(r));
+};
 
 /** NUL-separated paths as a list. */
 const paths = (r: RunResult): string[] => r.stdout.split('\0').filter(Boolean);
@@ -227,8 +228,9 @@ export const addWorktree = async (
     await git(repo, ['worktree', 'unlock', at.path]);
     await removeWorktree(git, repo, at.path, true);
   }
-  // git makes the branch first, so it can be there without a worktree.
-  if (ours || !/already exists/.test(r.stderr)) await dropBranch(git, repo, at);
+  // git makes the branch first, so it can be there without a worktree; but not
+  // when the branch itself is what was there before.
+  if (ours || !/branch named .* already exists/.test(r.stderr)) await dropBranch(git, repo, at);
   throw new Error(why);
 };
 
@@ -284,6 +286,8 @@ export interface Left {
   links: string[];
   /** A rebase, merge or the like that is not finished: git keeps part of it (an autostash) with the worktree. */
   inProgress: string[];
+  /** git's own lines for the changed files, with the object ids: staging a part of a file changes nothing else. */
+  entries: string[];
   /** Submodules that are filled: their commits and files are in the worktree's own git folder. */
   submodules: string[];
 }
@@ -320,7 +324,7 @@ export const hashOf = (file: string): string | null => {
     const st = fs.lstatSync(file);
     if (st.isSymbolicLink()) return `link:${fs.readlinkSync(file)}`;
     if (!st.isFile() || st.size > 64 * 1024 * 1024) return null;
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return crypto.createHash('sha256').update(fs.readFileSync(file, 'latin1'), 'latin1').digest('hex');
   } catch {
     return null;
   }
@@ -346,6 +350,17 @@ const UNFINISHED: [string, string][] = [
   ['REVERT_HEAD', 'a revert'],
   ['BISECT_LOG', 'a bisect'],
 ];
+
+/**
+ * Is a repository of its own in a build folder, or one level below? A clone of
+ * the published pages often lives in `dist/`: no build makes its commits again.
+ */
+const hasRepository = (dir: string, p: string): boolean => {
+  if (!p.endsWith('/') || path.basename(p) === 'node_modules') return false;
+  const at = path.join(dir, p);
+  const has = (d: string) => fs.existsSync(path.join(d, '.git'));
+  return has(at) || fs.readdirSync(at, { withFileTypes: true }).some((e) => e.isDirectory() && has(path.join(at, e.name)));
+};
 
 /** The files under a folder, relative to `dir`; links are not followed. */
 const filesIn = (dir: string, folder: string): string[] =>
@@ -379,11 +394,12 @@ export const leftIn = async (
     git(dir, ['ls-files', '-v', '-z']),
   ]);
   if (status.code !== 0) throw new Error(`git status in ${dir}: ${gitSaid(status)}`);
-  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [], inProgress: [], submodules: [] };
+  const left: Left = { head: '', branch: '', changed: [], untracked: [], ignored: [], unpushed: 0, links: [], inProgress: [], entries: [], submodules: [] };
   const ignored: string[] = [];
   const items = status.stdout.split('\0');
   for (let i = 0; i < items.length; i++) {
     const l = items[i];
+    if (/^[12u] /.test(l)) left.entries.push(l);
     if (l.startsWith('# branch.oid ')) left.head = l.slice(13);
     else if (l.startsWith('# branch.head ')) left.branch = l.slice(14) === '(detached)' ? '' : l.slice(14);
     else if (l.startsWith('? ')) {
@@ -415,12 +431,15 @@ export const leftIn = async (
   }
   // git names a folder and then folders in it: the first says it all.
   const inListed = (p: string) => ignored.some((x) => x !== p && x.endsWith('/') && p.startsWith(x));
+  // With a bare repository there is no main checkout, and `main` is this very
+  // worktree: compared with itself nothing would ever be a loss.
+  const other = fs.realpathSync(main) === fs.realpathSync(dir) ? null : main;
   const isLoss = (p: string): boolean => {
     const now = hashOf(path.join(dir, p));
-    return now === null || (now !== copied[p] && now !== hashOf(path.join(main, p)));
+    return now === null || (now !== copied[p] && (!other || now !== hashOf(path.join(other, p))));
   };
   left.ignored = ignored
-    .filter((p) => !inListed(p) && !isMadeAgain(p, madeAgain))
+    .filter((p) => !inListed(p) && (!isMadeAgain(p, madeAgain) || hasRepository(dir, p)))
     .flatMap((p) => {
       if (!p.endsWith('/')) return isLoss(p) ? [p] : [];
       // A whole folder, unless files of it were copied here: then by file.

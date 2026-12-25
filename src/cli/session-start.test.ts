@@ -272,6 +272,30 @@ describe('start', () => {
     expect(r.answer?.warnings).toEqual([expect.stringMatching(/ignores \.env,/)]);
   });
 
+  it("copies nothing through a link of the commit: a stranger's branch could take a secret out", async () => {
+    commit(repo, '.worktreeinclude', 'config/.env\n');
+    git(repo, 'push', '-q', 'origin', 'main');
+    write(repo, 'config/.env', 'SECRET=1');
+    fs.mkdirSync(path.join(dir, 'outside'));
+    git(repo, 'checkout', '-q', '-b', 'theirs');
+    fs.symlinkSync(path.join(dir, 'outside'), path.join(repo, 'config-link'));
+    git(repo, 'add', 'config-link');
+    git(repo, 'commit', '-q', '-m', 'link');
+    // `config` itself is ignored content here, so the link gets its name in the tree only.
+    const tree = git(repo, 'ls-tree', 'HEAD').replace('config-link', 'config');
+    const made = execFileSync('git', ['-C', repo, 'mktree'], { input: `${tree}\n`, encoding: 'utf-8' }).trim();
+    const at = git(repo, 'commit-tree', '-m', 'config is a link', made);
+    git(repo, 'checkout', '-q', 'main');
+    const r = await start({ from: at });
+    expect(r.answer).toMatchObject({ copied: [], warnings: expect.arrayContaining([expect.stringMatching(/config\/\.env was not copied/)]) });
+    expect(fs.readdirSync(path.join(dir, 'outside'))).toEqual([]);
+  });
+
+  it('says it when Claude Code gave no answer about the names in use', async () => {
+    const r = await start({}, { agents: async () => ({ agents: [], failed: [{ account: 'work', error: 'timed out' }] }) });
+    expect(r.answer).toMatchObject({ nameNotAsked: ['work'], warnings: [expect.stringMatching(/timed out/)] });
+  });
+
   it('a dry run says every step and what is in the way, and changes nothing', async () => {
     pushedElsewhere();
     const before = git(repo, 'for-each-ref');

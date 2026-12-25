@@ -51,10 +51,12 @@ import {
   cloneNodeModules,
   donorProblem,
   installCommand,
+  keepsRecord,
   linksOutside,
   Lock,
   LOCK_NAMES,
   lockOf,
+  placeIn,
   recordOf,
 } from './worktree-deps';
 
@@ -188,6 +190,8 @@ export interface Plan {
   notCopied: string[];
   dependencies: DepsPlan;
   prompt: string;
+  /** Accounts that did not say which background sessions they have: one of those could have the name. */
+  nameNotAsked: string[];
   /** A record that has the name but keeps it for nobody: its worktree was taken away by hand. */
   stale: StartRecord | null;
 }
@@ -279,7 +283,7 @@ const bringsAlong = (root: string): string[] =>
 const whoHasTheName = async (
   o: StartOptions,
   deps: StartDeps,
-  plan: Pick<Plan, 'warnings' | 'stale'>,
+  plan: Pick<Plan, 'warnings' | 'stale' | 'nameNotAsked'>,
 ): Promise<Problem | null> => {
   const taken = (text: string, existing: Record<string, unknown>): Problem => ({
     kind: 'name-taken',
@@ -325,6 +329,7 @@ const whoHasTheName = async (
   // it has no registration then, and a message still wakes it.
   const { agents, failed } = await deps.agents();
   for (const f of failed) {
+    plan.nameNotAsked.push(f.account);
     plan.warnings.push(`could not ask Claude Code for the background sessions of ${f.account}: ${f.error}`);
   }
   const asleep = agents.find((a) => sameName(a.name, o.name));
@@ -397,13 +402,19 @@ const planDependencies = async (
   commit: string,
 ): Promise<DepsPlan> => {
   if (o.deps === 'none') return { how: 'none', why: '--deps none' };
-  const there = await rootFiles(git, repo.top, commit);
-  const files = new Map<string, string | null>();
-  await Promise.all(
-    ['package.json', ...LOCK_NAMES]
-      .filter((f) => there.has(f))
-      .map(async (f) => files.set(f, await fileAt(git, repo.top, commit, f))),
-  );
+  const files = new Map<string, string>();
+  try {
+    const there = await rootFiles(git, repo.top, commit);
+    await Promise.all(
+      ['package.json', ...LOCK_NAMES]
+        .filter((f) => there.has(f))
+        .map(async (f) => files.set(f, await fileAt(git, repo.top, commit, f))),
+    );
+  } catch (e) {
+    // A partial clone, and a dry run does not fetch: not "it has no lockfile".
+    if (!o.dryRun) throw e;
+    return { how: 'none', why: `not known in a dry run: ${(e as Error).message}` };
+  }
   const lock = lockOf((f) => files.get(f) ?? null);
   if (!lock) {
     return {
@@ -412,12 +423,14 @@ const planDependencies = async (
     };
   }
   let why = '';
-  const others = repo.worktrees.filter((w) => !w.bare && !w.prunable && w.path !== repo.main);
-  for (const root of [repo.main, ...others.map((w) => w.path)]) {
-    const problem = donorProblem(root, lock);
-    if (!problem) return { how: 'cloned', lock, donor: root, ...(why ? { why } : {}) };
-    if (root === repo.main) why = `${root}: ${problem}`;
-  }
+  if (keepsRecord(lock.kind)) {
+    const others = repo.worktrees.filter((w) => !w.bare && !w.prunable && w.path !== repo.main);
+    for (const root of [repo.main, ...others.map((w) => w.path)]) {
+      const problem = donorProblem(root, lock);
+      if (!problem) return { how: 'cloned', lock, donor: root, ...(why ? { why } : {}) };
+      if (root === repo.main) why = `no checkout to clone from; ${root}: ${problem}`;
+    }
+  } else why = `${lock.kind} has a store of its own to install from`;
   const matchapack = await deps.run('matchapack', ['--version'], {
     env: claudeEnv(deps.env, { configDirEnv: null }, deps.home),
     timeoutMs: 10_000,
@@ -435,13 +448,13 @@ const secretsLike = (p: string): boolean => /^\.env(\..+)?$/.test(path.basename(
 
 /** Look at everything; change nothing except, in a real start, what git has fetched. */
 export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> => {
-  const git = gitWith(deps.run);
+  const git = gitWith(deps.run, { mayFetch: !o.dryRun });
   const problems: Problem[] = [];
   const warnings: string[] = [];
   const steps: Step[] = [];
   const plan: Plan = {
     problems, warnings, steps, repo: null, cwd: o.repo, trustWrite: null, worktree: null,
-    copy: [], notCopied: [], dependencies: { how: 'none' }, prompt: '', stale: null,
+    copy: [], notCopied: [], dependencies: { how: 'none' }, prompt: '', stale: null, nameNotAsked: [],
   };
 
   // eslint-disable-next-line no-control-regex
@@ -580,7 +593,7 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
     } else if (d.how === 'installed') {
       steps.push({
         step: 'dependencies',
-        does: `install them (no checkout to clone from: ${d.why})`,
+        does: `install them (${d.why})`,
         command: d.command?.join(' '),
       });
     }
@@ -608,11 +621,14 @@ export const makePlan = async (o: StartOptions, deps: StartDeps): Promise<Plan> 
 // Doing it
 // ---------------------------------------------------------------------------
 
-const copyIncluded = (from: string, to: string, files: string[]): Record<string, string> => {
+const copyIncluded = (from: string, to: string, files: string[], warnings: string[]): Record<string, string> => {
   const copied: Record<string, string> = {};
   for (const f of files) {
-    const target = path.join(to, f);
-    if (fs.existsSync(target)) continue;
+    const target = placeIn(to, f);
+    if (!target) {
+      warnings.push(`${f} was not copied: this commit has a file there, or a link that leads out of the worktree`);
+      continue;
+    }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const source = path.join(from, f);
     if (fs.lstatSync(source).isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(source), target);
@@ -640,6 +656,10 @@ const cloneFrom = async (
   for (const dir of nested) {
     const target = path.join(to, dir);
     if (!fs.existsSync(target)) continue; // that package is not in this commit
+    if (!placeIn(to, path.join(dir, 'node_modules'))) {
+      left.push(`${dir}: not installed (it is a link that leads out of the worktree)`);
+      continue;
+    }
     const own = lockOf((f) => {
       try {
         return fs.readFileSync(path.join(target, f), 'utf-8');
@@ -675,7 +695,7 @@ export interface StartResult {
 }
 
 export const startSession = async (o: StartOptions, deps: StartDeps): Promise<StartResult> => {
-  const git = gitWith(deps.run);
+  const git = gitWith(deps.run, { mayFetch: true });
   const plan = await makePlan(o, deps);
   const { warnings, account } = plan;
   if (o.dryRun) {
@@ -700,6 +720,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
     pid: process.pid,
     startedAt: deps.now().toISOString(),
     account: account.label,
+    accountDir: account.dir,
     id: '',
     sessionId: '',
     cwd: plan.cwd,
@@ -733,7 +754,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
       deps.progress(`making ${plan.worktree.path}`);
       await addWorktree(git, plan.repo.main, plan.worktree);
       made = true;
-      record.copied = copyIncluded(plan.repo.main, plan.worktree.path, plan.copy);
+      record.copied = copyIncluded(plan.repo.main, plan.worktree.path, plan.copy, warnings);
       const d = plan.dependencies;
       if (d.how === 'cloned' && d.donor && d.lock) {
         deps.progress(`cloning node_modules from ${d.donor}`);
@@ -824,6 +845,7 @@ export const startSession = async (o: StartOptions, deps: StartDeps): Promise<St
         ? { path: plan.worktree.path, branch: plan.worktree.branch, from: plan.worktree.from, commit: plan.worktree.commit }
         : null,
       dependencies,
+      ...(plan.nameNotAsked.length ? { nameNotAsked: plan.nameNotAsked } : {}),
       copied: Object.keys(record.copied),
       message: `codev session send ${reg?.sessionId ?? shellQuote(o.name)} '<text>'`,
       attach: `${claude} attach ${record.id || shellQuote(o.name)}`,
