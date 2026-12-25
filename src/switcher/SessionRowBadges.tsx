@@ -188,7 +188,7 @@ export const SessionRowBadges = (props: SessionRowBadgesProps) => {
         // By session too: this list can be older than the figures, and the
         // number of a process that ended can be another session's by now.
         const measured = loadByPid?.get(live.pid);
-        const load = measured?.sessionId === live.sessionId ? measured : undefined;
+        const load = measured?.sessionId === session.sessionId ? measured : undefined;
         // Figures only behind the `stats` toggle; the
         // warning below is not a figure and always shows.
         // The tty is for the app (window switching, #142)

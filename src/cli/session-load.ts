@@ -82,13 +82,15 @@ const PLAIN_NAME = /^(index|main|cli|bin|run|server|start)$/;
  */
 export const scriptName = (command: string): string | null => {
   const [program, ...words] = command.trim().split(/\s+/);
-  const withValue = SHELL.test(program) ? SHELL_WITH_VALUE : WITH_VALUE;
+  const shell = SHELL.test(program);
+  const withValue = shell ? SHELL_WITH_VALUE : WITH_VALUE;
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     // What follows is code, or (`sh -s`) the arguments of a script nobody names.
     if (/^-([a-zA-Z]*[ceps]|[cep]\S+|-(eval|print)(=.*)?)?$/.test(word)) return null;
     if (word === 'run' && /(^|\/)(bun|deno)\s/.test(command)) continue;
     if (word === '-m') return words[i + 1] ?? null;
+    if (shell && /^-[a-zA-Z]*[cs]/.test(word)) return null; // also `-su`
     if (withValue.has(word)) i++;
     if (word.startsWith('-')) continue;
     const parts = word.split('/').filter(Boolean);

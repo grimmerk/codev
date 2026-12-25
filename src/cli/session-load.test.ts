@@ -64,6 +64,7 @@ describe('names', () => {
     expect(scriptName('python3 -O -c token=secret;run()')).toBeNull();
     expect(scriptName('python3 -O /p/tools/pack.py')).toBe('pack.py');
     expect(scriptName('/bin/bash -O extglob -c token=secret')).toBeNull();
+    expect(scriptName('bash -su -- -r secret')).toBeNull();
     expect(scriptName('/bin/bash -o pipefail /p/make-build.sh')).toBe('make-build.sh');
     expect(scriptName('-zsh')).toBeNull();
     // Arguments of a script that comes on stdin; code in the option itself.
