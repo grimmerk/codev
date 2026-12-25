@@ -61,6 +61,20 @@ export const wentAlongNote = (extra: string, max = 160): string => {
   return `Text that was waiting in its input box went along, in the same message: “${line.length > max ? `${line.slice(0, max - 1).join('')}…` : line.join('')}”`;
 };
 
+/**
+ * For a banner, when a reply did not go out and its box is closed, so that
+ * nobody can see the answer there. Null: it went out. Pure.
+ */
+export const refusedAwayNote = (title: string | undefined, result: Pick<ReplyResult, 'ok' | 'via' | 'message'> | null): string | null => {
+  if (result?.ok) return null;
+  const said = (result?.message ?? 'The request failed').trim().replace(/[.…]?$/, '.');
+  const name = `“${title || 'the session'}”`;
+  // It may be there already: "not sent" would make somebody send it twice.
+  return result?.via === 'background-unconfirmed'
+    ? `Your reply to ${name}: ${said}`
+    : `Not sent to ${name}: ${said} Your text is still in its reply box.`;
+};
+
 export type ReplyStep = { kind: 'pending'; result: ReplyResult } | { kind: 'outcome'; result: ReplyResult };
 
 export const replyStep = (result: ReplyResult): ReplyStep =>

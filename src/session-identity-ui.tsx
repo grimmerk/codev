@@ -621,7 +621,7 @@ const SessionContextMenu: FC<{
 
 export const useSessionIdentityUi = (opts: {
   /** Short confirmation line (the app's banner). */
-  notify: (message: string) => void;
+  notify: (message: string, stays?: boolean) => void;
   /** Give keyboard focus back to the search box. */
   restoreFocus: () => void;
   /**

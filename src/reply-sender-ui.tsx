@@ -16,6 +16,7 @@ import {
   offersAttach,
   pendingActionLabel,
   quickReplyKey,
+  refusedAwayNote,
   replyStep,
   sendingLabel,
   SLOW_SEND_MS,
@@ -319,20 +320,33 @@ export const QuickReply: FC<{
   target: ReplySenderTarget & { title?: string };
   /** Esc, or the ✕: the host closes the box and puts focus back. */
   onClose: () => void;
-  /** The switcher's banner, for something to say after the box was closed. */
-  notify?: (message: string) => void;
+  /** The switcher's banner, for something to say after the box was closed; one that `stays` waits to be read. */
+  notify?: (message: string, stays?: boolean) => void;
 }> = ({ target, onClose, notify }) => {
   const [text, setText] = useState(() => replyDrafts.get(target.sessionId));
   const sender = useReplySender(target, (sent) => setText((cur) => textAfterSent(cur, sent)), (note) =>
     notify?.(`Your reply to “${target.title || 'the session'}”: ${note}`),
   );
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   useEffect(() => {
     setText(replyDrafts.get(target.sessionId));
     setTimeout(() => boxRef.current?.focus(), 0);
   }, [target.sessionId]);
 
   const afterSend = (sent: string) => (result: ReplyResult | null) => {
+    if (!isOpen.current) {
+      // Closed, or opened on another row, before the answer came: a refusal must not be lost.
+      const refused = sender.answeredElsewhere() ? null : refusedAwayNote(target.title, result);
+      if (refused) notify?.(refused, true);
+      return;
+    }
     if (result?.ok) setText((cur) => textAfterSent(cur, sent));
     boxRef.current?.focus();
   };
