@@ -67,7 +67,7 @@ Three jobs of one project therefore do not stand behind thirty of another. And n
 | `place-1` … `place-8` | Locked while a job runs, one each. |
 | `mutex` | Locked for the moment in which somebody takes a place. |
 | `turns.json` | When each class had its last turn, and its last `--first` turn; a day old is forgotten. |
-| `<name>.hold` | A pause: who, why, since when, until when. |
+| `<name>-<hash>.hold` | A pause: who, why, since when, until when. |
 | `bell` | Touched when something changed. Waiters watch it (`kqueue` on macOS). |
 
 A job's file holds the program's name and never its arguments, which can contain a password. Nothing is kept after a job: there is no history.
@@ -136,7 +136,7 @@ If one command at a time is all you need, `lockf -k /tmp/heavy.lock yarn test` d
 - A program name that is not on the `PATH` is refused at once, also when a job before it would install it. A path (`./build/tool`) waits.
 - Only stdin, stdout and stderr are handed on. `codev queue run -- cat <(x)` finds no such file (put it into `bash -c '…'`), and a `make` started from a `make` runs its own jobs one at a time. Queue the outer `make`.
 - `kill -9` of `codev queue run` in the few milliseconds between the start of the command and the line with its process id: the next job does not know of the command and starts beside it.
-- `--kill` stops what the command had started when its time was over. A process that is started in the same moment can escape.
+- `--kill` stops what the command had started when its time was over. A process that is started in the same moment can escape, and so can all of them but the command itself where `ps` may not run (a sandbox).
 - Claude Code ends a command in the foreground after a time limit, and a wait can take longer: let it run in the background (README).
 
 Source files: `src/cli/kernel-lock.ts` (the lock), `queue.ts` (rules and files), `queue-run.ts` (wait and run), `queue-cli.ts` (command line), `codev-queue.ts` (the app's entry).

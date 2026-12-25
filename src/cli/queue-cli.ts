@@ -360,7 +360,8 @@ export const launcher = (
   ]
     .map(shellQuote)
     .join(' ');
-  return `#!/bin/sh
+  // Not /bin/sh where it can be helped: on a busy Mac it can take seconds to start, bash by its own name does not.
+  return `#!${fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'}
 # codev queue, for shells without the codev function. ${MARK}.
 if [ ! -x ${shellQuote(execPath)} ] || [ ! -f ${shellQuote(script)} ]; then
   echo "codev-queue: CodeV is not where it was; run its \\"queue install\\" again" >&2
