@@ -528,10 +528,11 @@ function SwitcherApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Session identity: right-click copy menu, ⌘⇧C, detail view (⌘I / ⌘→).
-  const flashBanner = useCallback((msg: string) => {
+  /** Three seconds; one that `stays` is there until its x, or the next one. */
+  const flashBanner = useCallback((msg: string, stays = false) => {
     if (bannerTimeoutRef.current) clearTimeout(bannerTimeoutRef.current);
     setModeBanner(msg);
-    bannerTimeoutRef.current = setTimeout(() => setModeBanner(null), 3000);
+    bannerTimeoutRef.current = stays ? null : setTimeout(() => setModeBanner(null), 3000);
   }, []);
   // Pin-group items for the row menu. Through a ref: the hook runs here, above
   // the pin state and handlers it needs, so it reads the latest assignment
@@ -991,7 +992,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
     suppressHoverSelection,
   });
   // The side panel (src/session-panel): off by default, and then no more than
@@ -1716,6 +1717,7 @@ function SwitcherApp() {
       <QuickReply
         // One box for each session, as under the rows: an answer on its way must not land in the next one's.
         key={quickReply.rowKey}
+        notify={flashBanner}
         target={{ ...quickReply, title: quickReply.fallbackTitle }}
         onClose={() => {
           setQuickReply(null);

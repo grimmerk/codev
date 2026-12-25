@@ -59,7 +59,7 @@ import {
   trimOldest,
 } from './session-panel/panel-view';
 import { readPanelSetting } from './session-panel/panel-layout';
-import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, sendingLabel, textAfterSent } from './reply-sender';
+import { BACKGROUND_REPLY_HINT, isAttachVia, isImeKey, refusedAwayNote, sendingLabel, textAfterSent } from './reply-sender';
 import { ReplyOutcomeLine, ReplyPendingBar, useReplySender } from './reply-sender-ui';
 import { EXPIRED_HINT } from './session-expired';
 import { findStartAfterJump, jumpLanding, jumpNeedsEarlier, JumpTo, stepFindFrom } from './search-result-snippets';
@@ -506,7 +506,7 @@ export const SessionConversation: FC<{
   /** Selected text for the reply of another session (send-to/). */
   onSendTo?: (text: string, source: SendToSource) => void;
   /** The switcher's banner, for something to say after ⌘O was closed. */
-  notify?: (message: string) => void;
+  notify?: (message: string, stays?: boolean) => void;
 }> = ({ target, onClose, panel, handleRef, onToPanel, onSendTo, notify }) => {
   const [path, setPath] = useState<string | null>(null);
   // Read from CodeV's transcript archive (Claude Code deleted the original).
@@ -1011,7 +1011,12 @@ export const SessionConversation: FC<{
   const afterSend = (sent: string, sentAt = Date.now()) => (result: ReplyResult | null) => {
     if (result?.ok) countUse(isDeciding ? 'reply.decide' : inPanel ? 'reply.panel' : 'reply.conversation');
     // The panel moved on before the answer came: a refusal must not be lost.
-    if (!alive.current) return sender.answeredElsewhere() ? undefined : panelRef.current?.onAnsweredAway(target, result);
+    if (!alive.current) {
+      if (sender.answeredElsewhere()) return undefined;
+      if (panelRef.current) return panelRef.current.onAnsweredAway(target, result);
+      const refused = refusedAwayNote(target.title, result);
+      return refused ? notify?.(refused, true) : undefined;
+    }
     // Someone selecting the next words to quote keeps the selection and the
     // place, also while the mouse button is still down.
     const list = listRef.current;
