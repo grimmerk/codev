@@ -401,11 +401,25 @@ describe('detectActiveSessions — a running session history does not list (#149
     expect(vscodeSessions).toEqual([]);
   });
 
-  it('a registration with no procStart cannot prove its process, so it gives no dot and no row', async () => {
+  it('a registration with no procStart whose process is older than it gives a dot, and a row when history has none', async () => {
     addHistory(historyLine(PARENT, 'the parent', T0));
     register(PID_A, PARENT, { procStart: undefined });
+    // As `claude --bg` does it: in no history, in a process that had waited.
     writeBranchChild('no start');
-    register(PID_B, CHILD, { procStart: '' });
+    register(PID_B, CHILD, { procStart: '', startedAt: T0, kind: 'bg' });
+
+    const { activeMap, vscodeSessions } = await detect();
+    expect([...activeMap]).toEqual([[PARENT, PID_A], [CHILD, PID_B]]);
+    expect(vscodeSessions).toMatchObject([{ sessionId: CHILD, isActive: true, activePid: PID_B }]);
+  });
+
+  it('a registration with no procStart on a pid that a later process holds gives neither', async () => {
+    addHistory(historyLine(PARENT, 'the parent', T0));
+    writeBranchChild('reused');
+    // No startedAt either: as before, nothing ties it to a process.
+    register(PID_A, PARENT, { procStart: undefined, startedAt: undefined });
+    register(PID_B, CHILD, { procStart: undefined });
+    hoisted.starts.set(PID_B, 'Wed Jan 2 11:00:00 2030');
 
     const { activeMap, vscodeSessions } = await detect();
     expect(activeMap.size).toBe(0);
@@ -415,11 +429,14 @@ describe('detectActiveSessions — a running session history does not list (#149
   it('when ps cannot answer, the pid existing decides — never "everything stopped"', async () => {
     addHistory(historyLine(PARENT, 'the parent', T0));
     register(PID_A, PARENT);
+    writeBranchChild('no start');
+    register(PID_B, CHILD, { procStart: undefined });
     hoisted.psFails = true;
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { activeMap } = await detect();
     expect(activeMap.get(PARENT)).toBe(PID_A);
+    expect(activeMap.get(CHILD)).toBe(PID_B);
   });
 
   it('a registration whose body names another pid than its file gives no row', async () => {

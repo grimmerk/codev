@@ -584,6 +584,26 @@ describe('live sessions and last activity', () => {
     expect(listed().every((r) => r.live === false)).toBe(true);
   });
 
+  it('lists and shows a running session whose file has no procStart and that no history has', () => {
+    // A `claude --bg` session in a process that had waited 40 minutes as a spare.
+    const over = { kind: 'bg', name: 'night build', procStart: undefined, startedAt: 1793527200000 + 40 * 60_000 };
+    register(work, 703, ID_E, over);
+    const dir = path.join(work.dir, 'projects', transcriptSlug(app));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${ID_E}.jsonl`),
+      JSON.stringify({ type: 'custom-title', customTitle: 'night build', sessionId: ID_E }) + '\n',
+    );
+    live(ps(703));
+    expect(listed('--live')).toMatchObject([{ sessionId: ID_E, live: true, pid: 703, account: 'work' }]);
+    for (const query of ['night build', ID_E]) {
+      expect(JSON.parse(run('show', query).stdout).sessions[0]).toMatchObject({ sessionId: ID_E, live: true });
+    }
+    // The pid belongs to a later process: a leftover file.
+    live(ps(703, 'Sun Nov 1 11:00:00 2026'));
+    expect(listed('--live')).toEqual([]);
+  });
+
   it('--live / --not-live filter on it, and --live lists a running session history has never seen', () => {
     register(main, 700, ID_A);
     // ID_E: running, never prompted — in no history.jsonl. Its transcript

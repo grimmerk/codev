@@ -59,6 +59,7 @@ const PS_SAMPLE = `
 
 /** The start every process of `PS_SAMPLE` has; a registration naming it is that process's. */
 const START = 'Tue Dec 8 01:00:00 2026';
+const START_MS = Date.parse('2026-12-08T01:00:00.000Z');
 
 const reg = (
   pid: number,
@@ -70,6 +71,7 @@ const reg = (
   cwd: `/Users/g/git/${sessionId.slice(0, 4)}`,
   entrypoint: 'cli',
   procStart: START,
+  startedAt: START_MS,
   accountLabel: 'main',
   accountDir: '/Users/g/.claude',
   ...over,
@@ -295,10 +297,21 @@ describe('joinLiveSessions — the shared running rule (#175)', () => {
     ]);
   });
 
-  it('a registration with no start time is not tied to any process', () => {
-    const report = joinLiveSessions(procs, [reg(19560, ID, { procStart: '' })]);
+  it('a registration that states no time at all is not tied to any process', () => {
+    const report = joinLiveSessions(procs, [reg(19560, ID, { procStart: '', startedAt: 0 })]);
     expect(report.live.find((s) => s.pid === 19560)?.registered).toBe(false);
     expect(report.staleRegistrations.map((r) => r.pid)).toEqual([19560]);
+  });
+
+  it('a background session with no procStart is listed: its process waited as a spare before', () => {
+    const spare = ' 520 1 ttys009 40:00 Tue Dec  8 01:00:00 2026 claude bg-spare --bg-spare /tmp/s.sock';
+    const report = joinLiveSessions(parsePsOutput(spare), [
+      reg(520, ID, { procStart: '', startedAt: START_MS + 40 * 60_000, kind: 'bg', jobId: 'aaaa0000' }),
+    ]);
+    expect(report.live).toMatchObject([
+      { pid: 520, sessionId: ID, registered: true, background: true, attachId: 'aaaa0000' },
+    ]);
+    expect(report.staleRegistrations).toEqual([]);
   });
 
   it('one pid filed under two accounts: the file that matches the process wins, the other is stale', () => {

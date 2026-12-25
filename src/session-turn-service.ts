@@ -1,6 +1,6 @@
 /** Whether a session's turn runs, for the app (cli/session-turn.ts has the rule). */
 import { getScannableAccounts } from './accounts';
-import { readAllRegistrations } from './cli/session-self';
+import { readAllRegistrations, RegisteredStart } from './cli/session-self';
 import { createTurnStartReader, TurnState, turnState } from './cli/session-turn';
 import { runningCheck } from './live-sessions';
 import { dotStatus } from './session-dot-status';
@@ -24,9 +24,9 @@ const pidExists = (pid: number): boolean => {
  * still exists.
  */
 const verdicts = new Map<string, boolean>();
-const isRunning = async (reg: { pid: number; procStart: string }): Promise<boolean> => {
+const isRunning = async (reg: RegisteredStart): Promise<boolean> => {
   if (!pidExists(reg.pid)) return false;
-  const key = `${reg.pid}:${reg.procStart}`;
+  const key = `${reg.pid}:${reg.procStart || reg.startedAt}`;
   const known = verdicts.get(key);
   if (known !== undefined) return known;
   const check = await runningCheck([reg.pid]);
