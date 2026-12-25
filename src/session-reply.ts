@@ -429,17 +429,17 @@ const STOPPED_NOTE: Record<string, string> = {
  */
 const PROMPT_PART = /^at-\d{1,16}$/;
 /** The part that names the account it goes to, when that is not the one that was meant. */
-const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,40}$/;
+const ACCOUNT_PART = /^to-[a-zA-Z][\w-]{0,99}$/;
 
 const CONFIRM_PARTS = new Set([...Object.keys(STATE_NOTE), 'command', 'leftover']);
 
 /** A reply pasted earlier is still in the session's input box, not submitted. */
 const LEFTOVER_NOTE =
-  'An earlier reply was pasted into this session but not sent, so it may still be in its input box; this one would be added to it.';
+  'An earlier reply was pasted into this session and not seen to go out, so it may still be in its input box; this one would be added to it.';
 
 /** A `confirmKey` this module could have produced. Pure. */
 export const isConfirmKey = (v: unknown): v is string => {
-  if (typeof v !== 'string' || !v || v.length > 120) return false;
+  if (typeof v !== 'string' || !v || v.length > 200) return false;
   const parts = v.split('+');
   return parts.every((p) => CONFIRM_PARTS.has(p) || PROMPT_PART.test(p) || ACCOUNT_PART.test(p)) && new Set(parts).size === parts.length;
 };
@@ -534,6 +534,10 @@ export const planLiveReply = (facts: {
   const background = facts.procs.find((p) => p.background && !p.viewer);
   if (background) {
     const pid = background.pid;
+    // The hidden resume goes by the id, and could start the other one.
+    if (facts.elsewhere) {
+      return refuse('other-account', `Only the session of the account “${facts.elsewhere}” runs under this id, in the background, and not the one you chose; nothing was sent. Reply to it from its own row.`);
+    }
     // A session waiting for an answer may be at a permission prompt. The
     // route types nothing, but the person should see the prompt before
     // adding to the queue behind it: never sent, whatever was confirmed.
@@ -550,7 +554,6 @@ export const planLiveReply = (facts: {
       status: facts.status,
       idleBacked: !!facts.idleBacked,
       command: !!facts.command,
-      elsewhere: facts.elsewhere,
     });
     if (need && facts.confirmed !== need.key) {
       const changed = facts.confirmed ? 'The session changed since you confirmed. ' : '';
@@ -669,7 +672,6 @@ const sendBackground = async (
   pid: number,
   readState: () => Promise<StateNow>,
   command: boolean,
-  elsewhere: string | null,
   /** Called right before the text is handed over. */
   onHandOver: () => void,
 ): Promise<ReplyResult> => {
@@ -680,7 +682,7 @@ const sendBackground = async (
   if (now.status === 'needs-attention') {
     return { ok: false, via: 'background-waiting', message: BACKGROUND_WAITING_MESSAGE, pid };
   }
-  const need = confirmationNeeded({ ...now, command, elsewhere });
+  const need = confirmationNeeded({ ...now, command });
   if (need && need.key !== target.confirmBusy) {
     return { ...refuseUnconfirmed(need, 'The session changed just before sending. '), pid };
   }
@@ -825,7 +827,8 @@ const deliverNow = async (
     procs = mine;
     const other = otherAccountOf(procs, target.accountLabel);
     const elsewhere =
-      other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => false)) ? other : null;
+      // No answer is not a no: then it asks.
+      other && (await deps.ownTranscript?.({ sessionId: target.sessionId, project: target.project, accountLabel: target.accountLabel!, other }).catch(() => true)) ? other : null;
 
     if (procs.length === 0) {
       // Claude Code cleaned up the transcript and the archive has no copy:
@@ -860,24 +863,33 @@ const deliverNow = async (
     }
 
     /** The session's state NOW: read to plan, and again right before each write. */
+    // The process that gets the text, or whose viewer does (`planLiveReply`
+    // chooses the same one): another one with this id says nothing about it.
+    const speaker = procs.find((p) => p.background && !p.viewer) ?? procs.find((p) => p.tty || p.viewer) ?? procs[0];
+    let hasSpoken = false;
     const readState = async (): Promise<StateNow> => {
       const [entry, says] = await Promise.all([
         deps.statusOf(target.sessionId),
-        Promise.all(procs.map((p) => deps.registrationOf?.(p).catch((): null => null) ?? null)),
+        deps.registrationOf?.(speaker).catch((): null => null) ?? null,
       ]);
-      if (says.some((s) => s && s.sessionId.toLowerCase() !== target.sessionId.toLowerCase())) {
+      const hookSince = entry ? entry.timestamp * 1000 : undefined;
+      // It could be read a moment ago: whatever it would say now is not known.
+      if (!says && hasSpoken) return { status: undefined, idleBacked: false, moved: false };
+      hasSpoken = !!says;
+      if (says && says.sessionId.toLowerCase() !== target.sessionId.toLowerCase()) {
         return { status: undefined, idleBacked: false, moved: true };
       }
       // Its own word on an open prompt or dialog, whatever the hook says.
-      const waits = says.find((s) => s?.status === 'waiting');
-      if (waits) return { status: 'needs-attention', idleBacked: false, since: waits.statusUpdatedAt, moved: false };
+      if (says?.status === 'waiting') {
+        return { status: 'needs-attention', idleBacked: false, since: says.statusUpdatedAt ?? hookSince, moved: false };
+      }
       let idleBacked = false;
       if (entry?.status === 'idle') {
         const proc = procs.find((p) => !!p.tty) ?? procs[0];
         const ev = await deps.turnEvidence(target.sessionId, proc).catch(() => null);
         idleBacked = isIdleBacked(entry.timestamp, ev);
       }
-      return { status: entry?.status, idleBacked, since: entry ? entry.timestamp * 1000 : undefined, moved: false };
+      return { status: entry?.status, idleBacked, since: hookSince, moved: false };
     };
     const codevPty = deps.codevPty();
     const leftoverKey = target.sessionId.toLowerCase();
@@ -903,7 +915,7 @@ const deliverNow = async (
       return { ok: true, via: READY, message: 'Handed over as its next turn; takes several seconds.' };
     }
     if (plan.kind === 'send-background') {
-      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, elsewhere, () => {
+      return await sendBackground(deps, target, body, procs, plan.pid, readState, command, () => {
         writing = true;
       });
     }

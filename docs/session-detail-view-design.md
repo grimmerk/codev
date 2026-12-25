@@ -237,7 +237,10 @@ the process (`sessions/<pid>.json`) says `waiting` at each of them, so it is rea
 the status file, and `waiting` counts as `needs-attention`. Its other words are not
 used: about a turn the hooks know more. The same file names the session that the process
 runs. After `/clear`, `/resume` or `/branch` that is another one, and nothing is sent
-(`other-session`). Without such a file the hooks decide alone, as before.
+(`other-session`). Without such a file the hooks decide alone, as before. A file
+that could be read a moment ago and cannot now counts as an unknown state. Measured with
+2.1.358: `/config` and `/model` say `waiting` while they are open, with a new
+`statusUpdatedAt` each, and `idle` when they are closed; `/clear` changes the id.
 
 **One yes, one prompt.** The `confirmKey` of `needs-attention` holds the time since when
 the session waits (`needs-attention+at-<ms>`; `statusUpdatedAt`, else the hook's time).
@@ -246,6 +249,7 @@ A yes given for the prompt on screen does not answer the one that took its place
 **One id, two accounts.** A row can be older than the account its session runs in now, so
 the text follows the process. But when the account of the row has a transcript of its own
 under the id, the running one is another session: CodeV asks (`to-<account>` in the key).
+In the background without a viewer it refuses: the hidden `claude --resume` goes by the id.
 
 ④c **The state, once more.** Finding the terminal and the pause between the paste and the
 Enter take long enough for a permission prompt to open. So with each ④b check the state of

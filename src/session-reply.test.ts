@@ -650,6 +650,8 @@ describe('deliverReply', () => {
     }
     // Its other words change nothing: the hook knows more about a turn.
     expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(says({ status: 'busy' })))).toMatchObject({ ok: true });
+    // An older Claude Code gives no time: the hook's.
+    expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps(says({ status: 'waiting' })))).toMatchObject({ confirmKey: 'needs-attention+at-1000000000' });
     // No answer, or none at all: as before.
     expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ registrationOf: async () => null }))).toMatchObject({ ok: true });
     expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ registrationOf: async () => Promise.reject(new Error('x')) }))).toMatchObject({ ok: true });
@@ -673,10 +675,17 @@ describe('deliverReply', () => {
     expect(await deliverReply({ ...target, confirmBusy: 'working' }, 'hi', busy)).toMatchObject({ ok: false });
     expect(await deliverReply({ ...target, confirmBusy: both.confirmKey }, 'hi', busy)).toMatchObject({ ok: true });
     // A session that has moved, the account's own, and one that nobody can tell: as before.
-    for (const over of [{ ...theirs, ownTranscript: async () => false }, theirs, { ...own, liveProcesses: async () => [proc({ accountLabel: 'main' })] }, { ...own, liveProcesses: async () => [proc()] }, { ...theirs, ownTranscript: async () => Promise.reject(new Error('x')) }]) {
+    for (const over of [{ ...theirs, ownTranscript: async () => false }, theirs, { ...own, liveProcesses: async () => [proc({ accountLabel: 'main' })] }, { ...own, liveProcesses: async () => [proc()] }]) {
       expect(await deliverReply(target, 'hi', fakeDeps(over))).toMatchObject({ ok: true });
     }
     expect(await deliverReply({ sessionId: SID }, 'hi', fakeDeps({ ...theirs, ...own }))).toMatchObject({ ok: true });
+    // No answer is not a no.
+    expect(await deliverReply(target, 'hi', fakeDeps({ ...theirs, ownTranscript: async () => Promise.reject(new Error('x')) }))).toMatchObject({ confirmKey: 'to-side' });
+    // In the background the text would go by the id alone: never, whatever was confirmed.
+    const handed: string[] = [];
+    const bg = fakeDeps({ ...own, liveProcesses: async () => [proc({ accountLabel: 'side', background: true })], sendToBackground: async () => { handed.push('x'); return { kind: 'sent', afterMs: 1 }; } });
+    expect(await deliverReply({ ...target, confirmBusy: 'to-side' }, 'hi', bg)).toMatchObject({ ok: false, via: 'other-account', message: expect.stringMatching(/its own row/) });
+    expect(handed).toEqual([]);
   });
 
   it('a dialog that opens between the paste and the Enter stops the Enter', async () => {
@@ -687,6 +696,31 @@ describe('deliverReply', () => {
       expect(r).toMatchObject({ ok: false, via: 'pasted-not-sent', maybeDelivered: true });
       expect(writes(deps.calls)).toHaveLength(1);
     }
+  });
+
+  it('asks when the process could be read before and cannot now', async () => {
+    for (const { over, split } of ways) {
+      let n = 0;
+      const until = (looks: number) => fakeDeps({ ...over, registrationOf: async () => (n++ < looks ? { sessionId: SID, status: 'idle' } : null) });
+      const before = until(1);
+      expect(await deliverReply({ sessionId: SID }, 'hi', before)).toMatchObject({ ok: false, via: 'confirm-busy', confirmKey: 'unknown' });
+      expect(writes(before.calls)).toEqual([]);
+      n = 0;
+      if (split) expect(await deliverReply({ sessionId: SID }, 'hi', until(2))).toMatchObject({ ok: false, via: 'pasted-not-sent' });
+    }
+  });
+
+  it('asks the process that gets the text, not another one with the same id', async () => {
+    const asked: number[] = [];
+    const deps = fakeDeps({
+      liveProcesses: async () => [proc({ pid: 77, tty: null }), proc()],
+      registrationOf: async (p) => {
+        asked.push(p.pid);
+        return { sessionId: SID, status: p.pid === 77 ? 'waiting' : 'idle' };
+      },
+    });
+    expect(await deliverReply({ sessionId: SID }, 'hi', deps)).toMatchObject({ ok: true });
+    expect([...new Set(asked)]).toEqual([4242]);
   });
 
   it('sends nothing to a tab that has gone on to another session', async () => {
