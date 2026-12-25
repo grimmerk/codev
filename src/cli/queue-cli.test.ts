@@ -163,6 +163,7 @@ const state: QueueState = {
   holds: [hold],
   turns: { classes: {} },
   unknown: 0,
+  warnings: [],
 };
 
 describe('codev queue: what is shown', () => {
@@ -293,6 +294,9 @@ describe('codev queue: the other commands', () => {
     expect(
       cli(['install', '--dir', d], { env: { PATH: `/bin:${d}` } }).out,
     ).not.toContain('PATH');
+    fs.chmodSync(path.join(d, 'codev-queue'), 0o000);
+    expect(cli(['install', '--dir', d]).code).toBe(1); // cannot be read: not ours
+    fs.chmodSync(path.join(d, 'codev-queue'), 0o755);
     fs.writeFileSync(path.join(d, 'codev-queue'), 'somebody else');
     expect(cli(['install', '--dir', d]).code).toBe(1);
     expect(fs.readFileSync(path.join(d, 'codev-queue'), 'utf-8')).toBe(

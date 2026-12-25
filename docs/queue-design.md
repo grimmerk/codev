@@ -49,7 +49,7 @@ Every job has a **class**: its repository, unless `--class` says otherwise. All 
 
 1. The next turn goes to the class that has waited longest: since its last turn, or since its oldest job came, whichever is later.
 2. Within a class, the oldest job goes first.
-3. `--first` goes before the others, but never twice in a row while another one waits.
+3. `--first` goes before the others, but never twice in a row while another one waits. Its turns are counted apart, so a class that keeps sending `--first` jobs does not keep its own other jobs waiting.
 
 Three jobs of one project therefore do not stand behind thirty of another. And nobody can be passed for ever: a class that has just had a turn is behind every one that waits at that moment, and a class that is new counts from its arrival, not from the beginning of time. (The first version of rule 1 took "never had a turn" as the longest wait of all. A stream of new classes would then have passed an old one for ever; there is a test for it.)
 
@@ -66,7 +66,7 @@ Three jobs of one project therefore do not stand behind thirty of another. And n
 | `<time>-<pid>-<random>.job` | One job, waiting or running, locked by its `codev queue run`. Lines of JSON: the job, then `{"runsSince"}`, then `{"commandPid","at"}`. Lines are only ever added, and a line without its end is not read. |
 | `place-1` … `place-8` | Locked while a job runs, one each. |
 | `mutex` | Locked for the moment in which somebody takes a place. |
-| `turns.json` | When each class had its last turn; a day old is forgotten. |
+| `turns.json` | When each class had its last turn, and its last `--first` turn; a day old is forgotten. |
 | `<name>.hold` | A pause: who, why, since when, until when. |
 | `bell` | Touched when something changed. Waiters watch it (`kqueue` on macOS). |
 
@@ -89,7 +89,7 @@ A job's file holds the program's name and never its arguments, which can contain
 
 ## 6. The command stays as it is
 
-It gets this process's own stdin, stdout and stderr, so nothing passes through here. It stays in the same process group, so Ctrl-C and Ctrl-Z reach it as without the queue. INT, TERM, HUP, QUIT, USR1 and USR2 sent to `codev queue run` alone are handed on. On a terminal Ctrl-C is **not** handed on: the command has it already, and many programs take a second one for "stop at once". (When stdin, stdout and stderr are all redirected, the queue does not see that there is a terminal, and the command gets Ctrl-C twice.) A `kill` of the whole group does reach the command twice, once by itself and once handed on, because Node cannot tell who else got a signal. The exit status is the command's own. When INT, TERM, HUP or KILL ended the command, the same signal ends `codev queue run`; for any other signal the status is 128 + its number, as a shell reports it. What the queue has to say goes to stderr: one line when a job begins to wait, one when its turn comes.
+It gets this process's own stdin, stdout and stderr, so nothing passes through here. It stays in the same process group, so Ctrl-C and Ctrl-Z reach it as without the queue. INT, TERM, HUP, QUIT, USR1 and USR2 sent to `codev queue run` alone are handed on. On a terminal Ctrl-C is **not** handed on: the command has it already, and many programs take a second one for "stop at once". A `kill -INT` of `codev queue run` alone is not handed on there either: use TERM. (When stdin, stdout and stderr are all redirected, the queue does not see that there is a terminal, and the command gets Ctrl-C twice.) A `kill` of the whole group does reach the command twice, once by itself and once handed on, because Node cannot tell who else got a signal. The exit status is the command's own. When INT, TERM, HUP or KILL ended the command, the same signal ends `codev queue run`; for any other signal the status is 128 + its number, as a shell reports it. What the queue has to say goes to stderr: one line when a job begins to wait, one when its turn comes.
 
 Statuses of its own: 75 when `--wait` is over (as `lockf`), 124 when `--kill` stopped the command (as `timeout`), 126 and 127 for a program that cannot be started or found (as a shell), 2 for a wrong option.
 

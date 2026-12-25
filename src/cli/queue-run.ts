@@ -6,7 +6,7 @@
  * stdin, stdout and stderr: nothing of its output passes through here, and
  * Ctrl-C or a `kill` of the group reaches it as it would without the queue.
  */
-import { execFileSync, spawn } from 'child_process';
+import { ChildProcess, execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -356,17 +356,22 @@ const signalAll = (tree: readonly Process[], signal: NodeJS.Signals): void => {
 };
 
 /** Ask the command and all it started to end; force what is left after `patienceMs`. */
-const stopTree = async (pid: number, patienceMs = 10_000): Promise<void> => {
-  const tree = treeOf(pid, processes());
+const stopTree = async (
+  child: ChildProcess,
+  patienceMs = 10_000,
+): Promise<void> => {
+  const tree = treeOf(child.pid, processes());
   signalAll(tree, 'SIGTERM');
   const end = mono() + patienceMs;
   const left = () => tree.filter((p) => processExists(p.pid));
   while (left().length && mono() < end)
     await new Promise((r) => setTimeout(r, 200));
+  // The command itself is certain, also when `ps` does not answer: Node knows whether it ended.
+  child.kill('SIGKILL');
   if (!left().length) return;
   const now = new Map(processes().map((p) => [p.pid, p.start]));
   signalAll(
-    left().filter((p) => (now.get(p.pid) ?? '') === p.start),
+    left().filter((p) => p.start && now.get(p.pid) === p.start),
     'SIGKILL',
   );
 };
@@ -434,7 +439,7 @@ const runCommand = (
     const inside = turn
       ? `${process.pid}:${turn.ticket?.file ?? ''}`
       : undefined;
-    let child: ReturnType<typeof spawn>;
+    let child: ChildProcess;
     const failed = (e: NodeJS.ErrnoException) => {
       // What a shell answers: not found, or found but not a program.
       const missing = e.code === 'ENOENT';
@@ -478,7 +483,7 @@ const runCommand = (
             o,
             `this has run for ${formatDuration(o.job.maxMs)}, its --max${o.kill ? ': stopping it' : '; it goes on'}`,
           );
-          if (o.kill) stopping = stopTree(child.pid);
+          if (o.kill) stopping = stopTree(child);
         })
       : undefined;
     // On a terminal, Ctrl-C and Ctrl-\ go to the whole group: the command has it

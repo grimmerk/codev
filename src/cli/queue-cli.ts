@@ -248,6 +248,7 @@ export const queueJson = (s: QueueState, now: number) => {
       until: h.until,
       leftSeconds: seconds(h.until - now),
     })),
+    warnings: s.warnings,
   };
 };
 
@@ -331,6 +332,7 @@ export const queueText = (s: QueueState, now: number): string => {
         ]),
       ]),
     );
+  if (s.warnings.length) blocks.push(s.warnings.map((w) => `NOTE  ${w}`));
   return (
     blocks.map((b) => b.join('\n')).join('\n\n') ||
     'Nothing runs, nothing waits.'
@@ -390,8 +392,9 @@ const install = (
   let before: string | undefined;
   try {
     before = fs.readFileSync(file, 'utf-8');
-  } catch {
-    // not there yet
+  } catch (e) {
+    // There, but not readable: then it is not from here.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') before = '';
   }
   if (before !== undefined && !before.includes(MARK)) {
     err(

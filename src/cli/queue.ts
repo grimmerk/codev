@@ -73,6 +73,8 @@ export interface Hold {
 export interface Turns {
   /** Class → epoch ms of its last turn. */
   classes: Record<string, number>;
+  /** The same for turns that `first` jobs had. Apart, or a class that keeps sending those would keep its own other jobs waiting. */
+  firsts?: Record<string, number>;
   lastWasFirst?: boolean;
 }
 
@@ -84,6 +86,8 @@ export interface QueueState {
   turns: Turns;
   /** Places in use by a job whose file says nothing (a full disk): each counts as one that runs alone. */
   unknown: number;
+  /** Files that say nothing, one sentence each. */
+  warnings: string[];
 }
 
 // ---------------------------------------------------------------- the rules
@@ -111,9 +115,9 @@ export const inTurn = <
     (a, b) => a.waitsSince - b.waitsSince || (a.id < b.id ? -1 : 1),
   );
   // A clock that was set back must not keep a class away.
-  const served = new Map(
-    Object.entries(turns.classes).map(([c, at]) => [c, Math.min(at, now)]),
-  );
+  const until = (of: Record<string, number> = {}) =>
+    new Map(Object.entries(of).map(([c, at]) => [c, Math.min(at, now)]));
+  const [ordinary, firsts] = [until(turns.classes), until(turns.firsts)];
   let lastWasFirst = Boolean(turns.lastWasFirst);
   let clock = Math.max(now, ...left.map((j) => j.waitsSince));
   const order: T[] = [];
@@ -121,6 +125,7 @@ export const inTurn = <
     const wanted =
       left.some((j) => j.first) &&
       (!lastWasFirst || left.every((j) => j.first));
+    const served = wanted ? firsts : ordinary;
     let best: T | undefined;
     let bestSince = 0;
     const seen = new Set<string>();
@@ -224,6 +229,8 @@ export const openQueueDir = (dir: string, uid: number): void => {
 };
 
 const JOB = '.job';
+/** Only what `newJobId` names is ours to remove: $CODEV_QUEUE_DIR can be any folder. */
+const JOB_FILE = /^\d+-\d+-[0-9a-f]{6}\.job$/;
 const HOLD = '.hold';
 export const placeFile = (dir: string, n: number): string =>
   path.join(dir, `place-${n}`);
@@ -351,14 +358,17 @@ const readHold = (file: string): Hold | null => {
 
 const readTurns = (dir: string): Turns => {
   const t = readJson(turnsFile(dir));
-  const classes = isObject(t) && isObject(t.classes) ? t.classes : {};
-  return {
-    classes: Object.fromEntries(
-      Object.entries(classes).filter(
+  if (!isObject(t)) return { classes: {} };
+  const times = (v: unknown): Record<string, number> =>
+    Object.fromEntries(
+      Object.entries(isObject(v) ? v : {}).filter(
         (e): e is [string, number] => typeof e[1] === 'number',
       ),
-    ),
-    lastWasFirst: isObject(t) && t.lastWasFirst === true,
+    );
+  return {
+    classes: times(t.classes),
+    firsts: times(t.firsts),
+    lastWasFirst: t.lastWasFirst === true,
   };
 };
 
@@ -378,6 +388,7 @@ export const readQueue = (
     holds: [],
     turns: { classes: {} },
     unknown: 0,
+    warnings: [],
   };
   let names: string[];
   try {
@@ -396,12 +407,14 @@ export const readQueue = (
     const file = path.join(dir, name);
     if (name.endsWith(HOLD)) {
       const hold = readHold(file);
-      if (hold && hold.until > now) state.holds.push(hold);
+      if (!hold)
+        state.warnings.push(`${name} cannot be read, so it holds nothing`);
+      else if (hold.until > now) state.holds.push(hold);
       // Not at once: the same name may just now get a new end.
-      else if (hold && hold.until < now - 3600_000) remove(file);
+      else if (hold.until < now - 3600_000) remove(file);
     } else if (/^place-\d+$/.test(name)) {
       if (isLocked(file)) locked++;
-    } else if (name.endsWith(JOB)) {
+    } else if (JOB_FILE.test(name)) {
       const held = isLocked(file);
       let text: string;
       try {
@@ -481,13 +494,16 @@ export const takePlace = (
       place = tryLock(placeFile(dir, n));
     if (place === null) return null;
     if (fd !== undefined) note(fd, { runsSince: now });
-    const day = now - 24 * 3600_000;
-    const recent = Object.entries(state.turns.classes).filter(
-      ([, at]) => at > day,
-    );
+    const { classes, firsts } = state.turns;
+    const recent = (of: Record<string, number>) =>
+      Object.fromEntries(
+        Object.entries(of).filter(([, at]) => at > now - 24 * 3600_000),
+      );
+    const mine = { [me.class]: now };
     try {
       const turns: Turns = {
-        classes: { ...Object.fromEntries(recent), [me.class]: now },
+        classes: { ...recent(classes), ...(me.first ? {} : mine) },
+        firsts: { ...recent(firsts ?? {}), ...(me.first ? mine : {}) },
         lastWasFirst: Boolean(me.first),
       };
       replaceFile(turnsFile(dir), JSON.stringify(turns));
