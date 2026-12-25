@@ -111,7 +111,7 @@ export const coldNote = (lines: readonly PlanLine[]): string | null => {
   const cold = lines.filter((l) => l.ticked && l.coldTokens);
   const sum = cold.reduce((n, l) => n + (l.coldTokens ?? 0), 0);
   if (sum < 100_000) return null;
-  const about = sum >= 999_500 ? `${(sum / 1e6).toFixed(1)}M` : `${Math.round(sum / 10_000) * 10}k`;
+  const about = sum >= 995_000 ? `${(sum / 1e6).toFixed(1)}M` : `${Math.round(sum / 10_000) * 10}k`;
   return `${cold.length} of them ${cold.length === 1 ? 'starts' : 'start'} cold: about ${about} tokens to read again, since the prompt cache is over.`;
 };
 

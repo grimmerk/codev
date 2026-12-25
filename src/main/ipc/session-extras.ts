@@ -15,8 +15,7 @@ import {
   locateSessionTranscript,
   refreshSessionPreview,
 } from '../../claude-session-utility';
-import { readEngine } from '../../cli/read-engine';
-import { coldTokens } from '../../cli/reply-engine';
+import { coldTokensOf } from '../../cli/read-engine';
 import { isLiveTranscript } from '../../cli/session-identity';
 import { deliverReply, previewReply, ReplyTarget } from '../../session-reply';
 import { detectActiveIDEProjects } from '../../vscode-based-ide-utility';
@@ -49,7 +48,7 @@ export const registerSessionExtrasIpc = (): void => {
       const result = await act(t, typeof text === 'string' ? text : '');
       if (channel !== 'preview-reply') return result;
       const loc = locateSessionTranscript(t.sessionId, t.project ?? '', t.accountLabel);
-      const cold = isLiveTranscript(loc) ? coldTokens(readEngine(loc.path), Date.now()) : null;
+      const cold = isLiveTranscript(loc) ? coldTokensOf(loc.path, Date.now()) : null;
       return cold === null ? result : { ...result, coldTokens: cold };
     });
   }

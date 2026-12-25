@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { readEngine } from '../cli/read-engine';
+import { coldTokensOf, readEngine } from '../cli/read-engine';
 import { coldTokens, compactedTo, engineAfter, engineOf } from '../cli/reply-engine';
 import { textOf } from '../switcher/test-elements';
-import { EngineText, shortModel, shortTokens } from './EngineLine';
+import { renderHook } from '../test-utils/render-hook';
+import { EngineText, shortModel, shortTokens, useDrawAgainAt } from './EngineLine';
 
 /** The shape of a real assistant record (Claude Code 2.1.35x), values invented. */
 const record = (over: Record<string, unknown> = {}, message: Record<string, unknown> = {}) => ({
@@ -92,6 +93,28 @@ describe('the prompt cache', () => {
     expect(engineAfter(engine, { compactedTo: 31_000 })?.cacheUntil).toBeUndefined();
   });
 
+  it('after a reply with the short lifetime: nothing is claimed until the hour of one before it is over', () => {
+    const engine = engineOf(reply({}, { ephemeral_5m_input_tokens: 300 }))!;
+    const line = (minutes: number) => textOf(EngineText({ engine, now: AT + minutes * 60_000 })).split(' · ').pop();
+    expect([line(4), line(20), line(61)]).toEqual(['cache until 13:25', '292k context', 'cache cold']);
+    expect(coldTokens(engine, AT + 20 * 60_000)).toBeNull();
+  });
+
+  it('draws again when a time has come, and not before', async () => {
+    vi.useFakeTimers({ now: AT });
+    vi.stubGlobal('window', {});
+    const h = await renderHook(() => useDrawAgainAt(AT + 60_000, AT - 1, undefined, AT + 120_000), undefined);
+    const drawn = h.renders.length;
+    await h.run(() => vi.advanceTimersByTimeAsync(59_000));
+    expect(h.renders.length).toBe(drawn);
+    await h.run(() => vi.advanceTimersByTimeAsync(2000));
+    expect(h.renders.length).toBe(drawn + 1);
+    await h.run(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(h.renders.length).toBe(drawn + 2);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('is read from the end of a transcript', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-')), 's.jsonl');
     const write = (...l: unknown[]) => fs.writeFileSync(file, l.map((x) => JSON.stringify(x)).join('\n') + '\n');
@@ -100,6 +123,11 @@ describe('the prompt cache', () => {
     expect(readEngine(file)?.cacheUntil).toBe(AT + 3_600_000);
     write(said, { type: 'system', subtype: 'compact_boundary', compactMetadata: { postTokens: 31_000 } });
     expect(readEngine(file)).toEqual({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 31_000 });
+    // Another model has a cache of its own.
+    write(said, { type: 'user', message: { role: 'user', content: '<command-name>/model</command-name>' } });
+    expect(readEngine(file)).toEqual({ model: 'claude-opus-5-6', effort: 'xhigh', contextTokens: 292_005 });
+    write(said);
+    expect([coldTokensOf(file, AT), coldTokensOf(file, AT + 61 * 60_000)]).toEqual([null, 292_005]);
     fs.rmSync(path.dirname(file), { recursive: true, force: true });
     expect(readEngine(file)).toBeNull();
   });

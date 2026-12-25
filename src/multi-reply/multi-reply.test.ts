@@ -281,6 +281,7 @@ describe('useMultiReply', () => {
     const at = (coldTokens: number | undefined, ticked = true) => ({ ...planLine({} as never, { ok: true, via: 'x', message: '', coldTokens }), ticked });
     expect(coldNote([at(512_000), at(388_000), at(undefined), at(700_000, false)])).toBe('2 of them start cold: about 900k tokens to read again, since the prompt cache is over.');
     expect(coldNote([at(1_240_000)])).toBe('1 of them starts cold: about 1.2M tokens to read again, since the prompt cache is over.');
+    expect(coldNote([at(996_000)])).toContain('about 1.0M tokens');
     expect(coldNote([at(20_000), at(undefined)])).toBeNull();
   });
 });
