@@ -34,6 +34,11 @@ describe('layoutRoom', () => {
 
   it('nobody else moves when one raises its hand or is stopped', () => {
     const seated = layoutRoom(people(12), 900, 560);
+    for (const n of [0, 1, 2, 4, 6, 9, 12]) {
+      const some = layoutRoom(people(12, 4, (i) => (i < n ? 'hatch' : i === 11 ? 'front' : 'seat')), 900, 560);
+      expect(some.chairs).toEqual(seated.chairs);
+      expect(some.scale).toBe(seated.scale);
+    }
     const up = layoutRoom(people(12, 4, (i) => (i === 3 ? 'front' : 'seat')), 900, 560);
     expect(up.chairs).toEqual(seated.chairs);
     expect(up.places.s3).not.toEqual(up.chairs.s3);

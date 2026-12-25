@@ -297,13 +297,6 @@ export const COMMANDS: CommandDef[] = [
     run: ({ actions }) => actions.showWaiting(),
   },
   {
-    id: 'sessions.room',
-    title: 'The room',
-    description: 'Your running sessions as animals in a workshop: who works, who needs you',
-    keywords: ['office', 'pixel', 'animals', 'overview', 'live', 'characters', 'workshop'],
-    run: ({ actions }) => actions.showRoom(),
-  },
-  {
     id: 'session.details',
     sessionsOnly: true,
     title: 'Show session details',
@@ -508,6 +501,14 @@ export const COMMANDS: CommandDef[] = [
             ? 'Its state could not be read'
             : null,
     run: ({ actions }) => actions.archiveNow(),
+  },
+  // Last: where two commands match a query as well, the older one stays first.
+  {
+    id: 'sessions.room',
+    title: 'The room',
+    description: 'Your running sessions as animals in a workshop: who works, who needs you',
+    keywords: ['workshop', 'office', 'animals', 'pixel'],
+    run: ({ actions }) => actions.showRoom(),
   },
 ];
 

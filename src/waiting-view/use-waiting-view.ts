@@ -42,8 +42,11 @@ export const useWaitingView = (
     scopeKey: string;
     /** While searching nothing is folded: a search that skips the folds says "nothing" of what is there. */
     searching: boolean;
+    /** The pause between two looks, when it is not MIN_GAP_MS. */
+    minGapMs?: number;
   },
 ) => {
+  const gap = facts.minGapMs ?? MIN_GAP_MS;
   const [chip, setChip] = useState(readWaitingSetting);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<WaitingItem[] | null>(null);
@@ -111,7 +114,7 @@ export const useWaitingView = (
       return undefined;
     }
     // Opened again at once, it shows the last answer meanwhile.
-    const wait = Math.max(settle, lastEnd.current + MIN_GAP_MS - Date.now());
+    const wait = Math.max(settle, lastEnd.current + gap - Date.now());
     const timer = setTimeout(scanIfSeen, wait);
     return () => clearTimeout(timer);
   }, [active, facts.changeKey]);
@@ -119,7 +122,7 @@ export const useWaitingView = (
   useEffect(() => {
     if (scanning || !again.current || !active) return undefined;
     again.current = false;
-    const timer = setTimeout(scanIfSeen, MIN_GAP_MS);
+    const timer = setTimeout(scanIfSeen, gap);
     return () => clearTimeout(timer);
   }, [scanning, active]);
 

@@ -1,10 +1,17 @@
 /**
  * What each session does, as a pose, and the words for it. Pure.
  *
- * No rule of its own about sessions: the status is the one the list's dot
- * shows, and what is asked comes from `codev session waiting`, as in "Waiting
- * for you". This file only decides which of the two is newer. A pose must
- * never claim more than is known.
+ * No rule of its own about sessions. Three things are known already, and this
+ * file only decides which of them speaks:
+ *   - the dot, as the list shows it (the status hook, with the answers of the
+ *     pill and the terminal laid over it);
+ *   - Claude Code's own word in the session's registration, which comes first
+ *     for "does a turn run", as in the conversation view (cli/session-turn.ts):
+ *     the hook's `working` is as old as the turn, and says nothing at its end
+ *     when no hook fires;
+ *   - what `codev session waiting` found, as in "Waiting for you".
+ * An answer that is older than the session's last change says nothing. A pose
+ * never claims more than is known.
  */
 import { itemKey, limitHolds, WaitingItem } from '../waiting-view/waiting-view';
 import { limitReset } from '../waiting-view/usage-limit';
@@ -13,11 +20,18 @@ import type { Pose } from './people';
 /** After a turn ended, this long at the mug and the finished sheet; then asleep. */
 export const DONE_MS = 30 * 60 * 1000;
 
+/** A process that has just been started says `idle` too: no turn ended there. Starting took up to 30 s on a busy Mac. */
+const STARTING_MS = 60_000;
+
 export interface PoseFacts {
-  /** The dot's status, after the rule for a closed terminal: `working`, `idle`, `needs-attention`, or none. */
-  status: string | undefined;
-  /** When it last changed, epoch ms; 0 when not known. */
-  statusAt: number;
+  /** The dot: `working`, `idle`, `needs-attention`, or none. */
+  dot: string | undefined;
+  /** When its entry was written, epoch ms; 0 when there is none. */
+  dotAt: number;
+  /** The dot is `idle` only because nothing was heard for long; the entry says `working`. */
+  dotGuessed?: boolean;
+  /** Claude Code's own word, since when, and when it was read. Absent where it is not kept (VS Code, Claude Desktop). */
+  own?: { status: string; at: number; startedAt: number; readAt: number };
   /** What `codev session waiting` found for this session, and when that look began. */
   item?: WaitingItem;
   lookedAt: number;
@@ -47,19 +61,21 @@ export const span = (ms: number): string => {
 };
 
 export const poseOf = (f: PoseFacts, now: number): PoseResult => {
-  const since = f.statusAt;
-  const ago = since > 0 ? span(now - since) : null;
-  // A look that began before the session's last change says nothing about it now.
-  const item = f.item && !f.item.putAway && f.lookedAt >= f.statusAt ? f.item : undefined;
+  // The entry has whole seconds: only a read after that second is newer for certain.
+  const own = f.own && (!f.dotAt || f.own.readAt >= f.dotAt + 1000) ? f.own : undefined;
+  const since = Math.max(f.dotAt, f.own?.at ?? 0);
+  const item = f.item && !f.item.putAway && f.lookedAt >= since ? f.item : undefined;
   const at = item?.since ? Date.parse(item.since) : 0;
   const asked = at > 0 ? span(now - at) : null;
 
-  if (f.status === 'needs-attention') {
-    return { pose: 'hand-up', words: `needs you${ago ? ` for ${ago}` : ''}`, ask: item?.text || 'A permission prompt or a question is open in its terminal', since };
+  if (own?.status === 'busy') return { pose: 'typing', words: f.terminalGone ? 'working; its terminal is closed' : 'working', since };
+  if (f.terminalGone) return { pose: 'reading', words: 'its terminal is closed; the process still runs', since };
+  if (f.dot === 'needs-attention') {
+    return { pose: 'hand-up', words: `needs you${since ? ` for ${span(now - since)}` : ''}`, ask: item?.text || 'A permission prompt or a question is open in its terminal', since };
   }
-  // The status can stay `working` when a turn ends without a word from its
-  // hook (a usage limit does that): then what the transcript ends with is newer.
-  if (f.status === 'working' && !(item && at > f.statusAt)) return { pose: 'typing', words: 'working', since };
+  // Without Claude Code's word the entry can stay `working` after a turn that
+  // ended with no hook (a usage limit): then the end of the transcript is newer.
+  if (!own && f.dot === 'working' && !(item && at > since)) return { pose: 'typing', words: 'working', since };
   if (item) {
     switch (item.kind) {
       case 'prompt':
@@ -79,11 +95,15 @@ export const poseOf = (f: PoseFacts, now: number): PoseResult => {
         break; // A kind this version does not know says nothing.
     }
   }
-  if (f.status === 'idle') {
-    if (ago && now - since < DONE_MS) return { pose: 'done', words: `its turn ended ${ago} ago`, since };
-    return { pose: 'asleep', words: ago ? `idle for ${ago}` : 'idle', since };
+  if (own) {
+    if (own.status === 'waiting') return { pose: 'reading', words: 'a dialog is open in its terminal', since };
+    const idle = now - own.at;
+    if (own.at - own.startedAt <= STARTING_MS) return { pose: 'asleep', words: `idle for ${span(idle)}`, since };
+    return idle < DONE_MS ? { pose: 'done', words: `its turn ended ${span(idle)} ago`, since } : { pose: 'asleep', words: `idle for ${span(idle)}`, since };
   }
-  return { pose: 'reading', words: f.terminalGone ? 'its terminal is closed; the process still runs' : 'running; what it does is not known', since };
+  // Only the entry: its time can be that of CodeV's own scan, so it is not told.
+  if (f.dot === 'idle') return f.dotGuessed ? { pose: 'reading', words: `nothing heard from it for ${span(now - f.dotAt)}`, since } : { pose: 'asleep', words: 'idle', since };
+  return { pose: 'reading', words: 'running; what it does is not known', since };
 };
 
 /** The item of one session: by account and id, or by id when the row does not know its account. */
@@ -94,12 +114,12 @@ export const itemFor = (items: readonly WaitingItem[], sessionId: string, accoun
 
 export const standOf = (pose: Pose): 'front' | 'hatch' | 'seat' => (pose === 'hand-up' ? 'front' : pose === 'stopped' ? 'hatch' : 'seat');
 
-/** The line above the room: how many of each, those that need the user first. */
-export const headline = (poses: readonly Pose[]): string => {
-  const n = (...of: Pose[]) => poses.filter((p) => of.includes(p)).length;
+/** The line above the room: how many of each, those that need the user first. `looked`: it was found out who asks something. */
+export const headline = (poses: readonly Pose[], looked: boolean): string => {
+  const n = (pose: Pose) => poses.filter((p) => p === pose).length;
   const up = n('hand-up');
   const parts = [
-    up > 0 ? `${up} need${up === 1 ? 's' : ''} you` : 'nobody needs you',
+    up > 0 ? `${up} need${up === 1 ? 's' : ''} you` : looked ? 'nobody needs you' : '',
     n('typing') > 0 && `${n('typing')} working`,
     n('stopped') > 0 && `${n('stopped')} at a limit`,
     n('done') > 0 && `${n('done')} just ended`,

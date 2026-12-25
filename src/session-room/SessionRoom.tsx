@@ -3,7 +3,7 @@
  * list. The picture is a canvas (use-room-film.ts); everything that is read or
  * clicked is ordinary HTML above it. Design: docs/session-room-design.md.
  */
-import { CSSProperties, FC, MouseEvent, ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { CSSProperties, FC, MouseEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ACCENT, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
 import { CLOTHS, LOOKS_KEY, LooksStore, readLooks, withLooks } from './looks';
@@ -30,6 +30,10 @@ export interface SessionRoomProps {
   onOpen: (e: MouseEvent, p: RoomPerson, index: number) => void;
   onMenu: (e: MouseEvent, p: RoomPerson) => void;
   onLeave: () => void;
+  /** Once a minute while the window is on screen: who still runs? Nothing tells CodeV that a session was killed. */
+  onMinute: () => void;
+  /** Set while "Reply to several" is on: who was chosen. */
+  chosen?: (p: RoomPerson) => boolean;
   /** The reply box or the details of the selected session, on the user's desk. */
   children?: ReactNode;
 }
@@ -164,8 +168,7 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
     <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', padding: '6px 10px', fontSize: FONT.sm, color: TEXT.secondary, borderBottom: `1px solid ${LINE.default}`, whiteSpace: 'nowrap' }}>
       <span style={{ color: TEXT.primary, fontWeight: 600 }}>The room</span>
       <span data-room-headline style={{ overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: width < 560 ? 1 : 0 }}>
-        {people.length ? headline(people.map((p) => p.is.pose)) : 'no session is running'}
-        {!lookedAt && !error && people.length > 0 && ' · looking who asks…'}
+        {people.length ? [headline(people.map((p) => p.is.pose), lookedAt > 0 && !error), !lookedAt && !error && 'looking who asks…'].filter(Boolean).join(' · ') : 'no session is running'}
       </span>
       {trouble && (
         <span data-tip={[error, ...warnings].filter(Boolean).join('\n')} style={{ color: STATE.warn.text, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -197,12 +200,20 @@ const Header: FC<Pick<SessionRoomProps, 'people' | 'lookedAt' | 'error' | 'warni
 };
 
 export const SessionRoom: FC<SessionRoomProps> = (props) => {
-  const { people, indexOf, selectedKey, pickedKey, onHover, onOpen, onMenu, children } = props;
+  const { people, indexOf, selectedKey, pickedKey, lookedAt, error, onHover, onOpen, onMenu, onMinute, chosen, children } = props;
   const { ref, size } = useSize();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { front, seen } = useAttention();
   const minute = useMinute(seen);
   const [hovered, setHovered] = useState<string | null>(null);
+  const firstMinute = useRef(minute);
+  useEffect(() => {
+    if (minute !== firstMinute.current) onMinute();
+  }, [minute]);
+  // The keys chose: a pointer that still rests on an animal does not speak any more.
+  useEffect(() => {
+    if (pickedKey) setHovered(null);
+  }, [pickedKey]);
 
   // Who is which animal, and who sits where: worked out from the last commit's
   // answer in every render, and kept once this render is on screen.
@@ -242,20 +253,23 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
       // As far as the plant can grow: another day alone is no new picture.
       days: Object.fromEntries(people.filter((p) => daysOf(p) > 0).map((p) => [p.key, daysOf(p) >= 7 ? 7 : daysOf(p) >= 3 ? 3 : 1])),
       hatchClosed: people.some((p) => p.is.pose === 'stopped'),
-      quiet: !people.some((p) => p.is.pose === 'hand-up'),
+      // Only when it was found out: the cat says that nobody asks.
+      quiet: lookedAt > 0 && !error && !people.some((p) => p.is.pose === 'hand-up'),
     },
     minute,
     front,
   );
 
   const shown = byKey.get(hovered ?? '') ?? byKey.get(pickedKey ?? '');
-  const marked = shown ?? byKey.get(selectedKey ?? '');
+  // The mark is on the one ↩ opens, whatever the pointer is on.
+  const marked = byKey.get(selectedKey ?? '');
   const pointer = (p: RoomPerson) => ({
     onMouseDown: (e: MouseEvent) => e.preventDefault(), // the search box keeps the keys
     onClick: (e: MouseEvent) => onOpen(e, p, indexOf(p)),
     onContextMenu: (e: MouseEvent) => onMenu(e, p),
     onMouseEnter: () => setHovered(p.key),
     onMouseMove: (e: MouseEvent) => {
+      if (e.movementX || e.movementY) setHovered(p.key);
       if (indexOf(p) >= 0) onHover(e, indexOf(p));
     },
     onMouseLeave: () => setHovered((h) => (h === p.key ? null : h)),
@@ -329,6 +343,16 @@ export const SessionRoom: FC<SessionRoomProps> = (props) => {
                 {...pointer(p)}
                 style={{ ...boxOf(p, plan.places[p.key], plan), background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
               />
+            ))}
+          {chosen &&
+            people.filter(chosen).map((p) => (
+              <span
+                key={p.key}
+                data-room-chosen
+                style={{ position: 'absolute', left: (plan.places[p.key].x - 9) * k - 6, top: (plan.places[p.key].y - 20) * k, width: 14, height: 14, lineHeight: '14px', textAlign: 'center', background: ACCENT.base, color: TEXT.onAccent, fontSize: FONT.xs, pointerEvents: 'none' }}
+              >
+                ✓
+              </span>
             ))}
           {marked && (
               <span

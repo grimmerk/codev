@@ -65,9 +65,9 @@ import { useMultiReply } from './multi-reply/use-multi-reply';
 import { useWaitingView, WaitingApi, waitingEmptyMessage } from './waiting-view/use-waiting-view';
 import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-view';
 import { WaitingHeader } from './waiting-view/WaitingHeader';
-import { personKey, roomPeople } from './session-room/room-people';
+import { onlyRunning, personKey, roomPeople, stoppedButAsking } from './session-room/room-people';
 import { SessionRoom } from './session-room/SessionRoom';
-import { lookKey, useSessionRoom } from './session-room/use-session-room';
+import { stopsOf, useRegistered, useSessionRoom } from './session-room/use-session-room';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
 import { QuickReply } from './reply-sender-ui';
@@ -349,7 +349,8 @@ function SwitcherApp() {
     archivedSessions,
     applyEnrichment,
   } = useSessionEnrichment();
-  useLiveNames({ active: mode === 'sessions', applyEnrichment });
+  const registered = useRegistered();
+  useLiveNames({ active: mode === 'sessions', applyEnrichment, onRead: registered.onRead });
   const [terminalApps, setTerminalApps] = useState<Record<string, string>>({});
   const {
     sessionStatuses,
@@ -731,9 +732,11 @@ function SwitcherApp() {
   // its own as well, over the rows of the live scope.
   const room = useSessionRoom(waitingApi, {
     onSessionsTab: mode === 'sessions',
-    changeKey: `${loopsAsked}|${lookKey(sessionStatuses, statusEntries)}`,
-    otherScopes: [pinnedOnly && 'pinned', viewingListId && 'saved list', listsExpanded && 'lists', waitingView.active && 'waiting'].filter(Boolean),
+    changeKey: String(loopsAsked),
+    stops: stopsOf(sessionStatuses, statusEntries, registered.last.current.names),
+    otherScopes: [`pinned ${pinnedOnly}`, `lists ${listsExpanded}`, viewingListId && 'saved list', waitingView.active && 'waiting'].filter(Boolean),
   });
+  registered.wanted.current = room.active;
   const switchRoom = (open: boolean) => () => {
     if (open) {
       // The scopes above the live one would hide it.
@@ -797,27 +800,29 @@ function SwitcherApp() {
     titles: { ...customTitles, ...Object.fromEntries(codexCounted.map((s) => [s.sessionId, (s.__codex as CodexRowData).title])) },
     statuses: { ...sessionStatuses, ...codexStatusRef.current },
     entries: statusEntries,
+    registered: registered.last.current.names,
+    registeredAt: registered.last.current.at,
     liveBySession,
     terminalGone: terminalGoneIds(),
     items: room.items,
     lookedAt: room.lookedAt,
   };
   /** The rows of everything that runs, whatever is searched for. */
-  const runningRows = room.active
-    ? mergeCodexRows(mergeSessionsById(allSessions, extraScopeSessions), codexCounted).filter(
-        (s) => s.isActive || s.sessionId in liveBySession || s.sessionId in activeStateRef.current,
-      )
-    : [];
+  const loadedRows = room.active ? mergeSessionsById(allSessions, extraScopeSessions) : [];
+  const askingRows = room.active ? stoppedButAsking(room.items, loadedRows, liveBySession) : [];
+  // Without a report (not read yet) the rows' own word counts.
+  const running = (rows: ListViewSession[]) => (room.active && liveReport ? onlyRunning(rows, liveBySession) : rows);
+  const runningRows = mergeCodexRows(running(loadedRows), codexCounted).filter((s) => s.isActive || s.sessionId in liveBySession);
   // ↑ ↓ go to those with a raised hand first, also when they ask in plain text.
   const raisedHands = new Set(
-    roomPeople(runningRows, roomFacts, Date.now()).filter((p) => p.is.pose === 'hand-up').map((p) => p.row.sessionId),
+    roomPeople([...runningRows, ...askingRows], roomFacts, Date.now()).filter((p) => p.is.pose === 'hand-up').map((p) => p.row.sessionId),
   );
   // Which rows appear, in which group, in which order — one pure function so
   // the browse-state matrix (search x scopes x grouped) is testable without
   // running the app. See src/session-list-view.ts.
   const listArgs: BuildListViewArgs = {
     sessions: mergeCodexRows(
-      scopedSessions,
+      running(scopedSessions),
       codexRows,
       isSearchingSessions
         ? {
@@ -831,7 +836,7 @@ function SwitcherApp() {
     extraPinnedSessions,
     pins: sessionMarks.pins,
     hidden: sessionMarks.hidden,
-    activePids: activeStateRef.current,
+    activePids: room.active && liveReport ? {} : activeStateRef.current,
     hasCustomTitle: (id: string) => !!rowTitles[id],
     hasPrLink: (id: string) => !!prLinks[id],
     isSearching: isSearchingSessions,
@@ -842,7 +847,7 @@ function SwitcherApp() {
     liveOnly: liveOnly || room.active,
     isWaiting: (id: string) => isWaitingId(id) || raisedHands.has(id),
     liveBySession,
-    liveOrphans,
+    liveOrphans: [...liveOrphans, ...askingRows],
     collapsedPinGroups,
     viewingList: waitingShown || room.active ? null : viewingList,
     waitingRows: waitingShown,
@@ -1127,9 +1132,11 @@ function SwitcherApp() {
     if (room.active) switchRoom(false)();
     if (!room.active || !liveOnly) toggleLiveOnly();
   };
+  // Who runs: asked again after a look, and when a session was registered or signed off.
+  const registeredWho = room.active ? Object.keys(registered.last.current.names).sort().join(' ') : '';
   useEffect(() => {
-    if (room.beat) refreshLiveReport();
-  }, [room.beat]);
+    if (room.active) refreshLiveReport();
+  }, [room.active, room.lookedAt, registeredWho]);
 
   const {
     openList,
@@ -1437,7 +1444,7 @@ function SwitcherApp() {
     sessionMarks,
     expiredSessions,
     backgroundPidOf,
-    liveOnlyActive,
+    liveOnlyActive: liveOnlyActive && !room.active,
     pinnedOnlyActive,
     isSearchingSessions,
     listViewActive,
@@ -1532,13 +1539,12 @@ function SwitcherApp() {
       : displayedSessions;
   const roomKeyAt = (index: number) => (displayedSessions[index] ? personKey(displayedSessions[index]) : null);
   const roomIndexes = new Map(room.active ? displayedSessions.map((s, i) => [personKey(s), i] as const) : []);
-  // What the list opens under a row: its reply box, its details.
-  const roomRow = !room.active
-    ? undefined
-    : displayedSessions.find((s) => quickReply?.rowKey === sessionRowKey(s)) ?? displayedSessions[selectedSessionIndex];
-  const roomDetails = roomRow ? identityUi.inlineFor(identityTargetOf(roomRow, customTitles, expiredSessions, liveBySession)) : null;
+  // What the list opens under a row, whichever row it was: its details, its reply box.
+  const roomDetails = !room.active
+    ? null
+    : displayedSessions.map((s) => identityUi.inlineFor(identityTargetOf(s, customTitles, expiredSessions, liveBySession))).find(Boolean) ?? null;
   const roomReply =
-    roomRow && quickReply && quickReply.rowKey === sessionRowKey(roomRow) && (quickReplyShownRef.current = true) ? (
+    room.active && quickReply && displayedSessions.some((s) => sessionRowKey(s) === quickReply.rowKey) && (quickReplyShownRef.current = true) ? (
       <QuickReply
         target={{ ...quickReply, title: quickReply.fallbackTitle }}
         onClose={() => {
@@ -1779,12 +1785,17 @@ function SwitcherApp() {
               onOpen={(e, p, index) => {
                 // As a click on its row (SessionRow).
                 if (e.metaKey) openSessionRowModified(p.row, 'click');
-                else if (selectRowForPanel && e.detail < 2 && index >= 0) selectRowForPanel(index);
+                else if (selectRowForPanel && e.detail < 2) {
+                  if (index >= 0) selectRowForPanel(index);
+                  else flashBanner('The search leaves that session out — clear it to select it');
+                }
                 else if (multiReplyRows) multiReplyRows.toggle(p.row);
                 else openSessionRowByClick(p.row);
               }}
               onMenu={(e, p) => identityUi.openMenu(e, identityTargetOf(p.row, customTitles, expiredSessions, liveBySession))}
               onLeave={switchRoom(false)}
+              onMinute={refreshLiveReport}
+              chosen={multiReplyRows ? (p) => multiReplyRows.has(p.row) : undefined}
             >
               {roomOnDesk}
             </SessionRoom>

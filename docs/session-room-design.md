@@ -50,7 +50,7 @@ It is the **live scope drawn differently**: the same rows (`buildSessionListView
 
 ## 3. Who asks something
 
-The room uses the hook of "Waiting for you" (`use-waiting-view.ts`) in an instance of its own: `codev session waiting` in a separate process, at least 10 seconds apart, only while the room is open in a window on screen.
+The room uses the hook of "Waiting for you" (`use-waiting-view.ts`) in an instance of its own: `codev session waiting` in a separate process, at least 20 seconds apart, only while the room is open in a window on screen. One look took 1.0 to 1.5 seconds of processor time on the author's sessions, more than the animals need in half a minute; so the pause is twice that of the list.
 
 It looks less often than that view does. Its trigger leaves out sessions that are at work (`lookKey`): a turn that begins asks nothing yet. A session that ends its turn, or stops at a prompt, starts one look.
 

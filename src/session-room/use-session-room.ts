@@ -5,6 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import type { SessionNames } from '../live-names';
 import { useWaitingView, WaitingApi } from '../waiting-view/use-waiting-view';
 
 export const ROOM_SETTING_KEY = 'codev-session-room';
@@ -19,24 +20,65 @@ export const readRoomSetting = (): boolean => {
   }
 };
 
-/** Whether the person went to another scope: one is on now that was not before. Leaving one is no such thing. */
-export const wentElsewhere = (before: readonly string[], now: readonly string[]): boolean => now.some((s) => !before.includes(s));
+/** Something is there that was not there before. What has gone does not count. */
+export const hasNew = (before: readonly string[], now: readonly string[]): boolean => now.some((s) => !before.includes(s));
 
 /**
- * What a new look depends on. A turn that begins asks nothing yet; one that
- * ends may. So the sessions at work are left out: with many of them, each
- * change of each would start a look.
+ * The sessions in which no turn runs, each with the time it stopped. A new
+ * one here is worth a look: it may ask something, or stand at a limit. A
+ * session that begins to work only leaves the list, and starts none.
  */
-export const lookKey = (statuses: Record<string, string>, entries: Record<string, { timestamp?: number } | undefined>): string =>
-  Object.keys(statuses)
-    .filter((id) => statuses[id] !== 'working')
+export const stopsOf = (
+  statuses: Record<string, string>,
+  entries: Record<string, { timestamp?: number } | undefined>,
+  registered: SessionNames,
+): string[] => [
+  ...Object.entries(registered).flatMap(([id, r]) => (r.status && r.status !== 'busy' ? [`${id} ${r.status} ${r.statusAt}`] : [])),
+  // One source for each session, or every stop would count twice.
+  ...Object.entries(statuses).flatMap(([id, dot]) => (dot !== 'working' && !registered[id]?.status ? [`${id} ${dot} ${entries[id]?.timestamp ?? 0}`] : [])),
+];
+
+/** Who runs, and what each says about itself: when this is the same, nobody in the room has changed. */
+const wordsOf = (names: SessionNames): string =>
+  Object.keys(names)
     .sort()
-    .map((id) => `${id}:${statuses[id]}:${entries[id]?.timestamp ?? 0}`)
+    .map((id) => `${id} ${names[id].startedAt} ${names[id].status ?? ''} ${names[id].statusAt ?? ''}`)
     .join('|');
+
+/**
+ * The registrations as `useLiveNames` reads them every few seconds anyway.
+ * Kept in a ref: only an open room draws again when one of them changed.
+ */
+export const useRegistered = () => {
+  const last = useRef<{ names: SessionNames; at: number; words: string }>({ names: {}, at: 0, words: '' });
+  const wanted = useRef(false);
+  const [, setChanges] = useState(0);
+  return {
+    last,
+    wanted,
+    onRead: (names: SessionNames, begun: number) => {
+      const words = wordsOf(names);
+      const changed = words !== last.current.words;
+      last.current = { names, at: begun, words };
+      if (changed && wanted.current) setChanges((n) => n + 1);
+    },
+  };
+};
+
+/** A look costs a second of processor time or more. The room stays open for long, so it looks half as often as the list. */
+export const ROOM_GAP_MS = 20_000;
 
 export const useSessionRoom = (
   api: WaitingApi,
-  facts: { onSessionsTab: boolean; changeKey: string; otherScopes: readonly string[] },
+  facts: {
+    onSessionsTab: boolean;
+    /** Changes when the window comes back. */
+    changeKey: string;
+    /** stopsOf(). */
+    stops: readonly string[];
+    /** The scopes, on or off: a change of one leads out of the room. */
+    otherScopes: readonly string[];
+  },
 ) => {
   const [chip, setChip] = useState(readRoomSetting);
   const [open, setOpen] = useState(false);
@@ -45,33 +87,27 @@ export const useSessionRoom = (
     window.addEventListener(ROOM_SETTING_EVENT, onChange);
     return () => window.removeEventListener(ROOM_SETTING_EVENT, onChange);
   }, []);
-  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: facts.changeKey, scopeKey: 'room', searching: true });
+  const active = open && facts.onSessionsTab;
+  const [stopped, setStopped] = useState(0);
+  const stops = useRef(facts.stops);
+  useEffect(() => {
+    if (active && hasNew(stops.current, facts.stops)) setStopped((n) => n + 1);
+    stops.current = facts.stops;
+  }, [facts.stops.join('|')]);
+  const asks = useWaitingView(api, { onSessionsTab: facts.onSessionsTab, changeKey: `${facts.changeKey} ${stopped}`, scopeKey: 'room', searching: true, minGapMs: ROOM_GAP_MS });
   useEffect(() => {
     if (open) asks.show();
     else asks.leave();
   }, [open]);
-  // Who runs at all: nothing tells CodeV that a session began or ended, so
-  // the room asks when something else changed, and once a minute.
-  const [minute, setMinute] = useState(0);
-  const active = open && facts.onSessionsTab;
-  useEffect(() => {
-    if (!active) return undefined;
-    const timer = setInterval(() => {
-      if (!document.hidden) setMinute((n) => n + 1);
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [active]);
   const scopes = useRef(facts.otherScopes);
   // Layout: no frame with the other list's rows as animals.
   useLayoutEffect(() => {
-    if (wentElsewhere(scopes.current, facts.otherScopes)) setOpen(false);
+    if (hasNew(scopes.current, facts.otherScopes)) setOpen(false);
     scopes.current = facts.otherScopes;
   }, [facts.otherScopes.join('|')]);
   return {
     showChip: chip || open,
     active,
-    /** Changes when the running sessions should be counted again. */
-    beat: active ? `${minute} ${asks.lookedAt}` : '',
     /** What the sessions ask, as of `lookedAt` (0: not looked yet). */
     items: asks.items ?? [],
     lookedAt: asks.lookedAt,

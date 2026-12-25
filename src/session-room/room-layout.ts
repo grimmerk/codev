@@ -120,8 +120,9 @@ const planAt = (people: readonly LayoutPerson[], cssW: number, cssH: number, sca
   const standing = (at: Stand) => people.filter((p) => p.stand === at).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
   const atHatch = standing('hatch');
   const atFront = standing('front');
-  // At most two fifths of the wall, closer together when they are many.
-  const hatchW = Math.min(Math.floor(inner * 0.42), Math.max(HATCH_W + 4, atHatch.length * 17 + 6));
+  // The same width whether anybody stands there or not, or the tables would
+  // move whenever one is stopped. Many stand closer together.
+  const hatchW = Math.max(HATCH_W + 10, Math.min(96, Math.floor(inner * 0.2)));
   const rows = rowsOf(people, inner, inner - hatchW - 6, whole);
   const bubble = Math.ceil(BUBBLE_CSS / scale);
   const frontH = bubble + FRONT_BODY + DESK_H;
@@ -155,9 +156,10 @@ const planAt = (people: readonly LayoutPerson[], cssW: number, cssH: number, sca
     return (i: number) => Math.round(start + i * step);
   };
   const hatchX = line(atHatch.length, w - SIDE - hatchW + 10, w - SIDE - 10, 17);
-  // Two ranks: with one line of heads the second session of three is hidden.
+  // Up to three ranks: in one line of heads the second of three is hidden.
+  const ranks = atHatch.length > 6 ? 3 : 2;
   atHatch.forEach((p, i) => {
-    places[p.key] = { x: hatchX(i), y: WALL_H + 9 + (i % 2) * 5 };
+    places[p.key] = { x: hatchX(i), y: WALL_H + 9 + (i % ranks) * 5 };
   });
   const slot = inner / Math.max(1, atFront.length);
   const frontX = line(atFront.length, SIDE + slot / 2, w - SIDE - slot / 2, 84);

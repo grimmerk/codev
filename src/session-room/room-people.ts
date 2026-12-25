@@ -1,7 +1,8 @@
 /** The rows of running sessions as the people of the room. Pure. */
 import type { CodexRowData } from '../codex-rows';
+import type { SessionNames } from '../live-names';
 import type { ListViewSession, LiveRowInfo } from '../session-list-view';
-import type { WaitingItem } from '../waiting-view/waiting-view';
+import { WaitingItem, waitingRows } from '../waiting-view/waiting-view';
 import { animalOf, CLOTHS, LooksStore } from './looks';
 import type { Look } from './people';
 import { hex } from './pixels';
@@ -24,18 +25,21 @@ export interface RoomPerson {
 
 export interface PeopleFacts {
   titles: Record<string, string>;
-  /** The dots' statuses, by session id. */
+  /** The dots, by session id. */
   statuses: Record<string, string>;
   /** The entries they come from: `timestamp` in unix seconds. */
   entries: Record<string, { status?: string; timestamp?: number } | undefined>;
+  /** Claude Code's own word (live-names.ts), and when it was read. */
+  registered: SessionNames;
+  registeredAt: number;
   liveBySession: Record<string, LiveRowInfo>;
   terminalGone: ReadonlySet<string>;
   items: readonly WaitingItem[];
   lookedAt: number;
 }
 
-export const personKey = (s: ListViewSession): string =>
-  s.__live && (s.__liveExtra || s.__liveOrphan) ? `live:${s.__live.pid}` : s.sessionId;
+/** A row that stands for one process is that process; any other is its session. */
+export const personKey = (s: ListViewSession): string => (s.__live ? `live:${s.__live.pid}` : s.sessionId);
 
 export const accountOf = (s: ListViewSession): string => {
   const codex = s.__codex as CodexRowData | undefined;
@@ -43,16 +47,27 @@ export const accountOf = (s: ListViewSession): string => {
 };
 
 const poseOfRow = (s: ListViewSession, f: PeopleFacts, now: number): PoseResult => {
-  const codex = s.__codex as CodexRowData | undefined;
   // The status belongs to a session. Of a second process of the same one it says nothing.
   if (s.__liveExtra) return { pose: 'reading', words: 'another process of a session that is here already', since: 0 };
-  const gone = f.terminalGone.has(s.sessionId);
-  const status = f.statuses[s.sessionId];
+  const dot = f.statuses[s.sessionId];
+  const codex = s.__codex as CodexRowData | undefined;
+  if (codex) {
+    // Codex's own daemon says it, with the time of the thread's last change.
+    const own = dot === 'idle' ? { status: 'idle', at: codex.lastActivityMs, startedAt: 0, readAt: Infinity } : undefined;
+    return poseOf({ dot, dotAt: codex.lastActivityMs, own, lookedAt: f.lookedAt, terminalGone: false }, now);
+  }
   const entry = f.entries[s.sessionId];
-  // `working` with nothing heard for ten minutes is shown as idle: since when, nobody knows.
-  const statusAt = codex ? codex.lastActivityMs : entry && (entry.status ?? '') === status ? (entry.timestamp ?? 0) * 1000 : 0;
+  const reg = f.registered[s.sessionId];
   return poseOf(
-    { status: gone ? undefined : status, statusAt, item: codex ? undefined : itemFor(f.items, s.sessionId, s.accountLabel), lookedAt: f.lookedAt, terminalGone: gone },
+    {
+      dot,
+      dotAt: (entry?.timestamp ?? 0) * 1000,
+      dotGuessed: dot === 'idle' && entry?.status === 'working',
+      own: reg?.status ? { status: reg.status, at: reg.statusAt ?? 0, startedAt: reg.startedAt, readAt: f.registeredAt } : undefined,
+      item: itemFor(f.items, s.sessionId, s.accountLabel),
+      lookedAt: f.lookedAt,
+      terminalGone: f.terminalGone.has(s.sessionId),
+    },
     now,
   );
 };
@@ -93,3 +108,27 @@ export const lookOf = (p: RoomPerson, looks: LooksStore): Look => ({
   cloth: hex(CLOTHS[looks.accounts[p.account] ?? 0]),
   dungarees: p.codex,
 });
+
+/**
+ * The rows with only what runs now marked as running. The list keeps a row
+ * lit until it is read again; the live report is newer, and in the room a
+ * session that has ended must go.
+ */
+export const onlyRunning = (rows: readonly ListViewSession[], liveBySession: Record<string, LiveRowInfo>): ListViewSession[] =>
+  rows.map((s) => (s.isActive && !s.__codex && !(s.sessionId in liveBySession) ? { ...s, isActive: false, activePid: undefined } : s));
+
+/**
+ * Background sessions that wait for an answer although Claude Code has stopped
+ * their process: they need the user as much as the others, so they are in the
+ * room too. A reply starts them again.
+ */
+export const stoppedButAsking = (
+  items: readonly WaitingItem[],
+  loaded: readonly ListViewSession[],
+  liveBySession: Record<string, LiveRowInfo>,
+): ListViewSession[] =>
+  waitingRows(
+    items.filter((i) => !i.putAway && i.session.live === false && i.session.background && !(i.session.sessionId in liveBySession)),
+    loaded,
+    () => ({ isActive: false, activePid: undefined }),
+  ).map(({ __waiting: _asked, ...s }) => s as ListViewSession);

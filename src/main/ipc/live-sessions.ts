@@ -15,6 +15,7 @@ import {
 } from '../../claude-session-utility';
 import { getScannableAccounts } from '../../accounts';
 import { readAllRegistrations } from '../../cli/session-self';
+import { speaks } from '../../cli/session-turn';
 import { registeredNames } from '../../live-names';
 import { collectLiveSessions } from '../../live-sessions';
 import {
@@ -91,7 +92,8 @@ export const registerLiveSessionsIpc = (deps: LiveSessionsIpcDeps): void => {
   // What each session is called now, for a /rename while the list is on screen.
   ipcMain.handle('get-session-names', () => {
     try {
-      return registeredNames(readAllRegistrations(getScannableAccounts()));
+      // With the status only where the "Working" line believes it too.
+      return registeredNames(readAllRegistrations(getScannableAccounts()).map((r) => (speaks(r) ? r : { ...r, status: '' })));
     } catch (err) {
       console.error('[live-sessions] names failed:', err);
       return {};
