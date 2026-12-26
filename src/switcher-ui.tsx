@@ -16,6 +16,7 @@ import {
   isClaudeRow,
   ListViewSession,
   mergeSessionsById,
+  searchesEverySession,
 } from './session-list-view';
 import {
   hasFullText,
@@ -433,6 +434,8 @@ function SwitcherApp() {
     liveOnly,
     setLiveOnly,
     liveOnlyRef,
+    liveFromSetting,
+    setLiveFromSetting,
     liveStats,
     setLiveStats,
     liveReport,
@@ -799,10 +802,12 @@ function SwitcherApp() {
     (liveOnly || room.active) && !viewingList && !isSearchingSessions
       ? mergeSessionsById(sessions, extraScopeSessions)
       : sessions;
+  // A search that looks at every session shows no figures: nothing to measure for it.
+  const lookingPastLive = searchesEverySession({ liveOnly, liveFromSetting, isSearching: isSearchingSessions });
   // `stats` in the live scope (src/session-load): what each session uses, with all it started.
   const sessionLoad = useSessionLoad(
     () => window.electronAPI.sessionLoad(),
-    mode === 'sessions' && liveOnly && liveStats && !viewingListId && !waitingView.active && !awayView.active && !room.active,
+    mode === 'sessions' && liveOnly && !lookingPastLive && liveStats && !viewingListId && !waitingView.active && !awayView.active && !room.active,
     () => paletteOpenRef.current || !!identityUi.conversationRef.current,
   );
   // A search has its own order: its first row is the best match, and Enter opens it.
@@ -919,6 +924,9 @@ function SwitcherApp() {
     minorsExpanded,
     activeDetectionReady,
     liveOnly: liveOnly || room.active,
+    // The room is a scope of its own: a search in it stays in it.
+    liveFromSetting: liveFromSetting && !room.active,
+    searchOrdered: sortByMatch || isFullTextSearch,
     isWaiting: (id: string) => isWaitingId(id) || raisedHands.has(id),
     liveBySession,
     liveOrphans: room.active ? [...liveOrphans, ...askingRows] : liveOrphans,
@@ -940,6 +948,7 @@ function SwitcherApp() {
     hiddenMinorCount,
     pinnedOnlyActive,
     liveOnlyActive,
+    searchesAll,
     listViewActive,
     canGroupPins,
     projectGroups,
@@ -986,7 +995,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, searchesAll, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
     suppressHoverSelection,
     stepOnRef: steppedOnRef,
   });
@@ -1009,7 +1018,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, searchesAll, pinnedOnly, viewingListId, waitingView.active, awayView.active, room.active]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
@@ -1260,6 +1269,8 @@ function SwitcherApp() {
       liveOnly,
       liveOnlyRef,
       setLiveOnly,
+      setLiveFromSetting,
+      searchesAll,
       setViewingListId,
       resetSelection,
       viewingListId,
@@ -1927,6 +1938,7 @@ function SwitcherApp() {
                 if (!loadOrder || !groupByProject) toggleGroupByProject();
               }}
               liveOnlyActive={liveOnlyActive && !room.active}
+              searchesAll={searchesAll}
               liveReport={liveReport}
               memorySummary={memorySummary}
               staleCount={staleCount}

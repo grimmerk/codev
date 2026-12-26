@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildSessionListView } from '../session-list-view';
 import type { ListViewSession } from '../session-list-view';
 import type { SessionList } from '../session-lists';
 import { SESSIONS_OPEN_SCOPE_EVENT } from '../sessions-open-scope';
@@ -91,7 +92,7 @@ const outer = {
 const modeRef = { current: 'sessions' as SwitcherMode };
 
 /** The hooks wired as SwitcherApp wires them. */
-const useLists = (p: { mode: SwitcherMode; rows: ListViewSession[] }) => {
+const useLists = (p: { mode: SwitcherMode; rows: ListViewSession[]; searching?: boolean }) => {
   const live = useLiveScopeState();
   const lists = useSessionListsState();
   const viewingList =
@@ -106,7 +107,25 @@ const useLists = (p: { mode: SwitcherMode; rows: ListViewSession[] }) => {
     isRunning: (s, ids) => ids.has(s.sessionId),
     expiredSessions: outer.expired,
   });
-  const scope = useLiveScope({ ...live, ...lists, ...outer, ...p, modeRef });
+  const { searchesAll, liveOnlyActive } = buildSessionListView({
+    sessions: p.rows,
+    allSessions: p.rows,
+    extraPinnedSessions: [],
+    pins: {},
+    hidden: [],
+    activePids: {},
+    hasCustomTitle: () => false,
+    hasPrLink: () => false,
+    isSearching: !!p.searching,
+    pinnedOnly: false,
+    pinnedCollapsed: false,
+    minorsExpanded: false,
+    activeDetectionReady: true,
+    liveOnly: live.liveOnly,
+    liveFromSetting: live.liveFromSetting,
+    viewingList,
+  });
+  const scope = useLiveScope({ ...live, ...lists, ...outer, ...p, searchesAll, modeRef });
   const actions = useSessionLists({
     ...live,
     ...lists,
@@ -120,7 +139,7 @@ const useLists = (p: { mode: SwitcherMode; rows: ListViewSession[] }) => {
     assistantResponses: outer.empty,
   });
   useSessionListsSync({ ...live, ...lists, ...outer, viewingList });
-  return { ...live, ...lists, ...scope, ...actions, ...checklist };
+  return { ...live, ...lists, ...scope, ...actions, ...checklist, searchesAll, liveOnlyActive };
 };
 const mounted: { unmount: () => Promise<void> }[] = [];
 const mount = async (rows: ListViewSession[] = []) => {
@@ -226,6 +245,50 @@ describe('useLiveScope', () => {
     expect(h.current.liveOnly).toBe(false);
     await h.run(() => opened(null));
     expect(h.current.liveOnly).toBe(true);
+  });
+
+  describe('a search', () => {
+    const search = (searching: boolean) => ({ mode: 'sessions' as const, rows: [], searching });
+    const both = (h: Awaited<ReturnType<typeof mount>>) => [h.current.searchesAll, h.current.liveOnlyActive];
+
+    it('looks at every session while the setting keeps the list to the running ones', async () => {
+      const h = await mount();
+      await h.run(() => choose('live'));
+      expect(both(h)).toEqual([false, true]);
+      await h.rerender(search(true));
+      expect(both(h)).toEqual([true, false]);
+      await h.rerender(search(false));
+      expect(both(h)).toEqual([false, true]);
+    });
+
+    it('stays among the running ones after a click on the chip', async () => {
+      const h = await mount();
+      await h.run(() => h.current.toggleLiveOnly());
+      await h.rerender(search(true));
+      expect(both(h)).toEqual([false, true]);
+    });
+
+    it('a click on the chip in the middle of it narrows it, until the next open', async () => {
+      const h = await mount();
+      await h.run(() => choose('live'));
+      await h.rerender(search(true));
+      await h.run(() => h.current.toggleLiveOnly());
+      expect(both(h)).toEqual([false, true]);
+      // The chip is on now, so the next click is the way out.
+      await h.run(() => h.current.toggleLiveOnly());
+      expect(both(h)).toEqual([false, false]);
+      await h.run(() => h.current.toggleLiveOnly());
+      await h.run(() => opened(null));
+      expect(both(h)).toEqual([true, false]);
+    });
+
+    it('an open with the setting All leaves the chip’s scope the chip’s', async () => {
+      const h = await mount();
+      await h.run(() => h.current.toggleLiveOnly());
+      await h.run(() => opened(null));
+      await h.rerender(search(true));
+      expect(both(h)).toEqual([false, true]);
+    });
   });
 
   it('leaving a list goes back to the running sessions, or to all of them', async () => {

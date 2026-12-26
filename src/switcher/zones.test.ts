@@ -222,6 +222,7 @@ describe('SessionScopeChips', () => {
       groupByProject: false,
       toggleGroupByProject: vi.fn(),
       liveOnlyActive: false,
+      searchesAll: false,
       liveReport: null as any,
       memorySummary: '',
       staleCount: 0,
@@ -272,6 +273,16 @@ describe('SessionScopeChips', () => {
     expect(chip.props['aria-pressed']).toBe(true);
     chip.props.onClick();
     expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('the live chip says when a search looks past the running sessions', () => {
+    const chip = (over: Parameters<typeof setup>[0]) =>
+      theElement(setup({ isSearchingSessions: true, ...over }).tree, (e) => /live/.test(textOf(e.props.children)) && !!e.props['data-tip']);
+    const past = chip({ searchesAll: true }).props;
+    expect(past['aria-pressed']).toBe(false);
+    expect(past['data-tip']).toContain('Searching every session, running ones first');
+    expect(setup({ isSearchingSessions: true, searchesAll: true }).text).toContain('2 sessions');
+    expect(chip({}).props['data-tip']).toContain('Show only sessions with a running process');
   });
 
   it('counts what is on screen in each scope', () => {
