@@ -29,6 +29,8 @@ export interface SessionScopeChipsProps {
   groupByProject: boolean;
   toggleGroupByProject: () => void;
   liveOnlyActive: boolean;
+  /** The search looks past the live scope that Settings turned on. */
+  searchesAll: boolean;
   liveReport: LiveReport | null;
   memorySummary: string;
   staleCount: number;
@@ -70,6 +72,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
     groupByProject,
     toggleGroupByProject,
     liveOnlyActive,
+    searchesAll,
     liveReport,
     memorySummary,
     staleCount,
@@ -161,7 +164,7 @@ export const SessionScopeChips = (props: SessionScopeChipsProps) => {
         data-tip={
           liveOnlyActive
             ? `Show every session again${liveReport ? ` · measured ${formatRelativeTime(liveReport.measuredAt)}; re-read on each open and on toggling${memorySummary ? ` · ${memorySummary}` : ''}` : ''}`
-            : `Show only sessions with a running process${staleCount ? ` · ${staleCount} stale registration${staleCount > 1 ? 's' : ''} in ~/.claude/sessions` : ''}${memorySummary ? ` · ${memorySummary}` : ''}`
+            : `${searchesAll ? 'Searching every session, running ones first — click to search only the running ones (is:live)' : 'Show only sessions with a running process'}${staleCount ? ` · ${staleCount} stale registration${staleCount > 1 ? 's' : ''} in ~/.claude/sessions` : ''}${memorySummary ? ` · ${memorySummary}` : ''}`
         }
         onMouseDown={(e) => e.preventDefault()}
         onClick={toggleLiveOnly}

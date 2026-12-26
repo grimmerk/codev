@@ -211,6 +211,73 @@ describe('buildSessionListView — live scope', () => {
     expect(ids(v.displayedSessions)).toEqual(['junk', 'waiting2', 'active', 'running2', 'pid:4242']);
   });
 
+  describe('a search while Settings keeps the list to the running sessions', () => {
+    // Interleaved, and in each half the second is the newer one, so neither
+    // "by time" nor a half sorted again can pass.
+    const running2 = { ...active, sessionId: 'running2', lastTimestamp: 450 };
+    const found = [middle, active, recent, running2];
+    const search = (over: Partial<BuildListViewArgs> = {}) =>
+      build({
+        sessions: found,
+        isSearching: true,
+        liveOnly: true,
+        liveFromSetting: true,
+        liveOrphans: [orphan],
+        ...over,
+      });
+
+    it('finds every session, the running ones first, and says that the scope is off', () => {
+      const v = search();
+      expect(ids(v.displayedSessions)).toEqual(['active', 'running2', 'middle', 'recent']);
+      expect(v.searchesAll).toBe(true);
+      expect(v.liveOnlyActive).toBe(false);
+    });
+
+    it('knows a running session by the live report and the active map too', () => {
+      const live = { pid: 1, rssKb: 1, tty: null, uptimeSec: 1, registered: true };
+      const v = search({ sessions: [middle, junk, recent], activePids: { junk: 7 }, liveBySession: { recent: live } });
+      expect(ids(v.displayedSessions)).toEqual(['junk', 'recent', 'middle']);
+    });
+
+    it('keeps an order the search has of its own: by match, text:', () => {
+      const v = search({ searchOrdered: true });
+      expect(ids(v.displayedSessions)).toEqual(['middle', 'active', 'recent', 'running2']);
+      expect(v.searchesAll).toBe(true);
+    });
+
+    it('is not narrowed by a pinned-only choice the live scope had hidden', () => {
+      const v = search({ pinnedOnly: true, pins: { middle: at('2026-01-01T00:00:00Z') } });
+      expect(v.pinnedOnlyActive).toBe(false);
+      expect(v.displayedSessions).toHaveLength(4);
+    });
+
+    it('without a search the running sessions only, as before', () => {
+      const v = search({ isSearching: false });
+      expect(ids(v.displayedSessions)).toEqual(['active', 'running2', 'pid:4242']);
+      expect(v.searchesAll).toBe(false);
+      expect(v.liveOnlyActive).toBe(true);
+    });
+
+    it('a click on the chip still narrows a search', () => {
+      const v = search({ liveFromSetting: false });
+      expect(ids(v.displayedSessions)).toEqual(['active', 'running2']);
+      expect(v.searchesAll).toBe(false);
+      expect(v.liveOnlyActive).toBe(true);
+    });
+
+    it('a list on screen is a scope of its own', () => {
+      const v = search({ waitingRows: [middle, active] });
+      expect(ids(v.displayedSessions)).toEqual(['middle', 'active']);
+      expect(v.searchesAll).toBe(false);
+    });
+
+    it('a search with no live scope keeps its order', () => {
+      const v = search({ liveOnly: false });
+      expect(ids(v.displayedSessions)).toEqual(['middle', 'active', 'recent', 'running2']);
+      expect(v.searchesAll).toBe(false);
+    });
+  });
+
   it('never shows a synthetic row for a session a real row already covers', () => {
     // The renderer synthesizes a row for a live id the list did not know;
     // one render later the by-id fetch may have produced the real row.

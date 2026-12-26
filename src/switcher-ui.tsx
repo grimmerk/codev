@@ -409,6 +409,8 @@ function SwitcherApp() {
     liveOnly,
     setLiveOnly,
     liveOnlyRef,
+    liveFromSetting,
+    setLiveFromSetting,
     liveStats,
     setLiveStats,
     liveReport,
@@ -782,6 +784,7 @@ function SwitcherApp() {
     hiddenMinorCount,
     pinnedOnlyActive,
     liveOnlyActive,
+    searchesAll,
     listViewActive,
     canGroupPins,
     projectGroups,
@@ -812,6 +815,8 @@ function SwitcherApp() {
     minorsExpanded,
     activeDetectionReady,
     liveOnly,
+    liveFromSetting,
+    searchOrdered: sortByMatch || isFullTextSearch,
     isWaiting: (id: string) => isWaitingId(id),
     liveBySession,
     liveOrphans,
@@ -873,7 +878,7 @@ function SwitcherApp() {
     selectedIndex: selectedSessionIndex,
     setSelectedIndex: setSelectedSessionIndex,
     pickedIndexRef: keyboardIndexRef,
-    scope: JSON.stringify([sessionSearchValue, liveOnly, pinnedOnly, viewingListId, waitingView.active]),
+    scope: JSON.stringify([sessionSearchValue, liveOnly, searchesAll, pinnedOnly, viewingListId, waitingView.active]),
     keysBlocked: () => layerOwnsKeyboard(),
     searchBoxRef: sessionSearchRef,
     conversationRef: identityUi.conversationRef,
@@ -1071,6 +1076,8 @@ function SwitcherApp() {
       liveOnly,
       liveOnlyRef,
       setLiveOnly,
+      setLiveFromSetting,
+      searchesAll,
       setViewingListId,
       resetSelection,
       viewingListId,
@@ -1641,6 +1648,7 @@ function SwitcherApp() {
               groupByProject={groupByProject}
               toggleGroupByProject={toggleGroupByProject}
               liveOnlyActive={liveOnlyActive}
+              searchesAll={searchesAll}
               liveReport={liveReport}
               memorySummary={memorySummary}
               staleCount={staleCount}
