@@ -33,11 +33,13 @@ import {
   RegisteredSession,
   resolveSessionIdentity,
   createHistoryScanner,
+  HistorySession,
   sessionFromRegistration,
   SessionIdentity,
   shellQuote,
   TranscriptIndex,
 } from './cli/session-identity';
+import { addBackgroundSessions, createBackgroundJobReader } from './cli/background-jobs';
 import {
   ArchiveIndex,
   createArchiveIndex,
@@ -152,7 +154,7 @@ export interface ClaudeSession {
   lastUserMessage: string;
   lastAssistantMessage?: string; // only loaded for active sessions
   lastTimestamp: number;    // unix ms
-  messageCount: number;
+  messageCount?: number;   // unknown for a background session read from its job
   isActive: boolean;       // whether a claude process is running for this session
   activePid?: number;
   terminalApp?: string;    // detected terminal: 'iterm2', 'cmux', 'ghostty', 'vscode', etc.
@@ -165,6 +167,9 @@ export interface ClaudeSession {
   // child, a /clear, nothing typed yet), listed from its registration and
   // transcript. It lives only while its process does.
   fromRegistration?: boolean;
+  // A `claude --bg` session: never in history.jsonl, listed from its job's
+  // file and its transcript, running or ended (cli/background-jobs.ts).
+  fromBackgroundJob?: boolean;
 }
 
 export interface ActiveSessionResult {
@@ -207,6 +212,8 @@ const ACTIVE_CACHE_TTL_MS = 5000;
 // The history files as last read: a window open folds in only the lines
 // appended since (session-identity.ts), not every account's whole file.
 const historyScanner = createHistoryScanner();
+// The background sessions the history does not have, read the same way.
+const backgroundJobs = createBackgroundJobReader();
 
 // The last assistant text per transcript, kept until the file changes.
 const lastAssistantReader = createLastAssistantReader();
@@ -235,6 +242,7 @@ export const invalidateSessionCache = () => {
   enrichedFileState.clear();
   prRefBytes.clear();
   historyScanner.clear();
+  backgroundJobs.clear();
   // The disk cache is still valid (freshness is per file, by mtime+size);
   // reload it on the next scan rather than paying a cold scan.
   enrichmentLoadedFromDisk = false;
@@ -253,31 +261,35 @@ export const readClaudeSessions = (limit = 100): ClaudeSession[] => {
 
   // Multi-account: scan every configured account's history.jsonl and merge.
   // The scan itself is shared with the `codev session` CLI.
-  const {
-    sessions: bySession,
-    prompts,
-    promptTimes,
-  } = historyScanner.scan(getScannableAccounts(), (label, error) => {
+  const accounts = getScannableAccounts();
+  const scan = historyScanner.scan(accounts, (label, error) => {
     console.error(`Error reading Claude sessions for ${label}:`, error);
   });
+  addBackgroundSessions(
+    scan,
+    backgroundJobs.read(accounts, (id) => scan.sessions.has(id)),
+  );
+  const { sessions: bySession, prompts, promptTimes } = scan;
 
   // Unified timeline: sort the MERGED set by recency (newest first) so both
   // accounts interleave by lastTimestamp. The account badge disambiguates.
+  const lastTime = (s: HistorySession) => s.lastTimestamp || s.background?.lastActivityMs || 0;
   const allSessions = Array.from(bySession.values())
-    .sort((a, b) => b.lastTimestamp - a.lastTimestamp)
+    .sort((a, b) => lastTime(b) - lastTime(a))
     .map((s) => ({
       sessionId: s.sessionId,
       project: s.project,
       projectName: path.basename(s.project) || s.project,
       firstUserMessage: s.firstDisplay,
       lastUserMessage: s.lastDisplay,
-      lastTimestamp: s.lastTimestamp,
-      messageCount: s.promptCount,
+      lastTimestamp: lastTime(s),
+      messageCount: s.background ? undefined : s.promptCount,
       isActive: false,
       accountLabel: s.accountLabel,
       accountDir: s.accountDir,
       accountConfigDirEnv: s.accountConfigDirEnv,
       accountIsAnchor: s.accountIsAnchor,
+      ...(s.background ? { fromBackgroundJob: true } : {}),
     }));
 
   cachedSessions = allSessions;
@@ -1193,7 +1205,8 @@ const detectActiveSessionsLegacy = async (
     const cwdMatch = cwdOutput.match(/^n(.+)$/m);
     if (cwdMatch) {
       const cwd = cwdMatch[1];
-      const match = allSessions.find((s) => s.project === cwd && !claimedSessionIds.has(s.sessionId));
+      // A background session is never the program in a terminal's folder.
+      const match = allSessions.find((s) => s.project === cwd && !s.fromBackgroundJob && !claimedSessionIds.has(s.sessionId));
       if (match) {
         activeMap.set(match.sessionId, pid);
         claimedSessionIds.add(match.sessionId);

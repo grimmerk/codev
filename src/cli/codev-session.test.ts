@@ -613,6 +613,44 @@ describe('live sessions and last activity', () => {
     expect(run('list', '--live', '--not-live').code).toBe(2);
   });
 
+  it('an ended background session is listed, found by title and resumed; a running one is there once', () => {
+    // ID_E: a `claude --bg` session — in no history.jsonl, known from its job.
+    const job = path.join(work.dir, 'jobs', ID_E.slice(0, 8));
+    fs.mkdirSync(job, { recursive: true });
+    fs.writeFileSync(
+      path.join(job, 'state.json'),
+      JSON.stringify({ template: 'bg', state: 'done', sessionId: ID_E, resumeSessionId: ID_E, cwd: api, intent: 'draw it' }),
+    );
+    const dir = path.join(work.dir, 'projects', transcriptSlug(api));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${ID_E}.jsonl`),
+      [
+        JSON.stringify({ type: 'user', message: { role: 'user', content: 'draw it' }, timestamp: '2030-01-01T10:00:00.000Z', cwd: api, sessionId: ID_E }),
+        JSON.stringify({ type: 'custom-title', customTitle: 'picture book', sessionId: ID_E }),
+      ].join('\n') + '\n',
+    );
+    // Newest by what it last did; its last prompt's time is not known.
+    expect(idsOf(run('list').stdout)[0]).toBe(ID_E);
+    expect(listed('--not-live')[0]).toMatchObject({
+      title: 'picture book',
+      account: 'work',
+      projectPath: api,
+      live: false,
+      lastActive: null,
+      lastActivity: '2030-01-01T10:00:00.000Z',
+      firstPrompt: 'draw it',
+    });
+    expect(run('list', '--live').stdout).not.toContain(ID_E);
+    expect(run('resume', 'picture book').out).toEqual([
+      `cd '${api}' && CLAUDE_CONFIG_DIR='${work.dir}' command claude --resume ${ID_E}`,
+    ]);
+    register(work, 703, ID_E, { cwd: api, name: 'picture book', updatedAt: 5000, status: 'idle' });
+    live(ps(703));
+    expect(idsOf(run('list').stdout).filter((id) => id === ID_E)).toHaveLength(1);
+    expect(listed('--live')).toHaveLength(1);
+  });
+
   it('lastActivity is the last timestamped transcript record; lastActive stays the last prompt', () => {
     fs.rmSync(path.join(main.dir, 'projects'), { recursive: true });
     addSession(main, ID_A, app, {
