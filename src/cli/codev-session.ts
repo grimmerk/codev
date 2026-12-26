@@ -88,6 +88,7 @@ import {
   restartPrompt,
   scheduledResumes,
 } from './pending-loop';
+import { createBackgroundJobReader } from './background-jobs';
 import { newestStep, turnEndLine, workingLine } from './turn-lines';
 import { readTranscriptPage } from './transcript-pages';
 import { createTurnStartReader, turnState } from './session-turn';
@@ -244,9 +245,10 @@ function then runs — so it takes no --pretty.
 Which sessions: list, show, view and resume know the sessions in each account's
 history.jsonl, plus every session running now — those come from the process's
 own registration (<config dir>/sessions/<pid>.json), so a running session that
-has never been given a prompt (a fresh /branch copy) is there too. One that is
-neither — never prompted, or started from VS Code or Claude Desktop, and no
-longer running — is not. self reads the running process's own registration.
+has never been given a prompt (a fresh /branch copy) is there too — plus every
+background session (claude --bg) whose transcript is still there, also after it
+ended. One that is none of these — never prompted, or started from VS Code or
+Claude Desktop, and no longer running — is not. self reads the running process's own registration.
 
 Fields (list, show and self; view has none of them): live (with pid and
 status busy/idle) = the session's process is running now. lastActive = its last prompt (history.jsonl); lastActivity = the
@@ -627,13 +629,13 @@ const locatedFields = (
     ? { transcriptPath: loc.path, archived: null }
     : { transcriptPath: null, archived: loc };
 
-/** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed. */
+/** What a list is ordered by: the last prompt, or — for a session with none — when its registration last changed, or an ended background session last did anything. */
 const sortTime = (s: CliSession): number =>
-  s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || 0;
+  s.lastTimestamp || s.live?.updatedAt || s.live?.startedAt || s.background?.lastActivityMs || 0;
 
 /**
- * Every session in every account's history, plus every running one history
- * does not have, newest first, with its transcript located and whether it is
+ * Every session in every account's history, plus every running one and every
+ * ended background one history does not have, newest first, with its transcript located and whether it is
  * running — and no title yet: reading titles opens every transcript, so
  * `attachTitles` is called on as few as will do.
  */
@@ -660,7 +662,12 @@ const loadSessions = (
         accounts.find((a) => a.label === reg.accountLabel),
       ),
     );
-  return [...scan.sessions.values(), ...unprompted]
+  // Shared with the app too: a `claude --bg` session is never in the history.
+  const ended = createBackgroundJobReader().read(
+    accounts,
+    (id) => scan.sessions.has(id) || liveById.has(id),
+  );
+  return [...scan.sessions.values(), ...unprompted, ...ended]
     .map((s) => ({
       ...s,
       title: '',
