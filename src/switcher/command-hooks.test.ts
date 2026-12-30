@@ -27,6 +27,7 @@ const api = {
   getRemoteAccessState: vi.fn(),
   getTranscriptArchiveStatus: vi.fn(async () => ({ enabled: true })),
   getSessionTerminalApp: vi.fn(async () => 'ghostty'),
+  getIDEPreference: vi.fn(async () => 'Cursor'),
   openClaudeSession: vi.fn(),
   resumeSessionInTerminal: vi.fn(),
   attachBackgroundSession: vi.fn(async () => ({ ok: true })),
@@ -203,6 +204,7 @@ describe('useCommandPalette', () => {
       remoteAccess: 'unknown',
       archive: 'on',
       defaultTerminal: 'ghostty',
+      ide: 'Cursor',
     });
     await h.run(() => ref.current.close());
     expect(h.current.palette).toBeNull();
@@ -394,6 +396,7 @@ describe('command-context', () => {
           remoteAccess: 'unknown',
           archive: 'unknown',
           defaultTerminal: 'iterm2',
+          ide: 'VSCode',
         },
         pathArray: [],
       }).commandState;

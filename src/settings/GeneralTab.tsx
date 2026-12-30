@@ -5,7 +5,7 @@
  * Split out of PopupDefaultExample (src/popup.tsx) by
  * scripts/split/split-component.ts (docs/refactor-split-plan.md).
  */
-import { LAUNCH_TERMINALS } from '../launch-terminals';
+import { LAUNCH_TERMINALS, launchTerminalLabel } from '../launch-terminals';
 import { openFolderSelector } from '../switcher/electron-actions';
 import { SHOW_PROJECTS_TAB_EVENT, SHOW_PROJECTS_TAB_KEY } from '../tab-order';
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
@@ -179,7 +179,7 @@ export const GeneralTab = ({
         >
           {/* The Term tab holds one session: not a choice for every launch. */}
           {LAUNCH_TERMINALS.filter((t) => t.id !== 'codev').map((t) => (
-            <option key={t.id} value={t.id}>{t.label}</option>
+            <option key={t.id} value={t.id}>{launchTerminalLabel(t.id, idePreference)}</option>
           ))}
         </select>
       </div>

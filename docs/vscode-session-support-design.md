@@ -65,7 +65,7 @@ Verified behavior:
 ### Layer 4: Resume (closed sessions)
 
 Adaptive resume via IDE lock file polling (PR #109):
-1. Check `~/.claude/ide/*.lock` for matching project + alive PID
+1. Check `~/.claude/ide/*.lock` for matching project + alive PID (+ the IDE, by `ideName`: a window of VS Code says nothing about Cursor)
 2. If project already open → focus window + 500ms delay + URI handler (~0.5s)
 3. If project not open → `open -b bundleId projectPath` + poll lock files (250ms interval, 5s timeout) + 1.5s post-ready delay + URI handler
 4. Active sessions + project not open → only `open -b` (skip URI handler, let VS Code restore handle tab)
@@ -186,6 +186,14 @@ VS Code sessions require fundamentally different handling from terminal sessions
 Requires Claude Code VS Code extension **v2.1.72+** (released 2026-03-10).
 
 First call shows a permission dialog in VS Code. User can check "Do not ask me again" to suppress future dialogs.
+
+**In Cursor the same links start with `cursor://`.** Each app registers only its own scheme (`CFBundleURLSchemes`), so a `vscode://` link never reaches Cursor; until 1.0.105 CodeV opened no other (#107). The rest is the same: Cursor hands `cursor://<extension id>/…` to the extension with VS Code's own `ExtensionUrlHandler`, and the extension, published for Cursor under the same id, looks at the path and the query only. This was read in Cursor 2.6.21 and in the extension's Open VSX build 2.1.358, not tried in Cursor. Which IDE CodeV takes:
+
+- a closed session and a new one: Settings → General → IDE (`IDE_APPS` in `src/vscode-based-ide-utility.ts` has the bundle id and the scheme of both);
+- a running one: the app its process runs under (`showInItsIDE`), since the link would start it a second time in the other IDE. When that is not known (`ps` did not answer within 10 s, or the process has just ended) or is neither of the two (VS Code Insiders, a fork), nothing is opened and a banner says so; Settings are not asked instead.
+- a session in the IDE's own terminal, with the IDE as Launch Terminal: only the window comes forward. The extension would resume it, a second process on the same transcript.
+
+`vscode` in Launch Terminal means the IDE of Settings, so the choice is shown as "Cursor" when that is Cursor, in Settings and in the command palette (`launchTerminalLabel`).
 
 ## Known Limitations
 

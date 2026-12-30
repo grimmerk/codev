@@ -60,6 +60,8 @@ export interface CommandState {
   projects: { path: string; name: string }[];
   /** The "Launch Terminal" setting, for the default choice's label. */
   defaultTerminal: string;
+  /** The IDE setting: the app the choice `vscode` opens. */
+  ide: string;
 }
 
 export interface CommandActions {
@@ -205,10 +207,13 @@ const terminalArg: ArgSpec = {
   choices: (state) => [
     {
       value: '',
-      label: `Default (${launchTerminalLabel(state.defaultTerminal)})`,
+      label: `Default (${launchTerminalLabel(state.defaultTerminal, state.ide)})`,
       description: 'Settings → General → Launch Terminal',
     },
-    ...LAUNCH_TERMINALS.map((t) => ({ value: t.id, label: t.label })),
+    ...LAUNCH_TERMINALS.map((t) => ({
+      value: t.id,
+      label: launchTerminalLabel(t.id, state.ide),
+    })),
   ],
 };
 
@@ -233,7 +238,7 @@ export const COMMANDS: CommandDef[] = [
     sessionsOnly: true,
     // Names the terminal the resume goes to (the Launch Terminal setting).
     title: (state) =>
-      `Resume in ${launchTerminalLabel(state.defaultTerminal)} instead of Claude Desktop`,
+      `Resume in ${launchTerminalLabel(state.defaultTerminal, state.ide)} instead of Claude Desktop`,
     description:
       'A Claude Desktop session: claude --resume in the Launch Terminal (Settings → General)',
     // "in a terminal", not "terminal": a keyword that STARTS with the query

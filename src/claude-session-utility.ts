@@ -7,8 +7,13 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
-import { getCurrentIDEBundleId } from './vscode-based-ide-utility';
-import { parseCmuxTree } from './cmux-tree';
+import { IDEMode } from './ide-enum';
+import { getCurrentIDEMode, IDE_APPS } from './vscode-based-ide-utility';
+import {
+  CmuxPlace,
+  findCmuxSurfaceByTty,
+  findSessionSurface,
+} from './cmux-tree';
 import { lastTimestampOfLines } from './idle-refresh';
 import {
   CodevAccount,
@@ -117,7 +122,10 @@ import {
   scriptTimeoutS,
   noteSwitchMissed,
   CMUX_NO_ANSWER_MESSAGE,
+  CMUX_NOT_SHOWN_MESSAGE,
+  IDE_NOT_KNOWN_MESSAGE,
   noteSwitchNotice,
+  switchKilledMessage,
   switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
@@ -136,6 +144,7 @@ const reportSwitchMiss = (terminal: string): void => {
     .catch(() => noteSwitchMissed(terminal, null));
 };
 import type { SwitchTiming } from './switch-timing';
+import { appAncestorPid, parseProcessTable } from './process-tree';
 import { resolveSwitchTerminal } from './terminal-detect';
 import { buildHeadlessCommandSpawn } from './terminal-spawn';
 import { launchTerminalLabel } from './launch-terminals';
@@ -1450,6 +1459,19 @@ export const switchToTabOf = async (
     if (result.kind === 'switched') return 'switched';
     return result.found ? { message: result.message } : 'unreachable';
   }
+  if (terminal === 'cmux') {
+    // The tree first: a process that still has its tty after that had it all
+    // along. The other way round, its tab could close and a new one get the tty.
+    const { out } = await askCmux(CMUX_TREE);
+    const tty = out ? await ttyOf(pid) : null;
+    const at = tty && findCmuxSurfaceByTty(out, tty);
+    const error = at && (await showCmuxSurface(at)).error;
+    console.log(`[switch] pid ${pid} in cmux: ${!at ? 'not found' : error ? 'not shown' : 'switched'}`);
+    if (!at) return 'unreachable';
+    if (!error) return 'switched';
+    // Its tab is there, so it needs no second one.
+    return { message: error.killed ? switchKilledMessage('cmux') : CMUX_NOT_SHOWN_MESSAGE };
+  }
   const script =
     terminal === 'ghostty'
       ? buildGhosttySwitchScript(pid, undefined, 'tty-first', projectPath, false)
@@ -1506,17 +1528,30 @@ const viewerOpens = new ViewerOpenGuard(() => Date.now());
  * the tests need no real process.
  */
 export const terminalGoneSwitchDeps = {
-  psTty: (pid: number): Promise<string> =>
+  psTty: (pid: number, timeoutMs = 2000): Promise<string> =>
     new Promise((resolve) => {
       const { execFile } = require('child_process');
       execFile(
         'ps',
         ['-o', 'tty=', '-p', String(pid)],
-        { encoding: 'utf-8', timeout: 2000 },
+        { encoding: 'utf-8', timeout: timeoutMs },
         (err: unknown, stdout: string) => resolve(err ? '' : stdout || ''),
       );
     }),
 };
+
+/**
+ * The tty of a process (`ttys004`), or null: it has none, or `ps` could not
+ * say. Without it a switch gives up, so it may take as long as a cmux command.
+ */
+const ttyOf = async (pid: number): Promise<string | null> => {
+  const tty = (await terminalGoneSwitchDeps.psTty(pid, scriptTimeoutS('cmux') * 1000)).trim();
+  return tty && tty !== '??' ? tty : null;
+};
+
+/** The registration of `pid` when it names this session; after a `/branch` the same process has another one. */
+const registrationOf = (sessionId: string, pid: number): Registration | undefined =>
+  readRegistrations(getScannableAccounts(), pid).find((r) => r.sessionId === sessionId);
 
 /**
  * True when `pid` is this terminal session's registered process and that
@@ -1531,9 +1566,7 @@ export const terminalGoneRegistrationOf = async (
   sessionId: string,
   pid: number,
 ): Promise<boolean> => {
-  const reg = readRegistrations(getScannableAccounts(), pid).find(
-    (r) => r.sessionId === sessionId,
-  );
+  const reg = registrationOf(sessionId, pid);
   if (!reg) return false;
   const shape = {
     registered: true,
@@ -1619,6 +1652,15 @@ const resumeGuard = new ViewerOpenGuard(() => Date.now(), RESUME_START_MS);
 export const RESUME_OPENING_MESSAGE =
   'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
 
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** The registered process that runs this session now, whatever the list on screen says. */
 const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
@@ -1628,15 +1670,24 @@ const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
     readProcessesAsync(pids, undefined, { listing: runProcessListing }),
   );
-  return regs.find((r) => {
-    if (check) return check(r);
-    try {
-      process.kill(r.pid, 0); // `ps` did not answer
-      return true;
-    } catch {
-      return false;
-    }
-  })?.pid;
+  // Without a check `ps` did not answer.
+  return regs.find((r) => (check ? check(r) : isAlive(r.pid)))?.pid;
+};
+
+/**
+ * The process that runs this session now, for a switch that goes by it. The
+ * one of the row (`listed`) comes first, since a session can run twice, with
+ * a row for each. It does not count when its registration names another
+ * session (after a `/branch` the same process goes on as that one), or when
+ * it has none and was only guessed: without a registration its command line
+ * must have named the session.
+ */
+const processOf = async (sessionId: string, listed?: number): Promise<number | undefined> => {
+  const regs = listed ? readRegistrations(getScannableAccounts(), listed) : [];
+  const exact = regs.length
+    ? regs.some((r) => r.sessionId === sessionId)
+    : !!listed && !isGuessedPid(listed) && isAlive(listed);
+  return exact ? listed : runningPidOf(sessionId);
 };
 
 /**
@@ -1664,7 +1715,7 @@ export const openSession = async (...args: Parameters<typeof openSessionUnguarde
     const pid = await runningPidOf(sessionId);
     if (pid !== undefined) return goTo(pid);
     if (!isActive) return openSessionUnguarded(...args);
-    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp), null));
+    noteSwitchNotice(switchMissedMessage(launchTerminalLabel(terminalApp, getCurrentIDEMode()), null));
     return undefined;
   }
   const mine = resumeGuard.claim(sessionId);
@@ -1824,9 +1875,8 @@ const openSessionUnguarded = async (
   const entrypoint =
     cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
   if (isActive && entrypoint === 'claude-vscode') {
-    timing?.set({ terminal: 'vscode', tool: 'open', branch: 'deep-link' });
-    openSessionInVSCode(sessionId, projectPath, true);
-    return;
+    timing?.set({ terminal: 'vscode' });
+    return showInItsIDE(sessionId, projectPath, activePid, timing);
   }
   // A Claude Desktop Code-tab session, running or not, opens in Desktop: its
   // deep link names the session, so sessions sharing a directory cannot be
@@ -1846,6 +1896,9 @@ const openSessionUnguarded = async (
 
   switch (effectiveTerminal) {
     case 'vscode':
+      // Running after all (the row was older than its process), or in a
+      // terminal nobody could name: only ever shown where it runs.
+      if (isActive) return showInItsIDE(sessionId, projectPath, activePid, timing);
       // User selected VS Code as launch terminal — open project first, then resume
       timing?.set({ tool: 'open', branch: 'deep-link' });
       openSessionInVSCode(sessionId, projectPath);
@@ -2178,6 +2231,16 @@ end tell`;
 };
 
 /**
+ * The link that shows a Claude Code tab in an IDE: a session's, or a new one.
+ * The extension reads its path and query only, so VS Code and Cursor differ in
+ * the scheme alone.
+ */
+const claudeTabLink = (ide: IDEMode, sessionId?: string): string =>
+  `${IDE_APPS[ide].scheme}://anthropic.claude-code/open${
+    sessionId ? `?session=${sessionId}` : ''
+  }`;
+
+/**
  * Launch a new Claude Code session (not resume) in the specified terminal.
  * Fire-and-forget: opens terminal, cd's to project, runs `claude`.
  */
@@ -2189,20 +2252,21 @@ export const launchNewClaudeSession = (
 ): void => {
   if (terminalApp === 'vscode') {
     const { execFile } = require('child_process');
-    if (isVSCodeProjectOpen(projectPath)) {
+    const ide = getCurrentIDEMode();
+    if (isProjectOpenIn(ide, projectPath)) {
       // Project already open → instant
-      execFile('open', ['vscode://anthropic.claude-code/open']);
+      execFile('open', [claudeTabLink(ide)]);
       return;
     }
     // Launch VS Code, poll for extension ready, then open new session
-    const bundleId = getCurrentIDEBundleId();
+    const { bundleId } = IDE_APPS[ide];
     execFile('open', ['-b', bundleId, projectPath], (error: any) => {
       if (error) {
         console.error('[launchNewClaudeSession] failed to open VS Code:', error);
         return;
       }
-      waitForVSCodeExtensionReady(projectPath).then(() => {
-        execFile('open', ['vscode://anthropic.claude-code/open']);
+      waitForVSCodeExtensionReady(ide, projectPath).then(() => {
+        execFile('open', [claudeTabLink(ide)]);
       });
     });
     return;
@@ -2260,11 +2324,11 @@ export const launchNewClaudeSession = (
 };
 
 /**
- * Check if VS Code has a specific project open by reading IDE lock files.
- * Lock files are created by Claude Code extension per VS Code window.
+ * Check if an IDE has a specific project open by reading IDE lock files.
+ * Lock files are created by Claude Code extension per VS Code or Cursor window.
  * Returns true if a lock file with matching workspaceFolders + alive PID exists.
  */
-const isVSCodeProjectOpen = (projectPath: string): boolean => {
+const isProjectOpenIn = (ide: IDEMode, projectPath: string): boolean => {
   const ideDir = path.join(os.homedir(), '.claude', 'ide');
   if (!fs.existsSync(ideDir)) return false;
   try {
@@ -2275,6 +2339,9 @@ const isVSCodeProjectOpen = (projectPath: string): boolean => {
         if (!content.pid || !content.workspaceFolders) continue;
         const hasFolder = content.workspaceFolders.some((f: string) => f === projectPath);
         if (!hasFolder) continue;
+        // The app's name. All but Cursor count as VS Code (Insiders, a fork).
+        const isCursor = /^cursor\b/i.test(content.ideName ?? '');
+        if (isCursor !== (ide === IDEMode.Cursor)) continue;
         // Verify PID is alive
         try { process.kill(content.pid, 0); return true; } catch { /* dead PID */ }
       } catch {}
@@ -2288,10 +2355,18 @@ const isVSCodeProjectOpen = (projectPath: string): boolean => {
  * Resolves when lock file with matching workspaceFolders + alive PID is found,
  * or after timeout (fallback).
  */
-const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, intervalMs = 250): Promise<void> => {
+const waitForVSCodeExtensionReady = (
+  ide: IDEMode,
+  projectPath: string,
+  timeoutMs = 5000,
+  intervalMs = 250,
+): Promise<void> => {
   return new Promise((resolve) => {
     // Quick check — maybe it's already ready
-    if (isVSCodeProjectOpen(projectPath)) { resolve(); return; }
+    if (isProjectOpenIn(ide, projectPath)) {
+      resolve();
+      return;
+    }
 
     // If IDE lock dir doesn't exist, lock file mechanism may not be available
     // Fall back to fixed 2s delay instead of waiting 8s
@@ -2303,7 +2378,10 @@ const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, inte
 
     const startTime = Date.now();
     const timer = setInterval(() => {
-      if (isVSCodeProjectOpen(projectPath) || Date.now() - startTime > timeoutMs) {
+      if (
+        isProjectOpenIn(ide, projectPath) ||
+        Date.now() - startTime > timeoutMs
+      ) {
         clearInterval(timer);
         resolve();
       }
@@ -2312,16 +2390,68 @@ const waitForVSCodeExtensionReady = (projectPath: string, timeoutMs = 5000, inte
 };
 
 /**
- * Open a Claude Code session in VS Code via URI handler.
+ * The IDE a process runs in, by the app it runs under; null when that is not
+ * known (`ps` did not answer, the process is gone) or is neither of the two
+ * whose links CodeV can open (a terminal, VS Code Insiders, a fork).
+ */
+const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
+  // As long as the running check waits (`readProcessesAsync`): without an
+  // answer nothing is opened, and `ps` is slow on a busy Mac.
+  // Run now: one from before the process started says nothing about it.
+  const ran = await sharedProcessListing(10_000, { maxAgeMs: 0 });
+  const table = parseProcessTable(ran.error ? '' : ran.stdout);
+  const app = table.get(appAncestorPid(table, pid))?.comm ?? '';
+  // Finder names a second copy `Cursor 2.app`.
+  if (/\/Cursor( \d+)?\.app\//.test(app)) return IDEMode.Cursor;
+  if (/\/Visual Studio Code( \d+)?\.app\//.test(app)) return IDEMode.VSCode;
+  return null;
+};
+
+/**
+ * Show a running session in the IDE it runs in, also when Settings name the
+ * other one. The link resumes a session that the extension there does not
+ * run, so it would start a second process on the transcript in the wrong IDE,
+ * and for a session in the IDE's own terminal. Where nobody can say which IDE
+ * it is, nothing is opened: Settings are no answer to that.
+ */
+const showInItsIDE = async (
+  sessionId: string,
+  projectPath: string,
+  activePid?: number,
+  timing?: SwitchTiming,
+): Promise<void> => {
+  const pid = await processOf(sessionId, activePid);
+  const ide = pid ? await ideOfProcess(pid) : null;
+  const linked = !!ide && registrationOf(sessionId, pid)?.entrypoint === 'claude-vscode';
+  timing?.set({ tool: 'open', branch: linked ? 'deep-link' : null });
+  if (!ide) {
+    noteSwitchNotice(IDE_NOT_KNOWN_MESSAGE, { late: true });
+  } else if (linked) {
+    openSessionInVSCode(sessionId, projectPath, true, ide);
+  } else {
+    // In the IDE's own terminal: only its window.
+    const { execFile } = require('child_process');
+    execFile('open', ['-b', IDE_APPS[ide].bundleId, projectPath]);
+  }
+};
+
+/**
+ * Open a Claude Code session in VS Code, or in Cursor, via URI handler.
  * - Active sessions: instant switch via URI handler.
  * - Active + project open: focus window + URI handler (instant switch).
  * - Active + project not open: just open -b (let VS Code restore handle the session tab).
  * - Closed + project open: focus window + 500ms delay + URI handler.
  * - Closed + project not open: open -b + poll extension ready + 500ms delay + URI handler.
  */
-export const openSessionInVSCode = (sessionId: string, projectPath?: string, isActiveSession = false): void => {
+export const openSessionInVSCode = (
+  sessionId: string,
+  projectPath?: string,
+  isActiveSession = false,
+  ide = getCurrentIDEMode(),
+): void => {
   const { execFile } = require('child_process');
-  const uri = `vscode://anthropic.claude-code/open?session=${sessionId}`;
+  const { bundleId } = IDE_APPS[ide];
+  const uri = claudeTabLink(ide, sessionId);
 
   if (!projectPath) {
     execFile('open', [uri], (error: any) => {
@@ -2331,9 +2461,8 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
   }
 
   // Check if VS Code already has this project open (extension ready)
-  if (isVSCodeProjectOpen(projectPath)) {
+  if (isProjectOpenIn(ide, projectPath)) {
     // Focus the correct window, then URI handler after short delay
-    const bundleId = getCurrentIDEBundleId();
     execFile('open', ['-b', bundleId, projectPath], () => {
       setTimeout(() => {
         execFile('open', [uri]);
@@ -2343,7 +2472,6 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
   }
 
   // Project not open → need to open it
-  const bundleId = getCurrentIDEBundleId();
   execFile('open', ['-b', bundleId, projectPath], (error: any) => {
     if (error) {
       console.error('[openSessionInVSCode] failed to open project:', error);
@@ -2359,7 +2487,7 @@ export const openSessionInVSCode = (sessionId: string, projectPath?: string, isA
     // Closed session: poll for extension ready, then URI handler to resume
     // Extra 1.5s delay after extension ready to let VS Code finish restoring
     // session tabs (avoids duplicate if tab was restored by VS Code)
-    waitForVSCodeExtensionReady(projectPath).then(() => {
+    waitForVSCodeExtensionReady(ide, projectPath).then(() => {
       setTimeout(() => {
         execFile('open', [uri]);
       }, 1500);
@@ -3606,6 +3734,44 @@ export const openSessionInTerminalApp = async (
   }
 };
 
+const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
+/** Every window's workspaces and surfaces, with title and tty (cmux-tree.ts). */
+const CMUX_TREE = 'tree --all 2>/dev/null';
+
+/** What a command gave. With an `error` (it failed, or was cut short) `out` is '', never a part of an answer. */
+interface CmuxAnswer {
+  out: string;
+  error: { killed?: unknown } | null;
+}
+
+const runForCmux = (command: string): Promise<CmuxAnswer> =>
+  new Promise((resolve) => {
+    execLine(
+      command,
+      // The limit the banner names (`noteSwitchKilled`).
+      { encoding: 'utf-8', timeout: scriptTimeoutS('cmux') * 1000, maxBuffer: 1024 * 1024 },
+      (error: any, out: string) =>
+        resolve({ out: error ? '' : out || '', error: error ?? null }),
+    );
+  });
+
+const askCmux = (args: string): Promise<CmuxAnswer> => runForCmux(`${CMUX_CLI} ${args}`);
+
+const activateCmux = (): Promise<CmuxAnswer> =>
+  runForCmux('osascript -e \'tell application "cmux" to activate\'');
+
+/**
+ * Go to a surface, and bring cmux forward once it has confirmed that. The
+ * first step that fails ends it, and its `error` is the answer.
+ */
+const showCmuxSurface = async ({ workspace, surface }: CmuxPlace): Promise<CmuxAnswer> => {
+  // select-workspace must come first — focus-panel only works on the active workspace
+  const selected = await askCmux(`select-workspace --workspace ${workspace}`);
+  if (selected.error) return selected;
+  const focused = await askCmux(`focus-panel --panel ${surface} --workspace ${workspace}`);
+  return focused.error ? focused : activateCmux();
+};
+
 /**
  * Open a Claude Code session in cmux.
  * Requires cmux socket mode set to 'automation' or 'allowAll'. When cmux
@@ -3613,8 +3779,6 @@ export const openSessionInTerminalApp = async (
  * never copies a resume command: that would be a second process on the
  * running session's transcript).
  */
-const CMUX_CLI = '/Applications/cmux.app/Contents/Resources/bin/cmux';
-
 export const openSessionInCmux = async (
   sessionId: string,
   projectPath: string,
@@ -3624,124 +3788,40 @@ export const openSessionInCmux = async (
   accountLabel?: string,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  const exec = execLine;
-
   console.log('[cmux] openSession:', { sessionId, projectPath, isActive, activePid, customTitle });
   if (isActive) {
-    // NOTE: cmux has AppleScript dictionary with terminal.workingDirectory and focus,
-    // but testing shows count windows returns 0 — AppleScript interface may be buggy.
-    // Using CLI (sidebar-state + tree) approach instead.
-    //
-    // Three-layer matching (same concept as iTerm2):
-    // Layer 1: Title matching — match /rename custom title against surface titles in tree output
-    // Layer 2: TTY matching — match process TTY against surface tty= field (requires cmux v0.63+)
-    // Layer 3: CWD fallback — sidebar-state cwd/focused_cwd, then project name in surface title
-    const execPromise = (cmd: string): Promise<string> =>
-      new Promise((resolve) => {
-        exec(cmd, { encoding: 'utf-8', timeout: 3000, maxBuffer: 1024 * 1024 }, (_e: any, out: string) => resolve(out || ''));
-      });
-
-    const selectAndActivate = async (wsId: string, surfaceId?: string) => {
-      // select-workspace must come first — focus-panel only works on the active workspace
-      await execPromise(`${CMUX_CLI} select-workspace --workspace ${wsId}`);
-      if (surfaceId) {
-        await execPromise(`${CMUX_CLI} focus-panel --panel ${surfaceId} --workspace ${wsId}`);
-      }
-      exec('osascript -e \'tell application "cmux" to activate\'');
-    };
-
-    // cmux is driven through its CLI, not a script: the matching below runs
-    // in JS, so each layer names itself, and "exited" is the last awaited
-    // CLI call (the closing `activate` is fired and not waited for).
+    // Through cmux's CLI: it has an AppleScript dictionary too, but testing
+    // shows `count windows` returns 0. So the tab is looked up here, which
+    // names the branch itself, and "exited" is the end of the last command,
+    // which is the closing `activate` (until 1.0.105 the CLI call before it).
     timing?.mark('script');
     timing?.set({ tool: 'cmux-cli', hasTitle: !!customTitle });
     timing?.spawned();
     (async () => {
-      // Single tree --all call for title matching, project name fallback, and workspace ID extraction.
-      const treeOutput = await execPromise(`${CMUX_CLI} tree --all 2>/dev/null`);
-      if (!treeOutput) {
+      const tree = await askCmux(CMUX_TREE);
+      if (tree.error?.killed) {
+        // Too slow, which says nothing about its settings.
+        noteSwitchKilled(tree.error, 'cmux');
+        return;
+      }
+      if (!tree.out) {
         // cmux did not answer (socket access denied, or not running). No
         // resume command: the session may still be running, and a second
         // process must not write its transcript. Say what to check instead.
         noteSwitchNotice(CMUX_NO_ANSWER_MESSAGE);
-        exec('osascript -e \'tell application "cmux" to activate\'');
+        activateCmux();
         return;
       }
-
-      // Parse tree into workspace→surface structure for precise matching
-      // (cmux-tree.ts: ids from the line start, tty only after the title).
-      const parsedTree = parseCmuxTree(treeOutput);
-
-      // Layer 1: Title matching (most precise for same-cwd + multi-tab)
-      if (customTitle) {
-        const titleLower = customTitle.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(titleLower)) {
-              console.log('[cmux] matched surface by title:', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'title' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      // Layer 2: TTY matching (precise, even without /rename — requires cmux v0.63+ with tty= in tree)
-      if (activePid) {
-        const ttyOutput = (await execPromise(`ps -o tty= -p ${activePid} 2>/dev/null`)).trim();
-        if (ttyOutput) {
-          for (const ws of parsedTree) {
-            for (const surface of ws.surfaces) {
-              if (surface.tty && surface.tty.replace(/^\/dev\//, '') === ttyOutput.replace(/^\/dev\//, '')) {
-                console.log('[cmux] matched surface by TTY:', surface.surfaceId, 'in', ws.wsId, 'tty=', surface.tty);
-                timing?.set({ branch: 'tty' });
-                await selectAndActivate(ws.wsId, surface.surfaceId);
-                return;
-              }
-            }
-          }
-        }
-      }
-
-      // Layer 3a: CWD matching via sidebar-state (parallel)
-      const wsIds = parsedTree.map(w => w.wsId);
-      if (wsIds.length > 0) {
-        const cwdResults = await Promise.all(wsIds.map(async (wsId: string) => {
-          const state = await execPromise(`${CMUX_CLI} sidebar-state --workspace ${wsId} 2>/dev/null`);
-          const cwdMatch = state.match(/^cwd=(.+)$/m);
-          const focusedCwdMatch = state.match(/^focused_cwd=(.+)$/m);
-          return { wsId, cwd: cwdMatch?.[1], focusedCwd: focusedCwdMatch?.[1] };
-        }));
-
-        const cwdHit = cwdResults.find((r: any) => r.cwd === projectPath || r.focusedCwd === projectPath);
-        if (cwdHit) {
-          console.log('[cmux] matched workspace by cwd:', cwdHit.wsId);
-          timing?.set({ branch: 'cwd' });
-          await selectAndActivate(cwdHit.wsId);
-          return;
-        }
-      }
-
-      // Layer 3b: Project name fallback from parsed tree (surface title contains folder name)
-      const projectName = path.basename(projectPath);
-      if (projectName && projectName !== path.basename(os.homedir())) {
-        const projectNameLower = projectName.toLowerCase();
-        for (const ws of parsedTree) {
-          for (const surface of ws.surfaces) {
-            if (surface.title.toLowerCase().includes(projectNameLower)) {
-              console.log('[cmux] matched by surface title (project name):', surface.surfaceId, 'in', ws.wsId);
-              timing?.set({ branch: 'project-name' });
-              await selectAndActivate(ws.wsId, surface.surfaceId);
-              return;
-            }
-          }
-        }
-      }
-
-      console.log('[cmux] no match found, activating cmux');
-      timing?.set({ branch: 'none' });
-      exec('osascript -e \'tell application "cmux" to activate\'');
+      const pid = await processOf(sessionId, activePid);
+      const tty = pid ? await ttyOf(pid) : null;
+      const at = findSessionSurface(tree.out, tty, customTitle);
+      const error = at && (await showCmuxSurface(at)).error;
+      console.log('[cmux] switch:', { tty, found: at, error });
+      timing?.set({ branch: !at ? 'none' : error ? null : at.by });
+      // Not found: nothing is brought forward, as in the other terminals.
+      if (!at) noteSwitchMissed('cmux', null);
+      else if (error?.killed) noteSwitchKilled(error, 'cmux');
+      else if (error) noteSwitchNotice(CMUX_NOT_SHOWN_MESSAGE);
     })().finally(() => timing?.exited());
   } else {
     const resumeCmd = buildResumeCommand(sessionId, accountLabel, projectPath, timing);
@@ -3840,7 +3920,7 @@ const resumeWithPromptUnguarded = async (
     return {
       ok: false,
       via: 'unsupported',
-      message: 'Resuming with a message needs a terminal app; the session terminal setting is VS Code.',
+      message: `Resuming with a message needs a terminal app; the session terminal setting is ${launchTerminalLabel(terminalApp, getCurrentIDEMode())}.`,
     };
   }
   const label = accountLabel && findAccountByLabel(accountLabel) ? accountLabel : undefined;

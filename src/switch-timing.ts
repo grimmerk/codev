@@ -48,7 +48,6 @@ export type SwitchBranch =
   | 'tty'
   | 'title'
   | 'cwd'
-  | 'project-name'
   | 'none'
   | 'new-tab'
   | 'new-window'

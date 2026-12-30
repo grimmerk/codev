@@ -52,7 +52,8 @@ export const useCommandPalette = (ctx: UseCommandPaletteContext) => {
     remoteAccess: CommandState['remoteAccess'];
     archive: CommandState['archive'];
     defaultTerminal: string;
-  }>({ remoteAccess: 'unknown', archive: 'unknown', defaultTerminal: 'iterm2' });
+    ide: string;
+  }>({ remoteAccess: 'unknown', archive: 'unknown', defaultTerminal: 'iterm2', ide: '' });
 
   const openPalette = (query: string) => {
     if (modeRef.current === 'terminal') return;
@@ -64,11 +65,13 @@ export const useCommandPalette = (ctx: UseCommandPaletteContext) => {
       window.electronAPI.getRemoteAccessState().catch((): null => null),
       window.electronAPI.getTranscriptArchiveStatus().catch((): null => null),
       window.electronAPI.getSessionTerminalApp().catch((): null => null),
-    ]).then(([remote, archive, terminal]) => {
+      window.electronAPI.getIDEPreference().catch((): null => null),
+    ]).then(([remote, archive, terminal, ide]) => {
       setPaletteInfo({
         remoteAccess: remote ? (remote.enabled ? 'on' : 'off') : 'unknown',
         archive: archive ? (archive.running ? 'running' : archive.enabled ? 'on' : 'off') : 'unknown',
         defaultTerminal: typeof terminal === 'string' && terminal ? terminal : 'iterm2',
+        ide: ide ?? '',
       });
     });
   };

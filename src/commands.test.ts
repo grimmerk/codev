@@ -29,6 +29,7 @@ const state = (over: Partial<CommandState> = {}): CommandState => ({
     { path: '/Users/me/git/notes', name: 'notes' },
   ],
   defaultTerminal: 'ghostty',
+  ide: 'VSCode',
   ...over,
 });
 
@@ -446,6 +447,16 @@ describe('running commands', () => {
     expect(t[0]).toMatchObject({ value: '', label: 'Default (Ghostty)' });
     expect(t.map((c) => c.value)).toContain('codev');
     expect(terminals.optional).toBe(true);
+  });
+
+  it('names the IDE that will open, not always VS Code', () => {
+    const [, terminals] = byId('session.new').args!;
+    const labels = (ide: string) => {
+      const all = terminals.choices(state({ ide, defaultTerminal: 'vscode' }));
+      return ['', 'vscode'].map((v) => all.find((c) => c.value === v)?.label);
+    };
+    expect(labels('VSCode')).toEqual(['Default (VS Code)', 'VS Code']);
+    expect(labels('Cursor')).toEqual(['Default (Cursor)', 'Cursor']);
   });
 
   it('defines every id once', () => {

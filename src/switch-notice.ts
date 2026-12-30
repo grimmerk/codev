@@ -2,7 +2,8 @@
  * Telling the user that a terminal script was cut short. The Ghostty and
  * Terminal.app switch scripts, and the scripts that launch a session in
  * iTerm2, Ghostty or Terminal.app, run with a timeout (`scriptTimeoutS`:
- * 10 s for the Ghostty switch, 5 s for the rest); when it fires,
+ * 10 s for the Ghostty switch, 5 s for the rest, which includes each CLI
+ * call of the cmux switch); when it fires,
  * the command is killed and, until now, CodeV gave no feedback. (The iTerm2
  * switch runs without a timeout, so it never reports here.) This module
  * carries that one fact from the `osascript` callback to whoever shows it
@@ -232,6 +233,21 @@ export const TERMINAL_GONE_SWITCH_MESSAGE =
  */
 export const CMUX_NO_ANSWER_MESSAGE =
   "cmux did not answer, so nothing was switched. Check that cmux is running and that its socket mode (cmux Settings) allows automation: 'automation' or 'allowAll'.";
+
+/**
+ * The banner when cmux knows the tab, but one of the steps to it failed. It
+ * does not say that nothing was switched: the tab's workspace may be selected.
+ */
+export const CMUX_NOT_SHOWN_MESSAGE =
+  "CodeV found this session's tab in cmux, but could not bring it to the front. The tab may just have been closed.";
+
+/**
+ * The banner when CodeV cannot say which IDE a running session is in: `ps`
+ * did not answer in time, its process has just ended, or it runs in neither
+ * VS Code nor Cursor.
+ */
+export const IDE_NOT_KNOWN_MESSAGE =
+  'CodeV could not find out which app this session runs in, so nothing was opened: in the wrong one it would start a second time. The machine may be busy, or the session has just ended. Try again in a moment.';
 
 /**
  * Any other one-line notice from the switch path, already worded (a
