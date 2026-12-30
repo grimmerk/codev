@@ -32,7 +32,7 @@ const report = (over: Partial<LoadReport> = {}): LoadReport => ({
   rest: { cpu: 80, rssKb: 9000 * MB, processes: 600, programs: [{ name: 'WindowServer', processes: 1, cpu: 60, rssKb: 90 * MB }] },
   ...over,
 });
-const answer = (r: LoadReport = report(), busyMs = 300): LoadAnswer => ({ ok: true, report: r, busyMs, loadAverage: 41.3, cores: 10 });
+const answer = (r: LoadReport = report(), busyMs = 300): LoadAnswer => ({ ok: true, report: r, busyMs, loadAverage: 41.3, cores: 10, memory: null });
 
 describe('words and order', () => {
   it('the tooltip names what a session runs, without what weighs nothing', () => {
@@ -85,7 +85,7 @@ describe('LoadHeader', () => {
     heaviestFirst: false, order: null, setHeaviestFirst: vi.fn(), sortNow: vi.fn(), ...over,
   });
   const header = (over: Partial<SessionLoadState> = {}, onShow = vi.fn()) =>
-    LoadHeader({ load: state(over), titleOf: (id) => `title of ${id}`, onShow });
+    LoadHeader({ load: state(over), memory: undefined as never, titleOf: (id) => `title of ${id}`, onShow });
   /** The buttons are components: their text is in their children. */
   const button = (node: ReturnType<typeof header>, text: string) => elementsOf(node).find((e) => e.props.onClick && textOf(e.props.children) === text);
 

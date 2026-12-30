@@ -168,6 +168,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSessionNames: () => ipcRenderer.invoke('get-session-names'),
   getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
   sessionLoad: () => ipcRenderer.invoke('session-load'),
+  memoryUsers: () => ipcRenderer.invoke('memory-users'),
+  pauseSession: (pid: number, sessionId: string) => ipcRenderer.invoke('pause-session', pid, sessionId),
+  unpauseSession: (sessionPid: number, sessionStart: string) => ipcRenderer.invoke('unpause-session', sessionPid, sessionStart),
+  pausedPrograms: () => ipcRenderer.invoke('paused-programs'),
+  onPausedProgramsChanged: (callback: () => void) => ipcRenderer.on('paused-programs-changed', () => callback()),
+  onShowSessionLoad: (callback: () => void) => ipcRenderer.on('show-session-load', () => callback()),
+  getMemoryWarningEnabled: () => ipcRenderer.invoke('get-memory-warning-enabled'),
+  setMemoryWarningEnabled: (enabled: boolean) => ipcRenderer.invoke('set-memory-warning-enabled', enabled),
   stopTerminalGoneSession: (pid: number, sessionId: string, title?: string) =>
     ipcRenderer.invoke('stop-terminal-gone-session', pid, sessionId, title),
   attachBackgroundSession: (sessionId: string, pid: number) =>

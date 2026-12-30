@@ -2,7 +2,9 @@
 import { CSSProperties, FC, ReactNode } from 'react';
 
 import { FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, TEXT } from '../ui-tokens';
+import { PausedLines, TightLine } from './MemoryLines';
 import { isHeavy, leftTip, mainProgram, MANY_NEW, newProgramsText, percent, restTip, size, sumOf } from './load-view';
+import type { MemoryState } from './use-memory';
 import type { SessionLoadState } from './use-session-load';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
@@ -16,11 +18,12 @@ const Button: FC<{ onClick: () => void; children: ReactNode; tip: string }> = ({
 
 export const LoadHeader: FC<{
   load: SessionLoadState;
+  memory: MemoryState;
   /** What the list calls the session of this id. */
   titleOf: (sessionId: string) => string;
   /** Puts the selection on the row of this process. */
   onShow: (pid: number) => void;
-}> = ({ load, titleOf, onShow }) => {
+}> = ({ load, memory, titleOf, onShow }) => {
   const report = load.reading?.report;
   const all = report && sumOf(report.sessions);
   const top = report?.sessions[0];
@@ -67,6 +70,8 @@ export const LoadHeader: FC<{
           </Button>
         </span>
       </div>
+      <TightLine state={memory} titleOf={titleOf} onShow={onShow} />
+      <PausedLines state={memory} titleOf={titleOf} />
       {load.newPrograms !== null && (
         // A line of its own: the one above has no room for it in a window of the usual width.
         <div

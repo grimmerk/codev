@@ -3,6 +3,7 @@
  * words, and the order of the rows. Pure; the reading is src/cli/session-load.ts.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad, TreeLoad } from '../cli/session-load';
+import type { MemoryNow } from './memory';
 
 export type LoadAnswer =
   | {
@@ -13,6 +14,8 @@ export type LoadAnswer =
       /** One-minute load average, and the cores it is shared by. */
       loadAverage: number;
       cores: number;
+      /** Null when it could not be read. */
+      memory: MemoryNow | null;
     }
   | { ok: false; message: string };
 

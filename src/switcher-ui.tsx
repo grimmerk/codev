@@ -49,7 +49,7 @@ import {
   SHOW_PROJECTS_TAB_EVENT,
   startTab,
 } from './tab-order';
-import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, RADIUS, SURFACE } from './ui-tokens';
+import { ACCENT, buttonStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, SURFACE } from './ui-tokens';
 import {
   terminalBadgeOf,
   terminalsDiffer,
@@ -66,6 +66,9 @@ import { itemMatches, WaitingItem, waitingRows } from './waiting-view/waiting-vi
 import { WaitingHeader } from './waiting-view/WaitingHeader';
 import { LoadHeader } from './session-load/LoadHeader';
 import { orderRows } from './session-load/load-view';
+import { PausedLines } from './session-load/MemoryLines';
+import { pauseMenuItems } from './session-load/pause-menu';
+import { useMemory } from './session-load/use-memory';
 import { useSessionLoad } from './session-load/use-session-load';
 import { groupKeyOf } from './pin-groups';
 import { selectionAfterReset } from './reply-sender';
@@ -524,6 +527,8 @@ function SwitcherApp() {
   const quickReplyMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   // And "Attach in a new tab" on a background session (`claude --bg`).
   const backgroundMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
+  // Pause and continue what the session started (src/session-load).
+  const pauseMenuItemsRef = useRef<(target: IdentityTarget) => MenuItem[]>(() => []);
   const keepPanelSessionRef = useRef<() => boolean>(() => false);
   // ⇧⌘P in the ⌘O view: on to the side panel.
   const conversationToPanelRef = useRef<() => void>(() => undefined);
@@ -537,6 +542,7 @@ function SwitcherApp() {
       ...pinGroupMenuItemsRef.current(target),
       ...terminalGoneMenuItemsRef.current(target),
       ...backgroundMenuItemsRef.current(target),
+      ...pauseMenuItemsRef.current(target),
     ],
     showSession: (sessionId) => showSessionRef.current(sessionId),
     onToPanel: () => conversationToPanelRef.current(),
@@ -738,6 +744,18 @@ function SwitcherApp() {
     mode === 'sessions' && liveOnly && liveStats && !viewingListId && !waitingView.active,
     () => paletteOpenRef.current || !!identityUi.conversationRef.current,
   );
+  const loadTitleOf = (id: string) => customTitles[id] || allSessions.find((s) => s.sessionId === id)?.projectName || id.slice(0, 8);
+  const memoryState = useMemory(
+    {
+      users: () => window.electronAPI.memoryUsers(),
+      paused: () => window.electronAPI.pausedPrograms(),
+      pause: (pid, sessionId) => window.electronAPI.pauseSession(pid, sessionId),
+      unpause: (pid, start) => window.electronAPI.unpauseSession(pid, start),
+      onPausedChanged: (callback) => window.electronAPI.onPausedProgramsChanged(callback),
+    },
+    { onSessionsTab: mode === 'sessions', memory: sessionLoad.reading?.memory ?? null, titleOf: loadTitleOf, say: flashBanner },
+  );
+  pauseMenuItemsRef.current = (target) => pauseMenuItems(target.sessionId, liveReport?.live ?? [], memoryState);
   // A search has its own order: its first row is the best match, and Enter opens it.
   const loadOrder = isSearchingSessions ? null : sessionLoad.order;
   const steppedOnRef = useRef(false);
@@ -1434,6 +1452,18 @@ function SwitcherApp() {
     showWaiting: switchWaiting(waitingView.show),
   });
 
+  // A click on the warning that memory runs out: the live view with `stats`, whatever was open.
+  const showLoadRef = useRef<() => void>(() => undefined);
+  showLoadRef.current = () => {
+    commandActions.switchTab('sessions');
+    if (waitingView.active) waitingView.leave();
+    if (sessionSearchRef2.current) setSessionSearchText('');
+    setViewingListId(null);
+    if (!liveOnly) toggleLiveOnly();
+    setLiveStats(true);
+  };
+  useEffect(() => window.electronAPI.onShowSessionLoad(() => showLoadRef.current()), []);
+
   const rowContext: SessionRowContext = {
     identityUi,
     customTitles: { ...waitingTitles, ...rowTitles },
@@ -1710,10 +1740,16 @@ function SwitcherApp() {
                 stays in place while the rows scroll, so ticking a row far
                 down a long list keeps the open button and its count in view. */}
             {waitingView.active && <WaitingHeader waiting={{ ...waitingView, leave: switchWaiting(waitingView.leave) }} />}
+            {(memoryState.paused.length > 0 || memoryState.problem) && !(sessionLoad.looking && liveOnlyActive) && (
+              <div style={{ padding: '1px 10px 5px', borderBottom: `1px solid ${LINE.default}`, fontSize: FONT.sm }}>
+                <PausedLines state={memoryState} titleOf={loadTitleOf} />
+              </div>
+            )}
             {sessionLoad.looking && liveOnlyActive && (
               <LoadHeader
                 load={{ ...sessionLoad, order: loadOrder }}
-                titleOf={(id) => customTitles[id] || allSessions.find((s) => s.sessionId === id)?.projectName || id.slice(0, 8)}
+                memory={memoryState}
+                titleOf={loadTitleOf}
                 onShow={(pid) => {
                   const index = displayedSessions.findIndex((s) => (s.__live || liveBySession[s.sessionId])?.pid === pid);
                   if (index < 0) {

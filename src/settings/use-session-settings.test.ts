@@ -20,6 +20,7 @@ const setup = (over: Record<string, unknown> = {}) => {
     getPillPermissionError: vi.fn(async () => ''),
     getTranscriptArchiveStatus: vi.fn(async () => ({ enabled: true })),
     getSessionAutoBackupEnabled: vi.fn(async () => false),
+    getMemoryWarningEnabled: vi.fn(async () => false),
     ...over,
   };
   vi.stubGlobal('window', {
@@ -52,6 +53,7 @@ describe('useSessionSettings', () => {
       pillPermission: true,
       transcriptArchive: { enabled: true },
       autoBackup: false,
+      memoryWarning: false,
     });
     const counts = () =>
       Object.entries(api)
