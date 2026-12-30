@@ -121,6 +121,7 @@ import {
   CMUX_NOT_SHOWN_MESSAGE,
   IDE_NOT_KNOWN_MESSAGE,
   noteSwitchNotice,
+  switchKilledMessage,
   switchMissedMessage,
   TERMINAL_GONE_SWITCH_MESSAGE,
 } from './switch-notice';
@@ -1368,11 +1369,12 @@ export const switchToTabOf = async (
     const { out } = await askCmux(CMUX_TREE);
     const tty = out ? await ttyOf(pid) : null;
     const at = tty && findCmuxSurfaceByTty(out, tty);
-    const switched = !!at && !(await showCmuxSurface(at)).error;
-    console.log(
-      `[switch] pid ${pid} in cmux: ${switched ? 'switched' : at ? 'not shown' : 'not found'}`,
-    );
-    return switched ? 'switched' : 'unreachable';
+    const error = at && (await showCmuxSurface(at)).error;
+    console.log(`[switch] pid ${pid} in cmux: ${!at ? 'not found' : error ? 'not shown' : 'switched'}`);
+    if (!at) return 'unreachable';
+    if (!error) return 'switched';
+    // Its tab is there, so it needs no second one.
+    return { message: error.killed ? switchKilledMessage('cmux') : CMUX_NOT_SHOWN_MESSAGE };
   }
   const script =
     terminal === 'ghostty'
@@ -1554,6 +1556,15 @@ const resumeGuard = new ViewerOpenGuard(() => Date.now(), RESUME_START_MS);
 export const RESUME_OPENING_MESSAGE =
   'This session is being opened already; no second one was started. Its tab may take a while on a busy Mac.';
 
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** The registered process that runs this session now, whatever the list on screen says. */
 const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const regs = readAllRegistrations(getScannableAccounts()).filter((r) => r.sessionId === sessionId);
@@ -1562,29 +1573,24 @@ const runningPidOf = async (sessionId: string): Promise<number | undefined> => {
   const check = await runningCheck(regs.map((r) => r.pid), (pids) =>
     readProcessesAsync(pids, undefined, { maxAgeMs: 0 }),
   );
-  return regs.find((r) => {
-    if (check) return check(r);
-    try {
-      process.kill(r.pid, 0); // `ps` did not answer
-      return true;
-    } catch {
-      return false;
-    }
-  })?.pid;
+  // Without a check `ps` did not answer.
+  return regs.find((r) => (check ? check(r) : isAlive(r.pid)))?.pid;
 };
 
 /**
- * The process that runs this session now, for a switch that goes by it.
- * `listed` is the one of the row. It is not trusted when it was guessed (it
- * can be another session's) or when its registration names another session
- * (after a `/branch` the same process goes on as that one).
+ * The process that runs this session now, for a switch that goes by it. The
+ * one of the row (`listed`) comes first, since a session can run twice, with
+ * a row for each. It does not count when its registration names another
+ * session (after a `/branch` the same process goes on as that one), or when
+ * it has none and was only guessed: without a registration its command line
+ * must have named the session.
  */
 const processOf = async (sessionId: string, listed?: number): Promise<number | undefined> => {
   const regs = listed ? readRegistrations(getScannableAccounts(), listed) : [];
-  if (regs.some((r) => r.sessionId === sessionId)) return listed;
-  const pid = await runningPidOf(sessionId);
-  if (pid || !listed || regs.length || isGuessedPid(listed)) return pid;
-  return listed; // an old Claude Code registers nothing, but its command line can name the session
+  const exact = regs.length
+    ? regs.some((r) => r.sessionId === sessionId)
+    : !!listed && !isGuessedPid(listed) && isAlive(listed);
+  return exact ? listed : runningPidOf(sessionId);
 };
 
 /**
@@ -1773,7 +1779,7 @@ const openSessionUnguarded = async (
     cachedEntrypoints?.get(sessionId) ?? knownTranscriptOnlyEntrypoints.get(sessionId);
   if (isActive && entrypoint === 'claude-vscode') {
     timing?.set({ terminal: 'vscode' });
-    return showInItsIDE(sessionId, projectPath, timing);
+    return showInItsIDE(sessionId, projectPath, activePid, timing);
   }
   // A Claude Desktop Code-tab session, running or not, opens in Desktop: its
   // deep link names the session, so sessions sharing a directory cannot be
@@ -1795,7 +1801,7 @@ const openSessionUnguarded = async (
     case 'vscode':
       // Running after all (the row was older than its process), or in a
       // terminal nobody could name: only ever shown where it runs.
-      if (isActive) return showInItsIDE(sessionId, projectPath, timing);
+      if (isActive) return showInItsIDE(sessionId, projectPath, activePid, timing);
       // User selected VS Code as launch terminal — open project first, then resume
       timing?.set({ tool: 'open', branch: 'deep-link' });
       openSessionInVSCode(sessionId, projectPath);
@@ -2301,7 +2307,8 @@ const waitForVSCodeExtensionReady = (
 const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
   // As long as the running check waits (`readProcessesAsync`): without an
   // answer nothing is opened, and `ps` is slow on a busy Mac.
-  const ran = await sharedProcessListing(10_000);
+  // Run now: one from before the process started says nothing about it.
+  const ran = await sharedProcessListing(10_000, { maxAgeMs: 0 });
   const table = parseProcessTable(ran.error ? '' : ran.stdout);
   const app = table.get(appAncestorPid(table, pid))?.comm ?? '';
   // Finder names a second copy `Cursor 2.app`.
@@ -2320,10 +2327,10 @@ const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
 const showInItsIDE = async (
   sessionId: string,
   projectPath: string,
+  activePid?: number,
   timing?: SwitchTiming,
 ): Promise<void> => {
-  // Looked up now, not taken from the row, whose process can have ended.
-  const pid = await runningPidOf(sessionId);
+  const pid = await processOf(sessionId, activePid);
   const ide = pid ? await ideOfProcess(pid) : null;
   const linked = !!ide && registrationOf(sessionId, pid)?.entrypoint === 'claude-vscode';
   timing?.set({ tool: 'open', branch: linked ? 'deep-link' : null });

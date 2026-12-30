@@ -39,6 +39,8 @@ const hoisted = vi.hoisted(() => {
     listing: '',
     /** `ps` was cut short: `listing` is then only what it had printed. */
     listingKilled: false,
+    /** The list the app has kept from a moment ago; what a run gives now is `listing`. */
+    keptListing: '',
   };
 });
 
@@ -58,8 +60,8 @@ vi.mock('./cli/session-self', async (importOriginal) => {
       );
       return { processes, failed: false };
     },
-    sharedProcessListing: async () => ({
-      stdout: hoisted.listing,
+    sharedProcessListing: async (_timeoutMs: number, options?: { maxAgeMs?: number }) => ({
+      stdout: options?.maxAgeMs === 0 ? hoisted.listing : hoisted.keptListing,
       error: hoisted.listingKilled ? { killed: true } : null,
     }),
   };
@@ -383,17 +385,40 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
     expect((await detectActiveSessions()).activeMap.get(SID)).toBe(PID);
     execs = [];
     ttyAnswer = 'ttys012\n';
+    const alive = vi.spyOn(process, 'kill').mockReturnValue(true);
+    await go();
+    expect(shown()).toEqual(TO_API);
+    expect(ttyAsked).toEqual([PID]);
+    // Ended since, so not asked for its tty: another program can have the number.
+    ttyAsked = [];
+    alive.mockImplementation(() => {
+      throw new Error('ESRCH');
+    });
     await go();
     invalidateSessionCache();
-    expect(shown()).toEqual(TO_API);
+    expect(ttyAsked).toEqual([]);
+  });
+
+  it('a session that runs twice: the process of the row that was chosen', async () => {
+    register(PID - 1, { sessionId: SID, kind: 'interactive', entrypoint: 'cli' });
+    ttyAnswer = 'ttys012\n';
+    await go();
+    expect(ttyAsked).toEqual([PID]);
   });
 
   it('a viewer whose tab cmux did not show is not reported as reached', async () => {
     hoisted.terminal = 'cmux';
     ttyAnswer = 'ttys012\n';
-    for (const step of ['tree --all', 'select-workspace', 'focus-panel', 'to activate']) {
+    execError = (cmd) => (cmd.includes('tree --all') ? killed : null);
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+    // The tab is known: a message, not a second viewer.
+    for (const step of ['select-workspace', 'focus-panel', 'to activate']) {
       execError = (cmd) => (cmd.includes(step) ? killed : null);
-      expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+      expect(await switchToTabOf(PID, hoisted.home)).toEqual({
+        message: expect.stringMatching(/^cmux did not answer within 5 s/),
+      });
+      execError = (cmd) => (cmd.includes(step) ? failed : null);
+      expect(await switchToTabOf(PID, hoisted.home)).toEqual({ message: CMUX_NOT_SHOWN_MESSAGE });
     }
   });
 
@@ -657,13 +682,16 @@ describe('openSession in a terminal driven through its CLI (Rex)', () => {
 
 describe('a running session of the Claude Code extension', () => {
   /** A process of the extension under this app, as `ps` lists it. */
-  const runsIn = (app: string, pid = PID_VS) => {
-    const main = `/Applications/${app}.app/Contents`;
-    hoisted.listing = [
-      `500 1 ${START} ${main}/MacOS/${app}`,
-      `501 500 ${START} ${main}/Frameworks/Helper.app/Contents/MacOS/Helper`,
-      `${pid} 501 ${START} /u/extensions/claude-code/native-binary/claude`,
+  const rowsOf = (app: string, pid: number, main = 500) => {
+    const contents = `/Applications/${app}.app/Contents`;
+    return [
+      `${main} 1 ${START} ${contents}/MacOS/${app}`,
+      `${main + 1} ${main} ${START} ${contents}/Frameworks/Helper.app/Contents/MacOS/Helper`,
+      `${pid} ${main + 1} ${START} /u/extensions/claude-code/native-binary/claude`,
     ].join('\n');
+  };
+  const runsIn = (app: string, pid = PID_VS) => {
+    hoisted.listing = rowsOf(app, pid);
   };
   /** `↩` on the session. */
   const go = async (settings: IDEMode, listedPid = PID_VS) => {
@@ -694,6 +722,12 @@ describe('a running session of the Claude Code extension', () => {
     expect(await go(IDEMode.VSCode)).toEqual(cursor);
     // The row names a process that is not this session's any more.
     expect(await go(IDEMode.VSCode, PID)).toEqual(cursor);
+    // It runs in both: the one of the row that was chosen.
+    const second = PID_VS + 20;
+    register(second, { sessionId: VS, kind: 'interactive', entrypoint: 'claude-vscode' });
+    hoisted.listing = `${rowsOf('Cursor', PID_VS)}\n${rowsOf('Visual Studio Code', second, 600)}`;
+    expect(await go(IDEMode.VSCode)).toEqual(cursor);
+    expect(await go(IDEMode.Cursor, second)).toEqual(code);
     expect(notices).toEqual([]);
   });
 
