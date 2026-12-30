@@ -141,6 +141,12 @@ export interface CommandDef {
    */
   sessionsOnly?: true;
   /**
+   * For a command that came later: the words that are its own. Until one of
+   * them is typed (three letters are enough), every older command that
+   * matches stands before it, so `>`, a habit and Enter do what they did.
+   */
+  ownWords?: string[];
+  /**
    * A second Enter is needed; the text says what will happen. null: not in
    * this state (a toggle may ask only one way).
    */
@@ -308,6 +314,7 @@ export const COMMANDS: CommandDef[] = [
     title: 'Answer the open questions one at a time',
     description: 'Each session that waits for you as a card: read, answer, and the next one comes',
     keywords: ['decide', 'decisions', 'waiting', 'questions', 'answer', 'cards', 'inbox', 'triage'],
+    ownWords: ['decide', 'one at a time'],
     run: ({ actions }) => actions.decide(),
   },
   {
@@ -315,6 +322,7 @@ export const COMMANDS: CommandDef[] = [
     title: 'Since you were away',
     description: 'What finished, asks or stopped since your last break, and what became of your pull requests',
     keywords: ['away', 'since', 'happened', 'finished', 'done', 'report', 'digest', 'status', 'pull requests', 'merged', 'now'],
+    ownWords: ['since you were away', 'away'],
     run: ({ actions }) => actions.showAway(),
   },
   {
@@ -523,12 +531,12 @@ export const COMMANDS: CommandDef[] = [
             : null,
     run: ({ actions }) => actions.archiveNow(),
   },
-  // Last: where two commands match a query as well, the older one stays first.
   {
     id: 'sessions.room',
     title: 'Room',
     description: 'Your running sessions as animals in a workshop: who works, who needs you',
     keywords: ['workshop', 'office'],
+    ownWords: ['room'],
     run: ({ actions }) => actions.showRoom(),
   },
 ];
@@ -671,7 +679,8 @@ export interface RankedCommand extends EvaluatedCommand {
  * keyword (a keyword match ranks a band below the same title match). Order:
  * on the Projects tab, Sessions-only commands last, and on every tab the
  * commands that cannot run now (disabled) below the ones that can; then
- * score, then recently used first, then registry order. With no query the
+ * score, then recently used first, then registry order. A command with
+ * `ownWords` stands behind all of these until one is typed. With no query the
  * recently used come first, then the registry order. Disabled commands stay
  * in the list — with their reason — so "why can't I" has an answer.
  */
@@ -716,8 +725,15 @@ export const rankCommands = (
       : c.disabledReason !== null
         ? 1
         : 0;
+  const typed = q.toLowerCase();
+  const yields = (c: RankedCommand) =>
+    q &&
+    c.def.ownWords &&
+    !(q.length > 2 && c.def.ownWords.some((w) => w.startsWith(typed)))
+      ? 1
+      : 0;
   scored.sort((a, b) => {
-    const d = demoted(a.cmd) - demoted(b.cmd);
+    const d = yields(a.cmd) - yields(b.cmd) || demoted(a.cmd) - demoted(b.cmd);
     if (d !== 0) return d;
     if (q && b.score !== a.score) return b.score - a.score;
     const ma = mruRank(a.cmd.def.id);

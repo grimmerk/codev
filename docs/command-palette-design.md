@@ -179,6 +179,9 @@ not appended to it (zsh keeps the cleared text for `⌃Y`).
   registry (the selected-session commands first).
 - With a query, a recently used command is lifted a little: it beats a command with an
   equally good match, never a better one.
+- A command with `ownWords` (one that came later, such as "Since you were away") stands
+  behind every older command that matches, until one of those words is typed, three letters
+  or more: `now` and `↩` still archive transcripts, `away` or `sin` open the new list.
 - Disabled commands are ranked like the others, so a search for "conv" with no selection
   still shows "Show the conversation" first, with the reason it cannot run.
 
@@ -196,7 +199,8 @@ not appended to it (zsh keeps the cleared text for `⌃Y`).
 ## Adding a command
 
 Add one entry to `COMMANDS` in `src/commands.ts`: `id`, `title`, `description`,
-`keywords`, `shortcut` (the action's key elsewhere, if any), `when` (return a reason, or
+`keywords`, `ownWords` (the words that are its name, so that it takes no short input from
+an older command), `shortcut` (the action's key elsewhere, if any), `when` (return a reason, or
 null), optional `args` or `confirm`, and `run({ state, actions }, args)`. If the command
 needs something the palette cannot do yet, add it to `CommandActions` (and the fact it
 needs to `CommandState`), and implement it once in `src/switcher-ui.tsx` where

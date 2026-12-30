@@ -533,15 +533,69 @@ describe('recently used', () => {
   });
 });
 
-describe('the room is an addition', () => {
-  it('takes no first place that an older command had, except for its own name', () => {
-    const old = COMMANDS.filter((c) => c.id !== 'sessions.room');
-    const first = (defs: typeof COMMANDS, q: string) => rankCommands(defs, state(), q, [])[0]?.def.id;
-    const words = new Set(old.flatMap((c) => [typeof c.title === 'string' ? c.title : '', ...(c.keywords ?? [])]).flatMap((t) => t.toLowerCase().split(/[^a-z]+/)).filter(Boolean));
-    const taken = [...words]
-      .flatMap((w) => Array.from({ length: w.length }, (_, n) => w.slice(0, n + 1)))
-      .filter((q) => first(COMMANDS, q) !== first(old, q));
-    expect([...new Set(taken)].filter((q) => !'room'.startsWith(q))).toEqual([]);
-    expect(first(COMMANDS, 'room')).toBe('sessions.room');
+describe('commands that came later', () => {
+  const LATER = COMMANDS.filter((c) => c.ownWords);
+  const old = COMMANDS.filter((c) => !c.ownWords);
+  const states = [
+    state(),
+    state({ selected: null }),
+    state({ tab: 'projects', selected: null }),
+  ];
+  const first = (defs: typeof COMMANDS, s: CommandState, q: string) =>
+    rankCommands(defs, s, q, [])[0]?.def.id;
+  /** What a person types on the way to each word and each title of the older commands. */
+  const typed = [
+    ...new Set(
+      states
+        .flatMap((s) =>
+          old.flatMap((c) => [
+            typeof c.title === 'string' ? c.title : c.title(s),
+            ...(c.keywords ?? []),
+          ]),
+        )
+        .flatMap((t) => [t.toLowerCase(), ...t.toLowerCase().split(/[^a-z]+/)])
+        .filter(Boolean)
+        .flatMap((w) =>
+          Array.from({ length: w.length }, (_, n) => w.slice(0, n + 1)),
+        ),
+    ),
+  ];
+
+  it('are these; the next one needs words of its own too', () => {
+    expect(LATER.map((c) => c.id)).toEqual([
+      'sessions.decide',
+      'sessions.away',
+      'sessions.room',
+    ]);
+  });
+
+  it('take no first place that an older command had, except for their own words', () => {
+    const taken = states.flatMap((s) =>
+      typed.filter((q) => first(COMMANDS, s, q) !== first(old, s, q)),
+    );
+    const own = (q: string) =>
+      q.length > 2 &&
+      LATER.some((c) => c.ownWords!.some((w) => w.startsWith(q)));
+    expect([...new Set(taken)].filter((q) => !own(q))).toEqual([]);
+    // The ones that a habit met.
+    for (const [q, id] of [
+      ['now', 'archive.now'],
+      ['fin', 'search.fullText'],
+      ['sta', 'session.new'],
+      ['you', 'sessions.waiting'],
+      ['answer', 'sessions.waiting'],
+    ]) {
+      expect(first(COMMANDS, state(), q), q).toBe(id);
+    }
+  });
+
+  it('come first for their own words, and are found by the others', () => {
+    for (const c of LATER)
+      for (const w of c.ownWords!)
+        for (const s of states) expect(first(COMMANDS, s, w), w).toBe(c.id);
+    expect(first(COMMANDS, state(), 'Since you')).toBe('sessions.away');
+    expect(
+      rankCommands(COMMANDS, state(), 'now', []).map((c) => c.def.id),
+    ).toContain('sessions.away');
   });
 });
