@@ -108,6 +108,7 @@ import { IDEMode } from './ide-enum';
 import { rexTerminal } from './terminals/rex';
 import {
   CMUX_NO_ANSWER_MESSAGE,
+  CMUX_NOT_SHOWN_MESSAGE,
   IDE_NOT_KNOWN_MESSAGE,
   setSwitchKilledListener,
   TERMINAL_GONE_SWITCH_MESSAGE,
@@ -243,12 +244,10 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
     'activate',
   ];
   const go = async (title?: string) => {
-    await openSessionInCmux(SID, hoisted.home, true, PID, title, 'work');
-    await vi.waitFor(
-      () =>
-        expect(shown().includes('activate') || notices.length > 0).toBe(true),
-      { timeout: 10_000 },
-    );
+    let ended = false;
+    const timing: any = { mark: vi.fn(), set: vi.fn(), spawned: vi.fn(), exited: () => (ended = true) };
+    await openSessionInCmux(SID, hoisted.home, true, PID, title, 'work', timing);
+    await vi.waitFor(() => expect(ended).toBe(true), { timeout: 10_000 });
   };
 
   beforeEach(() => {
@@ -321,9 +320,10 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
   const killed = { killed: true };
   const failed = { killed: false };
 
-  it('cmux that does not confirm the switch: it is not brought forward, and a banner says so', async () => {
+  it('a switch that was not confirmed ends there, and a banner says so', async () => {
     ttyAnswer = 'ttys012\n';
-    for (const step of ['select-workspace', 'focus-panel']) {
+    for (const step of ['select-workspace', 'focus-panel', 'to activate']) {
+      execs = [];
       notices = [];
       execError = (cmd) => (cmd.includes(step) ? killed : null);
       await go('api');
@@ -334,11 +334,9 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
       notices = [];
       execError = (cmd) => (cmd.includes(step) ? failed : null);
       await go('api');
-      expect(notices).toEqual([
-        expect.stringMatching(/tab in cmux, so nothing was switched/),
-      ]);
+      expect(notices).toEqual([CMUX_NOT_SHOWN_MESSAGE]);
+      expect(shown().includes('activate')).toBe(step === 'to activate');
     }
-    expect(shown()).not.toContain('activate');
   });
 
   it('a tree that was cut short is no tree: nothing is looked up in the part that came', async () => {
@@ -373,14 +371,42 @@ describe('which cmux tab a switch goes to', { timeout: 15_000 }, () => {
     expect(shown()).toEqual(TO_API);
   });
 
+  it('an old Claude Code registers nothing: a command line that names the session is enough', async () => {
+    fs.rmSync(path.join(hoisted.accountDir, 'sessions'), { recursive: true });
+    execAnswer = (cmd) =>
+      cmd.startsWith('ps aux')
+        ? `me ${PID} 0.0 0.1 1 1 s004 S+ 10:00 0:01 claude --resume ${SID}`
+        : cmd.includes('tree --all')
+          ? TREE
+          : '';
+    invalidateSessionCache();
+    expect((await detectActiveSessions()).activeMap.get(SID)).toBe(PID);
+    execs = [];
+    ttyAnswer = 'ttys012\n';
+    await go();
+    invalidateSessionCache();
+    expect(shown()).toEqual(TO_API);
+  });
+
   it('a viewer whose tab cmux did not show is not reported as reached', async () => {
     hoisted.terminal = 'cmux';
     ttyAnswer = 'ttys012\n';
-    for (const step of ['tree --all', 'select-workspace', 'focus-panel']) {
+    for (const step of ['tree --all', 'select-workspace', 'focus-panel', 'to activate']) {
       execError = (cmd) => (cmd.includes(step) ? killed : null);
       expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
     }
-    expect(shown()).not.toContain('activate');
+  });
+
+  it('a viewer that ends while cmux answers does not lead to the tab that gets its tty', async () => {
+    hoisted.terminal = 'cmux';
+    ttyAnswer = 'ttys012\n';
+    execAnswer = (cmd) => {
+      if (!cmd.includes('tree --all')) return '';
+      ttyAnswer = ''; // the process is gone; the tree already has the next tab with its tty
+      return TREE;
+    };
+    expect(await switchToTabOf(PID, hoisted.home)).toBe('unreachable');
+    expect(shown()).toEqual([]);
   });
 
   it('a `claude attach` viewer or a Codex tab is found by its tty too (#238)', async () => {
@@ -640,10 +666,10 @@ describe('a running session of the Claude Code extension', () => {
     ].join('\n');
   };
   /** `↩` on the session. */
-  const go = async (settings: IDEMode, pid?: number) => {
+  const go = async (settings: IDEMode, listedPid = PID_VS) => {
     updateCurrentIDEMode(settings);
     opened = [];
-    await openSession(VS, '/w/api', true, pid, 'iterm2', 'tab');
+    await openSession(VS, '/w/api', true, listedPid, 'iterm2', 'tab');
     return opened;
   };
   // By the lock files no IDE has the project open, so this only brings the
@@ -663,18 +689,48 @@ describe('a running session of the Claude Code extension', () => {
 
   it('is shown in the IDE it runs in, also when Settings name the other one', async () => {
     runsIn('Visual Studio Code');
-    expect(await go(IDEMode.Cursor, PID_VS)).toEqual(code);
+    expect(await go(IDEMode.Cursor)).toEqual(code);
     runsIn('Cursor');
-    expect(await go(IDEMode.VSCode, PID_VS)).toEqual(cursor);
-    // No process given: looked up by its registration.
     expect(await go(IDEMode.VSCode)).toEqual(cursor);
+    // The row names a process that is not this session's any more.
+    expect(await go(IDEMode.VSCode, PID)).toEqual(cursor);
+    expect(notices).toEqual([]);
+  });
+
+  it('gets the link where the project is open; one in the terminal of the IDE never does', async () => {
+    vi.spyOn(childProcess, 'execFile').mockImplementation(((
+      _file: string,
+      args: string[],
+      done?: () => void,
+    ) => {
+      opened.push(args);
+      done?.();
+    }) as never);
+    const locks = path.join(hoisted.home, '.claude', 'ide');
+    fs.mkdirSync(locks, { recursive: true });
+    fs.writeFileSync(
+      path.join(locks, '1.lock'),
+      JSON.stringify({ pid: process.pid, workspaceFolders: ['/w/api'], ideName: 'Cursor' }),
+    );
+    runsIn('Cursor');
+    await go(IDEMode.VSCode);
+    const link = [`cursor://anthropic.claude-code/open?session=${VS}`];
+    await vi.waitFor(() => expect(opened).toEqual([...cursor, link]), { timeout: 10_000 });
+
+    // The extension would resume it: a second process on its transcript.
+    runsIn('Cursor', PID);
+    ttyAnswer = 'ttys004\n';
+    opened = [];
+    await openSession(SID, '/w/api', true, PID, 'vscode', 'tab');
+    await new Promise((done) => setTimeout(done, 700)); // the link follows after 500 ms
+    expect(opened).toEqual(cursor);
     expect(notices).toEqual([]);
   });
 
   it('nothing is opened while nobody can say which IDE that is', async () => {
     const unknown = async (settings: IDEMode) => {
       notices = [];
-      expect(await go(settings, PID_VS)).toEqual([]);
+      expect(await go(settings)).toEqual([]);
       expect(notices).toEqual([IDE_NOT_KNOWN_MESSAGE]);
     };
     // `ps` gave no answer, or was cut short: what it had printed is no answer.
@@ -682,6 +738,10 @@ describe('a running session of the Claude Code extension', () => {
     runsIn('Visual Studio Code');
     hoisted.listingKilled = true;
     await unknown(IDEMode.Cursor);
+    await unknown(IDEMode.VSCode);
+    // Neither app's link reaches a third one.
+    hoisted.listingKilled = false;
+    runsIn('Visual Studio Code - Insiders');
     await unknown(IDEMode.VSCode);
   });
 

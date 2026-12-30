@@ -93,9 +93,9 @@ export const findCmuxSurfaceByTty = (
 /**
  * The one sign Claude Code puts in front of its title: a star, or a frame of
  * its spinner (a circle, braille dots). Any other sign is part of a title:
- * `# api` is not `api`.
+ * `# api` and `✨ api` are not `api`.
  */
-const CLAUDE_SIGN = /^[\u2722-\u273D\u25D0-\u25D3\u2800-\u28FF]\uFE0F?\s+/u;
+const CLAUDE_SIGN = /^[✢✳✶✻✽◐-◓\u2800-\u28FF]\uFE0F?\s+/u;
 
 /** A tab's title is `title`, or that after Claude Code's sign (`✳ api`). */
 const isTitled = (tabTitle: string, title: string): boolean =>

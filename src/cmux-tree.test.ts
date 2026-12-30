@@ -144,7 +144,7 @@ describe('findSessionSurface', () => {
   });
 
   it('any other sign is part of the title', () => {
-    for (const other of ['# api', '- api', '🔥 api', '✅ api', '✳api']) {
+    for (const other of ['# api', '- api', '✨ api', '✅ api', '✳api']) {
       const tab = `[terminal] "${other}"`;
       expect(findSessionSurface(tabs(tab), null, 'api')).toBeNull();
       expect(
