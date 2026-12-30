@@ -174,13 +174,20 @@ describe('createPauser', () => {
     while (calls < 2) await new Promise((r) => setTimeout(r, 1));
     m.pass(6 * 60_000);
     const other = createPauser({ ...m.deps, signal });
-    const { facts } = { facts: m.facts() };
+    const facts = m.facts();
     const root = { pid: 300, sessionId: 'other' };
     facts.owners = new Map([[310, { root, adopted: false }]]);
     facts.now.table.set(310, { ...facts.now.table.get(310)!, rssKb: 900 * 1024 });
     expect((await other.pause(facts, { pid: 300, start: START, sessionId: 'other' })).stopped).toHaveLength(1);
     m.pass(2 * 60_000);
+    // A third one is at work when it wakes: it waits its turn before it writes.
+    fs.writeFileSync(`${m.file}.lock`, `${process.pid} ${m.deps.now()} third`);
+    let done = false;
+    void first.then(() => { done = true; });
     wake();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(done).toBe(false);
+    fs.unlinkSync(`${m.file}.lock`);
     await first;
     expect(m.stored().sort()).toEqual([110, 120, 310]);
     expect(fs.readdirSync(dir)).toEqual(['paused-programs.json']);
