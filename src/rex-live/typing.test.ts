@@ -81,6 +81,12 @@ describe('when keys may go into the pane', () => {
     expect(guard.watch(press('Enter', { shiftKey: true }))).toBe('stray');
   });
 
+  it('a ↩ still held from the list it was pressed in starts nothing', () => {
+    const { guard } = setup();
+    expect(guard.watch(press('Enter', { repeat: true }))).toBe('stray');
+    expect(guard.typing()).toBe(false);
+  });
+
   it('after a stop nothing goes', () => {
     const { guard, wait } = setup();
     guard.start();
@@ -119,7 +125,11 @@ describe('the size of the letters', () => {
     const f = fit();
     expect((f / 12) * 7.2 * 200).toBeLessThanOrEqual(780);
     expect((f / 12) * 14 * 60).toBeLessThanOrEqual(500);
-    expect(((f + 0.5) / 12) * 7.2 * 200 > 780 || ((f + 0.5) / 12) * 14 * 60 > 500).toBe(true);
+    // Half a pixel more would not fit.
+    expect(((f + 0.5) / 12) * 7.2 * 200).toBeGreaterThan(780);
+    const low = fit({ height: 350 });
+    expect((low / 12) * 14 * 60).toBeLessThanOrEqual(350);
+    expect(((low + 0.5) / 12) * 14 * 60).toBeGreaterThan(350);
   });
   it('a small pane is not blown up, unless asked for', () => {
     expect(fit({ cols: 40, rows: 10 })).toBe(MAX_FONT);

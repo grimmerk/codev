@@ -158,6 +158,7 @@ describe('the live view of a Rex pane', () => {
     await service.open(1, { address: at(1) });
     expect([rex.open.control.size, rex.open.data.size]).toEqual([1, 1]);
     service.close(99);
+    await new Promise((r) => setTimeout(r, 50));
     expect(rex.open.data.size).toBe(1);
     service.close(1);
     await until(() => rex.open.control.size + rex.open.data.size === 0);
