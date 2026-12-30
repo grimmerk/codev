@@ -8,11 +8,12 @@ import type { MemoryState } from './use-memory';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', flexShrink: 0, whiteSpace: 'nowrap' };
 const line: CSSProperties = { display: 'flex', gap: '4px', alignItems: 'baseline', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', color: TEXT.secondary };
+/** In a narrow window the title is cut, never the button. */
 const cut: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' };
 
 /** The search box keeps the focus. */
-const Button: FC<{ onClick: () => void; children: ReactNode; tip: string }> = ({ onClick, children, tip }) => (
-  <button type="button" tabIndex={-1} data-tip={tip} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={link}>
+const Button: FC<{ onClick: () => void; children: ReactNode; tip: string; style?: CSSProperties }> = ({ onClick, children, tip, style = link }) => (
+  <button type="button" tabIndex={-1} data-tip={tip} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={style}>
     {children}
   </button>
 );
@@ -37,7 +38,7 @@ export const TightLine: FC<{ state: MemoryState; titleOf: (sessionId: string) =>
       </span>
       {user && (
         <>
-          {title && pid !== undefined ? <Button tip="Go to its row" onClick={() => onShow(pid)}>{`“${title}”`}</Button> : <span style={cut}>{title ? `“${title}”, which does not run now,` : user.name}</span>}
+          {title && pid !== undefined ? <Button tip="Go to its row" onClick={() => onShow(pid)} style={{ ...link, ...cut, flexShrink: 1 }}>{`“${title}”`}</Button> : <span style={cut}>{title ? `“${title}”, which does not run now,` : user.name}</span>}
           <span style={{ flexShrink: 0 }}>{`uses ${users?.memoryIs === 'resident' ? 'at least ' : ''}${roughSize(user.rssKb)}`}</span>
           {pid !== undefined && sessionId && !!pausable?.programs && !state.isPaused(pid) && (
             <>
