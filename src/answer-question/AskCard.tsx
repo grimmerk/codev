@@ -5,7 +5,7 @@
  * (pill-question.ts); what is sent is checked and built in main
  * (session-asks.ts), from the request itself.
  */
-import { FC, KeyboardEvent, MutableRefObject, useEffect, useRef, useState } from 'react';
+import { FC, KeyboardEvent, MutableRefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { MAX_ANSWER_TEXT, noChoice, pickOption, typeText, usedChoice } from '../pill-question';
 import type { Choice } from '../pill-question';
@@ -105,17 +105,23 @@ export const AskCard: FC<{
     return onDone(result);
   };
 
-  handleRef.current = {
-    pick: (i) => {
-      const at = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-ask-question]');
-      byNumber(at && cardRef.current?.contains(at) ? Number(at.dataset.askQuestion) : nextQuestion(questions, choices), i);
-    },
-    focus: () => {
-      const n = nextQuestion(questions, choices);
-      optionAt(n, stopOf(n))?.focus();
-    },
-  };
-  useEffect(() => () => { handleRef.current = null; }, []);
+  // After each draw, and taken back only by its owner: the card of the next question is there before this one has gone.
+  useLayoutEffect(() => {
+    const mine: AskCardHandle = {
+      pick: (i) => {
+        const at = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-ask-question]');
+        byNumber(at && cardRef.current?.contains(at) ? Number(at.dataset.askQuestion) : nextQuestion(questions, choices), i);
+      },
+      focus: () => {
+        const n = nextQuestion(questions, choices);
+        optionAt(n, stopOf(n))?.focus();
+      },
+    };
+    handleRef.current = mine;
+    return () => {
+      if (handleRef.current === mine) handleRef.current = null;
+    };
+  });
 
   /** ↑ ↓ inside one question: its options, then the own text. */
   const step = (n: number, from: number, by: 1 | -1) => {

@@ -840,6 +840,9 @@ export const SessionConversation: FC<{
   /** The answer that was sent from here: the terminal may have been faster. */
   const answerSent = useRef<{ id: string; answers: Record<string, string> } | null>(null);
   const answerTried = useRef('');
+  // Known in the very draw without the card: an effect would be one draw late.
+  const askWas = useRef({ here: false, wentAt: 0 });
+  if (askWas.current.here !== !!ask) askWas.current = { here: !!ask, wentAt: ask ? 0 : Date.now() };
   useEffect(() => {
     if (ask) setAskSaid(null);
   }, [ask?.id]);
@@ -868,7 +871,11 @@ export const SessionConversation: FC<{
   const sendAnswer = (choices: Choice[]): Promise<AnswerResult> => {
     if (!ask) return Promise.resolve({ ok: false, open: false, message: 'Nothing was sent.' });
     answerTried.current = ask.id;
-    return window.electronAPI.answerSessionAsk(target.sessionId, ask.id, ask.nonce, choices);
+    return window.electronAPI.answerSessionAsk(target.sessionId, ask.id, ask.nonce, choices).then((result) => {
+      // It waits on: what comes of it later is news again.
+      if (result.ok === false && result.open) answerTried.current = '';
+      return result;
+    });
   };
   const afterAnswer = (id: string) => (result: AnswerResult) => {
     if (result.ok) {
@@ -909,8 +916,9 @@ export const SessionConversation: FC<{
       goToAsk();
       // The view was opened for it, and nothing is being written: the numbers choose at once.
       const at = document.activeElement;
-      const isFree = !at || at === document.body || (at === replyRef.current && !replyRef.current?.value);
-      if (!inPanel && isFree && Date.now() - openedAtMs.current < 2500) askRef.current?.focus();
+      const isFree =
+        !at || at === document.body || (at === replyRef.current && !replyRef.current?.value) || (isDeciding && at.matches('[data-decide] button'));
+      if ((!inPanel || isDeciding) && isFree && Date.now() - openedAtMs.current < 2500) askRef.current?.focus();
     }, 30);
     return () => clearTimeout(timer);
   }, [ask?.id, loadState]);
@@ -1526,8 +1534,8 @@ export const SessionConversation: FC<{
         )}
       </div>
 
-      {turn.state === 'running' && loadState === 'ready' && <WorkingLine turn={turn} step={behind ? '' : newestStep(items)} />}
-      {turn.state === 'waiting' && !ask && why && !isDeciding && loadState === 'ready' && <WaitingLine why={why} onOpenTerminal={openTerminal} />}
+      {turn.state === 'running' && !ask && loadState === 'ready' && <WorkingLine turn={turn} step={behind ? '' : newestStep(items)} />}
+      {turn.state === 'waiting' && !ask && why && !isDeciding && loadState === 'ready' && <WaitingLine why={why} askWentAt={askWas.current.wentAt} onOpenTerminal={openTerminal} />}
 
       <OpenQuestions questions={questions} draft={reply} unfolded={unfolded} onFold={foldQuestions} onQuote={quoteQuestions} deciding={isDeciding} />
 

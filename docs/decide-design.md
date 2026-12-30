@@ -39,7 +39,7 @@ The list goes on being read while you decide (when a session's status changes, a
 
 ## Permission prompts
 
-They are shown, with **Open the session**, and the reply box is off: text typed into a prompt could press its buttons. A card that turns into a prompt while you type goes the same way, and its button does not take the focus then. CodeV answers prompts in one place, the notch pill ([`pill-permission-approval-design.md`](pill-permission-approval-design.md)). Usage limits are left out; they ask for nothing but time.
+They are shown, with **Open the session**, and the reply box is off: text typed into a prompt could press its buttons. A card that turns into a prompt while you type goes the same way, and its button does not take the focus then. A **question with options** that CodeV was asked about is the exception: its options stand at the end of the card's conversation and are answered there, `⌘1` to `⌘9` and `⌘↩`, and the next card comes ([`pill-permission-approval-design.md`](pill-permission-approval-design.md) § 4b). Allow and Deny stay in the notch pill and in the terminal. Usage limits are left out; they ask for nothing but time.
 
 ## Not done
 
