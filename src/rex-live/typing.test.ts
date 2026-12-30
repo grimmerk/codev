@@ -127,9 +127,9 @@ describe('the size of the letters', () => {
     expect((f / 12) * 14 * 60).toBeLessThanOrEqual(500);
     // Half a pixel more would not fit.
     expect(((f + 0.5) / 12) * 7.2 * 200).toBeGreaterThan(780);
-    const low = fit({ height: 350 });
-    expect((low / 12) * 14 * 60).toBeLessThanOrEqual(350);
-    expect(((low + 0.5) / 12) * 14 * 60).toBeGreaterThan(350);
+    const low = fit({ height: 360 });
+    expect((low / 12) * 14 * 60).toBeLessThanOrEqual(360);
+    expect(((low + 0.5) / 12) * 14 * 60).toBeGreaterThan(360);
   });
   it('a small pane is not blown up, unless asked for', () => {
     expect(fit({ cols: 40, rows: 10 })).toBe(MAX_FONT);
