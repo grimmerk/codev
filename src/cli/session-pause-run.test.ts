@@ -2,7 +2,7 @@ import { ChildProcess, execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { configDir } from '../instance';
 import type { LoadFacts } from './session-load-read';
@@ -330,10 +330,11 @@ describe.runIf(process.platform === 'darwin')('a real tree of processes', () => 
     expect(continued).toHaveLength(rest.length);
     expect(treeOf(pid).filter((p) => p.state.startsWith('T'))).toEqual([]);
     expect(await pauser.paused()).toEqual([]);
-    // The loop goes on starting others.
-    const seen = () => treeOf(pid).find((p) => p.command === 'sleep 0.3')?.pid;
-    const one = seen();
-    await new Promise((r) => setTimeout(r, 1500));
-    expect(seen()).not.toBe(one);
+    // The loop goes on starting others. A single look can fall between two of them.
+    const seen = new Set<number>();
+    await vi.waitFor(() => {
+      for (const p of treeOf(pid)) if (p.command === 'sleep 0.3') seen.add(p.pid);
+      expect(seen.size).toBeGreaterThan(1);
+    }, { timeout: 30_000, interval: 100 });
   });
 });
