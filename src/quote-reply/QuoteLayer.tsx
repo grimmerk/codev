@@ -8,6 +8,7 @@ import { FC, MutableRefObject, useEffect, useRef, useState } from 'react';
 
 import { FONT, LINE, RADIUS, RAISED_HINT_TEXT_COLOR, SURFACE, TEXT } from '../ui-tokens';
 import { MAX_SEND_TO_CHARS } from '../send-to/send-to';
+import { isLeftBehind } from './left-behind';
 import { MAX_QUOTE_CHARS } from './reply-box';
 import { selectedQuote, selectionEnd } from './selection';
 
@@ -61,7 +62,7 @@ export const QuoteLayer: FC<{
     if (!list) return;
     let dragging = false;
     const place = () => {
-      const end = dragging ? null : selectionEnd(list);
+      const end = dragging || isLeftBehind(list) ? null : selectionEnd(list);
       const box = list.getBoundingClientRect();
       // Scrolled out of sight: the button would point at other text.
       if (!end || end.bottom < box.top || end.top > box.bottom) return setAt(null);
@@ -80,10 +81,18 @@ export const QuoteLayer: FC<{
       // After the click has settled the selection: a click inside one clears it.
       setTimeout(place, 0);
     };
+    // The button names keys that are none after the window was left.
+    const onBlur = () => setTimeout(place, 0);
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const to = isPlainKey('q', e) ? 'reply' : isPlainKey('t', e) ? 'session' : null;
-      if (!to || t?.closest?.('input, textarea, select, [contenteditable]') || isCovered(list)) return;
+      if (
+        !to ||
+        t?.closest?.('input, textarea, select, [contenteditable]') ||
+        isCovered(list) ||
+        isLeftBehind(list)
+      )
+        return;
       if (!takeRef.current(to)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -93,6 +102,7 @@ export const QuoteLayer: FC<{
     window.addEventListener('pointerup', onUp, true);
     window.addEventListener('pointercancel', onUp, true);
     window.addEventListener('resize', place);
+    window.addEventListener('blur', onBlur);
     list.addEventListener('scroll', place, { passive: true });
     window.addEventListener('keydown', onKey, true);
     return () => {
@@ -101,6 +111,7 @@ export const QuoteLayer: FC<{
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
       window.removeEventListener('resize', place);
+      window.removeEventListener('blur', onBlur);
       list.removeEventListener('scroll', place);
       window.removeEventListener('keydown', onKey, true);
     };

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isLeftBehind } from '../quote-reply/left-behind';
 import type { ListViewSession } from '../session-list-view';
 import {
   registerSwitcherListeners,
@@ -286,6 +287,77 @@ describe('registerSwitcherListeners', () => {
       // A caret left there selects nothing.
       selection = { anchorNode: { parentElement: inPanel }, toString: () => '' };
       expect(await show()).toBe(1);
+    });
+
+    it('a letter typed over text that was selected before the window was left begins a search', async () => {
+      const { ctx, cleanup } = await setup();
+      const inPanel = {
+        closest: (q: string) => (q === '[data-session-panel]' ? {} : null),
+      };
+      const removeAllRanges = vi.fn();
+      const select = (parentElement: unknown = inPanel) => {
+        selection = {
+          anchorNode: { parentElement },
+          toString: () => 'copied',
+          removeAllRanges,
+        };
+      };
+      /** What a key did to the selection, and whether the search box got it. */
+      const after = (key: string, more = {}) => {
+        removeAllRanges.mockClear();
+        vi.mocked(ctx.refocusRespectingLayers).mockClear();
+        press(key, more);
+        return [
+          removeAllRanges.mock.calls.length,
+          vi.mocked(ctx.refocusRespectingLayers).mock.calls.length,
+        ];
+      };
+      const pressIn = (target: unknown) => {
+        const e = new Event('pointerdown');
+        Object.defineProperty(e, 'target', { value: target });
+        documentEvents.dispatchEvent(e);
+      };
+      pressIn(inPanel);
+      select();
+      // Just selected: `q` is the conversation's (QuoteLayer).
+      expect([after('q'), isLeftBehind(inPanel as any)]).toEqual([
+        [0, 0],
+        false,
+      ]);
+
+      windowEvents.dispatchEvent(new Event('blur'));
+      await pushes.onFocusWindow(null);
+      vi.advanceTimersByTime(300);
+      expect(ctx.refocusRespectingLayers).not.toHaveBeenCalled(); // still there to copy
+      expect(isLeftBehind(inPanel as any)).toBe(true);
+      expect([
+        after('c', { metaKey: true }),
+        after('ArrowDown'),
+        after(' '),
+      ]).toEqual([
+        [0, 0],
+        [0, 0],
+        [0, 0],
+      ]);
+      expect([after('q'), after('t')]).toEqual([
+        [1, 1],
+        [1, 1],
+      ]);
+      vi.mocked(ctx.layerOwnsKeyboard).mockReturnValue(true);
+      expect(after('q')).toEqual([0, 0]);
+      vi.mocked(ctx.layerOwnsKeyboard).mockReturnValue(false);
+      select({ closest: () => null }); // in the full conversation view, where no search is typed
+      expect(after('q')).toEqual([0, 0]);
+
+      select();
+      pressIn({ closest: () => null });
+      expect(after('q')).toEqual([1, 1]);
+      pressIn(inPanel);
+      expect(after('q')).toEqual([0, 0]);
+
+      windowEvents.dispatchEvent(new Event('blur'));
+      cleanup();
+      expect(after('q')).toEqual([0, 0]);
     });
 
     it('an empty reply box left focused does not take the next search; one just clicked keeps the focus', async () => {
