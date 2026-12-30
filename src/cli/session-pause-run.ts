@@ -191,6 +191,9 @@ export const createPauser = (deps: PauseDeps) => {
   };
 
   return {
+    /** What the file says, without asking whether it is still so. Throws when it cannot be read. */
+    recorded: read,
+
     plan: (facts: LoadFacts, root: Pick<PauseRoot, 'pid'>): PausePlan => planPause(facts, root.pid, deps.self),
 
     /** Stops what `plan` names and what was started below it meanwhile. */

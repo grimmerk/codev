@@ -1,7 +1,7 @@
 /** `codev session pause` and `codev session unpause`: session-pause-run.ts for a terminal or a script. */
 import type { IdentityAccount } from './session-identity';
 import { createLoadReader, LoadReading, realLoadDeps } from './session-load-read';
-import { countNames, PausedRecord, programs } from './session-pause';
+import { countNames, PAUSE_MEANS, PausedRecord, programs } from './session-pause';
 import { createPauser, Pauser, realPauseDeps } from './session-pause-run';
 import { readAllRegistrations } from './session-self';
 
@@ -22,12 +22,6 @@ codev session unpause --all [--dry-run] [--pretty]`;
 
 const mb = (kb: number): number => Math.round(kb / 1024);
 const size = (kb: number): string => (kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${mb(kb)} MB`);
-
-/** What a paused program does and does not do; also the app's tooltip. */
-export const PAUSE_MEANS = [
-  'A paused program keeps its memory, but macOS can move it out to the disk, and it asks for no more.',
-  "Claude Code's time limit for a command goes on meanwhile: after it Claude is told that the command did not finish in time, and may start it again.",
-];
 
 /** Returns the exit status. */
 export const runPauseCli = async (command: 'pause' | 'unpause', args: string[], deps: PauseCliDeps): Promise<number> => {

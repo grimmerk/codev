@@ -287,3 +287,9 @@ export const countNames = (names: readonly string[], limit = 3): string => {
 };
 
 export const programs = (n: number): string => `${n} program${n === 1 ? '' : 's'}`;
+
+/** For the command and the tooltips: what a paused program does and does not do. */
+export const PAUSE_MEANS = [
+  'A paused program keeps its memory, but macOS can move it out to the disk, and it asks for no more.',
+  "Claude Code's time limit for a command goes on meanwhile: after it Claude is told that the command did not finish in time, and may start it again.",
+];
