@@ -107,3 +107,70 @@ A pane of Rex is a running session, often with a question on it that one key ans
 
 What it cannot prevent: while you type, a question can appear in the session and take your next key, as in any terminal.
 
+## 6. Measurements
+
+Server 1.0.1, a server of its own for the tests, 2026-12-31, on a Mac with other work running (load 7 to 12), without the app unless it says so.
+
+| What | Measured |
+| --- | --- |
+| A key from CodeV's process to Rex, to the program and back as output | median 0.5 to 0.7 ms, 95 % under 2.3 ms |
+| Opening a pane: two connections, the snapshot, the first picture | 20 ms |
+| A viewer on an idle pane, 20 s | 0.00 % of a core, no messages; the server's use does not change |
+| A viewer on a spinner that writes ten times a second | 0.14 % of a core, without drawing |
+| Another client owns the pane at 200 × 60; CodeV attaches, reads, types, pastes | Size, owner, layout, active tab and focused pane as before. The owner hears `client_connected`, nothing else |
+| The owner changes the size | A note at the right place in the stream |
+| The owner leaves | CodeV does not become the owner; the size stays |
+| A viewer stops reading while a program writes 23 MB | The program is not slowed down |
+| 100,000 lines of history | Rex works out 7 MB as escape sequences in 63 ms; the end of it is read in 10 ms more |
+
+What happens to …
+
+| | |
+| --- | --- |
+| Colours | The program's own, 16, 256 and true colour. The 16 named ones are drawn in xterm.js's shades, not in the theme of Rex |
+| Chinese, emoji | Two columns, as in Rex; an emoji made of several characters (a flag, a family) can still differ |
+| Mouse | Selects text and scrolls here; the program gets none of it |
+| History | The end of it, about 300 KB and at most 5,000 lines, and what comes while you watch |
+| `⇧↩` | As the program asked for it, which is what Rex itself sends |
+| Pictures in the terminal (Kitty, Sixel) | Not drawn |
+
+## 7. What would change the choice
+
+- **Superlogical describes the stream, or ships a text client that does not claim the pane.** Then the three facts in `rex-wire.ts` get a source, or way A is open.
+- **A new server changes the beginning of the stream.** The view then says so, and way B becomes the reserve: newer servers can answer `format` for the visible part only (`area`), which makes asking a few times a second cheaper while you look.
+- **CodeV should decide the size.** `session.own_block` would do it, and Rex's window would then follow CodeV's size. It would have to be a button of its own, never a side effect.
+
+## 8. Sessions in other terminals
+
+A pane can be shown here because Rex's server owns it and lets a second program read it. Ghostty, iTerm2 and Terminal.app own their terminals inside the app, and CodeV has no live screen of theirs to draw. The bar in the Term tab says so in one line.
+
+So the way to see a session everywhere is to **start it in something that has a server**. For Rex the pieces exist: Settings → General → Launch Terminal → *Rex* starts new sessions there, and they can be seen in Rex and in CodeV. A running session cannot be moved into a server; it can be closed and resumed there.
+
+Possible next steps, none of them tried:
+
+- A session that starts in a Rex server without any Rex window (`rex new`), so that CodeV alone is enough to begin, watch and answer it.
+- The same from another Mac, through Rex's remote hosts. CodeV takes only a server on this Mac today.
+- tmux in any terminal: its `attach` has a read-only flag and one to leave the size alone, so it could run in CodeV's own pty.
+
+## 9. Files
+
+| File | Holds |
+| --- | --- |
+| `src/rex-live/rex-wire.ts` | What goes over the wire; pure |
+| `src/rex-live/unix-websocket.ts`, `rex-connection.ts` | The two connections |
+| `src/rex-live/pane-view.ts` | One pane: picture and stream in step, input |
+| `src/rex-live/panes.ts` | The list of panes and their names |
+| `src/rex-live/live-service.ts`, `src/main/ipc/rex-live.ts` | The main process: one view at a time |
+| `src/rex-live/typing-guard.ts`, `keys.ts`, `fit.ts` | When keys are sent, what a key becomes, the size of the letters; pure |
+| `src/rex-live/RexTerminal.tsx`, `TermTab.tsx`, `use-rex-live.ts` | The view, the bar with the list, the state |
+| `src/rex-live/setting.ts`, `RexLiveSetting.tsx` | The setting |
+
+`live-service.test.ts` has a stand-in for a Rex server on a real socket.
+
+## 10. Not done, not proved
+
+- **Not proved with the Rex app itself.** In all tests a second client played the app's part: it owned the pane at another size. How the app's own window behaves is still to be tried by hand.
+- Rex's remote hosts: only the server on this Mac.
+- One pane at a time. A pane that is one half of a split in Rex is shown alone.
+- `⌘F` in the picture; opening links in it.
+- `⌃⌘I` (copy the reference of the front tab's session) still takes the session of CodeV's own shell while a Rex pane is shown.
