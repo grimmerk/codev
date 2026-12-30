@@ -471,6 +471,19 @@ describe('codev queue run: one at a time', () => {
 
 describe('codev queue run --room: together while there is room', () => {
   const MB = 1024 * 1024;
+  /** What was seen some time ago on the Mac that is pretended below: 10 GB, 8 of 10 cores idle. */
+  const seen = (q: string, ago: number, swapUsedMb: number) => {
+    const at = Date.now() - ago;
+    noteReading(q, {
+      at,
+      swapUsedMb,
+      physicalMb: 10_240,
+      level: 1,
+      cores: 10,
+      cpuIdleMs: 8 * at,
+      cpuMs: 10 * at,
+    });
+  };
   /** What `sysctl` and Node would say about the Mac, from now on: $D/swap in MB of 10 GB. Each look leaves a line in $D/looks. */
   const pretendMac = (w: ReturnType<typeof world>, swapMb: number) => {
     fs.writeFileSync(w.at('swap'), String(swapMb));
@@ -478,9 +491,11 @@ describe('codev queue run --room: together while there is room', () => {
       const os = require('os');
       const { execFile } = cp;
       const { D } = process.env;
-      os.loadavg = () => [1, 1, 1];
       os.totalmem = () => ${10_240 * MB};
-      os.cpus = () => Array(10).fill({});
+      os.cpus = () => {
+        const now = Date.now();
+        return Array(10).fill({ times: { user: now * 0.2, nice: 0, sys: 0, idle: now * 0.8, irq: 0 } });
+      };
       cp.execFile = (program, args, options, done) => {
         if (!program.endsWith('/sysctl')) return execFile(program, args, options, done);
         fs.appendFileSync(D + '/looks', process.pid + '\\n');
@@ -520,6 +535,7 @@ describe('codev queue run --room: together while there is room', () => {
   test('starts one beside another while there is room, and the next one not before that has shown its size', async (w) => {
     pretendMac(w, 1000);
     const end = longRunning(w);
+    seen(w.q, 20_000, 1000);
     try {
       w.run('--room', '--name', 'two', ...HOLD);
       await w.running('two');
@@ -550,15 +566,9 @@ describe('codev queue run --room: together while there is room', () => {
         ],
       });
       expect(fs.readFileSync(w.at('looks'), 'utf-8')).toBe(`${two.pid}\n`);
-      // The next look, without the wait for it.
-      noteReading(w.q, {
-        at: Date.now(),
-        swapUsedMb: 100,
-        physicalMb: 10_240,
-        level: 1,
-        load: 1,
-        cores: 10,
-      });
+      // The next looks, without the wait for them.
+      seen(w.q, 20_000, 100);
+      seen(w.q, 0, 100);
       ring(w.q);
       await w.running('two');
       expect(w.state().waiting).toMatchObject([{ name: 'three' }]);
@@ -570,13 +580,14 @@ describe('codev queue run --room: together while there is room', () => {
   test('looks again at the moment when the other one has shown its size', async (w) => {
     pretendMac(w, 1000);
     const end = longRunning(w, ROOM.settleMs - 3000);
+    seen(w.q, 20_000, 1000);
     try {
       const two = w.run('--room', '--name', 'two', ...HOLD);
       await until('it waits', () =>
         two.stderr().includes('waits to see what long (yarn) needs'),
       );
       await w.running('two');
-      const [first, second] = readQueue(w.q, Date.now()).readings;
+      const [, first, second] = readQueue(w.q, Date.now()).readings;
       expect(second.at - first.at).toBeLessThan(ROOM.readEveryMs);
     } finally {
       end();
@@ -606,7 +617,7 @@ describe('codev queue run --room: together while there is room', () => {
     try {
       const two = w.run('--room', '--name', 'two', '--', 'true');
       await until('it waits', () =>
-        two.stderr().includes('waits for a look at the memory'),
+        two.stderr().includes('waits for the next look at memory and CPU'),
       );
       expect(w.state().waiting).toMatchObject([{ name: 'two' }]);
       end();

@@ -68,18 +68,18 @@ One at a time is safe and often slower than it has to be: on an idle Mac two bui
 | Memory swapped out, as a share of the physical memory | below 25%: yes. From 40% on: no. Between them: only when macOS's own level is normal and the next look shows that it does not grow. | Two weeks of readings on one Mac: from about half on, switching between sessions took five times as long. 40% stays clear of that. |
 | Growth | it grew by less than 1% of the memory within a minute | Something that runs is still getting bigger. |
 | macOS's level (`kern.memorystatus_vm_pressure_level`) | not "critical" | "Warning" alone says nothing: in the same two weeks it was there more than half of the time. |
-| Load average of the last minute | at least three below the number of cores | Three idle cores for one more. This one is a judgement and not a measurement. |
+| CPU | at least three cores were idle, on average, between two looks 10 s to a minute apart | A heavy command is taken for three cores. This limit is a judgement, not a measurement. The load average is no use here: on a busy Mac it was between 8 and 24 while 3 to 7 of 10 cores were idle, because it also counts what only waits for a moment. |
 | Settling time | nothing that runs has started within the last minute, and the look was taken after that | A build needs about a minute to show its size. Without this rule, three jobs that arrive together would all find the same free memory. |
 
 The whole rule is `noRoomNow` in `src/cli/queue-room.ts`, a pure function, with every limit in one place (`ROOM`).
 
-**Not to know is no reason to start.** Where the Mac cannot be read (a sandbox that forbids `sysctl`, Linux) or nobody has looked within 30 s, there is no room, and one runs at a time.
+**Not to know is no reason to start.** Where the Mac cannot be read (a sandbox that forbids `sysctl`, Linux) or nobody has looked within 30 s, there is no room, and one runs at a time. Growth and CPU need two looks, so a job that comes when nobody has been waiting starts beside others after 15 s at the earliest.
 
 **Beside nobody there always is room.** A job whose turn it is starts when nothing else runs, also on a Mac that is short of memory. Otherwise nothing would run for as long as another program fills it.
 
 **Nobody starves.** Room changes nothing about whose turn it is. The job at the head of the line gets the next place, and nobody passes it, also not one that would need no room: so the others end one after the other, and then it starts. The same holds for a job that wants to run alone.
 
-**One look for all.** The first in line runs `sysctl` every 15 s and writes what it saw into `readings.json`; the others read that. Each one further back would look 5 s later, so the second takes over when the first is stopped. The load average costs no process.
+**One look for all.** The first in line runs `sysctl` every 15 s and writes what it saw into `readings.json`; the others read that. Each one further back would look 5 s later, so the second takes over when the first is stopped. What the CPU did costs no process: Node knows it (`os.cpus()`).
 
 **Why it is not the default.** `codev queue run` without an option promises that nothing else from the queue runs meanwhile, and a command can rely on that. So it stays, and `--room` is a word that you, or the line in your `CLAUDE.md`, say.
 

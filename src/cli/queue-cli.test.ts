@@ -234,7 +234,14 @@ describe('codev queue: what is shown', () => {
 
 describe('codev queue: why the next one waits', () => {
   const now = 520_000;
-  const reading = { at: now, physicalMb: 32_768, level: 2, load: 1, cores: 10 };
+  const reading = {
+    at: now,
+    physicalMb: 32_768,
+    level: 2,
+    cores: 10,
+    cpuIdleMs: 9,
+    cpuMs: 10,
+  };
   const room = { slots: 3, room: true };
   const shown = (over: Partial<QueueState>) => {
     const s = { ...state, holds: [], ...over };

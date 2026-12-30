@@ -20,9 +20,10 @@ export interface Reading {
   physicalMb: number;
   /** macOS's own level: 1 normal, 2 warning, 4 critical. */
   level: number;
-  /** Load average of the last minute. */
-  load: number;
   cores: number;
+  /** All cores together since the Mac started, as `os.cpus()` counts it: idle, and in all. Two readings say how many were idle between them. */
+  cpuIdleMs: number;
+  cpuMs: number;
 }
 
 /** The one place for every limit. Shares are of the physical memory. */
@@ -36,9 +37,9 @@ export const ROOM = {
   criticalLevel: 4,
   /** Swap that grew by this much within a minute: something that runs is still getting bigger. */
   growing: 0.01,
-  growthOverMs: 60_000,
-  /** Two readings closer together than this say nothing about growth. */
-  growthAfterMs: 10_000,
+  /** What changes (swap, CPU time) is taken over this time at most, and over this time at least. */
+  overMs: 60_000,
+  atLeastMs: 10_000,
   /** What a heavy command is taken for. So many must be idle for one more, and no more run together than that allows. */
   coresEach: 3,
   /** A build needs about a minute to show its size: until then it counts as heavy, and nothing starts beside it. */
@@ -76,31 +77,28 @@ const size = (mb: number): string =>
 const upTo = (readings: readonly Reading[], now: number): Reading[] =>
   readings.filter((r) => r.at <= now).sort((a, b) => a.at - b.at);
 
-/** What the last of these readings says is short; undefined when nothing is. */
-const shortOf = (readings: readonly Reading[]): NoRoom | undefined => {
-  const last = readings[readings.length - 1];
+/** What the last reading says is short; undefined when nothing is. `before`: an earlier one, for what changes. */
+const shortOf = (
+  last: Reading,
+  before: Reading | undefined,
+): NoRoom | undefined => {
   const out = `${size(last.swapUsedMb)} swapped out`;
   const share = last.swapUsedMb / last.physicalMb;
   if (last.level >= ROOM.criticalLevel)
     return `waits for memory: macOS calls it critical, ${out}`;
   if (share >= ROOM.fullFrom) return `waits for memory: ${out}`;
-
-  const before = readings.find(
-    (r) =>
-      r.at >= last.at - ROOM.growthOverMs &&
-      r.at <= last.at - ROOM.growthAfterMs,
-  );
-  const grew = before && last.swapUsedMb - before.swapUsedMb;
+  if (share >= ROOM.freeBelow && last.level >= ROOM.warnLevel)
+    return `waits for memory: ${out}, and macOS warns`;
+  if (!before) return undefined;
+  const grew = last.swapUsedMb - before.swapUsedMb;
   if (grew > ROOM.growing * last.physicalMb)
     return `waits for memory: ${out}, ${size(grew)} of it in the last ${formatDuration(last.at - before.at)}`;
-  if (share >= ROOM.freeBelow) {
-    if (last.level >= ROOM.warnLevel)
-      return `waits for memory: ${out}, and macOS warns`;
-    if (!before) return `waits for memory: ${out}; looking whether it grows`;
-  }
-  if (last.load > last.cores - ROOM.coresEach)
-    return `waits for CPU: load average ${last.load.toFixed(1)} on ${last.cores} cores`;
-  return undefined;
+  const idle =
+    ((last.cpuIdleMs - before.cpuIdleMs) / (last.cpuMs - before.cpuMs)) *
+    last.cores;
+  return idle >= ROOM.coresEach
+    ? undefined
+    : `waits for CPU: ${idle.toFixed(1)} of ${last.cores} cores idle`;
 };
 
 /** When all that runs has shown its size. */
@@ -110,7 +108,8 @@ const settledAt = (running: readonly Runs[]): number =>
 /**
  * Why no other command may start beside those that run now; undefined: there is
  * room. Without a fresh reading, taken after the newest command had time to
- * show its size, there is none: not to know is no reason to start. Pure.
+ * show its size, and one before it, there is none: not to know is no reason to
+ * start. Pure.
  */
 export const noRoomNow = (
   readings: readonly Reading[],
@@ -122,7 +121,10 @@ export const noRoomNow = (
   const seen = upTo(readings, now);
   const last = seen[seen.length - 1];
   const fresh = last !== undefined && now - last.at <= ROOM.freshMs;
-  const short = fresh ? shortOf(seen) : undefined;
+  const before = seen.find(
+    (r) => r.at >= last.at - ROOM.overMs && r.at <= last.at - ROOM.atLeastMs,
+  );
+  const short = fresh ? shortOf(last, before) : undefined;
   if (short) return short;
   const settled = settledAt(running);
   if (now < settled) {
@@ -131,9 +133,9 @@ export const noRoomNow = (
     );
     return `waits to see what ${newest.name} (${newest.program}) needs, started ${formatDuration(now - newest.runsSince)} ago`;
   }
-  return fresh && last.at >= settled
+  return fresh && before && last.at >= settled
     ? undefined
-    : 'waits for a look at the memory';
+    : 'waits for the next look at memory and CPU';
 };
 
 /**
@@ -163,7 +165,7 @@ export const withReading = (
   reading: Reading,
 ): Reading[] => [
   ...upTo(readings, reading.at).filter(
-    (r) => r.at > reading.at - 2 * ROOM.growthOverMs,
+    (r) => r.at > reading.at - 2 * ROOM.overMs,
   ),
   reading,
 ];
@@ -171,9 +173,15 @@ export const withReading = (
 export const isReading = (v: unknown): v is Reading =>
   typeof v === 'object' &&
   v !== null &&
-  ['at', 'swapUsedMb', 'physicalMb', 'level', 'load', 'cores'].every((k) =>
-    Number.isFinite((v as Record<string, unknown>)[k]),
-  );
+  [
+    'at',
+    'swapUsedMb',
+    'physicalMb',
+    'level',
+    'cores',
+    'cpuIdleMs',
+    'cpuMs',
+  ].every((k) => Number.isFinite((v as Record<string, unknown>)[k]));
 
 /**
  * Look at the Mac: one short `sysctl`. Undefined where that cannot be done
@@ -189,6 +197,8 @@ export const readMac = (): Promise<Reading | undefined> =>
         // Any other system does not know these names, and answers nothing.
         (_error, out) => {
           const memory = parseMemoryPressure(out ?? '');
+          const cpus = os.cpus().map((c) => c.times);
+          const sum = (of: number[]) => of.reduce((a, b) => a + b, 0);
           resolve(
             memory
               ? {
@@ -196,8 +206,9 @@ export const readMac = (): Promise<Reading | undefined> =>
                   swapUsedMb: memory.swapUsedMb,
                   physicalMb: os.totalmem() / 1024 / 1024,
                   level: memory.level,
-                  load: os.loadavg()[0],
-                  cores: os.cpus().length,
+                  cores: cpus.length,
+                  cpuIdleMs: sum(cpus.map((t) => t.idle)),
+                  cpuMs: sum(cpus.map((t) => sum(Object.values(t)))),
                 }
               : undefined,
           );
