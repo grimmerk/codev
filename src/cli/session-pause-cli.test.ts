@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { LoadReading } from './session-load-read';
-import type { PausedRecord } from './session-pause';
+import type { PausedLook, PausedRecord } from './session-pause';
 import { PauseCliDeps, runPauseCli } from './session-pause-cli';
 import type { Pauser } from './session-pause-run';
 
@@ -9,15 +9,16 @@ const S1 = '11111111-aaaa-4aaa-8aaa-000000000001';
 const S2 = '22222222-aaaa-4aaa-8aaa-000000000002';
 const START = 'Tue Nov 3 07:06:18 2026';
 const process_ = (pid: number, name: string) => ({ pid, start: START, name, at: 0 });
-const record = (sessionId: string, sessionPid: number): PausedRecord => ({ sessionId, sessionPid, sessionStart: START, pausedAt: 0, processes: [process_(sessionPid + 1, 'vitest'), process_(sessionPid + 2, 'vitest')] });
-const reading = (ids: Record<number, string>) =>
+const record = (sessionId: string, sessionPid: number): PausedLook => ({ sessionId, sessionPid, sessionStart: START, sessionNow: sessionId, stopping: 0, pausedAt: 0, processes: [process_(sessionPid + 1, 'vitest'), process_(sessionPid + 2, 'vitest')] });
+const reading = (ids: Record<number, string>, incomplete = false) =>
   ({
     memoryIs: 'footprint',
+    incomplete,
     sessions: Object.entries(ids).map(([pid, sessionId]) => ({ pid: Number(pid), sessionId })),
     facts: { now: { table: new Map(Object.keys(ids).map((pid) => [Number(pid), { start: START }])) } },
   }) as unknown as LoadReading;
 
-const run = async (command: 'pause' | 'unpause', args: string[], over: { heavy?: boolean; running?: Record<number, string>; titles?: Record<string, string> } = {}) => {
+const run = async (command: 'pause' | 'unpause', args: string[], over: { heavy?: boolean; incomplete?: boolean; stopping?: boolean; running?: Record<number, string>; titles?: Record<string, string> } = {}) => {
   const out: string[] = [];
   const err: string[] = [];
   const heavy = over.heavy ?? true;
@@ -25,9 +26,9 @@ const run = async (command: 'pause' | 'unpause', args: string[], over: { heavy?:
   const records = [record(S1, 100), record(S2, 200)];
   const pauser = {
     plan: vi.fn(() => plan),
-    pause: vi.fn(async () => ({ plan, stopped: plan.processes })),
+    pause: vi.fn(async () => (over.stopping ? { plan, stopped: [], stopping: plan.processes } : { plan, stopped: plan.processes, stopping: [] })),
     paused: vi.fn(async () => records),
-    unpause: vi.fn(async (which: (r: PausedRecord) => boolean) => ({ continued: records.filter(which).flatMap((r) => r.processes), stillStopped: 0 })),
+    unpause: vi.fn(async (chosen: PausedRecord[]) => ({ continued: chosen.flatMap((r) => r.processes), stillStopped: 0 })),
   };
   const titles = over.titles ?? { [S1]: 'api tests', [S2]: 'web build' };
   const deps: PauseCliDeps = {
@@ -35,7 +36,7 @@ const run = async (command: 'pause' | 'unpause', args: string[], over: { heavy?:
     err: (l) => err.push(l),
     accounts: () => [],
     resolve: (q) => Object.entries(titles).filter(([id, t]) => t === q || id === q).map(([sessionId, title]) => ({ sessionId, title, account: 'main' })),
-    read: async () => reading(over.running ?? { 100: S1, 200: S2 }),
+    read: async () => reading(over.running ?? { 100: S1, 200: S2 }, over.incomplete),
     pauser: pauser as unknown as Pauser,
     now: () => 12 * 60_000,
   };
@@ -68,6 +69,19 @@ describe('codev session pause', () => {
     expect(twice.pauser.pause).not.toHaveBeenCalled();
   });
 
+  it('does not say "nothing heavy" when it could not find out whose the programs are', async () => {
+    const r = await run('pause', ['api tests'], { heavy: false, incomplete: true });
+    expect([r.code, r.out]).toEqual([1, '']);
+    expect(r.err).toContain('could not be found out');
+    expect((await run('pause', ['api tests', '--pretty'], { incomplete: true })).out).toContain('Perhaps not all of them');
+  });
+
+  it('says that programs will stop when they have not yet', async () => {
+    const r = await run('pause', ['api tests', '--pretty'], { stopping: true });
+    expect(r.out).toContain('2 programs will stop as soon as the system lets them.');
+    expect(r.out).not.toContain('worth pausing');
+  });
+
   it('refuses options it does not know, and --all', async () => {
     for (const args of [['api tests', '--dryrun'], ['--all'], []]) {
       const r = await run('pause', args);
@@ -83,6 +97,11 @@ describe('codev session unpause', () => {
       const r = await run('unpause', [query]);
       expect(JSON.parse(r.out)).toMatchObject({ continued: 2, sessions: [{ sessionId: S2, pausedSeconds: 720, names: 'vitest ×2' }] });
     }
+  });
+
+  it('continues the records that it has checked and names', async () => {
+    const r = await run('unpause', ['web build']);
+    expect(r.pauser.unpause).toHaveBeenCalledWith([record(S2, 200)]);
   });
 
   it('--all continues everything; with --dry-run it only lists', async () => {

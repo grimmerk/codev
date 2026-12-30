@@ -27,6 +27,7 @@ const session = (pid: number, cpu: number, over: Partial<SessionTreeLoad> = {}):
 const report = (over: Partial<LoadReport> = {}): LoadReport => ({
   seconds: 5,
   newPerSecond: 40,
+  incomplete: false,
   sessions: [session(10, 243), session(20, 12)],
   leftBehind: [],
   rest: { cpu: 80, rssKb: 9000 * MB, processes: 600, programs: [{ name: 'WindowServer', processes: 1, cpu: 60, rssKb: 90 * MB }] },

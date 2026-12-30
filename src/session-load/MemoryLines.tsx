@@ -1,9 +1,9 @@
 /** Above the rows of the Sessions tab: that memory runs short, and what is paused. */
 import type { CSSProperties, FC, ReactNode } from 'react';
 
-import { PAUSE_MEANS, programs } from '../cli/session-pause';
+import { INCOMPLETE, PAUSE_MEANS, programs } from '../cli/session-pause';
 import { HINT_TEXT_COLOR, STATE, TEXT } from '../ui-tokens';
-import { minutes, pausedNames, roughSize, swapText } from './memory';
+import { minutes, pausedLine, pausedNames, roughSize, swapText } from './memory';
 import type { MemoryState } from './use-memory';
 
 const link: CSSProperties = { background: 'none', border: 'none', padding: 0, color: HINT_TEXT_COLOR, font: 'inherit', cursor: 'pointer', textDecoration: 'underline', flexShrink: 0, whiteSpace: 'nowrap' };
@@ -40,6 +40,7 @@ export const TightLine: FC<{ state: MemoryState; titleOf: (sessionId: string) =>
         <>
           {title && pid !== undefined ? <Button tip="Go to its row" onClick={() => onShow(pid)} style={{ ...link, ...cut, flexShrink: 1 }}>{`“${title}”`}</Button> : <span style={cut}>{title ? `“${title}”, which does not run now,` : user.name}</span>}
           <span style={{ flexShrink: 0 }}>{`uses ${users?.memoryIs === 'resident' ? 'at least ' : ''}${roughSize(user.rssKb)}`}</span>
+          {users?.incomplete && <span style={cut}>{`(${INCOMPLETE})`}</span>}
           {pid !== undefined && sessionId && !!pausable?.programs && !state.isPaused(pid) && (
             <>
               <span>·</span>
@@ -59,10 +60,10 @@ export const TightLine: FC<{ state: MemoryState; titleOf: (sessionId: string) =>
 /** In every scope of the tab for as long as something is paused: it must not be forgotten. */
 export const PausedLines: FC<{ state: MemoryState; titleOf: (sessionId: string) => string }> = ({ state, titleOf }) => (
   <>
-    {state.paused.map((r) => (
+    {state.paused.map((r) => ({ r, line: pausedLine(r, titleOf) })).map(({ r, line: text }) => (
       <div key={`${r.sessionPid} ${r.sessionStart}`} data-paused style={line} data-tip={[pausedNames(r), ...PAUSE_MEANS].join('\n')}>
-        <span style={{ color: STATE.warn.text, flexShrink: 0 }}>{`Paused for ${minutes(state.now - r.pausedAt)}:`}</span>
-        <span style={cut}>{`${programs(r.processes.length)} of “${titleOf(r.sessionId)}”`}</span>
+        <span style={{ color: STATE.warn.text, flexShrink: 0 }}>{text.since ? `${text.since} ${minutes(state.now - r.pausedAt)}:` : 'Pausing:'}</span>
+        <span style={cut}>{text.what}</span>
         <span>·</span>
         {state.busy === r.sessionPid ? <span>continuing…</span> : <Button tip="Lets them go on where they were stopped" onClick={() => state.unpause(r)}>continue</Button>}
       </div>

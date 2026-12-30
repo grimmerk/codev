@@ -11,7 +11,7 @@ import * as os from 'os';
 
 import { getScannableAccounts } from '../../accounts';
 import { createLoadReader, LoadReading, realLoadDeps } from '../../cli/session-load-read';
-import { countNames, PausedRecord, programs } from '../../cli/session-pause';
+import { countNames, INCOMPLETE, PausedRecord, programs } from '../../cli/session-pause';
 import { createPauser, realPauseDeps } from '../../cli/session-pause-run';
 import { readAllRegistrations } from '../../cli/session-self';
 import { parseMemoryPressure } from '../../live-sessions';
@@ -29,6 +29,10 @@ export interface SessionLoadIpcDeps {
   showLoad: () => void;
   /** Tells the window when the file of the paused programs changes. */
   watchPaused: () => void;
+  /** Can the window be seen? Nothing is listed for one that cannot. */
+  windowSeen: () => boolean;
+  /** A warning has measured who uses the memory: the window asks for it. */
+  usersChanged: () => void;
   titleOf: (sessionId: string, cwd: string, accountLabel?: string) => Promise<string>;
 }
 
@@ -92,7 +96,9 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
     return measured.reading;
   };
   const usersOf = (reading: LoadReading) => {
-    const paused = new Set(pauser.recorded().map((r) => r.sessionPid));
+    const { table } = reading.facts.now;
+    // By start too: the number of a session that ended can be another one's.
+    const paused = new Set(pauser.recorded().filter((r) => table.get(r.sessionPid)?.start === r.sessionStart).map((r) => r.sessionPid));
     return memoryUsers(reading).map((u) => {
       if (u.kind !== 'session' || paused.has(u.pid as number)) return u;
       const plan = pauser.plan(reading.facts, { pid: u.pid as number });
@@ -102,7 +108,7 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
   ipcMain.handle('memory-users', async (): Promise<UsersAnswer> => {
     try {
       const reading = await measure();
-      return { ok: true, users: usersOf(reading), memoryIs: reading.memoryIs };
+      return { ok: true, users: usersOf(reading), memoryIs: reading.memoryIs, incomplete: reading.incomplete };
     } catch (e) {
       return { ok: false, message: messageOf(e) };
     }
@@ -115,15 +121,16 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
       const session = reading.sessions.find((s) => s.pid === pid && s.sessionId === sessionId);
       const start = session && reading.facts.now.table.get(session.pid)?.start;
       if (!session || !start) return { ok: false, message: 'that session does not run now' };
-      const { stopped } = await pauser.pause(reading.facts, { pid: session.pid, start, sessionId: session.sessionId });
-      return { ok: true, programs: stopped.length, names: countNames(stopped.map((p) => p.name)) };
+      const { stopped, stopping, plan } = await pauser.pause(reading.facts, { pid: session.pid, start, sessionId: session.sessionId });
+      if (!plan.processes.length && reading.incomplete) return { ok: false, message: `${INCOMPLETE}. Try again in a moment` };
+      return { ok: true, programs: stopped.length, names: countNames(stopped.map((p) => p.name)), stopping: stopping.length, incomplete: reading.incomplete };
     } catch (e) {
       return { ok: false, message: messageOf(e) };
     }
   });
   ipcMain.handle('unpause-session', async (_event, pid: unknown, start: unknown): Promise<ActionAnswer> => {
     try {
-      const { continued, stillStopped } = await pauser.unpause((r) => r.sessionPid === pid && r.sessionStart === start);
+      const { continued, stillStopped } = await pauser.unpause((await pauser.paused()).filter((r) => r.sessionPid === pid && r.sessionStart === start));
       if (stillStopped) return { ok: false, message: `${programs(stillStopped)} could not be continued` };
       return { ok: true, programs: continued.length, names: countNames(continued.map((p) => p.name)) };
     } catch (e) {
@@ -132,6 +139,7 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
   });
   ipcMain.handle('paused-programs', async (): Promise<PausedAnswer> => {
     deps.watchPaused();
+    if (!deps.windowSeen()) return { ok: false, message: '', unseen: true };
     try {
       return { ok: true, paused: await pauser.paused() };
     } catch (e) {
@@ -156,13 +164,14 @@ export const registerSessionLoadIpc = (deps: SessionLoadIpcDeps): { startMemoryW
         measured = null;
         const reading = await measure();
         const users = usersOf(reading);
+        deps.usersChanged();
         const names = await titles(
           users.flatMap((u) => {
             const own = u.pid === undefined ? undefined : reading.registrations.get(u.pid);
             return u.sessionId ? [{ sessionId: u.sessionId, cwd: own?.cwd, accountLabel: own?.accountLabel }] : [];
           }),
         );
-        return warningText(stage, m, users, (id) => names.get(id) || id.slice(0, 8), reading.memoryIs);
+        return warningText(stage, m, users, (id) => names.get(id) || id.slice(0, 8), reading.memoryIs, reading.incomplete);
       } catch (e) {
         console.error('[memory-watch] who uses it:', messageOf(e));
         return warningText(stage, m, null, (id) => id, 'resident');

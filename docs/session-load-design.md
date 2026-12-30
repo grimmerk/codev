@@ -33,6 +33,7 @@ When rule 3 names a session that does not run, the process is **left behind**: a
 Details that matter:
 
 - macOS does not show the environment of its own programs (`/bin/bash`, `lockf`, `sleep`), so an orphaned shell stays *not in a session*, but the `node` it started is found. That is why everything below an orphan is asked and not only its top.
+- **Only the environment itself is asked.** `ps eww` prints the command line with the environment behind it, and an argument can hold the same words (`--env CLAUDE_CODE_SESSION_ID=…`). So the command line alone is asked too, and only what stands behind it counts. When the two do not fit, or `ps` does not answer, whose the process is stays open: the reading is marked `incomplete`, and the texts say so instead of "not in a session".
 - **`open` gives its environment to the app it opens** (tried with a throwaway app: parent 1, and the variable is there). So a browser or a terminal that a session happened to open would count as that session's, with every tab in it. An installed app (`/Applications`, `/System/Applications`, `~/Applications`) therefore never belongs to a session, unless its command line shows that a program drives it (`--headless`, `--remote-debugging-…`, `--user-data-dir`). An app elsewhere, such as a test browser in a cache folder, goes by its environment.
 - Below an app nothing is asked: what runs in a terminal app's tabs is the person's own work.
 - A `tmux` server that a session started counts as the session's, with everything in it, also when the person uses it later.
@@ -99,9 +100,9 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 
 **What never is:**
 
-- a `claude`: the session's own, another session's, or a one-shot run (`claude -p`) below it, and whatever one of them runs in, because stopping the `tmux` around another session freezes that session too;
+- a `claude`, registered or not (`isClaudeCommand`, the one definition for all of CodeV): the session's own, another session's, or a one-shot run (`claude -p`) below it, and whatever one of them runs in, because stopping the `tmux` around another session freezes that session too;
 - a terminal multiplexer, where the person's own windows can be;
-- CodeV, or the command itself, with what it runs in and its own children;
+- CodeV, or the command itself, with what it runs in and its own children. This is about the CodeV that does the pausing: a test instance that a session has started is one of that session's heavy programs, and is paused like the others;
 - processes of another user;
 - a process that is stopped already: somebody else did that, and *continue* must not undo it.
 
@@ -109,7 +110,9 @@ Pausing is the signal `SIGSTOP`, continuing is `SIGCONT`. **A paused program kee
 
 **The right process.** A fresh listing is taken right before the signals, and each process must still have the number *and* the start time of the plan. What remains is the moment between that listing and the signal, a few milliseconds.
 
-**Nothing is forgotten.** Paused programs stay paused when CodeV quits. They are therefore written to `~/.config/codev/paused-programs.json` before the first signal, and leave it only when a listing shows that they run again or are gone. The app and the command share the file, and whoever changes it holds its lock from the listing to the last signal. After a start CodeV shows what is paused above the rows of the Sessions tab, in every scope, until it is continued. A file that cannot be understood is left alone, and nothing is paused then. (A test instance, `CODEV_INSTANCE`, has a file of its own: the installed app does not show what that one paused.) When there has been room in the memory for five minutes and something is still paused, one notification says so. "Room" is little swap *or* pressure level 1, because what is paused stays swapped out for as long as it is.
+**Nothing is forgotten.** Paused programs stay paused when CodeV quits. They are therefore written to `~/.config/codev/paused-programs.json` before the first signal, and leave it only when a listing shows that they run again or are gone. The app and the command share the file, and whoever changes it holds its lock from the listing to the last signal. A run that was asleep for five minutes loses the lock to the next one; so every write makes sure of the lock first and changes what the file says at that moment, never what was read before. After a start CodeV shows what is paused above the rows of the Sessions tab, in every scope, until it is continued. A file that cannot be understood is left alone, and nothing is paused then. (A test instance, `CODEV_INSTANCE`, has a file of its own: the installed app does not show what that one paused.) When there has been room in the memory for five minutes and something is still paused, one notification says so. "Room" is little swap *or* pressure level 1, because what is paused stays swapped out for as long as it is.
+
+**Not at once, sometimes.** A program that is at work in the system stops only when it is back from there. Until then it is written down, the line says that it "will stop as soon as the system lets it", and CodeV looks again every 3 s.
 
 **What Claude notices.** Claude Code's time limit for a command goes on while the command is paused. Tried with a Bash call whose program was stopped: when the limit was over, the call answered that the command did not complete in time and was moved to the background. Claude may then start the same command again. The tooltip and `--help` say so.
 

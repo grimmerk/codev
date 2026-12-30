@@ -1,7 +1,7 @@
 /** `codev session pause` and `codev session unpause`: session-pause-run.ts for a terminal or a script. */
 import type { IdentityAccount } from './session-identity';
 import { createLoadReader, LoadReading, realLoadDeps } from './session-load-read';
-import { countNames, PAUSE_MEANS, PausedRecord, programs } from './session-pause';
+import { countNames, INCOMPLETE, PAUSE_MEANS, PausedRecord, programs, stoppingText } from './session-pause';
 import { createPauser, Pauser, realPauseDeps } from './session-pause-run';
 import { readAllRegistrations } from './session-self';
 
@@ -67,15 +67,20 @@ export const runPauseCli = async (command: 'pause' | 'unpause', args: string[], 
     const chosen = [...new Set(before.map((r) => r.sessionId))];
     if (!all && chosen.length > 1) return fail(1, `"${query}" means several sessions with paused programs; use one of these ids:\n${chosen.map((id) => `  ${id}  ${titleOf(id)}`).join('\n')}`);
     const now = (deps.now ?? Date.now)();
-    const sessions = before.map((r) => ({
-      sessionId: r.sessionId,
-      title: titleOf(r.sessionId),
-      pausedSeconds: Math.round((now - r.pausedAt) / 1000),
-      programs: r.processes.length,
-      names: countNames(r.processes.map((p) => p.name)),
-      pids: r.processes.map((p) => p.pid),
-    }));
-    const done = dryRun ? { continued: [], stillStopped: 0 } : await pauser.unpause(wanted);
+    // Exactly these: what the app pauses at this moment is not in the question above, nor in the answer below.
+    const done = dryRun ? { continued: [], stillStopped: 0 } : await pauser.unpause(before);
+    const continued = new Set(done.continued.map((p) => p.pid));
+    const sessions = before.map((r) => {
+      const processes = dryRun ? r.processes : r.processes.filter((p) => continued.has(p.pid));
+      return {
+        sessionId: r.sessionId,
+        title: titleOf(r.sessionId),
+        pausedSeconds: Math.round((now - r.pausedAt) / 1000),
+        programs: processes.length,
+        names: countNames(processes.map((p) => p.name)),
+        pids: processes.map((p) => p.pid),
+      };
+    });
     if (done.stillStopped) deps.err(`${command}: ${programs(done.stillStopped)} could not be continued`);
     print(
       { dryRun, continued: done.continued.length, stillStopped: done.stillStopped, sessions },
@@ -96,13 +101,16 @@ export const runPauseCli = async (command: 'pause' | 'unpause', args: string[], 
   const sessions = [];
   for (const s of running) {
     const root = { pid: s.pid, start: reading.facts.now.table.get(s.pid)?.start ?? '', sessionId: s.sessionId };
-    const { plan, stopped } = dryRun ? { plan: pauser.plan(reading.facts, root), stopped: [] } : await pauser.pause(reading.facts, root);
+    const { plan, stopped, stopping } = dryRun ? { plan: pauser.plan(reading.facts, root), stopped: [], stopping: [] } : await pauser.pause(reading.facts, root);
+    if (!plan.processes.length && reading.incomplete) return fail(1, `nothing is paused: ${INCOMPLETE} (ps did not answer). Try again in a moment`);
     const list = dryRun ? plan.processes : stopped;
     sessions.push({
       sessionId: s.sessionId,
       title: titleOf(s.sessionId),
       pid: s.pid,
       programs: list.length,
+      /** Told to stop, and not there yet. */
+      stopping: stopping.length,
       names: countNames(list.map((p) => p.name)),
       memoryMb: mb(plan.rssKb),
       cpu: Math.round(plan.cpu),
@@ -112,11 +120,13 @@ export const runPauseCli = async (command: 'pause' | 'unpause', args: string[], 
     });
   }
   return print(
-    { dryRun, memoryIs: reading.memoryIs, sessions },
+    { dryRun, memoryIs: reading.memoryIs, incomplete: reading.incomplete, sessions },
     sessions.flatMap((s) =>
-      s.programs
+      s.programs + s.stopping
         ? [
             `${dryRun ? 'Would pause' : 'Paused'} ${programs(s.programs)} of “${s.title}” (${s.names}): ${size(s.memoryMb * 1024)}, ${s.cpu}% CPU. ${s.smallGoOn ? `${programs(s.smallGoOn)} that weigh little go on, and so does claude.` : 'claude itself goes on.'}`,
+            ...(s.stopping ? [`${stoppingText(s.stopping)}.`] : []),
+            ...(reading.incomplete ? [`Perhaps not all of them: ${INCOMPLETE}.`] : []),
             ...(dryRun ? [] : [`To continue: codev session unpause ${s.sessionId.slice(0, 8)}`]),
             ...PAUSE_MEANS,
           ]

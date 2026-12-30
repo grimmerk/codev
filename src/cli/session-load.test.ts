@@ -137,17 +137,25 @@ describe('whose a process is', () => {
   });
 
   it('the environment: a whole id, as Claude Code writes it', () => {
-    const inNode = (text: string) => sessionInEnvironment('node', text);
-    expect(inNode(`node x.js A=1 CLAUDE_CODE_SESSION_ID=${S1} B=2`)).toBe(S1);
-    expect(inNode(`node x.js CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
-    expect(inNode('node x.js OTHER_CLAUDE_CODE_SESSION_ID=1 A=1')).toBeNull();
-    expect(inNode('node CLAUDE_CODE_SESSION_ID=../../x')).toBeNull();
-    // Words of the command line that look like one stand before the environment.
-    expect(inNode(`node x.js --env CLAUDE_CODE_SESSION_ID=${S2} A=1 CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
+    const inNode = (environment: string, args = '') => sessionInEnvironment('node', `node x.js${args}`, `node x.js${args}${environment}`);
+    expect(inNode(` A=1 CLAUDE_CODE_SESSION_ID=${S1} B=2`)).toBe(S1);
+    expect(inNode(` CLAUDE_CODE_SESSION_ID=${S1}`)).toBe(S1);
+    expect(inNode(' OTHER_CLAUDE_CODE_SESSION_ID=1 A=1')).toBeNull();
+    expect(inNode(' CLAUDE_CODE_SESSION_ID=../../x')).toBeNull();
+  });
+
+  it('an argument that looks like the variable makes nobody’s process the session’s', () => {
+    const args = ` --env CLAUDE_CODE_SESSION_ID=${S2}`;
+    const inNode = (environment: string) => sessionInEnvironment('node', `node x.js${args}`, `node x.js${args}${environment}`);
+    expect(inNode(' A=1')).toBeNull();
+    expect(inNode('')).toBeNull(); // its environment is not shown
+    expect(inNode(` CLAUDE_CODE_SESSION_ID=${S1} A=1`)).toBe(S1);
+    // The two answers of `ps` do not fit: not known, rather than guessed.
+    expect(sessionInEnvironment('node', 'node (vitest 3)', `node x.js CLAUDE_CODE_SESSION_ID=${S1}`)).toBeUndefined();
   });
 
   it('an installed app that a session opened is the person’s, unless a program drives it', () => {
-    const says = (comm: string, args = '') => sessionInEnvironment(comm, `${comm}${args} A=1 CLAUDE_CODE_SESSION_ID=${S1}`);
+    const says = (comm: string, args = '') => sessionInEnvironment(comm, `${comm}${args}`, `${comm}${args} A=1 CLAUDE_CODE_SESSION_ID=${S1}`);
     // `open` gives its environment to the app it opens (tried with a throwaway app).
     expect(says('/Applications/A Browser.app/Contents/MacOS/A Browser')).toBeNull();
     expect(says('/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal')).toBeNull();

@@ -14,7 +14,8 @@
  *   that, and `unpause` must not undo it), and one whose number means another
  *   process by now.
  */
-import { isClaude, LoadProcess, LoadSample, Owner, programName, share } from './session-load';
+import { isClaudeCommand } from './claude-command';
+import { LoadProcess, LoadSample, Owner, programName, share } from './session-load';
 
 /** From here on a part of the tree is worth pausing; helpers such as MCP servers stay below, and Claude would hang without them. */
 export const PAUSE_FROM = { rssKb: 300 * 1024, cpu: 100 };
@@ -71,7 +72,7 @@ export const neverStopped = (
   self: number,
 ): Set<number> => {
   const never = new Set<number>();
-  const isAgent = (p: Node) => registered.has(p.pid) || isClaude(p.comm);
+  const isAgent = (p: Node) => registered.has(p.pid) || isClaudeCommand(p.comm);
   for (const p of table.values()) {
     const above = ancestorsOf(table, p.pid);
     if (isAgent(p) || p.pid === self) {
@@ -227,6 +228,14 @@ export const parsePaused = (raw: unknown): PausedRecord[] | null => {
 const sameSession = (a: PausedRecord, b: Pick<PausedRecord, 'sessionPid' | 'sessionStart'>): boolean =>
   a.sessionPid === b.sessionPid && a.sessionStart === b.sessionStart;
 
+/** A paused session as the listing shows it. */
+export interface PausedLook extends PausedRecord {
+  /** So many of the processes were told to stop and are not stopped yet: the system lets them only once they are back from it. */
+  stopping: number;
+  /** The id that the session's process has now; null when that process has ended, whoever has its number. */
+  sessionNow: string | null;
+}
+
 /** With these processes added to the session's record; a second pause keeps the time of the first. */
 export const withPaused = (records: readonly PausedRecord[], add: PausedRecord): PausedRecord[] => {
   const old = records.find((r) => sameSession(r, add));
@@ -244,31 +253,38 @@ export const withPaused = (records: readonly PausedRecord[], add: PausedRecord):
 const SETTLE_MS = 60_000;
 
 /**
- * What of the records is still true. `keep` stays in the file: processes that
- * are stopped, and those just told to stop that are not there yet. `shown` are
- * the stopped ones only. The rest is gone, or somebody continued it.
+ * What of the records is still true: processes that are stopped, and those
+ * just told to that are not there yet. The rest is gone, or somebody continued
+ * it. `takenAt`: when the listing began. It says nothing about what was told
+ * to stop after that: another CodeV may have done so meanwhile.
  */
-export const reconcile = (records: readonly PausedRecord[], table: PauseTable, now: number): { keep: PausedRecord[]; shown: PausedRecord[] } => {
-  const only = (test: (q: PauseProcess, p: PausedProcess) => boolean) =>
-    records
-      .map((r) => ({
-        ...r,
-        processes: r.processes.filter((p) => {
-          const q = table.get(p.pid);
-          return !!q && q.start === p.start && test(q, p);
-        }),
-      }))
-      .filter((r) => r.processes.length > 0);
-  return {
-    keep: only((q, p) => isStopped(q) || q.state.startsWith('U') || now - p.at < SETTLE_MS),
-    shown: only((q) => isStopped(q)),
-  };
+export const reconcile = (records: readonly PausedRecord[], table: PauseTable, takenAt: number): PausedRecord[] =>
+  records
+    .map((r) => ({
+      ...r,
+      processes: r.processes.filter((p) => {
+        if (p.at >= takenAt) return true;
+        const q = table.get(p.pid);
+        return !!q && q.start === p.start && (isStopped(q) || q.state.startsWith('U') || takenAt - p.at < SETTLE_MS);
+      }),
+    }))
+    .filter((r) => r.processes.length > 0);
+
+export const stoppedIn = (table: PauseTable, p: Pick<PausedProcess, 'pid' | 'start'>): boolean => {
+  const q = table.get(p.pid);
+  return q?.start === p.start && isStopped(q);
+};
+
+/** The records without these processes; one that was told to stop again since then stays. */
+export const withoutProcesses = (records: readonly PausedRecord[], gone: readonly PausedProcess[]): PausedRecord[] => {
+  const key = (p: PausedProcess) => `${p.pid} ${p.start} ${p.at}`;
+  const keys = new Set(gone.map(key));
+  return records.map((r) => ({ ...r, processes: r.processes.filter((p) => !keys.has(key(p))) })).filter((r) => r.processes.length > 0);
 };
 
 /** The recorded processes that are still the same ones, children before their parents. */
-export const toContinue = (table: PauseTable, records: readonly PausedRecord[], uid: number): PauseProcess[] =>
-  records
-    .flatMap((r) => r.processes)
+export const toContinue = (table: PauseTable, processes: readonly PausedProcess[], uid: number): PauseProcess[] =>
+  processes
     .flatMap((p) => {
       const q = table.get(p.pid);
       return q && q.start === p.start && q.uid === uid ? [{ q, depth: ancestorsOf(table, p.pid).length }] : [];
@@ -287,6 +303,12 @@ export const countNames = (names: readonly string[], limit = 3): string => {
 };
 
 export const programs = (n: number): string => `${n} program${n === 1 ? '' : 's'}`;
+
+/** For those told to stop that are not stopped yet: a program at work in the system stops when it is back from there. */
+export const stoppingText = (n: number): string => `${programs(n)} will stop as soon as the system lets ${n === 1 ? 'it' : 'them'}`;
+
+/** When `ps` did not say which session some processes name. */
+export const INCOMPLETE = 'which session some programs belong to could not be found out';
 
 /** For the command and the tooltips: what a paused program does and does not do. */
 export const PAUSE_MEANS = [

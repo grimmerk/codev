@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TreeLoad } from '../cli/session-load';
-import type { PausedRecord } from '../cli/session-pause';
-import { isTight, MEMORY, MemoryNow, memoryUsers, minutes, reminderText, roughSize, shouldRemind, userText, warningText, WATCH_START, watchStep, WatchState } from './memory';
+import type { PausedLook, PausedRecord } from '../cli/session-pause';
+import { isTight, MEMORY, MemoryNow, memoryUsers, minutes, pausedLine, reminderText, roughSize, shouldRemind, userText, warningText, WATCH_START, watchStep, WatchState } from './memory';
 
 const GB = 1024 * 1024;
 const PHYSICAL = 32 * 1024;
@@ -112,6 +112,21 @@ describe('texts', () => {
     expect(warningText(2, at(0.65), [user], titleOf, 'footprint').body).not.toContain('pause');
     expect(warningText(1, at(0.41), null, titleOf, 'footprint').body).toContain('could not be measured');
     expect(warningText(1, at(0.41), memoryUsers({ sessions: [], leftBehind: [], rest }), titleOf, 'footprint').body).toMatch(/^Not a session: Some Browser uses 6 GB/);
+  });
+
+  it('does not call an app "not a session" when that could not be found out', () => {
+    const users = memoryUsers({ sessions: [], leftBehind: [], rest });
+    const { body } = warningText(1, at(0.41), users, titleOf, 'footprint', true);
+    expect(body).not.toContain('Not a session');
+    expect(body).toContain('Some Browser uses 6 GB in 30 programs. Which session some programs belong to could not be found out');
+  });
+
+  it('what is paused, and what will stop only later', () => {
+    const processes = [5, 6, 7].map((pid) => ({ pid, start: '', name: 'tsc', at: 0 }));
+    const look = (stopping: number): PausedLook => ({ sessionId: 'id-1', sessionNow: 'id-1', sessionPid: 1, sessionStart: '', pausedAt: 0, processes, stopping });
+    expect(pausedLine(look(0), titleOf)).toEqual({ since: 'Paused for', what: '3 programs of “api tests”' });
+    expect(pausedLine(look(1), titleOf).what).toBe('2 programs of “api tests”; 1 program will stop as soon as the system lets it');
+    expect(pausedLine(look(3), titleOf)).toEqual({ since: null, what: '“api tests”: 3 programs will stop as soon as the system lets them' });
   });
 
   it('a reminder says what is paused and since when', () => {

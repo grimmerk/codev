@@ -20,11 +20,11 @@
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
-import * as path from 'path';
 
 import { getScannableAccounts } from './accounts';
 import { attachIdOf, branchedJobOriginalId, isBackgroundKind } from './background-session';
 import {
+  isClaudeCommand,
   isInteractiveRegistration,
   isLive,
   readAllRegistrations,
@@ -258,11 +258,6 @@ const NON_SESSION_FLAGS = new Set([
   '--helper',
 ]);
 
-const isClaudeBinary = (token: string): boolean =>
-  path.basename(token) === 'claude' ||
-  /\/share\/claude\/versions\/[^/]+$/.test(token) ||
-  /ClaudeCode\.app\/Contents\/MacOS\/claude$/.test(token);
-
 /**
  * A `claude` process that is (or could be) an interactive session.
  *
@@ -283,7 +278,7 @@ export const isSessionProcess = (p: ClaudeProcess): boolean =>
 /** The same rule on a bare command line (`ps` COMMAND column). */
 export const isSessionArgs = (args: string): boolean => {
   const tokens = args.split(/\s+/);
-  if (!tokens[0] || !isClaudeBinary(tokens[0])) return false;
+  if (!tokens[0] || !isClaudeCommand(tokens[0])) return false;
   const first = tokens[1];
   if (first && !first.startsWith('-') && NON_SESSION_SUBCOMMANDS.has(first)) {
     return false;
@@ -308,7 +303,7 @@ export const sessionIdFromArgs = (args: string): string | null => {
  */
 export const attachTargetOf = (args: string): string | null => {
   const tokens = args.trim().split(/\s+/);
-  if (!tokens[0] || !isClaudeBinary(tokens[0])) return null;
+  if (!tokens[0] || !isClaudeCommand(tokens[0])) return null;
   if (tokens[1] !== 'attach') return null;
   const target = tokens.slice(2).join(' ');
   return target && !target.startsWith('-') ? target : null;

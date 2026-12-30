@@ -45,7 +45,10 @@ export const rowTip = (s: SessionTreeLoad): string =>
   ].join('\n');
 
 export const restTip = (r: LoadReport): string =>
-  ['Processes that no session started, as far as can be told', ...programLines(r.rest)].join('\n');
+  [
+    r.incomplete ? 'Processes of no session, and some of which could not be found out whose they are' : 'Processes that no session started, as far as can be told',
+    ...programLines(r.rest),
+  ].join('\n');
 
 /**
  * Worth telling from here on. Many short programs slow a Mac down without any

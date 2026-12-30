@@ -33,7 +33,7 @@ const mac = (rows: [pid: number, ppid: number, comm: string][], over: Partial<Pa
   const deps: PauseDeps = {
     file,
     ps: async () => [...all.values()].map((p) => `${p.pid} ${p.ppid} 501 ${p.state} ${p.start} ${p.comm}`).join('\n'),
-    registrations: () => [{ pid: 100, procStart: START }],
+    registrations: () => [{ pid: 100, procStart: START, sessionId: S1 }],
     signal: (pid, signal) => {
       sent.push(`${signal === 'SIGSTOP' ? 'stop' : 'continue'} ${pid}`);
       const p = all.get(pid);
@@ -73,7 +73,7 @@ describe('createPauser', () => {
     expect((await pauser.paused())[0]).toMatchObject({ sessionId: S1, processes: [{ name: 'zsh' }, { name: 'vitest' }] });
     // Another CodeV, after a restart, knows them from the file.
     const again = createPauser(m.deps);
-    expect(await again.unpause(() => true)).toEqual({ continued: [{ pid: 120, name: 'vitest' }, { pid: 110, name: 'zsh' }], stillStopped: 0 });
+    expect(await again.unpause(await again.paused())).toEqual({ continued: [{ pid: 120, name: 'vitest' }, { pid: 110, name: 'zsh' }], stillStopped: 0 });
     expect(m.sent).toEqual(['stop 110', 'stop 120', 'continue 120', 'continue 110']);
     expect(before[3]).toEqual([110, 120]);
     expect(m.stored()).toEqual([]);
@@ -101,7 +101,8 @@ describe('createPauser', () => {
     await createPauser(m.deps).pause(facts, ROOT);
     expect(m.sent).toEqual(['stop 110']);
     m.all.set(110, { pid: 110, ppid: 1, comm: 'editor', state: 'T', start: 'Tue Nov 3 09:00:00 2026' });
-    expect(await createPauser(m.deps).unpause(() => true)).toEqual({ continued: [], stillStopped: 0 });
+    const pauser = createPauser(m.deps);
+    expect(await pauser.unpause(pauser.recorded())).toEqual({ continued: [], stillStopped: 0 });
     expect(m.sent).toEqual(['stop 110']);
   });
 
@@ -110,7 +111,7 @@ describe('createPauser', () => {
     const { ps } = m.deps;
     let calls = 0;
     m.deps.ps = (args) => (++calls === 2 ? Promise.reject(new Error('ps did not answer')) : ps(args));
-    expect((await createPauser(m.deps).pause(m.facts(), ROOT)).stopped).toHaveLength(2);
+    expect((await createPauser(m.deps).pause(m.facts(), ROOT)).stopping).toHaveLength(2);
     expect(m.stored()).toEqual([110, 120]);
   });
 
@@ -123,7 +124,7 @@ describe('createPauser', () => {
       if (pid === 110) throw Object.assign(new Error('no'), { code: 'EPERM' });
       signal(pid, s);
     };
-    expect(await pauser.unpause(() => true)).toEqual({ continued: [{ pid: 120, name: 'vitest' }], stillStopped: 1 });
+    expect(await pauser.unpause(await pauser.paused())).toEqual({ continued: [{ pid: 120, name: 'vitest' }], stillStopped: 1 });
     expect(m.stored()).toEqual([110]);
   });
 
@@ -132,7 +133,7 @@ describe('createPauser', () => {
     fs.writeFileSync(m.file, '{"paused":[{"sessionId":1}]}');
     const pauser = createPauser(m.deps);
     await expect(pauser.pause(m.facts(), ROOT)).rejects.toThrow('cannot understand');
-    await expect(pauser.unpause(() => true)).rejects.toThrow('cannot understand');
+    await expect(pauser.paused()).rejects.toThrow('cannot understand');
     expect(m.sent).toEqual([]);
     expect(fs.readFileSync(m.file, 'utf-8')).toBe('{"paused":[{"sessionId":1}]}');
   });
@@ -144,7 +145,8 @@ describe('createPauser', () => {
     const { signal } = m.deps;
     let second: Promise<{ continued: unknown[] }> | null = null;
     m.deps.signal = (pid, s) => {
-      second ??= createPauser(m.deps).unpause(() => true); // asked for in the middle of the pause
+      const other = createPauser(m.deps);
+      second ??= other.unpause(other.recorded()); // asked for in the middle of the pause
       signal(pid, s);
     };
     expect((await createPauser(m.deps).pause(m.facts(), ROOT)).stopped).toHaveLength(2);
@@ -153,7 +155,74 @@ describe('createPauser', () => {
     // A lock of a running process is respected.
     fs.writeFileSync(`${m.file}.lock`, `${process.pid} 1000000 alive`);
     const waiting = mac(ROWS);
-    await expect(createPauser(waiting.deps).unpause(() => true)).rejects.toThrow('still at work');
+    await expect(createPauser(waiting.deps).unpause([{ sessionId: S1, sessionPid: 100, sessionStart: START, pausedAt: 0, processes: [] }])).rejects.toThrow('still at work');
+  });
+
+  it('a run that slept until it was taken for dead does not overwrite what another one wrote meanwhile', async () => {
+    // Two sessions; the pause of the first is asleep in its last listing while the second is paused.
+    const m = mac([...ROWS, [300, 1, 'claude'], [310, 300, 'tsc']], { wait: () => new Promise((r) => setTimeout(r, 1)) });
+    const { ps, signal } = m.deps;
+    let wake: () => void = () => undefined;
+    const asleep = new Promise<void>((r) => { wake = r; });
+    let calls = 0;
+    const slept = createPauser({ ...m.deps, ps: async (args) => {
+      const out = await ps(args); // as things were before it fell asleep
+      if (++calls === 2) await asleep;
+      return out;
+    } });
+    const first = slept.pause(m.facts(), ROOT);
+    while (calls < 2) await new Promise((r) => setTimeout(r, 1));
+    m.pass(6 * 60_000);
+    const other = createPauser({ ...m.deps, signal });
+    const { facts } = { facts: m.facts() };
+    const root = { pid: 300, sessionId: 'other' };
+    facts.owners = new Map([[310, { root, adopted: false }]]);
+    facts.now.table.set(310, { ...facts.now.table.get(310)!, rssKb: 900 * 1024 });
+    expect((await other.pause(facts, { pid: 300, start: START, sessionId: 'other' })).stopped).toHaveLength(1);
+    m.pass(2 * 60_000);
+    wake();
+    await first;
+    expect(m.stored().sort()).toEqual([110, 120, 310]);
+    expect(fs.readdirSync(dir)).toEqual(['paused-programs.json']);
+  });
+
+  it('continues exactly the records it was given, whatever else is paused by then', async () => {
+    const m = mac(ROWS);
+    const pauser = createPauser(m.deps);
+    await pauser.pause(m.facts(), ROOT);
+    const seen = await pauser.paused();
+    const file = JSON.parse(fs.readFileSync(m.file, 'utf-8'));
+    m.all.set(310, { pid: 310, ppid: 1, comm: 'tsc', state: 'T', start: START });
+    file.paused.push({ ...file.paused[0], sessionId: 'other', sessionPid: 300, processes: [{ pid: 310, start: START, name: 'tsc', at: 1 }] });
+    fs.writeFileSync(m.file, JSON.stringify(file));
+    expect((await pauser.unpause(seen)).continued.map((p) => p.pid)).toEqual([120, 110]);
+    expect(m.stored()).toEqual([310]);
+  });
+
+  it('one that is at work in the system: said as stopping, and seen once it has stopped', async () => {
+    const m = mac(ROWS);
+    const { signal } = m.deps;
+    m.deps.signal = (pid, s) => {
+      if (pid === 120) m.all.get(120)!.state = 'U';
+      else signal(pid, s);
+    };
+    const pauser = createPauser(m.deps);
+    const r = await pauser.pause(m.facts(), ROOT);
+    expect([r.stopped, r.stopping].map((l) => l.map((p) => p.pid))).toEqual([[110], [120]]);
+    m.pass(5 * 60_000);
+    expect((await pauser.paused())[0].stopping).toBe(1);
+    m.all.get(120)!.state = 'T';
+    expect((await pauser.paused())[0]).toMatchObject({ stopping: 0, processes: [{ pid: 110 }, { pid: 120 }] });
+  });
+
+  it('knows whether the session’s process is still that one, and which id it has now', async () => {
+    const m = mac(ROWS);
+    const pauser = createPauser(m.deps);
+    await pauser.pause(m.facts(), ROOT);
+    m.deps.registrations = () => [{ pid: 100, procStart: START, sessionId: 'after /clear' }];
+    expect((await pauser.paused())[0]).toMatchObject({ sessionId: S1, sessionNow: 'after /clear' });
+    m.all.set(100, { pid: 100, ppid: 1, comm: 'claude', state: 'S', start: 'Tue Nov 3 09:00:00 2026' });
+    expect((await pauser.paused())[0].sessionNow).toBeNull();
   });
 
   it('nothing is paused: not even ps runs; what is gone leaves the file at a look', async () => {
@@ -167,6 +236,7 @@ describe('createPauser', () => {
     await pauser.pause(m.facts(), ROOT);
     m.all.delete(110);
     m.all.delete(120);
+    m.pass(1);
     expect(await pauser.paused()).toEqual([]);
     expect(m.stored()).toEqual([]);
   });
@@ -248,7 +318,7 @@ describe.runIf(process.platform === 'darwin')('a real tree of processes', () => 
     expect(stopped.map((p) => p.pid).sort()).toEqual(rest.map((p) => p.pid).sort());
     expect((await pauser.paused())[0].processes).toHaveLength(rest.length);
 
-    const { continued, stillStopped } = await pauser.unpause(() => true);
+    const { continued, stillStopped } = await pauser.unpause(await pauser.paused());
     expect(stillStopped).toBe(0);
     expect(continued).toHaveLength(rest.length);
     expect(treeOf(pid).filter((p) => p.state.startsWith('T'))).toEqual([]);

@@ -19,6 +19,8 @@
  *   names a session was opened for the person: their browser, their terminal.
  */
 
+import { isClaudeCommand } from './claude-command';
+
 export interface LoadProcess {
   pid: number;
   ppid: number;
@@ -81,9 +83,6 @@ export const parseLoadTable = (out: string): LoadTable => {
 /** One program in one process: `exec` keeps the pid and the start, and shows another environment. */
 export const programKey = (p: Pick<LoadProcess, 'pid' | 'start' | 'comm'>): string => `${p.pid} ${p.start} ${p.comm}`;
 
-/** Also `claude bg-spare`, the background service's processes. */
-export const isClaude = (comm: string): boolean => /(^|\/)claude(\s|$)/.test(comm);
-
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|perl|java|sh|bash|zsh)$/i;
 /** Options of those that take the next word; Python's `-O` takes none. */
 const WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '-W', '-X']);
@@ -125,7 +124,7 @@ export const scriptName = (command: string): string | null => {
 export const programName = (comm: string, script?: string | null): string => {
   // `(git)`: it has ended and its parent has not taken note yet.
   const bare = comm.replace(/^\((.*)\)$/, '$1').replace(/^-/, '');
-  if (isClaude(bare)) return 'claude';
+  if (isClaudeCommand(bare)) return 'claude';
   // The outermost bundle: a browser's helpers are the browser. Xcode's is also a folder of tools.
   const app = /(?:^|\/)([^/]+)\.app\/(?!Contents\/Developer\/)/.exec(bare);
   // (Python on macOS is an app by its folder's name only.)
@@ -178,6 +177,8 @@ export interface LoadReport {
   leftBehind: LeftBehind[];
   /** Every other process of this Mac. */
   rest: TreeLoad;
+  /** Whose some processes are could not be asked: they are in `rest`, and may be a session's. */
+  incomplete: boolean;
 }
 
 export interface SessionRoot {
@@ -217,7 +218,7 @@ export const pidsToAsk = (table: LoadTable, roots: readonly SessionRoot[]): numb
     asked.add(pid);
     if (!/\.app\//.test(p.comm)) for (const child of children.get(pid) ?? []) visit(child);
   };
-  for (const p of table.values()) if (p.ppid === 1 && p.pid !== 1 && !SYSTEM.test(p.comm) && !isClaude(p.comm)) visit(p.pid);
+  for (const p of table.values()) if (p.ppid === 1 && p.pid !== 1 && !SYSTEM.test(p.comm) && !isClaudeCommand(p.comm)) visit(p.pid);
   return [...asked];
 };
 
@@ -226,16 +227,19 @@ const INSTALLED_APP = /^(\/System|\/Users\/[^/]+)?\/Applications\/.*\.app\//;
 const DRIVEN = / --(headless|remote-debugging-(port|pipe)|user-data-dir)\b/;
 
 /**
- * The session one process's environment names, from `ps eww -o command=`: null
- * also for an installed app, unless a program drives it. The last one counts:
- * an argument can hold these words too, and the environment stands behind them.
+ * The session one process's environment names; `command` is its command line
+ * alone (`ps -ww -o command=`), `withEnvironment` the same with the environment
+ * behind it (`ps eww`). Only what is behind it counts: an argument can hold
+ * these words too, and would make somebody else's process the session's. Null
+ * also for an installed app, unless a program drives it. Undefined when the
+ * two do not fit, because the process changed its title in between.
  */
-export const sessionInEnvironment = (comm: string, commandAndEnvironment: string): string | null =>
-  INSTALLED_APP.test(comm) && !DRIVEN.test(commandAndEnvironment)
-    ? null
-    : [...commandAndEnvironment.matchAll(/ CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?= |$)/g)].pop()?.[1] ?? null;
-
-export type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
+export const sessionInEnvironment = (comm: string, command: string, withEnvironment: string): string | null | undefined => {
+  if (!withEnvironment.startsWith(command)) return undefined;
+  if (INSTALLED_APP.test(comm) && !DRIVEN.test(command)) return null;
+  const environment = withEnvironment.slice(command.length);
+  return [...environment.matchAll(/ CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?= |$)/g)].pop()?.[1] ?? null;
+};
 
 /** Whose each process is. */
 export const ownersOf = (
@@ -325,6 +329,7 @@ export const composeLoad = (
     oneShots?: readonly SessionRoot[];
     /** What an interpreter runs, for the pids of `pidsToName`. */
     scriptOf?: (pid: number) => string | null | undefined;
+    incomplete?: boolean;
   },
   /** What "heaviest first" means, for the sessions and for the programs of each. */
   heaviestBy: 'cpu' | 'memory' = 'cpu',
@@ -382,5 +387,6 @@ export const composeLoad = (
       .map((k) => ({ ...treeOf(k), sessionId: k.slice('left '.length), pids: groupOf(k).pids }))
       .sort(heavier),
     rest: treeOf('rest'),
+    incomplete: facts.incomplete ?? false,
   };
 };

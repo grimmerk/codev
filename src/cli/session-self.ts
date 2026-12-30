@@ -26,6 +26,8 @@ import * as path from 'path';
 
 import { IdentityAccount, isSessionId } from './session-identity';
 
+export { isClaudeCommand } from './claude-command';
+
 export interface ProcessInfo {
   pid: number;
   ppid: number;

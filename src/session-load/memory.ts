@@ -10,7 +10,7 @@
  * long.
  */
 import type { LeftBehind, LoadReport, ProgramLoad, SessionTreeLoad } from '../cli/session-load';
-import { countNames, PausedRecord, programs } from '../cli/session-pause';
+import { countNames, INCOMPLETE, PausedLook, PausedRecord, programs, stoppingText } from '../cli/session-pause';
 
 export interface MemoryNow {
   swapUsedMb: number;
@@ -165,6 +165,8 @@ export const warningText = (
   users: readonly MemoryUser[] | null,
   titleOf: (sessionId: string) => string,
   memoryIs: 'footprint' | 'resident',
+  /** `ps` did not say of all processes whose they are: an app may be a session's program. */
+  incomplete = false,
 ): { title: string; body: string } => {
   const title = stage === 2 ? `Memory is nearly full, and this Mac can freeze: ${swapText(m)}` : `Memory is nearly full: ${swapText(m)}`;
   if (!users?.length) return { title, body: 'Which session uses most of it could not be measured. Click to look.' };
@@ -172,8 +174,9 @@ export const warningText = (
   return {
     title,
     body: [
-      ...(users[0].kind === 'app' ? [`Not a session: ${userText(users[0], titleOf, memoryIs)}`] : [userText(users[0], titleOf, memoryIs)]),
+      ...(users[0].kind === 'app' && !incomplete ? [`Not a session: ${userText(users[0], titleOf, memoryIs)}`] : [userText(users[0], titleOf, memoryIs)]),
       ...users.slice(1).map((u) => userText(u, titleOf, memoryIs)),
+      ...(incomplete ? [INCOMPLETE[0].toUpperCase() + INCOMPLETE.slice(1)] : []),
       canPause ? 'Click to see it, and to pause its programs' : 'Click to see it',
     ].join('. '),
   };
@@ -186,6 +189,14 @@ export const minutes = (ms: number): string => {
 
 /** `40 programs of “api tests”` */
 export const pausedOf = (r: PausedRecord, titleOf: (sessionId: string) => string): string => `${programs(r.processes.length)} of “${titleOf(r.sessionId)}”`;
+
+/** The same for the line above the rows, with those that are not stopped yet said apart. */
+export const pausedLine = (r: PausedLook, titleOf: (sessionId: string) => string): { since: string | null; what: string } => {
+  const title = `“${titleOf(r.sessionId)}”`;
+  const stopped = r.processes.length - r.stopping;
+  if (!stopped) return { since: null, what: `${title}: ${stoppingText(r.stopping)}` };
+  return { since: 'Paused for', what: `${programs(stopped)} of ${title}${r.stopping ? `; ${stoppingText(r.stopping)}` : ''}` };
+};
 
 export const reminderText = (paused: readonly PausedRecord[], titleOf: (sessionId: string) => string, now: number): { title: string; body: string } => ({
   title: 'Memory is fine again, and programs are still paused',

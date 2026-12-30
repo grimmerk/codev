@@ -14,6 +14,7 @@ import {
   reconcile,
   toContinue,
   toStop,
+  withoutProcesses,
   withPaused,
 } from './session-pause';
 
@@ -83,6 +84,7 @@ describe('planPause', () => {
         [120, 100, 'python3', 400],
         [300, 120, 'node', 900], // a one-shot run under a name of its own
         [310, 300, 'tsc', 700],
+        [400, 100, '/Users/dev/.local/share/claude/versions/2.1.347', 4000], // one that has no registration
       ],
       { 100: S1, 200: S2 },
       {},
@@ -136,6 +138,12 @@ describe('toStop', () => {
     expect(stops(table, planned(110, 111, 112, 113, 114))).toEqual([110, 114]);
   });
 
+  it('a claude without a registration is known by its name and by its versioned path', () => {
+    for (const comm of ['claude', 'claude bg-pty-host', '/Users/dev/.local/bin/claude', '/Users/dev/.local/share/claude/versions/2.1.347']) {
+      expect(stops(listed([[110, 100, 'zsh'], [120, 110, 'vitest'], [200, 110, comm], [210, 200, 'node']]), planned(110, 120)), comm).toEqual([120]);
+    }
+  });
+
   it('a session that began below them after the plan: it, its programs and what it runs in go on', () => {
     const table = listed([[110, 100, 'zsh'], [120, 110, 'vitest'], [200, 110, 'claude'], [210, 200, 'node'], [220, 210, 'node'], [230, 110, 'renamed'], [240, 230, 'node']]);
     expect(stops(table, planned(110, 120), [100, 230])).toEqual([120]);
@@ -155,24 +163,34 @@ describe('what is remembered', () => {
 
   it('drops what is gone, was replaced, or runs again', () => {
     const table = listed([[110, 100, 'vitest', { state: 'T' }], [120, 110, 'vitest', { state: 'T', start: 'later' }]]);
-    expect(reconcile([record()], table, LATER).keep[0].processes.map((p) => p.pid)).toEqual([110]);
-    expect(reconcile([record()], listed([[110, 100, 'vitest'], [120, 110, 'vitest']]), LATER).keep).toEqual([]);
+    expect(reconcile([record()], table, LATER)[0].processes.map((p) => p.pid)).toEqual([110]);
+    expect(reconcile([record()], listed([[110, 100, 'vitest'], [120, 110, 'vitest']]), LATER)).toEqual([]);
   });
 
-  it('keeps one that was just told to stop, or cannot stop yet, without counting it', () => {
+  it('keeps one that was just told to stop, or cannot stop yet', () => {
     const table = listed([[110, 100, 'vitest', { state: 'R' }], [120, 110, 'vitest', { state: 'U' }]]);
-    const soon = reconcile([record()], table, 5000);
-    expect(soon.keep[0].processes).toHaveLength(2);
-    expect(soon.shown).toEqual([]);
-    expect(reconcile([record()], table, LATER).keep[0].processes.map((p) => p.pid)).toEqual([120]);
+    expect(reconcile([record()], table, 5000)[0].processes).toHaveLength(2);
+    expect(reconcile([record()], table, LATER)[0].processes.map((p) => p.pid)).toEqual([120]);
+  });
+
+  it('a listing says nothing about what was told to stop after it', () => {
+    const later = record({ processes: [{ pid: 777, start: START, name: 'tsc', at: LATER }] });
+    expect(reconcile([later], listed([]), LATER - 1)).toHaveLength(1);
+    expect(reconcile([later], listed([]), LATER + 1)).toEqual([]);
+  });
+
+  it('takes out what was continued, not what was told to stop again since', () => {
+    const [first, second] = record().processes;
+    const again = record({ processes: [{ ...first, at: 5 }, second] });
+    expect(withoutProcesses([again], [first, second])[0].processes).toEqual([{ ...first, at: 5 }]);
   });
 
   it('continues children before their parents, and only the same processes of this user', () => {
     const processes = [110, 120, 130, 140].map((pid) => ({ pid, start: START, name: 'x', at: 0 }));
     const T = { state: 'T' };
     const table = listed([[110, 100, 'a', T], [120, 110, 'b', T], [130, 120, 'c', T], [140, 110, 'd', { ...T, start: 'later' }]]);
-    expect(toContinue(table, [record({ processes })], UID).map((p) => p.pid)).toEqual([130, 120, 110]);
-    expect(toContinue(table, [record({ processes })], 0)).toEqual([]);
+    expect(toContinue(table, processes, UID).map((p) => p.pid)).toEqual([130, 120, 110]);
+    expect(toContinue(table, processes, 0)).toEqual([]);
   });
 
   it('a second pause adds to the first and keeps its time; another process of that number is another session', () => {

@@ -173,6 +173,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   unpauseSession: (sessionPid: number, sessionStart: string) => ipcRenderer.invoke('unpause-session', sessionPid, sessionStart),
   pausedPrograms: () => ipcRenderer.invoke('paused-programs'),
   onPausedProgramsChanged: (callback: () => void) => ipcRenderer.on('paused-programs-changed', () => callback()),
+  onMemoryUsersChanged: (callback: () => void) => ipcRenderer.on('memory-users-changed', () => callback()),
   onShowSessionLoad: (callback: () => void) => ipcRenderer.on('show-session-load', () => callback()),
   getMemoryWarningEnabled: () => ipcRenderer.invoke('get-memory-warning-enabled'),
   setMemoryWarningEnabled: (enabled: boolean) => ipcRenderer.invoke('set-memory-warning-enabled', enabled),

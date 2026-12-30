@@ -385,6 +385,8 @@ interface IElectronAPI {
   unpauseSession: (sessionPid: number, sessionStart: string) => Promise<import('./session-load/use-memory').ActionAnswer>;
   pausedPrograms: () => Promise<import('./session-load/use-memory').PausedAnswer>;
   onPausedProgramsChanged: (callback: () => void) => void;
+  /** A memory warning has measured again who uses the memory. */
+  onMemoryUsersChanged: (callback: () => void) => void;
   /** A click on the memory warning: show the live view with `stats` on. */
   onShowSessionLoad: (callback: () => void) => void;
   getMemoryWarningEnabled: () => Promise<boolean>;

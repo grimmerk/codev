@@ -18,18 +18,20 @@ import { scheduleDir, writeJsonAtomic } from './scheduled-send';
 import { programName } from './session-load';
 import type { LoadFacts, RunPs } from './session-load-read';
 import {
-  isStopped,
   parsePaused,
   parsePauseTable,
   PAUSE_LISTING_ARGS,
+  PausedLook,
   PausedRecord,
   PausePlan,
   PauseProcess,
   PauseTable,
   planPause,
   reconcile,
+  stoppedIn,
   toContinue,
   toStop,
+  withoutProcesses,
   withPaused,
 } from './session-pause';
 import type { Registration } from './session-self';
@@ -42,7 +44,7 @@ export interface PauseDeps {
   file: string;
   ps: RunPs;
   /** Every registration file of every account, as for the load. */
-  registrations: () => Pick<Registration, 'pid' | 'procStart'>[];
+  registrations: () => Pick<Registration, 'pid' | 'procStart' | 'sessionId'>[];
   signal: (pid: number, signal: 'SIGSTOP' | 'SIGCONT') => void;
   /** ms since 1970. */
   now: () => number;
@@ -74,6 +76,8 @@ export interface PauseRoot {
 export interface PauseOutcome {
   /** What is stopped now of what this call told to stop. */
   stopped: { pid: number; name: string }[];
+  /** Told to, and not there yet: at work in the system, which lets it stop only afterwards. */
+  stopping: { pid: number; name: string }[];
   plan: PausePlan;
 }
 
@@ -82,6 +86,16 @@ const EXTRA_ROUNDS = 3;
 const LOCK_WAIT_MS = 30_000;
 /** No pause takes this long: the owner's number is another process's by now. */
 const LOCK_DEAD_MS = 5 * 60_000;
+/** Older than this when the signals are due, a listing is taken again. */
+const OLD_LISTING_MS = 2000;
+
+interface Listing {
+  table: PauseTable;
+  /** Before and after `ps` ran. */
+  takenAt: number;
+  doneAt: number;
+}
+type Update = (change: (records: PausedRecord[]) => PausedRecord[]) => Promise<void>;
 
 const isAlive = (pid: number): boolean => {
   try {
@@ -137,21 +151,39 @@ export const createPauser = (deps: PauseDeps) => {
     }
     unlinkQuiet(aside);
   };
-  const locked = async <T>(work: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> => {
-    const text = `${process.pid} ${deps.now()} ${crypto.randomBytes(8).toString('hex')}`;
-    for (let waited = 0; !tryLock(text); waited += 100) {
+  const acquire = async (waitMs: number): Promise<string> => {
+    for (let waited = 0; ; waited += 100) {
+      const text = `${process.pid} ${deps.now()} ${crypto.randomBytes(8).toString('hex')}`;
+      if (tryLock(text)) return text;
       clearDeadLock();
       if (waited >= waitMs) throw new Error('another pause or continue is still at work; try again in a moment');
       await deps.wait(100);
     }
+  };
+  const isOurs = (text: string): boolean => {
     try {
-      return await work();
+      return fs.readFileSync(lock, 'utf-8') === text;
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * `update` is the only way to write. A run that was asleep for minutes (it
+   * was stopped itself, or the Mac slept) is taken for dead, and another one
+   * writes meanwhile. So each write first makes sure of the lock and then
+   * changes what the file says at that moment, never what was read before.
+   */
+  const locked = async <T>(work: (update: Update) => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> => {
+    let text = await acquire(waitMs);
+    try {
+      return await work(async (change) => {
+        if (!isOurs(text)) text = await acquire(LOCK_WAIT_MS);
+        const before = read();
+        const after = change(before);
+        if (JSON.stringify(after) !== JSON.stringify(before)) writeJsonAtomic(deps.file, { version: 1, paused: after });
+      });
     } finally {
-      try {
-        if (fs.readFileSync(lock, 'utf-8') === text) fs.unlinkSync(lock);
-      } catch {
-        // already gone
-      }
+      if (isOurs(text)) unlinkQuiet(lock);
     }
   };
 
@@ -172,15 +204,17 @@ export const createPauser = (deps: PauseDeps) => {
     if (!records) throw new Error(`cannot understand ${deps.file}: it says which programs are paused, so nothing is changed`);
     return records;
   };
-  const write = (records: PausedRecord[]): void => writeJsonAtomic(deps.file, { version: 1, paused: records });
 
-  const listing = async (): Promise<PauseTable> => {
+  const listing = async (): Promise<Listing> => {
+    const takenAt = deps.now();
     const table = parsePauseTable(await deps.ps(PAUSE_LISTING_ARGS));
     if (table.size === 0) throw new Error('ps listed no processes');
-    return table;
+    return { table, takenAt, doneAt: deps.now() };
   };
+  const startOf = (r: Pick<Registration, 'procStart'>): string => r.procStart.replace(/\s+/g, ' ').trim();
+  /** To leave alone. A registration without a start time proves nothing, but may be this process's. */
   const registeredIn = (table: PauseTable): Set<number> =>
-    new Set(deps.registrations().filter((r) => table.get(r.pid)?.start === r.procStart.replace(/\s+/g, ' ').trim()).map((r) => r.pid));
+    new Set(deps.registrations().filter((r) => table.has(r.pid) && (!r.procStart || table.get(r.pid)?.start === startOf(r))).map((r) => r.pid));
   /** A process that ended in between is no failure. */
   const send = (pid: number, signal: 'SIGSTOP' | 'SIGCONT'): void => {
     try {
@@ -199,80 +233,94 @@ export const createPauser = (deps: PauseDeps) => {
     /** Stops what `plan` names and what was started below it meanwhile. */
     pause: async (facts: LoadFacts, root: PauseRoot): Promise<PauseOutcome> => {
       const plan = planPause(facts, root.pid, deps.self);
-      if (plan.processes.length === 0) return { stopped: [], plan };
-      return locked(async () => {
+      if (plan.processes.length === 0) return { stopped: [], stopping: [], plan };
+      return locked(async (update) => {
         const planned = new Map(plan.processes.map((p) => [p.pid, p.start]));
         const names = new Map(plan.processes.map((p) => [p.pid, p.name]));
         const told = new Map<number, PauseProcess>();
         const nameOf = (p: PauseProcess) => names.get(p.pid) ?? programName(p.comm);
-        let table = await listing();
-        let records = reconcile(read(), table, deps.now()).keep;
+        const named = (list: PauseProcess[]) => list.map((p) => ({ pid: p.pid, name: nameOf(p) }));
+        let seen = await listing();
         for (let round = 0; round <= EXTRA_ROUNDS; round++) {
-          const next = toStop(table, planned, registeredIn(table), deps.self, deps.uid).filter((p) => told.get(p.pid)?.start !== p.start);
+          const next = toStop(seen.table, planned, registeredIn(seen.table), deps.self, deps.uid).filter((p) => told.get(p.pid)?.start !== p.start);
           if (next.length === 0) break;
-          records = withPaused(records, {
-            sessionId: root.sessionId,
-            sessionPid: root.pid,
-            sessionStart: root.start,
-            pausedAt: deps.now(),
-            processes: next.map((p) => ({ pid: p.pid, start: p.start, name: nameOf(p), at: deps.now() })),
-          });
-          write(records);
+          const at = deps.now();
+          await update((records) =>
+            withPaused(records, {
+              sessionId: root.sessionId,
+              sessionPid: root.pid,
+              sessionStart: root.start,
+              pausedAt: at,
+              processes: next.map((p) => ({ pid: p.pid, start: p.start, name: nameOf(p), at })),
+            }),
+          );
+          // Asleep in between, or waiting for the lock: the numbers can mean others by now.
+          const { table } = deps.now() - seen.doneAt > OLD_LISTING_MS ? await listing() : seen;
           for (const p of next) {
+            if (table.get(p.pid)?.start !== p.start) continue;
             send(p.pid, 'SIGSTOP');
             told.set(p.pid, p);
             // What it starts belongs to it, also in the next round.
             planned.set(p.pid, p.start);
           }
           try {
-            table = await listing();
+            seen = await listing();
           } catch {
-            // They are stopped and written down: said as told, not as seen.
-            return { stopped: [...told.values()].map((p) => ({ pid: p.pid, name: nameOf(p) })), plan };
+            // They are written down: said as told, since nobody saw them stop.
+            return { stopped: [], stopping: named([...told.values()]), plan };
           }
         }
-        write(reconcile(records, table, deps.now()).keep);
-        const stopped = [...told.values()].filter((p) => {
-          const q = table.get(p.pid);
-          return q?.start === p.start && isStopped(q);
-        });
-        return { stopped: stopped.map((p) => ({ pid: p.pid, name: nameOf(p) })), plan };
+        await update((records) => reconcile(records, seen.table, seen.takenAt));
+        const alive = [...told.values()].filter((p) => seen.table.get(p.pid)?.start === p.start);
+        return {
+          stopped: named(alive.filter((p) => stoppedIn(seen.table, p))),
+          stopping: named(alive.filter((p) => !stoppedIn(seen.table, p))),
+          plan,
+        };
       });
     },
 
-    /** Continues what the chosen records name; what is still stopped afterwards stays written down. */
-    unpause: async (which: (r: PausedRecord) => boolean): Promise<{ continued: { pid: number; name: string }[]; stillStopped: number }> =>
-      locked(async () => {
-        const table = await listing();
-        const records = reconcile(read(), table, deps.now()).keep;
-        const names = new Map(records.flatMap((r) => r.processes).map((p) => [p.pid, p.name]));
-        const told = toContinue(table, records.filter(which), deps.uid);
+    /** Continues what these records name, and nothing else; what is still stopped afterwards stays written down. */
+    unpause: async (chosen: readonly PausedRecord[]): Promise<{ continued: { pid: number; name: string }[]; stillStopped: number }> => {
+      if (chosen.length === 0) return { continued: [], stillStopped: 0 };
+      return locked(async (update) => {
+        const { table } = await listing();
+        // Still in the file: another CodeV may have continued it, and somebody else stopped it since.
+        const written = new Map(read().flatMap((r) => r.processes).map((p) => [`${p.pid} ${p.start}`, p]));
+        const mine = chosen.flatMap((r) => r.processes).flatMap((p) => written.get(`${p.pid} ${p.start}`) ?? []);
+        const told = toContinue(table, mine, deps.uid);
         for (const p of told) send(p.pid, 'SIGCONT');
         if (told.length) await deps.wait(100); // the state in the listing follows a moment later
-        const after = told.length ? await listing() : table;
-        const stopped = new Set(told.filter((p) => after.get(p.pid)?.start === p.start && isStopped(after.get(p.pid) ?? p)).map((p) => p.pid));
-        const toldPids = new Set(told.map((p) => p.pid));
-        write(
-          records
-            .map((r) => ({ ...r, processes: r.processes.filter((p) => !toldPids.has(p.pid) || stopped.has(p.pid)) }))
-            .filter((r) => r.processes.length > 0),
-        );
-        return {
-          continued: told.filter((p) => !stopped.has(p.pid)).map((p) => ({ pid: p.pid, name: names.get(p.pid) ?? '' })),
-          stillStopped: stopped.size,
-        };
-      }),
+        const after = told.length ? (await listing()).table : table;
+        const continued = told.filter((p) => !stoppedIn(after, p));
+        const done = new Set(continued.map((p) => p.pid));
+        await update((records) => withoutProcesses(records, mine.filter((p) => done.has(p.pid))));
+        const names = new Map(mine.map((p) => [p.pid, p.name]));
+        return { continued: continued.map((p) => ({ pid: p.pid, name: names.get(p.pid) ?? '' })), stillStopped: told.length - continued.length };
+      });
+    },
 
     /** What is paused now. Without a record nothing is started for it, not even `ps`. */
-    paused: async (): Promise<PausedRecord[]> => {
+    paused: async (): Promise<PausedLook[]> => {
       if (read().length === 0) return [];
-      const table = await listing();
-      const seen = reconcile(read(), table, deps.now());
-      if (seen.keep.length < read().length) {
-        // Tidied up when nobody is at work on it; the next look does it otherwise.
-        await locked(async () => write(reconcile(read(), await listing(), deps.now()).keep), 0).catch((): void => undefined);
+      const { table, takenAt } = await listing();
+      const tidy = (records: readonly PausedRecord[]) => reconcile(records, table, takenAt);
+      const count = (records: readonly PausedRecord[]) => records.reduce((n, r) => n + r.processes.length, 0);
+      const records = read();
+      const kept = tidy(records);
+      if (count(kept) < count(records)) {
+        // When nobody is at work on it; the next look does it otherwise.
+        await locked((update) => update(tidy), 0).catch((): void => undefined);
       }
-      return seen.shown;
+      const registrations = deps.registrations();
+      return kept.map((r) => ({
+        ...r,
+        stopping: r.processes.filter((p) => !stoppedIn(table, p)).length,
+        sessionNow:
+          table.get(r.sessionPid)?.start === r.sessionStart
+            ? registrations.find((g) => g.pid === r.sessionPid && startOf(g) === r.sessionStart)?.sessionId ?? r.sessionId
+            : null,
+      }));
     },
   };
 };

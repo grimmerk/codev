@@ -14,7 +14,8 @@ export const pauseMenuItems = (
   state: Pick<MemoryState, 'paused' | 'now' | 'pause' | 'unpause'>,
 ): MenuItem[] => {
   const pids = live.filter((p) => p.sessionId === sessionId).map((p) => p.pid);
-  const paused = state.paused.filter((r) => r.sessionId === sessionId || pids.includes(r.sessionPid));
+  // By id, the present one too: the number of a session that ended can be this one's by now.
+  const paused = state.paused.filter((r) => r.sessionId === sessionId || r.sessionNow === sessionId);
   const items = [
     ...paused.map(
       (r): MenuItem => ({
@@ -25,7 +26,7 @@ export const pauseMenuItems = (
       }),
     ),
     ...pids
-      .filter((pid) => !paused.some((r) => r.sessionPid === pid))
+      .filter((pid) => !paused.some((r) => r.sessionPid === pid && r.sessionNow !== null))
       .map(
         (pid): MenuItem => ({
           kind: 'action',

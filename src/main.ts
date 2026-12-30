@@ -3401,6 +3401,11 @@ const sessionLoadIpc = registerSessionLoadIpc({
     else window.webContents.once('did-finish-load', tell);
   },
   watchPaused: ensurePausedWatcher,
+  windowSeen: () => {
+    const window = getSwitcherWindow();
+    return !!window && window.isVisible() && !window.isMinimized();
+  },
+  usersChanged: () => getSwitcherWindow()?.webContents.send('memory-users-changed'),
   titleOf: async (sessionId, cwd, accountLabel) => (await getSessionIdentity(sessionId, cwd, accountLabel)).title,
 });
 

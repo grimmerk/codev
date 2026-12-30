@@ -752,6 +752,7 @@ function SwitcherApp() {
       pause: (pid, sessionId) => window.electronAPI.pauseSession(pid, sessionId),
       unpause: (pid, start) => window.electronAPI.unpauseSession(pid, start),
       onPausedChanged: (callback) => window.electronAPI.onPausedProgramsChanged(callback),
+      onUsersChanged: (callback) => window.electronAPI.onMemoryUsersChanged(callback),
     },
     { onSessionsTab: mode === 'sessions', memory: sessionLoad.reading?.memory ?? null, titleOf: loadTitleOf, say: flashBanner },
   );
