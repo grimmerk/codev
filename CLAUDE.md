@@ -112,7 +112,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/session-load-design.md` — What each session costs the Mac: CPU and memory of its whole process tree (`codev session load`, `stats` in the live view), whose a process is, what a look costs; the warning before memory runs out, and `codev session pause` / `unpause`
 - `docs/session-room-design.md` — The room: running sessions as animals in the Sessions tab; what a pose may claim, the layout, the drawing and its cost
 - `docs/session-suggest-design.md` — `codev session suggest`: sessions (and files) in Claude Code's `@` menu through its `fileSuggestion` setting; caches, ranking, the attached file, measurements
-- `docs/queue-design.md` — `codev queue`: heavy commands take turns; the kernel's lock from Node, whose turn it is, what happens when a holder or a waiter dies, stops or the disk is full; compared with `lockf`, `nq`, `agent-task-queue`
+- `docs/queue-design.md` — `codev queue`: heavy commands take turns, or run together while memory and CPU have room (`--room`); the kernel's lock from Node, whose turn it is, what happens when a holder or a waiter dies, stops or the disk is full; compared with `lockf`, `nq`, `agent-task-queue`
 - `docs/transcript-search-design.md` — Full-text transcript search (`text:`, `codev session search`): the Rust `codev-index` sidecar, what is indexed, tokenizer, incremental updates, measurements
 
 ## Dev Mode Gotchas

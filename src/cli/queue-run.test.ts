@@ -9,8 +9,19 @@ import * as path from 'path';
 import * as ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { readQueue } from './queue';
+import { tryLock, unlock } from './kernel-lock';
+import {
+  enter,
+  Job,
+  note,
+  noteReading,
+  openQueueDir,
+  placeFile,
+  readQueue,
+  ring,
+} from './queue';
 import { queueJson } from './queue-cli';
+import { ROOM } from './queue-room';
 
 let build: string;
 const LONG = 120_000;
@@ -21,8 +32,10 @@ beforeAll(() => {
   for (const name of [
     'codev-queue',
     'kernel-lock',
+    'memory-pressure',
     'queue',
     'queue-cli',
+    'queue-room',
     'queue-run',
     'shell-line',
     'shell-quote',
@@ -454,6 +467,166 @@ describe('codev queue run: one at a time', () => {
     expect((await finished(['run', '--wait', '1s', '--', 'true'])).status).toBe(
       75,
     );
+  });
+});
+
+describe('codev queue run --room: together while there is room', () => {
+  const MB = 1024 * 1024;
+  /** What was seen some time ago on the Mac that is pretended below: 10 GB, 8 of 10 cores idle. */
+  const seen = (q: string, ago: number, swapUsedMb: number) => {
+    const at = Date.now() - ago;
+    noteReading(q, {
+      at,
+      swapUsedMb,
+      physicalMb: 10_240,
+      level: 1,
+      cores: 10,
+      cpuIdleMs: 8 * at,
+      cpuMs: 10 * at,
+    });
+  };
+  /** What `sysctl` and Node would say about the Mac, from now on: $D/swap in MB of 10 GB. Each look leaves a line in $D/looks. */
+  const pretendMac = (w: ReturnType<typeof world>, swapMb: number) => {
+    fs.writeFileSync(w.at('swap'), String(swapMb));
+    w.preload(`const cp = require('child_process');
+      const os = require('os');
+      const { execFile } = cp;
+      const { D } = process.env;
+      os.totalmem = () => ${10_240 * MB};
+      os.cpus = () => {
+        const now = Date.now();
+        return Array(10).fill({ times: { user: now * 0.2, nice: 0, sys: 0, idle: now * 0.8, irq: 0 } });
+      };
+      cp.execFile = (program, args, options, done) => {
+        if (!program.endsWith('/sysctl')) return execFile(program, args, options, done);
+        fs.appendFileSync(D + '/looks', process.pid + '\\n');
+        const used = fs.readFileSync(D + '/swap', 'utf-8');
+        setImmediate(done, null, 'total = 9999.00M  used = ' + used + '.00M  free = 0.00M\\n1\\n');
+      };`);
+  };
+  /** A job that has run for a while, held by this test itself. Returns how it ends. */
+  const longRunning = ({ q }: ReturnType<typeof world>, ms = 600_000) => {
+    openQueueDir(q, process.getuid());
+    const now = Date.now();
+    const job: Job = {
+      id: `${now - ms}-1-abcdef`,
+      name: 'long',
+      class: 'long',
+      program: 'yarn',
+      cwd: '/w',
+      pid: 1,
+      waitsSince: now - ms,
+      slots: 3,
+      room: true,
+    };
+    const { file, fd } = enter(q, job);
+    const place = tryLock(placeFile(q, 1));
+    note(fd, { runsSince: now - ms });
+    let over = false;
+    return () => {
+      if (over) return;
+      over = true;
+      fs.rmSync(file, { force: true });
+      unlock(fd);
+      unlock(place);
+      ring(q);
+    };
+  };
+
+  test('starts one beside another while there is room, and the next one not before that has shown its size', async (w) => {
+    pretendMac(w, 1000);
+    const end = longRunning(w);
+    seen(w.q, 20_000, 1000);
+    try {
+      w.run('--room', '--name', 'two', ...HOLD);
+      await w.running('two');
+      const three = w.run('--room', '--name', 'three', ...HOLD);
+      await until('it says why it waits', () =>
+        three.stderr().includes('waits to see what two (node) needs'),
+      );
+      expect(w.state().running.map((r) => r.name)).toEqual(['long', 'two']);
+    } finally {
+      end();
+    }
+  });
+
+  test('starts nothing while memory is short, looks once for all, and goes on when there is room', async (w) => {
+    pretendMac(w, 5000);
+    const end = longRunning(w);
+    try {
+      const two = w.run('--room', '--name', 'two', ...HOLD);
+      const why = 'waits for memory: 4.9 GB swapped out';
+      await until('it says why it waits', () => two.stderr().includes(why));
+      const three = w.run('--room', '--name', 'three', ...HOLD);
+      await until('so does the next', () => three.stderr().includes(why));
+      expect(w.state()).toMatchObject({
+        running: [{ name: 'long' }],
+        waiting: [
+          { name: 'two', waitsFor: why },
+          { name: 'three', waitsFor: null },
+        ],
+      });
+      expect(fs.readFileSync(w.at('looks'), 'utf-8')).toBe(`${two.pid}\n`);
+      // The next looks, without the wait for them.
+      seen(w.q, 20_000, 100);
+      seen(w.q, 0, 100);
+      ring(w.q);
+      await w.running('two');
+      expect(w.state().waiting).toMatchObject([{ name: 'three' }]);
+    } finally {
+      end();
+    }
+  });
+
+  test('looks again at the moment when the other one has shown its size', async (w) => {
+    pretendMac(w, 1000);
+    const end = longRunning(w, ROOM.settleMs - 3000);
+    seen(w.q, 20_000, 1000);
+    try {
+      const two = w.run('--room', '--name', 'two', ...HOLD);
+      await until('it waits', () =>
+        two.stderr().includes('waits to see what long (yarn) needs'),
+      );
+      await w.running('two');
+      const [, first, second] = readQueue(w.q, Date.now()).readings;
+      expect(second.at - first.at).toBeLessThan(ROOM.readEveryMs);
+    } finally {
+      end();
+    }
+  });
+
+  test('runs one after the other when memory stays short', async (w) => {
+    pretendMac(w, 9000);
+    const end = longRunning(w);
+    try {
+      const two = w.run('--room', '--name', 'two', '--', 'true');
+      await until('it waits', () =>
+        two.stderr().includes('waits for memory: 8.8 GB'),
+      );
+      end();
+      expect((await two.ended).code).toBe(0);
+    } finally {
+      end();
+    }
+  });
+
+  test('waits where the Mac cannot be read, as in a sandbox, and does not take the queue for broken', async (w) => {
+    w.preload(`require('child_process').execFile = () => {
+      throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' });
+    };`);
+    const end = longRunning(w);
+    try {
+      const two = w.run('--room', '--name', 'two', '--', 'true');
+      await until('it waits', () =>
+        two.stderr().includes('waits for the next look at memory and CPU'),
+      );
+      expect(w.state().waiting).toMatchObject([{ name: 'two' }]);
+      end();
+      expect((await two.ended).code).toBe(0);
+      expect(two.stderr()).not.toContain('without a turn');
+    } finally {
+      end();
+    }
   });
 });
 

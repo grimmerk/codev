@@ -12,22 +12,26 @@ import {
   inTurn,
   Job,
   MAX_SLOTS,
+  mayStart,
   newJobId,
   openQueueDir,
+  outlook,
   queueDir,
   QueueState,
   readQueue,
   removeHold,
   repositoryName,
   setHold,
+  slotsInUse,
   Ticket,
 } from './queue';
+import { mostTogether } from './queue-room';
 import { endLike, runInTurn, RunOptions } from './queue-run';
 import { SHELL } from './shell-line';
 import { shellQuote } from './shell-quote';
 import { formatDuration } from './turn-lines';
 
-export const QUEUE_USAGE = `codev queue — one heavy command at a time, for everything on this Mac
+export const QUEUE_USAGE = `codev queue — heavy commands take turns, for everything on this Mac
 
   codev queue run [options] -- <command> [args…]
       Wait for a turn, run the command, end with its exit status. Its input and
@@ -38,12 +42,16 @@ export const QUEUE_USAGE = `codev queue — one heavy command at a time, for eve
       --kill           with --max: stop it then (exit status 124)
       --wait <time>    give up when no turn came by then (exit status 75)
       --first          before the others, at most every second turn
+      --room           not alone, but beside others that say --room too, while
+                       memory and CPU have room; else it waits as without it.
+                       At most a third of the number of cores run together.
       --slots <n>      it may run beside others, n in all (1 to ${MAX_SLOTS}; default 1:
                        alone). The smallest number among those that run counts.
+                       With --room: at most so many.
       --nice           gives way to what you do yourself
       --quiet          no word about waiting
   codev queue [--pretty]
-      Who runs, who waits, which pauses hold. JSON, or for people.
+      Who runs, who waits and for what, which pauses hold. JSON, or for people.
   codev queue hold --for <time> [--reason <text>] [--class <word>] [--name <who>]
       Nothing new starts until then; what runs goes on. With --class only that
       class pauses. The same name again replaces the earlier pause.
@@ -118,6 +126,8 @@ export interface QueueEnv {
   cwd: string;
   uid: number;
   now: number;
+  /** Of the processor. */
+  cores: number;
 }
 
 /** The program's name; for a whole shell line given as one word, only what it begins with. */
@@ -132,6 +142,7 @@ export const runOptions = (
   const parsed = parseOptions(argv, RUN_VALUES, [
     '--kill',
     '--first',
+    '--room',
     '--nice',
     '--quiet',
   ]);
@@ -148,9 +159,12 @@ export const runOptions = (
     return { error: '--wait needs a time such as 90s, 10m or 1h30m' };
   if (values['--kill'] && !maxMs)
     return { error: '--kill needs --max: when should it be stopped?' };
-  const slots = Number(values['--slots'] ?? 1);
-  if (!Number.isInteger(slots) || slots < 1 || slots > MAX_SLOTS)
+  const room = values['--room'] === true;
+  const most = room ? Math.min(MAX_SLOTS, mostTogether(at.cores)) : MAX_SLOTS;
+  const asked = Number(values['--slots'] ?? (room ? most : 1));
+  if (!Number.isInteger(asked) || asked < 1 || asked > MAX_SLOTS)
     return { error: `--slots is a number from 1 to ${MAX_SLOTS}` };
+  const slots = Math.min(asked, most);
   const name =
     word((values['--name'] as string) ?? path.basename(at.cwd)) || '/';
   const session = at.env.CODEX_THREAD_ID || at.env.CLAUDE_CODE_SESSION_ID;
@@ -166,6 +180,7 @@ export const runOptions = (
     waitsSince: at.now,
     ...(maxMs ? { maxMs } : {}),
     slots,
+    ...(room ? { room } : {}),
     ...(values['--first'] ? { first: true } : {}),
   };
   const on = (k: string) => values[k] === true;
@@ -208,6 +223,26 @@ export const lineOf = (
   ];
 };
 
+/**
+ * Why a waiting job does not start although nobody goes before it, where that
+ * is not plain from who runs: it is about memory, CPU or running together. Pure.
+ */
+export const waitsFor = (
+  s: QueueState,
+  t: Ticket,
+  now: number,
+): string | undefined => {
+  const { before, hold, noRoom } = outlook(s, t, now);
+  if (hold || before.length) return undefined;
+  if (noRoom) return noRoom;
+  const used = slotsInUse(s);
+  if (mayStart(t.slots, used)) return undefined; // it starts in a moment
+  if (t.slots === 1)
+    return used.some((n) => n > 1) ? 'waits to run alone' : undefined;
+  if (used.includes(1)) return 'waits for one that runs alone';
+  return `waits for a place, at most ${Math.min(t.slots, ...used)} together`;
+};
+
 /** The JSON of `codev queue`. Pure. */
 export const queueJson = (s: QueueState, now: number) => {
   const about = (t: Ticket) => ({
@@ -218,6 +253,7 @@ export const queueJson = (s: QueueState, now: number) => {
     session: t.session ?? null,
     pid: t.pid,
     slots: t.slots,
+    room: Boolean(t.room),
     first: Boolean(t.first),
     waitsSince: t.waitsSince,
   });
@@ -240,6 +276,8 @@ export const queueJson = (s: QueueState, now: number) => {
       ...about(t),
       waitsSeconds: seconds(now - t.waitsSince),
       heldBy: t.hold?.name ?? null,
+      /** A sentence, for the one whose turn it would be. */
+      waitsFor: waitsFor(s, t, now) ?? null,
     })),
     holds: s.holds.map((h) => ({
       name: h.name,
@@ -329,7 +367,11 @@ export const queueText = (s: QueueState, now: number): string => {
           String(i + 1).padStart(5),
           formatDuration(now - t.waitsSince),
           ...about(t),
-          t.hold ? `paused by ${t.hold.name}` : t.first ? 'first' : '',
+          t.hold
+            ? `paused by ${t.hold.name}`
+            : [t.first ? 'first' : '', waitsFor(s, t, now) ?? '']
+                .filter(Boolean)
+                .join(' · '),
         ]),
       ]),
     );
@@ -553,6 +595,7 @@ export const runQueueMain = (argv: readonly string[]): number => {
     cwd: process.cwd(),
     uid: process.getuid?.() ?? 0,
     now: Date.now(),
+    cores: os.cpus().length,
   };
   try {
     const own = argv.slice(

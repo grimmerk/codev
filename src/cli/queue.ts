@@ -1,7 +1,8 @@
 /**
- * One heavy command at a time on this Mac: the rules and the files of
- * `codev queue`. The program that waits and runs is queue-run.ts, the command
- * line is queue-cli.ts; why it is built this way: docs/queue-design.md.
+ * One heavy command at a time on this Mac, or some together while there is
+ * room (queue-room.ts): the rules and the files of `codev queue`. The program
+ * that waits and runs is queue-run.ts, the command line is queue-cli.ts; why
+ * it is built this way: docs/queue-design.md.
  *
  * There is no daemon. One folder holds everything:
  *
@@ -12,6 +13,7 @@
  *   place-1 … place-8          locked while a job runs, one each.
  *   mutex                      locked for the moment in which a place is taken.
  *   turns.json                 when each class had its last turn.
+ *   readings.json              what the first in line last saw of memory and CPU.
  *   <name>.hold                a pause, with its end.
  *   bell                       touched when something changed: waiters watch it.
  *
@@ -24,6 +26,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { isLocked, tryLock, unlock } from './kernel-lock';
+import {
+  isReading,
+  NoRoom,
+  noRoomNow,
+  Reading,
+  withReading,
+} from './queue-room';
 
 export const QUEUE_DIR_ENV = 'CODEV_QUEUE_DIR';
 export const MAX_SLOTS = 8;
@@ -47,6 +56,8 @@ export interface Job {
   maxMs?: number;
   /** It may run beside this many others, itself included. 1: alone. */
   slots: number;
+  /** Beside others only while the Mac has room for one more. */
+  room?: boolean;
   /** Asks to go before the others; gets at most every second turn. */
   first?: boolean;
 }
@@ -84,6 +95,8 @@ export interface QueueState {
   waiting: Ticket[];
   holds: Hold[];
   turns: Turns;
+  /** The last looks at the Mac, by whoever waits for room. */
+  readings: Reading[];
   /** Places in use by a job whose file says nothing (a full disk): each counts as one that runs alone. */
   unknown: number;
   /** Files that say nothing, one sentence each. */
@@ -168,6 +181,8 @@ export interface Outlook {
   /** The jobs that go before this one. */
   before: Ticket[];
   hold?: Hold;
+  /** There is a place for it and for every job before it, but no room on the Mac: why. */
+  noRoom?: NoRoom;
   /** It, and every job before it, could start now: only the turn decides. */
   free: boolean;
 }
@@ -188,11 +203,15 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
     order.findIndex((t) => t.id === me.id),
   ) as Ticket[];
   const used = slotsInUse(s);
-  return {
-    before,
-    hold,
-    free: !hold && [...before, me].every((t) => mayStart(t.slots, used)),
-  };
+  // Those before it count too: a job that asks for less must not slip past them.
+  const upToMe = [...before, me];
+  const places = !hold && upToMe.every((t) => mayStart(t.slots, used));
+  // As with `--slots`, each side's `--room` counts: one that runs agreed to company only while there is room.
+  const noRoom =
+    places && [...upToMe, ...s.running].some((j) => j.room)
+      ? noRoomNow(s.readings, s.running, now)
+      : undefined;
+  return { before, hold, noRoom, free: places && !noRoom };
 };
 
 // ---------------------------------------------------------------- the files
@@ -246,6 +265,7 @@ export const placeFile = (dir: string, n: number): string =>
 export const mutexFile = (dir: string): string => path.join(dir, 'mutex');
 export const bellFile = (dir: string): string => path.join(dir, 'bell');
 const turnsFile = (dir: string): string => path.join(dir, 'turns.json');
+const readingsFile = (dir: string): string => path.join(dir, 'readings.json');
 
 /** Wake those who wait. They look by themselves after a while too, so a failure costs only time. */
 export const ring = (dir: string): void => {
@@ -381,6 +401,21 @@ const readTurns = (dir: string): Turns => {
   };
 };
 
+const readReadings = (dir: string): Reading[] => {
+  const r = readJson(readingsFile(dir));
+  return Array.isArray(r) ? r.filter(isReading) : [];
+};
+
+/** Tell the others what was seen, so that one look serves all. Where it cannot be written nobody finds room, and one runs at a time. */
+export const noteReading = (dir: string, reading: Reading): void => {
+  try {
+    const all = withReading(readReadings(dir), reading);
+    replaceFile(readingsFile(dir), JSON.stringify(all));
+  } catch {
+    // a full disk
+  }
+};
+
 /**
  * What the folder says now. With `sweep`, the files of jobs that are gone and
  * of holds that ended are removed on the way. A folder that is not there is
@@ -396,6 +431,7 @@ export const readQueue = (
     waiting: [],
     holds: [],
     turns: { classes: {} },
+    readings: [],
     unknown: 0,
     warnings: [],
   };
@@ -404,6 +440,7 @@ export const readQueue = (
     checkQueueDir(dir, process.getuid());
     names = fs.readdirSync(dir).sort();
     state.turns = readTurns(dir);
+    state.readings = readReadings(dir);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return state;
     throw e;

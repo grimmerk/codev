@@ -34,6 +34,7 @@ const at = (over = {}) => ({
   cwd: '/work/acme-web',
   uid: process.getuid(),
   now: 1000,
+  cores: 10,
   ...over,
 });
 const options = (...argv: string[]) => {
@@ -116,6 +117,14 @@ describe('codev queue run: what is asked for', () => {
     });
   });
 
+  it('with --room takes a third of the cores as the most, and never more', () => {
+    expect(options('--room', 'a').job).toMatchObject({ room: true, slots: 3 });
+    expect(options('--room', '--slots', '2', 'a').job.slots).toBe(2);
+    expect(options('--room', '--slots', '8', 'a').job.slots).toBe(3);
+    expect(options('--slots', '8', 'a').job.slots).toBe(8); // a promise by its user
+    expect(options('a').job).not.toHaveProperty('room');
+  });
+
   it('keeps a name on one line', () => {
     expect(options('--name', 'a\u001b[2J\nb', 'x').job.name).toBe('a [2J b');
   });
@@ -162,6 +171,7 @@ const state: QueueState = {
   ],
   holds: [hold],
   turns: { classes: {} },
+  readings: [],
   unknown: 0,
   warnings: [],
 };
@@ -219,6 +229,58 @@ describe('codev queue: what is shown', () => {
     expect(
       queueText({ ...state, running: [], waiting: [], holds: [] }, 1),
     ).toBe('Nothing runs, nothing waits.');
+  });
+});
+
+describe('codev queue: why the next one waits', () => {
+  const now = 520_000;
+  const reading = {
+    at: now,
+    physicalMb: 32_768,
+    level: 2,
+    cores: 10,
+    cpuIdleMs: 9,
+    cpuMs: 10,
+  };
+  const room = { slots: 3, room: true };
+  const shown = (over: Partial<QueueState>) => {
+    const s = { ...state, holds: [], ...over };
+    const texts = queueJson(s, now).waiting.map((t) => t.waitsFor);
+    const last = queueText(s, now).split('WAITS')[1].split('\n').slice(1);
+    // The same words in both.
+    texts.forEach((t, i) => expect(last[i]).toContain(t ?? ''));
+    return texts;
+  };
+  const r = (more: Partial<Ticket>) => ticket('r', { runsSince: 0, ...more });
+  const [b, c] = ['b', 'c'].map((n, i) =>
+    ticket(n, { ...room, waitsSince: i }),
+  );
+
+  it('names the memory, for the first in line only', () => {
+    const readings = [{ ...reading, swapUsedMb: 14_336 }];
+    expect(shown({ running: [r(room)], waiting: [b, c], readings })).toEqual([
+      'waits for memory: 14 GB swapped out',
+      null,
+    ]);
+  });
+
+  it('names one that wants to be alone, whichever side it is on', () => {
+    const alone = ticket('alone', {});
+    expect(shown({ running: [r(room)], waiting: [alone] })).toEqual([
+      'waits to run alone',
+    ]);
+    expect(shown({ running: [r({})], waiting: [b] })).toEqual([
+      'waits for one that runs alone',
+    ]);
+    // Without --room and --slots that is what everybody waits for.
+    expect(shown({ running: [r({})], waiting: [alone] })).toEqual([null]);
+  });
+
+  it('names the most that run together', () => {
+    const running = [1, 2, 3].map((id) => ({ ...r(room), id: `${id}` }));
+    expect(shown({ running, waiting: [b] })).toEqual([
+      'waits for a place, at most 3 together',
+    ]);
   });
 });
 

@@ -22,6 +22,7 @@ import {
   mayStart,
   mutexFile,
   note,
+  noteReading,
   openQueueDir,
   Outlook,
   outlook,
@@ -33,6 +34,7 @@ import {
   slotsInUse,
   takePlace,
 } from './queue';
+import { nextReadingIn, readMac, ROOM } from './queue-room';
 import { formatDuration } from './turn-lines';
 
 /** Set for the command: the job it runs in. A `codev queue run` inside it goes on at once, or it would wait for itself. */
@@ -92,8 +94,7 @@ const who = (t: { name: string; program: string }): string =>
 /** The first line a waiter prints: who runs, and how many go first. Pure. */
 export const waitingLine = (
   s: QueueState,
-  ahead: number,
-  hold: Hold | undefined,
+  { before, hold, noRoom }: Omit<Outlook, 'free'>,
   now: number,
 ): string => {
   const why: string[] = [];
@@ -105,8 +106,10 @@ export const waitingLine = (
     why.push(`${who(r)} has run for ${formatDuration(now - r.runsSince)}`);
   if (s.unknown)
     why.push(`${s.unknown} more ${s.unknown === 1 ? 'runs' : 'run'}`);
+  const ahead = before.length;
   if (ahead > 0)
     why.push(`${ahead} ${ahead === 1 ? 'job goes' : 'jobs go'} first`);
+  if (noRoom) why.push(noRoom);
   return `waiting for a turn${why.length ? `; ${why.join('; ')}` : ''}`;
 };
 
@@ -208,6 +211,7 @@ const waitForTurn = async (
   let told = false;
   let toldNoFile = false;
   let failingSince: number | undefined;
+  let readAgainAt = 0;
   const leftToWait = () =>
     o.waitMs === undefined ? Infinity : o.waitMs - (mono() - began);
 
@@ -239,12 +243,29 @@ const waitForTurn = async (
     }
   };
 
-  /** One look, and the sleep after it. True: the place is ours. */
-  const look = async (): Promise<boolean> => {
+  const lookAround = () => {
     const now = Date.now();
-    getInLine();
     const state = readQueue(dir, now, true);
     const seen = outlook(state, job, now);
+    const readIn = seen.noRoom
+      ? nextReadingIn(state.readings, state.running, seen.before.length, now)
+      : Infinity;
+    return { now, state, seen, readIn };
+  };
+
+  /** One look, and the sleep after it. True: the place is ours. */
+  const look = async (): Promise<boolean> => {
+    getInLine();
+    let around = lookAround();
+    if (!around.readIn && mono() >= readAgainAt) {
+      const reading = await readMac();
+      if (reading) noteReading(dir, reading);
+      if (stopped()) return false;
+      around = lookAround();
+      // It cannot be read, or not be written down: not again at every look.
+      if (!around.readIn) readAgainAt = mono() + ROOM.readEveryMs;
+    }
+    const { now, state, seen, readIn } = around;
     const { hold, free } = seen;
     const ahead = seen.before.length;
     if (free) {
@@ -268,7 +289,7 @@ const waitForTurn = async (
     if (leftToWait() <= 0) return false;
     if (!told && (!free || ahead > 0)) {
       told = true;
-      say(o, waitingLine(state, ahead, hold, now));
+      say(o, waitingLine(state, seen, now));
     }
     if (free) {
       // Ours, but somebody was looking at the same moment: again, further and further apart.
@@ -280,18 +301,25 @@ const waitForTurn = async (
       return false;
     }
     const still = blockers(dir, state, seen, job);
+    // For room nobody rings: look again when the next reading is due.
+    const again = readIn ? mono() + readIn : readAgainAt;
     let woken = false;
     while (
       !woken &&
       !stopped() &&
       leftToWait() > 0 &&
+      mono() < again &&
       still.length &&
       still.every((there) => there())
     )
       woken = await nap(
-        Math.min(
-          LOOK_MS,
-          hold ? Math.max(1, hold.until - Date.now()) : Infinity,
+        Math.max(
+          1,
+          Math.min(
+            LOOK_MS,
+            again - mono(),
+            hold ? hold.until - Date.now() : Infinity,
+          ),
         ),
       );
     return false;

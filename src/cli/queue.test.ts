@@ -12,6 +12,7 @@ import {
   Job,
   mayStart,
   note,
+  noteReading,
   openQueueDir,
   outlook,
   parseTicket,
@@ -26,6 +27,7 @@ import {
   Ticket,
   Turns,
 } from './queue';
+import { Reading, ROOM } from './queue-room';
 
 const dirs: string[] = [];
 const fds: number[] = [];
@@ -74,9 +76,20 @@ const state = (s: Partial<QueueState>): QueueState => ({
   waiting: [],
   holds: [],
   turns: none,
+  readings: [],
   unknown: 0,
   warnings: [],
   ...s,
+});
+/** A look at a Mac with 1000 MB and 10 cores, 9 of them idle. */
+const look = (at: number, swapUsedMb: number): Reading => ({
+  at,
+  swapUsedMb,
+  physicalMb: 1000,
+  level: 1,
+  cores: 10,
+  cpuIdleMs: 9 * at,
+  cpuMs: 10 * at,
 });
 const classes = (jobs: { class: string }[]): string =>
   jobs.map((j) => j.class).join('');
@@ -278,6 +291,122 @@ describe('outlook: what one job waits for', () => {
   });
 });
 
+describe('outlook with --room: beside others only while there is room', () => {
+  const now = 1_000_000;
+  /** Two looks at an idle Mac, 20 s apart. */
+  const looks = (swapShare: number, at = now): Reading[] =>
+    [at - 20_000, at].map((when) => look(when, swapShare * 1000));
+  const room = { slots: 3, room: true };
+  const long = { runsSince: now - 2 * ROOM.settleMs };
+  const me = ticket('me', 5, room);
+  const seen = (s: Partial<QueueState>, of: Job = me) => {
+    const { free, noRoom } = outlook(state({ waiting: [me], ...s }), of, now);
+    return { free, noRoom };
+  };
+
+  it('starts beside one that runs when memory is free, and not when it is short', () => {
+    const running = [ticket('r', 0, { ...room, ...long })];
+    expect(seen({ running, readings: looks(0.1) })).toEqual({
+      free: true,
+      noRoom: undefined,
+    });
+    expect(seen({ running, readings: looks(0.45) })).toEqual({
+      free: false,
+      noRoom: 'waits for memory: 450 MB swapped out',
+    });
+  });
+
+  it('starts whatever the memory says when nothing runs, or nothing would ever run', () => {
+    expect(seen({ readings: looks(0.9) }).free).toBe(true);
+    expect(seen({}).free).toBe(true);
+  });
+
+  it('starts nothing beside one that has just started', () => {
+    const running = [
+      ticket('r', 0, { ...room, ...long }),
+      ticket('new', 0, { ...room, runsSince: now - ROOM.settleMs + 1 }),
+    ];
+    expect(seen({ running, readings: looks(0) })).toEqual({
+      free: false,
+      noRoom: 'waits to see what new (yarn) needs, started 1m 0s ago',
+    });
+  });
+
+  it('asks for room when only the one that runs wants it, and never when neither does', () => {
+    const readings = looks(0.9);
+    const two = ticket('two', 5, { slots: 2 });
+    const beside = (r: Partial<Ticket>) =>
+      seen({ waiting: [two], running: [ticket('r', 0, r)], readings }, two)
+        .free;
+    expect(beside({ ...room, ...long })).toBe(false);
+    expect(beside({ slots: 2, ...long })).toBe(true); // --slots alone is a promise by its user
+  });
+
+  it('stays alone beside one that did not say so, whatever room there is', () => {
+    const running = [ticket('r', 0, long)];
+    expect(seen({ running, readings: looks(0) }).free).toBe(false);
+  });
+
+  it('does not let a job that needs no room pass one that waits for it', () => {
+    const later = ticket('later', 6, { slots: 2 });
+    const s = {
+      waiting: [me, later],
+      running: [ticket('r', 0, { slots: 2, ...long })],
+      readings: looks(0.9),
+    };
+    expect(seen(s, later).free).toBe(false);
+    expect(seen({ ...s, waiting: [later] }, later).free).toBe(true);
+  });
+
+  /**
+   * Jobs of many classes keep coming, each says --room, and each runs for five
+   * minutes. Room comes and goes. Returns the order of the starts and who ran
+   * together.
+   */
+  const simulate = (special: Ticket, roomAt: (minute: number) => boolean) => {
+    const turns = { classes: {} as Record<string, number> };
+    let running: Ticket[] = [];
+    let waiting: Ticket[] = [special];
+    const starts: { class: string; beside: number }[] = [];
+    for (let minute = 1; minute < 60; minute++) {
+      const at = minute * 60_000;
+      running = running.filter((r) => at - r.runsSince < 5 * 60_000);
+      waiting.push(ticket(`c${minute % 7}`, at, room));
+      const s = state({
+        running,
+        waiting,
+        turns,
+        readings: looks(roomAt(minute) ? 0.1 : 0.5, at),
+      });
+      // One start a minute at most, as with the real settling time.
+      const [next] = inTurn(waiting, turns, at);
+      if (!outlook(s, next, at).free) continue;
+      starts.push({ class: next.class, beside: running.length });
+      waiting = waiting.filter((t) => t !== next);
+      running = [...running, { ...next, runsSince: at }];
+      turns.classes[next.class] = at;
+    }
+    return starts;
+  };
+
+  it('gives one that wants to run alone its turn, however many run together before it', () => {
+    // It had a turn just now, so that others go first.
+    const starts = simulate(ticket('alone', 60_001), () => true);
+    const turn = starts.findIndex((s) => s.class === 'alone');
+    expect(starts[turn]).toEqual({ class: 'alone', beside: 0 });
+    expect(turn).toBeLessThan(4);
+    expect(Math.max(...starts.map((s) => s.beside))).toBe(2); // the others did run together
+  });
+
+  it('gives the next place to the one that waits longest, also when there is hardly ever room', () => {
+    for (const roomAt of [() => false, (m: number) => m % 9 === 0]) {
+      const starts = simulate(ticket('old', 60_001, room), roomAt);
+      expect(starts.findIndex((s) => s.class === 'old')).toBeLessThan(2);
+      expect(starts.length).toBeGreaterThan(10); // and nothing stands still
+    }
+  });
+});
+
 describe('the files', () => {
   it('makes a folder nobody else can look into, and refuses one that is not safe', () => {
     const d = temp();
@@ -348,6 +477,31 @@ describe('the files', () => {
     expect(takePlace(d, c, undefined, 0)).toBeNull(); // no file, but behind `b` all the same
     fds.push(takePlace(d, b, tb.fd, 0));
     expect(fds[fds.length - 1]).not.toBeNull();
+  });
+
+  it('gives a second place only when the last look says that there is room, and never two at once', () => {
+    const d = temp();
+    const now = Date.now();
+    const room = { slots: 3, room: true };
+    const [a, b, c] = [1, 2, 3].map((n) => job('abc'[n - 1], n, room));
+    const [ta, tb, tc] = [a, b, c].map((j) => enter(d, j));
+    fds.push(ta.fd, tb.fd, tc.fd);
+    fds.push(takePlace(d, a, ta.fd, 0)); // alone: nobody has looked yet
+    note(ta.fd, { runsSince: now - 2 * ROOM.settleMs });
+    const see = (ago: number, swapUsedMb: number) =>
+      noteReading(d, look(now - ago, swapUsedMb));
+
+    expect(takePlace(d, b, tb.fd, 0)).toBeNull(); // no look, no room
+    see(20_000, 100);
+    see(2, 450);
+    expect(takePlace(d, b, tb.fd, 0)).toBeNull();
+    see(1, 100);
+    const second = takePlace(d, b, tb.fd, 0);
+    expect(second).not.toBeNull();
+    fds.push(second);
+    see(0, 100); // as free as before, but `b` has not shown its size
+    expect(takePlace(d, c, tc.fd, 0)).toBeNull();
+    expect(readQueue(d, Date.now()).running).toHaveLength(2);
   });
 
   it('counts a place in use although the job could not write that it runs', () => {
