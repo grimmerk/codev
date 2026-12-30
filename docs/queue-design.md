@@ -55,6 +55,8 @@ Three jobs of one project therefore do not stand behind thirty of another. And n
 
 **More than one at a time.** `--slots 2` says "I may run beside one other". The smallest number among those that run and the one that wants to start counts, so a job without `--slots` is really alone. A small job does not slip past a large one that waits for room.
 
+**Pauses.** `hold --for 30m --reason "…"` keeps new jobs from starting, of everybody or of one class; what runs goes on. Pauses have names, so that one session does not end the pause of another by accident.
+
 ### While there is room
 
 One at a time is safe and often slower than it has to be: on an idle Mac two builds of ten minutes take twenty. `--slots 2` lets them run together, but whoever writes it has to know in advance that both fit. With `--room` the queue looks. A job with `--room` starts beside others when all of these hold, and else it waits as it would without the option:
@@ -82,8 +84,6 @@ The whole rule is `noRoomNow` in `src/cli/queue-room.ts`, a pure function, with 
 **Why it is not the default.** `codev queue run` without an option promises that nothing else from the queue runs meanwhile, and a command can rely on that. So it stays, and `--room` is a word that you, or the line in your `CLAUDE.md`, say.
 
 What runs is never stopped or paused when memory gets short later, and no command has a limit.
-
-**Pauses.** `hold --for 30m --reason "…"` keeps new jobs from starting, of everybody or of one class; what runs goes on. Pauses have names, so that one session does not end the pause of another by accident.
 
 ## 4. The files
 
