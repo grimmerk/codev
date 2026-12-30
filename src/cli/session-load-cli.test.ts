@@ -15,6 +15,8 @@ const tree = (cpu: number, mb: number, programs: [string, number, number, number
 const reading: LoadReading = {
   seconds: 2.04,
   busyMs: 700,
+  memoryIs: 'resident',
+  facts: undefined as never,
   newPerSecond: 151.6,
   sessions: [
     { ...tree(243.4, 3000, [['vitest', 8, 240.2, 2500], ['claude', 1, 3.2, 300], ['zsh', 2, 0, 4]]), pid: 100, sessionId: S1, own: { cpu: 3.2, rssKb: 300 * MB }, adopted: 0 },
