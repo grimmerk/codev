@@ -82,7 +82,7 @@ export const parseLoadTable = (out: string): LoadTable => {
 export const programKey = (p: Pick<LoadProcess, 'pid' | 'start' | 'comm'>): string => `${p.pid} ${p.start} ${p.comm}`;
 
 /** Also `claude bg-spare`, the background service's processes. */
-const isClaude = (comm: string): boolean => /(^|\/)claude(\s|$)/.test(comm);
+export const isClaude = (comm: string): boolean => /(^|\/)claude(\s|$)/.test(comm);
 
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|perl|java|sh|bash|zsh)$/i;
 /** Options of those that take the next word; Python's `-O` takes none. */
@@ -235,7 +235,7 @@ export const sessionInEnvironment = (comm: string, commandAndEnvironment: string
     ? null
     : [...commandAndEnvironment.matchAll(/ CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?= |$)/g)].pop()?.[1] ?? null;
 
-type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
+export type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
 
 /** Whose each process is. */
 export const ownersOf = (
@@ -281,7 +281,8 @@ const usedMs = (before: LoadTable, p: LoadProcess): number => {
   return then && then.start === p.start ? Math.max(0, p.cpuMs - then.cpuMs) : p.cpuMs;
 };
 
-const share = (before: LoadSample, now: LoadSample, p: LoadProcess): number =>
+/** Percent of one core, between the listings. */
+export const share = (before: LoadSample, now: LoadSample, p: LoadProcess): number =>
   (usedMs(before.table, p) / Math.max(1, now.at - before.at)) * 100;
 
 /**
@@ -310,8 +311,9 @@ export const pidsToName = (before: LoadSample, now: LoadSample): number[] =>
     .filter((p) => INTERPRETER.test(programName(p.comm)) && (p.rssKb >= 30 * 1024 || share(before, now, p) >= 2))
     .map((p) => p.pid);
 
-const heavier = (a: { cpu: number; rssKb: number }, b: { cpu: number; rssKb: number }): number =>
-  Math.round(b.cpu) - Math.round(a.cpu) || b.rssKb - a.rssKb;
+type Weight = { cpu: number; rssKb: number };
+const byCpu = (a: Weight, b: Weight): number => Math.round(b.cpu) - Math.round(a.cpu) || b.rssKb - a.rssKb;
+const byMemory = (a: Weight, b: Weight): number => b.rssKb - a.rssKb;
 
 export const composeLoad = (
   before: LoadSample,
@@ -324,8 +326,11 @@ export const composeLoad = (
     /** What an interpreter runs, for the pids of `pidsToName`. */
     scriptOf?: (pid: number) => string | null | undefined;
   },
+  /** What "heaviest first" means, for the sessions and for the programs of each. */
+  heaviestBy: 'cpu' | 'memory' = 'cpu',
   programLimit = 6,
 ): LoadReport => {
+  const heavier = heaviestBy === 'cpu' ? byCpu : byMemory;
   const owners = ownersOf(now.table, roots, facts.sessionOfPid, facts.oneShots);
   const groups = new Map<string, { sum: TreeLoad; byName: Map<string, ProgramLoad>; adopted: number; pids: number[] }>();
   const groupOf = (key: string) => {

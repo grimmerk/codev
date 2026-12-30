@@ -140,4 +140,24 @@ describe('createLoadReader', () => {
     expect(r.sessions[0]).toMatchObject({ processes: 1 });
     expect(r.rest).toMatchObject({ processes: 1 });
   });
+
+  it('with footprints: the memory macOS moved out counts, and the heaviest is the one with the most of it', async () => {
+    const S2 = '22222222-aaaa-4aaa-8aaa-000000000002';
+    const rows = (busy: string) => [line(100, 1, 20, busy, 'claude'), line(200, 1, 300, '0:10.00', 'claude'), line(210, 200, 5, '0:01.00', '/bin/bash')];
+    const over = { registrations: () => [registration(), registration({ pid: 200, sessionId: S2 })] };
+    const top = async () => 'PID MEM\n100 40M\n200 310M\n210 9G+\n';
+    const { read, calls, pass } = setup([rows('0:10.00'), rows('0:12.00')], { ...over, top });
+    const reading = await read({ footprint: true });
+    expect(reading.memoryIs).toBe('footprint');
+    expect(reading.sessions.map((s) => s.pid)).toEqual([200, 100]);
+    expect(reading.sessions[0].programs[0]).toMatchObject({ name: 'bash', rssKb: 9 * 1024 * 1024 });
+    // The view's own reading stays as it was: resident sizes, by CPU, and no `top`.
+    pass(5000);
+    const usual = await read();
+    expect(usual).toMatchObject({ memoryIs: 'resident', sessions: [{ rssKb: 305 * 1024 }, { rssKb: 20 * 1024 }] });
+    expect(calls.length).toBeGreaterThan(0);
+    // `top` that fails: resident sizes, and it says so.
+    const without = setup([rows('0:10.00'), rows('0:12.00')], { ...over, top: () => Promise.reject(new Error('no')) });
+    expect(await without.read({ footprint: true })).toMatchObject({ memoryIs: 'resident', sessions: [{ pid: 200, rssKb: 305 * 1024 }, { pid: 100 }] });
+  });
 });

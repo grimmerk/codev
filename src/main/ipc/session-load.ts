@@ -11,7 +11,7 @@ export const registerSessionLoadIpc = (): void => {
   let running: Promise<LoadAnswer> | null = null;
   const answer = async (): Promise<LoadAnswer> => {
     try {
-      const { registrations: _own, busyMs, ...report } = await read();
+      const { registrations: _own, facts: _facts, memoryIs: _memoryIs, busyMs, ...report } = await read();
       return { ok: true, report, busyMs, loadAverage: os.loadavg()[0], cores: os.cpus().length };
     } catch (e) {
       return { ok: false, message: (e as Error).message.split('\n')[0] };
