@@ -391,6 +391,8 @@ describe('command-context', () => {
         isSearchingSessions: false,
         listViewActive: false,
         pinnedOnly: false,
+        rexLive: false,
+        whyNotLive: null,
         ...over,
         paletteInfo: {
           remoteAccess: 'unknown',
@@ -419,6 +421,7 @@ describe('command-context', () => {
       flashBanner: vi.fn(),
       setSearchHelpOpen: vi.fn(),
       toggleSidePanel: vi.fn(),
+      showShell: vi.fn(),
       replyToSeveral: vi.fn(),
       showWaiting: vi.fn(),
       showAway: vi.fn(),
@@ -462,6 +465,8 @@ describe('command-context', () => {
       .mockResolvedValueOnce({ ok: false, reason: 'not-started' })
       .mockResolvedValueOnce({ ok: true });
     commandActions.runInTerm('git status');
+    // The tab may show a pane of Rex: a command is for CodeV's own shell.
+    expect(c.showShell).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(150);
     expect(api.terminalRunCommand).toHaveBeenCalledTimes(2);
     expect(c.flashBanner).not.toHaveBeenCalled();

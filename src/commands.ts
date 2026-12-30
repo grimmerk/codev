@@ -45,6 +45,8 @@ export interface CommandState {
     running?: boolean;
     /** It runs in the background (`claude --bg`): in no terminal tab. */
     background?: boolean;
+    /** Why its terminal cannot be shown in the Term tab (src/rex-live); null when it can. */
+    whyNotLive?: string | null;
   } | null;
   /** Pinned sessions, every account. */
   pinCount: number;
@@ -52,6 +54,8 @@ export interface CommandState {
   canSaveList: boolean;
   liveOnly: boolean;
   pinnedOnly: boolean;
+  /** Settings → Sessions → "Rex terminals in the Term tab" is on. */
+  rexLive?: boolean;
   /** The Remote settings state; 'unknown' until read (or when it failed). */
   remoteAccess: 'on' | 'off' | 'unknown';
   /** Transcript archive setting; 'running' while a run is going. */
@@ -68,6 +72,8 @@ export interface CommandActions {
   switchTab: (tab: 'projects' | 'sessions' | 'terminal') => void;
   openSettings: (section: SettingsSection) => void;
   openConversation: () => void;
+  /** The selected session's Rex pane, live in the Term tab. */
+  showTerminalHere: () => void;
   openDetails: () => void;
   copyReference: () => void;
   resumeSelected: () => void;
@@ -132,6 +138,8 @@ export interface CommandDef {
   keywords?: string[];
   /** The action's own key elsewhere in CodeV, as shown in Settings → Shortcuts. */
   shortcut?: string;
+  /** Not in the palette at all unless this says so: a command of a feature that is switched off. */
+  offered?: (state: CommandState) => boolean;
   /** Why it cannot run now, or null when it can. */
   when?: (state: CommandState) => string | null;
   /**
@@ -278,6 +286,17 @@ export const COMMANDS: CommandDef[] = [
     shortcut: '⌘O',
     when: needsSelection,
     run: ({ actions }) => actions.openConversation(),
+  },
+  {
+    id: 'session.terminalHere',
+    sessionsOnly: true,
+    title: 'Show its terminal here',
+    description: 'The selected session’s Rex pane, live in the Term tab. Nothing is typed until you say so',
+    keywords: ['rex', 'live', 'watch', 'pane', 'screen'],
+    shortcut: '⇧⌘O',
+    offered: (state) => !!state.rexLive,
+    when: (state) => needsSelection(state) ?? state.selected?.whyNotLive ?? null,
+    run: ({ actions }) => actions.showTerminalHere(),
   },
   {
     id: 'sessions.sidePanel',
@@ -688,6 +707,7 @@ export const rankCommands = (
   };
   const scored: { cmd: RankedCommand; score: number; order: number }[] = [];
   defs.forEach((def, order) => {
+    if (def.offered && !def.offered(state)) return;
     const ev = evaluateCommand(def, state);
     const inTitle = fuzzyMatch(q, ev.title);
     let best: { score: number; indices: number[] } | null = inTitle;

@@ -1,0 +1,471 @@
+/**
+ * One Rex pane, live, in CodeV's Term tab. The picture is xterm.js with its
+ * input switched off: it answers no question a program asks (Rex already
+ * did) and reports no mouse. What you type goes through a text field of its
+ * own, and only while the bar says so (typing-guard.ts).
+ */
+import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { Terminal } from '@xterm/xterm';
+import { CSSProperties, FC, useCallback, useEffect, useRef, useState } from 'react';
+
+import { ACCENT, FONT, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
+import { fontFor, ZOOMS } from './fit';
+import { planKey } from './keys';
+import { followView, newViewId } from './live-client';
+import type { LiveMessage, OpenAnswer, OpenTarget, PaneSession } from './live-service';
+import type { PaneInput } from './pane-view';
+import { createTypingGuard } from './typing-guard';
+
+const FONT_FAMILY = '"Meslo LG S for Powerline", "MesloLGS NF", "Hack Nerd Font", Menlo, Monaco, "Courier New", monospace';
+/** xterm.js would report the mouse to the program, and stop scrolling and selecting. */
+const MOUSE_MODES = new Set([9, 1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016]);
+const HISTORY_LINES = 5000;
+const HINT_MS = 3000;
+
+const chip: CSSProperties = {
+  flexShrink: 0,
+  padding: '1px 7px',
+  borderRadius: RADIUS.control,
+  fontSize: FONT.xs,
+  lineHeight: '16px',
+};
+const button: CSSProperties = {
+  ...chip,
+  border: `1px solid ${LINE.default}`,
+  background: 'transparent',
+  color: TEXT.secondary,
+  cursor: 'pointer',
+};
+
+type State = { kind: 'opening' } | { kind: 'live' } | { kind: 'over'; message: string };
+
+export const RexTerminal: FC<{
+  target: OpenTarget;
+  /** The tab is in front. Without it, and in a hidden window, nothing is connected. */
+  visible: boolean;
+  /** What the pane is, once Rex has said it: the list above shows it. */
+  onIs?: (is: { name: string; claude: PaneSession | null } | null) => void;
+}> = ({ target, visible, onIs }) => {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const viewRef = useRef(0);
+  const guardRef = useRef(createTypingGuard(() => performance.now()));
+  const zoomRef = useRef(0);
+  const [state, setState] = useState<State>({ kind: 'opening' });
+  const [is, setIs] = useState<{ name: string; claude: PaneSession | null } | null>(null);
+  const [typing, setTyping] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [seen, setSeen] = useState(!document.hidden);
+  const isRef = useRef(is);
+  isRef.current = is;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const title = is ? (is.claude?.title ?? is.name) : '';
+
+  const say = useCallback((message: string) => setHint(message), []);
+  useEffect(() => {
+    if (!hint) return undefined;
+    const t = setTimeout(() => setHint(null), HINT_MS);
+    return () => clearTimeout(t);
+  }, [hint]);
+
+  // --- the picture ---
+
+  const fit = useCallback(() => {
+    const term = termRef.current;
+    const box = boxRef.current;
+    const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
+    if (!term || !box || !screen || !screen.offsetWidth) return;
+    const size = fontFor({
+      width: box.clientWidth - 16,
+      height: box.clientHeight - 6,
+      cols: term.cols,
+      rows: term.rows,
+      cellWidth: screen.offsetWidth / term.cols,
+      cellHeight: screen.offsetHeight / term.rows,
+      font: term.options.fontSize,
+      zoom: ZOOMS[zoomRef.current],
+    });
+    if (size !== term.options.fontSize) term.options.fontSize = size;
+    if (zoomRef.current) box.scrollTop = box.scrollHeight;
+  }, []);
+
+  /** The size of a cell is known only after a font was drawn, so the first answer is looked at again. */
+  const fitSoon = useCallback(() => {
+    let left = 3;
+    const again = () => {
+      fit();
+      if (--left) requestAnimationFrame(again);
+    };
+    requestAnimationFrame(again);
+  }, [fit]);
+
+  /** The text field stands at the cursor, so that an input method opens its list there. */
+  const placeField = useCallback(() => {
+    const term = termRef.current;
+    const screen = hostRef.current?.querySelector<HTMLElement>('.xterm-screen');
+    const field = fieldRef.current;
+    if (!term || !screen || !field) return;
+    const h = screen.offsetHeight / term.rows;
+    field.style.left = `${(term.buffer.active.cursorX * screen.offsetWidth) / term.cols + 4}px`;
+    field.style.top = `${term.buffer.active.cursorY * h + 2}px`;
+    field.style.height = field.style.lineHeight = `${h}px`;
+    field.style.fontSize = `${term.options.fontSize}px`;
+  }, []);
+
+  const terminal = useCallback(
+    (cols: number, rows: number): Terminal => {
+      const has = termRef.current;
+      if (has) return has;
+      const term = new Terminal({
+        cols,
+        rows,
+        fontSize: 12,
+        fontFamily: FONT_FAMILY,
+        theme: { background: SURFACE.base, foreground: '#e9e9e9', cursor: '#C0C0C0', selectionBackground: 'rgba(0, 188, 212, 0.3)' },
+        disableStdin: true,
+        cursorBlink: false,
+        cursorInactiveStyle: 'outline',
+        scrollback: HISTORY_LINES,
+        allowProposedApi: true,
+      });
+      // Rex and the programs count an emoji as two cells; xterm.js by itself as one.
+      term.loadAddon(new Unicode11Addon());
+      term.unicode.activeVersion = '11';
+      term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => params.every((p) => typeof p === 'number' && MOUSE_MODES.has(p)));
+      term.open(hostRef.current);
+      // The keyboard belongs to the field, never to the picture.
+      term.textarea?.setAttribute('tabindex', '-1');
+      term.textarea?.addEventListener('focus', () => fieldRef.current?.focus({ preventScroll: true }));
+      term.attachCustomWheelEventHandler((e) => {
+        const box = boxRef.current;
+        // A picture larger than its place is moved first, its history after that.
+        const more = e.deltaY < 0 ? box.scrollTop > 0 : box.scrollTop + box.clientHeight < box.scrollHeight - 1;
+        const atEnd = term.buffer.active.viewportY >= term.buffer.active.baseY;
+        if (more && (e.deltaY < 0 || atEnd)) return false;
+        return term.buffer.active.type === 'normal';
+      });
+      term.onCursorMove(placeField);
+      termRef.current = term;
+      return term;
+    },
+    [placeField],
+  );
+
+  const stopTyping = useCallback(() => {
+    guardRef.current.stop();
+    setTyping(false);
+    if (fieldRef.current) fieldRef.current.value = '';
+  }, []);
+
+  const take = useCallback(
+    (messages: LiveMessage[]) => {
+      for (const m of messages) {
+        if (m.kind === 'paint') {
+          const term = terminal(m.cols, m.rows);
+          const back = term.buffer.active.baseY - term.buffer.active.viewportY;
+          term.reset();
+          term.resize(m.cols, m.rows);
+          // Synchronized output: one picture, not the lines running by.
+          term.write(`\x1b[?2026h${m.text}\x1b[?2026l`, () => {
+            if (back > 0) term.scrollLines(-back);
+            placeField();
+          });
+          fitSoon();
+        } else if (m.kind === 'output') {
+          termRef.current?.write(m.bytes);
+        } else if (m.kind === 'size') {
+          termRef.current?.resize(m.cols, m.rows);
+          fitSoon();
+        } else if (m.kind === 'is') {
+          // Another session in the same pane: what is typed was meant for the one before.
+          if (isRef.current?.claude?.sessionId !== m.session?.sessionId) {
+            if (guardRef.current.typing()) say('Another program is in this pane now. Typing was stopped.');
+            stopTyping();
+          }
+          setIs({ name: m.name, claude: m.session });
+        } else if (m.kind === 'ended') {
+          stopTyping();
+          setState({ kind: 'over', message: m.message });
+        }
+      }
+    },
+    [fitSoon, placeField, say, stopTyping, terminal],
+  );
+
+  // --- the connection: only while somebody can see it ---
+
+  useEffect(() => {
+    const look = () => setSeen(!document.hidden);
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  const active = visible && seen;
+  const targetKey = JSON.stringify(target);
+  useEffect(() => {
+    if (!active) return undefined;
+    const view = newViewId();
+    viewRef.current = view;
+    setState({ kind: 'opening' });
+    const leave = followView(view, take);
+    window.electronAPI
+      .rexLiveOpen(view, JSON.parse(targetKey) as OpenTarget)
+      .then((answer: OpenAnswer) => {
+        if (viewRef.current !== view) return;
+        if (answer.ok) {
+          setIs({ name: answer.name, claude: answer.claude });
+          setState((s) => (s.kind === 'over' ? s : { kind: 'live' }));
+        } else {
+          setState({ kind: 'over', message: (answer as { message: string }).message });
+        }
+      })
+      .catch(() => setState({ kind: 'over', message: 'CodeV could not open it' }));
+    return () => {
+      viewRef.current = 0;
+      stopTyping();
+      leave();
+    };
+  }, [active, targetKey, attempt, take, stopTyping]);
+
+  useEffect(() => onIs?.(is), [is, onIs]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return undefined;
+    const observer = new ResizeObserver(fitSoon);
+    observer.observe(box);
+    return () => {
+      observer.disconnect();
+      termRef.current?.dispose();
+      termRef.current = null;
+    };
+  }, [fitSoon]);
+
+  // --- the keyboard ---
+
+  useEffect(() => {
+    if (active) fieldRef.current?.focus({ preventScroll: true });
+    // Coming back is not typing: a click or ↩ says so again.
+    window.addEventListener('blur', stopTyping);
+    return () => window.removeEventListener('blur', stopTyping);
+  }, [active, stopTyping]);
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.cursorInactiveStyle = typing ? 'block' : 'outline';
+  }, [typing, state]);
+
+  const send = useCallback(
+    (input: PaneInput) => {
+      const view = viewRef.current;
+      window.electronAPI
+        .rexLiveType(view, input)
+        .then((r) => {
+          if (r.ok || viewRef.current !== view) return;
+          stopTyping();
+          say(`Rex did not take it: ${'message' in r ? r.message : ''}`);
+        })
+        .catch(() => undefined);
+    },
+    [say, stopTyping],
+  );
+
+  const startTyping = useCallback(() => {
+    if (stateRef.current.kind !== 'live') return;
+    if (!guardRef.current.typing()) guardRef.current.start();
+    setTyping(true);
+    setHint(null);
+    fieldRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const zoom = (step: number) => {
+    zoomRef.current = step === 0 ? 0 : Math.min(Math.max(zoomRef.current + step, 0), ZOOMS.length - 1);
+    fitSoon();
+    requestAnimationFrame(placeField);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const guard = guardRef.current;
+    if (e.metaKey && !e.ctrlKey && !e.altKey && ['=', '+', '-', '0'].includes(e.key)) {
+      e.preventDefault();
+      zoom(e.key === '0' ? 0 : e.key === '-' ? -1 : 1);
+      return;
+    }
+    const plan = planKey({ ...pick(e), isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode });
+    if (plan.kind === 'copy') {
+      const text = termRef.current?.getSelection();
+      e.preventDefault();
+      if (text) window.electronAPI.copyText(text).then((ok) => say(ok ? 'Copied' : 'Could not copy'));
+      return;
+    }
+    if (!guard.typing()) {
+      const verdict = stateRef.current.kind === 'live' ? guard.watch(pick(e)) : e.metaKey || (e.ctrlKey && e.key === 'Tab') ? 'pass' : 'stray';
+      if (verdict === 'pass') return;
+      e.preventDefault();
+      if (verdict === 'start') startTyping();
+      else if (stateRef.current.kind === 'live') say(`Nothing was sent. To type into “${title}”, click it, or press ↩ after a moment.`);
+      return;
+    }
+    if (plan.kind === 'app') return;
+    if (plan.kind === 'stop') {
+      e.preventDefault();
+      stopTyping();
+      return;
+    }
+    if (!guard.allows(pick(e))) {
+      e.preventDefault();
+      return;
+    }
+    if (plan.kind === 'field') return;
+    e.preventDefault();
+    termRef.current?.scrollToBottom();
+    send(plan.input);
+  };
+
+  const takeText = () => {
+    const field = fieldRef.current;
+    if (!field) return;
+    const text = field.value.replace(/[\x00-\x1f\x7f]/g, ''); // eslint-disable-line no-control-regex
+    field.value = '';
+    field.style.opacity = '0';
+    if (!text || !guardRef.current.typing()) return;
+    termRef.current?.scrollToBottom();
+    send({ kind: 'text', text });
+  };
+
+  const down = useRef({ x: 0, y: 0 });
+  const over = state.kind === 'over';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: SURFACE.base }} data-rex-live={state.kind}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          padding: '3px 8px',
+          minHeight: '20px',
+          fontSize: FONT.sm,
+          color: TEXT.secondary,
+          backgroundColor: typing ? SURFACE.cursor : SURFACE.panel,
+          borderBottom: `1px solid ${typing ? ACCENT.base : LINE.subtle}`,
+        }}
+      >
+        {state.kind === 'live' && (
+          <span
+            data-rex-mode={typing ? 'typing' : 'watching'}
+            style={{ ...chip, backgroundColor: typing ? ACCENT.base : SURFACE.raised, color: typing ? TEXT.onAccent : TEXT.raisedHint, fontWeight: 600 }}
+          >
+            {typing ? 'TYPING' : 'WATCHING'}
+          </span>
+        )}
+        <span aria-live="polite" data-rex-line style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: hint || over ? STATE.warn.text : undefined }}>
+          {hint ??
+            (over
+              ? state.message
+              : state.kind === 'opening'
+                ? 'Connecting to Rex …'
+                : typing
+                  ? <>Your keys go to <b style={{ color: TEXT.primary }}>{title}</b>{is?.claude ? ` in Rex, ${is.name}` : ' in Rex'} · ⌘. stops</>
+                  : <><b style={{ color: TEXT.primary }}>{title}</b>{is?.claude ? ` in Rex, ${is.name}` : ' in Rex'} · click it or press ↩ to type</>)}
+        </span>
+        {typing && (
+          <button style={button} onMouseDown={(e) => e.preventDefault()} onClick={stopTyping}>
+            Stop
+          </button>
+        )}
+        {over ? (
+          <button style={button} onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </button>
+        ) : (
+          <button
+            style={button}
+            title="Draw it anew, when something looks wrong. ⌘+ and ⌘− change the size of the letters."
+            aria-label="Draw anew"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => window.electronAPI.rexLiveRedraw(viewRef.current)}
+          >
+            ⟳
+          </button>
+        )}
+      </div>
+      <div
+        ref={boxRef}
+        data-rex-box
+        onMouseDown={(e) => {
+          down.current = { x: e.clientX, y: e.clientY };
+        }}
+        onMouseUp={(e) => {
+          // Selecting text is reading, not typing.
+          const moved = Math.abs(e.clientX - down.current.x) + Math.abs(e.clientY - down.current.y) > 4;
+          if (e.button === 0 && !moved && !termRef.current?.hasSelection()) startTyping();
+          else fieldRef.current?.focus({ preventScroll: true });
+        }}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: 'auto',
+          position: 'relative',
+          opacity: over ? 0.45 : 1,
+          boxShadow: typing ? `inset 0 0 0 1px ${ACCENT.base}` : undefined,
+        }}
+      >
+        <div ref={hostRef} style={{ position: 'relative', padding: '2px 4px', width: 'max-content' }} />
+        <textarea
+          ref={fieldRef}
+          data-rex-field
+          aria-label={title ? `Terminal ${title}` : 'Terminal'}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          rows={1}
+          onKeyDown={onKeyDown}
+          onKeyUp={(e) => guardRef.current.keyUp(e.key)}
+          onInput={(e) => {
+            if (!(e.nativeEvent as InputEvent).isComposing) takeText();
+          }}
+          onCompositionStart={(e) => {
+            if (guardRef.current.typing()) e.currentTarget.style.opacity = '1';
+          }}
+          onCompositionEnd={takeText}
+          onPaste={(e) => {
+            e.preventDefault();
+            const text = e.clipboardData.getData('text/plain');
+            if (text && guardRef.current.typing()) send({ kind: 'paste', text });
+          }}
+          style={{
+            position: 'absolute',
+            left: 4,
+            top: 2,
+            width: '40%',
+            padding: 0,
+            border: 'none',
+            outline: 'none',
+            resize: 'none',
+            overflow: 'hidden',
+            whiteSpace: 'pre',
+            opacity: 0,
+            pointerEvents: 'none',
+            fontFamily: FONT_FAMILY,
+            color: TEXT.bright,
+            backgroundColor: SURFACE.base,
+            zIndex: 5,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+const pick = (e: React.KeyboardEvent) => ({
+  key: e.key,
+  code: e.code,
+  repeat: e.repeat,
+  metaKey: e.metaKey,
+  ctrlKey: e.ctrlKey,
+  altKey: e.altKey,
+  shiftKey: e.shiftKey,
+});

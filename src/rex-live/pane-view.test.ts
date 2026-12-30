@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { BATCH_MS, MAX_BATCH, openPane, PaneMessage, REPAINT_MS } from './pane-view';
+import type { RexEvent } from './rex-connection';
+import type { StreamPiece } from './rex-wire';
+
+const pane = { session: 'session:s', block: 'block:b' };
+const out = (s: string): StreamPiece => ({ kind: 'output', bytes: Buffer.from(s) });
+
+/** A pane whose program writes when the test says so; `format` answers with what was written up to then. */
+const setup = async (opts: { duringFormat?: (n: number) => void } = {}) => {
+  let screen = '';
+  let formats = 0;
+  const calls: [string, any][] = [];
+  const messages: PaneMessage[] = [];
+  let pieces: (p: StreamPiece[]) => void = () => undefined;
+  let onEvent: (e: RexEvent) => void = () => undefined;
+  let drop: () => void = () => undefined;
+  const closed = { control: false, stream: false };
+  /** The program writes; the stream brings it `late` ms after. */
+  const write = (s: string, late = 0) => {
+    screen += s;
+    if (late) setTimeout(() => pieces([out(s)]), late);
+    else pieces([out(s)]);
+  };
+  const call = vi.fn(async (method: string, payload: any) => {
+    calls.push([method, payload]);
+    if (method.endsWith('.size')) return { columns: 80, rows: 24 };
+    if (method.endsWith('.title')) return { title: 'zsh' };
+    if (method.endsWith('.format')) {
+      const content = screen;
+      opts.duringFormat?.(++formats);
+      await new Promise((r) => setTimeout(r, 3));
+      return { content };
+    }
+    return {};
+  });
+  const opening = openPane(
+    pane,
+    { onMessages: (m) => messages.push(...m), onChanged: vi.fn() },
+    {
+      connect: async (e, c) => {
+        onEvent = e;
+        drop = c;
+        return {
+          control: { call, close: () => (closed.control = true) },
+          stream: async (h) => {
+            pieces = h.onPieces;
+            return { close: () => (closed.stream = true) };
+          },
+        };
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      after: (ms, f) => {
+        const t = setTimeout(f, ms);
+        return () => clearTimeout(t);
+      },
+    },
+  );
+  /** What the view shows: the last picture and what came after it. */
+  const shown = () => {
+    const from = messages.map((m) => m.kind).lastIndexOf('paint');
+    return messages.slice(from).reduce((s, m) => s + (m.kind === 'paint' ? m.text : m.kind === 'output' ? Buffer.from(m.bytes).toString() : ''), '');
+  };
+  return { opening, write, messages, calls, closed, shown, screen: () => screen, event: (e: Partial<RexEvent>) => onEvent({ kind: 'event', session: pane.session, block: '', type: '', payload: {}, ...e }), drop: () => drop(), pieces: (p: StreamPiece[]) => pieces(p) };
+};
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+describe('a pane', () => {
+  it('is painted, then follows; it is never claimed, resized or focused', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    const view = await p.opening;
+    p.write('hello');
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(p.shown()).toBe('hello');
+    view.close();
+    expect(p.closed).toEqual({ control: true, stream: true });
+    expect(new Set(p.calls.map(([m]) => m.replace(/^com\.superlogical\.terminal\./, '')))).toEqual(new Set(['session.attach', 'title', 'size', 'format']));
+  });
+
+  it('what is written while the picture is on its way is there once', async () => {
+    // The first two pictures are crossed by output: once on time, once late.
+    const p = await setup({
+      duringFormat: (n) => {
+        if (n === 1) p.write('A');
+        if (n === 2) p.write('B', 8);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    await p.opening;
+    p.write('C');
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(p.shown()).toBe('ABC');
+    expect(p.messages.filter((m) => m.kind === 'paint')).toHaveLength(1);
+  });
+
+  it('a program that never pauses is shown all the same, and exactly once it does', async () => {
+    let busy = true;
+    const p = await setup({ duringFormat: () => void (busy && p.write('x', 5)) });
+    await vi.advanceTimersByTimeAsync(400);
+    await p.opening;
+    expect(p.messages.some((m) => m.kind === 'paint')).toBe(true);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[0] * 4);
+    p.write('end');
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(p.shown()).toBe(p.screen());
+  });
+
+  it('a new size comes in its place, and the picture is taken anew', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    await p.opening;
+    p.pieces([out('a'), { kind: 'size', cols: 100, rows: 30 }, out('b')]);
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(p.messages.slice(-3).map((m) => m.kind)).toEqual(['output', 'size', 'output']);
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[0] + 50);
+    expect(p.messages[p.messages.length - 1].kind).toBe('paint');
+  });
+
+  it('an idle pane starts no timer and asks nothing', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(1000);
+    await p.opening;
+    const asked = p.calls.length;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(p.calls.length).toBe(asked);
+  });
+
+  it('more output than can be read is left out, and its end is painted', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    await p.opening;
+    const before = p.messages.length;
+    for (let i = 0; i < 6; i++) p.write('y'.repeat(MAX_BATCH / 2));
+    await vi.advanceTimersByTimeAsync(REPAINT_MS[0] + 100);
+    const sent = p.messages.slice(before).reduce((n, m) => n + (m.kind === 'output' ? m.bytes.length : 0), 0);
+    expect(sent).toBeLessThanOrEqual(MAX_BATCH * 1.5);
+    expect(p.shown()).toBe(p.screen());
+  });
+
+  it('closed in Rex, or the connection lost: it says so once and lets go', async () => {
+    for (const how of ['closed', 'lost'] as const) {
+      const p = await setup();
+      await vi.advanceTimersByTimeAsync(100);
+      const view = await p.opening;
+      if (how === 'closed') p.event({ block: pane.block, type: 'block_closed' });
+      else p.drop();
+      p.drop();
+      expect(p.messages.filter((m) => m.kind === 'ended')).toHaveLength(1);
+      expect(p.closed).toEqual({ control: true, stream: true });
+      await expect(view.type({ kind: 'text', text: 'y' })).rejects.toThrow(/not connected/);
+    }
+  });
+
+  it('types to its own pane by id: text, a paste, and a key pressed and let go', async () => {
+    const p = await setup();
+    await vi.advanceTimersByTimeAsync(100);
+    const view = await p.opening;
+    p.calls.length = 0;
+    await view.type({ kind: 'text', text: '中文' });
+    await view.type({ kind: 'paste', text: 'a\nb' });
+    await view.type({ kind: 'key', key: 'key_c', mods: 'ctrl', codepoint: 99 });
+    expect(p.calls.every(([, a]) => a.block_id === pane.block && a.session_id === pane.session)).toBe(true);
+    expect(p.calls.map(([m, a]) => [m, a.args?.data ?? a.event.payload.text ?? a.event.payload.action])).toEqual([
+      ['client.action', '中文'],
+      ['block.event', 'a\nb'],
+      ['block.event', 'press'],
+      ['block.event', 'release'],
+    ]);
+  });
+});

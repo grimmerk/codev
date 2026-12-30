@@ -71,12 +71,16 @@ export const registerRexLiveIpc = (deps: RexLiveIpcDeps): void => {
       else service.close();
     },
   });
+  const pages = new WeakSet<WebContents>();
   ipcMain.handle('rex-live-panes', () => service.panes());
   ipcMain.handle('rex-live-open', (event, view: unknown, what: unknown) => {
     const target = targetFrom(what);
     if (!Number.isInteger(view) || !target) return { ok: false, message: 'no such terminal' };
     // A page that is loaded anew has no view any more.
-    event.sender.once('did-start-loading', () => service.close(view as number));
+    if (!pages.has(event.sender)) {
+      pages.add(event.sender);
+      event.sender.on('did-start-loading', () => service.close());
+    }
     return service.open(view as number, target);
   });
   ipcMain.handle('rex-live-type', (_event, view: unknown, what: unknown) => {

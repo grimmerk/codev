@@ -34,6 +34,9 @@ export interface BuildCommandStateContext {
   isSearchingSessions: boolean;
   listViewActive: boolean;
   pinnedOnly: boolean;
+  /** The setting of src/rex-live, and why the selected session cannot be shown there. */
+  rexLive: boolean;
+  whyNotLive: string | null;
   paletteInfo: {
     remoteAccess: 'on' | 'off' | 'unknown';
     archive: 'running' | 'on' | 'off' | 'unknown';
@@ -74,6 +77,10 @@ export interface CreateCommandActionsContext {
   setSearchHelpOpen: Dispatch<SetStateAction<boolean>>;
   /** The side panel (src/session-panel): on and shown, or hidden. */
   toggleSidePanel: () => void;
+  /** The selected session's Rex pane, live in the Term tab (src/rex-live). */
+  showTerminalHere: () => void;
+  /** The Term tab goes back to CodeV's own shell. */
+  showShell: () => void;
   /** "Reply to several" (src/multi-reply), with the selected row when there is one. */
   replyToSeveral: () => void;
   /** Opens "Waiting for you" (src/waiting-view). */
@@ -102,6 +109,8 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
     isSearchingSessions,
     listViewActive,
     pinnedOnly,
+    rexLive,
+    whyNotLive,
     paletteInfo,
     pathArray,
   } = ctx;
@@ -124,12 +133,14 @@ export const buildCommandState = (ctx: BuildCommandStateContext) => {
           desktop: isDesktopSession(paletteSession),
           running: !!paletteSession.isActive,
           background: !!backgroundPidOf(paletteSession),
+          whyNotLive,
         }
       : null,
     pinCount: Object.keys(sessionMarks.pins).length,
     canSaveList: (liveOnlyActive || pinnedOnlyActive || isSearchingSessions) && !listViewActive,
     liveOnly: liveOnlyActive && !roomActive,
     pinnedOnly,
+    rexLive,
     remoteAccess: paletteInfo.remoteAccess,
     archive: paletteInfo.archive,
     projects: pathArray.map((o) => ({
@@ -172,6 +183,8 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
     showAway,
     showRoom,
     decide,
+    showTerminalHere,
+    showShell,
   } = ctx;
 
   const switchTab = (tab: SwitcherMode) => {
@@ -262,7 +275,10 @@ export const createCommandActions = (ctx: CreateCommandActionsContext) => {
       switchTab('sessions');
       setSearchHelpOpen(true);
     },
+    showTerminalHere,
     runInTerm: (text) => {
+      // Typed into CodeV's own shell, whatever the tab showed.
+      showShell();
       switchTab('terminal');
       // The Term tab spawns its shell when first shown; give it a moment.
       const attempt = async (triesLeft: number): Promise<void> => {
