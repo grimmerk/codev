@@ -241,6 +241,8 @@ export const sessionInEnvironment = (comm: string, command: string, withEnvironm
   return [...environment.matchAll(/ CLAUDE_CODE_SESSION_ID=([0-9a-f]{8}-[0-9a-f-]{27})(?= |$)/g)].pop()?.[1] ?? null;
 };
 
+export type Owner = { root: SessionRoot; adopted: boolean } | { left: string } | null;
+
 /** Whose each process is. */
 export const ownersOf = (
   table: LoadTable,
