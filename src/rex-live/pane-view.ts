@@ -63,8 +63,11 @@ const TRIES = 6;
 export const REPAINT_MS = [250, 8000] as const;
 /** Output is handed on at most this often; the first after a pause at once. */
 export const BATCH_MS = 8;
-/** More than this in one batch cannot be read anyway: it is left out, and the end is painted. */
-export const MAX_BATCH = 256 * 1024;
+/**
+ * More than this in one batch nobody can read: it is left out, and the end is painted. It is also about what xterm.js
+ * gets through in that time (8 MB a second); what it cannot keep up with it would store, and in the end refuse.
+ */
+export const MAX_BATCH = 64 * 1024;
 /** How much of a long history is painted (`max_bytes` counts the text as JSON). */
 const HISTORY_BYTES = 600_000;
 
