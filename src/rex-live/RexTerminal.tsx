@@ -166,20 +166,26 @@ export const RexTerminal: FC<{
       for (const m of messages) {
         if (m.kind === 'paint') {
           const term = terminal(m.cols, m.rows);
-          const back = term.buffer.active.baseY - term.buffer.active.viewportY;
-          term.reset();
-          term.resize(m.cols, m.rows);
+          let back = 0;
+          // Both in the order of the output that is still being read, like the text itself.
+          term.write('', () => {
+            back = term.buffer.active.baseY - term.buffer.active.viewportY;
+          });
+          term.write('\x1bc', () => term.resize(m.cols, m.rows));
           // Synchronized output: one picture, not the lines running by.
           term.write(`\x1b[?2026h${m.text}\x1b[?2026l`, () => {
             if (back > 0) term.scrollLines(-back);
+            fitSoon();
             placeField();
           });
-          fitSoon();
         } else if (m.kind === 'output') {
           termRef.current?.write(m.bytes);
         } else if (m.kind === 'size') {
-          termRef.current?.resize(m.cols, m.rows);
-          fitSoon();
+          const { cols, rows } = m;
+          termRef.current?.write('', () => {
+            termRef.current?.resize(cols, rows);
+            fitSoon();
+          });
         } else if (m.kind === 'is') {
           // Another session in the same pane: what is typed was meant for the one before.
           if (isRef.current?.claude?.sessionId !== m.session?.sessionId) {
@@ -417,6 +423,8 @@ export const RexTerminal: FC<{
           ref={fieldRef}
           data-rex-field
           aria-label={title ? `Terminal ${title}` : 'Terminal'}
+          // Watching: an input method could otherwise begin a word here that ends as typed text.
+          readOnly={!typing}
           autoCapitalize="off"
           autoCorrect="off"
           autoComplete="off"
@@ -424,6 +432,10 @@ export const RexTerminal: FC<{
           rows={1}
           onKeyDown={onKeyDown}
           onKeyUp={(e) => guardRef.current.keyUp(e.key)}
+          onBlur={(e) => {
+            // To the list or a button. The picture takes the focus for a moment at each click, and gives it back.
+            if (e.relatedTarget !== termRef.current?.textarea) stopTyping();
+          }}
           onInput={(e) => {
             if (!(e.nativeEvent as InputEvent).isComposing) takeText();
           }}
@@ -434,7 +446,8 @@ export const RexTerminal: FC<{
           onPaste={(e) => {
             e.preventDefault();
             const text = e.clipboardData.getData('text/plain');
-            if (text && guardRef.current.typing()) send({ kind: 'paste', text });
+            if (!guardRef.current.typing()) say('Nothing was pasted: you are only watching.');
+            else if (text) send({ kind: 'paste', text });
           }}
           style={{
             position: 'absolute',

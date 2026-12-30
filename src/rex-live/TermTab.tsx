@@ -27,9 +27,12 @@ const Chooser: FC<{ live: RexLive; visible: boolean; is: { name: string; claude:
       .then(setAnswer)
       .catch(() => setAnswer({ ok: false, message: 'CodeV could not ask Rex' }));
   }, []);
-  // Each time the tab is come to; while it is shown nothing asks again but a click on the list.
+  // When the tab or the window is come to. Not when the list is opened: it must not change under the pointer.
   useEffect(() => {
-    if (visible) read();
+    if (!visible) return undefined;
+    read();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
   }, [visible, read]);
   const panes = answer?.ok ? answer.panes : [];
   const { source } = live;
@@ -52,7 +55,6 @@ const Chooser: FC<{ live: RexLive; visible: boolean; is: { name: string; claude:
         aria-label="What the Term tab shows"
         data-rex-chooser
         value={!source ? SHELL : inList ? chosen : SHOWN}
-        onMouseDown={read}
         onChange={(e) => {
           const pane = panes.find((p) => p.block === e.target.value);
           if (pane) {

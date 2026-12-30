@@ -79,6 +79,7 @@ CodeV is an Electron menu bar app with three main features:
 - Pre-spawned on app start for instant access
 - Custom key handling: `⌘+K` (clear), `Shift+Enter` (multiline), `⌘+←/→` (line start/end)
 - Sessions detected as `codev` terminal type (not parent terminal)
+- Can show a pane of Rex instead, live (`src/rex-live/`, off by default): never claim, resize or focus the pane, and send nothing before the user began typing (`typing-guard.ts`)
 
 ### Key Files
 - `src/main.ts` — Electron main process, IPC handlers, shortcuts, auto-update
@@ -102,6 +103,7 @@ CodeV is an Electron menu bar app with three main features:
 - `docs/codex-accounts-design.md` — Codex accounts (one `CODEX_HOME` each), `codex <label>`, which Codex account a Claude session uses
 - `docs/codex-sessions-design.md` — Codex threads as sessions: Codex's state table read through `sqlite3`, which kinds are hidden, running or not, resume
 - `docs/command-palette-design.md` — Command palette (`>` / `⌘K` / `⌃⌘K`): commands, keys, ranking, Run in Term tab, how to add a command
+- `docs/rex-terminal-design.md` — A Rex pane live in the Term tab: the ways compared, Rex's data stream, when keys are sent, measurements
 - `docs/pill-permission-approval-design.md` — Answering permission prompts from the notch pill: the PermissionRequest hook, socket, nonce, stale rules
 - `docs/decide-design.md` — "One at a time": the waiting sessions as cards, why ↩ can never reach the next session, when it asks first
 - `docs/quote-reply-design.md` — Quoting selected text into the reply draft (`q`): the form of the list, undo, what the button and key may take; the open questions above the reply box: which turns and words count
