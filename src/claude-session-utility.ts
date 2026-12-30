@@ -2397,8 +2397,9 @@ const waitForVSCodeExtensionReady = (
 const ideOfProcess = async (pid: number): Promise<IDEMode | null> => {
   // As long as the running check waits (`readProcessesAsync`): without an
   // answer nothing is opened, and `ps` is slow on a busy Mac.
-  // Run now: one from before the process started says nothing about it.
-  const ran = await sharedProcessListing(10_000, { maxAgeMs: 0 });
+  // A listing of its own, as in `runningPidOf`: one already under way can be
+  // older than the process, and says nothing about it.
+  const ran = await runProcessListing(10_000);
   const table = parseProcessTable(ran.error ? '' : ran.stdout);
   const app = table.get(appAncestorPid(table, pid))?.comm ?? '';
   // Finder names a second copy `Cursor 2.app`.

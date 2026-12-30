@@ -39,7 +39,7 @@ const hoisted = vi.hoisted(() => {
     listing: '',
     /** `ps` was cut short: `listing` is then only what it had printed. */
     listingKilled: false,
-    /** The list the app has kept from a moment ago; what a run gives now is `listing`. */
+    /** The list the app shares, which can be older than the process; what a run of its own gives is `listing`. */
     keptListing: '',
   };
 });
@@ -60,10 +60,11 @@ vi.mock('./cli/session-self', async (importOriginal) => {
       );
       return { processes, failed: false };
     },
-    sharedProcessListing: async (_timeoutMs: number, options?: { maxAgeMs?: number }) => ({
-      stdout: options?.maxAgeMs === 0 ? hoisted.listing : hoisted.keptListing,
+    runProcessListing: async () => ({
+      stdout: hoisted.listing,
       error: hoisted.listingKilled ? { killed: true } : null,
     }),
+    sharedProcessListing: async () => ({ stdout: hoisted.keptListing, error: null }),
   };
 });
 
