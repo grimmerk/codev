@@ -160,17 +160,6 @@ export const inTurn = <
 export const mayStart = (slots: number, running: readonly number[]): boolean =>
   running.length + 1 <= Math.min(slots, ...running);
 
-/**
- * Does it take room on the Mac to start this job now, and not only a place?
- * Each side's `--room` counts, as with `--slots`: one that runs agreed to
- * company only while there is room. Beside nobody it needs none, or a Mac
- * that is short of memory would never run anything again. Pure.
- */
-const needsRoom = (
-  job: Pick<Job, 'room'>,
-  running: readonly Pick<Job, 'room'>[],
-): boolean => running.length > 0 && [job, ...running].some((j) => j.room);
-
 export const slotsInUse = (
   s: Pick<QueueState, 'running' | 'unknown'>,
 ): number[] => [
@@ -217,8 +206,9 @@ export const outlook = (s: QueueState, me: Job, now: number): Outlook => {
   // Those before it count too: a job that asks for less must not slip past them.
   const upToMe = [...before, me];
   const places = !hold && upToMe.every((t) => mayStart(t.slots, used));
+  // As with `--slots`, each side's `--room` counts: one that runs agreed to company only while there is room.
   const noRoom =
-    places && upToMe.some((t) => needsRoom(t, s.running))
+    places && [...upToMe, ...s.running].some((j) => j.room)
       ? noRoomNow(s.readings, s.running, now)
       : undefined;
   return { before, hold, noRoom, free: places && !noRoom };

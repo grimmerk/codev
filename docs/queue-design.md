@@ -1,17 +1,17 @@
-# One heavy command at a time: `codev queue`
+# Heavy commands take turns: `codev queue`
 
-Ten agents on one laptop all run the type check, the full tests and the build. Each is fine alone; together they push the Mac into swap, and every one takes many times as long. `codev queue run -- <command>` makes them take turns.
+Ten agents on one laptop all run the type check, the full tests and the build. Each is fine alone; together they push the Mac into swap, and every one takes many times as long. `codev queue run -- <command>` makes them take turns, one at a time; with `--room`, several run together while the Mac has room for it.
 
 This was a shell script first. It was rewritten five times in one day, because each version failed in use in a way that nobody had thought of. The rules below are those failures.
 
-Contents: [1. What must hold](#1-what-must-hold) (table) · [2. How it works](#2-how-it-works) (diagram: the life of a job) · [3. Turns](#3-turns) · [4. The files](#4-the-files) · [5. When something dies, stops or fails](#5-when-something-dies-stops-or-fails) · [6. The command stays as it is](#6-the-command-stays-as-it-is) · [7. Measurements](#7-measurements) · [8. Why not something that exists](#8-why-not-something-that-exists) · [9. For other programs](#9-for-other-programs) · [10. Limits](#10-limits)
+Contents: [1. What must hold](#1-what-must-hold) (table) · [2. How it works](#2-how-it-works) (diagram: the life of a job) · [3. Turns](#3-turns) (with a table: when there is room) · [4. The files](#4-the-files) · [5. When something dies, stops or fails](#5-when-something-dies-stops-or-fails) · [6. The command stays as it is](#6-the-command-stays-as-it-is) · [7. Measurements](#7-measurements) · [8. Why not something that exists](#8-why-not-something-that-exists) · [9. For other programs](#9-for-other-programs) · [10. Limits](#10-limits)
 
 ## 1. What must hold
 
 | Rule | What happened without it |
 | --- | --- |
 | A dead holder never blocks. | A lock without an owner stopped everybody for minutes. |
-| Waiting starts no process and costs no CPU. | Waiters that looked again and again with small programs made the load they were waiting out. |
+| Waiting starts no process and costs no CPU. (One exception, with `--room`: the first in line starts one `sysctl` every 15 s, for all.) | Waiters that looked again and again with small programs made the load they were waiting out. |
 | A preference never becomes starvation. | "This project first" kept every other one waiting for more than half an hour. |
 | A job shows since when it **waits** and since when it **runs**, and `--max` counts only the second. | A holder was blamed for time that it had only waited. |
 | A pause has an end. | A "do not start anything" flag was forgotten by the one who set it. |
@@ -55,6 +55,34 @@ Three jobs of one project therefore do not stand behind thirty of another. And n
 
 **More than one at a time.** `--slots 2` says "I may run beside one other". The smallest number among those that run and the one that wants to start counts, so a job without `--slots` is really alone. A small job does not slip past a large one that waits for room.
 
+### While there is room
+
+One at a time is safe and often slower than it has to be: on an idle Mac two builds of ten minutes take twenty. `--slots 2` lets them run together, but whoever writes it has to know in advance that both fit. With `--room` the queue looks. A job with `--room` starts beside others when all of these hold, and else it waits as it would without the option:
+
+| What | There is room when | Why |
+| --- | --- | --- |
+| The others | everybody who runs said `--room` (or `--slots`) too | Somebody who asked to be alone may have a reason that no figure shows: a port, a shared build folder. |
+| Number | fewer than a third of the number of cores run, or fewer than `--slots` when that is smaller; at least two may | A heavy command is taken for three cores. |
+| Memory swapped out, as a share of the physical memory | below 25%: yes. From 40% on: no. Between them: only when macOS's own level is normal and the next look shows that it does not grow. | Two weeks of readings on one Mac: from about half on, switching between sessions took five times as long. 40% stays clear of that. |
+| Growth | it grew by less than 1% of the memory within a minute | Something that runs is still getting bigger. |
+| macOS's level (`kern.memorystatus_vm_pressure_level`) | not "critical" | "Warning" alone says nothing: in the same two weeks it was there more than half of the time. |
+| Load average of the last minute | at least three below the number of cores | Three idle cores for one more. This one is a judgement and not a measurement. |
+| Settling time | nothing that runs has started within the last minute, and the look was taken after that | A build needs about a minute to show its size. Without this rule, three jobs that arrive together would all find the same free memory. |
+
+The whole rule is `noRoomNow` in `src/cli/queue-room.ts`, a pure function, with every limit in one place (`ROOM`).
+
+**Not to know is no reason to start.** Where the Mac cannot be read (a sandbox that forbids `sysctl`, Linux) or nobody has looked within 30 s, there is no room, and one runs at a time.
+
+**Beside nobody there always is room.** A job whose turn it is starts when nothing else runs, also on a Mac that is short of memory. Otherwise nothing would run for as long as another program fills it.
+
+**Nobody starves.** Room changes nothing about whose turn it is. The job at the head of the line gets the next place, and nobody passes it, also not one that would need no room: so the others end one after the other, and then it starts. The same holds for a job that wants to run alone.
+
+**One look for all.** The first in line runs `sysctl` every 15 s and writes what it saw into `readings.json`; the others read that. Each one further back would look 5 s later, so the second takes over when the first is stopped. The load average costs no process.
+
+**Why it is not the default.** `codev queue run` without an option promises that nothing else from the queue runs meanwhile, and a command can rely on that. So it stays, and `--room` is a word that you, or the line in your `CLAUDE.md`, say.
+
+What runs is never stopped or paused when memory gets short later, and no command has a limit.
+
 **Pauses.** `hold --for 30m --reason "…"` keeps new jobs from starting, of everybody or of one class; what runs goes on. Pauses have names, so that one session does not end the pause of another by accident.
 
 ## 4. The files
@@ -67,6 +95,7 @@ Three jobs of one project therefore do not stand behind thirty of another. And n
 | `place-1` … `place-8` | Locked while a job runs, one each. |
 | `mutex` | Locked for the moment in which somebody takes a place. |
 | `turns.json` | When each class had its last turn, and its last `--first` turn; a day old is forgotten. |
+| `readings.json` | What was seen of memory and CPU within the last two minutes, when somebody waits for room (`--room`). |
 | `<name>-<hash>.hold` | A pause: who, why, since when, until when. |
 | `bell` | Touched when something changed. Waiters watch it (`kqueue` on macOS). |
 
@@ -129,6 +158,8 @@ If one command at a time is all you need, `lockf -k /tmp/heavy.lock yarn test` d
 ## 10. Limits
 
 - A command runs without a turn when it does not go through `codev queue`. This is an agreement, not a guard.
+- `--room` judges the Mac as it is, not what a command will need. Two that are small in their first minute and large in their tenth can still meet. Nothing remembers what a command used the last time.
+- The settling time goes by the clock: when the Mac sleeps in the first minute of a command, that command counts as settled at the wake-up.
 - One Mac, one user. Two users of one Mac have two queues.
 - Whoever empties the folder while a job runs ends the agreement for that job: waiters get in line again, and the next one may start beside it.
 - A process that is stopped in the millisecond in which it takes a place holds up the others until it goes on or is killed.
@@ -139,4 +170,4 @@ If one command at a time is all you need, `lockf -k /tmp/heavy.lock yarn test` d
 - `--kill` stops what the command had started when its time was over. A process that is started in the same moment can escape, and so can all of them but the command itself where `ps` may not run (a sandbox).
 - Claude Code ends a command in the foreground after a time limit, and a wait can take longer: let it run in the background (README).
 
-Source files: `src/cli/kernel-lock.ts` (the lock), `queue.ts` (rules and files), `queue-run.ts` (wait and run), `queue-cli.ts` (command line), `codev-queue.ts` (the app's entry).
+Source files: `src/cli/kernel-lock.ts` (the lock), `queue.ts` (rules and files), `queue-room.ts` (is there room), `queue-run.ts` (wait and run), `queue-cli.ts` (command line), `codev-queue.ts` (the app's entry).

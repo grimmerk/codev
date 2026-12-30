@@ -117,6 +117,7 @@ export const noRoomNow = (
   running: readonly Runs[],
   now: number,
 ): NoRoom | undefined => {
+  // Beside nobody there always is, or a Mac short of memory would never run anything again.
   if (!running.length) return undefined;
   const seen = upTo(readings, now);
   const last = seen[seen.length - 1];
