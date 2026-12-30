@@ -49,6 +49,17 @@ const readRange = (file: string, start: number, end: number): string => {
   }
 };
 
+/** Do two paths name one file? By the file itself: folders can be links. One that is not there is no other's. */
+export const isSameFile = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  try {
+    const [x, y] = [fs.statSync(a), fs.statSync(b)];
+    return x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Make `dir` (0700) and check it is a real directory owned by this user, so
  * no other user can have placed or opened it. Throws when it is not.

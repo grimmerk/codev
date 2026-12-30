@@ -180,7 +180,7 @@ const readSession = async (id: string, limit: number): Promise<RemoteTranscript 
   if (turn?.state === 'running') status = 'working';
   else if (turn?.state === 'waiting') status = 'needs-attention';
   else if (turn?.state === 'none' && status === 'working') status = 'idle';
-  const waits = isLive !== false && sessionAsks ? await sessionAsks.of(id) : null;
+  const waits = isLive !== false && sessionAsks ? await sessionAsks.of(id, identity.transcriptPath ?? undefined) : null;
   const now = turn?.state === 'running' ? turn : null;
   return {
     title: identity.title || known?.firstUserMessage || id,

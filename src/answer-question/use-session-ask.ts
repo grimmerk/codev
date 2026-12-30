@@ -9,8 +9,9 @@ export type ShownAsk = Pick<SessionAsk, 'ask' | 'why'> & { over?: { id: string; 
 const NOTHING: ShownAsk = { ask: null, why: '' };
 
 export const useSessionAsk = (
-  /** Null: not a session that can be answered. */
-  sessionId: string | null,
+  sessionId: string,
+  /** The transcript the view shows; null: nothing here can be answered. */
+  transcript: string | null,
   /** Changes when the session starts or stops waiting. */
   turn: string,
 ): ShownAsk => {
@@ -18,11 +19,16 @@ export const useSessionAsk = (
   const shown = useRef<string | undefined>(undefined);
   const asked = useRef(0);
   useEffect(() => {
-    if (!sessionId) return undefined;
+    if (!transcript) {
+      asked.current++; // an answer on its way is for before
+      shown.current = undefined;
+      setNow(NOTHING);
+      return undefined;
+    }
     let here = true;
     const read = () => {
       const mine = ++asked.current;
-      window.electronAPI.sessionAsk(sessionId, shown.current).then(
+      window.electronAPI.sessionAsk(sessionId, transcript, shown.current).then(
         (got) => {
           // Two answers can change places on the way: the later question counts.
           if (!here || !got || mine !== asked.current) return;
@@ -40,6 +46,6 @@ export const useSessionAsk = (
       here = false;
       stop();
     };
-  }, [sessionId, turn]);
+  }, [sessionId, transcript, turn]);
   return now;
 };

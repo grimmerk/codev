@@ -189,9 +189,10 @@ export const PAGE_JS = `
   var $ = function (id) { return document.getElementById(id); };
   var state = { rows: [], q: '', replyAvailable: false, id: null, limit: PAGE,
     detailKey: '', busy: false, lastOk: 0, error: '', pending: null, loaded: false, drafts: {}, pasted: {}, drawn: {}, open: {}, visit: 0,
-    ask: null, chosen: {} };
+    ask: null, chosen: {}, done: {} };
   // ask: the open question on the page, with what its card needs. It is built once and stays while the
   // same question is open, so a poll loses neither a choice nor the keyboard. chosen: choices not sent, by question.
+  // done: questions whose answer the Mac has taken or refused for good.
   // visit: goes up each time a session is opened, so an answer to an earlier visit is dropped.
   // drawn: the elements on the page, by item id; open: tool runs opened by hand.
   // loaded: the opened session's detail has arrived; nothing is sent before.
@@ -364,7 +365,7 @@ export const PAGE_JS = `
   // What a choice means is decided on the Mac, from the numbers (src/pill-question.ts).
   function buildAsk(ask) {
     var box = $('ask'); box.textContent = ''; while (box.children.length) box.removeChild(box.children[0]);
-    var a = { id: ask.id, nonce: ask.nonce, session: state.id, at: Date.now(), key: '', posting: false,
+    var a = { id: ask.id, nonce: ask.nonce, session: state.id, at: Date.now(), key: '', askedAt: 0, posting: false, unsure: false,
       choices: state.chosen[ask.id] || ask.questions.map(function () { return { picked: [], text: '' }; }) };
     state.chosen[ask.id] = a.choices;
     var redraw = [];
@@ -443,20 +444,23 @@ export const PAGE_JS = `
         var d = r.data || {};
         note.textContent = '';
         if (d.ok || d.via === 'over') {
+          state.done[a.id] = true;
           if (state.ask === a) dropAsk((d.ok ? '\\u2713 ' : '') + d.message);
           setTimeout(function () { loadDetail('poll'); }, 1000);
         } else if (d.via === 'confirm-answer') {
+          // The button stands where Send was: the second tap of a double tap must not be its answer.
+          a.askedAt = Date.now();
           a.key = d.key; words.textContent = d.message; confirm.hidden = false; send.hidden = true;
           if (confirm.scrollIntoView) confirm.scrollIntoView({ block: 'nearest' });
         } else note.textContent = d.message || ('Not sent: ' + (d.error || 'HTTP ' + r.status));
-      }).catch(function (e) { withdraw(); note.textContent = 'No answer from the Mac: ' + (e && e.message || e) + '. Look at the session before you send again.'; })
+      }).catch(function (e) { withdraw(); if (key) a.unsure = true; note.textContent = 'No answer from the Mac: ' + (e && e.message || e) + '. Look at the session before you send again.'; })
         .then(function () {
           state.busy = a.posting = false; send.disabled = yes.disabled = false; setReplyState();
           state.detailKey = ''; // what a poll said meanwhile about this question was not drawn
         });
     }
     send.addEventListener('click', function () { post(''); });
-    yes.addEventListener('click', function () { if (a.key) post(a.key); });
+    yes.addEventListener('click', function () { if (a.key && Date.now() - a.askedAt > SETTLE_MS) post(a.key); });
     no.addEventListener('click', function () { withdraw(); note.textContent = 'Not sent.'; });
     redraw.forEach(function (f) { f(); });
     box.hidden = false;
@@ -473,10 +477,14 @@ export const PAGE_JS = `
   }
 
   function drawAsk(ask) {
+    // A poll that left the Mac before the answer arrived there still has the question.
+    if (ask && state.done[ask.id]) ask = null;
     if (ask && state.ask && state.ask.id === ask.id && state.ask.session === state.id) return;
     if (ask) buildAsk(ask);
     // A tap is on its way: its answer says what came of it.
-    else if (state.ask && !state.ask.posting) dropAsk('The question was answered somewhere else, or the session went on. Nothing was sent from here.');
+    else if (state.ask && !state.ask.posting) dropAsk(state.ask.unsure
+      ? 'The question is not open any more. Your answer may have arrived: look at the conversation above.'
+      : 'The question was answered somewhere else, or the session went on. Nothing was sent from here.');
   }
 
   // Only what changed is drawn again: a running turn answers every poll, and

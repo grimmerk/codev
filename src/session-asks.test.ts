@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { PermissionBroker } from './permission-approval';
 import { permissionHookScript } from './permission-hook';
-import { PermissionServer } from './permission-server';
+import { isSameFile, PermissionServer } from './permission-server';
 import { answerFromPhone } from './remote-access/answer-adapter';
 import { createSessionAsks } from './session-asks';
 
@@ -65,6 +65,7 @@ const setup = async ({ holdMs = 20_000 } = {}) => {
       server.look();
       broker.onStatuses(world.status ? { [SID]: world.status } : {});
     },
+    isSameFile,
     isOn: () => world.on,
     onApplied: (id) => world.applied.push(id),
   });
@@ -98,7 +99,7 @@ describe('a question answered where the session is read', () => {
     expect(t.asks.answer(ask.id, SID, ask.nonce, choices)).toEqual({ ok: true, answers: { 'Which color?': 'Blue', 'Which fruits?': 'Apple, and a plum' } });
     expect(t.answersIn(await printed)).toEqual({ 'Which color?': 'Blue', 'Which fruits?': 'Apple, and a plum' });
     expect(t.world.applied).toEqual([SID]);
-    expect(await t.asks.of(SID, ask.id)).toMatchObject({ ask: null, over: expect.stringContaining('from CodeV') });
+    expect(await t.asks.of(SID, transcript, ask.id)).toMatchObject({ ask: null, over: expect.stringContaining('from CodeV') });
   });
 
   it('an incomplete answer sends nothing, and the question stays', async () => {
@@ -122,7 +123,7 @@ describe('too late: nothing is sent, and it says why', () => {
     expect(t.asks.answer(ask.id, SID, ask.nonce, [pick(0)])).toEqual({ ok: false, open: false, message: 'Nothing was sent. It was answered in the terminal.' });
     expect(await printed).toBe('');
     expect(t.world.applied).toEqual([]);
-    expect((await t.asks.of(SID, ask.id)).over).toBe('It was answered in the terminal.');
+    expect((await t.asks.of(SID, transcript, ask.id)).over).toBe('It was answered in the terminal.');
   });
 
   it("the pill's card has the same last look", async () => {
@@ -180,7 +181,7 @@ describe('too late: nothing is sent, and it says why', () => {
     t.server.look();
     expect(await first.printed).toBe('');
     const second = await t.askFor([{ ...COLOR, question: 'Delete everything?', options: [{ label: 'Yes' }, { label: 'No' }] }]);
-    const next = await t.asks.of(SID, old.id);
+    const next = await t.asks.of(SID, transcript, old.id);
     expect(next).toMatchObject({ ask: { questions: [{ question: 'Delete everything?' }] }, over: 'It was answered in the terminal.' });
     expect(t.asks.answer(old.id, SID, old.nonce, [pick(0)])).toMatchObject({ ok: false, open: false });
     // Nor with the new id and the old nonce, nor for another session.
@@ -189,6 +190,19 @@ describe('too late: nothing is sent, and it says why', () => {
     expect(t.broker.list()).toHaveLength(1);
     t.broker.endAll();
     expect(await second.printed).toBe('');
+  });
+
+  it('two accounts have a session with one id: each view gets only the question of its own transcript', async () => {
+    const t = await setup();
+    await t.askFor([COLOR]);
+    const other = path.join(tmp, 'other.jsonl');
+    fs.writeFileSync(other, '');
+    expect(await t.asks.of(SID, other)).toEqual({ ask: null, why: expect.stringContaining('another account') });
+    expect((await t.asks.of(SID, transcript)).ask?.questions[0].question).toBe('Which color?');
+    // The same file by another path: an account's folder can be a link.
+    const link = path.join(tmp, 'linked');
+    fs.symlinkSync(tmp, link);
+    expect((await t.asks.of(SID, path.join(link, 't.jsonl'))).ask).not.toBeNull();
   });
 
   it('the time was over, or the setting was turned off', async () => {

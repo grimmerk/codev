@@ -566,8 +566,8 @@ interface IElectronAPI {
     sessionId: string,
     file: string,
   ) => Promise<import('./cli/session-turn').TurnState | null>;
-  /** The question the session waits with, for the view that shows it; `shown`: the one on screen (session-asks.ts). */
-  sessionAsk: (sessionId: string, shown?: string) => Promise<import('./session-asks').SessionAsk | null>;
+  /** The question the session waits with, for the view that shows `transcript`; `shown`: the one on screen (session-asks.ts). */
+  sessionAsk: (sessionId: string, transcript: string, shown?: string) => Promise<import('./session-asks').SessionAsk | null>;
   /** Answer it. Applied once, and only while exactly this question is open. */
   answerSessionAsk: (
     sessionId: string,

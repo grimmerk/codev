@@ -53,19 +53,32 @@ export interface SessionAsksDeps {
   broker: PermissionBroker;
   /** End every request that is over by now (answered in the terminal, session gone). */
   look: () => void;
+  /** Two paths of one transcript: an account's folder can be a link to another's. */
+  isSameFile: (a: string, b: string) => boolean;
   /** Is CodeV asked at all (Settings → Sessions)? */
   isOn: () => boolean | Promise<boolean>;
   /** A decision went to this session. */
   onApplied: (sessionId: string) => void;
 }
 
-export const createSessionAsks = ({ broker, look, isOn, onApplied }: SessionAsksDeps) => {
-  const waitingWith = (sessionId: string) => broker.views().filter((r) => r.sessionId === sessionId);
+export const createSessionAsks = ({ broker, look, isSameFile, isOn, onApplied }: SessionAsksDeps) => {
+  /**
+   * Two accounts can each have a session with one id. The view shows one
+   * transcript, and only a question from that one belongs under it.
+   */
+  const waitingWith = (sessionId: string, transcript?: string) => {
+    const others = broker
+      .list()
+      .filter(({ request }) => transcript && request.transcriptPath && !isSameFile(transcript, request.transcriptPath))
+      .map((p) => p.id);
+    return broker.views().filter((r) => r.sessionId === sessionId && !others.includes(r.id));
+  };
 
-  const why = async (sessionId: string): Promise<string> => {
-    const [prompt] = waitingWith(sessionId);
+  const why = async (sessionId: string, transcript?: string): Promise<string> => {
+    const [prompt] = waitingWith(sessionId, transcript);
     if (prompt && prompt.toolName === 'AskUserQuestion') return 'Only the terminal can show this question.';
     if (prompt) return `It asks for permission (${prompt.toolName}): answer in the notch pill or in the terminal.`;
+    if (!prompt && waitingWith(sessionId).length > 0) return 'A session with the same id in another account asks: open that one.';
     if (!(await isOn())) {
       return 'To answer questions from CodeV, turn on Settings → Sessions → Answer permission prompts from the pill.';
     }
@@ -92,10 +105,10 @@ export const createSessionAsks = ({ broker, look, isOn, onApplied }: SessionAsks
   return {
     decide,
 
-    /** What the session asks now. `shown`: the question on the caller's screen, if any. */
-    of: async (sessionId: string, shown?: string): Promise<SessionAsk> => {
-      const reason = await why(sessionId);
-      const open = waitingWith(sessionId).find((r) => r.questions);
+    /** What the session asks now. `transcript`: the one the caller shows; `shown`: the question on its screen, if any. */
+    of: async (sessionId: string, transcript?: string, shown?: string): Promise<SessionAsk> => {
+      const reason = await why(sessionId, transcript);
+      const open = waitingWith(sessionId, transcript).find((r) => r.questions);
       const ask = open
         ? { id: open.id, nonce: open.nonce, questions: open.questions as Question[], startedMs: open.startedMs, expiresMs: open.expiresMs }
         : null;

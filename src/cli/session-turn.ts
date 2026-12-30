@@ -71,13 +71,13 @@ const CALL = /"type":"tool_use","id":"([^"\\]+)","name":"([^"\\]+)"/g;
 
 /** The calls in a raw line; `isDone` spares the parse of one whose result is known. */
 const callsIn = (text: string, isDone: (id: string) => boolean): (RunningCall & { id: string })[] => {
+  if (text.includes('"isSidechain":true')) return []; // a sub-agent's
   const started = text.includes('"type":"call-started"');
   if (!started && !(text.includes('"type":"tool_use"') && text.includes('"type":"assistant"'))) return [];
   const seen = [...text.matchAll(CALL)].map((m) => ({ id: m[1], name: m[2], what: '', since: NaN }));
   if (seen.length && seen.every((c) => isDone(c.id))) return seen;
   const r = json(text);
   if (!r) return seen; // too long to parse: only its beginning is here
-  if (r.isSidechain) return [];
   const since = Date.parse(r.timestamp);
   const blocks: any[] = started && r.type === 'call-started'
     ? [{ id: r.toolUseId, name: r.name, input: r.input }]

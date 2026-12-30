@@ -541,6 +541,7 @@ export const SessionConversation: FC<{
   const [memoryLoading, setMemoryLoading] = useState(false);
   const memoryAskedAt = useRef(0);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const findRef = useRef<HTMLInputElement | null>(null);
@@ -830,7 +831,8 @@ export const SessionConversation: FC<{
   const noReply = panel?.deciding && (panel.deciding.closed ?? (turn.state === 'waiting' ? AT_PROMPT : undefined));
   // The question it waits with. Not on a card that is closed for another reason (two accounts with one id).
   const { ask, why, over } = useSessionAsk(
-    path && !fromArchive && !target.expired && (!panel?.deciding?.closed || panel.deciding.closed === AT_PROMPT) ? target.sessionId : null,
+    target.sessionId,
+    !fromArchive && !target.expired && (!panel?.deciding?.closed || panel.deciding.closed === AT_PROMPT) ? path : null,
     turn.state,
   );
   const closed = ask && noReply === AT_PROMPT ? 'It waits for your answer to the question above' : noReply;
@@ -882,11 +884,26 @@ export const SessionConversation: FC<{
       countUse(isDeciding ? 'answer.decide' : inPanel ? 'answer.panel' : 'answer.conversation');
       answerSent.current = { id, answers: result.answers };
     }
-    if (!alive.current) return;
+    if (!alive.current) {
+      // The person has gone on: a refusal must not be lost.
+      if (result.ok === false) {
+        if (panelRef.current) panelRef.current.onNoteAway(target, result.message);
+        else notify?.(`Your answer to “${target.title || 'the session'}”: ${result.message}`, true);
+      }
+      return;
+    }
     setAskSaid(result.ok === false ? { text: result.message, ok: false } : { text: `✓ Answered: ${answersLine(result.answers)}`, ok: true });
     if (result.ok === false) return;
-    if (panelRef.current) panelRef.current.onLeave();
-    else focusAtEnd(replyRef.current);
+    if (panelRef.current) return panelRef.current.onLeave();
+    focusAtEnd(replyRef.current);
+    // A second ⌘↩ meant for the answer must not send the draft in the box.
+    keysGivenAt.current = Date.now();
+  };
+  /** The question went with the keyboard on it. Not to the reply box: what is typed now was meant for the answer. */
+  const catchFocus = () => {
+    if (inPanel && !isDeciding) return onClose();
+    const root = rootRef.current;
+    (isDeciding ? root?.closest<HTMLElement>('[data-decide]') : root)?.focus({ preventScroll: true });
   };
   const openTerminal = () => {
     void window.electronAPI.openAskingSession(target.sessionId).then((opened) => {
@@ -910,7 +927,8 @@ export const SessionConversation: FC<{
     if (!ask || !el || loadState !== 'ready') return setAskBelow(false);
     // Nobody has scrolled since the view landed: it may go on to the question.
     const untouched = atEnd.current || el.scrollTop === landedAt.current;
-    if (!untouched || textSelectedIn(el)) return setAskBelow(true);
+    // Opened at a search hit: that is what the person wants to see.
+    if (!untouched || textSelectedIn(el) || target.jumpTo) return setAskBelow(true);
     // After the load's own scroll to the end (a 0 ms timeout).
     const timer = setTimeout(() => {
       goToAsk();
@@ -1300,6 +1318,8 @@ export const SessionConversation: FC<{
   return (
     <div
       {...rootProps}
+      ref={rootRef}
+      tabIndex={-1}
       onKeyDown={(e) => {
         // The app's own keys (Tab switches tabs, ⌘1–3) stay out while this is open.
         e.stopPropagation();
@@ -1309,7 +1329,7 @@ export const SessionConversation: FC<{
         const option = ask && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? digitOf(e) : null;
         if (option !== null && askRef.current) {
           e.preventDefault();
-          askRef.current.pick(option);
+          if (!e.repeat) askRef.current.pick(option);
           return;
         }
         const nth = (unfolded || isDeciding) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey ? quotesByKey(questions, isDeciding)[Number(e.key) - 1] : undefined;
@@ -1345,6 +1365,7 @@ export const SessionConversation: FC<{
       }}
       style={{
         ...(inPanel ? { flex: 1, minHeight: 0 } : { position: 'fixed', inset: 0, zIndex: 1000 }),
+        outline: 'none',
         background: SURFACE.base,
         display: 'flex',
         flexDirection: 'column',
@@ -1487,13 +1508,14 @@ export const SessionConversation: FC<{
                 </div>
               )}
               {rows}
-              {ask && (
-                <AskCard key={ask.id} ask={ask} handleRef={askRef} send={sendAnswer} onDone={afterAnswer(ask.id)} onOpenTerminal={openTerminal} />
-              )}
-              {askSaid && !ask && (
+              {/* A refusal also above the next question, which may be there already. */}
+              {askSaid && (!ask || !askSaid.ok) && (
                 <div data-ask-said role="status" style={{ margin: '6px 0', padding: '0 10px', fontSize: FONT.sm, color: askSaid.ok ? STATE.live.text : STATE.warn.text }}>
                   {askSaid.text}
                 </div>
+              )}
+              {ask && (
+                <AskCard key={ask.id} ask={ask} handleRef={askRef} send={sendAnswer} onDone={afterAnswer(ask.id)} onFocusLost={catchFocus} onOpenTerminal={openTerminal} />
               )}
             </Fragment>
           )}

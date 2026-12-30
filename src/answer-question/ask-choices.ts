@@ -12,6 +12,9 @@ import { buildAnswers, type Choice, noChoice, pickOption, type Question, usedCho
  */
 export const SETTLE_MS = 600;
 
+/** Two presses closer than this are one that was made twice. */
+export const DOUBLE_PRESS_MS = 300;
+
 /** The choices as they would be sent. */
 export const usedChoices = (questions: readonly Question[], choices: readonly Choice[]): Choice[] =>
   questions.map((q, n) => usedChoice(q, choices[n] ?? noChoice()));

@@ -68,7 +68,7 @@ import {
   permissionSocketPath,
   removePermissionHook,
 } from './permission-hook';
-import { PermissionServer } from './permission-server';
+import { isSameFile, PermissionServer } from './permission-server';
 import { createSessionAsks } from './session-asks';
 import {
   mutateSessionMarks,
@@ -2937,6 +2937,7 @@ const sessionAsks = createSessionAsks({
     permissionServer.look();
     permissionBroker.onStatuses(withTermStatus(readStatusesObject()));
   },
+  isSameFile,
   isOn: () => permissionServer.listening,
   onApplied: (sessionId) => {
     // Answered: the pill, the dot and is:waiting let go of it now.
@@ -2945,8 +2946,10 @@ const sessionAsks = createSessionAsks({
   },
 });
 
-ipcMain.handle('session-ask', (_event, sessionId: unknown, shown: unknown) =>
-  typeof sessionId === 'string' ? sessionAsks.of(sessionId, typeof shown === 'string' ? shown : undefined) : null,
+ipcMain.handle('session-ask', (_event, sessionId: unknown, transcript: unknown, shown: unknown) =>
+  typeof sessionId === 'string' && typeof transcript === 'string'
+    ? sessionAsks.of(sessionId, transcript, typeof shown === 'string' ? shown : undefined)
+    : null,
 );
 ipcMain.handle('answer-session-ask', (_event, sessionId: unknown, id: unknown, nonce: unknown, choices: unknown) => {
   const result = sessionAsks.answer(id, sessionId, nonce, choices);

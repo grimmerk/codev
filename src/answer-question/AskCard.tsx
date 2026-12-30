@@ -12,7 +12,7 @@ import type { Choice } from '../pill-question';
 import { isImeKey } from '../reply-sender';
 import type { AnswerResult, OpenAsk } from '../session-asks';
 import { ACCENT, buttonStyle, chipStyle, FONT, HINT_TEXT_COLOR, LINE, RADIUS, STATE, SURFACE, TEXT } from '../ui-tokens';
-import { askDrafts, digitOf, isComplete, nextQuestion, pickByNumber, SETTLE_MS, usedChoices } from './ask-choices';
+import { askDrafts, digitOf, DOUBLE_PRESS_MS, isComplete, nextQuestion, pickByNumber, SETTLE_MS, usedChoices } from './ask-choices';
 
 /** For the keys of the view around it. */
 export interface AskCardHandle {
@@ -51,8 +51,10 @@ export const AskCard: FC<{
   handleRef: MutableRefObject<AskCardHandle | null>;
   send: (choices: Choice[]) => Promise<AnswerResult>;
   onDone: (result: AnswerResult) => void;
+  /** The card goes, and the keyboard was on it. */
+  onFocusLost: () => void;
   onOpenTerminal: () => void;
-}> = ({ ask, handleRef, send, onDone, onOpenTerminal }) => {
+}> = ({ ask, handleRef, send, onDone, onFocusLost, onOpenTerminal }) => {
   const { questions } = ask;
   const [choices, setChoices] = useState<Choice[]>(() => askDrafts.get(ask.id) ?? questions.map(noChoice));
   const [sending, setSending] = useState(false);
@@ -61,6 +63,8 @@ export const AskCard: FC<{
   const shownAt = useRef(Date.now());
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
+  // Before the card leaves the page: after that the focus is nowhere, and no key reaches the view.
+  useLayoutEffect(() => () => { if (cardRef.current?.contains(document.activeElement)) onFocusLost(); }, []);
   const isSettled = () => Date.now() - shownAt.current > SETTLE_MS;
 
   const change = (next: Choice[]) => {
@@ -72,14 +76,18 @@ export const AskCard: FC<{
   /** The option of a question that Tab stops at: the chosen one, else the first. */
   const stopOf = (n: number): number => choices[n]?.picked[0] ?? 0;
 
+  /** When a number took the keyboard to the next question. */
+  const movedOnAt = useRef(0);
   const byNumber = (n: number, i: number) => {
-    if (sending || !isSettled()) return;
+    // The second press of a double press is not the next question's answer.
+    if (sending || !isSettled() || Date.now() - movedOnAt.current < DOUBLE_PRESS_MS) return;
     const next = pickByNumber(questions, choices, n, i);
     if (!next) return;
     change(next);
     // One choice is made: on to the next question that has none.
     const to = questions[n].multiSelect ? n : nextQuestion(questions, next);
     const goOn = to !== n && to > n;
+    if (goOn) movedOnAt.current = Date.now();
     optionAt(goOn ? to : n, goOn ? next[to].picked[0] ?? 0 : i)?.focus();
   };
   const click = (n: number, i: number) => {
@@ -100,7 +108,7 @@ export const AskCard: FC<{
     );
     onItsWay.current = false;
     if (alive.current) setSending(false);
-    if (result.ok === false && result.open) return setProblem(result.message);
+    if (result.ok === false && result.open && alive.current) return setProblem(result.message);
     askDrafts.drop(ask.id);
     return onDone(result);
   };
@@ -135,7 +143,7 @@ export const AskCard: FC<{
     const digit = digitOf(e);
     if (e.key === 'ArrowDown') step(n, i, 1);
     else if (e.key === 'ArrowUp') step(n, i, -1);
-    else if (digit !== null) byNumber(n, digit);
+    else if (digit !== null) void (e.repeat || byNumber(n, digit));
     else if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) click(n, i);
     else return;
     e.preventDefault();

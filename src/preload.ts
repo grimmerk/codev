@@ -278,7 +278,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   transcriptEarlier: (file: string, before: number) =>
     ipcRenderer.invoke('transcript-earlier', file, before),
   sessionTurn: (sessionId: string, file: string) => ipcRenderer.invoke('session-turn', sessionId, file),
-  sessionAsk: (sessionId: string, shown?: string) => ipcRenderer.invoke('session-ask', sessionId, shown),
+  sessionAsk: (sessionId: string, transcript: string, shown?: string) =>
+    ipcRenderer.invoke('session-ask', sessionId, transcript, shown),
   answerSessionAsk: (sessionId: string, id: string, nonce: string, choices: unknown) =>
     ipcRenderer.invoke('answer-session-ask', sessionId, id, nonce, choices),
   openAskingSession: (sessionId: string) => ipcRenderer.invoke('open-asking-session', sessionId),

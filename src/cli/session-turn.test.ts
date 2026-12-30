@@ -93,6 +93,9 @@ describe('createTurnReader: the tools', () => {
     const side = line({ ...JSON.parse(ask(3, 'y')), isSidechain: true });
     fs.writeFileSync(file, prompt(1) + quoted + side + ask(4, 'a') + done(5, 'other', ask(1, 'z') + done(1, 'a')));
     expect(createTurnReader()(file)).toEqual({ startedAt: at(1), tools: 1, call: running('a', 4) });
+    // Finished, and read for the first time: the short way for a call whose result is known.
+    fs.appendFileSync(file, side + done(6, 'y'));
+    expect(createTurnReader()(file).tools).toBe(1);
   });
 
   it('a result, or a call, that is too long to parse still counts', () => {

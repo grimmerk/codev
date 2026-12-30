@@ -546,7 +546,12 @@ describe('remote page: an open question is answered there, with a second tap', (
         find('own')[n].fire('input');
       },
       send: () => tap(find('askSend')[0]),
-      yes: () => tap(find('askYes')[0]),
+      /** Later than a double tap. */
+      yes: () => {
+        now += 1000;
+        return tap(find('askYes')[0]);
+      },
+      yesAtOnce: () => tap(find('askYes')[0]),
     };
   };
 
@@ -587,6 +592,44 @@ describe('remote page: an open question is answered there, with a second tap', (
     await p.settle();
     expect(p.posts).toHaveLength(1);
     expect(p.posts[0].body).not.toHaveProperty('confirm');
+  });
+
+  it('the second tap of a slow double tap lands on the confirmation, and does not confirm', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    now += 250;
+    await p.yesAtOnce();
+    expect(p.posts).toHaveLength(1);
+    await p.yes();
+    expect(p.posts).toHaveLength(2);
+  });
+
+  it('a poll from before the answer does not bring the question back', async () => {
+    const p = await open((body) => (body.confirm ? DONE : CONFIRM));
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    Object.assign(p.session, { key: 'k-late' });
+    await p.poll();
+    expect(p.$('ask').hidden).toBe(true);
+    Object.assign(p.session, { key: 'k-after', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').textContent).toBe('✓ Sent.');
+  });
+
+  it('the answer of the Mac was lost: it does not claim that nothing was sent', async () => {
+    const p = await open((body) => {
+      if (body.confirm) throw new Error('network');
+      return CONFIRM;
+    });
+    await p.opt(1);
+    await p.send();
+    await p.yes();
+    expect(p.find('askNote')[0].textContent).toContain('No answer from the Mac');
+    Object.assign(p.session, { key: 'k2', ask: null });
+    await p.poll();
+    expect(p.$('askSaid').textContent).toContain('Your answer may have arrived');
   });
 
   it('another choice, or Cancel, takes the confirmation back', async () => {

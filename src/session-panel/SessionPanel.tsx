@@ -160,7 +160,8 @@ export const SessionPanel: FC<{
         onClick={(e) => {
           e.nativeEvent.stopPropagation();
           const t = e.target as HTMLElement;
-          if (t.closest('textarea, input') || window.getSelection()?.toString()) return;
+          // Nor out of an open question: its keys go on where the click was.
+          if (t.closest('textarea, input, [data-ask-card]') || window.getSelection()?.toString()) return;
           // A button here must not leave ↑↓ dead — unless it moved the
           // focus itself (into the reply box).
           setTimeout(() => {
